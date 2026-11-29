@@ -90,6 +90,13 @@ The toast system is project-neutral. Games should create a local adapter for loc
 - 宿主可通过 `Create` 的 `formatCount` 参数统一头顶计数与自身 HUD 的数字格式。
 - 标记可用 Sprite、UI Prefab 或世界 Prefab。宿主可以监听 `FeedbackRequested`，分别用加层和扣层的配置播放反馈。
 
+- 可在 `Create(canvas, PresentationOptions.LightMotion | PresentationOptions.LayoutByCount)`
+  中分别开启轻动效和按当前层数布局。现有重载仍使用原来的容量布局和即时更新。
+- `LayoutByCount` 按可见层数计算居中和分行，`Automatic` 的切换阈值也按可见层数计算。
+  `Row.Capacity` 始终传实际容量，用于层数上限和计数文字的预留空间。
+- `LightMotion` 让新增标记错峰入场，扣层在原槽位退场，剩余标记及相邻行平滑归位。
+  图标与数字分先后切换，数字模式中只过渡数字。世界 Prefab 跟随槽位和显隐，内部动画由 Prefab 提供。
+
 宿主负责同步 Buff 状态和播放反馈。切换角色或离开场景时调用 `ClearRows()`，释放该视图持有的标记。
 
 ### PAD 组件
