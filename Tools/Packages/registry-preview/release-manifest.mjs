@@ -1336,14 +1336,34 @@ export default {
             "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
             "com.zerogamestudio.zeroengine.editor-ui": "1.5.0",
             "com.unity.textmeshpro": "3.0.6"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-18ff687a-a011bf74a8b4/"
+        },
+        "2.3.6-ze-pob.stack-marker-motion.1": {
+          "asset": "com.zerogamestudio.zeroengine.ui-2.3.6-ze-pob.stack-marker-motion.1.tgz",
+          "bytes": 115299,
+          "sha256": "a47b81131d7744a849ac384f6340cc60b8e4cbd655bdbd693b1096907bf800c1",
+          "sha512": "sha512-cNIi8u5OkcLHliwvzqNqb+A15udLpfxneXRF4tx+AeBEc8WmP5OtuhgziSTevbB9eoC983OwJcwfs+dJYZJ2PA==",
+          "sourceCommit": "6bfb50ae81bb6c0a7bac51e555944890cf9440da",
+          "sourceTree": "b5660009db2069d589fdb0d2e4a2cc2c239032ee",
+          "matchedSourceFiles": 221,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.zerogamestudio.zeroengine.editor-ui": "1.5.0",
+            "com.unity.textmeshpro": "3.0.6"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-18ff687a-a011bf74a8b4/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-6bfb50ae-c2e1dc6196a2/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ui-registry.json",
       "tags": {
         "latest": "2.3.0",
-        "preview": "2.3.4-ze-pob.stack-markers.1"
+        "preview": "2.3.6-ze-pob.stack-marker-motion.1"
       },
       "summary": {
         "displayName": "ZeroEngine UI",
@@ -2119,5 +2139,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-11-28T04:16:53Z"
+  "updatedAt": "2026-11-29T14:40:49Z"
 };
