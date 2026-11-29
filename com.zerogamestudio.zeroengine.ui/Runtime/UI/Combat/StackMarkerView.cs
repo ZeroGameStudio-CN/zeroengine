@@ -8,7 +8,7 @@ using Object = UnityEngine.Object;
 namespace ZeroEngine.UI.Combat
 {
     [DisallowMultipleComponent, RequireComponent(typeof(RectTransform))]
-    public sealed class StackMarkerView : MonoBehaviour
+    public sealed partial class StackMarkerView : MonoBehaviour
     {
         private const int AutomaticMarkerLimit = 5;
         private const int DefaultMarksPerLine = 4;
@@ -26,6 +26,14 @@ namespace ZeroEngine.UI.Combat
             PerStack,
             Wrapped,
             IconWithCount
+        }
+
+        [Flags]
+        public enum PresentationOptions
+        {
+            None = 0,
+            LightMotion = 1,
+            LayoutByCount = 2
         }
 
         public readonly struct Row
@@ -107,6 +115,10 @@ namespace ZeroEngine.UI.Combat
 
         public static StackMarkerView Create(Canvas canvas, string name = "Stack Markers",
             Func<GameObject, IEnumerable<IDisposable>> acquirePrefabLifetimes = null, Func<int, string> formatCount = null)
+            => Create(canvas, PresentationOptions.None, name, acquirePrefabLifetimes, formatCount);
+
+        public static StackMarkerView Create(Canvas canvas, PresentationOptions options, string name = "Stack Markers",
+            Func<GameObject, IEnumerable<IDisposable>> acquirePrefabLifetimes = null, Func<int, string> formatCount = null)
         {
             if (!canvas) throw new ArgumentNullException(nameof(canvas));
 
@@ -120,6 +132,7 @@ namespace ZeroEngine.UI.Combat
             rect.sizeDelta = Vector2.zero;
             var view = container.AddComponent<StackMarkerView>();
             view.canvas = target;
+            view.options = options;
             view.acquirePrefabLifetimes = acquirePrefabLifetimes;
             view.formatCount = formatCount;
             return view;
@@ -131,6 +144,7 @@ namespace ZeroEngine.UI.Combat
 
             seenKeys.Clear();
             layoutBounds = default;
+            double now = Animate ? Time.unscaledTimeAsDouble : 0d;
             int usedLines = 0;
             visibleRows = 0;
             for (int i = 0; i < rows.Count; i++)
@@ -141,14 +155,16 @@ namespace ZeroEngine.UI.Combat
                 var key = !string.IsNullOrEmpty(row.Key) && seenKeys.Add(row.Key) ? row.Key : null;
                 var visual = UseVisualRow(key);
                 var count = Mathf.Min(row.Capacity, row.Count);
-                var plan = new LayoutPlan(row, count, usedLines, formatCount);
-                visual.Draw(transform, row, plan, count, formatCount, ref layoutBounds);
+                var previousPosition = Animate ? visual.LastVisibleMark : visual.LastMark;
+                float rowOffset = Animate ? (visibleRows - 1) * RowGap : 0f;
+                var plan = new LayoutPlan(row, count, usedLines, formatCount, FitCurrentCount, rowOffset);
+                visual.Draw(this, row, plan, count, formatCount, now, ref layoutBounds);
 
                 var lastMark = plan.Position(count - 1);
                 if (key != null)
                 {
                     if (count > visual.Count) RequestFeedback(row.GainFeedback, lastMark);
-                    else if (count < visual.Count) RequestFeedback(row.SpendFeedback, visual.LastMark);
+                    else if (count < visual.Count) RequestFeedback(row.SpendFeedback, previousPosition);
                 }
                 visual.Count = count;
                 visual.LastMark = lastMark;
@@ -156,14 +172,16 @@ namespace ZeroEngine.UI.Combat
                 usedLines += plan.Lines;
             }
 
+            bool hasDepartures = false;
             for (int i = visibleRows; i < views.Count; i++)
             {
                 var visual = views[i];
-                if (visual.Key != null) RequestFeedback(visual.SpendFeedback, visual.LastMark);
-                visual.Clear();
+                if (visual.Key != null) RequestFeedback(visual.SpendFeedback, Animate ? visual.LastVisibleMark : visual.LastMark);
+                visual.Dismiss(this, now);
+                hasDepartures |= visual.HasDepartures;
             }
 
-            if (visibleRows == 0)
+            if (visibleRows == 0 && !hasDepartures)
             {
                 SetVisible(false);
                 ReleaseWorldRoot();
@@ -176,8 +194,10 @@ namespace ZeroEngine.UI.Combat
             int free = -1;
             for (int i = visibleRows; i < views.Count; i++)
             {
-                if (string.Equals(views[i].Key, key, StringComparison.Ordinal)) return UseSlot(i);
-                if (views[i].Key == null && free < 0) free = i;
+                var candidate = views[i];
+                if (string.Equals(candidate.Key, key, StringComparison.Ordinal) &&
+                    (key != null || candidate.Count > 0 || !candidate.HasDepartures)) return UseSlot(i);
+                if (candidate.Key == null && !candidate.HasDepartures && free < 0) free = i;
             }
 
             if (free < 0)
@@ -186,7 +206,7 @@ namespace ZeroEngine.UI.Combat
                 views.Add(new VisualRow());
             }
             var visual = UseSlot(free);
-            visual.Clear();
+            visual.Clear(this);
             visual.Key = key;
             return visual;
         }
@@ -201,9 +221,19 @@ namespace ZeroEngine.UI.Combat
 
         public void Place(Camera camera, Vector3 worldAnchor, float verticalOffset = 0f)
         {
-            if ((visibleRows == 0 && cues.Count == 0) || !camera || !camera.isActiveAndEnabled)
+            var bounds = layoutBounds;
+            bool hasDepartures = false;
+            if (Animate)
+            {
+                double now = Time.unscaledTimeAsDouble;
+                foreach (var row in views) hasDepartures |= row.Advance(this, now, ref bounds);
+            }
+
+            bool show = visibleRows > 0 || hasDepartures;
+            if ((!show && cues.Count == 0) || !camera || !camera.isActiveAndEnabled)
             {
                 Hide();
+                if (!show) ReleaseWorldRoot();
                 return;
             }
 
@@ -229,15 +259,16 @@ namespace ZeroEngine.UI.Combat
                 return;
             }
 
-            var bounds = layoutBounds;
             foreach (var cue in cues) bounds.IncludeMarker(cue.Offset);
             FitToFrame(frame.rect, local, verticalOffset, bounds);
-            if (visibleRows > 0 && !gameObject.activeSelf) gameObject.SetActive(true);
-            for (int i = 0; i < visibleRows; i++)
+            if (show && !gameObject.activeSelf) gameObject.SetActive(true);
+            int drawRows = Animate ? views.Count : visibleRows;
+            for (int i = 0; i < drawRows; i++)
                 views[i].Place(this, camera, canvasCamera, screenPoint.z);
 
-            SetVisible(visibleRows > 0);
+            SetVisible(show);
             PlayFeedback(camera, canvasCamera, screenPoint.z);
+            if (!show) ReleaseWorldRoot();
         }
 
         private void FitToFrame(Rect frame, Vector2 anchor, float verticalOffset, LayoutBounds bounds)
@@ -277,7 +308,7 @@ namespace ZeroEngine.UI.Combat
 
         private void ReleaseRows()
         {
-            foreach (var row in views) row.Clear();
+            foreach (var row in views) row.Clear(this);
             visibleRows = 0;
             layoutBounds = default;
             cues.Clear();
@@ -368,15 +399,18 @@ namespace ZeroEngine.UI.Combat
             private readonly int columns;
             private readonly int capacity;
             private readonly int firstLine;
+            private readonly float rowOffset;
             private readonly int extraLines;
             private readonly int splitAfter;
             private readonly float counterWidth;
 
-            public LayoutPlan(Row row, int count, int firstLine, Func<int, string> formatter)
+            public LayoutPlan(Row row, int count, int firstLine, Func<int, string> formatter,
+                bool fitCurrentCount, float rowOffset)
             {
                 Lines = 1;
                 this.firstLine = firstLine;
-                capacity = row.Capacity;
+                this.rowOffset = rowOffset;
+                capacity = fitCurrentCount ? count : row.Capacity;
                 Compact = row.Mode == LayoutMode.IconWithCount ||
                     (row.Mode == LayoutMode.Automatic && capacity > AutomaticMarkerLimit);
 
@@ -389,17 +423,17 @@ namespace ZeroEngine.UI.Combat
                 };
                 extraLines = row.Mode == LayoutMode.PerStack ? capacity % balancedLines : 0;
                 splitAfter = columns * extraLines + extraLines;
-                CapacityText = Compact ? FormatCount(capacity, formatter) : null;
+                CapacityText = Compact ? FormatCount(row.Capacity, formatter) : null;
                 counterWidth = Compact ? Mathf.Min(CounterWidth, 15f + CapacityText.Length * 13f) : 0f;
                 if (!Compact) Lines = LocateLine(count - 1, out _, out _) + 1;
             }
 
             public Vector2 Position(int index)
             {
-                if (Compact) return new Vector2(-counterWidth * .5f, firstLine * LineSpacing);
+                if (Compact) return new Vector2(-counterWidth * .5f, firstLine * LineSpacing + rowOffset);
                 int line = LocateLine(index, out var column, out var lineCapacity);
                 return new Vector2((column - (lineCapacity - 1) * .5f) * MarkSpacing,
-                    (firstLine + line) * LineSpacing);
+                    (firstLine + line) * LineSpacing + rowOffset);
             }
 
             private int LocateLine(int index, out int column, out int lineCapacity)
@@ -423,93 +457,149 @@ namespace ZeroEngine.UI.Combat
         private sealed class VisualRow
         {
             private readonly List<Marker> marks = new();
-            private TextMeshProUGUI label;
-            private int labelCount = -1;
-            private int labelCapacity;
-            private float labelWidth;
-            private int activeMarks;
+            private readonly List<Slot> departing = new();
+            private Counter label;
+            private bool compact;
 
             public string Key { get; set; }
             public int Count { get; set; }
             public Vector2 LastMark { get; set; }
             public GameObject SpendFeedback { get; set; }
+            public bool HasDepartures => departing.Count != 0;
+            public Vector2 LastVisibleMark => marks.Count > 0 ? marks[^1].Position : LastMark;
 
-            public void Draw(Transform parent, Row row, LayoutPlan plan, int count, Func<int, string> formatter,
-                ref LayoutBounds bounds)
+            public void Draw(StackMarkerView owner, Row row, LayoutPlan plan, int count, Func<int, string> formatter,
+                double now, ref LayoutBounds bounds)
             {
-                var previousMarks = activeMarks;
-                activeMarks = plan.Compact ? 1 : count;
-                for (int i = 0; i < activeMarks; i++)
+                bool switching = owner.Animate && marks.Count > 0 && compact != plan.Compact;
+                compact = plan.Compact;
+                float exit = switching ? SwitchSeconds : ExitSeconds;
+                float delay = switching ? SwitchSeconds : 0f;
+                if (switching)
                 {
-                    if (i == marks.Count) marks.Add(new Marker(parent));
+                    // An earlier debit in this row can still be fading. Finish it before showing the other format.
+                    foreach (var slot in departing) slot.Depart(now, SwitchSeconds);
+                    RemoveMarks(owner, 0, now, exit);
+                }
+
+                int needed = compact ? 1 : count;
+                RemoveMarks(owner, needed, now, exit);
+                int newStart = marks.Count;
+                for (int i = 0; i < needed; i++)
+                {
+                    bool entering = i >= newStart;
+                    if (entering) marks.Add(owner.TakeMarker());
+                    var marker = marks[i];
                     var position = plan.Position(i);
-                    marks[i].Bind(row.Icon, row.Prefab, position);
+                    marker.Bind(row.Icon, row.Prefab);
+                    float stagger = entering ? Mathf.Min(MaxStaggerSeconds, (i - newStart) * StaggerSeconds) : 0f;
+                    marker.ShowAt(position, entering, owner.Animate, now, delay + stagger, switching);
                     bounds.IncludeMarker(position);
                 }
-                for (int i = activeMarks; i < previousMarks; i++) marks[i].Release();
 
-                if (!plan.Compact)
+                if (!compact)
                 {
-                    if (label) label.gameObject.SetActive(false);
+                    RemoveLabel(owner, now, exit);
                     return;
                 }
 
-                if (!label) label = NewLabel(parent);
-                if (labelCount != count)
+                bool newLabel = label == null;
+                label ??= owner.TakeCounter();
+                label.Bind(count, plan.CapacityText, formatter, owner.Animate, now);
+                label.ShowAt(plan.LabelPosition, newLabel, owner.Animate, now, delay, switching);
+                label.IncludeBounds(plan.LabelPosition, ref bounds);
+            }
+
+            private void RemoveMarks(StackMarkerView owner, int keep, double now, float duration)
+            {
+                for (int i = marks.Count - 1; i >= keep; i--)
                 {
-                    labelCount = count;
-                    label.text = "×" + FormatCount(count, formatter);
+                    Retire(owner, marks[i], now, duration);
+                    marks.RemoveAt(i);
                 }
-                if (labelCapacity != row.Capacity)
+            }
+
+            private void RemoveLabel(StackMarkerView owner, double now, float duration)
+            {
+                if (label == null) return;
+                Retire(owner, label, now, duration);
+                label = null;
+            }
+
+            private void Retire(StackMarkerView owner, Slot slot, double now, float duration)
+            {
+                if (owner.Animate)
                 {
-                    labelCapacity = row.Capacity;
-                    labelWidth = label.GetPreferredValues("×" + plan.CapacityText).x;
+                    slot.Depart(now, duration);
+                    if (!slot.Exited)
+                    {
+                        departing.Add(slot);
+                        return;
+                    }
+                }
+                owner.Recycle(slot);
+            }
+
+            public bool Advance(StackMarkerView owner, double now, ref LayoutBounds bounds)
+            {
+                foreach (var marker in marks)
+                {
+                    marker.Advance(now, false);
+                    marker.IncludeBounds(ref bounds);
+                }
+                if (label != null)
+                {
+                    label.Advance(now, false);
+                    label.AdvanceNumber(now);
+                    label.IncludeBounds(ref bounds);
                 }
 
-                var labelPosition = plan.LabelPosition;
-                if (label.rectTransform.anchoredPosition != labelPosition)
-                    label.rectTransform.anchoredPosition = labelPosition;
-                if (!label.gameObject.activeSelf) label.gameObject.SetActive(true);
-                var halfHeight = label.rectTransform.sizeDelta.y * .5f;
-                bounds.Include(labelPosition - new Vector2(0f, halfHeight),
-                    labelPosition + new Vector2(Mathf.Max(labelWidth, label.preferredWidth), halfHeight));
+                for (int i = departing.Count - 1; i >= 0; i--)
+                {
+                    var slot = departing[i];
+                    slot.Advance(now, true);
+                    if (slot.Exited)
+                    {
+                        owner.Recycle(slot);
+                        departing.RemoveAt(i);
+                    }
+                    else slot.IncludeBounds(ref bounds);
+                }
+
+                return HasDepartures;
             }
 
             public void Place(StackMarkerView owner, Camera camera, Camera canvasCamera, float depth)
             {
-                for (int i = 0; i < activeMarks; i++) marks[i].Place(owner, camera, canvasCamera, depth);
+                foreach (var marker in marks) marker.Place(owner, camera, canvasCamera, depth);
+                foreach (var slot in departing) slot.Place(owner, camera, canvasCamera, depth);
             }
 
-            public void Clear()
+            public void Dismiss(StackMarkerView owner, double now)
             {
-                for (int i = 0; i < activeMarks; i++) marks[i].Release();
-                activeMarks = 0;
+                RemoveMarks(owner, 0, now, ExitSeconds);
+                RemoveLabel(owner, now, ExitSeconds);
                 Key = null;
                 Count = 0;
                 SpendFeedback = null;
-                if (label) label.gameObject.SetActive(false);
             }
 
-            private static TextMeshProUGUI NewLabel(Transform parent)
+            public void Clear(StackMarkerView owner)
             {
-                var node = new GameObject("Stack Count", typeof(RectTransform), typeof(TextMeshProUGUI));
-                node.layer = parent.gameObject.layer;
-                var text = node.GetComponent<TextMeshProUGUI>();
-                text.rectTransform.SetParent(parent, false);
-                text.rectTransform.anchorMin = text.rectTransform.anchorMax = Vector2.one * .5f;
-                text.rectTransform.pivot = new Vector2(0f, .5f);
-                text.rectTransform.sizeDelta = new Vector2(128f, 28f);
-                text.fontSize = 22;
-                text.alignment = TextAlignmentOptions.MidlineLeft;
-                text.textWrappingMode = TextWrappingModes.NoWrap;
-                text.raycastTarget = false;
-                return text;
+                foreach (var marker in marks) owner.Recycle(marker);
+                marks.Clear();
+                if (label != null) owner.Recycle(label);
+                label = null;
+                foreach (var slot in departing) owner.Recycle(slot);
+                departing.Clear();
+                Key = null;
+                Count = 0;
+                SpendFeedback = null;
             }
         }
 
-        private sealed class Marker
+        private sealed class Marker : Slot
         {
-            private readonly RectTransform anchor;
             private Image image;
             private Sprite icon;
             private GameObject template;
@@ -518,16 +608,13 @@ namespace ZeroEngine.UI.Combat
             private bool world;
             private bool failed;
 
-            public Marker(Transform parent)
+            public Marker(Transform parent) : base(parent, "Stack Marker")
             {
-                var node = new GameObject("Stack Marker", typeof(RectTransform)) { layer = parent.gameObject.layer };
-                anchor = (RectTransform)node.transform;
-                anchor.SetParent(parent, false);
-                anchor.anchorMin = anchor.anchorMax = Vector2.one * .5f;
                 anchor.sizeDelta = Vector2.one * MarkSize;
+                UsePop(true);
             }
 
-            public void Bind(Sprite sprite, GameObject prefab, Vector2 position)
+            public void Bind(Sprite sprite, GameObject prefab)
             {
                 if (template != prefab)
                 {
@@ -538,15 +625,14 @@ namespace ZeroEngine.UI.Combat
                 }
 
                 icon = sprite;
-                if (anchor.anchoredPosition != position) anchor.anchoredPosition = position;
-                if (!anchor.gameObject.activeSelf) anchor.gameObject.SetActive(true);
                 if (!template || failed) ShowSprite();
                 else if (image && image.enabled) image.enabled = false;
             }
 
-            public void Place(StackMarkerView owner, Camera camera, Camera canvasCamera, float depth)
+            public override void Place(StackMarkerView owner, Camera camera, Camera canvasCamera, float depth)
             {
                 if (!template || failed) return;
+                if (world && !Revealed) return;
                 if (!instance)
                 {
                     // A prefab can destroy its own root. Its leases still belong to the old instance.
@@ -617,14 +703,14 @@ namespace ZeroEngine.UI.Combat
                 if (!image.enabled) image.enabled = true;
             }
 
-            public void Release()
+            public override void Release()
             {
                 DestroyPrefab();
                 template = null;
                 icon = null;
                 failed = false;
                 if (image) image.sprite = null;
-                if (anchor && anchor.gameObject.activeSelf) anchor.gameObject.SetActive(false);
+                base.Release();
             }
 
             private void DestroyPrefab()
