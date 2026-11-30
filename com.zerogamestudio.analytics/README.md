@@ -356,3 +356,12 @@ The 2.3.2 consolidation candidate explicitly declares Unity's built-in
 JSON Serialize module (`com.unity.modules.jsonserialize`) for this package's
 direct `JsonUtility` calls. Consumers no longer need an unrelated installed
 package to supply that module. This candidate is not a published release.
+
+## Additional event properties
+
+Games can call `AnalyticsBootstrap.ConfigureEventProperties` during Unity's
+`AfterAssembliesLoaded` callback. The provider receives the existing event name,
+including SDK-managed session events, and may return additional properties.
+Return null for events that need no extra context. The SDK applies the properties
+before queueing, preserves existing event fields, and continues logging when
+optional context is unavailable.

@@ -68,6 +68,46 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
+        public void ConfiguredProperties_AreIncludedInSdkSessionAndPreserveFrozenEventFields()
+        {
+            AnalyticsBootstrap.ConfigureEventProperties(name => name is "session_start" or "game_end"
+                ? new Dictionary<string, object>
+                {
+                    ["steam_branch"] = "pobtest",
+                    ["steam_build_id"] = 27012397,
+                    ["event_id"] = "must-not-leak",
+                }
+                : null);
+
+            try
+            {
+                var queue = new OfflineQueue(10, QueueKey);
+                var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", queue);
+                provider.Initialize(SessionInfo.UserId);
+                Assert.IsTrue(provider.TryLogEvent("game_end", new Dictionary<string, object>
+                {
+                    ["steam_branch"] = "public",
+                    ["steam_build_id"] = 26899465,
+                }, default));
+                Assert.IsTrue(provider.TryLogEvent("other_event", null, default));
+
+                string[] events = queue.GetPendingJsonSnapshot();
+                Assert.That(events, Has.Length.EqualTo(3));
+                StringAssert.Contains("\"event\":\"session_start\"", events[0]);
+                StringAssert.Contains("\"steam_branch\":\"pobtest\"", events[0]);
+                StringAssert.Contains("\"steam_build_id\":27012397", events[0]);
+                StringAssert.DoesNotContain("must-not-leak", events[0]);
+                StringAssert.Contains("\"steam_branch\":\"public\"", events[1]);
+                StringAssert.Contains("\"steam_build_id\":26899465", events[1]);
+                StringAssert.DoesNotContain("\"steam_branch\"", events[2]);
+            }
+            finally
+            {
+                AnalyticsBootstrap.ConfigureEventProperties(null);
+            }
+        }
+
+        [Test]
         public void TryLogEvent_TwoEvents_UsesStrictlyIncreasingReservedSequence()
         {
             var queue = new OfflineQueue(10, QueueKey);
