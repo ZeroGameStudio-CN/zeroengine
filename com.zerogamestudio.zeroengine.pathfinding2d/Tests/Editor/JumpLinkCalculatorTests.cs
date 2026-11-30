@@ -222,6 +222,36 @@ namespace ZeroEngine.Pathfinding2D.Tests.Editor
             CollectionAssert.AreEqual(new[] { 0 }, results);
         }
 
+        [TestCase(float.MaxValue)]
+        [TestCase(float.PositiveInfinity)]
+        public void SpatialNearest_UnboundedQueryFindsNodesFarOutsideTheQueryCell(float maxDistance)
+        {
+            var grid = new SpatialGrid2D(3f);
+            grid.Build(new List<PlatformNodeData>
+            {
+                PlatformNodeData.CreateSurface(1, new Vector3(-8f, 0f, 0f), null),
+                PlatformNodeData.CreateSurface(2, new Vector3(15f, 4f, 0f), null),
+                PlatformNodeData.CreateSurface(3, new Vector3(20f, 30f, 0f), null)
+            });
+
+            var target = new Vector2(500000f, 500000f);
+            Assert.That(grid.FindNearest(target, maxDistance)?.NodeId, Is.EqualTo(3));
+            Assert.That(grid.FindNearest(target, 100000f), Is.Null);
+        }
+
+        [Test]
+        public void SpatialNearest_LargeFiniteCoordinatesCompareWithoutSquaredDistanceOverflow()
+        {
+            var grid = new SpatialGrid2D(3f);
+            grid.Build(new List<PlatformNodeData>
+            {
+                PlatformNodeData.CreateSurface(1, new Vector3(2e30f, 0f, 0f), null),
+                PlatformNodeData.CreateSurface(2, new Vector3(1e30f, 0f, 0f), null)
+            });
+
+            Assert.That(grid.FindNearest(new Vector2(2e29f, 0f))?.NodeId, Is.EqualTo(2));
+        }
+
         [Test]
         public void GenerateJumpLinks_GroundBetweenEndpoints_BlocksDirectJump()
         {
