@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ZGS.Analytics
@@ -6,6 +8,33 @@ namespace ZGS.Analytics
     {
         public static bool IsAutomationIsolated { get; private set; }
         private static bool started;
+        private static Func<string, IReadOnlyDictionary<string, object>> eventPropertyProvider;
+
+        /// <summary>Registers optional event properties before SDK startup.</summary>
+        public static void ConfigureEventProperties(Func<string, IReadOnlyDictionary<string, object>> provider)
+        {
+            if (started)
+                throw new InvalidOperationException("Analytics event properties must be configured before initialization.");
+            eventPropertyProvider = provider;
+        }
+
+        internal static void AddEventProperties(string eventName, Dictionary<string, object> properties)
+        {
+            try
+            {
+                var additional = eventPropertyProvider?.Invoke(eventName);
+                if (additional == null) return;
+                foreach (var entry in additional)
+                {
+                    if (!string.IsNullOrEmpty(entry.Key) && entry.Key != "event_id" && entry.Value != null)
+                        properties.TryAdd(entry.Key, entry.Value);
+                }
+            }
+            catch (Exception exception)
+            {
+                AnalyticsLog.LogWarning("[ZGS.Analytics] Optional event properties unavailable: " + exception.GetType().Name);
+            }
+        }
 
         // Configure from AfterAssembliesLoaded, before any SDK service is used.
         public static void DisableForAutomation()
@@ -20,6 +49,7 @@ namespace ZGS.Analytics
         {
             IsAutomationIsolated = false;
             started = false;
+            eventPropertyProvider = null;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
