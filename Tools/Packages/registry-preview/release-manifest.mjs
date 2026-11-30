@@ -1807,13 +1807,33 @@ export default {
             "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
             "com.unity.modules.physics2d": "1.0.0",
             "com.unity.modules.tilemap": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3d0e556b-77489de79d93/"
+        },
+        "1.8.1": {
+          "asset": "com.zerogamestudio.zeroengine.pathfinding2d-1.8.1.tgz",
+          "bytes": 147851,
+          "sha256": "f339460f901a0c8dbb34301722e5e05c6d645e1909469a9c73a76a3b3bac4a5f",
+          "sha512": "sha512-qM3NSQV1CJ4C4ridQdmURahMUUl3xXK42H51tXQn780u6n/QEgwOS+xQQXYfa5mJEbpqj4IdaKLsrkYzzxQBDw==",
+          "sourceCommit": "a62bb0e64fa4cf99b31df707b3f6b993bd9f6fd7",
+          "sourceTree": "0114032becaa34b8bd42ff9fc8441263d68a2d0a",
+          "matchedSourceFiles": 97,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3d0e556b-77489de79d93/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-a62bb0e6-16b4fca1686a/",
       "metadataAsset": "com.zerogamestudio.zeroengine.pathfinding2d-registry.json",
       "tags": {
-        "latest": "1.8.0"
+        "latest": "1.8.1"
       },
       "summary": {
         "displayName": "ZeroEngine Pathfinding 2D",
@@ -2176,5 +2196,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-11-30T10:33:55Z"
+  "updatedAt": "2026-11-30T18:06:59Z"
 };
