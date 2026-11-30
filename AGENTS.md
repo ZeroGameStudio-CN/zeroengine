@@ -57,5 +57,23 @@ owns admitted versions and the release workflow.
 - Avoid broad recursive searches outside this repository.
 - For docs-only changes, verify with targeted searches for stale install
   patterns and inspect `git diff`.
-- For code changes, run the narrowest Unity EditMode, PlayMode, or package test
-  that proves the touched behavior before handoff.
+- For code changes, run the narrowest verification tier that proves the touched
+  behavior before handoff:
+  - **L0 (no Unity)**: run `python -B -m unittest discover -s Tools/Packages -p "test_*.py"`,
+    `python -B Tools/Packages/audit_packages.py --root . --output <external-report.json> --check`,
+    and pure `.NET` tests where available.
+  - **L1 (default local Unity route — single persistent DevHost)**: reuse one
+    persistent local host project (default `D:\unity\projects\ZE_DevHost`, or
+    `ZE_DEV_HOST`) managed by `python -B Tools/Packages/dev_host.py sync`. It
+    links source packages directly via `file:` and preserves warm `Library/`.
+    Switch lanes or `--package` subsets in-place; **do not create ad-hoc
+    disposable Unity projects for routine edits, tests, or Editor UI previews.**
+  - **Consumer integration (reversible)**: when verifying an unreleased change
+    inside a real consumer project (such as POB or P5), use
+    `python -B Tools/Packages/dev_host.py override --project <consumer> --package <pkg>`
+    and restore exact original pins with `dev_host.py restore --project <consumer>`
+    before handoff. Never commit temporary local `file:` pins.
+  - **L2 (cold isolation — low-frequency gate)**: reserve
+    `Tools/Packages/create_test_project.py` and `verify_release.py` for CI,
+    `package.json`/dependency-boundary verification, or formal signed releases,
+    and remove disposable outputs once finished.

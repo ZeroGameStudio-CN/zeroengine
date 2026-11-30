@@ -31,7 +31,36 @@ references against their package declarations.
 It does not prove SDK installation, Unity compilation, runtime behavior or
 consumer adoption.
 
-Create a new, disposable test project with a compatible sibling dependency closure:
+## Persistent local DevHost (daily development)
+
+Use one persistent local Unity host project (`ZE_DevHost`) for routine ZE
+compilation, EditMode/PlayMode tests and Editor UI previews instead of creating
+disposable test projects on every change:
+
+```text
+python -B Tools/Packages/dev_host.py sync --host D:/unity/projects/ZE_DevHost --lane modular --unity-version 6000.6.9f1
+python -B Tools/Packages/dev_host.py sync --package com.zerogamestudio.zeroengine.ui
+python -B Tools/Packages/dev_host.py status
+```
+
+`dev_host.py sync` links source packages directly via `file:` (no `copytree`),
+preserves warm `Library/` and `Assets/`, includes `com.unity.pipeline` for
+official Unity CLI / `unity-workspace-router` queueing, and refuses to touch
+directories without a `.ze-dev-host.json` marker.
+
+When verifying an unreleased change inside a real consumer project, temporarily
+override only the touched package(s) and restore exact pre-override bytes before
+handoff:
+
+```text
+python -B Tools/Packages/dev_host.py override --project <consumer-project> --package <package-id>
+python -B Tools/Packages/dev_host.py restore --project <consumer-project>
+```
+
+## Isolated test projects (CI and boundary gates)
+
+Create a new, disposable test project with a compatible sibling dependency closure
+only for CI, clean package-boundary verification, or release checks:
 
 ```text
 python -B Tools/Packages/create_test_project.py --destination <new-project-path> --lane modular --unity-version 6000.6.4f1 --test-framework 1.8.0
