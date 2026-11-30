@@ -10,6 +10,7 @@ namespace ZeroEngine.Formula.Editor
     [CustomEditor(typeof(FormulaAsset))]
     public sealed class FormulaAssetInspector : UnityEditor.Editor
     {
+        private const double LivePreviewInterval = 0.2;
         private const BindingFlags InstancePrivate = BindingFlags.Instance | BindingFlags.NonPublic;
         private const string OperationProperty = "<Operation>k__BackingField";
         private const string SourceProperty = "<Source>k__BackingField";
@@ -32,6 +33,10 @@ namespace ZeroEngine.Formula.Editor
         private SerializedProperty steps;
         private FormulaEvaluationReport lastReport;
         private readonly FormulaEditorPreviewState previewState = new();
+        private bool previewRequested;
+        private bool previewActive;
+        private bool useLivePreview;
+        private double nextLivePreview;
 
         private void OnEnable()
         {
@@ -56,24 +61,64 @@ namespace ZeroEngine.Formula.Editor
             DrawSteps(profile);
             serializedObject.ApplyModifiedProperties();
 
-            var previewFields = CollectPreviewInputs(profile, formula);
-            FormulaEditorGUILayout.DrawPreviewInputs(profile, previewState, previewFields);
+            // Keep report controls stable between the Layout and Repaint events.
+            if (Event.current.type == EventType.Layout)
+                RefreshPreview(profile, EditorApplication.isPlaying, EditorApplication.timeSinceStartup);
+
+            if (useLivePreview)
+                EditorGUILayout.LabelField("预览来源", "运行时数据");
+            else
+                FormulaEditorGUILayout.DrawPreviewInputs(profile, previewState, CollectPreviewInputs(profile, formula));
+
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button(FormulaEditorLabels.Evaluate))
-            {
-                FormulaEditorPreview.TryEvaluate(
-                    formula,
-                    profile,
-                    previewState.CreateContext(profile),
-                    out _,
-                    out lastReport);
-            }
+                RequestPreview();
 
             if (GUILayout.Button(FormulaEditorLabels.OpenWorkbench))
                 FormulaWorkbenchWindow.OpenWithFormula(profile, formula);
             EditorGUILayout.EndHorizontal();
 
-            FormulaEditorGUILayout.DrawReport(lastReport);
+            if (useLivePreview && previewActive && lastReport == null)
+                EditorGUILayout.HelpBox("等待可用的运行时数据。", MessageType.Info);
+            else
+                FormulaEditorGUILayout.DrawReport(lastReport);
+        }
+
+        public override bool RequiresConstantRepaint() => useLivePreview && previewActive;
+
+        internal void RequestPreview()
+        {
+            previewRequested = true;
+            Repaint();
+        }
+
+        internal FormulaEvaluationReport RefreshPreview(FormulaEditorProfile profile, bool isPlaying, double now)
+        {
+            var live = isPlaying && profile.PlayModePreview != null;
+            if (useLivePreview != live)
+            {
+                useLivePreview = live;
+                previewActive = false;
+                lastReport = null;
+            }
+
+            if (!previewRequested && !(useLivePreview && previewActive && now >= nextLivePreview))
+                return lastReport;
+
+            previewRequested = false;
+            previewActive = true;
+            var formula = (FormulaAsset)target;
+            if (useLivePreview)
+            {
+                lastReport = profile.PlayModePreview(formula);
+                nextLivePreview = now + LivePreviewInterval;
+            }
+            else
+            {
+                FormulaEditorPreview.TryEvaluate(formula, profile, previewState.CreateContext(profile), out _, out lastReport);
+            }
+
+            return lastReport;
         }
 
         internal static IReadOnlyList<FormulaPreviewFieldDescriptor> CollectPreviewInputs(

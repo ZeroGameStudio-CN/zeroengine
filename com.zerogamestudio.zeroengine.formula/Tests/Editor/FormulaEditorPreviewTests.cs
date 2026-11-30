@@ -307,6 +307,66 @@ namespace ZeroEngine.Formula.Tests.Editor
         }
 
         [Test]
+        public void InspectorPreview_FollowsPlayModeValuesAndClearsStaleReports()
+        {
+            var formula = ScriptableObject.CreateInstance<FormulaAsset>();
+            var inspector = (FormulaAssetInspector)UnityEditor.Editor.CreateEditor(formula, typeof(FormulaAssetInspector));
+            try
+            {
+                var source = FormulaValueSource.Provider("stat.current", FormulaParameter.Int("statType", 0));
+                SetFormulaAsset(formula, 0.1f, new[] { FormulaStep.Create(FormulaOperationType.Multiply, source) });
+                var profile = new FormulaEditorProfile(
+                    "live-test", "预览测试", string.Empty, string.Empty, "预览测试",
+                    new[] { new FormulaProviderDescriptor("stat.current", "当前属性", "属性", string.Empty, 10f,
+                        new[] { new FormulaParameterDescriptor("statType", "属性", FormulaEditorParameterKind.Int, true, string.Empty) }) },
+                    Array.Empty<FormulaPreviewInputDescriptor>());
+
+                var healthKey = FormulaEditorPreview.GetProviderPreviewInputKey(source.ProviderId, source.Parameters);
+                float? currentHealth = null;
+                profile.PlayModePreview = asset =>
+                {
+                    if (!currentHealth.HasValue)
+                        return null;
+                    var context = FormulaEditorPreview.CreateContext(profile,
+                        new System.Collections.Generic.Dictionary<string, float> { [healthKey] = currentHealth.Value });
+                    FormulaEditorPreview.TryEvaluate(asset, profile, context, out _, out var report);
+                    return report;
+                };
+
+                inspector.RequestPreview();
+                Assert.That(inspector.RefreshPreview(profile, false, 0).Result, Is.EqualTo(1f));
+
+                // Switch modes before clicking so the previous Edit Mode result cannot masquerade as live data.
+                Assert.That(inspector.RefreshPreview(profile, true, 1), Is.Null);
+                inspector.RequestPreview();
+                Assert.That(inspector.RefreshPreview(profile, true, 1), Is.Null);
+                Assert.That(inspector.RequiresConstantRepaint(), Is.True);
+
+                currentHealth = 50f;
+                var full = inspector.RefreshPreview(profile, true, 2);
+                Assert.That(full.Steps.Single().StepValue, Is.EqualTo(50f));
+                Assert.That(full.Result, Is.EqualTo(5f));
+
+                currentHealth = 23f;
+                var damaged = inspector.RefreshPreview(profile, true, 3);
+                Assert.That(damaged.Steps.Single().StepValue, Is.EqualTo(23f));
+                Assert.That(damaged.Result, Is.EqualTo(2.3f).Within(0.001f));
+
+                currentHealth = null;
+                Assert.That(inspector.RefreshPreview(profile, true, 4), Is.Null);
+                Assert.That(inspector.RefreshPreview(profile, false, 5), Is.Null);
+                Assert.That(inspector.RequiresConstantRepaint(), Is.False);
+                inspector.RequestPreview();
+                Assert.That(inspector.RefreshPreview(profile, false, 6).Result, Is.EqualTo(1f));
+            }
+            finally
+            {
+                UnityObject.DestroyImmediate(inspector);
+                UnityObject.DestroyImmediate(formula);
+            }
+        }
+
+        [Test]
         public void TryEvaluate_WithRandomInteger_IsDeterministicAcrossTopLevelPreviews()
         {
             var formula = ScriptableObject.CreateInstance<FormulaAsset>();

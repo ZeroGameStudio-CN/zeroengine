@@ -162,6 +162,11 @@ These APIs are editor-only and do not change runtime formula evaluation.
 
 ## Debugging Workflows
 
+Profiles can set `PlayModePreview` to evaluate the Inspector with live game data.
+After the first preview, the Inspector refreshes while Play Mode is active.
+Return `null` until the runtime context is ready. Enter sample values in the
+Edit Mode Inspector or compare scenarios in the Workbench.
+
 Formula preview debugging can be automated with:
 
 - `FormulaPreviewCase` for named sets of preview input values
