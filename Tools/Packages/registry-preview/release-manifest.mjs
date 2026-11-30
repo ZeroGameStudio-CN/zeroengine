@@ -233,13 +233,31 @@ export default {
           "signingOrganizationId": "16767998560366",
           "dependencies": {
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-ba395dfd-d76ec8880e2c/"
+        },
+        "0.2.4": {
+          "asset": "com.zerogamestudio.zeroengine.ai-support-0.2.4.tgz",
+          "bytes": 27421,
+          "sha256": "50a3c1cfd654318e66c4e7623618ffbf9714c8229524d0f5eab8a7b2196a0d5e",
+          "sha512": "sha512-QK8gdVGt27naD7HM9fNrVxr+O45R0ZbXSYa+t1W0gYxEMa3DshjvX/rBG7EiOOCMHc92Yzr2d73K0XHFLVZ+sw==",
+          "sourceCommit": "2b4938374ec71dda10e89ad7373cac616ed07d64",
+          "sourceTree": "a23ea5a80f560f613f9e46e3baa320ab1047129b",
+          "matchedSourceFiles": 14,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-ba395dfd-d76ec8880e2c/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2b493837-e541ceb59c3c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ai-support-registry.json",
       "tags": {
-        "latest": "0.2.1"
+        "latest": "0.2.4"
       },
       "summary": {
         "displayName": "ZeroEngine Agent",
@@ -2158,5 +2176,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-11-30T09:18:16Z"
+  "updatedAt": "2026-11-30T10:33:55Z"
 };
