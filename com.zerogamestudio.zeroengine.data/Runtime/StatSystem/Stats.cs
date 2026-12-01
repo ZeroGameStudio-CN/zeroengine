@@ -13,6 +13,18 @@ namespace ZeroEngine.StatSystem
         private readonly Dictionary<StatType, Stat> _stats = new();
         private readonly Dictionary<StatId, Stat> _statsById = new();
 
+        /// <summary>Installs a scoped lock on an existing current-value stat.</summary>
+        public IDisposable LockCurrent(string id, float value, bool allowZero) =>
+            GetStat<CurrentStat>(new StatId(id))?.GetValueRules().LockCurrent(value, allowZero);
+
+        public IDisposable RedirectGain(string from, string to, bool maximum, float ratio)
+        {
+            var source = GetStat<CurrentStat>(new StatId(from));
+            var target = GetStat<CurrentStat>(new StatId(to));
+            return source == null || target == null || ReferenceEquals(source, target) ? null :
+                source.GetValueRules().RedirectGainTo(target.GetValueRules(), maximum, ratio);
+        }
+
         /// <summary>
         /// 获取指定类型的属性
         /// </summary>

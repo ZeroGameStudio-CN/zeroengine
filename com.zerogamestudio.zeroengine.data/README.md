@@ -1,10 +1,17 @@
 # ZeroEngine.Data
 
-属性和 Buff 的通用运行时包。当前整合候选版本为 2.3.0，保留 StatId、StatBlock 与存档合同，并加入可耗尽 Buff 的发放状态；存在观察者时仍逐层通知。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence，消费者需使用同一验证提交的包组合。候选尚未发布。
+属性和 Buff 的通用运行时包。2.4.0 候选增加可按来源释放的属性规则，沿用 StatId、StatBlock、Buff 发放状态和存档合同。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence。
 
 `RepeatedModifiers<T>` 保留 POB 已采用的只读 `ICollection<T>` 和稳定模板块复制合同。`StatSortLayoutCache<TModifier,TSource,TAdapter>` 只复用逐项引用和 Order 完全一致的排序排列，不缓存数值；首次排序使用当前运行时的真实 `List.Sort`。它有条目和引用槽上限，非线程安全，宿主须在世界或会话边界调用 `Clear()`。原 `StatKernel.Sort` 比较器入口不变。
 
 ## 属性合同
+
+2.4.0 增加按来源释放的当前值锁定与增益转移。对已经注册的 CurrentStat 调用
+`stats.LockCurrent("actor.hp", 1, allowZero: true)` 或
+`stats.RedirectGain("actor.hp", "actor.energy", maximum: false, ratio: 1)`，保存并在效果结束时释放返回的 IDisposable。
+当前回复采用截断前的请求量，绝对设值只应用锁定。上限模式使用来源属性自身的修正顺序、基数和增量，保留注册前的加成。
+移除原修正器时撤销对应容量。目标沿用已配置的取值范围，当前值只在容量不足时下调。同一来源属性、同一通道的首条生效路线接收增益，转换后的授予不再转移。
+宿主可组合无引擎依赖的 `StatValueRules` 与 `StatModifierBaseline<T>`，继续使用自己的取整、存档和事件逻辑。
 
 - `StatId` 提供稳定标识、比较、散列和 Unity 序列化。
 - `Stat`、`CurrentStat` 和 `StatModifier` 处理数值、当前量、修正器及约束。

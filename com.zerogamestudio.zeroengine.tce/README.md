@@ -18,6 +18,15 @@ Game-specific projects should connect to the package through adapter assemblies.
 
 This package is synchronous. Delayed trigger scheduling belongs in a project scheduler adapter after the owning game can route callbacks through its gameplay clock.
 
+## Scoped stat effects
+
+Version 0.4.0 adds **Lock Current Stat** and **Redirect Stat Gain**. A recipient exposes
+`ITceStatRuleTarget` on its actor or native object. With ZeroEngine.Data 2.4.0, construct the
+actor's binding with `new TceStatRuleBinding(stats.LockCurrent, stats.RedirectGain)` and call
+`EndLifetime()` when the recipient despawns. Each effect installs once per recipient and releases
+its own lease on uninstall. Configure separate redirects for current recovery and maximum bonuses.
+Stat IDs and resource-specific rules belong to the actor adapter.
+
 ## Install
 
 Use the package through Unity Package Manager as a package under:

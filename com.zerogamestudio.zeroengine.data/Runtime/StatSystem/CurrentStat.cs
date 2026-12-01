@@ -26,6 +26,36 @@ namespace ZeroEngine.StatSystem
         private float _currentValue;
 
         private bool _roundValues = true;
+        [NonSerialized] private StatValueRules valueRules;
+
+        public StatValueRules GetValueRules() => valueRules ??= new StatValueRules(
+            ReadRawMaximum, CaptureMaximum, RefreshRuleValue, grant => SetCurrent(_currentValue + grant));
+
+        private float ReadRawMaximum()
+        {
+            if (_isDirty) ForceRecalculate();
+            return _cachedValue;
+        }
+
+        private Func<float> CaptureMaximum()
+        {
+            // Native grouped multiplicative modifiers store the factor (1.5 means +50%).
+            var baseline = new StatModifierBaseline<StatModifier>(_modifiers,
+                modifier => modifier.GetValue() > (modifier.ModType == StatModType.PercentMult ? 1f : 0f));
+            return () => EvaluateModifiers(baseline.Select(_modifiers));
+        }
+
+        private void RefreshRuleValue()
+        {
+            PublishEffectiveValue(MaxValue);
+            float before = _currentValue;
+            SetCurrent(_currentValue);
+            if (before == _currentValue) OnValueChange?.Invoke(_currentValue, MaxValue);
+        }
+
+        protected override float ProjectValue(float raw) => valueRules == null ? raw :
+            StatCurrentValue.Clamp(valueRules.EffectiveMaximum(raw), MinValue, base.MaxValue);
+        protected override void RefreshProjection() => valueRules?.ModifiersChanged();
 
         /// <summary>
         /// 当前值变化时触发 (currentValue, maxValue)
@@ -55,7 +85,7 @@ namespace ZeroEngine.StatSystem
         /// <summary>
         /// 最大值（浮点，来自 Stat.Value）
         /// </summary>
-        public new float MaxValue => base.Value;
+        public new float MaxValue => Value;
 
         /// <summary>
         /// 当前值百分比 (0-1)
@@ -80,9 +110,11 @@ namespace ZeroEngine.StatSystem
         public void InitCurrent(float maxValue, float currentValue = -1, bool round = true)
         {
             BaseValue = maxValue;
-            _currentValue = currentValue < 0 ? maxValue : Mathf.Clamp(currentValue, 0, maxValue);
             _roundValues = round;
             NotifyModifiersChanged();
+            float initial = currentValue < 0 ? maxValue : Mathf.Clamp(currentValue, 0, maxValue);
+            if (valueRules?.IsActive == true) SetCurrent(initial);
+            else _currentValue = initial;
         }
 
         /// <summary>
@@ -91,7 +123,7 @@ namespace ZeroEngine.StatSystem
         public void SetCurrent(float value)
         {
             float oldValue = _currentValue;
-            _currentValue = Mathf.Clamp(value, 0, MaxValue);
+            _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(value) ?? value, 0, MaxValue);
 
             if (Math.Abs(oldValue - _currentValue) > 0.0001f)
             {
@@ -109,7 +141,14 @@ namespace ZeroEngine.StatSystem
         /// </summary>
         public void IncreaseCurrent(float delta)
         {
+            if (valueRules?.TryRedirectGain(delta) == true) return;
             SetCurrent(_currentValue + delta);
+        }
+
+        public override void AddModifier(StatModifier modifier)
+        {
+            base.AddModifier(modifier);
+            if (valueRules?.HasMaximumRedirect == true) _ = MaxValue;
         }
 
         /// <summary>
@@ -127,6 +166,7 @@ namespace ZeroEngine.StatSystem
 
             _currentValue = StatCurrentValue.AdjustLegacyMaximum(
                 _currentValue, oldMax, newMax, increaseType == IncreaseType.Percent);
+            if (valueRules != null) _currentValue = Mathf.Clamp(valueRules.ResolveCurrent(_currentValue), 0, newMax);
             OnValueChange?.Invoke(_currentValue, newMax);
         }
 
@@ -141,7 +181,7 @@ namespace ZeroEngine.StatSystem
             if (removed)
             {
                 float newMax = MaxValue;
-                _currentValue = Mathf.Clamp(_currentValue, 0, newMax);
+                _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(_currentValue) ?? _currentValue, 0, newMax);
                 OnValueChange?.Invoke(_currentValue, newMax);
             }
 
@@ -151,8 +191,16 @@ namespace ZeroEngine.StatSystem
         /// <summary>
         /// 恢复到满值
         /// </summary>
+        public override void RemoveAllModifiersFromSource(object source)
+        {
+            base.RemoveAllModifiersFromSource(source);
+            if (valueRules?.IsActive != true) return;
+            RefreshRuleValue();
+        }
+
         public void RestoreToFull()
         {
+            if (valueRules?.TryRedirectGain(MaxValue) == true) return;
             SetCurrent(MaxValue);
         }
 

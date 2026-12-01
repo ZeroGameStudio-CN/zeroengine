@@ -140,6 +140,7 @@ namespace ZeroEngine.StatSystem
 
         protected bool _isDirty = true;
         protected float _cachedValue;
+        private float lastPublishedValue;
 
         protected readonly List<StatModifier> _modifiers = new List<StatModifier>();
 
@@ -162,18 +163,9 @@ namespace ZeroEngine.StatSystem
             {
                 if (_isDirty)
                 {
-                    float oldValue = _cachedValue;
-                    _cachedValue = CalculateFinalValue();
-                    calculationVersion.RecordCalculation();
-                    _isDirty = false;
-
-                    // Fire event if value actually changed
-                    if (Math.Abs(oldValue - _cachedValue) > 0.0001f)
-                    {
-                        OnValueChanged?.Invoke(new StatChangedEventArgs(oldValue, _cachedValue));
-                    }
+                    ForceRecalculate();
                 }
-                return _cachedValue;
+                return ProjectValue(_cachedValue);
             }
         }
 
@@ -213,15 +205,21 @@ namespace ZeroEngine.StatSystem
         /// </summary>
         public void ForceRecalculate()
         {
-            float oldValue = _cachedValue;
             _cachedValue = CalculateFinalValue();
             calculationVersion.RecordCalculation();
             _isDirty = false;
+            RefreshProjection();
+            PublishEffectiveValue(ProjectValue(_cachedValue));
+        }
 
-            if (Math.Abs(oldValue - _cachedValue) > 0.0001f)
-            {
-                OnValueChanged?.Invoke(new StatChangedEventArgs(oldValue, _cachedValue));
-            }
+        protected virtual float ProjectValue(float raw) => raw;
+        protected virtual void RefreshProjection() { }
+
+        protected void PublishEffectiveValue(float value)
+        {
+            float old = lastPublishedValue;
+            lastPublishedValue = value;
+            if (Math.Abs(old - value) > 0.0001f) OnValueChanged?.Invoke(new StatChangedEventArgs(old, value));
         }
 
         /// <summary>
@@ -291,10 +289,12 @@ namespace ZeroEngine.StatSystem
             return 0;
         }
 
-        protected virtual float CalculateFinalValue()
+        protected virtual float CalculateFinalValue() => EvaluateModifiers(_modifiers);
+
+        protected float EvaluateModifiers(IReadOnlyList<StatModifier> modifiers)
         {
             return StatKernel<StatModifier, object, ModifierAdapter>.EvaluateGrouped(
-                BaseValue, _modifiers, MinValue, MaxValue);
+                BaseValue, modifiers, MinValue, MaxValue);
         }
     }
 }
