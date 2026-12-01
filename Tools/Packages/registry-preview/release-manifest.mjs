@@ -2098,18 +2098,38 @@ export default {
             "com.unity.render-pipelines.universal": "17.6.0",
             "com.zerogamestudio.zeroengine.render": "0.6.0",
             "com.unity.modules.terrain": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-9f8dba9d-4b077b309c67/"
+        },
+        "0.4.6": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-0.4.6.tgz",
+          "bytes": 145066,
+          "sha256": "ca58a6bd775b81b1c33f4e734a0c35e0a35c53bd53a66c0d5d8c93ceb80d495e",
+          "sha512": "sha512-VCmDNzfsHNpHfGcM9HVKheqSeA5L30twixCQPum7GGQ3PAQLpY12Z6qDW7rWeusnGyyI0byWEa2TF7XZr1Yjuw==",
+          "sourceCommit": "94f20ca53e7f08f47e2d6bf120e3a8e60957c434",
+          "sourceTree": "45fd8e9326c37ea831e29c427c825bb10226dbe3",
+          "matchedSourceFiles": 124,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "0.6.0",
+            "com.unity.modules.terrain": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-9f8dba9d-4b077b309c67/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-94f20ca5-5255a1d80274/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "tags": {
-        "latest": "0.4.5",
+        "latest": "0.4.6",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "summary": {
         "displayName": "ZeroEngine Render URP",
-        "description": "URP actor lighting, body visuals, portable footstep shapes and weather-aware ground material adapters.",
+        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes and weather-aware ground material adapters.",
         "unity": "6000.6"
       }
     },
@@ -2196,5 +2216,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-11-30T18:06:59Z"
+  "updatedAt": "2026-12-01T10:25:00Z"
 };
