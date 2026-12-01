@@ -2214,7 +2214,37 @@ export default {
         "description": "Presentation-only visual snapshot, afterimage, and soul ghost effects for ZeroEngine TCE.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.leaderboards": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.leaderboards-0.1.0.tgz",
+          "bytes": 19457,
+          "sha256": "acf780a281df2a5f3c0d774fb709fbbfa4f860470c1b8e589774456538d3aaac",
+          "sha512": "sha512-lnEa0SqtxCKgQyRtHth7lUXbSyjZ+OWbfajZar3XJr1WVC1xCSM3CfAZQepr3hm2pGdGjKhfhdzi2hBhNCxSnw==",
+          "sourceCommit": "b3f9cd4cbf6687060664e5386d34c71f4daff5eb",
+          "sourceTree": "26ffd1f020f9027b2fe6829c3dfd3657825eaa01",
+          "matchedSourceFiles": 33,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {}
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b3f9cd4c-1152414fc115/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.leaderboards-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Leaderboards",
+        "description": "Platform-neutral leaderboard queries and score submission with an optional Steamworks.NET adapter.",
+        "unity": "6000.6",
+        "unityRelease": "0f1"
+      }
     }
   },
-  "updatedAt": "2026-12-01T10:25:00Z"
+  "updatedAt": "2026-12-01T12:24:01Z"
 };
