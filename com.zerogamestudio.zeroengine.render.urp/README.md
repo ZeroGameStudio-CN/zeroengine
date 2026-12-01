@@ -262,3 +262,13 @@ It also preserves `faafbd1f`'s thin rear and opposed-light contours, including t
 The adopted `e54a5509` correction excludes occluded native lights from each art cell's directional style mix, preserving the visible light's contour and transition.
 
 The 0.4.4 adapter consumes ZeroEngine.Render 0.5.0 from the same pinned Git commit; the surface-attachment extraction adds no URP-specific behavior.
+
+## Character highlight guard
+
+Version `0.4.6` adds `CharacterHighlightGuardRendererFeature`, `CharacterHighlightGuardRegistry`, `CharacterHighlightGuardBinding`, and the bundled resource shader `Runtime/Resources/ZeroEngine/CharacterHighlightGuard.shader` (`Hidden/ZeroEngine/CharacterHighlightGuard`).
+
+1. Add `CharacterHighlightGuardRendererFeature` to each URP Renderer used by game cameras, after `SpriteRimRendererFeature` (`AfterRenderingOpaques + 1`) and before any post-process WorldUI `RenderObjects` feature (`AfterRenderingPostProcessing`).
+2. Enroll actor renderers explicitly via `CharacterHighlightGuardRegistry.Register(renderer)` / `Unregister(renderer)` or attach `CharacterHighlightGuardBinding.Bind(renderer)`.
+3. By default, all opaque/alpha-tested submeshes (`renderQueue <= RenderQueue.GeometryLast`) on registered renderers are guarded. To restrict guarding to specific shader families, configure `supportedShaderNames` on the feature or call `CharacterHighlightGuardRegistry.SetSupportedShaderNames(...)`.
+
+The feature gates activation on active Bloom intensity (`minBloomIntensity` to `fullBloomIntensity`, defaulting to `1.5`–`3.0`), softly compresses neutral/white highlight peaks before Bloom while preserving chromatic glows and room neon Bloom, and optionally restores the subtracted brightness after PostProcessing with URP `PaniniProjection` and `LensDistortion` backward UV alignment. When restore is requested on unsupported hardware (missing `R16G16B16A16_SFloat` render/sample/linear support, `< 2` MRTs, or MSAA `> 1`), Guard and Restore skip as a pair to avoid dimming actors. Restore operates as a high-fidelity linear approximation after UberPost; transparent overlays drawn after opaque capture are not tracked in the pre-Bloom delta buffer. Run `ZeroEngine.Render.Tests.CharacterHighlightGuardTests` in `ZE_DevHost` to verify parameters, capability gating, shader allowlisting, generation-safe re-registration, and resource loading.
