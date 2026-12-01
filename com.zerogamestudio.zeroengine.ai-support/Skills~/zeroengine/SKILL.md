@@ -38,12 +38,18 @@ Observe the original asynchronous request; do not launch a competing Editor.
 - Develop ZE packages in the single canonical ZeroEngine repository and run
   routine compilation, EditMode/PlayMode tests, and Editor UI checks in the
   **one persistent local `ZE_DevHost`** (warm `Library/`, direct `file:` links
-  to source packages, switchable lanes/packages in-place):
+  to source packages, serialized across runs; pass `--rebind` only when an idle
+  host switches worktrees, or use a distinct persistent `--host` for parallel
+  worktrees):
   - `python -B Tools/Packages/dev_host.py sync` (or `--package <pkg-id>`)
   - `python -B Tools/Packages/dev_host.py status`
 - When an unreleased ZE change must be verified inside this consumer project,
-  temporarily link only the touched package(s) and restore exact original pins
-  before handoff (never commit local `file:` pins or clone the consumer project):
+  run `dev_host.py` from the intended ZE checkout while Editor/UPM is idle,
+  temporarily link the touched package(s) and any required unreleased siblings,
+  and restore exact original manifest, lock and generated guidance before
+  handoff (never commit temporary source-directory `file:` overrides or clone
+  the consumer project; signed `file:ZEArchives/...` pins remain required for
+  signed-archive projects):
   - `python -B Tools/Packages/dev_host.py override --project <this-project> --package <pkg-id>`
   - `python -B Tools/Packages/dev_host.py restore --project <this-project>`
 - Reserve disposable cold projects (`create_test_project.py`, `verify_release.py`)

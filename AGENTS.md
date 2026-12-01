@@ -68,11 +68,18 @@ owns admitted versions and the release workflow.
     links source packages directly via `file:` and preserves warm `Library/`.
     Switch lanes or `--package` subsets in-place; **do not create ad-hoc
     disposable Unity projects for routine edits, tests, or Editor UI previews.**
+    Serialize runs on a shared `ZE_DevHost` (pass `--rebind` only when an idle
+    host switches worktrees, or use a distinct persistent `--host` for parallel
+    worktrees).
   - **Consumer integration (reversible)**: when verifying an unreleased change
-    inside a real consumer project (such as POB or P5), use
+    inside a real consumer project (such as POB or P5), run `dev_host.py` from
+    the intended ZE checkout while the consumer Editor/UPM is idle, listing all
+    touched packages and required unreleased siblings:
     `python -B Tools/Packages/dev_host.py override --project <consumer> --package <pkg>`
-    and restore exact original pins with `dev_host.py restore --project <consumer>`
-    before handoff. Never commit temporary local `file:` pins.
+    and restore exact original pins (`manifest.json` + `packages-lock.json`)
+    with `dev_host.py restore --project <consumer>` before handoff. Never commit
+    temporary source-directory `file:` overrides (distinct from required signed
+    `file:ZEArchives/...` pins).
   - **L2 (cold isolation — low-frequency gate)**: reserve
     `Tools/Packages/create_test_project.py` and `verify_release.py` for CI,
     `package.json`/dependency-boundary verification, or formal signed releases,
