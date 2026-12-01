@@ -1,6 +1,8 @@
 # ZeroEngine.Data
 
-属性和 Buff 的通用运行时包。2.4.0 候选增加可按来源释放的属性规则，沿用 StatId、StatBlock、Buff 发放状态和存档合同。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence。
+属性和 Buff 的通用运行时包。2.4.0 增加可按来源释放的属性规则，沿用 StatId、StatBlock、Buff 发放状态和存档合同。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence。
+
+在全新的 Unity 6000.6 项目中，UPM 会一并安装 Unity 的 NUnit 2.1.0，供当前签名 Formula 依赖的 Editor 测试程序集编译。
 
 `RepeatedModifiers<T>` 保留 POB 已采用的只读 `ICollection<T>` 和稳定模板块复制合同。`StatSortLayoutCache<TModifier,TSource,TAdapter>` 只复用逐项引用和 Order 完全一致的排序排列，不缓存数值；首次排序使用当前运行时的真实 `List.Sort`。它有条目和引用槽上限，非线程安全，宿主须在世界或会话边界调用 `Clear()`。原 `StatKernel.Sort` 比较器入口不变。
 
