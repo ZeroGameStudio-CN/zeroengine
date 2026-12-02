@@ -1132,13 +1132,34 @@ export default {
             "com.zerogamestudio.zeroengine.formula": "0.6.2-ze-pob.create-menus.1",
             "com.zerogamestudio.zeroengine.persistence": "2.1.4-ze-pob.create-menus.1",
             "com.unity.ext.nunit": "2.1.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-153bf98a-145da433c81b/"
+        },
+        "2.4.1": {
+          "asset": "com.zerogamestudio.zeroengine.data-2.4.1.tgz",
+          "bytes": 55759,
+          "sha256": "13a5170efbc8d4f149b59dd11c2246c5391fc90d2eadff57f1ffdddf9328b1dc",
+          "sha512": "sha512-ac4uzTE+4sjkNypOq31hH/YfhBUXqHY6rAj9TrQJsJ6PjhwsZSKhb2YcKhax9MwmWV1FQQ2Hiw6CTBh1sI2Hpg==",
+          "sourceCommit": "06e2a4deccda82fa7714e0bbc33e310300993eb2",
+          "sourceTree": "09293909f678734e03ae693e59a0d4010fdd00e9",
+          "matchedSourceFiles": 85,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.zerogamestudio.zeroengine.formula": "0.6.2-ze-pob.create-menus.1",
+            "com.zerogamestudio.zeroengine.persistence": "2.1.4-ze-pob.create-menus.1",
+            "com.unity.ext.nunit": "2.1.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-153bf98a-145da433c81b/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-06e2a4de-b9649be907b2/",
       "metadataAsset": "com.zerogamestudio.zeroengine.data-registry.json",
       "tags": {
-        "latest": "2.4.0",
+        "latest": "2.4.1",
         "preview": "2.3.2-ze-pob.create-menus.1"
       },
       "summary": {
@@ -2285,5 +2306,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-01T12:42:44Z"
+  "updatedAt": "2026-12-02T05:37:04Z"
 };

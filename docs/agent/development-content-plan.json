@@ -749,16 +749,16 @@
       "availability": "Released",
       "responsibleChat": "01a23083-c2fe-7992-9026-fe45147dc65e",
       "chatUrl": "thread://01a23083-c2fe-7992-9026-fe45147dc65e?hostId=local",
-      "nextAction": "消费者可采用已签名 Data 2.4.0 与 TCE 0.4.0。",
+      "nextAction": "消费者可采用已签名 Data 2.4.1 与 TCE 0.4.0。",
       "entrance": "ZE TCE 图的 Lock Current Stat 与 Redirect Stat Gain，可通过 ITceStatRuleTarget 连接角色属性。",
       "resourcePath": "com.zerogamestudio.zeroengine.tce/Runtime/Components/StatRuleEffects.cs",
-      "revision": "Data 2.4.0 和 TCE 0.4.0 已签名发布。支持允许归零的当前值锁定、回复与新增上限转移、按来源撤销和目标属性限值。",
-      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-153bf98a-145da433c81b",
-      "sourceCommit": "153bf98a5f51e5090b69f18a149f80acc4550d63",
+      "revision": "Data 2.4.1 已签名发布。首次转移上限使用当前属性边界，两个目标的容量先更新再发出变化事件。",
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-06e2a4de-b9649be907b2",
+      "sourceCommit": "06e2a4deccda82fa7714e0bbc33e310300993eb2",
       "verificationEvidence": [
         "com.zerogamestudio.zeroengine.data/Tests/Editor/StatValueRuleTests.cs",
         "com.zerogamestudio.zeroengine.tce/Tests/Editor/StatRuleEffectTests.cs",
-        "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-153bf98a-145da433c81b"
+        "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-06e2a4de-b9649be907b2"
       ]
     }
   ]
