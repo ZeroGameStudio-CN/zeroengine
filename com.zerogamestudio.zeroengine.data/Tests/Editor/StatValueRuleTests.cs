@@ -6,6 +6,32 @@ namespace ZeroEngine.Data.Tests
     public sealed class StatValueRuleTests
     {
         [Test]
+        public void MaximumRoute_UsesCurrentBoundsForBothSidesOfTheComparison()
+        {
+            var health = new CurrentStat(100);
+            var energy = new CurrentStat(50);
+            health.AddModifier(new StatModifier(20, StatModType.Flat));
+            Assert.That(health.MaxValue, Is.EqualTo(120));
+            ((Stat)health).MaxValue = 110;
+            using var route = health.GetValueRules().RedirectGainTo(energy.GetValueRules(), true, 1);
+            Assert.That((health.MaxValue, energy.MaxValue), Is.EqualTo((110f, 50f)));
+        }
+
+        [Test]
+        public void MaximumRoute_PublishesBothTargetsBeforeRunningEitherCallback()
+        {
+            var health = new CurrentStat(100);
+            var first = new CurrentStat(50);
+            var second = new CurrentStat(50);
+            using var original = health.GetValueRules().RedirectGainTo(first.GetValueRules(), true, 1);
+            using var next = health.GetValueRules().RedirectGainTo(second.GetValueRules(), true, 1);
+            health.AddModifier(new StatModifier(20, StatModType.Flat));
+            first.OnValueChange += (_, _) => second.IncreaseCurrent(20);
+            original.Dispose();
+            Assert.That((first.MaxValue, second.MaxValue, second.CurrentValue), Is.EqualTo((50f, 70f, 70f)));
+        }
+
+        [Test]
         public void PinsAndCurrentRedirects_RespectDepletionAndUnclippedGain()
         {
             var stats = new Stats();
