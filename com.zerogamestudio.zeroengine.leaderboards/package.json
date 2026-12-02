@@ -5,7 +5,9 @@
   "description": "Platform-neutral leaderboard queries, curated read-only public catalogs, and optional Unity/Steamworks.NET adapters.",
   "unity": "6000.6",
   "unityRelease": "0f1",
-  "dependencies": {},
+  "dependencies": {
+    "com.unity.modules.unitywebrequest": "1.0.0"
+  },
   "keywords": [
     "zeroengine",
     "leaderboards",
