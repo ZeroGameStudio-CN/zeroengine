@@ -2290,21 +2290,39 @@ export default {
           "packageJsonReformatted": false,
           "omittedGitIgnore": [],
           "signingOrganizationId": "16767998560366",
-          "dependencies": {}
+          "dependencies": {},
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b3f9cd4c-1152414fc115/"
+        },
+        "0.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.leaderboards-0.2.0.tgz",
+          "bytes": 46087,
+          "sha256": "9847cad5794af0a117dcb696dfa26b84d4ef6bdb73e239ac02120d541f55f392",
+          "sha512": "sha512-RpOAi7P++wuDkPEPEVDsnN27sZInROSkWEg9sBzmgjlSYb6+98zGfKd+4R/Tq9miljGJTkRXm3MXPRI8Z3v5rw==",
+          "sourceCommit": "c3284bb0db0576002426d9368ecb46156747cf32",
+          "sourceTree": "198832d242c4ebe4fc2f035c23671870f6113e26",
+          "matchedSourceFiles": 61,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.unitywebrequest": "1.0.0"
+          }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b3f9cd4c-1152414fc115/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-c3284bb0-7523a59db980/",
       "metadataAsset": "com.zerogamestudio.zeroengine.leaderboards-registry.json",
       "tags": {
-        "latest": "0.1.0"
+        "latest": "0.2.0"
       },
       "summary": {
         "displayName": "ZeroEngine Leaderboards",
-        "description": "Platform-neutral leaderboard queries and score submission with an optional Steamworks.NET adapter.",
+        "description": "Platform-neutral leaderboard queries, curated read-only public catalogs, and optional Unity/Steamworks.NET adapters.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
     }
   },
-  "updatedAt": "2026-12-02T05:37:04Z"
+  "updatedAt": "2026-12-02T08:38:01Z"
 };
