@@ -39,6 +39,8 @@ namespace ZeroEngine.StatSystem
 
         private Func<float> CaptureMaximum()
         {
+            // Compare the full and retained modifier sets using the same current scalar limits.
+            NotifyModifiersChanged();
             // Native grouped multiplicative modifiers store the factor (1.5 means +50%).
             var baseline = new StatModifierBaseline<StatModifier>(_modifiers,
                 modifier => modifier.GetValue() > (modifier.ModType == StatModType.PercentMult ? 1f : 0f));

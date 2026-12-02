@@ -81,8 +81,11 @@ namespace ZeroEngine.StatSystem.Core
                 route.Target.incoming.Remove(route);
                 var next = routes.Count == 0 ? null : routes[0];
                 if (next != null) SetContribution(next, divertedMaximum);
-                route.Target.UpdateReceivedMaximum();
-                if (next != null && !ReferenceEquals(next.Target, route.Target)) next.Target.UpdateReceivedMaximum();
+                bool previousChanged = route.Target.UpdateReceivedMaximum();
+                bool nextChanged = next != null && !ReferenceEquals(next.Target, route.Target)
+                    && next.Target.UpdateReceivedMaximum();
+                if (previousChanged) route.Target.refreshCurrent();
+                if (nextChanged) next.Target.refreshCurrent();
                 refreshCurrent();
             });
             if (maximum && routes.Count == 1)
@@ -124,7 +127,7 @@ namespace ZeroEngine.StatSystem.Core
             divertedMaximum = diverted;
             var route = maxima[0];
             SetContribution(route, diverted);
-            route.Target.UpdateReceivedMaximum();
+            if (route.Target.UpdateReceivedMaximum()) route.Target.refreshCurrent();
         }
 
         private static void SetContribution(Route route, double amount)
@@ -133,14 +136,14 @@ namespace ZeroEngine.StatSystem.Core
             if (!route.Target.incoming.Contains(route)) route.Target.incoming.Add(route);
         }
 
-        private void UpdateReceivedMaximum()
+        private bool UpdateReceivedMaximum()
         {
             double sum = 0;
             foreach (var route in incoming) sum += route.Amount;
             float value = (float)Math.Min(sum, float.MaxValue);
-            if (receivedMaximum == value) return;
+            if (receivedMaximum == value) return false;
             receivedMaximum = value;
-            refreshCurrent();
+            return true;
         }
 
         private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

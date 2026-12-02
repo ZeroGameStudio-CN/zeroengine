@@ -8,6 +8,8 @@
 
 ## 属性合同
 
+2.4.1 在切换上限转移目标时先更新两边的有效容量，再通知监听器。首次安装规则时，原有修正和当前边界使用同一轮计算。
+
 2.4.0 增加按来源释放的当前值锁定与增益转移。对已经注册的 CurrentStat 调用
 `stats.LockCurrent("actor.hp", 1, allowZero: true)` 或
 `stats.RedirectGain("actor.hp", "actor.energy", maximum: false, ratio: 1)`，保存并在效果结束时释放返回的 IDisposable。
