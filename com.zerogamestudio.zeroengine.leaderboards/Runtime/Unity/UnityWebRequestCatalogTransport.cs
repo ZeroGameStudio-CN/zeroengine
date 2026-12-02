@@ -1,0 +1,384 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using UnityEngine;
+using UnityEngine.Networking;
+using ZeroEngine.Leaderboards.Catalog;
+
+namespace ZeroEngine.Leaderboards.Unity
+{
+    public static class UnityCatalogDefaults
+    {
+        public static string GetCacheDirectory(string subfolder = "LeaderboardCatalog")
+        {
+            if (string.IsNullOrWhiteSpace(subfolder))
+                throw new ArgumentException("Cache subfolder is required.", nameof(subfolder));
+            return Path.Combine(Application.persistentDataPath, subfolder);
+        }
+    }
+
+    /// <summary>
+    /// Unauthenticated, streaming-bounded UnityWebRequest catalog transport with strict Unity main-thread
+    /// ownership, single completion gate, single-owner native disposal, and reload/exit teardown.
+    /// </summary>
+    public sealed class UnityWebRequestCatalogTransport : ILeaderboardCatalogTransport, IDisposable
+    {
+        public const int DefaultTimeoutSeconds = 6;
+        public const int MinTimeoutSeconds = 1;
+        public const int MaxTimeoutSeconds = 30;
+
+        private readonly string endpoint;
+        private readonly int timeoutSeconds;
+        private readonly int maxResponseBytes;
+        private readonly CancellationToken transportLifetime;
+        private int disposed;
+
+        public UnityWebRequestCatalogTransport(
+            string endpoint,
+            int timeoutSeconds = DefaultTimeoutSeconds,
+            int maxResponseBytes = LeaderboardCatalogValidator.MaxCatalogBytes,
+            CancellationToken transportLifetime = default)
+        {
+            this.endpoint = LeaderboardCatalogValidator.NormalizeHttpsEndpoint(endpoint);
+            if (string.IsNullOrEmpty(this.endpoint))
+                throw new ArgumentException("Endpoint must be a valid https:// URL without userinfo, query, or fragment.", nameof(endpoint));
+            if (timeoutSeconds < MinTimeoutSeconds || timeoutSeconds > MaxTimeoutSeconds)
+                throw new ArgumentOutOfRangeException(nameof(timeoutSeconds), $"Timeout must be in [{MinTimeoutSeconds}, {MaxTimeoutSeconds}] seconds.");
+            if (maxResponseBytes < 512 || maxResponseBytes > LeaderboardCatalogValidator.MaxCatalogBytes)
+                throw new ArgumentOutOfRangeException(nameof(maxResponseBytes), $"MaxResponseBytes must be in [512, {LeaderboardCatalogValidator.MaxCatalogBytes}].");
+            this.timeoutSeconds = timeoutSeconds;
+            this.maxResponseBytes = maxResponseBytes;
+            this.transportLifetime = transportLifetime;
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref disposed, 1);
+        }
+
+        public Task<LeaderboardCatalogFetchResult> FetchCatalogAsync(
+            string channel,
+            string etag,
+            CancellationToken cancellationToken = default)
+        {
+            if (!LeaderboardCatalogChannel.IsValid(channel))
+                return Task.FromResult(LeaderboardCatalogFetchResult.Failed("invalid_channel"));
+            if (Volatile.Read(ref disposed) != 0 || UnityCatalogMainThreadDispatcher.IsShuttingDown)
+                return Task.FromResult(LeaderboardCatalogFetchResult.Failed("transport_disposed"));
+            if (cancellationToken.IsCancellationRequested || transportLifetime.IsCancellationRequested)
+                return Task.FromCanceled<LeaderboardCatalogFetchResult>(
+                    cancellationToken.IsCancellationRequested ? cancellationToken : transportLifetime);
+
+            var fetch = new MainThreadCatalogFetch(this, channel, etag, cancellationToken);
+            fetch.Start();
+            return fetch.Task;
+        }
+
+        internal UnityWebRequest CreateCatalogRequest(string channel, string etag)
+        {
+            if (!LeaderboardCatalogChannel.IsValid(channel))
+                throw new ArgumentException("Catalog channel must be 'production' or 'test'.", nameof(channel));
+            var request = new UnityWebRequest(endpoint + "/v1/catalog/" + channel, UnityWebRequest.kHttpVerbGET);
+            request.downloadHandler = new BoundedUtf8DownloadHandler(maxResponseBytes);
+            request.timeout = timeoutSeconds;
+            request.redirectLimit = 0;
+            request.SetRequestHeader("Accept", "application/json");
+            if (LeaderboardCatalogValidator.IsValidSingleEntityTag(etag))
+                request.SetRequestHeader("If-None-Match", etag);
+            return request;
+        }
+
+        private sealed class MainThreadCatalogFetch
+        {
+            private readonly UnityWebRequestCatalogTransport owner;
+            private readonly string channel;
+            private readonly string etag;
+            private readonly CancellationToken callerToken;
+            private readonly TaskCompletionSource<LeaderboardCatalogFetchResult> tcs =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            private UnityWebRequest request;
+            private BoundedUtf8DownloadHandler handler;
+            private UnityWebRequestAsyncOperation operation;
+            private CancellationTokenRegistration callerReg;
+            private CancellationTokenRegistration lifetimeReg;
+            private CancellationTokenRegistration exitReg;
+            private Action teardownCallback;
+            private int cancelRequested;
+            private int teardownRequested;
+            private int completed;
+
+            public Task<LeaderboardCatalogFetchResult> Task => tcs.Task;
+
+            public MainThreadCatalogFetch(
+                UnityWebRequestCatalogTransport owner,
+                string channel,
+                string etag,
+                CancellationToken callerToken)
+            {
+                this.owner = owner;
+                this.channel = channel;
+                this.etag = etag;
+                this.callerToken = callerToken;
+            }
+
+            public void Start()
+            {
+                if (!UnityCatalogMainThreadDispatcher.TryPostToMainThread(StartOnMainThread))
+                {
+                    if (Interlocked.Exchange(ref completed, 1) == 0)
+                        tcs.TrySetResult(LeaderboardCatalogFetchResult.Failed("main_thread_unavailable"));
+                }
+            }
+
+            private void StartOnMainThread()
+            {
+                if (Volatile.Read(ref completed) != 0)
+                    return;
+
+                if (Volatile.Read(ref owner.disposed) != 0 || UnityCatalogMainThreadDispatcher.IsShuttingDown)
+                {
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("transport_disposed"), cancelled: false);
+                    return;
+                }
+                if (callerToken.IsCancellationRequested || owner.transportLifetime.IsCancellationRequested)
+                {
+                    CompleteOnMainThread(null, cancelled: true);
+                    return;
+                }
+
+                teardownCallback = HandleTeardownOnMainThread;
+                if (!UnityCatalogMainThreadDispatcher.RegisterTeardown(teardownCallback))
+                {
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("transport_disposed"), cancelled: false);
+                    return;
+                }
+
+                try
+                {
+                    request = owner.CreateCatalogRequest(channel, etag);
+                    handler = (BoundedUtf8DownloadHandler)request.downloadHandler;
+                    operation = request.SendWebRequest();
+                }
+                catch (Exception)
+                {
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("request_start_failed"), cancelled: false);
+                    return;
+                }
+
+                // Register cancellation signals that only notify the main-thread owner (never dispose on background threads).
+                if (callerToken.CanBeCanceled)
+                    callerReg = callerToken.Register(static state => ((MainThreadCatalogFetch)state).RequestCancelFromAnyThread(), this);
+                if (owner.transportLifetime.CanBeCanceled)
+                    lifetimeReg = owner.transportLifetime.Register(static state => ((MainThreadCatalogFetch)state).RequestCancelFromAnyThread(), this);
+                var appExit = Application.exitCancellationToken;
+                if (appExit.CanBeCanceled)
+                    exitReg = appExit.Register(static state => ((MainThreadCatalogFetch)state).RequestCancelFromAnyThread(), this);
+
+                if (Volatile.Read(ref completed) != 0)
+                    return;
+
+                if (operation.isDone)
+                {
+                    HandleOperationCompletedOnMainThread(operation);
+                }
+                else
+                {
+                    operation.completed += HandleOperationCompletedOnMainThread;
+                }
+            }
+
+            private void RequestCancelFromAnyThread()
+            {
+                if (Volatile.Read(ref completed) != 0) return;
+                if (!UnityCatalogMainThreadDispatcher.TryPostToMainThread(CancelOnMainThread))
+                {
+                    // If the main loop is already gone, fail-close the task without touching native objects off-thread.
+                    if (Interlocked.Exchange(ref completed, 1) == 0)
+                        tcs.TrySetCanceled();
+                }
+            }
+
+            private void CancelOnMainThread()
+            {
+                if (Volatile.Read(ref completed) != 0) return;
+                Interlocked.Exchange(ref cancelRequested, 1);
+                try { request?.Abort(); } catch (Exception) { }
+                CompleteOnMainThread(null, cancelled: true);
+            }
+
+            private void HandleTeardownOnMainThread()
+            {
+                if (Volatile.Read(ref completed) != 0) return;
+                Interlocked.Exchange(ref teardownRequested, 1);
+                try { request?.Abort(); } catch (Exception) { }
+                CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("lifecycle_teardown"), cancelled: false);
+            }
+
+            private void HandleOperationCompletedOnMainThread(AsyncOperation _)
+            {
+                if (Volatile.Read(ref completed) != 0) return;
+                if (Volatile.Read(ref cancelRequested) != 0)
+                {
+                    CompleteOnMainThread(null, cancelled: true);
+                    return;
+                }
+                if (Volatile.Read(ref teardownRequested) != 0)
+                {
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("lifecycle_teardown"), cancelled: false);
+                    return;
+                }
+                var result = BuildResultOnMainThread();
+                CompleteOnMainThread(result, cancelled: false);
+            }
+
+            private LeaderboardCatalogFetchResult BuildResultOnMainThread()
+            {
+                if (request == null || handler == null)
+                    return LeaderboardCatalogFetchResult.Failed("request_missing");
+
+                int status = (int)request.responseCode;
+                if (handler.ExceededLimit)
+                    return LeaderboardCatalogFetchResult.Failed("body_too_large", status);
+                if (status == 304)
+                {
+                    string respETag = request.GetResponseHeader("ETag");
+                    return LeaderboardCatalogFetchResult.NotModified(
+                        LeaderboardCatalogValidator.IsValidSingleEntityTag(respETag) ? respETag : null,
+                        304);
+                }
+                if (status == 429)
+                    return LeaderboardCatalogFetchResult.Failed("rate_limited", 429);
+                if (status >= 300 && status < 400)
+                    return LeaderboardCatalogFetchResult.Failed("redirect_rejected", status);
+                if (status >= 400)
+                    return LeaderboardCatalogFetchResult.Failed("http_" + status, status);
+                if (request.result != UnityWebRequest.Result.Success)
+                    return LeaderboardCatalogFetchResult.Failed("network_error", status);
+                if (status != 200)
+                    return LeaderboardCatalogFetchResult.Failed("unexpected_status_" + status, status);
+
+                if (!handler.TryDecodeUtf8Strict(out string body))
+                    return LeaderboardCatalogFetchResult.Failed("invalid_utf8", status);
+
+                string etagHeader = request.GetResponseHeader("ETag");
+                string safeETag = LeaderboardCatalogValidator.IsValidSingleEntityTag(etagHeader) ? etagHeader : null;
+                return LeaderboardCatalogFetchResult.UpdatedRawJson(body, safeETag, 200);
+            }
+
+            private void CompleteOnMainThread(LeaderboardCatalogFetchResult result, bool cancelled)
+            {
+                if (Interlocked.Exchange(ref completed, 1) != 0)
+                    return;
+
+                if (operation != null)
+                {
+                    try { operation.completed -= HandleOperationCompletedOnMainThread; } catch (Exception) { }
+                    operation = null;
+                }
+                if (teardownCallback != null)
+                {
+                    UnityCatalogMainThreadDispatcher.UnregisterTeardown(teardownCallback);
+                    teardownCallback = null;
+                }
+
+                try { callerReg.Dispose(); } catch (Exception) { }
+                try { lifetimeReg.Dispose(); } catch (Exception) { }
+                try { exitReg.Dispose(); } catch (Exception) { }
+
+                if (request != null)
+                {
+                    try { request.Dispose(); } catch (Exception) { }
+                    request = null;
+                    handler = null;
+                }
+
+                if (cancelled)
+                {
+                    if (callerToken.IsCancellationRequested)
+                        tcs.TrySetCanceled(callerToken);
+                    else
+                        tcs.TrySetCanceled();
+                }
+                else
+                {
+                    tcs.TrySetResult(result ?? LeaderboardCatalogFetchResult.Failed("unknown_failure"));
+                }
+            }
+        }
+
+        internal sealed class BoundedUtf8DownloadHandler : DownloadHandlerScript
+        {
+            private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+            private readonly int maxBytes;
+            private byte[] storage;
+            private int written;
+
+            public bool ExceededLimit { get; private set; }
+
+            public BoundedUtf8DownloadHandler(int maxBytes) : base(new byte[4096])
+            {
+                if (maxBytes <= 0)
+                    throw new ArgumentOutOfRangeException(nameof(maxBytes));
+                this.maxBytes = maxBytes;
+                storage = new byte[Math.Min(4096, maxBytes)];
+            }
+
+            protected override bool ReceiveData(byte[] data, int dataLength)
+            {
+                if (data == null || dataLength <= 0)
+                    return true;
+                if (ExceededLimit)
+                    return false;
+                // Check exact remaining capacity before copying; never trust Content-Length or retain Unity's buffer.
+                if (dataLength > maxBytes - written)
+                {
+                    ExceededLimit = true;
+                    written = 0;
+                    return false;
+                }
+                int needed = written + dataLength;
+                if (needed > storage.Length)
+                {
+                    int capacity = storage.Length;
+                    while (capacity < needed)
+                        capacity = (int)Math.Min((long)maxBytes, (long)capacity * 2);
+                    Array.Resize(ref storage, capacity);
+                }
+                Buffer.BlockCopy(data, 0, storage, written, dataLength);
+                written = needed;
+                return true;
+            }
+
+            protected override byte[] GetData()
+            {
+                if (ExceededLimit || written == 0) return Array.Empty<byte>();
+                var copy = new byte[written];
+                Buffer.BlockCopy(storage, 0, copy, 0, written);
+                return copy;
+            }
+
+            protected override string GetText() => TryDecodeUtf8Strict(out string text) ? text : string.Empty;
+
+            internal bool TryDecodeUtf8Strict(out string text)
+            {
+                text = string.Empty;
+                if (ExceededLimit)
+                    return false;
+                if (written == 0)
+                    return true;
+                try
+                {
+                    text = StrictUtf8.GetString(storage, 0, written);
+                    return true;
+                }
+                catch (DecoderFallbackException)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+}

@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.leaderboards",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "ZeroEngine Leaderboards",
-  "description": "Platform-neutral leaderboard queries and score submission with an optional Steamworks.NET adapter.",
+  "description": "Platform-neutral leaderboard queries, curated read-only public catalogs, and optional Unity/Steamworks.NET adapters.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {},
