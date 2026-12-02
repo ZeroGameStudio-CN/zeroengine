@@ -30,7 +30,7 @@ namespace ZeroEngine.TCE
         public void EndLifetime() => StatRulesEnded?.Invoke();
     }
 
-    public enum TceStatGainChannel { Current, Maximum }
+    public enum TceStatGainChannel { Current = 0, Maximum = 1, Both = 2 }
 
     /// <summary>One rule per effect/recipient, including synchronous removal during installation.</summary>
     public sealed class TceStatRuleGrants : IDisposable
@@ -116,18 +116,44 @@ namespace ZeroEngine.TCE
 
     [Serializable]
     [TceComponentDoc(TceComponentDocCategory.Effect, "zeroengine.tce.effect.redirect_stat_gain", "Redirect Stat Gain",
-        "Redirects positive current gains or newly acquired maximum bonuses.", "Converted grants are terminal. Temporary maximum bonuses follow their original modifier sources.")]
+        "Redirects positive current gains, newly acquired maximum bonuses, or both.", "Converted grants are terminal. Temporary maximum bonuses follow their original modifier sources.")]
     public sealed class RedirectStatGainEffectData : TceEffectData<RedirectStatGainEffect>, ITceComponentDataValidator
     {
         [TceFieldDoc("Source stat ID.")] public string From;
         [TceFieldDoc("Destination stat ID.")] public string To;
-        [TceFieldDoc("Redirect current gains or maximum bonuses.")] public TceStatGainChannel Channel;
+        [TceFieldDoc("Select current gains, maximum bonuses, or both using the same multiplier.")] public TceStatGainChannel Channel;
         [TceFieldDoc("Positive conversion multiplier.")] public float Ratio = 1f;
         private bool Valid => !string.IsNullOrWhiteSpace(From) && !string.IsNullOrWhiteSpace(To) &&
             !string.Equals(From.Trim(), To.Trim(), StringComparison.OrdinalIgnoreCase) &&
-            (Channel == TceStatGainChannel.Current || Channel == TceStatGainChannel.Maximum) && float.IsFinite(Ratio) && Ratio > 0f;
-        public IDisposable Apply(ITceStatRuleTarget target) =>
-            Valid ? target.RedirectGain(From, To, Channel == TceStatGainChannel.Maximum, Ratio) : null;
+            (Channel is TceStatGainChannel.Current or TceStatGainChannel.Maximum or TceStatGainChannel.Both) &&
+            float.IsFinite(Ratio) && Ratio > 0f;
+
+        public IDisposable Apply(ITceStatRuleTarget target)
+        {
+            if (!Valid) return null;
+            if (Channel != TceStatGainChannel.Both)
+                return target.RedirectGain(From, To, Channel == TceStatGainChannel.Maximum, Ratio);
+
+            var current = target.RedirectGain(From, To, false, Ratio);
+            if (current == null) return null;
+
+            IDisposable maximum = null;
+            try
+            {
+                maximum = target.RedirectGain(From, To, true, Ratio);
+                if (maximum == null) return null;
+                return new TceActionLease(() =>
+                {
+                    try { current.Dispose(); }
+                    finally { maximum.Dispose(); }
+                });
+            }
+            finally
+            {
+                if (maximum == null) current.Dispose();
+            }
+        }
+
         public void Validate(TceComponentValidationContext context, List<TceValidationIssue> issues)
         {
             if (!Valid) issues.Add(new TceValidationIssue(TceValidationSeverity.Error, "stat_redirect.invalid",

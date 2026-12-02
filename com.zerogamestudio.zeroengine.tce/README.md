@@ -24,8 +24,10 @@ Version 0.4.0 adds **Lock Current Stat** and **Redirect Stat Gain**. A recipient
 `ITceStatRuleTarget` on its actor or native object. With ZeroEngine.Data 2.4.0, construct the
 actor's binding with `new TceStatRuleBinding(stats.LockCurrent, stats.RedirectGain)` and call
 `EndLifetime()` when the recipient despawns. Each effect installs once per recipient and releases
-its own lease on uninstall. Configure separate redirects for current recovery and maximum bonuses.
-Stat IDs and resource-specific rules belong to the actor adapter.
+its own lease on uninstall. Version 0.4.1 adds the `Both` channel for redirects that share a source,
+destination, and multiplier. One effect installs and releases both channels together. Use separate
+effects for different destinations or multipliers. Stat IDs and resource-specific rules belong to
+the actor adapter.
 
 ## Install
 
