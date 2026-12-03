@@ -16,6 +16,11 @@ namespace ZeroEngine.Render
             public readonly List<Material> OverlayMaterials=new();
         }
         private readonly BloodVisualResources resources;
+        private static readonly int SourceFadeId = Shader.PropertyToID("_Fade");
+        private static readonly int StainSourceFadeId = Shader.PropertyToID("_StainSourceFade");
+        private readonly MaterialPropertyBlock sourceProperties = new();
+        private readonly MaterialPropertyBlock slotProperties = new();
+        private Shader dissolveSource, alternateDissolveSource;
         private readonly List<Layer> layers=new();
         private MaterialPropertyBlock block;
         private Material material;
@@ -31,7 +36,33 @@ namespace ZeroEngine.Render
         public int OverlayCount=>layers.Count;
         public BloodSurface(BloodVisualResources resources,uint seed)
         {this.resources=resources??throw new System.ArgumentNullException(nameof(resources));mask=new BloodStainMask(seed);block=new MaterialPropertyBlock();}
-        public void Bind(){material=resources.SurfaceMaterial;bloodMask??=resources.TakeLookup();}
+        public void Bind()
+        {
+            material = resources.SurfaceMaterial;
+            bloodMask ??= resources.TakeLookup();
+            dissolveSource = SourceShader("BloodDissolveSource");
+            alternateDissolveSource = SourceShader("BloodDissolveSourceAlt");
+        }
+        private Shader SourceShader(string tag)
+        {
+            string name = material.GetTag(tag, false, string.Empty);
+            return string.IsNullOrEmpty(name) ? null : Shader.Find(name);
+        }
+        private float SourceFade(Renderer renderer, Material source, int slot)
+        {
+            if (!source || (source.shader != dissolveSource && source.shader != alternateDissolveSource) ||
+                !source.HasProperty(SourceFadeId)) return 1f;
+            if (renderer.HasPropertyBlock())
+            {
+                // An indexed block overrides the whole renderer block for that material slot.
+                renderer.GetPropertyBlock(slotProperties, slot);
+                if (!slotProperties.isEmpty)
+                    return slotProperties.HasFloat(SourceFadeId) ? slotProperties.GetFloat(SourceFadeId) : source.GetFloat(SourceFadeId);
+                renderer.GetPropertyBlock(sourceProperties);
+                if (sourceProperties.HasFloat(SourceFadeId)) return sourceProperties.GetFloat(SourceFadeId);
+            }
+            return source.GetFloat(SourceFadeId);
+        }
         public void Add(float amount)
         {
             mask.Deposit(amount);
@@ -129,6 +160,7 @@ namespace ZeroEngine.Render
                     block.SetTexture("_BloodMask",bloodMask);
                     block.SetFloat("_StainOpacity",mask.DisplayFade);
                     block.SetFloat("_StainLoad",mask.Intensity);
+                    block.SetFloat(StainSourceFadeId, SourceFade(renderer, original, i));
                     block.SetVector("_StainFlip",renderer is SpriteRenderer sr?new Vector4(sr.flipX?-1:1,sr.flipY?-1:1,0,0):Vector4.one);
                     block.SetColor("_BloodColor",bloodColor);
                     layer.Overlay.SetPropertyBlock(block,i);

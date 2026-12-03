@@ -6,6 +6,9 @@ namespace ZeroEngine.Render
 {
     public sealed class BloodVisualResources : IDisposable
     {
+        internal const int StrandSections = 6;
+        private static readonly float[] StrandWidths = { .88f, 1.02f, .66f, .52f, .65f, .94f, .74f };
+        private static readonly float[] StrandShades = { .96f, 1f, .88f, .78f, .92f, 1f, .94f };
         private readonly Mesh[] meshes=new Mesh[3],puddles=new Mesh[3],volumes=new Mesh[3],debrisMeshes=new Mesh[6];
         private readonly Mesh[,] impactShapes=new Mesh[3,3];
         private readonly Stack<Texture2D> lookupPool=new(128);
@@ -53,6 +56,14 @@ namespace ZeroEngine.Render
         // Pure geometry only; callers own these meshes independently of this candidate's caches.
         public static Mesh CreateOwnedBloodMesh(int variant, bool volume, bool surface) =>
             surface ? MakePuddle(variant) : volume ? MakeVolume(variant) : MakeMesh(variant);
+
+        internal static void GetStrandProfile(int section, int variant, out float width, out float shade)
+        {
+            // Mirror an uneven profile with the drop's existing seed and keep it fixed through flight.
+            int ring = (variant & 1) == 0 ? section : StrandSections - section;
+            width = StrandWidths[ring];
+            shade = StrandShades[ring];
+        }
 
         // Closed stepped volumes for the few large clots; smaller spray retains pixel silhouettes.
         private static Mesh MakeVolume(int variant, int kind = 0)
@@ -117,17 +128,23 @@ namespace ZeroEngine.Render
                 }
             var vertices = new List<Vector3>();
             var triangles = new List<int>();
+            var cellShades = surface ? new List<float>() : null;
             Vector3 Point(float x, float y, float z)
             {
                 if (!surface) return new(x, y, z);
                 float rise = (Mathf.Floor(Mathf.Clamp01(1f - Mathf.Sqrt(x * x + y * y) * .65f) * 3f) + 1f) * .13f;
                 return new(x, (depth - z) / (depth * 2f) * rise, y);
             }
-            void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+            void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float shade = 1f)
             {
                 int first = vertices.Count;
                 vertices.Add(a); vertices.Add(b); vertices.Add(c); vertices.Add(d);
                 triangles.AddRange(new[] { first, first + 1, first + 2, first, first + 2, first + 3 });
+                if (cellShades != null)
+                {
+                    cellShades.Add(shade);
+                    cellShades.Add(shade);
+                }
             }
             for (int y = 0; y < size; y++)
                 for (int x = 0; x < size; x++)
@@ -135,7 +152,16 @@ namespace ZeroEngine.Render
                     if (!filled[x, y]) continue;
                     float left = x * cell - 1f, right = left + cell, bottom = y * cell - 1f, top = bottom + cell;
                     Vector3 P(float px, float py, float pz) => Point(px, py, pz);
-                    Quad(P(left, bottom, -depth), P(left, top, -depth), P(right, top, -depth), P(right, bottom, -depth));
+                    float shade = 1f;
+                    if (surface)
+                    {
+                        bool edge = x == 0 || x == size - 1 || y == 0 || y == size - 1 ||
+                            !filled[x - 1, y] || !filled[x + 1, y] || !filled[x, y - 1] || !filled[x, y + 1];
+                        bool accent = (x * 17 + y * 11 + variant * 13) % 7 < 2;
+                        // One tone per cell gives the stamp a broken dark edge and a red center.
+                        shade = edge ? (accent ? .84f : .68f) : (accent ? .87f : 1f);
+                    }
+                    Quad(P(left, bottom, -depth), P(left, top, -depth), P(right, top, -depth), P(right, bottom, -depth), shade);
                     Quad(P(left, bottom, depth), P(right, bottom, depth), P(right, top, depth), P(left, top, depth));
                     if (x == 0 || !filled[x - 1, y])
                         Quad(P(left, bottom, depth), P(left, top, depth), P(left, top, -depth), P(left, bottom, -depth));
@@ -147,10 +173,11 @@ namespace ZeroEngine.Render
                         Quad(P(left, top, -depth), P(left, top, depth), P(right, top, depth), P(right, top, -depth));
                 }
             return FlatMesh(surface ? "Pixel blood surface" : "Pixel blood silhouette", vertices, triangles,
-                surface ? Vector3.up : Vector3.forward);
+                surface ? Vector3.up : Vector3.forward, cellShades);
         }
 
-        private static Mesh FlatMesh(string name, List<Vector3> points, List<int> faces, Vector3 faceNormal)
+        private static Mesh FlatMesh(string name, List<Vector3> points, List<int> faces, Vector3 faceNormal,
+            IReadOnlyList<float> faceShades = null)
         {
             var vertices = new List<Vector3>(faces.Count);
             var triangles = new List<int>(faces.Count);
@@ -162,6 +189,7 @@ namespace ZeroEngine.Render
                 var normal = Vector3.Cross(b - a, c - a).normalized;
                 float shade = faceNormal == Vector3.zero ? normal.y > .5f ? 1f : normal.z < -.5f ? .82f : .58f
                     : Mathf.Abs(Vector3.Dot(normal, faceNormal)) > .8f ? 1f : .82f;
+                if (faceShades != null) shade *= faceShades[i / 3];
                 for (int j = 0; j < 3; j++)
                 {
                     triangles.Add(vertices.Count); vertices.Add(points[faces[i + j]]);

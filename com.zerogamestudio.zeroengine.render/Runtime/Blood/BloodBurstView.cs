@@ -555,7 +555,7 @@ namespace ZeroEngine.Render
         {
             if (!strandRoot || !playing) return;
             strandVertices.Clear(); strandTriangles.Clear(); strandColors.Clear(); LiveStrands = 0;
-            const int sections = 6, sides = 4;
+            const int sections = BloodVisualResources.StrandSections, sides = 4;
             for (int i = 0; i < 24; i++)
             {
                 if (i % 6 == 5) continue;
@@ -568,8 +568,8 @@ namespace ZeroEngine.Render
                 float neck = Mathf.Pow(1f - elapsed / a.StrandLife, .65f);
                 float radius = Mathf.Min(.08f, Mathf.Min(a.Radius, b.Radius) * .9f) * neck * a.StrandWidth;
                 if (radius < .008f || distance < .02f) continue;
-                // Retain a full source pixel until the thread breaks, rather than a finer wire.
-                radius = Mathf.Max(radius, Mathf.Max(pixelWorldSize.x, pixelWorldSize.y) * .75f);
+                float pixelRadius = Mathf.Max(pixelWorldSize.x, pixelWorldSize.y) * .75f;
+                radius = Mathf.Max(radius, pixelRadius);
                 var start = a.Position;
                 var end = b.Position;
                 var direction = (end - start).normalized;
@@ -583,12 +583,15 @@ namespace ZeroEngine.Render
                     float t = (float)section / sections;
                     var center = Vector3.Lerp(start, end, t);
                     center += Vector3.down * Mathf.Sin(t * Mathf.PI) * (distance * .13f + elapsed * .04f);
-                    float width = radius * (.7f + .3f * Mathf.Abs(Mathf.Cos(t * Mathf.PI)));
+                    BloodVisualResources.GetStrandProfile(section, a.Variant, out float profileWidth, out float shade);
+                    // Keep the narrow rings visible on the same pixel grid as the spray.
+                    float width = Mathf.Max(pixelRadius * .7f, radius * profileWidth);
+                    var color = new Color(shade, shade, shade, fade);
                     for (int s = 0; s < sides; s++)
                     {
                         float angle = s * Mathf.PI * 2f / sides;
                         strandVertices.Add(center + side * Mathf.Cos(angle) * width + normal * Mathf.Sin(angle) * width * .15f);
-                        strandColors.Add(new Color(1f, 1f, 1f, fade));
+                        strandColors.Add(color);
                     }
                     if (section == 0) continue;
                     int ring = first + section * sides, previous = ring - sides;

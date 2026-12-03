@@ -145,7 +145,7 @@ no POB, Buff, Addressables or third-party shader dependency.
 Consumers may retain compatibility shader assets using the named `UsePass`
 entries so existing material GUID references remain valid. Blood palette math
 uses the render package's neutral `VisualPalette.hlsl` with caller-provided
-material values, never a game-specific include or setting. Original palette
+material values, never a game-specific include or setting. Blood surface opacity follows source pixel and vertex alpha. For an authored Shader Graph legacy Simple Noise cutout, set `_StainDissolveScale` on the effect material to the source's object-XY noise scale and select its source shader through the Render package's dissolve tags. Fully visible and ordinary sprite poses skip the noise sampling. Original palette
 mode is the default. Install this package and the render package from the same
 tested commit. Local file paths are verification-only pins.
 

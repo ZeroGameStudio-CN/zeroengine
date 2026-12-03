@@ -131,6 +131,8 @@ Zero feather retains an explicit hard edge. The field owns no weather clock or s
 After replacing a renderer material recipe, call `SurfaceWeatherMaterialSources.NotifyRendererMaterialsChanged(renderer)`. Active adapters can immediately rebind renderers they already track. This notification does not discover new objects or mutate materials by itself. Resolve borrowed weather materials before retaining an authored source; never retain a temporary weather instance as another owner's restoration source.
 
 The consolidated baseline retains the POB-consumed blood views, surfaces, residue and upload coordination, body-bounds cache and renderer-opacity bindings from `8b06c811`. Existing `ZeroEngine.Render` APIs and asset GUIDs are preserved.
+BloodSurface reads the authored `_Fade` value only for source shaders explicitly selected by the effect material's `BloodDissolveSource` or `BloodDissolveSourceAlt` override tags. Set those tags before binding a surface. Per-material property blocks take precedence over the renderer block and shared material.
+Spatial impact and death strands share a stepped taper with strand-local shading. Settled puddle meshes carry a darker pixel edge and irregular interior shading through vertex colors.
 Audio, Particle System, Physics and Physics 2D are declared built-in dependencies. Blood collision queries and removal of borrowed spray colliders/audio must also compile in a clean consumer without unrelated gameplay packages.
 
 ## Caller-clocked surface attachments
