@@ -95,6 +95,14 @@ apply damage, freeze controls, stats or save settings. Pipeline shaders are
 supplied by `BodyVisualResources`. The URP package provides ready-made resources.
 Authoring presets and game-specific lifetime/loading adapters remain consumers.
 
+Use `VisualPalette.Remap` for colours calculated in C# and `VisualPalette.hlsl`
+for shader colours. `VisualPaletteMaterials` caches ink variants per authored
+material and binds them to consumer-selected renderers and particle trails.
+Call `SetInk` with the shader-space colour, apply the binding on palette changes,
+and restore it on disable. Clearing the cache restores live renderers and
+invalidates old bindings so pooled effects can bind again in the next session.
+The consumer owns the setting and decides which renderers participate.
+
 `BodyVisualSampler.ReadSprite` samples the cropped sprite texture with its atlas
 UVs. It preserves row-major output and the original triangle order where
 triangles overlap. The generic overload converts each retained sample in that

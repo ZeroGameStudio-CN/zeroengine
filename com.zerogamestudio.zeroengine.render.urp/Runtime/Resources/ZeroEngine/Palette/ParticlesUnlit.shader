@@ -1,0 +1,142 @@
+// Blood-only adapter for the pinned URP 17.6 particle forward pass.
+Shader "Hidden/ZeroEngine/Palette/ParticlesUnlit"
+{
+    Properties
+    {
+        [HideInInspector] _VisualPaletteMode ("Palette mode", Float) = 0
+        [HideInInspector] _VisualPaletteInk ("Palette ink", Vector) = (.2,.22,.25,1)
+        [HideInInspector] _VisualPaletteSourceBlend ("Original additive contribution", Float) = 0
+
+        [MainTexture] _BaseMap("Base Map", 2D) = "white" {}
+        [MainColor] _BaseColor("Base Color", Color) = (1,1,1,1)
+        _Cutoff("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
+        _BumpMap("Normal Map", 2D) = "bump" {}
+        [HDR] _EmissionColor("Color", Color) = (0,0,0)
+        _EmissionMap("Emission", 2D) = "white" {}
+
+        // -------------------------------------
+        // Particle specific
+        _SoftParticlesNearFadeDistance("Soft Particles Near Fade", Float) = 0.0
+        _SoftParticlesFarFadeDistance("Soft Particles Far Fade", Float) = 1.0
+        _CameraNearFadeDistance("Camera Near Fade", Float) = 1.0
+        _CameraFarFadeDistance("Camera Far Fade", Float) = 2.0
+        _DistortionBlend("Distortion Blend", Range(0.0, 1.0)) = 0.5
+        _DistortionStrength("Distortion Strength", Float) = 1.0
+
+        // -------------------------------------
+        // Hidden properties - Generic
+        _Surface("__surface", Float) = 0.0
+        _Blend("__mode", Float) = 0.0
+        _Cull("__cull", Float) = 2.0
+        [ToggleUI] _AlphaClip("__clip", Float) = 0.0
+        [HideInInspector] _BlendOp("__blendop", Float) = 0.0
+        [HideInInspector] _SrcBlend("__src", Float) = 1.0
+        [HideInInspector] _DstBlend("__dst", Float) = 0.0
+        [HideInInspector] _SrcBlendAlpha("__srcA", Float) = 1.0
+        [HideInInspector] _DstBlendAlpha("__dstA", Float) = 0.0
+        [HideInInspector] _ZWrite("__zw", Float) = 1.0
+        [HideInInspector] _AlphaToMask("__alphaToMask", Float) = 0.0
+
+        // Particle specific
+        _ColorMode("_ColorMode", Float) = 0.0
+        [HideInInspector] _BaseColorAddSubDiff("_ColorMode", Vector) = (0,0,0,0)
+        [ToggleOff] _FlipbookBlending("__flipbookblending", Float) = 0.0
+        [ToggleUI] _SoftParticlesEnabled("__softparticlesenabled", Float) = 0.0
+        [ToggleUI] _CameraFadingEnabled("__camerafadingenabled", Float) = 0.0
+        [ToggleUI] _DistortionEnabled("__distortionenabled", Float) = 0.0
+        [HideInInspector] _SoftParticleFadeParams("__softparticlefadeparams", Vector) = (0,0,0,0)
+        [HideInInspector] _CameraFadeParams("__camerafadeparams", Vector) = (0,0,0,0)
+        [HideInInspector] _DistortionStrengthScaled("Distortion Strength Scaled", Float) = 0.1
+
+        // Editmode props
+        _QueueOffset("Queue offset", Float) = 0.0
+
+        // ObsoleteProperties
+        [HideInInspector] _FlipbookMode("flipbook", Float) = 0
+        [HideInInspector] _Mode("mode", Float) = 0
+        [HideInInspector] _Color("color", Color) = (1,1,1,1)
+    }
+
+    HLSLINCLUDE
+    ENDHLSL
+
+    SubShader
+    {
+        Tags
+        {
+            "RenderType" = "Opaque"
+            "IgnoreProjector" = "True"
+            "PreviewType" = "Plane"
+            "PerformanceChecks" = "False"
+            "RenderPipeline" = "UniversalPipeline"
+        }
+
+        // ------------------------------------------------------------------
+        //  Forward pass.
+        Pass
+        {
+            Name "ForwardLit"
+
+            // -------------------------------------
+            // Render State Commands
+            BlendOp[_BlendOp]
+            Blend[_SrcBlend][_DstBlend], [_SrcBlendAlpha][_DstBlendAlpha]
+            ZWrite[_ZWrite]
+            Cull[_Cull]
+            AlphaToMask[_AlphaToMask]
+
+            HLSLPROGRAM
+            #pragma target 2.0
+
+            // -------------------------------------
+            // Shader Stages
+            #pragma vertex vertParticleUnlit
+            #pragma fragment fragParticleUnlit
+
+            // -------------------------------------
+            // Material Keywords
+            #pragma shader_feature_local _NORMALMAP
+            #pragma shader_feature_local_fragment _EMISSION
+
+            // -------------------------------------
+            // Particle Keywords
+            #pragma shader_feature_local _FLIPBOOKBLENDING_ON
+            #pragma shader_feature_local _SOFTPARTICLES_ON
+            #pragma shader_feature_local _FADING_ON
+            #pragma shader_feature_local _DISTORTION_ON
+            #pragma shader_feature_local_fragment _ALPHATEST_ON
+            #pragma shader_feature_local_fragment _SURFACE_TYPE_TRANSPARENT
+            #pragma shader_feature_local_fragment _ _ALPHAPREMULTIPLY_ON _ALPHAMODULATE_ON
+            #pragma shader_feature_local_fragment _ _COLOROVERLAY_ON _COLORCOLOR_ON _COLORADDSUBDIFF_ON
+
+            // -------------------------------------
+            // Unity defined keywords
+            #pragma multi_compile_instancing
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
+            #pragma multi_compile_fragment _ DEBUG_DISPLAY
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ProbeVolumeVariants.hlsl"
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
+
+            #pragma instancing_options procedural:ParticleInstancingSetup
+
+            // -------------------------------------
+            // Includes
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/Shaders/Particles/ParticlesUnlitInput.hlsl"
+            #define fragParticleUnlit OriginalPaletteParticleFragment
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/Shaders/Particles/ParticlesUnlitForwardPass.hlsl"
+            #undef fragParticleUnlit
+            #include "Packages/com.zerogamestudio.zeroengine.render/Runtime/Shaders/VisualPaletteMaterial.hlsl"
+            float _VisualPaletteSourceBlend;
+            half4 fragParticleUnlit(VaryingsParticle input) : SV_Target
+            {
+                return ZEVisualMaterialColor(OriginalPaletteParticleFragment(input), _VisualPaletteSourceBlend);
+            }
+
+            ENDHLSL
+        }
+
+        UsePass "Universal Render Pipeline/Particles/Unlit/DepthOnly"
+        UsePass "Universal Render Pipeline/Particles/Unlit/ShadowCaster"
+    }
+}

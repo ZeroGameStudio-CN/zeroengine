@@ -9,6 +9,14 @@ namespace ZeroEngine.Render
         public bool Monochrome { get; }
         public Color Ink { get; }
         public VisualPalette(bool monochrome, Color ink) { Monochrome = monochrome; Ink = ink; }
+
+        public Color Remap(Color source)
+        {
+            if (!Monochrome) return source;
+            float value = Mathf.Max(source.r, Mathf.Max(source.g, source.b));
+            return new Color(value * Ink.r, value * Ink.g, value * Ink.b, source.a);
+        }
+
         internal void Apply(Material material)
         {
             if (!material) return;
