@@ -1,3 +1,4 @@
+#if UNITY_STANDALONE && (ZEROENGINE_MULTIPLAYER_STEAMWORKS || (STEAMWORKS_NET && !ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT))
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -7,40 +8,55 @@ using Steamworks;
 
 namespace ZeroEngine.Multiplayer.Steam
 {
-    public sealed class SteamRoomService :
+    public partial class SteamRoomService :
         IPlatformRoomService,
         IRoomStatePublisher,
-        IRemoteConnectionAuthorizer
+        IRemoteConnectionAuthorizer,
+        IRoomDirectory,
+        ILobbyReadinessService
     {
         private readonly ISteamRuntime _runtime;
         private readonly string _metadataPrefix;
-        private readonly CallResult<LobbyCreated_t> _lobbyCreated;
-        private readonly CallResult<LobbyEnter_t> _lobbyEntered;
-        private readonly Callback<LobbyChatUpdate_t> _lobbyChatUpdated;
-        private readonly Callback<LobbyDataUpdate_t> _lobbyDataUpdated;
+        private readonly ISteamLobbyApi _lobbyApi;
+        private readonly IOperationTimer _operationTimer;
+        private readonly SteamLobbyOperationTimeouts _timeouts;
+        private readonly string _readinessKey;
         private readonly SteamInviteRouter _inviteRouter;
 
-        private TaskCompletionSource<OperationResult<RoomSnapshot>> _createCompletion;
-        private TaskCompletionSource<OperationResult<RoomSnapshot>> _joinCompletion;
-        private TaskCompletionSource<OperationResult<RoomSnapshot>> _refreshCompletion;
-        private RoomCreateOptions _pendingCreateOptions;
-        private SessionId _pendingSessionId;
+        private OperationClaim<RoomSnapshot> _createOperation;
+        private JoinOperation _joinOperation;
+        private RefreshOperation _refreshOperation;
         private RoomSnapshot _currentRoom;
         private CSteamID _currentLobby = CSteamID.Nil;
-        private bool _createCallInFlight;
-        private bool _joinCallInFlight;
-        private bool _refreshInFlight;
+        private (CSteamID Lobby, SessionId Session, PlatformUserId Member, bool Ready)? _acceptedLocalReadiness;
         private bool _disposed;
 
         public SteamRoomService(ISteamRuntime runtime, string metadataPrefix)
+            : this(runtime, metadataPrefix, null)
+        {
+        }
+
+        public SteamRoomService(
+            ISteamRuntime runtime,
+            string metadataPrefix,
+            ISteamLobbyApi lobbyApi,
+            IOperationTimer operationTimer = null,
+            SteamLobbyOperationTimeouts? timeouts = null)
         {
             _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
             _metadataPrefix = SteamRoomMetadata.NormalizePrefix(metadataPrefix);
+            _timeouts = timeouts ?? SteamLobbyOperationTimeouts.Default;
+            if (_timeouts.Create <= TimeSpan.Zero || _timeouts.Join <= TimeSpan.Zero ||
+                _timeouts.Refresh <= TimeSpan.Zero || _timeouts.Find <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timeouts));
+            }
 
-            _lobbyCreated = CallResult<LobbyCreated_t>.Create(OnLobbyCreated);
-            _lobbyEntered = CallResult<LobbyEnter_t>.Create(OnLobbyEntered);
-            _lobbyChatUpdated = Callback<LobbyChatUpdate_t>.Create(OnLobbyChatUpdated);
-            _lobbyDataUpdated = Callback<LobbyDataUpdate_t>.Create(OnLobbyDataUpdated);
+            _readinessKey = Key("ready_v1");
+            _operationTimer = operationTimer ?? new SteamOperationTimer();
+            _lobbyApi = lobbyApi ?? new SteamworksLobbyApi();
+            _lobbyApi.LobbyChatUpdated += OnLobbyChatUpdated;
+            _lobbyApi.LobbyDataUpdated += OnLobbyDataUpdated;
             _inviteRouter = new SteamInviteRouter(_runtime);
             _inviteRouter.JoinRequested += OnJoinRequested;
         }
@@ -76,42 +92,37 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.operation_busy");
             }
 
-            _pendingSessionId = new SessionId(Guid.NewGuid().ToString("N"));
-            IReadOnlyDictionary<string, string> metadata = SteamRoomMetadata.Create(
+            OperationResult<IReadOnlyDictionary<string, string>> metadata = SteamRoomMetadata.TryCreate(
                 _metadataPrefix,
                 options,
-                _pendingSessionId,
+                new SessionId(Guid.NewGuid().ToString("N")),
                 1,
                 LocalUser.Id);
-            OperationResult metadataValidation = SteamRoomMetadata.ValidateValues(metadata);
+            if (!metadata.Succeeded)
+            {
+                return OperationResult<RoomSnapshot>.FromFailure(metadata.Result);
+            }
+
+            OperationResult metadataValidation = SteamRoomMetadata.ValidateValues(metadata.Value);
             if (!metadataValidation.Succeeded)
             {
                 return OperationResult<RoomSnapshot>.FromFailure(metadataValidation);
             }
 
-            _pendingCreateOptions = options;
-            _createCompletion = NewCompletion();
-            _createCallInFlight = true;
+            var claim = new OperationClaim<RoomSnapshot>();
+            _createOperation = claim;
             try
             {
-                _lobbyCreated.Set(SteamMatchmaking.CreateLobby(
-                    ToLobbyType(options.Visibility),
-                    options.MaxMembers));
+                return await RunLobbyOperationAsync(claim, () =>
+                {
+                    _lobbyApi.CreateLobby(ToLobbyType(options.Visibility), options.MaxMembers,
+                        (callback, ioFailure) => OnLobbyCreated(claim, metadata.Value, callback, ioFailure));
+                    return null;
+                }, _timeouts.Create, "create", cancellationToken);
             }
-            catch
+            finally
             {
-                _createCompletion = null;
-                _createCallInFlight = false;
-                throw;
-            }
-
-            Task<OperationResult<RoomSnapshot>> task = _createCompletion.Task;
-            using (cancellationToken.Register(() =>
-                   _createCompletion?.TrySetResult(CancelledRoom())))
-            {
-                OperationResult<RoomSnapshot> result = await task;
-                _createCompletion = null;
-                return result;
+                _createOperation = null;
             }
         }
 
@@ -138,43 +149,44 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.operation_busy");
             }
 
-            ulong lobbyValue;
-            if (roomId.IsEmpty || !ulong.TryParse(roomId.Value, out lobbyValue) || lobbyValue == 0)
+            if (!TryParseLobby(roomId, out CSteamID lobby))
             {
                 return OperationResult<RoomSnapshot>.Failure(
-                    MultiplayerErrorCode.InvalidArgument,
-                    "multiplayer.steam.room_id_invalid",
-                    roomId.Value);
+                    MultiplayerErrorCode.InvalidArgument, "multiplayer.steam.room_id_invalid", roomId.Value);
             }
 
-            CSteamID lobby = new CSteamID(lobbyValue);
-            if (!lobby.IsValid())
+            OperationResult policy = ValidateLobbyMetadata(key => _lobbyApi.GetLobbyData(lobby, key));
+            if (!policy.Succeeded)
             {
-                return OperationResult<RoomSnapshot>.Failure(
-                    MultiplayerErrorCode.InvalidArgument,
-                    "multiplayer.steam.room_id_invalid",
-                    roomId.Value);
+                return OperationResult<RoomSnapshot>.FromFailure(policy);
             }
 
-            _joinCompletion = NewCompletion();
-            _joinCallInFlight = true;
+            var operation = new JoinOperation(lobby);
+            _joinOperation = operation;
+            bool joined = false;
             try
             {
-                _lobbyEntered.Set(SteamMatchmaking.JoinLobby(lobby));
-            }
-            catch
-            {
-                _joinCompletion = null;
-                _joinCallInFlight = false;
-                throw;
-            }
-            Task<OperationResult<RoomSnapshot>> task = _joinCompletion.Task;
-            using (cancellationToken.Register(() =>
-                   _joinCompletion?.TrySetResult(CancelledRoom())))
-            {
-                OperationResult<RoomSnapshot> result = await task;
-                _joinCompletion = null;
+                OperationResult<RoomSnapshot> result = await RunLobbyOperationAsync(operation.Claim, () =>
+                {
+                    _lobbyApi.JoinLobby(lobby, (callback, ioFailure) => OnLobbyEntered(operation, callback, ioFailure));
+                    return null;
+                }, _timeouts.Join, "join", cancellationToken);
+                joined = result.Succeeded;
                 return result;
+            }
+            finally
+            {
+                try
+                {
+                    if (operation.StopInheritingMembership() && !joined)
+                    {
+                        LeaveUnadoptedLobby(lobby);
+                    }
+                }
+                finally
+                {
+                    _joinOperation = null;
+                }
             }
         }
 
@@ -188,6 +200,13 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.error.cancelled"));
             }
 
+            var refresh = _refreshOperation;
+            if (refresh != null && refresh.Caller.Task.Status == TaskStatus.RanToCompletion &&
+                refresh.Caller.Task.Result.ErrorCode == MultiplayerErrorCode.Cancelled)
+            {
+                CompleteRefresh(refresh, CancelledRoom());
+            }
+
             if (HasPendingOperation())
             {
                 return Task.FromResult(OperationResult.Failure(
@@ -199,31 +218,47 @@ namespace ZeroEngine.Multiplayer.Steam
             OperationResult available = EnsureAvailable();
             if (!available.Succeeded)
             {
-                _currentLobby = CSteamID.Nil;
-                _currentRoom = null;
                 return Task.FromResult(available);
             }
 
             if (_currentLobby.IsValid())
             {
-                if (SteamMatchmaking.GetLobbyOwner(_currentLobby).m_SteamID == ParseUserId(LocalUser.Id))
+                if (_lobbyApi.GetLobbyOwner(_currentLobby).m_SteamID == ParseUserId(LocalUser.Id))
                 {
-                    SteamMatchmaking.SetLobbyData(_currentLobby, Key("state"), "closed");
-                    SteamMatchmaking.SetLobbyData(_currentLobby, Key("joinable"), "0");
-                    SteamMatchmaking.SetLobbyJoinable(_currentLobby, false);
+                    var closed = TryCloseStage(() => _lobbyApi.SetLobbyJoinable(_currentLobby, false), "set_joinable_false");
+                    if (!closed.Succeeded)
+                        return Task.FromResult(closed);
+                    closed = TryCloseStage(() => _lobbyApi.SetLobbyData(_currentLobby, Key("state"), "closed"), "state_closed");
+                    if (!closed.Succeeded)
+                        return Task.FromResult(closed);
+                    closed = TryCloseStage(() => _lobbyApi.SetLobbyData(_currentLobby, Key("joinable"), "0"), "joinable_zero");
+                    if (!closed.Succeeded)
+                        return Task.FromResult(closed);
                 }
 
-                SteamMatchmaking.LeaveLobby(_currentLobby);
+                _lobbyApi.LeaveLobby(_currentLobby);
             }
 
-            _currentLobby = CSteamID.Nil;
-            _currentRoom = null;
+            ClearCurrentLobby();
             if (previous != null)
             {
                 Raise(RoomEventType.Closed, previous, default(PlatformUserId));
             }
 
             return Task.FromResult(OperationResult.Success());
+        }
+
+        private static OperationResult TryCloseStage(Func<bool> write, string stage)
+        {
+            try
+            {
+                if (write()) return OperationResult.Success();
+            }
+            catch (Exception)
+            {
+                // Steam reports a rejected write either by returning false or by throwing.
+            }
+            return OperationResult.Failure(MultiplayerErrorCode.LeaveFailed, "multiplayer.steam.close_failed", stage);
         }
 
         public OperationResult OpenInviteOverlay()
@@ -242,7 +277,7 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.invite_requires_room");
             }
 
-            SteamFriends.ActivateGameOverlayInviteDialog(_currentLobby);
+            _lobbyApi.ActivateInviteOverlay(_currentLobby);
             return OperationResult.Success();
         }
 
@@ -275,37 +310,37 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.refresh_busy");
             }
 
-            _refreshCompletion = NewCompletion();
-            _refreshInFlight = true;
-            bool requested;
+            var operation = new RefreshOperation(_currentLobby);
+            _refreshOperation = operation;
+            using var cancelled = cancellationToken.Register(() => operation.Caller.TryRetire(
+                MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled"));
+            if (operation.Caller.Task.IsCompleted)
+            {
+                CompleteRefresh(operation, CancelledRoom());
+                return await operation.Caller.Task;
+            }
+
             try
             {
-                requested = SteamMatchmaking.RequestLobbyData(_currentLobby);
+                if (_lobbyApi.RequestLobbyData(operation.Lobby))
+                {
+                    // LobbyDataUpdate_t carries a lobby ID. Retain this request until its
+                    // native notification or deadline even after the caller has cancelled.
+                    _ = DrainRefreshAsync(operation);
+                }
+                else
+                {
+                    CompleteRefresh(operation, OperationResult<RoomSnapshot>.Failure(
+                        MultiplayerErrorCode.RoomNotFound, "multiplayer.steam.refresh_failed"));
+                }
             }
-            catch
+            catch (Exception exception)
             {
-                _refreshCompletion = null;
-                _refreshInFlight = false;
-                throw;
+                CompleteRefresh(operation, OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.RoomNotFound, "multiplayer.steam.refresh_failed", exception.GetType().Name));
             }
 
-            if (!requested)
-            {
-                _refreshCompletion = null;
-                _refreshInFlight = false;
-                return OperationResult<RoomSnapshot>.Failure(
-                    MultiplayerErrorCode.RoomNotFound,
-                    "multiplayer.steam.refresh_rejected");
-            }
-
-            Task<OperationResult<RoomSnapshot>> task = _refreshCompletion.Task;
-            using (cancellationToken.Register(() =>
-                   _refreshCompletion?.TrySetResult(CancelledRoom())))
-            {
-                OperationResult<RoomSnapshot> result = await task;
-                _refreshCompletion = null;
-                return result;
-            }
+            return await operation.Caller.Task;
         }
 
         public OperationResult PublishRoomState(RoomSnapshot room)
@@ -318,25 +353,30 @@ namespace ZeroEngine.Multiplayer.Steam
             }
 
             if (room == null || !_currentLobby.IsValid() || _currentRoom == null ||
-                room.Id != _currentRoom.Id ||
-                SteamMatchmaking.GetLobbyOwner(_currentLobby).m_SteamID != ParseUserId(LocalUser.Id))
+                room.Id != _currentRoom.Id || room.SessionId != _currentRoom.SessionId ||
+                _lobbyApi.GetLobbyOwner(_currentLobby).m_SteamID != ParseUserId(LocalUser.Id))
             {
                 return OperationResult.Failure(
                     MultiplayerErrorCode.InvalidState,
                     "multiplayer.steam.state_update_requires_host");
             }
 
+            if ((!_currentRoom.IsJoinable || !room.IsJoinable) && !HasSameSeats(_currentRoom.Members, room.Members))
+            {
+                return OperationResult.Failure(MultiplayerErrorCode.SeatClaimed, "multiplayer.steam.admission_roster_changed");
+            }
+
             string state = ToMetadataState(room.Phase);
-            bool generationWritten = SteamMatchmaking.SetLobbyData(
+            bool generationWritten = _lobbyApi.SetLobbyData(
                 _currentLobby,
                 Key("generation"),
                 room.SessionGeneration.ToString(CultureInfo.InvariantCulture));
-            bool stateWritten = SteamMatchmaking.SetLobbyData(_currentLobby, Key("state"), state);
-            bool joinableWritten = SteamMatchmaking.SetLobbyData(
+            bool stateWritten = _lobbyApi.SetLobbyData(_currentLobby, Key("state"), state);
+            bool joinableWritten = _lobbyApi.SetLobbyData(
                 _currentLobby,
                 Key("joinable"),
                 room.IsJoinable ? "1" : "0");
-            bool lobbyUpdated = SteamMatchmaking.SetLobbyJoinable(_currentLobby, room.IsJoinable);
+            bool lobbyUpdated = _lobbyApi.SetLobbyJoinable(_currentLobby, room.IsJoinable);
             if (!generationWritten || !stateWritten || !joinableWritten || !lobbyUpdated)
             {
                 return OperationResult.Failure(
@@ -395,7 +435,7 @@ namespace ZeroEngine.Multiplayer.Steam
                 }
             }
 
-            if (!isMember)
+            if (!isMember || !IsLiveLobbyMember(userId))
             {
                 return OperationResult.Failure(
                     MultiplayerErrorCode.UnauthorizedPeer,
@@ -431,147 +471,227 @@ namespace ZeroEngine.Multiplayer.Steam
                 return default(ValueTask);
             }
 
-            if (_currentLobby.IsValid() && _runtime.IsAvailable)
+            if (_runtime.IsAvailable)
             {
-                try
+                LeaveDuringDisposal(_currentLobby);
+                if (_joinOperation != null && _joinOperation.Lobby != _currentLobby)
                 {
-                    SteamMatchmaking.LeaveLobby(_currentLobby);
-                }
-                catch
-                {
-                    // Disposal must not throw after the Steam runtime has begun shutting down.
+                    LeaveDuringDisposal(_joinOperation.Lobby);
                 }
             }
 
             _disposed = true;
-            _createCompletion?.TrySetResult(CancelledRoom());
-            _joinCompletion?.TrySetResult(CancelledRoom());
-            _refreshCompletion?.TrySetResult(CancelledRoom());
-            _createCompletion = null;
-            _joinCompletion = null;
-            _refreshCompletion = null;
-            _createCallInFlight = false;
-            _joinCallInFlight = false;
-            _refreshInFlight = false;
-            _currentLobby = CSteamID.Nil;
-            _currentRoom = null;
+            _searchOperation?.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
+            _createOperation?.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
+            _joinOperation?.Claim.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
+            CompleteRefresh(_refreshOperation, CancelledRoom());
+            _createOperation = null;
+            _joinOperation = null;
+            ClearCurrentLobby();
             _inviteRouter.JoinRequested -= OnJoinRequested;
             _inviteRouter.Dispose();
-            _lobbyCreated.Dispose();
-            _lobbyEntered.Dispose();
-            _lobbyChatUpdated.Dispose();
-            _lobbyDataUpdated.Dispose();
+            _lobbyApi.LobbyChatUpdated -= OnLobbyChatUpdated;
+            _lobbyApi.LobbyDataUpdated -= OnLobbyDataUpdated;
+            _lobbyApi.Dispose();
             return default(ValueTask);
         }
 
-        private void OnLobbyCreated(LobbyCreated_t callback, bool ioFailure)
+        private void ClearCurrentLobby()
         {
+            _currentLobby = CSteamID.Nil;
+            _currentRoom = null;
+            _acceptedLocalReadiness = null;
+        }
+
+        private void LeaveDuringDisposal(CSteamID lobby)
+        {
+            if (!lobby.IsValid())
+                return;
             try
             {
-                TaskCompletionSource<OperationResult<RoomSnapshot>> completion = _createCompletion;
-                CSteamID lobby = new CSteamID(callback.m_ulSteamIDLobby);
-                if (completion == null || completion.Task.IsCompleted)
-                {
-                    if (!ioFailure && callback.m_eResult == EResult.k_EResultOK && lobby.IsValid())
-                    {
-                        SteamMatchmaking.LeaveLobby(lobby);
-                    }
-
-                    return;
-                }
-
-                if (ioFailure || callback.m_eResult != EResult.k_EResultOK || !lobby.IsValid())
-                {
-                    completion.TrySetResult(OperationResult<RoomSnapshot>.Failure(
-                        MultiplayerErrorCode.CreateFailed,
-                        "multiplayer.steam.create_failed",
-                        callback.m_eResult.ToString()));
-                    return;
-                }
-
-                IReadOnlyDictionary<string, string> metadata = SteamRoomMetadata.Create(
-                    _metadataPrefix,
-                    _pendingCreateOptions,
-                    _pendingSessionId,
-                    1,
-                    LocalUser.Id);
-                foreach (KeyValuePair<string, string> pair in metadata)
-                {
-                    if (!SteamMatchmaking.SetLobbyData(lobby, pair.Key, pair.Value))
-                    {
-                        SteamMatchmaking.LeaveLobby(lobby);
-                        completion.TrySetResult(OperationResult<RoomSnapshot>.Failure(
-                            MultiplayerErrorCode.CreateFailed,
-                            "multiplayer.steam.metadata_write_failed",
-                            pair.Key));
-                        return;
-                    }
-                }
-
-                SteamMatchmaking.SetLobbyJoinable(lobby, true);
-                _currentLobby = lobby;
-                OperationResult<RoomSnapshot> snapshot = BuildSnapshot(lobby);
-                if (snapshot.Succeeded)
-                {
-                    _currentRoom = snapshot.Value;
-                    Raise(RoomEventType.RoomUpdated, _currentRoom, default(PlatformUserId));
-                }
-
-                completion.TrySetResult(snapshot);
+                _lobbyApi.LeaveLobby(lobby);
             }
-            finally
+            catch (Exception)
             {
-                _createCallInFlight = false;
+                // Steam can shut down before its owner finishes disposal.
             }
         }
 
-        private void OnLobbyEntered(LobbyEnter_t callback, bool ioFailure)
+        private void OnLobbyCreated(
+            OperationClaim<RoomSnapshot> claim,
+            IReadOnlyDictionary<string, string> metadata,
+            LobbyCreated_t callback,
+            bool ioFailure)
+        {
+            var lobby = new CSteamID(callback.m_ulSteamIDLobby);
+            bool created = !ioFailure && callback.m_eResult == EResult.k_EResultOK && lobby.IsValid();
+            if (!ReferenceEquals(_createOperation, claim) || !claim.TryClaim())
+            {
+                if (created)
+                {
+                    LeaveUnadoptedLobby(lobby);
+                }
+
+                return;
+            }
+
+            if (!created)
+            {
+                claim.Finish(OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.CreateFailed, "multiplayer.steam.create_failed", callback.m_eResult.ToString()));
+                return;
+            }
+
+            OperationResult<RoomSnapshot> snapshot;
+            try
+            {
+                snapshot = InitializeCreatedLobby(lobby, metadata);
+            }
+            catch (Exception exception)
+            {
+                snapshot = OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.CreateFailed, "multiplayer.steam.create_failed", exception.GetType().Name);
+            }
+
+            if (!snapshot.Succeeded)
+            {
+                snapshot = LeaveAfterFailure(lobby, snapshot);
+            }
+
+            FinishLobbyEntry(claim, lobby, snapshot, default, MultiplayerErrorCode.CreateFailed, "multiplayer.steam.create_failed");
+        }
+
+        private OperationResult<RoomSnapshot> InitializeCreatedLobby(
+            CSteamID lobby, IReadOnlyDictionary<string, string> metadata)
+        {
+            foreach (KeyValuePair<string, string> pair in metadata)
+            {
+                if (!_lobbyApi.SetLobbyData(lobby, pair.Key, pair.Value))
+                {
+                    return OperationResult<RoomSnapshot>.Failure(
+                        MultiplayerErrorCode.CreateFailed, "multiplayer.steam.metadata_write_failed", pair.Key);
+                }
+            }
+
+            if (!_lobbyApi.SetLobbyJoinable(lobby, true))
+            {
+                return OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.CreateFailed, "multiplayer.steam.joinable_update_failed");
+            }
+
+            return BuildSnapshot(lobby);
+        }
+
+        private void OnLobbyEntered(JoinOperation operation, LobbyEnter_t callback, bool ioFailure)
+        {
+            var lobby = new CSteamID(callback.m_ulSteamIDLobby);
+            var response = (EChatRoomEnterResponse)callback.m_EChatRoomEnterResponse;
+            bool entered = !ioFailure && response == EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess &&
+                lobby.IsValid();
+            if (!ReferenceEquals(_joinOperation, operation) || !operation.Claim.TryClaim())
+            {
+                if (entered && lobby != _currentLobby)
+                {
+                    JoinOperation active = _joinOperation;
+                    if (active == null || ReferenceEquals(active, operation) ||
+                        active.Lobby != lobby || !active.TryInheritMembership())
+                    {
+                        LeaveUnadoptedLobby(lobby);
+                    }
+                }
+
+                return;
+            }
+
+            OperationResult<RoomSnapshot> snapshot;
+            if (!entered || lobby != operation.Lobby)
+            {
+                snapshot = OperationResult<RoomSnapshot>.Failure(
+                    response == EChatRoomEnterResponse.k_EChatRoomEnterResponseFull
+                        ? MultiplayerErrorCode.RoomFull : MultiplayerErrorCode.JoinFailed,
+                    "multiplayer.steam.join_failed", response.ToString());
+            }
+            else
+            {
+                try
+                {
+                    snapshot = BuildSnapshot(lobby);
+                }
+                catch (Exception exception)
+                {
+                    snapshot = OperationResult<RoomSnapshot>.Failure(
+                        MultiplayerErrorCode.JoinFailed, "multiplayer.steam.join_failed", exception.GetType().Name);
+                }
+            }
+
+            if (!snapshot.Succeeded)
+            {
+                bool inherited = operation.StopInheritingMembership();
+                if (entered)
+                {
+                    snapshot = LeaveAfterFailure(lobby, snapshot);
+                }
+
+                if (inherited && (!entered || operation.Lobby != lobby))
+                {
+                    snapshot = LeaveAfterFailure(operation.Lobby, snapshot);
+                }
+            }
+
+            FinishLobbyEntry(operation.Claim, lobby, snapshot, LocalUser.Id, MultiplayerErrorCode.JoinFailed, "multiplayer.steam.join_failed");
+        }
+
+        private void FinishLobbyEntry(
+            OperationClaim<RoomSnapshot> claim,
+            CSteamID lobby,
+            OperationResult<RoomSnapshot> snapshot,
+            PlatformUserId eventMember,
+            MultiplayerErrorCode failureCode,
+            string failureKey)
+        {
+            if (snapshot.Succeeded)
+            {
+                _acceptedLocalReadiness = null;
+                _currentLobby = lobby;
+                _currentRoom = snapshot.Value;
+                try
+                {
+                    Raise(RoomEventType.RoomUpdated, snapshot.Value, eventMember);
+                }
+                catch (Exception exception)
+                {
+                    snapshot = OperationResult<RoomSnapshot>.Failure(failureCode, failureKey, exception.Message);
+                    if (_currentLobby == lobby)
+                    {
+                        ClearCurrentLobby();
+                        snapshot = LeaveAfterFailure(lobby, snapshot);
+                    }
+                }
+            }
+
+            claim.Finish(snapshot);
+        }
+
+        private OperationResult<RoomSnapshot> LeaveAfterFailure(
+            CSteamID lobby, OperationResult<RoomSnapshot> failure)
         {
             try
             {
-                TaskCompletionSource<OperationResult<RoomSnapshot>> completion = _joinCompletion;
-                CSteamID lobby = new CSteamID(callback.m_ulSteamIDLobby);
-                EChatRoomEnterResponse response = (EChatRoomEnterResponse)callback.m_EChatRoomEnterResponse;
-                if (completion == null || completion.Task.IsCompleted)
-                {
-                    if (!ioFailure && response == EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess &&
-                        lobby.IsValid())
-                    {
-                        SteamMatchmaking.LeaveLobby(lobby);
-                    }
-
-                    return;
-                }
-
-                if (ioFailure || response != EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess || !lobby.IsValid())
-                {
-                    completion.TrySetResult(OperationResult<RoomSnapshot>.Failure(
-                        response == EChatRoomEnterResponse.k_EChatRoomEnterResponseFull
-                            ? MultiplayerErrorCode.RoomFull
-                            : MultiplayerErrorCode.JoinFailed,
-                        "multiplayer.steam.join_failed",
-                        response.ToString()));
-                    return;
-                }
-
-                _currentLobby = lobby;
-                OperationResult<RoomSnapshot> snapshot = BuildSnapshot(lobby);
-                if (!snapshot.Succeeded)
-                {
-                    SteamMatchmaking.LeaveLobby(lobby);
-                    _currentLobby = CSteamID.Nil;
-                }
-                else
-                {
-                    _currentRoom = snapshot.Value;
-                    Raise(RoomEventType.RoomUpdated, _currentRoom, LocalUser.Id);
-                }
-
-                completion.TrySetResult(snapshot);
+                LeaveUnadoptedLobby(lobby);
+                return failure;
             }
-            finally
+            catch (Exception exception)
             {
-                _joinCallInFlight = false;
+                return OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.LeaveFailed, "multiplayer.steam.leave_failed", exception.GetType().Name);
+            }
+        }
+
+        private void LeaveUnadoptedLobby(CSteamID lobby)
+        {
+            if (lobby != _currentLobby && _runtime.IsAvailable)
+            {
+                _lobbyApi.LeaveLobby(lobby);
             }
         }
 
@@ -592,6 +712,8 @@ namespace ZeroEngine.Multiplayer.Steam
                                    EChatMemberStateChange.k_EChatMemberStateChangeBanned)) != 0;
 
             RoomSnapshot previous = _currentRoom;
+            if (left && _acceptedLocalReadiness is { } confirmed && changed == confirmed.Member)
+                _acceptedLocalReadiness = null;
             if (left && previous != null && changed == previous.HostId)
             {
                 Raise(RoomEventType.HostLeft, previous, changed);
@@ -618,41 +740,70 @@ namespace ZeroEngine.Multiplayer.Steam
                 return;
             }
 
+            if (callback.m_ulSteamIDMember != callback.m_ulSteamIDLobby)
+            {
+                if (callback.m_bSuccess != 0)
+                {
+                    Raise(RoomEventType.DataChanged, _currentRoom, new PlatformUserId(
+                        callback.m_ulSteamIDMember.ToString(CultureInfo.InvariantCulture)));
+                }
+
+                return;
+            }
+
+            RefreshOperation operation = _refreshOperation;
+            if (operation != null && operation.Lobby != _currentLobby)
+            {
+                operation = null;
+            }
+
             if (callback.m_bSuccess == 0)
             {
-                _refreshInFlight = false;
-                _refreshCompletion?.TrySetResult(OperationResult<RoomSnapshot>.Failure(
-                    MultiplayerErrorCode.RoomNotFound,
-                    "multiplayer.steam.refresh_failed"));
+                CompleteRefresh(operation, OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.RoomNotFound, "multiplayer.steam.refresh_failed"));
                 return;
             }
 
-            OperationResult<RoomSnapshot> snapshot = BuildSnapshot(_currentLobby);
-            if (!snapshot.Succeeded)
+            OperationResult<RoomSnapshot> snapshot;
+            try
             {
-                _refreshInFlight = false;
-                _refreshCompletion?.TrySetResult(snapshot);
-                return;
+                snapshot = BuildSnapshot(_currentLobby);
+            }
+            catch (Exception exception)
+            {
+                snapshot = OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.RoomNotFound, "multiplayer.steam.refresh_failed", exception.GetType().Name);
             }
 
-            _currentRoom = snapshot.Value;
-            _refreshInFlight = false;
-            Raise(RoomEventType.DataChanged, _currentRoom, default(PlatformUserId));
-            _refreshCompletion?.TrySetResult(snapshot);
+            if (snapshot.Succeeded)
+            {
+                _currentRoom = snapshot.Value;
+            }
+
+            CompleteRefresh(operation, snapshot);
+            if (snapshot.Succeeded)
+            {
+                Raise(RoomEventType.DataChanged, snapshot.Value, default);
+            }
         }
 
         private OperationResult<RoomSnapshot> BuildSnapshot(CSteamID lobby)
         {
-            OperationResult<SteamRoomDescriptor> metadata = SteamRoomMetadata.Read(
-                _metadataPrefix,
-                key => SteamMatchmaking.GetLobbyData(lobby, key));
+            string Read(string key) => _lobbyApi.GetLobbyData(lobby, key);
+            OperationResult<SteamRoomDescriptor> metadata = SteamRoomMetadata.Read(_metadataPrefix, Read);
             if (!metadata.Succeeded)
             {
                 return OperationResult<RoomSnapshot>.FromFailure(metadata.Result);
             }
 
+            OperationResult policy = ValidateLobbyMetadata(Read);
+            if (!policy.Succeeded)
+            {
+                return OperationResult<RoomSnapshot>.FromFailure(policy);
+            }
+
             SteamRoomDescriptor descriptor = metadata.Value;
-            CSteamID lobbyOwner = SteamMatchmaking.GetLobbyOwner(lobby);
+            CSteamID lobbyOwner = _lobbyApi.GetLobbyOwner(lobby);
             if (!lobbyOwner.IsValid() || lobbyOwner.m_SteamID.ToString() != descriptor.HostId.Value)
             {
                 return OperationResult<RoomSnapshot>.Failure(
@@ -660,26 +811,29 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.host_identity_mismatch");
             }
 
-            int memberCount = SteamMatchmaking.GetNumLobbyMembers(lobby);
-            List<RoomMember> members = new List<RoomMember>(memberCount);
-            for (int i = 0; i < memberCount; i++)
+            RoomSnapshot previous = _currentLobby == lobby && _currentRoom?.SessionId == descriptor.SessionId
+                ? _currentRoom : null;
+            var live = new Dictionary<ulong, PlatformUser>();
+            int count = _lobbyApi.GetNumLobbyMembers(lobby);
+            for (int i = 0; i < count; i++)
             {
-                CSteamID memberId = SteamMatchmaking.GetLobbyMemberByIndex(lobby, i);
-                PlatformUserId id = new PlatformUserId(memberId.m_SteamID.ToString());
-                string displayName = SteamFriends.GetFriendPersonaName(memberId);
-                MemberConnectionPhase phase = FindExistingMemberPhase(id);
-                members.Add(new RoomMember(
-                    new PlatformUser(id, displayName),
-                    phase,
-                    id == descriptor.HostId,
-                    i));
+                CSteamID member = _lobbyApi.GetLobbyMemberByIndex(lobby, i);
+                if (!member.IsValid() || live.ContainsKey(member.m_SteamID))
+                {
+                    return OperationResult<RoomSnapshot>.Failure(
+                        MultiplayerErrorCode.InvalidState, "multiplayer.steam.invalid_member_list");
+                }
+
+                var id = new PlatformUserId(member.m_SteamID.ToString(CultureInfo.InvariantCulture));
+                live.Add(member.m_SteamID, new PlatformUser(id, _lobbyApi.GetPersonaName(member)));
             }
 
+            List<RoomMember> members = ProjectSeats(live, lobbyOwner.m_SteamID, previous, descriptor.IsJoinable);
             RoomSnapshot snapshot = new RoomSnapshot(
-                new RoomId(lobby.m_SteamID.ToString()),
+                new RoomId(lobby.m_SteamID.ToString(CultureInfo.InvariantCulture)),
                 descriptor.HostId,
                 members,
-                SteamMatchmaking.GetLobbyMemberLimit(lobby),
+                _lobbyApi.GetLobbyMemberLimit(lobby),
                 descriptor.Visibility,
                 descriptor.IsJoinable,
                 descriptor.ProductId,
@@ -692,24 +846,76 @@ namespace ZeroEngine.Multiplayer.Steam
                 descriptor.SessionGeneration,
                 descriptor.Phase,
                 descriptor.HasStarted,
-                descriptor.HostId.Value);
+                descriptor.HostId.Value,
+                descriptor.PasswordAccess);
             return OperationResult<RoomSnapshot>.Success(snapshot);
         }
 
-        private MemberConnectionPhase FindExistingMemberPhase(PlatformUserId userId)
+        private static List<RoomMember> ProjectSeats(
+            Dictionary<ulong, PlatformUser> live, ulong hostId, RoomSnapshot previous, bool joinable)
         {
-            if (_currentRoom != null)
+            if (!joinable && previous != null)
             {
-                for (int i = 0; i < _currentRoom.Members.Count; i++)
+                // Every locked update projects live presence onto the last admitted seats.
+                // A lobby callback may remove a member, but cannot give that seat to a newcomer.
+                var frozen = new List<RoomMember>(previous.Members.Count);
+                foreach (RoomMember member in previous.Members)
                 {
-                    if (_currentRoom.Members[i].User.Id == userId)
+                    frozen.Add(live.TryGetValue(ParseUserId(member.User.Id), out PlatformUser present)
+                        ? new RoomMember(present, member.ConnectionPhase, member.IsHost, member.SeatIndex)
+                        : member.WithConnectionPhase(MemberConnectionPhase.Disconnected));
+                }
+
+                return frozen;
+            }
+
+            var ordered = new List<ulong>(live.Keys);
+            ordered.Sort();
+            if (ordered.Remove(hostId))
+            {
+                ordered.Insert(0, hostId);
+            }
+
+            var seats = new List<RoomMember>(ordered.Count);
+            foreach (ulong id in ordered)
+            {
+                PlatformUser user = live[id];
+                MemberConnectionPhase phase = MemberConnectionPhase.LobbyOnly;
+                if (previous != null)
+                {
+                    foreach (RoomMember member in previous.Members)
                     {
-                        return _currentRoom.Members[i].ConnectionPhase;
+                        if (member.User.Id == user.Id)
+                        {
+                            phase = member.ConnectionPhase;
+                            break;
+                        }
                     }
+                }
+
+                seats.Add(new RoomMember(user, phase, id == hostId, seats.Count));
+            }
+
+            return seats;
+        }
+
+        private static bool HasSameSeats(IReadOnlyList<RoomMember> admitted, IReadOnlyList<RoomMember> proposed)
+        {
+            if (admitted.Count != proposed.Count)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < admitted.Count; i++)
+            {
+                if (admitted[i].SeatIndex != proposed[i].SeatIndex || admitted[i].User.Id != proposed[i].User.Id ||
+                    admitted[i].IsHost != proposed[i].IsHost)
+                {
+                    return false;
                 }
             }
 
-            return MemberConnectionPhase.LobbyOnly;
+            return true;
         }
 
         private void OnJoinRequested(JoinRequest request)
@@ -737,8 +943,41 @@ namespace ZeroEngine.Multiplayer.Steam
 
         private bool HasPendingOperation()
         {
-            return _createCompletion != null || _joinCompletion != null || _refreshCompletion != null ||
-                   _createCallInFlight || _joinCallInFlight || _refreshInFlight;
+            return _searchOperation != null || _createOperation != null || _joinOperation != null ||
+                   _refreshOperation != null;
+        }
+
+        /// <summary>Optional game-owned admission fields. Called before the platform join and when a snapshot is read.</summary>
+        protected virtual OperationResult ValidateLobbyMetadata(Func<string, string> readValue) =>
+            OperationResult.Success();
+
+        /// <summary>Read cached lobby fields on the same platform API used for browsing and invitations.</summary>
+        protected OperationResult<T> ReadLobbyMetadata<T>(RoomId roomId, Func<Func<string, string>, OperationResult<T>> read)
+        {
+            ThrowIfDisposed();
+            if (!TryParseLobby(roomId, out CSteamID lobby))
+            {
+                return OperationResult<T>.Failure(
+                    MultiplayerErrorCode.InvalidArgument, "multiplayer.steam.room_id_invalid", roomId.Value);
+            }
+
+            OperationResult available = EnsureAvailable();
+            return available.Succeeded
+                ? read(key => _lobbyApi.GetLobbyData(lobby, key))
+                : OperationResult<T>.FromFailure(available);
+        }
+
+        private static bool TryParseLobby(RoomId roomId, out CSteamID lobby)
+        {
+            lobby = CSteamID.Nil;
+            if (roomId.IsEmpty || !ulong.TryParse(roomId.Value, NumberStyles.None,
+                CultureInfo.InvariantCulture, out ulong value))
+            {
+                return false;
+            }
+
+            lobby = new CSteamID(value);
+            return lobby.IsValid();
         }
 
         private string Key(string suffix)
@@ -765,12 +1004,6 @@ namespace ZeroEngine.Multiplayer.Steam
             return OperationResult<RoomSnapshot>.Failure(
                 MultiplayerErrorCode.Cancelled,
                 "multiplayer.error.cancelled");
-        }
-
-        private static TaskCompletionSource<OperationResult<RoomSnapshot>> NewCompletion()
-        {
-            return new TaskCompletionSource<OperationResult<RoomSnapshot>>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         private static ELobbyType ToLobbyType(RoomVisibility visibility)
@@ -827,3 +1060,4 @@ namespace ZeroEngine.Multiplayer.Steam
         }
     }
 }
+#endif

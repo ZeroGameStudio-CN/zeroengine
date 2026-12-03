@@ -1,3 +1,4 @@
+#if ZEROENGINE_MULTIPLAYER_FISHNET
 using System;
 using FishNet.Connection;
 using FishNet.Transporting;
@@ -84,3 +85,4 @@ namespace ZeroEngine.Multiplayer.FishNet
         }
     }
 }
+#endif

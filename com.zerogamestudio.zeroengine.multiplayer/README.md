@@ -35,32 +35,52 @@ This package is the preferred foundation for new ZeroEngine multiplayer work. Th
 
 Game-specific authority, entity replication, save/checkpoint state, content manifests, and UI remain in each consumer's `IMultiplayerGameAdapter`. The package does not claim to synchronize arbitrary gameplay automatically.
 
+`CreateRoomAsync(CancellationToken)` uses the configured lobby defaults. The overload accepting a `RoomCreatePolicy` adds a copied set of game-owned lobby metadata and an optional `RoomPasswordAccess` descriptor. Creation retries retain that policy. A separate create call supplies a fresh policy. The Steam adapter rejects keys that collide with its prefixed session and access metadata and limits custom metadata values to 255 characters. The consumer's host authenticator checks `RoomSnapshot.PasswordAccess` before admitting a player.
+
+`SteamRoomService` implements `IRoomDirectory` and `ILobbyReadinessService`. Public room queries match the compatibility descriptor and game-owned metadata filters. The result contains open seats and the password marker. Each lobby member can write its own Ready status with the service's metadata prefix and the suffix `ready_v1`. If the Steam data operation throws, the write reports `PlatformUnavailable` and preserves the member's last successful local value for that session. Leaving clears that value. `IsMemberReady` returns false when Steam cannot verify membership or read a remote member's value. The caller owns game-specific minimum player counts and start rules.
+
+Use the original Steam service constructor for production defaults. An injected `ISteamLobbyApi` and `IOperationTimer` allow deterministic verification of room operations and their deadlines. The service owns the supplied lobby API and disposes it when closed.
+
 ## Optional dependency baseline
 
-The package itself has no hard networking UPM dependency, so `Core`, `Configuration`, `Local`, `Presentation`, and editor tooling compile without a networking SDK. The FishNet and Steam assemblies become active only when their packages are present.
+The package itself has no hard networking UPM dependency, so `Core`, `Configuration`, `Local`, `Presentation`, and editor tooling compile without a networking SDK. The FishNet and Steam sources use the same SDK guards as their assemblies.
 
-The tested baseline is fixed to:
+The POB G1 SDK combination uses these pinned sources.
 
 | Dependency | Version | Pinned source commit |
 | --- | --- | --- |
-| FishNet | 4.7.2 | `de19b5d66459f60400ffd0edc443c4da173a01e7` |
+| FishNet | 4.7.4 | `a2e2c3e12f5f4e18c96e402113e14030ae7849f0` |
 | FishySteamworks | 4.1.1 | `21e858249249e2c322365fe9fefbe865f290b0d9` |
 | Steamworks.NET | 2024.8.0 | `a2fc889ab2672981ec3e6225d551d86ce6923121` |
 
-For Steamworks.NET installed under `Assets`, the existing `STEAMWORKS_NET`
-scripting symbol explicitly enables the Steam adapter and its tests. This
-route uses the same supported SDK baseline and assembly name as the UPM
-installation; choose one installation per consumer. UPM installs continue
-to use the package version define.
-
-Pin the FishNet and Steamworks.NET source commits; do not track a moving branch. FishNet `4.7.2` is a valid package at `Assets/FishNet` and avoids the invalid four-part manifest version and duplicate compression sources found in the earlier `4.6.15.1` candidate. FishySteamworks `4.1.1` must be imported from the upstream release asset (SHA-256 `5698D16BD29B8B08D35E12A9B817CE69992F70D7C14B64810961691ECD9AFC57`): its Git root package omits the transport source, while its nested package has no asmdef and is therefore not compiled from `Packages/`.
+FishNet UPM uses the `[4.6.15,5.0.0)` version definition and references
+`FishNet.Runtime`. Steamworks UPM uses `[2024.8.0,2025.0.0)` and the
+`com.rlabrecque.steamworks.net` assembly on desktop Standalone targets.
+Pin the SDK sources so consumers run the verified combination.
 
 ```json
-"com.firstgeargames.fishnet": "https://github.com/FirstGearGames/FishNet.git?path=/Assets/FishNet#de19b5d66459f60400ffd0edc443c4da173a01e7",
+"com.firstgeargames.fishnet": "https://github.com/FirstGearGames/FishNet.git?path=/Assets/FishNet#a2e2c3e12f5f4e18c96e402113e14030ae7849f0",
 "com.rlabrecque.steamworks.net": "https://github.com/rlabrecque/Steamworks.NET.git?path=com.rlabrecque.steamworks.net#a2fc889ab2672981ec3e6225d551d86ce6923121"
 ```
 
-Historical dependency validation: this exact dependency set passed 75/75 package EditMode tests in a fresh Unity 2022.3.62f3 project. A second fresh project with no FishNet, Steamworks.NET, NGO, UGS, or other networking SDK installed passed the 71/71 applicable core/configuration tests. The supported Editor baseline is now Unity 6000.6; rerun SDK integration tests in that Editor. Do not retain Asset-folder copies with the same assembly names when installing these UPM packages.
+The POB Assets route imports Steamworks.NET 2024.8.0 under
+`Assets/com.rlabrecque.steamworks.net`. It uses that same assembly name
+and the existing Standalone `STEAMWORKS_NET` opt-in. This opt-in applies
+when Steamworks.NET is absent from the UPM graph. With a registered
+Steamworks UPM package, the UPM version gate decides whether the Steam
+adapter and its tests can compile. Use one Steamworks installation per
+consumer.
+
+FishySteamworks 4.1.1 uses its upstream release asset (SHA-256
+`5698D16BD29B8B08D35E12A9B817CE69992F70D7C14B64810961691ECD9AFC57`)
+on the POB Assets route. The upstream Git root omits the transport
+source. The nested package does not define a Unity assembly.
+
+Historical Unity 2022.3.62f3 verification used FishNet 4.7.2 at
+`de19b5d66459f60400ffd0edc443c4da173a01e7` and the listed Steamworks
+sources. It passed 75 package tests with the SDKs and 71 applicable
+core and configuration tests without the SDKs. The current G1
+gate uses Unity 6000.6 with the pinned sources above.
 
 ## Core flow
 

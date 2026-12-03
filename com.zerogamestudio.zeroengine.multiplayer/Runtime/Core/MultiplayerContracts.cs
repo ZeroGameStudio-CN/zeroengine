@@ -55,6 +55,21 @@ namespace ZeroEngine.Multiplayer
         Task<OperationResult<RoomSnapshot>> RefreshAsync(CancellationToken cancellationToken);
     }
 
+    public interface IRoomDirectory
+    {
+        Task<OperationResult<IReadOnlyList<RoomListing>>> FindPublicRoomsAsync(
+            CompatibilityDescriptor compatibility,
+            string protocolVersion,
+            IReadOnlyDictionary<string, string> filters,
+            CancellationToken cancellationToken);
+    }
+
+    public interface ILobbyReadinessService
+    {
+        OperationResult SetLocalReady(bool ready);
+        bool IsMemberReady(PlatformUserId memberId);
+    }
+
     public interface IRoomStatePublisher
     {
         OperationResult PublishRoomState(RoomSnapshot room);

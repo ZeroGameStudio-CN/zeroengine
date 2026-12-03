@@ -1,3 +1,4 @@
+#if UNITY_STANDALONE && (ZEROENGINE_MULTIPLAYER_STEAMWORKS || (STEAMWORKS_NET && !ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT))
 using System;
 using Steamworks;
 
@@ -53,3 +54,4 @@ namespace ZeroEngine.Multiplayer.Steam
         }
     }
 }
+#endif
