@@ -1,0 +1,89 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ZeroEngine.AssetBudget
+{
+    public enum BudgetSeverity
+    {
+        Info = 0,
+        Warning = 1,
+        Error = 2,
+    }
+
+    public enum BudgetCategory
+    {
+        TextureUncompressedRgba32 = 0,
+        TextureReadableCopy = 1,
+        TextureSpriteMipmap = 2,
+        MeshReadableOrUncompressed = 3,
+        AudioLongDecompressOnLoad = 4,
+        FontLargeCollection = 5,
+    }
+
+    [CreateAssetMenu(menuName = "ZeroEngine/Asset Budget/Asset Budget Profile", fileName = "AssetBudgetProfile")]
+    public sealed class AssetBudgetProfile : ScriptableObject
+    {
+        [Header("Scope")]
+        public List<string> includeRoots = new List<string> { "Assets" };
+        public List<string> excludePathContains = new List<string> { "/Editor/", "/Gizmos/", "/Demos/", "/TextMesh Pro/Fonts/" };
+
+        [Header("Textures")]
+        [Tooltip("Flag uncompressed RGBA32 textures at or above this byte size (width*height*4).")]
+        public long maxUncompressedTextureBytes = 256L * 1024L;
+        [Tooltip("Skip Point-filtered pixel art textures from automatic BC7 recommendations.")]
+        public bool skipPointFilteredTextures = true;
+        [Tooltip("Require dimensions divisible by 4 before recommending or applying BC7.")]
+        public bool requireMultipleOfFourForBc7 = true;
+        [Tooltip("Flag 2D Sprite textures that enable mipmaps.")]
+        public bool flagSpriteMipmaps = true;
+        [Tooltip("Flag user textures with Read/Write enabled (CPU+GPU 2x memory).")]
+        public bool flagReadableTextures = true;
+        public List<string> allowedReadableTextureContains = new List<string> { "Atlas", "SDF" };
+
+        [Header("Meshes")]
+        [Tooltip("Flag .asset meshes larger than this file threshold with m_IsReadable=1 or m_MeshCompression<Medium.")]
+        public long minMeshAssetBytes = 32L * 1024L;
+        public bool flagReadableMeshes = true;
+        public bool flagUncompressedMeshes = true;
+        public List<string> allowedReadableMeshContains = new List<string> { "Collider", "NavMesh" };
+
+        [Header("Audio")]
+        [Tooltip("Flag DecompressOnLoad clips at or above this duration (seconds).")]
+        public float maxDecompressOnLoadSeconds = 0.8f;
+        public List<string> allowedDecompressAudioContains = new List<string>();
+
+        [Header("Fonts")]
+        [Tooltip("Flag raw .ttc/.otf/.ttf font binaries larger than this byte threshold for localization subsetting.")]
+        public long maxFontBinaryBytes = 8L * 1024L * 1024L;
+    }
+
+    [Serializable]
+    public sealed class AssetBudgetFinding
+    {
+        public string assetPath;
+        public BudgetCategory category;
+        public BudgetSeverity severity;
+        public bool autoFixSafe;
+        public long estVramSavedBytes;
+        public long estCpuRamSavedBytes;
+        public long estDiskSavedBytes;
+        public string detail;
+        public string recommendedAction;
+    }
+
+    [Serializable]
+    public sealed class AssetBudgetReport
+    {
+        public string profileName;
+        public string scannedAtUtc;
+        public int scannedTextures;
+        public int scannedMeshes;
+        public int scannedAudioClips;
+        public int scannedFonts;
+        public long totalEstVramSavedBytes;
+        public long totalEstCpuRamSavedBytes;
+        public long totalEstDiskSavedBytes;
+        public List<AssetBudgetFinding> findings = new List<AssetBudgetFinding>();
+    }
+}

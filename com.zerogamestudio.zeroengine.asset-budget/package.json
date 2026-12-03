@@ -1,0 +1,30 @@
+{
+  "name": "com.zerogamestudio.zeroengine.asset-budget",
+  "version": "0.1.0",
+  "displayName": "ZeroEngine Asset Budget",
+  "description": "跨项目的 Unity 资源包体与内存预算审计、安全修复与 EditMode 回归门禁工具（纯 Editor-only，零运行时侵入）。",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.editor-ui": "1.5.0",
+    "com.unity.modules.audio": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "asset",
+    "budget",
+    "memory",
+    "optimization",
+    "dashboard"
+  ],
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.asset-budget"
+  }
+}
