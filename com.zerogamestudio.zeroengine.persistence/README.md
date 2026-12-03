@@ -13,10 +13,6 @@
 - `ZeroEngine.Persistence.SaveParticipantRegistry` - 按注册顺序捕获和恢复稳定 key 的参与者
 - `ZeroEngine.Persistence.SaveSlotPipeline<TMetadata>` - 注入 gate、metadata/screenshot provider 和 slot backend 的编排管线
 - `ZeroEngine.Persistence.AtomicFilePromotion` - 多文件临时文件提升、失败回滚和成功清理
-- `ZeroEngine.Persistence.SlotTransactionCoordinator` - 单槽单主档日志化事务写入、WriteThrough 落盘、写前陈旧并发检测与失败回滚
-- `ZeroEngine.Persistence.SlotTransactionRecovery` / `SlotTransactionRecoveryResolver` - 基于日志状态、流式 SHA-256 摘要与可读性校验的中断恢复决策及已完成证据归档
-- `ZeroEngine.Persistence.SlotTransactionJournalStore` / `FileSlotTransactionStorage` - `.txn.journal.json` 状态机原子持久化、流式 SHA-256 与跨平台替换存储适配器
-- `ZeroEngine.Persistence.SlotWriteProtectionGate` - 线程安全单槽只读保护门控，直接实现 `ISaveSlotOperationGate`（拦截 `Save`/`Delete`，放行 `Load` 恢复）
 - `ZeroEngine.Persistence.ScreenshotFilePolicy` - 规范文件名、根目录、reparse/symlink 和 PNG/JPEG 尺寸/像素/长度校验
 - `SaveSlotManager` - 多槽位存档管理器
 - `ISaveable` - 可存档接口
@@ -56,37 +52,6 @@ SaveSlotResult result = await pipeline.SaveAsync("slot-0", cancellationToken);
 `ISaveSlotBackend<TMetadata>` 负责序列化、临时文件可读回验和实际磁盘格式；
 ZE 管线只负责 capture、prepare-before-restore、稳定顺序 restore 以及结构化
 `Saved/Loaded/Deleted/Blocked/Failed/Cancelled` 结果。
-
-### 单槽事务与中断恢复示例
-
-```csharp
-var storage = new FileSlotTransactionStorage();
-var gate = new SlotWriteProtectionGate();
-var recovery = new SlotTransactionRecovery(storage, gate);
-var coordinator = new SlotTransactionCoordinator(storage, gate);
-
-// 1. 启动恢复：将未完成事务收敛到安全终态，证据存在歧义时自动锁槽只读
-SlotTransactionRecoveryResult recovered = recovery.Recover(
-    "slot-0",
-    livePath,
-    validateSlot: path => ValidateSaveFile(path));
-
-// 2. 将同一个 gate 接入 SaveSlotPipeline，仅拦截 Save/Delete，保留 Load 恢复能力
-var pipeline = new SaveSlotPipeline<SlotMetadata>(
-    backend,
-    participants,
-    new SaveSlotPipelineOptions<SlotMetadata> { Gate = gate });
-
-// 3. 单槽事务写入：Prepared -> CandidateWritten -> CandidateValidated -> Publishing -> Committed -> Cleaned
-SlotTransactionResult txResult = coordinator.Execute(new SlotTransactionRequest
-{
-    SlotId = "slot-0",
-    LivePath = livePath,
-    TargetSaveSchemaVersion = 1,
-    WriteCandidate = (candidatePath, marker) => WriteCandidateFile(candidatePath, marker),
-    ValidateSlot = path => ValidateSaveFile(path)
-});
-```
 
 ## 快速使用
 

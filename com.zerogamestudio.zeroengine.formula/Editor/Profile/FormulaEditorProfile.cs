@@ -165,12 +165,6 @@ namespace ZeroEngine.Formula.Editor
         public IReadOnlyList<string> ExcludedReferenceRoots { get; }
         public IReadOnlyList<FormulaPreviewCase> DefaultPreviewCases { get; }
 
-        /// <summary>
-        /// Optional Inspector evaluator for current game data in Play Mode.
-        /// Return null while the runtime context is unavailable.
-        /// </summary>
-        public Func<FormulaAsset, FormulaEvaluationReport> PlayModePreview { get; set; }
-
         public static FormulaEditorProfile CreateEmpty(string profileId, string displayName)
         {
             return new FormulaEditorProfile(
