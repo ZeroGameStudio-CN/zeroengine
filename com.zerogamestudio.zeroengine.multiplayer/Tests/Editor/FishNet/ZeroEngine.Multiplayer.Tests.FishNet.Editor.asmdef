@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.FishNet.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.FishNet",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.FishNet",
+    "FishNet.Runtime",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZEROENGINE_MULTIPLAYER_FISHNET"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.firstgeargames.fishnet",
+      "expression": "[4.6.15,5.0.0)",
+      "define": "ZEROENGINE_MULTIPLAYER_FISHNET"
+    }
+  ],
+  "noEngineReferences": false
+}

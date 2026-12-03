@@ -26,6 +26,7 @@ namespace ZeroEngine.Multiplayer
         private OperationResult _lastResult = OperationResult.Success();
         private RetryOperationKind _retryOperation;
         private RoomId _retryRoomId;
+        private RoomCreatePolicy _retryCreatePolicy;
         private bool _operationInProgress;
         private bool _intentionalLeave;
         private bool _cleanupIncomplete;
@@ -92,7 +93,14 @@ namespace ZeroEngine.Multiplayer
             }
         }
 
-        public async Task<OperationResult<RoomSnapshot>> CreateRoomAsync(CancellationToken cancellationToken)
+        public Task<OperationResult<RoomSnapshot>> CreateRoomAsync(CancellationToken cancellationToken)
+        {
+            return CreateRoomAsync(default, cancellationToken);
+        }
+
+        public async Task<OperationResult<RoomSnapshot>> CreateRoomAsync(
+            RoomCreatePolicy policy,
+            CancellationToken cancellationToken)
         {
             if (_cleanupIncomplete)
             {
@@ -121,6 +129,7 @@ namespace ZeroEngine.Multiplayer
                 _room = null;
                 _retryOperation = RetryOperationKind.CreateRoom;
                 _retryRoomId = default(RoomId);
+                _retryCreatePolicy = policy;
                 CompatibilityDescriptor compatibility;
                 try
                 {
@@ -147,7 +156,8 @@ namespace ZeroEngine.Multiplayer
                     _config.MaxPlayers,
                     _config.AllowJoinInProgress,
                     _config.ProtocolVersion,
-                    compatibility);
+                    compatibility,
+                    policy);
 
                 OperationResult<RoomSnapshot> create = await RunWithTimeout(
                     token => _platform.CreateAsync(options, token),
@@ -1065,7 +1075,7 @@ namespace ZeroEngine.Multiplayer
             switch (_retryOperation)
             {
                 case RetryOperationKind.CreateRoom:
-                    return CreateRoomAsync(cancellationToken);
+                    return CreateRoomAsync(_retryCreatePolicy, cancellationToken);
                 case RetryOperationKind.JoinRoom:
                     return JoinRoomAsync(_retryRoomId, cancellationToken);
                 default:
@@ -1297,6 +1307,11 @@ namespace ZeroEngine.Multiplayer
 
         private void EndOperation()
         {
+            if (_retryOperation != RetryOperationKind.CreateRoom)
+            {
+                _retryCreatePolicy = default;
+            }
+
             _operationInProgress = false;
             _operationLock.Release();
             NotifyChanged();
@@ -1589,7 +1604,8 @@ namespace ZeroEngine.Multiplayer
                 incoming.SessionGeneration,
                 incoming.Phase,
                 incoming.HasStarted,
-                incoming.ConnectionAddress);
+                incoming.ConnectionAddress,
+                incoming.PasswordAccess);
         }
 
         private static MemberConnectionPhase SelectConnectionPhase(

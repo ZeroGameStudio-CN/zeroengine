@@ -1,3 +1,4 @@
+#if ZEROENGINE_MULTIPLAYER_FISHNET_SAMPLE
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -294,3 +295,4 @@ namespace ZeroEngine.Multiplayer.Samples
         }
     }
 }
+#endif
