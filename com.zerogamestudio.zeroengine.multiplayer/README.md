@@ -91,6 +91,20 @@ gate uses Unity 6000.6 with the pinned sources above.
 5. Server-side peer synchronization and restoration use `SynchronizePeerAsync` and `RestorePeerAsync`. An unexpected in-game client disconnect automatically refreshes the room, reconnects the same host/session/generation, and waits for `SynchronizeLocalAsync` before restoring `InGame`.
 6. The package never reads game-specific state.
 
+Use a `SessionOperationQueue<TKind>` alongside the coordinator for entry work owned
+by a game adapter. `Start` claims an idle queue. `StopAsync` invalidates callbacks,
+cancels and drains entry work, then runs transport stop and cleanup. A failed stop
+keeps the start barrier until cleanup succeeds on retry.
+
+Consumers can extend `ProtocolHandshakeAuthenticator` with an
+`IProtocolHandshakeWire` mapping their existing FishNet broadcasts. Preserve the
+concrete broadcast names and fields when migrating an existing wire contract.
+The adapter supplies compatibility, seat authorization, and reconnect-ticket
+policy. `FishNetNetworkSimulator` enables developer transport conditions in the
+Editor and Development builds. `SessionSupportBundleWriter` exports redacted
+diagnostics with a `SessionSupportEventRing` and typed extension fields. The writer uses Unity's built-in
+`com.unity.modules.jsonserialize` module.
+
 Host room services may implement `IRoomStatePublisher`; the coordinator then publishes `InRoom`, `Ready`, `Starting`, rollback, and `InGame` state without exposing platform APIs to UI or game code. A room service used by `MultiplayerBootstrap` as a FishNet host must implement `IRemoteConnectionAuthorizer`. The bootstrap wires this automatically: Steam re-reads current Lobby metadata and membership before admitting an authenticated FishySteamworks identity, while LocalDirect accepts only the explicitly configured development identity.
 
 `MultiplayerSessionConfig` exposes room sizing, operation timeouts, compatibility metadata, transport defaults, logging, and reconnect limits without leaking Unity into Core. Existing serialized config assets migrate from the former Core assembly through `MovedFrom`. Its default reconnect schedule is three attempts with 0.5/1.5/3 second delays, four seconds per attempt, an 18 second client deadline, and a 20 second server seat grace period.
@@ -166,6 +180,10 @@ or `ReplicatedLeaseUpdate`. Resource loading, gameplay and rendering stay in ada
 Consumers supply monotonically ordered instance IDs within an epoch; the
 bounded retirement floor rejects late events for retired instances. Payload
 validation and active/tombstone budgets belong to the consumer.
+`SlidingWindowEventLedger` retains 64 recent event positions. `TrailingSequenceGate`
+and `TickWindowValidator` validate relative input positions across wrap-around.
+`SessionEpochTracker` scopes client lifetimes. `EpochVersionedMirror<TState>`
+combines epoch, event, revision, and instance lifetime admission for consumer payloads.
 Run `ZeroEngine.Multiplayer.Tests.Replication.Editor` for focused Unity cases.
 
 `PredictionTimingLease` owns the temporary FishNet tick/physics, server-input
