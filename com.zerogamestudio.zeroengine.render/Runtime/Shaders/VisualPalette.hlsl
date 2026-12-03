@@ -10,6 +10,7 @@ half4 ZEVisualColor(half4 source, half mode, half3 ink) { return half4(ZEVisualC
 
 // In ink mode, additive light becomes dark pigment coverage. The original
 // blend supplies either raw light (1) or light weighted by source alpha (2).
+#define ZEROENGINE_VISUAL_PALETTE_ADDITIVE 1
 half4 ZEVisualMaterialColor(half4 source, half mode, half3 ink, half contribution)
 {
     if (mode < .5) return source;
