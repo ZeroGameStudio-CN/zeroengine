@@ -95,6 +95,11 @@ apply damage, freeze controls, stats or save settings. Pipeline shaders are
 supplied by `BodyVisualResources`. The URP package provides ready-made resources.
 Authoring presets and game-specific lifetime/loading adapters remain consumers.
 
+`BodyVisualSampler.ReadSprite` samples the cropped sprite texture with its atlas
+UVs. It preserves row-major output and the original triangle order where
+triangles overlap. The generic overload converts each retained sample in that
+same order.
+
 ## Portable footstep fragment math
 
 `Runtime/Shaders/SurfaceFootstepMath.glslinc` implements `zero.render.surface_footstep.v1`,
