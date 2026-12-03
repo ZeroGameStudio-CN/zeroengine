@@ -137,7 +137,7 @@ namespace ZeroEngine.AssetBudget
                             estVramSavedBytes = savedVram,
                             estDiskSavedBytes = savedVram / 4L,
                             detail = $"{ew}x{eh} RGBA32 ({rgbaBytes / 1048576.0:F2} MiB VRAM, filter={importer.filterMode})",
-                            recommendedAction = "Standalone 覆盖为 BC7 (CompressedHQ)",
+                            recommendedAction = "Standalone 覆盖 BC7 + Android/iPhone 覆盖 ASTC 4x4 (CompressedHQ)",
                         });
                     }
                 }
@@ -197,6 +197,7 @@ namespace ZeroEngine.AssetBudget
 
                 bool readableIssue = profile.flagReadableMeshes && readable && !MatchesAny(profile.allowedReadableMeshContains, path);
                 bool compIssue = profile.flagUncompressedMeshes && comp < 2;
+                bool wideBounds = mesh.bounds.size.magnitude > 100f;
                 if (readableIssue || compIssue)
                 {
                     report.findings.Add(new AssetBudgetFinding
@@ -204,13 +205,15 @@ namespace ZeroEngine.AssetBudget
                         assetPath = path,
                         category = BudgetCategory.MeshReadableOrUncompressed,
                         severity = BudgetSeverity.Warning,
-                        autoFixSafe = compIssue,
+                        autoFixSafe = compIssue && !wideBounds,
                         estCpuRamSavedBytes = readableIssue ? fileBytes / 2L : 0L,
-                        estDiskSavedBytes = compIssue ? fileBytes / 3L : 0L,
-                        detail = $"verts={mesh.vertexCount}, m_IsReadable={readable}, m_MeshCompression={comp}",
-                        recommendedAction = compIssue
+                        estDiskSavedBytes = (compIssue && !wideBounds) ? fileBytes / 3L : 0L,
+                        detail = $"verts={mesh.vertexCount}, m_IsReadable={readable}, m_MeshCompression={comp}, span={mesh.bounds.size.magnitude:F1}",
+                        recommendedAction = (compIssue && !wideBounds)
                             ? "自动安全修复可开启 m_MeshCompression=Medium(2)；确认无 MeshCollider 后再关闭 m_IsReadable"
-                            : "确认无 MeshCollider/脚本读写后设 m_IsReadable=0",
+                            : (wideBounds
+                                ? "跨度 >100 单位避免 Medium 量化伤细线；确认无 MeshCollider 后仅改 YAML m_IsReadable=0"
+                                : "确认无 MeshCollider/脚本读写后仅改 YAML m_IsReadable=0"),
                     });
                 }
             }

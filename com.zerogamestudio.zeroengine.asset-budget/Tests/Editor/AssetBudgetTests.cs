@@ -77,6 +77,12 @@ namespace ZeroEngine.AssetBudget.Tests
                 var uiSt = uiImp.GetPlatformTextureSettings("Standalone");
                 Assert.That(uiSt.overridden, Is.True);
                 Assert.That(uiSt.format, Is.EqualTo(TextureImporterFormat.BC7));
+                var uiAndroid = uiImp.GetPlatformTextureSettings("Android");
+                Assert.That(uiAndroid.overridden, Is.True);
+                Assert.That(uiAndroid.format, Is.EqualTo(TextureImporterFormat.ASTC_4x4));
+                var uiIphone = uiImp.GetPlatformTextureSettings("iPhone");
+                Assert.That(uiIphone.overridden, Is.True);
+                Assert.That(uiIphone.format, Is.EqualTo(TextureImporterFormat.ASTC_4x4));
 
                 var spriteImp = (TextureImporter)AssetImporter.GetAtPath(spriteMipPath);
                 Assert.That(spriteImp.mipmapEnabled, Is.False);

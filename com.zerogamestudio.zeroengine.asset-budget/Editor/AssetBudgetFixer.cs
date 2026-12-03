@@ -59,6 +59,32 @@ namespace ZeroEngine.AssetBudget
                         st.compressionQuality = 100;
                         st.crunchedCompression = false;
                         imp.SetPlatformTextureSettings(st);
+
+                        // Apply matching mobile overrides (ASTC 4x4, 8 bpp) so Android and iOS benefit alongside Desktop.
+                        foreach (string mobilePlat in new[] { "Android", "iPhone" })
+                        {
+                            var mp = imp.GetPlatformTextureSettings(mobilePlat);
+                            if (mp == null || string.IsNullOrEmpty(mp.name))
+                                mp = new TextureImporterPlatformSettings { name = mobilePlat };
+                            if (mp.overridden)
+                            {
+                                if (mp.maxTextureSize > st.maxTextureSize)
+                                {
+                                    mp.maxTextureSize = st.maxTextureSize;
+                                    imp.SetPlatformTextureSettings(mp);
+                                }
+                                continue;
+                            }
+                            mp.overridden = true;
+                            mp.maxTextureSize = st.maxTextureSize;
+                            mp.resizeAlgorithm = st.resizeAlgorithm;
+                            mp.format = TextureImporterFormat.ASTC_4x4;
+                            mp.textureCompression = TextureImporterCompression.CompressedHQ;
+                            mp.compressionQuality = 100;
+                            mp.crunchedCompression = false;
+                            imp.SetPlatformTextureSettings(mp);
+                        }
+
                         imp.SaveAndReimport();
                         applied++;
                     }
@@ -86,13 +112,15 @@ namespace ZeroEngine.AssetBudget
                             imp.defaultSampleSettings = def;
                             changed = true;
                         }
-                        if (imp.ContainsSampleSettingsOverride("Standalone"))
+                        foreach (string audioPlat in new[] { "Standalone", "Android", "iPhone" })
                         {
-                            var st = imp.GetOverrideSampleSettings("Standalone");
-                            if (st.loadType == AudioClipLoadType.DecompressOnLoad)
+                            if (!imp.ContainsSampleSettingsOverride(audioPlat))
+                                continue;
+                            var ov = imp.GetOverrideSampleSettings(audioPlat);
+                            if (ov.loadType == AudioClipLoadType.DecompressOnLoad)
                             {
-                                st.loadType = AudioClipLoadType.CompressedInMemory;
-                                imp.SetOverrideSampleSettings("Standalone", st);
+                                ov.loadType = AudioClipLoadType.CompressedInMemory;
+                                imp.SetOverrideSampleSettings(audioPlat, ov);
                                 changed = true;
                             }
                         }
@@ -112,7 +140,7 @@ namespace ZeroEngine.AssetBudget
             foreach (string path in meshFixes)
             {
                 var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
-                if (!mesh || mesh.vertexCount <= 0)
+                if (!mesh || mesh.vertexCount <= 0 || mesh.bounds.size.magnitude > 100f)
                     continue;
                 var so = new SerializedObject(mesh);
                 var propComp = so.FindProperty("m_MeshCompression");
