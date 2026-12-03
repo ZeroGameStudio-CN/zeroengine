@@ -65,6 +65,56 @@ namespace ZeroEngine.TCE.Tests.Editor
             Assert.That(released, Is.EqualTo(expectedCurrent + expectedMaximum));
         }
 
+        [Test]
+        public void BothChannelsPassTheirOwnDirectionAndOnlyMaximumIncludesExistingModifiers()
+        {
+            var binding = new TceStatRuleBinding((_, _, _) => throw new InvalidOperationException(),
+                (_, _, _, _) => throw new InvalidOperationException(),
+                (id, value, mode, _) =>
+                {
+                    Assert.That((id, value, mode), Is.EqualTo(("vitality", 1f, TceStatCurrentLockMode.DecreaseOnly)));
+                    return new TceActionLease(() => {});
+                },
+                (from, to, ratio, filter, direction) =>
+                {
+                    Assert.That((from, to, ratio, filter, direction),
+                        Is.EqualTo(("vitality", "resource", 2f, TceStatCurrentGainFilter.DeltaOnly,
+                            TceStatTransferDirection.Both)));
+                    return new TceActionLease(() => {});
+                },
+                (from, to, ratio, direction, includeExisting) =>
+                {
+                    Assert.That((from, to, ratio, direction, includeExisting),
+                        Is.EqualTo(("vitality", "resource", 2f, TceStatTransferDirection.Decrease, true)));
+                    return new TceActionLease(() => {});
+                });
+            using var ceiling = new LockStatCurrentEffectData
+            {
+                Stat = "vitality", Mode = TceStatCurrentLockMode.DecreaseOnly
+            }.Apply(binding);
+            using var transfer = new RedirectStatGainEffectData
+            {
+                From = "vitality", To = "resource", Channel = TceStatGainChannel.Both, Ratio = 2f,
+                CurrentGainFilter = TceStatCurrentGainFilter.DeltaOnly, CurrentDirection = TceStatTransferDirection.Both,
+                MaximumDirection = TceStatTransferDirection.Decrease, IncludeExistingMaximumModifiers = true
+            }.Apply(binding);
+            Assert.That(ceiling, Is.Not.Null);
+            Assert.That(transfer, Is.Not.Null);
+        }
+
+        [Test]
+        public void LegacyBindingDoesNotSilentlyInstallAnUnfilteredTransfer()
+        {
+            var binding = new TceStatRuleBinding((_, _, _) => throw new InvalidOperationException(),
+                (_, _, _, _) => throw new InvalidOperationException());
+            var effect = new RedirectStatGainEffectData
+            {
+                From = "vitality", To = "resource", Channel = TceStatGainChannel.Both,
+                CurrentGainFilter = TceStatCurrentGainFilter.DeltaOnly
+            };
+            Assert.That(effect.Apply(binding), Is.Null);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void CombinedRedirectReleasesCurrentWhenMaximumFails(bool throws)

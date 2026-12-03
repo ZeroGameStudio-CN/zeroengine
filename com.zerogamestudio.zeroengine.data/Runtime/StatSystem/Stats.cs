@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 
+using ZeroEngine.StatSystem.Core;
+
 namespace ZeroEngine.StatSystem
 {
     /// <summary>
@@ -17,12 +19,23 @@ namespace ZeroEngine.StatSystem
         public IDisposable LockCurrent(string id, float value, bool allowZero) =>
             GetStat<CurrentStat>(new StatId(id))?.GetValueRules().LockCurrent(value, allowZero);
 
-        public IDisposable RedirectGain(string from, string to, bool maximum, float ratio)
+        public IDisposable LockCurrent(string id, float value, StatCurrentLockMode mode, bool allowZero = true) =>
+            GetStat<CurrentStat>(new StatId(id))?.GetValueRules().LockCurrent(value, mode, allowZero);
+
+        public IDisposable RedirectGain(string from, string to, bool maximum, float ratio) =>
+            RedirectGain(from, to, maximum, ratio, StatCurrentGainFilter.AllWrites);
+
+        public IDisposable RedirectGain(string from, string to, bool maximum, float ratio,
+            StatCurrentGainFilter currentFilter) =>
+            RedirectGain(from, to, maximum, ratio, currentFilter, default);
+
+        public IDisposable RedirectGain(string from, string to, bool maximum, float ratio,
+            StatCurrentGainFilter currentFilter, StatMaximumTransferOptions options)
         {
             var source = GetStat<CurrentStat>(new StatId(from));
             var target = GetStat<CurrentStat>(new StatId(to));
             return source == null || target == null || ReferenceEquals(source, target) ? null :
-                source.GetValueRules().RedirectGainTo(target.GetValueRules(), maximum, ratio);
+                source.GetValueRules().RedirectGainTo(target.GetValueRules(), maximum, ratio, currentFilter, options);
         }
 
         /// <summary>

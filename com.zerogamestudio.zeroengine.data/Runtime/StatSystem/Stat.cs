@@ -257,13 +257,16 @@ namespace ZeroEngine.StatSystem
         /// <returns>是否成功移除</returns>
         public virtual bool RemoveModifier(StatModifier mod)
         {
-            if (_modifiers.Remove(mod))
-            {
-                NotifyModifiersChanged();
-                return true;
-            }
-            return false;
+            int index = _modifiers.IndexOf(mod);
+            if (index < 0) return false;
+            var removed = _modifiers[index];
+            _modifiers.RemoveAt(index);
+            ModifierRemoved?.Invoke(removed);
+            NotifyModifiersChanged();
+            return true;
         }
+
+        protected virtual Action<StatModifier> ModifierRemoved => null;
 
         /// <summary>
         /// 移除来自指定来源的所有修饰器
@@ -272,7 +275,8 @@ namespace ZeroEngine.StatSystem
         public virtual void RemoveAllModifiersFromSource(object source)
         {
             if (StatKernel<StatModifier, object, ModifierAdapter>.RemoveSource(
-                _modifiers, source, ReferenceSourceComparer<object>.Instance) > 0) NotifyModifiersChanged();
+                _modifiers, source, ReferenceSourceComparer<object>.Instance, default, ModifierRemoved) > 0)
+                NotifyModifiersChanged();
         }
 
         /// <summary>Call after changing exposed modifier fields or scalar inputs directly.</summary>
@@ -290,6 +294,12 @@ namespace ZeroEngine.StatSystem
         }
 
         protected virtual float CalculateFinalValue() => EvaluateModifiers(_modifiers);
+
+        protected static StatModifierOperand SampleModifier(StatModifier modifier)
+        {
+            var adapter = new ModifierAdapter();
+            return new StatModifierOperand(adapter.Kind(modifier), adapter.Value(modifier));
+        }
 
         protected float EvaluateModifiers(IReadOnlyList<StatModifier> modifiers)
         {

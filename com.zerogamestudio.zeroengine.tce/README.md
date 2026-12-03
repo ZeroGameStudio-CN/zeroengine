@@ -20,7 +20,12 @@ This package is synchronous. Delayed trigger scheduling belongs in a project sch
 
 ## Scoped stat effects
 
-Version 0.4.0 adds **Lock Current Stat** and **Redirect Stat Gain**. A recipient exposes
+**Lock Current Stat** supports fixed, upper-bound, lower-bound, and decrease-only modes. In
+decrease-only mode, ordinary increases are blocked and explicit restoration is capped by the configured
+value. **Redirect Stat Gain** lets each channel select increases, decreases, or both. The current
+channel can exclude explicit restoration. The maximum channel can include modifiers already
+present when the effect starts. A host supporting these options implements `ITceStatRuleOptionsTarget`
+or supplies the extended `TceStatRuleBinding` delegates. A recipient exposes
 `ITceStatRuleTarget` on its actor or native object. With ZeroEngine.Data 2.4.0, construct the
 actor's binding with `new TceStatRuleBinding(stats.LockCurrent, stats.RedirectGain)` and call
 `EndLifetime()` when the recipient despawns. Each effect installs once per recipient and releases

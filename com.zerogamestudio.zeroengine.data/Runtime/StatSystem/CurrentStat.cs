@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using ZeroEngine.StatSystem.Core;
 
@@ -27,24 +28,28 @@ namespace ZeroEngine.StatSystem
 
         private bool _roundValues = true;
         [NonSerialized] private StatValueRules valueRules;
+        [NonSerialized] private List<StatModifierBaseline<StatModifier>> maximumBaselines;
 
         public StatValueRules GetValueRules() => valueRules ??= new StatValueRules(
-            ReadRawMaximum, CaptureMaximum, RefreshRuleValue, grant => SetCurrent(_currentValue + grant));
+            CaptureMaximum, RefreshRuleValue, grant => SetCurrent(_currentValue + grant));
 
-        private float ReadRawMaximum()
+        private StatMaximumRule CaptureMaximum()
         {
-            if (_isDirty) ForceRecalculate();
-            return _cachedValue;
+            NotifyModifiersChanged();
+            var baseline = new StatModifierBaseline<StatModifier>(_modifiers);
+            (maximumBaselines ??= new()).Add(baseline);
+            Func<IReadOnlyList<StatModifierOperand>, float> evaluate = modifiers =>
+                StatModifierOperand.EvaluateGrouped(BaseValue, modifiers, MinValue, base.MaxValue);
+            return new StatMaximumRule(options => baseline.Project(_modifiers, options, SampleModifier,
+                evaluate, evaluate, multiplicativeValuesAreFactors: true), () => maximumBaselines.Remove(baseline));
         }
 
-        private Func<float> CaptureMaximum()
+        protected override Action<StatModifier> ModifierRemoved =>
+            maximumBaselines?.Count > 0 ? RetireModifier : null;
+
+        private void RetireModifier(StatModifier modifier)
         {
-            // Compare the full and retained modifier sets using the same current scalar limits.
-            NotifyModifiersChanged();
-            // Native grouped multiplicative modifiers store the factor (1.5 means +50%).
-            var baseline = new StatModifierBaseline<StatModifier>(_modifiers,
-                modifier => modifier.GetValue() > (modifier.ModType == StatModType.PercentMult ? 1f : 0f));
-            return () => EvaluateModifiers(baseline.Select(_modifiers));
+            foreach (var baseline in maximumBaselines) baseline.ModifierRemoved(modifier);
         }
 
         private void RefreshRuleValue()
@@ -115,17 +120,19 @@ namespace ZeroEngine.StatSystem
             _roundValues = round;
             NotifyModifiersChanged();
             float initial = currentValue < 0 ? maxValue : Mathf.Clamp(currentValue, 0, maxValue);
-            if (valueRules?.IsActive == true) SetCurrent(initial);
+            if (valueRules?.IsActive == true) WriteCurrent(initial, StatCurrentWriteKind.Restore);
             else _currentValue = initial;
         }
 
         /// <summary>
         /// 设置当前值
         /// </summary>
-        public void SetCurrent(float value)
+        public void SetCurrent(float value) => WriteCurrent(value, StatCurrentWriteKind.Delta);
+
+        private void WriteCurrent(float value, StatCurrentWriteKind kind)
         {
             float oldValue = _currentValue;
-            _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(value) ?? value, 0, MaxValue);
+            _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(value, oldValue, kind) ?? value, 0, MaxValue);
 
             if (Math.Abs(oldValue - _currentValue) > 0.0001f)
             {
@@ -147,6 +154,13 @@ namespace ZeroEngine.StatSystem
             SetCurrent(_currentValue + delta);
         }
 
+        /// <summary>Restore a gameplay state to a target value, subject to current-value rules.</summary>
+        public void RestoreCurrent(float value)
+        {
+            if (valueRules?.TryRedirectGain(value - _currentValue, StatCurrentWriteKind.Restore) == true) return;
+            WriteCurrent(value, StatCurrentWriteKind.Restore);
+        }
+
         public override void AddModifier(StatModifier modifier)
         {
             base.AddModifier(modifier);
@@ -166,9 +180,11 @@ namespace ZeroEngine.StatSystem
             base.AddModifier(modifier);
             float newMax = MaxValue;
 
-            _currentValue = StatCurrentValue.AdjustLegacyMaximum(
-                _currentValue, oldMax, newMax, increaseType == IncreaseType.Percent);
-            if (valueRules != null) _currentValue = Mathf.Clamp(valueRules.ResolveCurrent(_currentValue), 0, newMax);
+            float previous = _currentValue;
+            float proposed = StatCurrentValue.AdjustLegacyMaximum(
+                previous, oldMax, newMax, increaseType == IncreaseType.Percent);
+            _currentValue = valueRules == null ? proposed :
+                Mathf.Clamp(valueRules.ResolveCurrent(proposed, previous, StatCurrentWriteKind.Delta), 0, newMax);
             OnValueChange?.Invoke(_currentValue, newMax);
         }
 
@@ -183,7 +199,8 @@ namespace ZeroEngine.StatSystem
             if (removed)
             {
                 float newMax = MaxValue;
-                _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(_currentValue) ?? _currentValue, 0, newMax);
+                _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(_currentValue, _currentValue,
+                    StatCurrentWriteKind.Delta) ?? _currentValue, 0, newMax);
                 OnValueChange?.Invoke(_currentValue, newMax);
             }
 

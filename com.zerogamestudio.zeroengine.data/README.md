@@ -13,8 +13,12 @@
 2.4.0 增加按来源释放的当前值锁定与增益转移。对已经注册的 CurrentStat 调用
 `stats.LockCurrent("actor.hp", 1, allowZero: true)` 或
 `stats.RedirectGain("actor.hp", "actor.energy", maximum: false, ratio: 1)`，保存并在效果结束时释放返回的 IDisposable。
-当前回复采用截断前的请求量，绝对设值只应用锁定。上限模式使用来源属性自身的修正顺序、基数和增量，保留注册前的加成。
-移除原修正器时撤销对应容量。目标沿用已配置的取值范围，当前值只在容量不足时下调。同一来源属性、同一通道的首条生效路线接收增益，转换后的授予不再转移。
+当前值模式支持固定值、上限、下限和只减不增。使用 `stats.LockCurrent("actor.hp", 1, StatCurrentLockMode.DecreaseOnly)` 时，普通写入受写入前的当前值与限制值约束，显式恢复可回到限制值。
+`CurrentStat.IncreaseCurrent` 是增量写入，`CurrentStat.RestoreCurrent` 是显式状态恢复。`SetCurrent` 直接应用当前值规则。
+转移可选增加、减少或两者。当前值转移按截断前的请求量计算。选 `StatCurrentGainFilter.DeltaOnly` 时，状态恢复仍留在来源属性并经过当前值规则。
+上限转移默认保留生效前的修饰器，可通过 `StatMaximumTransferOptions` 将已有修饰器也纳入选定方向。选中的修饰器按来源的基数与计算顺序累积。生效后未选方向的修饰器继续影响来源上限。
+移除原修饰器时撤销对应容量。目标沿用已配置的取值范围，当前值只在容量不足时下调。同一来源属性、同一通道的首条生效路线接收变化，转换后的变化直接写入目标。
+只减不增的宿主应调用带写入前数值和写入类型的 `ResolveCurrent` 重载。
 宿主可组合无引擎依赖的 `StatValueRules` 与 `StatModifierBaseline<T>`，继续使用自己的取整、存档和事件逻辑。
 
 - `StatId` 提供稳定标识、比较、散列和 Unity 序列化。
