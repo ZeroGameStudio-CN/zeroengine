@@ -9,6 +9,7 @@ namespace ZeroEngine.Interaction
     /// 交互管理器 (v1.14.0+)
     /// 管理所有可交互对象的注册、检测和交互逻辑
     /// </summary>
+    [Obsolete("ZeroEngine.Interaction in Gameplay is retained for compatibility. Use com.zerogamestudio.zeroengine.interaction / ZeroEngine.Interaction.Core.", false)]
     public class InteractionManager : MonoSingleton<InteractionManager>
     {
         #region Static Cache (GC 优化)
