@@ -117,19 +117,23 @@ namespace ZeroEngine.Interaction
         protected virtual void OnEnable()
         {
             // 自动注册到管理器
+#pragma warning disable CS0618
             if (InteractionManager.Instance != null)
             {
                 InteractionManager.Instance.RegisterInteractable(this);
             }
+#pragma warning restore CS0618
         }
 
         protected virtual void OnDisable()
         {
             // 自动注销
+#pragma warning disable CS0618
             if (InteractionManager.Instance != null)
             {
                 InteractionManager.Instance.UnregisterInteractable(this);
             }
+#pragma warning restore CS0618
         }
 
         #endregion

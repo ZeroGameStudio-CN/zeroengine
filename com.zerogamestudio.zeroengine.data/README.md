@@ -1,6 +1,6 @@
 # ZeroEngine.Data
 
-属性和 Buff 的通用运行时包。2.4.0 增加可按来源释放的属性规则，沿用 StatId、StatBlock、Buff 发放状态和存档合同。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence。
+属性和 Buff 的通用运行时包。2.4.0 增加可按来源释放的属性规则，沿用 StatId、StatBlock、Buff 发放状态和存档合同。依赖 ZeroEngine.Formula。
 
 在全新的 Unity 6000.6 项目中，UPM 会一并安装 Unity 的 NUnit 2.1.0，供当前签名 Formula 依赖的 Editor 测试程序集编译。
 

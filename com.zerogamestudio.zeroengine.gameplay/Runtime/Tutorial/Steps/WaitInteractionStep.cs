@@ -48,10 +48,12 @@ namespace ZeroEngine.Tutorial
 
             // 注册事件监听
 #if ZEROENGINE_INTERACTION
+#pragma warning disable CS0618
             if (Interaction.InteractionManager.Instance != null)
             {
                 Interaction.InteractionManager.Instance.OnInteractionCompleted += OnInteraction;
             }
+#pragma warning restore CS0618
 #endif
 
             // 显示提示
@@ -98,10 +100,12 @@ namespace ZeroEngine.Tutorial
         {
             // 移除事件监听
 #if ZEROENGINE_INTERACTION
+#pragma warning disable CS0618
             if (Interaction.InteractionManager.Instance != null)
             {
                 Interaction.InteractionManager.Instance.OnInteractionCompleted -= OnInteraction;
             }
+#pragma warning restore CS0618
 #endif
 
             TutorialUIManager.Instance?.HidePrompt();
@@ -142,7 +146,9 @@ namespace ZeroEngine.Tutorial
 #if ZEROENGINE_INTERACTION
             if (!string.IsNullOrEmpty(InteractableId))
             {
+#pragma warning disable CS0618
                 return Interaction.InteractionManager.Instance?.FindById(InteractableId);
+#pragma warning restore CS0618
             }
 #endif
             return null;

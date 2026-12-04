@@ -5,7 +5,7 @@
 ## 版本
 
 - **版本**: 1.8.1
-- **依赖**: ZeroEngine.Core >= 1.0.0，以及 Unity Physics 2D、Tilemap 内置模块；图生成器直接支持 `TilemapCollider2D`，无需消费者补齐隐藏依赖。
+- **依赖**: Unity Physics 2D、Tilemap 内置模块；图生成器直接支持 `TilemapCollider2D`，无需消费者补齐隐藏依赖。
 
 ## 概述
 
