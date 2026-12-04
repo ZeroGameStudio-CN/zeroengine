@@ -18,7 +18,7 @@
 
 ## 依赖
 
-- `com.zerogamestudio.zeroengine.core` >= 2.0.0
+- 无额外 ZeroEngine 包依赖。
 
 ## 快速开始
 
