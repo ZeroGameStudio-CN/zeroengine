@@ -33,7 +33,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_LoadViewPrefabAsync_DelegatesNewLoadResultDecisionToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerPrefabLoadResultPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager new prefab load result decisions must live outside UIManager.");

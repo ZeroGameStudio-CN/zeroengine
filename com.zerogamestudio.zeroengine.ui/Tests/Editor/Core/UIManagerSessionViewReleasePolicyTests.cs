@@ -69,7 +69,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_ReleaseSessionViews_DelegatesCleanupDecisionToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerSessionViewReleasePolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager session view release decisions must live outside UIManager.");
@@ -128,7 +128,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_GetOrCreateViewAsync_InvalidatedRequestDoesNotLogPrefabLoadFailure()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var getOrCreateView = SourceTextRegionExtractor.ExtractMethodRegion(
                 managerSource,
                 "private async Task<UIViewBase> GetOrCreateViewAsync(");

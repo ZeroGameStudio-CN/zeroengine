@@ -45,7 +45,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_CloseTop_DelegatesCloseEligibilityToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerCloseTopPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager close-top decisions must live outside UIManager.");

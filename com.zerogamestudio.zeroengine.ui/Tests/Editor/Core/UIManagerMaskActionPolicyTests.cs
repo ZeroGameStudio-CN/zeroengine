@@ -120,7 +120,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_ShowMask_DelegatesMaskActionGatesToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerMaskActionPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager mask action gates must live outside UIManager.");

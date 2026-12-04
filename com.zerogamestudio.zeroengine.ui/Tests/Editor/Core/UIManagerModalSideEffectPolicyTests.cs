@@ -75,7 +75,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_OpenAndClose_DelegateModalSideEffectGatesToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerModalSideEffectPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager modal side-effect gates must live outside UIManager.");
