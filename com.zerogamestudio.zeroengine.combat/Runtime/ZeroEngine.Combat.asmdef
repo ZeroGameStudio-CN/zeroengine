@@ -3,8 +3,7 @@
     "rootNamespace": "ZeroEngine",
     "references": [
         "ZeroEngine.Core",
-        "ZeroEngine.Data",
-        "ZeroEngine.Economy"
+        "ZeroEngine.Data"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
