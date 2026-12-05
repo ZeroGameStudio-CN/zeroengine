@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine;
 
 namespace ZeroEngine.Combat
 {
@@ -14,9 +15,7 @@ namespace ZeroEngine.Combat
     /// </summary>
     public class ThreatTable
     {
-        private readonly Dictionary<string, float> _threats = new();
-
-        // 缓存排序结果，避免每帧分配
+        private readonly ThreatTable<string> _threats = new();
         private readonly List<KeyValuePair<string, float>> _sortBuffer = new();
         private bool _dirty = true;
 
@@ -24,13 +23,10 @@ namespace ZeroEngine.Combat
         /// 当前仇恨来源数量
         /// </summary>
         public int Count => _threats.Count;
-
         /// <summary>
         /// 仇恨表是否为空
         /// </summary>
         public bool IsEmpty => _threats.Count == 0;
-
-        // ─────────────── 增减仇恨 ───────────────
 
         /// <summary>
         /// 增加仇恨值（累加）
@@ -39,11 +35,8 @@ namespace ZeroEngine.Combat
         /// <param name="amount">仇恨增量（正值）</param>
         public void AddThreat(string sourceId, float amount)
         {
-            if (string.IsNullOrEmpty(sourceId) || amount <= 0) return;
-
-            _threats.TryGetValue(sourceId, out float current);
-            _threats[sourceId] = current + amount;
-            _dirty = true;
+            if (!string.IsNullOrEmpty(sourceId) && _threats.TryAddThreat(sourceId, amount, 0f))
+                _dirty = true;
         }
 
         /// <summary>
@@ -51,9 +44,8 @@ namespace ZeroEngine.Combat
         /// </summary>
         public void SetThreat(string sourceId, float amount)
         {
-            if (string.IsNullOrEmpty(sourceId)) return;
-
-            _threats[sourceId] = Math.Max(0, amount);
+            if (string.IsNullOrEmpty(sourceId) || !float.IsFinite(amount)) return;
+            _threats.SetRawThreat(sourceId, Math.Max(0f, amount));
             _dirty = true;
         }
 
@@ -63,11 +55,7 @@ namespace ZeroEngine.Combat
         /// </summary>
         public void MultiplyThreat(string sourceId, float multiplier)
         {
-            if (!_threats.TryGetValue(sourceId, out float current)) return;
-
-            _threats[sourceId] = current * multiplier;
-            if (_threats[sourceId] <= 0) _threats.Remove(sourceId);
-            _dirty = true;
+            if (_threats.MultiplyRawThreat(sourceId, multiplier)) _dirty = true;
         }
 
         /// <summary>
@@ -75,71 +63,22 @@ namespace ZeroEngine.Combat
         /// </summary>
         public void MultiplyAll(float multiplier)
         {
-            if (_threats.Count == 0) return;
-
-            var keys = new List<string>(_threats.Keys);
-            foreach (var key in keys)
-            {
-                _threats[key] *= multiplier;
-                if (_threats[key] <= 0) _threats.Remove(key);
-            }
+            if (IsEmpty) return;
+            _threats.ScaleRawThreats(multiplier, 0f, inclusive: true);
             _dirty = true;
         }
-
-        // ─────────────── 查询 ───────────────
 
         /// <summary>
         /// 获取指定来源的仇恨值
         /// </summary>
-        public float GetThreat(string sourceId)
-        {
-            return _threats.TryGetValue(sourceId, out float val) ? val : 0f;
-        }
-
-        /// <summary>
-        /// 获取仇恨最高的来源 ID（最优先攻击目标）
-        /// </summary>
-        /// <returns>仇恨最高的 SourceId，空表返回 null</returns>
-        public string GetHighestThreatId()
-        {
-            if (_threats.Count == 0) return null;
-
-            string highest = null;
-            float maxThreat = float.MinValue;
-
-            foreach (var kvp in _threats)
-            {
-                if (kvp.Value > maxThreat)
-                {
-                    maxThreat = kvp.Value;
-                    highest = kvp.Key;
-                }
-            }
-
-            return highest;
-        }
+        public float GetThreat(string sourceId) => _threats.GetRawThreat(sourceId);
 
         /// <summary>
         /// 获取仇恨最高的来源 ID 和对应的仇恨值
         /// </summary>
-        public (string id, float threat) GetHighestThreat()
-        {
-            if (_threats.Count == 0) return (null, 0f);
+        public string GetHighestThreatId() => GetHighestThreat().id;
 
-            string highest = null;
-            float maxThreat = float.MinValue;
-
-            foreach (var kvp in _threats)
-            {
-                if (kvp.Value > maxThreat)
-                {
-                    maxThreat = kvp.Value;
-                    highest = kvp.Key;
-                }
-            }
-
-            return (highest, maxThreat);
-        }
+        public (string id, float threat) GetHighestThreat() => _threats.GetHighestRawThreat();
 
         /// <summary>
         /// 获取按仇恨值降序排列的列表
@@ -150,7 +89,7 @@ namespace ZeroEngine.Combat
             if (_dirty)
             {
                 _sortBuffer.Clear();
-                _sortBuffer.AddRange(_threats);
+                _threats.CopyRawThreatsTo(_sortBuffer);
                 _sortBuffer.Sort((a, b) => b.Value.CompareTo(a.Value));
                 _dirty = false;
             }
@@ -166,20 +105,13 @@ namespace ZeroEngine.Combat
             var sorted = GetSorted();
             int count = Math.Min(n, sorted.Count);
             for (int i = 0; i < count; i++)
-            {
                 result.Add(sorted[i].Key);
-            }
         }
 
         /// <summary>
         /// 检查是否存在指定来源的仇恨
         /// </summary>
-        public bool HasThreatFrom(string sourceId)
-        {
-            return _threats.ContainsKey(sourceId);
-        }
-
-        // ─────────────── 维护 ───────────────
+        public bool HasThreatFrom(string sourceId) => _threats.Contains(sourceId);
 
         /// <summary>
         /// 每 tick 调用：衰减所有仇恨并清理低值条目
@@ -187,21 +119,9 @@ namespace ZeroEngine.Combat
         /// <param name="modifier">仇恨系数配置</param>
         public void Tick(ThreatModifier modifier)
         {
-            if (_threats.Count == 0) return;
-
+            if (IsEmpty) return;
             modifier ??= ThreatModifier.Default;
-
-            var keys = new List<string>(_threats.Keys);
-            foreach (var key in keys)
-            {
-                _threats[key] *= modifier.DecayRate;
-
-                // 低于阈值直接移除
-                if (_threats[key] < modifier.PruneThreshold)
-                {
-                    _threats.Remove(key);
-                }
-            }
+            _threats.ScaleRawThreats(modifier.DecayRate, modifier.PruneThreshold, inclusive: false);
             _dirty = true;
         }
 
@@ -214,15 +134,7 @@ namespace ZeroEngine.Combat
         public void TransferTo(ThreatTable receiver, float ratio)
         {
             if (receiver == null || ratio <= 0) return;
-
-            foreach (var kvp in _threats)
-            {
-                float transfer = kvp.Value * ratio;
-                if (transfer > 0)
-                {
-                    receiver.AddThreat(kvp.Key, transfer);
-                }
-            }
+            if (_threats.TransferRawThreatsTo(receiver._threats, ratio)) receiver._dirty = true;
         }
 
         /// <summary>
@@ -230,10 +142,7 @@ namespace ZeroEngine.Combat
         /// </summary>
         public void RemoveSource(string sourceId)
         {
-            if (_threats.Remove(sourceId))
-            {
-                _dirty = true;
-            }
+            if (_threats.Remove(sourceId)) _dirty = true;
         }
 
         /// <summary>
@@ -256,10 +165,8 @@ namespace ZeroEngine.Combat
         public void RecordDamage(string sourceId, float damage, bool isSkill, ThreatModifier modifier)
         {
             modifier ??= ThreatModifier.Default;
-
             float threat = damage * modifier.DamageMul;
             if (isSkill) threat += damage * modifier.SkillBonusMul;
-
             AddThreat(sourceId, threat);
         }
 
@@ -276,5 +183,245 @@ namespace ZeroEngine.Combat
             modifier ??= ThreatModifier.Default;
             return healAmount * modifier.HealMul;
         }
+    }
+
+    public enum ThreatDecayMode
+    {
+        None,
+        AbsolutePerSecond,
+        PercentPerSecond
+    }
+
+    /// <summary>Threat decay and pruning on an owning combatant's gameplay clock.</summary>
+    public readonly struct ThreatDecayPolicy
+    {
+        public ThreatDecayMode Mode { get; }
+        public float Rate { get; }
+        public float PruneThreshold { get; }
+
+        public ThreatDecayPolicy(ThreatDecayMode mode, float rate, float pruneThreshold)
+        {
+            Mode = mode;
+            Rate = rate;
+            PruneThreshold = pruneThreshold;
+        }
+
+        internal float Evaluate(float value, float elapsed) => Mode switch
+        {
+            ThreatDecayMode.AbsolutePerSecond => value - Rate * elapsed,
+            ThreatDecayMode.PercentPerSecond => value * Mathf.Pow(1f - Rate, elapsed),
+            _ => value
+        };
+    }
+
+    /// <summary>
+    /// A threat table owned by one combatant. Time-based callers supply the owner's time and
+    /// eligibility predicates. Predicates must not change the table during a query.
+    /// </summary>
+    public sealed class ThreatTable<TTarget>
+    {
+        private struct Entry
+        {
+            public float Value;
+            public float LastTouched;
+            public float TauntUntil;
+            public float TauntPriority;
+        }
+
+        private readonly Dictionary<TTarget, Entry> _entries = new();
+        private readonly List<TTarget> _scratch = new();
+
+        public int Count => _entries.Count;
+
+        /// <summary>Add to the stored value and refresh its timestamp, as in legacy POB.</summary>
+        public void AddThreat(TTarget target, float amount, float now) => TryAddThreat(target, amount, now);
+
+        internal bool TryAddThreat(TTarget target, float amount, float now)
+        {
+            if (target is null || !IsFinitePositive(amount) || !float.IsFinite(now)) return false;
+            _entries.TryGetValue(target, out var entry);
+            float updated = entry.Value + amount;
+            if (!float.IsFinite(updated)) return false;
+            entry.Value = updated;
+            entry.LastTouched = now;
+            _entries[target] = entry;
+            return true;
+        }
+
+        /// <summary>Inspect ordinary decayed threat without touching timestamps or pruning.</summary>
+        public float PeekThreat(TTarget target, float now, in ThreatDecayPolicy policy)
+        {
+            if (target is null || !float.IsFinite(now) || !_entries.TryGetValue(target, out var entry)) return 0f;
+            float value = policy.Evaluate(entry.Value, now - entry.LastTouched);
+            return float.IsFinite(value) ? Mathf.Max(0f, value) : 0f;
+        }
+
+        /// <summary>Refresh temporary priority while preserving ordinary threat.</summary>
+        public bool ApplyTaunt(TTarget target, float priority, float duration, float now)
+        {
+            if (target is null || !IsFinitePositive(priority) || !IsFinitePositive(duration) || !float.IsFinite(now)) return false;
+            float until = now + duration;
+            if (float.IsNaN(until) || float.IsInfinity(until)) return false;
+            if (!_entries.TryGetValue(target, out var entry)) entry.LastTouched = now;
+            entry.TauntUntil = until;
+            entry.TauntPriority = priority;
+            _entries[target] = entry;
+            return true;
+        }
+
+        public bool TryGetTauntTarget(float now, Func<TTarget, bool> isEligible, out TTarget target)
+        {
+            target = default;
+            if (!float.IsFinite(now)) return false;
+            _scratch.Clear();
+            var choice = new HighestScoreTarget<TTarget>(float.NegativeInfinity);
+            foreach (var pair in _entries)
+            {
+                var entry = pair.Value;
+                if (entry.TauntUntil <= now) continue;
+                if (!isEligible(pair.Key))
+                {
+                    _scratch.Add(pair.Key);
+                    continue;
+                }
+                choice.Consider(pair.Key, entry.TauntPriority);
+            }
+
+            foreach (var invalidTarget in _scratch)
+            {
+                var entry = _entries[invalidTarget];
+                entry.TauntUntil = 0f;
+                _entries[invalidTarget] = entry;
+            }
+            _scratch.Clear();
+            target = choice.Target;
+            return choice.HasTarget;
+        }
+
+        /// <summary>Use a valid taunt first, otherwise the highest available ordinary threat.</summary>
+        public bool TryGetTopThreat(float now, in ThreatDecayPolicy policy, Func<TTarget, bool> isAvailable,
+            Func<TTarget, bool> isTauntEligible, out TTarget target)
+        {
+            target = default;
+            if (!float.IsFinite(now)) return false;
+            if (TryGetTauntTarget(now, isTauntEligible, out target)) return true;
+
+            var choice = new HighestScoreTarget<TTarget>(float.NegativeInfinity);
+            _scratch.Clear();
+            foreach (var pair in _entries)
+            {
+                var entry = pair.Value;
+                float threat = policy.Evaluate(entry.Value, now - entry.LastTouched);
+                if ((threat <= policy.PruneThreshold && entry.TauntUntil <= now) || !isAvailable(pair.Key))
+                {
+                    _scratch.Add(pair.Key);
+                    continue;
+                }
+                if (float.IsFinite(threat)) choice.Consider(pair.Key, threat);
+            }
+            foreach (var key in _scratch) _entries.Remove(key);
+            _scratch.Clear();
+            target = choice.Target;
+            return choice.HasTarget;
+        }
+
+        /// <summary>Apply elapsed decay and discard unavailable or expired low-threat targets.</summary>
+        public void Maintain(float now, in ThreatDecayPolicy policy, Func<TTarget, bool> isAvailable)
+        {
+            if (!float.IsFinite(now)) return;
+            CopyKeys();
+            foreach (var key in _scratch)
+            {
+                var entry = _entries[key];
+                float value = policy.Evaluate(entry.Value, now - entry.LastTouched);
+                if (!float.IsFinite(value)) continue;
+                entry.Value = value;
+                entry.LastTouched = now;
+                if ((entry.Value <= policy.PruneThreshold && entry.TauntUntil <= now) || !isAvailable(key))
+                    _entries.Remove(key);
+                else
+                    _entries[key] = entry;
+            }
+            _scratch.Clear();
+        }
+
+        public bool Remove(TTarget target) => _entries.Remove(target);
+
+        public void Clear() => _entries.Clear();
+
+        internal bool Contains(TTarget target) => _entries.ContainsKey(target);
+
+        internal float GetRawThreat(TTarget target) => _entries.TryGetValue(target, out var entry) ? entry.Value : 0f;
+
+        internal void SetRawThreat(TTarget target, float value)
+        {
+            _entries.TryGetValue(target, out var entry);
+            entry.Value = value;
+            _entries[target] = entry;
+        }
+
+        internal bool MultiplyRawThreat(TTarget target, float multiplier)
+        {
+            if (!float.IsFinite(multiplier) || !_entries.TryGetValue(target, out var entry)) return false;
+            float value = entry.Value * multiplier;
+            if (!float.IsFinite(value)) return false;
+            entry.Value = value;
+            if (entry.Value <= 0f) _entries.Remove(target);
+            else _entries[target] = entry;
+            return true;
+        }
+
+        internal void ScaleRawThreats(float rate, float threshold, bool inclusive)
+        {
+            if (!float.IsFinite(rate) || !float.IsFinite(threshold)) return;
+            CopyKeys();
+            foreach (var target in _scratch)
+            {
+                var entry = _entries[target];
+                float value = entry.Value * rate;
+                if (!float.IsFinite(value)) continue;
+                entry.Value = value;
+                if (inclusive ? entry.Value <= threshold : entry.Value < threshold) _entries.Remove(target);
+                else _entries[target] = entry;
+            }
+            _scratch.Clear();
+        }
+
+        internal (TTarget target, float value) GetHighestRawThreat()
+        {
+            if (Count == 0) return (default, 0f);
+            var choice = new HighestScoreTarget<TTarget>(float.MinValue);
+            foreach (var pair in _entries) choice.Consider(pair.Key, pair.Value.Value);
+            return (choice.Target, choice.Score);
+        }
+
+        internal void CopyRawThreatsTo(List<KeyValuePair<TTarget, float>> target)
+        {
+            foreach (var pair in _entries)
+                target.Add(new KeyValuePair<TTarget, float>(pair.Key, pair.Value.Value));
+        }
+
+        internal bool TransferRawThreatsTo(ThreatTable<TTarget> receiver, float ratio)
+        {
+            if (!IsFinitePositive(ratio)) return false;
+            bool changed = false;
+            CopyKeys();
+            foreach (var key in _scratch)
+            {
+                float transfer = _entries[key].Value * ratio;
+                if (receiver.TryAddThreat(key, transfer, 0f))
+                    changed = true;
+            }
+            _scratch.Clear();
+            return changed;
+        }
+
+        private void CopyKeys()
+        {
+            _scratch.Clear();
+            _scratch.AddRange(_entries.Keys);
+        }
+
+        private static bool IsFinitePositive(float value) => value > 0f && !float.IsInfinity(value);
     }
 }

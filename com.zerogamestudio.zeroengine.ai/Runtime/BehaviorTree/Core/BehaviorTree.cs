@@ -21,7 +21,10 @@ namespace ZeroEngine.BehaviorTree
         public bool IsRunning => _isRunning;
 
         /// <summary>当前树状态</summary>
-        public NodeState CurrentState => _root?.CurrentState ?? NodeState.Failure;
+        public NodeState CurrentState => LastTickCancelled ? NodeState.Running : _root?.CurrentState ?? NodeState.Failure;
+
+        /// <summary>The most recent root dispatch ended through its branch cancellation path.</summary>
+        public bool LastTickCancelled { get; private set; }
 
         /// <summary>根节点</summary>
         public IBTNode Root => _root;
@@ -61,6 +64,8 @@ namespace ZeroEngine.BehaviorTree
             }
 
             _isRunning = true;
+            LastTickCancelled = false;
+            _context.ParallelBranches?.Clear();
             _root.Reset();
         }
 
@@ -72,7 +77,9 @@ namespace ZeroEngine.BehaviorTree
             if (_isRunning)
             {
                 _root?.Abort();
+                _context.ParallelBranches?.Clear();
                 _isRunning = false;
+                LastTickCancelled = false;
             }
         }
 
@@ -85,7 +92,12 @@ namespace ZeroEngine.BehaviorTree
             if (!_isRunning || _root == null) return;
 
             _context.DeltaTime = deltaTime;
+            var parallelBranches = _context.ParallelBranches;
+            parallelBranches?.BeginFrame();
+            _context.BeginTick();
             _root.Execute(_context);
+            LastTickCancelled = _context.LastDispatchCancelled;
+            parallelBranches?.Advance(_context);
         }
 
         /// <summary>
@@ -101,6 +113,8 @@ namespace ZeroEngine.BehaviorTree
         /// </summary>
         public void Restart()
         {
+            LastTickCancelled = false;
+            _context.ParallelBranches?.Clear();
             _root?.Reset();
             _isRunning = true;
         }

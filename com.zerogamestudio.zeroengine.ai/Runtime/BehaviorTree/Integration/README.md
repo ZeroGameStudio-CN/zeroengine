@@ -18,6 +18,8 @@ Integration/
 
 ---
 
+`RunStateNode<TStateId>` 跟踪宿主提交的请求和实际执行 ID。宿主取消通过分支生命周期结束当次执行。串行组合节点在下一模拟步重新裁决，并行兄弟分支保持自己的执行进度。根分支取消可通过 `BehaviorTree.LastTickCancelled` 观察。
+
 ## 集成模式
 
 ### 模式 1: BT 中运行 FSM (RunFSMNode)
