@@ -1343,13 +1343,33 @@ export default {
           "dependencies": {
             "com.zerogamestudio.zeroengine.core": "2.2.2",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-linked-d194ba36-20261118/"
+        },
+        "0.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.extraction-0.2.0.tgz",
+          "bytes": 150422,
+          "sha256": "c54bd128deeb7b9e953fb65757fa5956986c1d82d23011ba6ced7af087758b9f",
+          "sha512": "sha512-Ip16XwfQDl3rtMrk7xRGBEto5ny0i1s5yn1WBceLXCUJp3OiwlyugZxMTddiIPyFiS5DfhLH6+vxbkVvIleeYw==",
+          "sourceCommit": "a9f67962df6c685b00950b17b3cb41bbeae49ebe",
+          "sourceTree": "ac6e6575ece073319c9575058117b79f37244102",
+          "matchedSourceFiles": 301,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.zerogamestudio.zeroengine.economy": "2.2.2-ze-pob.create-menus.1",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-linked-d194ba36-20261118/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-a9f67962-a5875f2b048c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.extraction-registry.json",
       "tags": {
-        "latest": "0.1.1"
+        "latest": "0.2.0"
       },
       "summary": {
         "displayName": "ZeroEngine Extraction Core",
@@ -2402,5 +2422,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-03T16:15:41Z"
+  "updatedAt": "2026-12-05T10:11:50Z"
 };
