@@ -40,6 +40,7 @@ namespace ZeroEngine.Tutorial.Presentation
             private readonly TutorialMedia media;
             private readonly TutorialContext context;
             private readonly bool allowSkip;
+            private static readonly Vector2 CornerPosition = new Vector2(32, -100);
             private RectTransform root, content;
             private TextMeshProUGUI text;
             private UnityEngine.UI.Button continueButton;
@@ -63,7 +64,22 @@ namespace ZeroEngine.Tutorial.Presentation
             public string Error { get; private set; }
             public int SelectedChoice { get; private set; } = -1;
             public bool IsReady => !disposed && (media.Kind != TutorialMediaKind.Video || firstFrame);
-            public IReadOnlyList<RectTransform> VisibleContent => visible;
+            public IReadOnlyList<RectTransform> VisibleContent
+            {
+                get
+                {
+                    // Measure the mask's exclusion at the adjusted position, including the first visible frame.
+                    LayoutCorner();
+                    return visible;
+                }
+            }
+
+            private void LayoutCorner()
+            {
+                if (disposed || !content || content == root) return;
+                var position = context.Focus.OverlayAvoidance.GetPosition(content, CornerPosition);
+                if (content.anchoredPosition != position) content.anchoredPosition = position;
+            }
 
             internal Handle(TutorialPresentationView owner, TutorialMedia media, TutorialContext context, bool allowSkip)
             { this.owner = owner; this.media = media; this.context = context; this.allowSkip = allowSkip; }
@@ -80,7 +96,7 @@ namespace ZeroEngine.Tutorial.Presentation
                 if (corner)
                 {
                     content.anchorMin = content.anchorMax = content.pivot = new Vector2(0, 1);
-                    content.anchoredPosition = new Vector2(32, -100); content.sizeDelta = new Vector2(560, 210);
+                    content.anchoredPosition = CornerPosition; content.sizeDelta = new Vector2(560, 210);
                 }
                 var background = content.gameObject.AddComponent<UnityEngine.UI.Image>(); background.color = new Color(.025f, .035f, .045f, corner ? .94f : .98f);
                 background.raycastTarget = !corner;
@@ -199,6 +215,7 @@ namespace ZeroEngine.Tutorial.Presentation
 
             public void Tick(bool holdFinalLine = false)
             {
+                LayoutCorner();
                 if (disposed || Result != TutorialPresentationResult.Pending) return;
                 if (context.Focus.IsValid != null && !context.Focus.IsValid()) { Result = TutorialPresentationResult.Cancelled; return; }
                 if (media.Kind == TutorialMediaKind.Video)

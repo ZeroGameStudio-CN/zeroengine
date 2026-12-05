@@ -22,6 +22,8 @@ namespace ZeroEngine.Tutorial.Guidance
             internal bool Completed;
         }
         private readonly List<Target> targets = new List<Target>();
+        private readonly List<RectTransform> visibleUiTargets = new List<RectTransform>();
+        private IDisposable overlayTargets;
         private readonly List<MonoBehaviour> observers = new List<MonoBehaviour>();
         private readonly List<TutorialMaskHole> holes = new List<TutorialMaskHole>();
         private RectTransform root;
@@ -53,6 +55,8 @@ namespace ZeroEngine.Tutorial.Guidance
         public string Error { get; private set; }
         public float HoldProgress => pressed >= 0 && request != null ? Mathf.Clamp01((float)((Now - pressedAt) / request.HoldSeconds)) : 0;
         public IReadOnlyList<TutorialMaskHole> VisibleHoles => holes;
+        /// <summary>Live UI controls from this focus request, excluding its mask, skip button and coaching overlay.</summary>
+        public IReadOnlyList<RectTransform> VisibleUiTargets => visibleUiTargets;
         public RectTransform MaskRoot => root;
         private double Now => context?.Realtime?.Invoke() ?? Time.realtimeSinceStartupAsDouble;
 
@@ -191,14 +195,19 @@ namespace ZeroEngine.Tutorial.Guidance
         private bool ResolveTargets()
         {
             bool ready = true;
+            visibleUiTargets.Clear();
             foreach (var target in targets)
             {
                 target.Object = context.Targets.Resolve(target.Reference, context.ScopeRoot);
                 bool visible = TutorialTargetProjection.TryScreenRect(target.Reference, target.Object, context.WorldCamera, out target.ScreenRect);
+                if (visible && (target.Reference.Kind == TutorialTargetKind.Auto || target.Reference.Kind == TutorialTargetKind.UI) &&
+                    target.Object && target.Object.transform is RectTransform control)
+                    visibleUiTargets.Add(control);
                 var selectable = target.Object ? target.Object.GetComponent<UnityEngine.UI.Selectable>() : null;
                 bool interactable = !selectable || selectable.IsInteractable();
                 if (!target.Completed && (!visible || (target.Reference.Interactive && !interactable))) ready = false;
             }
+            if (!ready) visibleUiTargets.Clear();
             return ready;
         }
 
@@ -213,6 +222,7 @@ namespace ZeroEngine.Tutorial.Guidance
                 inputs = new TutorialFocusInputScope(module, request, context);
             }
             showing = true; root.gameObject.SetActive(true); shade.raycastTarget = request.BlockOtherInput;
+            overlayTargets = context.OverlayAvoidance.RegisterTargets(visibleUiTargets);
             if (!request.BlockOtherInput) InstallObservers();
             BuildNavigation();
             Canvas.ForceUpdateCanvases();
@@ -509,6 +519,9 @@ namespace ZeroEngine.Tutorial.Guidance
         private void HideSurface(TutorialFocusResult result)
         {
             showing = false;
+            overlayTargets?.Dispose();
+            overlayTargets = null;
+            visibleUiTargets.Clear();
             try { ClearPointer(); }
             finally
             {

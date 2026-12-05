@@ -5,6 +5,7 @@
     "ZeroEngine.Core",
     "ZeroEngine.Achievement",
     "ZeroEngine.Narrative",
+    "ZeroEngine.Gameplay",
     "UnityEditor.TestRunner",
     "UnityEngine.TestRunner"
   ],
