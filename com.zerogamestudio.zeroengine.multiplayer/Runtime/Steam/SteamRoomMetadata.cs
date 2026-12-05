@@ -1,6 +1,8 @@
+#if UNITY_STANDALONE && (ZEROENGINE_MULTIPLAYER_STEAMWORKS || (STEAMWORKS_NET && !ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT))
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 
 namespace ZeroEngine.Multiplayer.Steam
 {
@@ -20,6 +22,26 @@ namespace ZeroEngine.Multiplayer.Steam
             RoomVisibility visibility,
             bool isJoinable,
             bool hasStarted)
+            : this(productId, protocolVersion, gameProtocolVersion, contentRevision, buildVersion, gameRoomId,
+                sessionId, sessionGeneration, phase, hostId, visibility, isJoinable, hasStarted, default)
+        {
+        }
+
+        public SteamRoomDescriptor(
+            string productId,
+            string protocolVersion,
+            string gameProtocolVersion,
+            string contentRevision,
+            string buildVersion,
+            string gameRoomId,
+            SessionId sessionId,
+            long sessionGeneration,
+            SessionPhase phase,
+            PlatformUserId hostId,
+            RoomVisibility visibility,
+            bool isJoinable,
+            bool hasStarted,
+            RoomPasswordAccess passwordAccess)
         {
             ProductId = productId;
             ProtocolVersion = protocolVersion;
@@ -34,6 +56,7 @@ namespace ZeroEngine.Multiplayer.Steam
             Visibility = visibility;
             IsJoinable = isJoinable;
             HasStarted = hasStarted;
+            PasswordAccess = passwordAccess;
         }
 
         public string ProductId { get; }
@@ -49,11 +72,20 @@ namespace ZeroEngine.Multiplayer.Steam
         public RoomVisibility Visibility { get; }
         public bool IsJoinable { get; }
         public bool HasStarted { get; }
+        public RoomPasswordAccess PasswordAccess { get; }
     }
 
     public static class SteamRoomMetadata
     {
         private const int MaximumValueLength = 255;
+        private const string Locked = "locked";
+        private const string AccessSalt = "access_salt";
+        private const string AccessVerifier = "access_verifier";
+        private const string AccessIterations = "access_kdf_iterations";
+        private static readonly string[] ReservedSuffixes =
+        {
+            "session", "generation", "state", "host", Locked, AccessSalt, AccessVerifier, AccessIterations
+        };
 
         public static IReadOnlyDictionary<string, string> Create(
             string prefix,
@@ -62,23 +94,116 @@ namespace ZeroEngine.Multiplayer.Steam
             long sessionGeneration,
             PlatformUserId hostId)
         {
-            string normalizedPrefix = NormalizePrefix(prefix);
-            Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal)
+            OperationResult<IReadOnlyDictionary<string, string>> result =
+                TryCreate(prefix, options, sessionId, sessionGeneration, hostId);
+            if (!result.Succeeded)
             {
-                [normalizedPrefix + "product"] = options.Compatibility.ProductId,
-                [normalizedPrefix + "protocol"] = options.ProtocolVersion,
-                [normalizedPrefix + "game_protocol"] = options.Compatibility.GameProtocolVersion,
-                [normalizedPrefix + "content"] = options.Compatibility.ContentRevision,
-                [normalizedPrefix + "build"] = options.Compatibility.BuildVersion,
-                [normalizedPrefix + "room"] = options.Compatibility.GameRoomId,
-                [normalizedPrefix + "session"] = sessionId.Value,
-                [normalizedPrefix + "generation"] = sessionGeneration.ToString(CultureInfo.InvariantCulture),
-                [normalizedPrefix + "state"] = "waiting",
-                [normalizedPrefix + "host"] = hostId.Value,
-                [normalizedPrefix + "visibility"] = VisibilityToString(options.Visibility),
-                [normalizedPrefix + "joinable"] = "1"
+                throw new ArgumentException(result.MessageKey + " (" + string.Join(", ", result.MessageArguments) + ")", nameof(options));
+            }
+
+            return result.Value;
+        }
+
+        internal static OperationResult<IReadOnlyDictionary<string, string>> TryCreate(
+            string prefix,
+            RoomCreateOptions options,
+            SessionId sessionId,
+            long sessionGeneration,
+            PlatformUserId hostId)
+        {
+            string normalizedPrefix = NormalizePrefix(prefix);
+            Dictionary<string, string> values = CreateCompatibilityValues(
+                normalizedPrefix, options.Compatibility, options.ProtocolVersion);
+            values[normalizedPrefix + "session"] = sessionId.Value;
+            values[normalizedPrefix + "generation"] = sessionGeneration.ToString(CultureInfo.InvariantCulture);
+            values[normalizedPrefix + "state"] = "waiting";
+            values[normalizedPrefix + "host"] = hostId.Value;
+            values[normalizedPrefix + "visibility"] = VisibilityToString(options.Visibility);
+            values[normalizedPrefix + "joinable"] = "1";
+            RoomPasswordAccess access = options.Policy.PasswordAccess;
+            if (access.IsLocked)
+            {
+                values[normalizedPrefix + Locked] = "1";
+                values[normalizedPrefix + AccessSalt] = access.Salt;
+                values[normalizedPrefix + AccessVerifier] = access.Verifier;
+                values[normalizedPrefix + AccessIterations] = access.Iterations.ToString(CultureInfo.InvariantCulture);
+            }
+
+            return AddCustomMetadata(normalizedPrefix, values, options.Policy.CustomMetadata);
+        }
+
+        internal static OperationResult<IReadOnlyDictionary<string, string>> CreateSearchFilters(
+            string prefix,
+            CompatibilityDescriptor compatibility,
+            string protocolVersion,
+            IReadOnlyDictionary<string, string> filters)
+        {
+            OperationResult descriptor = CompatibilityValidator.ValidateDescriptor(compatibility, protocolVersion);
+            if (!descriptor.Succeeded)
+            {
+                return OperationResult<IReadOnlyDictionary<string, string>>.FromFailure(descriptor);
+            }
+
+            string normalizedPrefix = NormalizePrefix(prefix);
+            Dictionary<string, string> values = CreateCompatibilityValues(normalizedPrefix, compatibility, protocolVersion);
+            values[normalizedPrefix + "visibility"] = "public";
+            values[normalizedPrefix + "joinable"] = "1";
+
+            var combined = AddCustomMetadata(normalizedPrefix, values, filters);
+            if (!combined.Succeeded)
+            {
+                return combined;
+            }
+
+            OperationResult valid = ValidateValues(values);
+            return valid.Succeeded ? combined : OperationResult<IReadOnlyDictionary<string, string>>.FromFailure(valid);
+        }
+
+        private static Dictionary<string, string> CreateCompatibilityValues(
+            string prefix, CompatibilityDescriptor compatibility, string protocolVersion)
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [prefix + "product"] = compatibility.ProductId,
+                [prefix + "protocol"] = protocolVersion,
+                [prefix + "game_protocol"] = compatibility.GameProtocolVersion,
+                [prefix + "content"] = compatibility.ContentRevision,
+                [prefix + "build"] = compatibility.BuildVersion,
+                [prefix + "room"] = compatibility.GameRoomId
             };
-            return values;
+        }
+
+        private static OperationResult<IReadOnlyDictionary<string, string>> AddCustomMetadata(
+            string prefix, Dictionary<string, string> values, IReadOnlyDictionary<string, string> customMetadata)
+        {
+            if (customMetadata == null || customMetadata.Count == 0)
+            {
+                return OperationResult<IReadOnlyDictionary<string, string>>.Success(values);
+            }
+
+            var reserved = new HashSet<string>(values.Keys, StringComparer.OrdinalIgnoreCase);
+            foreach (string suffix in ReservedSuffixes)
+            {
+                reserved.Add(prefix + suffix);
+            }
+
+            foreach (KeyValuePair<string, string> pair in customMetadata)
+            {
+                if (!IsValidValue(pair))
+                {
+                    return OperationResult<IReadOnlyDictionary<string, string>>.FromFailure(InvalidValue(pair.Key));
+                }
+
+                if (!reserved.Add(pair.Key))
+                {
+                    return OperationResult<IReadOnlyDictionary<string, string>>.Failure(
+                        MultiplayerErrorCode.InvalidConfiguration, "multiplayer.steam.metadata_key_conflict", pair.Key);
+                }
+
+                values.Add(pair.Key, pair.Value);
+            }
+
+            return OperationResult<IReadOnlyDictionary<string, string>>.Success(values);
         }
 
         public static OperationResult<SteamRoomDescriptor> Read(
@@ -143,6 +268,21 @@ namespace ZeroEngine.Multiplayer.Steam
                     visibility);
             }
 
+            string lockedValue = ReadRequired(normalizedPrefix, Locked, readValue);
+            RoomPasswordAccess access = default;
+            if (!string.IsNullOrEmpty(lockedValue) && lockedValue != "0" &&
+                !RoomPasswordAccess.TryRead(
+                    lockedValue,
+                    ReadRequired(normalizedPrefix, AccessSalt, readValue),
+                    ReadRequired(normalizedPrefix, AccessVerifier, readValue),
+                    ReadRequired(normalizedPrefix, AccessIterations, readValue),
+                    out access))
+            {
+                return OperationResult<SteamRoomDescriptor>.Failure(
+                    MultiplayerErrorCode.JoinFailed,
+                    "multiplayer.steam.metadata_access_invalid");
+            }
+
             bool explicitJoinable = joinableValue == "1";
             SteamRoomDescriptor descriptor = new SteamRoomDescriptor(
                 product,
@@ -157,7 +297,8 @@ namespace ZeroEngine.Multiplayer.Steam
                 new PlatformUserId(host),
                 roomVisibility,
                 stateJoinable && explicitJoinable,
-                started);
+                started,
+                access);
             return OperationResult<SteamRoomDescriptor>.Success(descriptor);
         }
 
@@ -178,16 +319,29 @@ namespace ZeroEngine.Multiplayer.Steam
 
             foreach (KeyValuePair<string, string> pair in values)
             {
-                if (string.IsNullOrWhiteSpace(pair.Key) || pair.Value == null || pair.Value.Length > MaximumValueLength)
+                if (!IsValidValue(pair))
                 {
-                    return OperationResult.Failure(
-                        MultiplayerErrorCode.InvalidConfiguration,
-                        "multiplayer.steam.metadata_value_invalid",
-                        pair.Key ?? string.Empty);
+                    return InvalidValue(pair.Key);
                 }
             }
 
             return OperationResult.Success();
+        }
+
+        private static bool IsValidValue(KeyValuePair<string, string> pair)
+        {
+            return !string.IsNullOrWhiteSpace(pair.Key) &&
+                Encoding.UTF8.GetByteCount(pair.Key) <= Steamworks.Constants.k_nMaxLobbyKeyLength &&
+                pair.Key.IndexOf('\0') < 0 &&
+                pair.Value != null && pair.Value.Length <= MaximumValueLength && pair.Value.IndexOf('\0') < 0;
+        }
+
+        private static OperationResult InvalidValue(string key)
+        {
+            return OperationResult.Failure(
+                MultiplayerErrorCode.InvalidConfiguration,
+                "multiplayer.steam.metadata_value_invalid",
+                key ?? string.Empty);
         }
 
         private static string ReadRequired(string prefix, string key, Func<string, string> readValue)
@@ -281,3 +435,4 @@ namespace ZeroEngine.Multiplayer.Steam
         }
     }
 }
+#endif

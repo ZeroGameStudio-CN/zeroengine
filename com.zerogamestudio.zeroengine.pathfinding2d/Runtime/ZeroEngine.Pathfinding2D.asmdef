@@ -1,9 +1,7 @@
 {
     "name": "ZeroEngine.Pathfinding2D",
     "rootNamespace": "ZeroEngine.Pathfinding2D",
-    "references": [
-        "ZeroEngine.Core"
-    ],
+    "references": [],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

@@ -19,13 +19,19 @@
   "autoReferenced": true,
   "defineConstraints": [
     "UNITY_STANDALONE",
-    "ZEROENGINE_MULTIPLAYER_STEAMWORKS || STEAMWORKS_NET"
+    "ZEROENGINE_MULTIPLAYER_STEAMWORKS || STEAMWORKS_NET",
+    "ZEROENGINE_MULTIPLAYER_STEAMWORKS || !ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT"
   ],
   "versionDefines": [
     {
       "name": "com.rlabrecque.steamworks.net",
       "expression": "[2024.8.0,2025.0.0)",
       "define": "ZEROENGINE_MULTIPLAYER_STEAMWORKS"
+    },
+    {
+      "name": "com.rlabrecque.steamworks.net",
+      "expression": "",
+      "define": "ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT"
     }
   ],
   "noEngineReferences": false

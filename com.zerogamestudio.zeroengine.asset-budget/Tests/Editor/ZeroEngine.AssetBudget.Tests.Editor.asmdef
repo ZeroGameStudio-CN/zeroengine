@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.AssetBudget.Tests.Editor",
+  "rootNamespace": "ZeroEngine.AssetBudget.Tests",
+  "references": [
+    "ZeroEngine.AssetBudget.Editor",
+    "ZeroEngine.EditorUI.Editor",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

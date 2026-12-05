@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -57,6 +58,62 @@ namespace ZeroEngine.Multiplayer.Tests
             Assert.AreEqual(1, _game.LocalSynchronizeCalls);
             Assert.AreEqual(RetryOperationKind.None, _coordinator.GetSnapshot().RetryOperation);
             Assert.AreEqual(SessionPhase.InRoom, _platform.PublishedRooms[0].Phase);
+        }
+
+        [Test]
+        public void CreateRoom_RetryUsesTheCapturedPolicyAndNewCreateUsesItsOwnPolicy()
+        {
+            Assert.IsTrue(Complete(_coordinator.InitializeAsync(CancellationToken.None)).Succeeded);
+
+            var suppliedMetadata = new Dictionary<string, string> { ["sample_mode"] = "coop" };
+            Assert.That(RoomPasswordAccess.TryCreate("room-pass", out RoomPasswordAccess access, out _), Is.True);
+            var attempts = new List<RoomCreateOptions>();
+            _platform.CreateHandler = (options, _) =>
+            {
+                attempts.Add(options);
+                return Task.FromResult(attempts.Count == 1
+                    ? OperationResult<RoomSnapshot>.Failure(MultiplayerErrorCode.CreateFailed, "test.create_failed")
+                    : _platform.CreateResult);
+            };
+
+            OperationResult<RoomSnapshot> failure = Complete(_coordinator.CreateRoomAsync(
+                new RoomCreatePolicy(suppliedMetadata, access), CancellationToken.None));
+            Assert.That(failure.ErrorCode, Is.EqualTo(MultiplayerErrorCode.CreateFailed));
+            Assert.That(attempts, Has.Count.EqualTo(1));
+            suppliedMetadata["sample_mode"] = "duel";
+
+            Assert.That(Complete(_coordinator.RetryAsync(CancellationToken.None)).Succeeded, Is.True);
+            Assert.That(attempts[0].Policy.CustomMetadata["sample_mode"], Is.EqualTo("coop"));
+            Assert.That(attempts[1].Policy.CustomMetadata["sample_mode"], Is.EqualTo("coop"));
+            Assert.That(attempts[1].Policy.PasswordAccess.Salt, Is.EqualTo(access.Salt));
+            Assert.That(attempts[1].Policy.PasswordAccess.Matches("  room-pass  "), Is.True);
+            Assert.That(attempts[1].Policy.PasswordAccess.Matches("wrong-pass"), Is.False);
+
+            Assert.That(Complete(_coordinator.LeaveAsync(CancellationToken.None)).Succeeded, Is.True);
+            Assert.That(Complete(_coordinator.CreateRoomAsync(
+                new RoomCreatePolicy(suppliedMetadata), CancellationToken.None)).Succeeded, Is.True);
+            Assert.That(attempts[2].Policy.CustomMetadata["sample_mode"], Is.EqualTo("duel"));
+            Assert.That(attempts[2].Policy.PasswordAccess.IsLocked, Is.False);
+        }
+
+        [Test]
+        public void CreateRoom_DefaultEntryForwardsTheDefaultVisibilityAndAnOpenPolicy()
+        {
+            Assert.IsTrue(Complete(_coordinator.InitializeAsync(CancellationToken.None)).Succeeded);
+
+            RoomCreateOptions sent = default;
+            _platform.CreateHandler = (options, _) =>
+            {
+                sent = options;
+                return Task.FromResult(_platform.CreateResult);
+            };
+
+            Assert.That(Complete(_coordinator.CreateRoomAsync(CancellationToken.None)).Succeeded, Is.True);
+            Assert.That(sent.Policy.CustomMetadata, Is.Empty);
+            Assert.That(sent.Policy.PasswordAccess.IsLocked, Is.False);
+            Assert.That(sent.Visibility, Is.EqualTo(_config.DefaultVisibility));
+            Assert.That(sent.MaxMembers, Is.EqualTo(_config.MaxPlayers));
+            Assert.That(sent.ProtocolVersion, Is.EqualTo(_config.ProtocolVersion));
         }
 
         [Test]

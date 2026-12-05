@@ -72,15 +72,29 @@ namespace ZeroEngine.Pathfinding2D
         /// <returns>最近节点，如果找不到返回 null</returns>
         public PlatformNodeData? FindNearest(Vector2 position, float maxDistance = float.MaxValue)
         {
-            if (_nodes == null || _nodes.Count == 0)
+            if (_nodes == null || _nodes.Count == 0 ||
+                !Finite(position.x) || !Finite(position.y) ||
+                float.IsNaN(maxDistance) || maxDistance <= 0f)
                 return null;
 
-            // 计算需要搜索的格子半径
-            int maxRadius = Mathf.CeilToInt(maxDistance / CellSize);
-            maxRadius = Mathf.Max(1, maxRadius);
+            if (!Finite(CellSize) || CellSize <= 0f)
+                return FindNearestByScan(position, maxDistance);
 
-            int cx = Mathf.FloorToInt(position.x / CellSize);
-            int cy = Mathf.FloorToInt(position.y / CellSize);
+            // Bound the ring traversal before converting its radius to an integer.
+            double radiusInCells = System.Math.Max(1d, System.Math.Ceiling((double)maxDistance / CellSize));
+            double diameter = radiusInCells * 2d + 1d;
+            if ((radiusInCells + 1d) * diameter * diameter >= _nodes.Count)
+                return FindNearestByScan(position, maxDistance);
+
+            double cellX = System.Math.Floor(position.x / CellSize);
+            double cellY = System.Math.Floor(position.y / CellSize);
+            if (cellX - radiusInCells < int.MinValue || cellX + radiusInCells > int.MaxValue ||
+                cellY - radiusInCells < int.MinValue || cellY + radiusInCells > int.MaxValue)
+                return FindNearestByScan(position, maxDistance);
+
+            int maxRadius = (int)radiusInCells;
+            int cx = (int)cellX;
+            int cy = (int)cellY;
 
             PlatformNodeData? nearest = null;
             float nearestDistSq = maxDistance * maxDistance;
@@ -126,6 +140,25 @@ namespace ZeroEngine.Pathfinding2D
                     {
                         break;
                     }
+                }
+            }
+
+            return nearest;
+        }
+
+        private PlatformNodeData? FindNearestByScan(Vector2 position, float maxDistance)
+        {
+            PlatformNodeData? nearest = null;
+            double bestSquaredDistance = (double)maxDistance * maxDistance;
+            foreach (var node in _nodes)
+            {
+                double dx = (double)node.Position.x - position.x;
+                double dy = (double)node.Position.y - position.y;
+                double squaredDistance = dx * dx + dy * dy;
+                if (squaredDistance < bestSquaredDistance)
+                {
+                    nearest = node;
+                    bestSquaredDistance = squaredDistance;
                 }
             }
 

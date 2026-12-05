@@ -8,7 +8,7 @@ namespace ZeroEngine.Multiplayer.Replication
     /// </summary>
     public sealed class MessageSequenceGate
     {
-        private const uint HalfRange = 0x80000000u;
+        internal const uint HalfRange = 0x80000000u;
 
         public bool HasAcceptedSequence { get; private set; }
         public uint LastAcceptedSequence { get; private set; }

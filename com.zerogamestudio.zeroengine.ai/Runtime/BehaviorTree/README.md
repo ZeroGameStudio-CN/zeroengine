@@ -336,3 +336,7 @@ _tree.Blackboard.OnValueChanged += (key, value) => {
     Debug.Log($"[Blackboard] {key} = {value}");
 };
 ```
+
+Use `BTTreeAsset.TryBuildRuntimeTree` to validate an authored graph before adopting it.
+Provide per-owner conditions, fresh action instances and a host random source through `BTAssetBindings`.
+Subtree instances share the owning tree's context and have their own runtime progress.

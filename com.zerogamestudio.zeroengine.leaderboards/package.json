@@ -1,0 +1,26 @@
+{
+  "name": "com.zerogamestudio.zeroengine.leaderboards",
+  "version": "0.2.0",
+  "displayName": "ZeroEngine Leaderboards",
+  "description": "Platform-neutral leaderboard queries, curated read-only public catalogs, and optional Unity/Steamworks.NET adapters.",
+  "unity": "6000.6",
+  "unityRelease": "0f1",
+  "dependencies": {
+    "com.unity.modules.unitywebrequest": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "leaderboards",
+    "ranking",
+    "steam"
+  ],
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.leaderboards"
+  },
+  "license": "MIT"
+}

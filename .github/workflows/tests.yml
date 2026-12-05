@@ -43,6 +43,9 @@ jobs:
         run: python3 -B Tools/Packages/audit_packages.py --root . --output package-audit.json --check
       - name: Verify project Skill synchronization
         run: python3 -B -m unittest discover -s com.zerogamestudio.zeroengine.ai-support/Tools~ -p 'test_*.py'
+      - name: Validate descriptors and package shape
+        shell: pwsh
+        run: ./Tools/Tests/Test-ZeroEngineDashboardDescriptors.ps1 -RootPath $PWD
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -50,8 +53,35 @@ jobs:
           path: package-audit.json
           retention-days: 14
 
+  unity-license:
+    name: Check Unity CI credentials
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - name: Check Unity license secrets
+        id: check
+        shell: bash
+        env:
+          HAS_LICENSE: ${{ secrets.UNITY_LICENSE != '' }}
+          HAS_ACCOUNT: ${{ secrets.UNITY_EMAIL != '' && secrets.UNITY_PASSWORD != '' }}
+        run: |
+          if [[ "$HAS_LICENSE" == "true" || "$HAS_ACCOUNT" == "true" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Unity CI credentials detected; running Unity test matrix." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Unity test matrix skipped"
+              echo "Repository secrets \`UNITY_LICENSE\` or \`UNITY_EMAIL\` + \`UNITY_PASSWORD\` are not configured."
+              echo "Configure them in GitHub Actions secrets to enable the 11 Linux Unity test lanes."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   test:
     name: Run Unity Tests (${{ matrix.name }})
+    needs: unity-license
+    if: needs.unity-license.outputs.available == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

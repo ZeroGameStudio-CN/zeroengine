@@ -63,6 +63,33 @@ files; deployment never downloads floating source or a developer's checkout.
 For a separately installed Python package, pin the repository commit and
 `subdirectory=Services/leaderboards`. Neither path changes Unity package pins.
 
+## Public read-only catalog (`ze_leaderboards.catalog`)
+
+`ze_leaderboards.catalog` compiles curated, read-only public catalog snapshots per
+channel (`production` / `test`) with deterministic strong `ETag`s, strict duplicate-key
+JSON parsing (`load_json_strict`), bounded in-memory IP throttling (`InMemoryRateLimiter`),
+and zero-write config preflight (`check_config_catalogs`). Raw policies (seeds,
+`testAccounts`, room tables, integrity rules) are never serialized.
+
+Each game adapter supplies an explicit `CatalogIsolationPolicy`:
+- **`shared_backend`**: for games sharing a single platform namespace (e.g., one Steam
+  AppID). `production` and `test` active prefixes must be disjoint and require non-empty
+  suffixes; `production_forbidden_read_prefixes` may cover `test_active_read_prefix`.
+- **`dedicated_deployment`**: for games with physically isolated backends and distinct
+  HTTPS origins per channel. Identical board names across channels are admitted only
+  when both `origin_base_path` and `backend_namespace` are explicitly distinct.
+
+Static `publicCatalog.entries` should only manage stable seasonal/permanent slots and
+readonly archives. Rolling cycle-based boards (e.g., auto-provisioned weekly cycles)
+either remain unmanaged by static entries or supply a side-effect-free `DynamicCatalogProvider`
+that shares selectors with run admission and clamps `Cache-Control` / write TTL to the
+cycle boundary (never rounding sub-30s remaining validity up to 30s).
+
+Graceful config reloads under `systemd` (`LoadCredential=policy:...`) require restarting
+the service with an explicit drain window: keep publisher HTTP timeouts plus settlement
+headroom strictly below `uvicorn --timeout-graceful-shutdown`, and keep that below
+`TimeoutStopSec`. Verify loopback origin `revision` and conditional `304` before probing CDN.
+
 ## Maintenance and recovery
 
 The HTTP adapter must not call history pruning after admitting a run. Schedule

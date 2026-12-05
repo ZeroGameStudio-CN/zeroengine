@@ -1,3 +1,4 @@
+#if UNITY_STANDALONE && (ZEROENGINE_MULTIPLAYER_STEAMWORKS || (STEAMWORKS_NET && !ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT))
 using System;
 
 namespace ZeroEngine.Multiplayer.Steam
@@ -7,3 +8,4 @@ namespace ZeroEngine.Multiplayer.Steam
         event Action<JoinRequest> JoinRequested;
     }
 }
+#endif

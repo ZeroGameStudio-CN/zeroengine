@@ -50,6 +50,15 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 - `UIViewBase` - 视图基类
 - 面板栈、遮罩、动画
 
+### uGUI 方向导航
+
+为需要方向导航的面板创建一个 `DirectionalFocusNavigation`，以面板根节点限定搜索范围。
+宿主把当前控件、移动方向和可选的优先目标传给 `FindNext`，选中返回的控件后调用
+`RecordMove`。列表焦点随该实例保存，页面重用时可调用 `ClearScrollFocus`。
+
+同列或同行的可交互控件优先，回环可按面板启用。默认遵循控件的 Navigation 设置。
+使用自定义输入处理的项目可提供候选条件，并由宿主保留滑条、文本输入等控件自身的方向键处理。
+
 ### UI.MVVM (可选)
 - MVVM 数据绑定框架
 - `MVVMViewBase<TViewModel>` 将 Initialize/绑定、每次 Open 的 Refresh 和 Destroy 的解绑/Dispose 接入 `UIViewBase` 生命周期。与独立 `MonoBehaviour` 的 `MVVMView<TViewModel>` 分开；产品事件、AppState 和角色数据留在消费项目。
@@ -69,6 +78,26 @@ The toast system is project-neutral. Games should create a local adapter for loc
 - `IScreenTransitionService` - Task-based blackout/action/reveal contract
 - `ScreenTransitionHooks` - 输入 lease、结构化日志和 telemetry 注入边界
 - `ScreenTransitionStyle` - `Fade=0`、`CircleWipe=1`、`DiamondWipe=2`、`Dissolve=3`
+
+### UI.Combat 层数标记
+
+`ZeroEngine.UI.Combat.StackMarkerView` 在 Canvas 上显示角色头顶的层数。宿主用
+`Create(canvas)` 创建视图，通过 `SetRows` 传入带稳定键的层数快照，并在渲染前调用
+`Place(camera, worldAnchor, verticalOffset)` 跟随角色。
+
+- `Automatic` 按配置容量选样式，容量不超过 5 时逐枚显示，容量大于 5 时显示图标和 `×N`。
+- `PerStack` 显示每一层并自动分行。`Wrapped` 按设置的每行数量换行。`IconWithCount` 始终显示图标和数字。
+- 宿主可通过 `Create` 的 `formatCount` 参数统一头顶计数与自身 HUD 的数字格式。
+- 标记可用 Sprite、UI Prefab 或世界 Prefab。宿主可以监听 `FeedbackRequested`，分别用加层和扣层的配置播放反馈。
+
+- 可在 `Create(canvas, PresentationOptions.LightMotion | PresentationOptions.LayoutByCount)`
+  中分别开启轻动效和按当前层数布局。现有重载仍使用原来的容量布局和即时更新。
+- `LayoutByCount` 按可见层数计算居中和分行，`Automatic` 的切换阈值也按可见层数计算。
+  `Row.Capacity` 始终传实际容量，用于层数上限和计数文字的预留空间。
+- `LightMotion` 让新增标记错峰入场，扣层在原槽位退场，剩余标记及相邻行平滑归位。
+  图标与数字分先后切换，数字模式中只过渡数字。世界 Prefab 跟随槽位和显隐，内部动画由 Prefab 提供。
+
+宿主负责同步 Buff 状态和播放反馈。切换角色或离开场景时调用 `ClearRows()`，释放该视图持有的标记。
 
 ### PAD 组件
 

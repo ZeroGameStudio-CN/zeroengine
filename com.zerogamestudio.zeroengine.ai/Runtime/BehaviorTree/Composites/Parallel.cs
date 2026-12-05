@@ -20,7 +20,7 @@ namespace ZeroEngine.BehaviorTree
     {
         private readonly ParallelPolicy _successPolicy;
         private readonly ParallelPolicy _failurePolicy;
-        private readonly List<NodeState> _childStates = new List<NodeState>();
+        private protected readonly List<NodeState> _childStates = new List<NodeState>();
 
         /// <summary>
         /// 创建并行节点
@@ -76,21 +76,25 @@ namespace ZeroEngine.BehaviorTree
         }
 
         /// <inheritdoc/>
-        protected override NodeState OnExecute(BTContext context)
+        protected override NodeState OnExecute(BTContext context) =>
+            Complete(EvaluateChildren(context, advance: true));
+
+        /// <summary>Creates a parallel node that advances active branches at tree scope.</summary>
+        public static Parallel CreateDeferred(ParallelPolicy success = ParallelPolicy.RequireAll,
+            ParallelPolicy failure = ParallelPolicy.RequireOne) => new DeferredParallel(success, failure);
+
+        private protected NodeState EvaluateChildren(BTContext context, bool advance = false)
         {
             int successCount = 0;
             int failureCount = 0;
             int runningCount = 0;
-
-            for (int i = 0; i < _children.Count; i++)
+            for (int index = 0; index < _children.Count; index++)
             {
-                // 只执行仍在运行的节点
-                if (_childStates[i] == NodeState.Running)
-                {
-                    _childStates[i] = _children[i].Execute(context);
-                }
+                var state = _childStates[index];
+                if (advance && state == NodeState.Running)
+                    state = AdvanceChild(context, index);
 
-                switch (_childStates[i])
+                switch (state)
                 {
                     case NodeState.Success:
                         successCount++;
@@ -104,29 +108,29 @@ namespace ZeroEngine.BehaviorTree
                 }
             }
 
-            // 检查失败条件
-            if (_failurePolicy == ParallelPolicy.RequireOne && failureCount > 0)
-            {
-                AbortRunningChildren();
+            if ((_failurePolicy == ParallelPolicy.RequireOne && failureCount > 0) ||
+                (_failurePolicy == ParallelPolicy.RequireAll && failureCount == _children.Count))
                 return NodeState.Failure;
-            }
-            if (_failurePolicy == ParallelPolicy.RequireAll && failureCount == _children.Count)
-            {
-                return NodeState.Failure;
-            }
 
-            // 检查成功条件
-            if (_successPolicy == ParallelPolicy.RequireOne && successCount > 0)
-            {
-                AbortRunningChildren();
+            if ((_successPolicy == ParallelPolicy.RequireOne && successCount > 0) ||
+                (_successPolicy == ParallelPolicy.RequireAll && successCount == _children.Count))
                 return NodeState.Success;
-            }
-            if (_successPolicy == ParallelPolicy.RequireAll && successCount == _children.Count)
-            {
-                return NodeState.Success;
-            }
 
             return runningCount > 0 ? NodeState.Running : NodeState.Failure;
+        }
+
+        private protected NodeState AdvanceChild(BTContext context, int index)
+        {
+            // A parallel child owns its cancellation; siblings retain their current execution.
+            var state = _children[index].Execute(context);
+            context?.ResetBranchCancellation();
+            return _childStates[index] = state;
+        }
+
+        private protected NodeState Complete(NodeState result)
+        {
+            if (result != NodeState.Running) AbortRunningChildren();
+            return result;
         }
 
         private void AbortRunningChildren()
@@ -152,6 +156,110 @@ namespace ZeroEngine.BehaviorTree
         {
             base.Reset();
             _childStates.Clear();
+        }
+    }
+
+    /// <summary>Compatibility for authored trees with queued parallel branches.</summary>
+    internal sealed class DeferredParallel : Parallel
+    {
+        private ParallelBranchQueue queue;
+        private bool started;
+
+        internal DeferredParallel(ParallelPolicy successPolicy, ParallelPolicy failurePolicy)
+            : base(successPolicy, failurePolicy) { }
+
+        protected override void OnStart(BTContext context)
+        {
+            base.OnStart(context);
+            queue = context.GetParallelBranches();
+            started = false;
+        }
+
+        protected override NodeState OnExecute(BTContext context)
+        {
+            if (!started)
+            {
+                started = true;
+                for (int index = 0; index < _children.Count; index++)
+                {
+                    queue.Register(this, index);
+                    AdvanceBranch(context, index);
+                }
+            }
+
+            return Complete(EvaluateChildren(context));
+        }
+
+        internal void AdvanceBranch(BTContext context, int index)
+        {
+            if (AdvanceChild(context, index) != NodeState.Running) queue.Remove(this, index);
+        }
+
+        protected override void OnStop(BTContext context) => queue.Remove(this);
+
+        public override void Abort()
+        {
+            queue?.Remove(this);
+            base.Abort();
+        }
+    }
+
+    internal sealed class ParallelBranchQueue
+    {
+        private readonly List<Branch> active = new();
+        private ulong frame;
+        private int activeAtFrameStart;
+
+        internal void BeginFrame()
+        {
+            frame++;
+            activeAtFrameStart = active.Count;
+        }
+
+        internal void Register(DeferredParallel owner, int index) => active.Add(new Branch(owner, index, frame));
+
+        internal void Advance(BTContext context)
+        {
+            for (int index = 0; index < activeAtFrameStart && index < active.Count; index++)
+            {
+                var branch = active[index];
+                if (branch.CreatedOnFrame == frame) continue;
+                // Completion removes a slot. The original traversal advanced past the branch shifted into it.
+                branch.Owner.AdvanceBranch(context, branch.Index);
+            }
+        }
+
+        internal void Remove(DeferredParallel owner, int childIndex)
+        {
+            for (int index = 0; index < active.Count; index++)
+            {
+                var branch = active[index];
+                if (branch.Owner != owner || branch.Index != childIndex) continue;
+                active.RemoveAt(index);
+                return;
+            }
+        }
+
+        internal void Remove(DeferredParallel owner)
+        {
+            for (int index = active.Count - 1; index >= 0; index--)
+                if (active[index].Owner == owner) active.RemoveAt(index);
+        }
+
+        internal void Clear() => active.Clear();
+
+        private readonly struct Branch
+        {
+            internal readonly DeferredParallel Owner;
+            internal readonly int Index;
+            internal readonly ulong CreatedOnFrame;
+
+            internal Branch(DeferredParallel owner, int index, ulong createdOnFrame)
+            {
+                Owner = owner;
+                Index = index;
+                CreatedOnFrame = createdOnFrame;
+            }
         }
     }
 }

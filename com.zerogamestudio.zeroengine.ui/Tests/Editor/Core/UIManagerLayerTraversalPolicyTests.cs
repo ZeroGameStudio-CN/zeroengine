@@ -35,7 +35,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_UpdateTopView_UsesCachedLayerTraversalPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerLayerTraversalPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager layer traversal order must live outside UIManager.");
@@ -77,7 +77,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_GetLayerContainer_RepairsMissingRuntimeLayerHierarchyBeforeUse()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var initializeLayers = SourceTextRegionExtractor.ExtractMethodRegion(
                 managerSource,
                 "private void InitializeLayers()");

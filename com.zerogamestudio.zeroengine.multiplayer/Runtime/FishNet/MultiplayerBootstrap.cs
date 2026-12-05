@@ -1,3 +1,4 @@
+#if ZEROENGINE_MULTIPLAYER_FISHNET
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -76,3 +77,4 @@ namespace ZeroEngine.Multiplayer.FishNet
         }
     }
 }
+#endif

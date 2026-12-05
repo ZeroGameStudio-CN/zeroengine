@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.Leaderboards",
+  "rootNamespace": "ZeroEngine.Leaderboards",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}

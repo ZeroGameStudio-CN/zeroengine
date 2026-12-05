@@ -71,7 +71,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_TryGetPrefabFromExistingReferenceHandleAsync_DelegatesExistingHandleEligibilityToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerExistingPrefabHandlePolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager existing prefab handle eligibility must live outside UIManager.");

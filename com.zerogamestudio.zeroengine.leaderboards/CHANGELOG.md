@@ -1,0 +1,12 @@
+# Changelog
+
+## [0.2.0]
+
+- Added `ZeroEngine.Leaderboards.Catalog` (pure .NET Standard 2.1): explicit channel isolation policies (`SharedBackend` and `DedicatedDeployment`), immutable catalog snapshots, strict zero-dependency JSON parser/serializer with bounded optional `meta` extension, atomic validation, disk cache store, TTL/ETag-304 single-flight cache, explicit `CatalogRouteResolution` (`Resolved`/`NoDecision`/`Denied`), and frozen-route validation.
+- Added optional `ZeroEngine.Leaderboards.Unity` assembly with `UnityWebRequestCatalogTransport` (32 KiB streaming cap, no redirects, unauthenticated, single-owner main-thread lifecycle & domain-reload teardown) and `UnityCatalogMainThreadDispatcher`.
+- Preserved all `0.1.0` core contracts and `ZeroEngine.Leaderboards.Steam` APIs without breaking changes.
+
+## [0.1.0]
+
+- Added platform-neutral Top N, current-player rank, and score submission contracts.
+- Added an optional desktop Steamworks.NET adapter with session cancellation and shared native request lanes.

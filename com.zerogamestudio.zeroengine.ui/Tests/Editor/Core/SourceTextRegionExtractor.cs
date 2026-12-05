@@ -4,6 +4,21 @@ namespace ZeroEngine.UI.Tests.Editor.Core
 {
     internal static class SourceTextRegionExtractor
     {
+        public static string ReadPartialTypeSources(string directory, string typeName)
+        {
+            var primary = System.IO.Path.Combine(directory, typeName + ".cs");
+            Assert.True(System.IO.File.Exists(primary), $"Missing primary source file: {primary}");
+            var partials = System.IO.Directory.GetFiles(directory, typeName + ".*.cs", System.IO.SearchOption.TopDirectoryOnly);
+            System.Array.Sort(partials, System.StringComparer.Ordinal);
+            var builder = new System.Text.StringBuilder(System.IO.File.ReadAllText(primary));
+            foreach (var partial in partials)
+            {
+                builder.Append('\n');
+                builder.Append(System.IO.File.ReadAllText(partial));
+            }
+            return builder.ToString();
+        }
+
         public static string ExtractMethodRegion(string source, string signature)
         {
             var signatureStart = source.IndexOf(signature, System.StringComparison.Ordinal);

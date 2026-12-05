@@ -739,6 +739,53 @@
           "contentId": "tool.blueprint-player-simulation"
         }
       ]
+    },
+    {
+      "id": "ze.data.tce-stat-value-rules",
+      "title": "TCE 固定当前属性与增益转移",
+      "sourceKey": "ze.data.tce-stat-value-rules",
+      "stage": "Ready",
+      "targetReleaseId": "",
+      "availability": "Released",
+      "responsibleChat": "01a23083-c2fe-7992-9026-fe45147dc65e",
+      "chatUrl": "thread://01a23083-c2fe-7992-9026-fe45147dc65e?hostId=local",
+      "nextAction": "消费者可采用已签名 Data 2.4.1 与 TCE 0.4.0。",
+      "entrance": "ZE TCE 图的 Lock Current Stat 与 Redirect Stat Gain，可通过 ITceStatRuleTarget 连接角色属性。",
+      "resourcePath": "com.zerogamestudio.zeroengine.tce/Runtime/Components/StatRuleEffects.cs",
+      "revision": "Data 2.4.1 已签名发布。首次转移上限使用当前属性边界，两个目标的容量先更新再发出变化事件。",
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-06e2a4de-b9649be907b2",
+      "sourceCommit": "06e2a4deccda82fa7714e0bbc33e310300993eb2",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.data/Tests/Editor/StatValueRuleTests.cs",
+        "com.zerogamestudio.zeroengine.tce/Tests/Editor/StatRuleEffectTests.cs",
+        "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-06e2a4de-b9649be907b2"
+      ]
+    },
+    {
+      "id": "ze.gameplay.tutorial-guidance",
+      "title": "教学通讯避让与计数任务",
+      "stage": "Previewable",
+      "targetReleaseId": "",
+      "availability": "TestOnly",
+      "responsibleChat": "01a1f40b-7051-73f0-8bd1-fa72d62ed0b9",
+      "chatUrl": "thread://01a1f40b-7051-73f0-8bd1-fa72d62ed0b9?hostId=local",
+      "nextAction": "候选包完成签名发布后由消费项目固定到已验证版本。",
+      "entrance": "FocusStep 指定 Focus.Targets 和角落对白的 PresentationId；WaitQuestStep 通过 QuestManager.GetTutorialState 等待任务。",
+      "resourcePath": "com.zerogamestudio.zeroengine.gameplay/Runtime/Tutorial/README.md",
+      "revision": "Gameplay 2.3.0 / Narrative 3.2.0 本地候选。通讯卡随可见按钮避让并回位；累计次数与恢复进度由任务系统保存。",
+      "releaseEvidence": "",
+      "candidatePackageVersion": "2.3.0",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.gameplay/Tests/Editor/TutorialOverlayAvoidanceTests.cs",
+        "com.zerogamestudio.zeroengine.gameplay/Tests/Runtime/TutorialRuntimeScenarios.cs",
+        "com.zerogamestudio.zeroengine.narrative/Tests/Editor/Quest/TutorialQuestBridgeTests.cs"
+      ],
+      "relatedContent": [
+        {
+          "projectId": "pob",
+          "contentId": "onboarding.isolated-preview"
+        }
+      ]
     }
   ]
 }

@@ -6,6 +6,102 @@ namespace ZeroEngine.StatSystem.Core
 {
     public enum ModifierKind { Unknown, Flat, AdditivePercent, MultiplicativePercent }
 
+    /// <summary>A sampled modifier operation. A neutral operand preserves the native operation order.</summary>
+    public readonly struct StatModifierOperand
+    {
+        public ModifierKind Kind { get; }
+        public float Value { get; }
+
+        public StatModifierOperand(ModifierKind kind, float value)
+        {
+            Kind = kind;
+            Value = value;
+        }
+
+        public static float EvaluateOrdered(float baseValue, IReadOnlyList<StatModifierOperand> modifiers,
+            bool ceiling, bool allowNegative) =>
+            StatModifierArithmetic.EvaluateOrdered(baseValue, new Samples(modifiers), ceiling, allowNegative);
+
+        public static float EvaluateGrouped(float baseValue, IReadOnlyList<StatModifierOperand> modifiers,
+            float minimum, float maximum) =>
+            StatModifierArithmetic.EvaluateGrouped(baseValue, new Samples(modifiers), minimum, maximum);
+
+        private readonly struct Samples : IStatModifierOperands
+        {
+            private readonly IReadOnlyList<StatModifierOperand> modifiers;
+            internal Samples(IReadOnlyList<StatModifierOperand> modifiers) => this.modifiers = modifiers;
+            public int Count => modifiers.Count;
+            public ModifierKind Kind(int index) => modifiers[index].Kind;
+            public StatModifierOperand Read(int index, bool valueFirst) => modifiers[index];
+        }
+    }
+
+    internal interface IStatModifierOperands
+    {
+        int Count { get; }
+        ModifierKind Kind(int index);
+        StatModifierOperand Read(int index, bool valueFirst);
+    }
+
+    internal static class StatModifierArithmetic
+    {
+        /// <summary>Sequential operations; adjacent additive percentages form one group.</summary>
+        internal static float EvaluateOrdered<T>(float baseValue, T modifiers, bool ceiling, bool allowNegative)
+            where T : struct, IStatModifierOperands
+        {
+            float value = baseValue, sum = 0;
+            for (int i = 0; i < modifiers.Count; i++)
+            {
+                var modifier = modifiers.Read(i, valueFirst: false);
+                switch (modifier.Kind)
+                {
+                    case ModifierKind.Flat:
+                        value += modifier.Value;
+                        break;
+                    case ModifierKind.AdditivePercent:
+                        sum += modifier.Value;
+                        if (i + 1 >= modifiers.Count || modifiers.Kind(i + 1) != ModifierKind.AdditivePercent)
+                        {
+                            value *= 1 + sum;
+                            sum = 0;
+                        }
+                        break;
+                    case ModifierKind.MultiplicativePercent:
+                        value *= 1 + modifier.Value;
+                        break;
+                }
+            }
+            value = ceiling ? (float)Math.Ceiling(value) : value;
+            if (!allowNegative && value < 0) value = 0;
+            if (value > int.MaxValue) value = int.MaxValue;
+            return value;
+        }
+
+        /// <summary>Legacy Data rule: (base + sum(flat)) * (1 + sum(percent)) * product(mult).</summary>
+        internal static float EvaluateGrouped<T>(float baseValue, T modifiers, float minimum, float maximum)
+            where T : struct, IStatModifierOperands
+        {
+            float flat = 0, percent = 0, product = 1;
+            for (int i = 0; i < modifiers.Count; i++)
+            {
+                // Legacy callers evaluate every modifier, including unknown kinds.
+                var modifier = modifiers.Read(i, valueFirst: true);
+                float value = modifier.Value;
+                switch (modifier.Kind)
+                {
+                    case ModifierKind.Flat: flat += value; break;
+                    case ModifierKind.AdditivePercent: percent += value; break;
+                    case ModifierKind.MultiplicativePercent: product *= value; break;
+                }
+            }
+            float result = baseValue;
+            result += flat;
+            result *= 1 + percent;
+            result *= product;
+            return (float)Math.Round(StatCurrentValue.Clamp(result, minimum, maximum), 4);
+        }
+    }
+
     /// <summary>Maps host-owned modifiers without changing their identity, source or formula timing.</summary>
     public interface IStatModifierAdapter<TModifier, TSource> where TModifier : class
     {
@@ -41,60 +137,39 @@ namespace ZeroEngine.StatSystem.Core
             public int Count;
         }
 
-        /// <summary>Sequential operations; adjacent additive percentages form one group.</summary>
         public static float EvaluateOrdered(float baseValue, IReadOnlyList<TModifier> modifiers,
-            bool ceiling, bool allowNegative, TAdapter adapter = default)
-        {
-            float value = baseValue, sum = 0;
-            for (int i = 0; i < modifiers.Count; i++)
-            {
-                var modifier = modifiers[i];
-                switch (adapter.Kind(modifier))
-                {
-                    case ModifierKind.Flat:
-                        value += adapter.Value(modifier);
-                        break;
-                    case ModifierKind.AdditivePercent:
-                        sum += adapter.Value(modifier);
-                        if (i + 1 >= modifiers.Count || adapter.Kind(modifiers[i + 1]) != ModifierKind.AdditivePercent)
-                        {
-                            value *= 1 + sum;
-                            sum = 0;
-                        }
-                        break;
-                    case ModifierKind.MultiplicativePercent:
-                        value *= 1 + adapter.Value(modifier);
-                        break;
-                }
-            }
-            value = ceiling ? (float)Math.Ceiling(value) : value;
-            if (!allowNegative && value < 0) value = 0;
-            if (value > int.MaxValue) value = int.MaxValue;
-            return value;
-        }
+            bool ceiling, bool allowNegative, TAdapter adapter = default) =>
+            StatModifierArithmetic.EvaluateOrdered(baseValue, new NativeOperands(modifiers, adapter), ceiling, allowNegative);
 
-        /// <summary>Legacy Data rule: (base + sum(flat)) * (1 + sum(percent)) * product(mult).</summary>
         public static float EvaluateGrouped(float baseValue, IReadOnlyList<TModifier> modifiers,
-            float minimum, float maximum, TAdapter adapter = default)
+            float minimum, float maximum, TAdapter adapter = default) =>
+            StatModifierArithmetic.EvaluateGrouped(baseValue, new NativeOperands(modifiers, adapter), minimum, maximum);
+
+        private struct NativeOperands : IStatModifierOperands
         {
-            float flat = 0, percent = 0, product = 1;
-            for (int i = 0; i < modifiers.Count; i++)
+            private readonly IReadOnlyList<TModifier> modifiers;
+            private TAdapter adapter;
+
+            internal NativeOperands(IReadOnlyList<TModifier> modifiers, TAdapter adapter)
             {
-                var modifier = modifiers[i];
-                // Legacy callers evaluate every modifier, including unknown kinds.
-                float value = adapter.Value(modifier);
-                switch (adapter.Kind(modifier))
-                {
-                    case ModifierKind.Flat: flat += value; break;
-                    case ModifierKind.AdditivePercent: percent += value; break;
-                    case ModifierKind.MultiplicativePercent: product *= value; break;
-                }
+                this.modifiers = modifiers;
+                this.adapter = adapter;
             }
-            float result = baseValue;
-            result += flat;
-            result *= 1 + percent;
-            result *= product;
-            return (float)Math.Round(StatCurrentValue.Clamp(result, minimum, maximum), 4);
+
+            public int Count => modifiers.Count;
+            public ModifierKind Kind(int index) => adapter.Kind(modifiers[index]);
+            public StatModifierOperand Read(int index, bool valueFirst)
+            {
+                var modifier = modifiers[index];
+                if (valueFirst)
+                {
+                    float value = adapter.Value(modifier);
+                    return new StatModifierOperand(adapter.Kind(modifier), value);
+                }
+
+                var kind = adapter.Kind(modifier);
+                return new StatModifierOperand(kind, kind == ModifierKind.Unknown ? 0f : adapter.Value(modifier));
+            }
         }
 
         /// <summary>Skip only sorts whose equal-order entries are the very same reference.</summary>
@@ -115,12 +190,17 @@ namespace ZeroEngine.StatSystem.Core
         }
 
         public static bool RemoveFirst(List<TModifier> modifiers, TModifier request,
-            TSource source, TAdapter adapter = default)
+            TSource source, TAdapter adapter = default) => RemoveFirst(modifiers, request, source, adapter, null);
+
+        public static bool RemoveFirst(List<TModifier> modifiers, TModifier request,
+            TSource source, TAdapter adapter, Action<TModifier> onRemoved)
         {
             for (int i = 0; i < modifiers.Count; i++)
                 if (adapter.Matches(modifiers[i], request, source))
                 {
+                    var removed = modifiers[i];
                     modifiers.RemoveAt(i);
+                    onRemoved?.Invoke(removed);
                     return true;
                 }
             return false;
@@ -131,7 +211,11 @@ namespace ZeroEngine.StatSystem.Core
         /// retain the original request-by-request first-match algorithm.
         /// </summary>
         public static int RemoveBatch(List<TModifier> modifiers, IReadOnlyList<TModifier> requests,
-            TSource source, out bool usedGreedyFallback, TAdapter adapter = default)
+            TSource source, out bool usedGreedyFallback, TAdapter adapter = default) =>
+            RemoveBatch(modifiers, requests, source, out usedGreedyFallback, adapter, null);
+
+        public static int RemoveBatch(List<TModifier> modifiers, IReadOnlyList<TModifier> requests,
+            TSource source, out bool usedGreedyFallback, TAdapter adapter, Action<TModifier> onRemoved)
         {
             usedGreedyFallback = false;
             if (requests == null || requests.Count == 0) return 0;
@@ -139,7 +223,7 @@ namespace ZeroEngine.StatSystem.Core
             bool repeated = true;
             for (int i = 1; i < requests.Count; i++)
                 if (!ReferenceEquals(first, requests[i])) { repeated = false; break; }
-            if (repeated) return RemoveRepeated(modifiers, first, source, requests.Count, adapter);
+            if (repeated) return RemoveRepeated(modifiers, first, source, requests.Count, adapter, onRemoved);
 
             var partitions = new Dictionary<(int Type, int Order), Request>();
             for (int i = 0; i < requests.Count; i++)
@@ -154,7 +238,7 @@ namespace ZeroEngine.StatSystem.Core
                         usedGreedyFallback = true;
                         int count = 0;
                         for (int j = 0; j < requests.Count; j++)
-                            if (RemoveFirst(modifiers, requests[j], source, adapter)) count++;
+                            if (RemoveFirst(modifiers, requests[j], source, adapter, onRemoved)) count++;
                         return count;
                     }
                     request.Count++;
@@ -174,6 +258,7 @@ namespace ZeroEngine.StatSystem.Core
                     request.Count--;
                     partitions[(adapter.TypeId(candidate), adapter.Order(candidate))] = request;
                     removed++;
+                    onRemoved?.Invoke(candidate);
                 }
                 else
                 {
@@ -186,13 +271,17 @@ namespace ZeroEngine.StatSystem.Core
         }
 
         private static int RemoveRepeated(List<TModifier> modifiers, TModifier request,
-            TSource source, int count, TAdapter adapter)
+            TSource source, int count, TAdapter adapter, Action<TModifier> onRemoved)
         {
             int write = 0, removed = 0;
             for (int read = 0; read < modifiers.Count; read++)
             {
                 var candidate = modifiers[read];
-                if (removed < count && adapter.Matches(candidate, request, source)) removed++;
+                if (removed < count && adapter.Matches(candidate, request, source))
+                {
+                    removed++;
+                    onRemoved?.Invoke(candidate);
+                }
                 else
                 {
                     if (write != read) modifiers[write] = candidate;
@@ -204,13 +293,21 @@ namespace ZeroEngine.StatSystem.Core
         }
 
         public static int RemoveSource(List<TModifier> modifiers, TSource source,
-            IEqualityComparer<TSource> comparer, TAdapter adapter = default)
+            IEqualityComparer<TSource> comparer, TAdapter adapter = default) =>
+            RemoveSource(modifiers, source, comparer, adapter, null);
+
+        public static int RemoveSource(List<TModifier> modifiers, TSource source,
+            IEqualityComparer<TSource> comparer, TAdapter adapter, Action<TModifier> onRemoved)
         {
             int write = 0;
             for (int read = 0; read < modifiers.Count; read++)
             {
                 var modifier = modifiers[read];
-                if (comparer.Equals(adapter.Source(modifier), source)) continue;
+                if (comparer.Equals(adapter.Source(modifier), source))
+                {
+                    onRemoved?.Invoke(modifier);
+                    continue;
+                }
                 if (write != read) modifiers[write] = modifier;
                 write++;
             }
@@ -220,14 +317,21 @@ namespace ZeroEngine.StatSystem.Core
         }
 
         public static int RemoveSources(List<TModifier> modifiers, ISet<TSource> sources,
-            TAdapter adapter = default)
+            TAdapter adapter = default) => RemoveSources(modifiers, sources, adapter, null);
+
+        public static int RemoveSources(List<TModifier> modifiers, ISet<TSource> sources,
+            TAdapter adapter, Action<TModifier> onRemoved)
         {
             if (sources == null || sources.Count == 0) return 0;
             int write = 0;
             for (int read = 0; read < modifiers.Count; read++)
             {
                 var modifier = modifiers[read];
-                if (sources.Contains(adapter.Source(modifier))) continue;
+                if (sources.Contains(adapter.Source(modifier)))
+                {
+                    onRemoved?.Invoke(modifier);
+                    continue;
+                }
                 if (write != read) modifiers[write] = modifier;
                 write++;
             }

@@ -17,6 +17,32 @@ namespace ZeroEngine.BehaviorTree
         /// <summary>行为树控制器引用</summary>
         public BehaviorTree Tree { get; }
 
+        private int _executionDepth;
+        internal bool BranchCancelled { get; private set; }
+        internal bool LastDispatchCancelled { get; private set; }
+
+        internal void EnterNode()
+        {
+            if (_executionDepth++ == 0) LastDispatchCancelled = false;
+        }
+
+        internal void LeaveNode()
+        {
+            if (--_executionDepth != 0) return;
+            LastDispatchCancelled = BranchCancelled;
+            BranchCancelled = false;
+        }
+
+        internal void BeginTick() => LastDispatchCancelled = false;
+
+        internal void CancelBranch() => BranchCancelled = true;
+
+        internal void ResetBranchCancellation() => BranchCancelled = false;
+
+        internal ParallelBranchQueue ParallelBranches { get; private set; }
+
+        internal ParallelBranchQueue GetParallelBranches() => ParallelBranches ??= new ParallelBranchQueue();
+
         /// <summary>
         /// 创建行为树执行上下文
         /// </summary>
