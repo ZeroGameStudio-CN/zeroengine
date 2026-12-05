@@ -97,6 +97,8 @@ namespace ZGS.Analytics
                 props["identities"] = IdentityManager.ToList();
             }
             
+            AnalyticsBootstrap.AddEventProperties(eventName, props);
+
             var payload = new EventPayload
             {
                 AppId = _appId,

@@ -14,7 +14,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void CloseAllAsync_PausedTopView_RemainsClosableAndDrainsStack()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var closeCore = SourceTextRegionExtractor.ExtractMethodRegion(
                 managerSource,
                 "private async Task CloseCoreAsync(UIViewBase view, UICloseArgs args)");

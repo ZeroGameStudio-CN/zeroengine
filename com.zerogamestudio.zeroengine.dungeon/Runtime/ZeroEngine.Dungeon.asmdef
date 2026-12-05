@@ -1,10 +1,7 @@
 {
     "name": "ZeroEngine.Dungeon",
     "rootNamespace": "ZeroEngine.Dungeon",
-    "references": [
-        "ZeroEngine.Core",
-        "ZeroEngine.Data"
-    ],
+    "references": [],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

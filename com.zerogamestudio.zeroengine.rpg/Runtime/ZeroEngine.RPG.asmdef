@@ -3,7 +3,6 @@
     "rootNamespace": "ZeroEngine.RPG",
     "references": [
         "ZeroEngine.Core",
-        "ZeroEngine.Data",
         "ZeroEngine.Combat"
     ],
     "includePlatforms": [],

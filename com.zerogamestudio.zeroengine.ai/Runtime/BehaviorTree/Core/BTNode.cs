@@ -20,21 +20,32 @@ namespace ZeroEngine.BehaviorTree
         /// <inheritdoc/>
         public NodeState Execute(BTContext context)
         {
-            if (_isFirstExecute)
+            if (context?.BranchCancelled == true) return NodeState.Running;
+            context?.EnterNode();
+            try
             {
-                OnStart(context);
-                _isFirstExecute = false;
+                if (_isFirstExecute)
+                {
+                    OnStart(context);
+                    _isFirstExecute = false;
+                }
+
+                CurrentState = OnExecute(context);
+                if (context?.BranchCancelled == true)
+                {
+                    CurrentState = NodeState.Running;
+                    Abort();
+                    return NodeState.Running;
+                }
+
+                if (CurrentState != NodeState.Running)
+                {
+                    OnStop(context);
+                    _isFirstExecute = true;
+                }
+                return CurrentState;
             }
-
-            CurrentState = OnExecute(context);
-
-            if (CurrentState != NodeState.Running)
-            {
-                OnStop(context);
-                _isFirstExecute = true;
-            }
-
-            return CurrentState;
+            finally { context?.LeaveNode(); }
         }
 
         /// <inheritdoc/>

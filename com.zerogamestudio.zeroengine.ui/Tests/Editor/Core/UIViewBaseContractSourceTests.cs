@@ -12,12 +12,12 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         {
             var packageRoot = Path.Combine(
                 "Packages", "com.zerogamestudio.zeroengine.ui");
-            var managerPath = Path.Combine(
-                packageRoot, "Runtime", "UI", "Core", "UIManager.cs");
+            var coreDir = Path.Combine(
+                packageRoot, "Runtime", "UI", "Core");
             var viewPath = Path.Combine(
                 packageRoot, "Runtime", "UI", "Core", "UIViewBase.cs");
 
-            var managerSource = File.ReadAllText(managerPath);
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(coreDir, "UIManager");
             var viewSource = File.ReadAllText(viewPath);
 
             StringAssert.DoesNotContain("UnityEngine." + "Input", managerSource);

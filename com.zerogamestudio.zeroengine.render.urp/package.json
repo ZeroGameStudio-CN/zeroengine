@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.render.urp",
-  "version": "0.4.4",
+  "version": "0.4.6",
   "displayName": "ZeroEngine Render URP",
-  "description": "URP actor lighting, body visuals, portable footstep shapes and weather-aware ground material adapters.",
+  "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes and weather-aware ground material adapters.",
   "unity": "6000.6",
   "dependencies": {
     "com.unity.render-pipelines.universal": "17.6.0",

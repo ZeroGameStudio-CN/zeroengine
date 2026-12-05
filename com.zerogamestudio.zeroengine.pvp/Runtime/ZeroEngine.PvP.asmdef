@@ -1,9 +1,7 @@
 {
     "name": "ZeroEngine.PvP",
     "rootNamespace": "ZeroEngine.PvP",
-    "references": [
-        "ZeroEngine.Core"
-    ],
+    "references": [],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

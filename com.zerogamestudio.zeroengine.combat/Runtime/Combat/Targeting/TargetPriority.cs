@@ -177,22 +177,13 @@ namespace ZeroEngine.Combat
         /// </summary>
         public static T GetNearest<T>(IEnumerable<T> targets, Vector3 origin) where T : class, ITargetable
         {
-            T nearest = null;
-            float minSqrDist = float.MaxValue;
-
+            var choice = new HighestScoreTarget<T>(float.MinValue);
             foreach (var target in targets)
             {
                 if (target == null) continue;
-
-                float sqrDist = (target.Position - origin).sqrMagnitude;
-                if (sqrDist < minSqrDist)
-                {
-                    minSqrDist = sqrDist;
-                    nearest = target;
-                }
+                choice.Consider(target, -(target.Position - origin).sqrMagnitude);
             }
-
-            return nearest;
+            return choice.Target;
         }
 
         /// <summary>
@@ -200,22 +191,13 @@ namespace ZeroEngine.Combat
         /// </summary>
         public static T GetFarthest<T>(IEnumerable<T> targets, Vector3 origin) where T : class, ITargetable
         {
-            T farthest = null;
-            float maxSqrDist = float.MinValue;
-
+            var choice = new HighestScoreTarget<T>(float.MinValue);
             foreach (var target in targets)
             {
                 if (target == null) continue;
-
-                float sqrDist = (target.Position - origin).sqrMagnitude;
-                if (sqrDist > maxSqrDist)
-                {
-                    maxSqrDist = sqrDist;
-                    farthest = target;
-                }
+                choice.Consider(target, (target.Position - origin).sqrMagnitude);
             }
-
-            return farthest;
+            return choice.Target;
         }
 
         /// <summary>

@@ -1,3 +1,4 @@
+#if ZEROENGINE_MULTIPLAYER_FISHNET
 using System;
 using FishNet.Managing;
 using FishNet.Managing.Predicting;
@@ -77,3 +78,4 @@ namespace ZeroEngine.Multiplayer.FishNet
         }
     }
 }
+#endif

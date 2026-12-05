@@ -2,8 +2,7 @@
     "name": "ZeroEngine.Pathfinding2D.Editor",
     "rootNamespace": "ZeroEngine.Pathfinding2D.Editor",
     "references": [
-        "ZeroEngine.Pathfinding2D",
-        "ZeroEngine.Core"
+        "ZeroEngine.Pathfinding2D"
     ],
     "includePlatforms": [
         "Editor"

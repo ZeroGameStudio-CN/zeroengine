@@ -5,6 +5,11 @@ import sqlite3
 import tempfile
 import unittest
 
+from ze_leaderboards.catalog import (
+    CatalogIsolationPolicy,
+    CatalogStore,
+    ChannelDeploymentBinding,
+)
 from ze_leaderboards.common import AuthenticationRejected, Rejected, WriteNotSent
 from ze_leaderboards.core import RunService
 from ze_leaderboards.steam import SteamPublisher
@@ -170,6 +175,57 @@ class PortabilityTests(unittest.TestCase):
         self.assertEqual('76561198000000001', transport.authenticate('ab'))
         self.assertEqual('another-game', seen[0]['identity'])
         self.assertEqual(480, transport.app_id)
+
+    def test_non_steam_stage_game_can_serve_dedicated_deployment_catalog_without_pob_prefixes(self):
+        service = self.make('stage-prod')
+        isolation = CatalogIsolationPolicy.dedicated_deployment(
+            deployment_id='stage-game',
+            allowed_modes={'stages'},
+            channel_bindings={
+                'production': ChannelDeploymentBinding('production', 'https://stages.example.com/api/lb', 'stage-prod'),
+                'test': ChannelDeploymentBinding('test', 'https://stages-test.example.com/api/lb', 'stage-test'),
+            },
+        )
+        catalog_config = {
+            'enabled': True,
+            'publicCatalog': {
+                'ttlSeconds': 300,
+                'production': {
+                    'entries': [{
+                        'slot': 'stages:current',
+                        'mode': 'stages',
+                        'season': 1,
+                        'logicalBoard': 'SeasonOne',
+                        'submitBoard': 'SeasonOne',
+                        'readBoard': 'stage-prod.ranked',
+                        'descending': True,
+                        'writable': True,
+                        'readonlyArchive': False,
+                    }]
+                },
+                'test': {
+                    'entries': [{
+                        'slot': 'stages:current',
+                        'mode': 'stages',
+                        'season': 1,
+                        'logicalBoard': 'SeasonOne',
+                        'submitBoard': 'SeasonOne',
+                        'readBoard': 'stage-prod.ranked',
+                        'descending': True,
+                        'writable': True,
+                        'readonlyArchive': False,
+                    }]
+                },
+            },
+        }
+        store = CatalogStore(catalog_config, service.policies, isolation, service_enabled=service.enabled)
+        prod = store.get('production')
+        test = store.get('test')
+        self.assertIsNotNone(prod)
+        self.assertIsNotNone(test)
+        self.assertEqual(prod.payload['entries'][0]['readBoard'], 'stage-prod.ranked')
+        self.assertEqual(test.payload['channel'], 'test')
+        self.assertNotEqual(prod.etag, test.etag)
 
 
 if __name__ == '__main__':

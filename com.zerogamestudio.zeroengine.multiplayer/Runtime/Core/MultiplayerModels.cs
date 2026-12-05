@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace ZeroEngine.Multiplayer
 {
@@ -294,6 +295,28 @@ namespace ZeroEngine.Multiplayer
         public string GameRoomId { get; }
     }
 
+    public readonly struct RoomCreatePolicy
+    {
+        private static readonly IReadOnlyDictionary<string, string> EmptyMetadata =
+            new ReadOnlyDictionary<string, string>(new Dictionary<string, string>());
+
+        private readonly IReadOnlyDictionary<string, string> _customMetadata;
+
+        public RoomCreatePolicy(
+            IReadOnlyDictionary<string, string> customMetadata,
+            RoomPasswordAccess passwordAccess = default)
+        {
+            _customMetadata = customMetadata == null || customMetadata.Count == 0
+                ? null
+                : new ReadOnlyDictionary<string, string>(
+                    new Dictionary<string, string>(customMetadata, StringComparer.Ordinal));
+            PasswordAccess = passwordAccess;
+        }
+
+        public IReadOnlyDictionary<string, string> CustomMetadata => _customMetadata ?? EmptyMetadata;
+        public RoomPasswordAccess PasswordAccess { get; }
+    }
+
     public readonly struct RoomCreateOptions
     {
         public RoomCreateOptions(
@@ -302,12 +325,24 @@ namespace ZeroEngine.Multiplayer
             bool allowJoinInProgress,
             string protocolVersion,
             CompatibilityDescriptor compatibility)
+            : this(visibility, maxMembers, allowJoinInProgress, protocolVersion, compatibility, default)
+        {
+        }
+
+        public RoomCreateOptions(
+            RoomVisibility visibility,
+            int maxMembers,
+            bool allowJoinInProgress,
+            string protocolVersion,
+            CompatibilityDescriptor compatibility,
+            RoomCreatePolicy policy)
         {
             Visibility = visibility;
             MaxMembers = maxMembers;
             AllowJoinInProgress = allowJoinInProgress;
             ProtocolVersion = protocolVersion ?? string.Empty;
             Compatibility = compatibility;
+            Policy = policy;
         }
 
         public RoomVisibility Visibility { get; }
@@ -315,6 +350,25 @@ namespace ZeroEngine.Multiplayer
         public bool AllowJoinInProgress { get; }
         public string ProtocolVersion { get; }
         public CompatibilityDescriptor Compatibility { get; }
+        public RoomCreatePolicy Policy { get; }
+    }
+
+    public readonly struct RoomListing
+    {
+        public RoomListing(RoomId roomId, PlatformUser host, int memberCount, int maxMembers, bool isLocked)
+        {
+            RoomId = roomId;
+            Host = host;
+            MemberCount = memberCount;
+            MaxMembers = maxMembers;
+            IsLocked = isLocked;
+        }
+
+        public RoomId RoomId { get; }
+        public PlatformUser Host { get; }
+        public int MemberCount { get; }
+        public int MaxMembers { get; }
+        public bool IsLocked { get; }
     }
 
     public sealed class RoomSnapshot
@@ -339,6 +393,31 @@ namespace ZeroEngine.Multiplayer
             SessionPhase phase,
             bool hasStarted,
             string connectionAddress = "")
+            : this(id, hostId, members, maxMembers, visibility, isJoinable, productId, protocolVersion,
+                gameProtocolVersion, contentRevision, buildVersion, gameRoomId, sessionId,
+                sessionGeneration, phase, hasStarted, connectionAddress, default)
+        {
+        }
+
+        public RoomSnapshot(
+            RoomId id,
+            PlatformUserId hostId,
+            IEnumerable<RoomMember> members,
+            int maxMembers,
+            RoomVisibility visibility,
+            bool isJoinable,
+            string productId,
+            string protocolVersion,
+            string gameProtocolVersion,
+            string contentRevision,
+            string buildVersion,
+            string gameRoomId,
+            SessionId sessionId,
+            long sessionGeneration,
+            SessionPhase phase,
+            bool hasStarted,
+            string connectionAddress,
+            RoomPasswordAccess passwordAccess)
         {
             Id = id;
             HostId = hostId;
@@ -357,6 +436,7 @@ namespace ZeroEngine.Multiplayer
             Phase = phase;
             HasStarted = hasStarted;
             ConnectionAddress = connectionAddress ?? string.Empty;
+            PasswordAccess = passwordAccess;
         }
 
         public RoomId Id { get; }
@@ -376,6 +456,7 @@ namespace ZeroEngine.Multiplayer
         public SessionPhase Phase { get; }
         public bool HasStarted { get; }
         public string ConnectionAddress { get; }
+        public RoomPasswordAccess PasswordAccess { get; }
 
         public bool IsHost(PlatformUserId userId)
         {
@@ -401,7 +482,8 @@ namespace ZeroEngine.Multiplayer
                 generation,
                 phase,
                 hasStarted,
-                ConnectionAddress);
+                ConnectionAddress,
+                PasswordAccess);
         }
 
         public RoomSnapshot WithMemberPhase(PlatformUserId userId, MemberConnectionPhase phase)
@@ -430,7 +512,8 @@ namespace ZeroEngine.Multiplayer
                 SessionGeneration,
                 Phase,
                 HasStarted,
-                ConnectionAddress);
+                ConnectionAddress,
+                PasswordAccess);
         }
     }
 

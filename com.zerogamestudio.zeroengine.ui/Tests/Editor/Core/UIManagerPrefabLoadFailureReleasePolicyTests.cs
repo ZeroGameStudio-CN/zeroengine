@@ -31,7 +31,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_LoadViewPrefabAsync_DelegatesFailedHandleReleaseDecisionToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerPrefabLoadFailureReleasePolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager failed prefab-load handle release decisions must live outside UIManager.");

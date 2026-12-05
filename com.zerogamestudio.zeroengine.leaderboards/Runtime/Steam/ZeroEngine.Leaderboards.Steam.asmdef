@@ -1,0 +1,28 @@
+{
+  "name": "ZeroEngine.Leaderboards.Steam",
+  "rootNamespace": "ZeroEngine.Leaderboards.Steam",
+  "references": [
+    "ZeroEngine.Leaderboards",
+    "com.rlabrecque.steamworks.net"
+  ],
+  "includePlatforms": [
+    "Editor",
+    "LinuxStandalone64",
+    "macOSStandalone",
+    "WindowsStandalone32",
+    "WindowsStandalone64"
+  ],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "UNITY_STANDALONE",
+    "ZEROENGINE_LEADERBOARDS_STEAMWORKS || STEAMWORKS_NET"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.rlabrecque.steamworks.net",
+      "expression": "[2024.8.0,2025.0.0)",
+      "define": "ZEROENGINE_LEADERBOARDS_STEAMWORKS"
+    }
+  ],
+  "noEngineReferences": true
+}

@@ -30,6 +30,7 @@ namespace POB.Extraction
         public bool WasFullyRemoved;
         public string SourceKind;
         public string SourceId;
+        internal ExtractionItemInstance RemovedInstance;
         public int X;
         public int Y;
         public bool Rotated;
@@ -159,7 +160,7 @@ namespace POB.Extraction
             if (!itemCatalog.TryGetItemDefinition(entry.DefinitionId, out var definition)) return false;
             if (!TryGetGrid(profile, entry.Container, out var grid)) return false;
 
-            var item = new ExtractionItemInstance(
+            var item = entry.RemovedInstance ?? new ExtractionItemInstance(
                 entry.ItemInstanceId,
                 entry.DefinitionId,
                 entry.RemovedQuantity,
@@ -235,6 +236,7 @@ namespace POB.Extraction
                         Container = container,
                         RemovedQuantity = consumed,
                         WasFullyRemoved = consumed >= item.Quantity,
+                        RemovedInstance = consumed >= item.Quantity ? new ExtractionItemInstance(item) : null,
                         SourceKind = item.SourceKind,
                         SourceId = item.SourceId,
                         X = placement.X,

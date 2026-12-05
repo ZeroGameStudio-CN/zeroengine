@@ -246,6 +246,127 @@ namespace ZeroEngine.Formula.Tests.Editor
         }
 
         [Test]
+        public void InspectorPreview_UsesCurrentHealthMaximumHealthAndBuffStacks()
+        {
+            var formula = ScriptableObject.CreateInstance<FormulaAsset>();
+            try
+            {
+                var statParameter = new FormulaParameterDescriptor(
+                    "statType", "属性类型", FormulaEditorParameterKind.Int, true, string.Empty);
+                var buffParameter = new FormulaParameterDescriptor(
+                    "buffId", "Buff ID", FormulaEditorParameterKind.String, true, string.Empty);
+                var profile = new FormulaEditorProfile(
+                    "inspector-test", "预览测试", string.Empty, string.Empty, "预览测试",
+                    new[]
+                    {
+                        new FormulaProviderDescriptor("stat.current", "当前属性", "属性", string.Empty, 10f,
+                            new[] { statParameter }),
+                        new FormulaProviderDescriptor("stat.max", "最大属性", "属性", string.Empty, 100f,
+                            new[] { statParameter }),
+                        new FormulaProviderDescriptor("buff.stacks", "Buff 层数", "Buff", string.Empty, 1f,
+                            new[] { buffParameter }),
+                    },
+                    new[] { new FormulaPreviewInputDescriptor("coin", "金币", FormulaPreviewInputKind.Int, 0f, string.Empty) });
+
+                var health = FormulaParameter.Int("statType", 0);
+                var buff = FormulaParameter.String("buffId", "test.buff");
+                var currentSource = FormulaValueSource.Provider("stat.current", health);
+                var maximumSource = FormulaValueSource.Provider("stat.max", health);
+                var buffSource = FormulaValueSource.Provider("buff.stacks", buff);
+                SetFormulaAsset(formula, 0f, new[]
+                {
+                    FormulaStep.Create(FormulaOperationType.Add, currentSource),
+                    FormulaStep.Create(FormulaOperationType.Add, maximumSource),
+                    FormulaStep.Create(FormulaOperationType.Add, buffSource),
+                });
+
+                var currentKey = FormulaEditorPreview.GetProviderPreviewInputKey(currentSource.ProviderId, currentSource.Parameters);
+                var maximumKey = FormulaEditorPreview.GetProviderPreviewInputKey(maximumSource.ProviderId, maximumSource.Parameters);
+                var buffKey = FormulaEditorPreview.GetProviderPreviewInputKey(buffSource.ProviderId, buffSource.Parameters);
+                var fields = FormulaAssetInspector.CollectPreviewInputs(profile, formula);
+                Assert.That(fields.Select(field => field.Key), Is.EquivalentTo(new[] { "coin", currentKey, maximumKey, buffKey }));
+
+                var state = new FormulaEditorPreviewState();
+                state.SetValue(currentKey, 10f);
+                state.SetValue(maximumKey, 50f);
+                state.SetValue(buffKey, 4f);
+                Assert.That(FormulaEditorPreview.TryEvaluate(formula, profile, state.CreateContext(profile),
+                    out var result, out var report), Is.True, string.Join("\n", report.Diagnostics));
+                Assert.That(report.Steps.Select(step => step.StepValue), Is.EqualTo(new[] { 10f, 50f, 4f }));
+                Assert.That(result, Is.EqualTo(64f));
+
+                state.ResetToDefaults(profile, fields);
+                Assert.That(FormulaEditorPreview.TryEvaluate(formula, profile, state.CreateContext(profile),
+                    out _, out var resetReport), Is.True, string.Join("\n", resetReport.Diagnostics));
+                Assert.That(resetReport.Steps.Select(step => step.StepValue), Is.EqualTo(new[] { 10f, 100f, 1f }));
+            }
+            finally
+            {
+                UnityObject.DestroyImmediate(formula);
+            }
+        }
+
+        [Test]
+        public void InspectorPreview_FollowsPlayModeValuesAndClearsStaleReports()
+        {
+            var formula = ScriptableObject.CreateInstance<FormulaAsset>();
+            var inspector = (FormulaAssetInspector)UnityEditor.Editor.CreateEditor(formula, typeof(FormulaAssetInspector));
+            try
+            {
+                var source = FormulaValueSource.Provider("stat.current", FormulaParameter.Int("statType", 0));
+                SetFormulaAsset(formula, 0.1f, new[] { FormulaStep.Create(FormulaOperationType.Multiply, source) });
+                var profile = new FormulaEditorProfile(
+                    "live-test", "预览测试", string.Empty, string.Empty, "预览测试",
+                    new[] { new FormulaProviderDescriptor("stat.current", "当前属性", "属性", string.Empty, 10f,
+                        new[] { new FormulaParameterDescriptor("statType", "属性", FormulaEditorParameterKind.Int, true, string.Empty) }) },
+                    Array.Empty<FormulaPreviewInputDescriptor>());
+
+                var healthKey = FormulaEditorPreview.GetProviderPreviewInputKey(source.ProviderId, source.Parameters);
+                float? currentHealth = null;
+                profile.PlayModePreview = asset =>
+                {
+                    if (!currentHealth.HasValue)
+                        return null;
+                    var context = FormulaEditorPreview.CreateContext(profile,
+                        new System.Collections.Generic.Dictionary<string, float> { [healthKey] = currentHealth.Value });
+                    FormulaEditorPreview.TryEvaluate(asset, profile, context, out _, out var report);
+                    return report;
+                };
+
+                inspector.RequestPreview();
+                Assert.That(inspector.RefreshPreview(profile, false, 0).Result, Is.EqualTo(1f));
+
+                // Switch modes before clicking so the previous Edit Mode result cannot masquerade as live data.
+                Assert.That(inspector.RefreshPreview(profile, true, 1), Is.Null);
+                inspector.RequestPreview();
+                Assert.That(inspector.RefreshPreview(profile, true, 1), Is.Null);
+                Assert.That(inspector.RequiresConstantRepaint(), Is.True);
+
+                currentHealth = 50f;
+                var full = inspector.RefreshPreview(profile, true, 2);
+                Assert.That(full.Steps.Single().StepValue, Is.EqualTo(50f));
+                Assert.That(full.Result, Is.EqualTo(5f));
+
+                currentHealth = 23f;
+                var damaged = inspector.RefreshPreview(profile, true, 3);
+                Assert.That(damaged.Steps.Single().StepValue, Is.EqualTo(23f));
+                Assert.That(damaged.Result, Is.EqualTo(2.3f).Within(0.001f));
+
+                currentHealth = null;
+                Assert.That(inspector.RefreshPreview(profile, true, 4), Is.Null);
+                Assert.That(inspector.RefreshPreview(profile, false, 5), Is.Null);
+                Assert.That(inspector.RequiresConstantRepaint(), Is.False);
+                inspector.RequestPreview();
+                Assert.That(inspector.RefreshPreview(profile, false, 6).Result, Is.EqualTo(1f));
+            }
+            finally
+            {
+                UnityObject.DestroyImmediate(inspector);
+                UnityObject.DestroyImmediate(formula);
+            }
+        }
+
+        [Test]
         public void TryEvaluate_WithRandomInteger_IsDeterministicAcrossTopLevelPreviews()
         {
             var formula = ScriptableObject.CreateInstance<FormulaAsset>();

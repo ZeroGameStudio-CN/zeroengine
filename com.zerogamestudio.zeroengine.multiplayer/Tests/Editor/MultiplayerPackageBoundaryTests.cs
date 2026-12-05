@@ -1,8 +1,11 @@
+using System;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
+using UnityEditor.Compilation;
 using UnityEditor.PackageManager;
+using UnityEngine;
 
 namespace ZeroEngine.Multiplayer.Tests
 {
@@ -87,6 +90,37 @@ namespace ZeroEngine.Multiplayer.Tests
             Assert.That(body, Does.Not.Contain("com.firstgeargames.fishnet"));
             Assert.That(body, Does.Not.Contain("com.rlabrecque.steamworks.net"));
             Assert.That(body, Does.Not.Contain("com.unity.netcode.gameobjects"));
+        }
+
+        [TestCase("Runtime/Steam/ZeroEngine.Multiplayer.Steam.asmdef")]
+        [TestCase("Tests/Editor/Steam/ZeroEngine.Multiplayer.Tests.Steam.Editor.asmdef")]
+        public void SteamLegacyOptIn_CannotOverrideAnUnsupportedUpmSdk(string relativePath)
+        {
+            string source = File.ReadAllText(Path.Combine(PackageRoot, relativePath));
+            var gate = JsonUtility.FromJson<AssemblyGate>(source);
+            const string standalone = "UNITY_STANDALONE";
+            const string tests = "UNITY_INCLUDE_TESTS";
+            const string supported = "ZEROENGINE_MULTIPLAYER_STEAMWORKS";
+            const string upmPresent = "ZEROENGINE_MULTIPLAYER_STEAMWORKS_UPM_PRESENT";
+            const string legacy = "STEAMWORKS_NET";
+
+            bool Enabled(params string[] symbols) =>
+                CompilationPipeline.IsDefineConstraintsCompatible(symbols, gate.defineConstraints);
+
+            Assert.That(Enabled(standalone, tests), Is.False);
+            Assert.That(Enabled(standalone, tests, legacy), Is.True,
+                "The verified Assets installation remains available.");
+            Assert.That(Enabled(standalone, tests, supported, upmPresent), Is.True);
+            Assert.That(Enabled(standalone, tests, upmPresent), Is.False);
+            Assert.That(Enabled(standalone, tests, upmPresent, legacy), Is.False,
+                "An out-of-range UPM package takes precedence over the legacy opt-in.");
+            Assert.That(Enabled(tests, supported, upmPresent, legacy), Is.False);
+        }
+
+        [Serializable]
+        private sealed class AssemblyGate
+        {
+            public string[] defineConstraints;
         }
 
         private static void AssertVersionGate(

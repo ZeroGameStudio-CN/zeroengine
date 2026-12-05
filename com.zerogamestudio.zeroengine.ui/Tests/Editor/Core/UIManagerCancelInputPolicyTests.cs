@@ -79,7 +79,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_TryHandleCancelInput_DelegatesCloseDecisionToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerCancelInputPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager cancel input decisions must live outside UIManager.");

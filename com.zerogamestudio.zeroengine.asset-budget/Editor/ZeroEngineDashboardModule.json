@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "moduleId": "com.zerogamestudio.zeroengine.asset-budget",
+  "displayName": "资源预算",
+  "description": "扫描项目贴图显存、网格只读/压缩、长音效解码内存与大字体，并支持确认后批量安全修复与 EditMode 门禁。",
+  "order": 65,
+  "scope": "universal",
+  "documentationPath": "README.md",
+  "entries": [],
+  "panels": [
+    {
+      "id": "asset-budget",
+      "displayName": "资源与内存预算",
+      "description": "按项目配置档审计未压缩 RGBA32、isReadable 冗余、2D Mipmap、长音效 DecompressOnLoad 与超大字体。",
+      "usage": "先执行只读扫描查看预计节省显存/内存/包体；勾选安全项并确认后执行批量修复，不会自动提交版本库。",
+      "section": "质量与性能",
+      "providerId": "zeroengine.asset-budget",
+      "order": 10,
+      "safety": "project-write",
+      "availability": "always"
+    }
+  ]
+}

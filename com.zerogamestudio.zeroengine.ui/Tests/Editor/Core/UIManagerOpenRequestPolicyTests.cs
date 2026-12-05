@@ -72,7 +72,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [Category("Boundary")]
         public void UIManager_OpenAsync_DelegatesSingletonEarlyReturnDecisionToPolicy()
         {
-            var managerSource = File.ReadAllText(AssetPath("Runtime", "UI", "Core", "UIManager.cs"));
+            var managerSource = SourceTextRegionExtractor.ReadPartialTypeSources(AssetPath("Runtime", "UI", "Core"), "UIManager");
             var policyPath = AssetPath("Runtime", "UI", "Core", "Policies", "UIManagerOpenRequestPolicy.cs");
 
             Assert.True(File.Exists(policyPath), "UIManager singleton open-request decisions must live outside UIManager.");
