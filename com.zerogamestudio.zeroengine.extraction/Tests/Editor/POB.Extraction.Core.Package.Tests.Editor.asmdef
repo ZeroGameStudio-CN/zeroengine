@@ -2,7 +2,8 @@
   "name": "POB.Extraction.Core.Package.Tests.Editor",
   "rootNamespace": "POB.Extraction.Core.Package.Tests.Editor",
   "references": [
-    "POB.Extraction.Core"
+    "POB.Extraction.Core",
+    "ZeroEngine.Economy"
   ],
   "includePlatforms": [
     "Editor"

@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
 using UnityEngine.Scripting.APIUpdating;
+using ZeroEngine.Inventory;
 
 namespace POB.Extraction
 {
@@ -32,6 +35,34 @@ namespace POB.Extraction
         public List<string> ForgeIds = new();
         public List<string> AffixIds = new();
         public ExtractionItemInstanceFlags Flags = DefaultLegacyFlags;
+
+        // The item's registry ID is also the envelope ID. An empty tuple is the legacy/no-payload case.
+        [SerializeField] private string inventoryPayloadType;
+        [SerializeField] private int inventoryPayloadVersion;
+        [SerializeField] private string inventoryPayloadJson;
+
+        public bool HasInventoryState => inventoryPayloadVersion != 0 ||
+            !string.IsNullOrEmpty(inventoryPayloadType) || !string.IsNullOrEmpty(inventoryPayloadJson);
+
+        internal bool IsInventoryStateValid => !HasInventoryState ||
+            Quantity == 1 && !string.IsNullOrWhiteSpace(InstanceId) && inventoryPayloadVersion > 0 &&
+            !string.IsNullOrWhiteSpace(inventoryPayloadType) && !string.IsNullOrWhiteSpace(inventoryPayloadJson);
+
+        public InventoryInstanceData CaptureInventoryState()
+        {
+            if (!HasInventoryState) return null;
+            if (!IsInventoryStateValid) throw new InvalidDataException("Invalid inventory state on item " + InstanceId);
+            return new InventoryInstanceData(InstanceId, inventoryPayloadType, inventoryPayloadVersion, inventoryPayloadJson);
+        }
+
+        public bool TrySetInventoryState(InventoryInstanceData state)
+        {
+            if (Quantity != 1 || state == null || !state.IsValid || state.InstanceId != InstanceId) return false;
+            inventoryPayloadType = state.PayloadType;
+            inventoryPayloadVersion = state.PayloadVersion;
+            inventoryPayloadJson = state.PayloadJson;
+            return true;
+        }
 
         public const ExtractionItemInstanceFlags DefaultLegacyFlags =
             ExtractionItemInstanceFlags.CanDrop
@@ -67,6 +98,9 @@ namespace POB.Extraction
                 source.SourceId)
         {
             CurrentDurability = source.CurrentDurability;
+            inventoryPayloadType = source.inventoryPayloadType;
+            inventoryPayloadVersion = source.inventoryPayloadVersion;
+            inventoryPayloadJson = source.inventoryPayloadJson;
             EnhancementLevel = source.EnhancementLevel;
             ForgeTier = source.ForgeTier;
             ForgeIds = source.ForgeIds != null ? new List<string>(source.ForgeIds) : new List<string>();

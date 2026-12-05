@@ -9,7 +9,7 @@ namespace POB.Extraction
     [MovedFrom(true, sourceAssembly: "POB.Runtime")]
     public class ExtractionProfileSaveData
     {
-        public const int CurrentSchemaVersion = 6;
+        public const int CurrentSchemaVersion = 7;
 
         public int SchemaVersion;
         public string activeRaidId;
