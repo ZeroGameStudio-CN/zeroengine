@@ -221,6 +221,72 @@ namespace ZeroEngine.Tutorial.Tests.Runtime
             }
         }
 
+        [UnityTest]
+        public IEnumerator CornerCoachingFollowsTheDesignatedButtonAndReleasesItsPlacement()
+        {
+            SetUp();
+            yield return Frames(2);
+
+            var config = ScriptableObject.CreateInstance<TutorialConfigSO>();
+            mediaAssets.Add(config);
+            config.Media.Add(new TutorialMedia { Id = "radio", Kind = TutorialMediaKind.Dialogue,
+                DialogueLayout = TutorialDialogueLayout.Corner, Speaker = "Guide", Text = "Press the button.",
+                Advance = TutorialAdvanceMode.Manual });
+            var manager = host.AddComponent<TutorialManager>();
+            manager.Configure(config);
+            var tutorial = manager.Context;
+            tutorial.FocusView = view;
+            context = tutorial.Focus;
+            context.ScopeRoot = canvas.transform;
+            context.IsValid = () => host;
+            var surface = (RectTransform)new GameObject("Scaled coaching layer", typeof(RectTransform)).transform;
+            surface.SetParent(canvas.transform, false);
+            surface.anchorMin = Vector2.zero; surface.anchorMax = Vector2.one;
+            surface.offsetMin = surface.offsetMax = Vector2.zero;
+            surface.localScale = new Vector3(.85f, .85f, 1);
+            var player = host.AddComponent<TutorialPresentationView>();
+            player.Container = surface;
+            player.Font = font;
+            tutorial.Presentations.DefaultPlayer = player;
+            int clicks = 0;
+            var target = Button("moving-button", Vector2.zero, () => clicks++);
+            var canvasRect = (RectTransform)canvas.transform;
+            target.anchoredPosition = new Vector2(canvasRect.rect.width * .36f, -canvasRect.rect.height * .38f);
+
+            var step = new FocusStep { Focus = Request(TutorialInteraction.Click, "moving-button"), PresentationId = "radio" };
+            try
+            {
+                step.OnEnter(tutorial);
+                step.OnUpdate(tutorial);
+                var card = context.VisibleExclusions()[0];
+                var home = card.anchoredPosition;
+                var size = card.rect.size;
+                target.position = card.TransformPoint(card.rect.center);
+                yield return Frames(2);
+                step.OnUpdate(tutorial);
+                Assert.That(view.VisibleUiTargets, Does.Contain(target));
+                Assert.That(card.anchoredPosition, Is.Not.EqualTo(home));
+                Assert.That(card.rect.size, Is.EqualTo(size));
+                var reference = new TutorialTargetReference { Kind = TutorialTargetKind.UI };
+                Assert.That(TutorialTargetProjection.TryScreenRect(reference, card.gameObject, null, out var cardRect), Is.True);
+                Assert.That(TutorialTargetProjection.TryScreenRect(reference, target.gameObject, null, out var buttonRect), Is.True);
+                Assert.That(cardRect.Overlaps(buttonRect), Is.False);
+
+                target.gameObject.SetActive(false);
+                yield return Frames(2);
+                step.OnUpdate(tutorial);
+                Assert.That(card.anchoredPosition, Is.EqualTo(home));
+                target.gameObject.SetActive(true);
+                yield return Frames(2);
+                step.OnUpdate(tutorial);
+                yield return Click(Position(target));
+                Assert.That(clicks, Is.EqualTo(1));
+                Assert.That(step.IsCompleted(tutorial), Is.True);
+                Assert.That(view.VisibleUiTargets, Is.Empty);
+            }
+            finally { step.OnExit(tutorial); }
+        }
+
         private void SetUp()
         {
             Assert.That(UnityEngine.Object.FindObjectOfType<EventSystem>(), Is.Null, "Do not replace another EventSystem owner.");
@@ -248,6 +314,15 @@ namespace ZeroEngine.Tutorial.Tests.Runtime
             var rect = (RectTransform)bg.transform; rect.anchorMin = Vector2.zero; rect.anchorMax = Vector2.one; rect.offsetMin = rect.offsetMax = Vector2.zero;
             background = bg.GetComponent<UnityEngine.UI.Image>(); background.color = Color.white; background.raycastTarget = false;
             var sourceFont = FontFixture ? FontFixture : TMP_Settings.defaultFontAsset ? TMP_Settings.defaultFontAsset.sourceFontFile : null;
+#if UNITY_EDITOR
+            // A static TMP atlas can retain its source GUID without shipping a runtime Font reference.
+            if (!sourceFont && TMP_Settings.defaultFontAsset)
+            {
+                string guid = TMP_Settings.defaultFontAsset.creationSettings.sourceFontFileGUID;
+                if (!string.IsNullOrEmpty(guid))
+                    sourceFont = UnityEditor.AssetDatabase.LoadAssetAtPath<Font>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+            }
+#endif
             Assert.That(sourceFont, Is.Not.Null, "Provide FontFixture or a default TMP font with readable source font data.");
             font = TMP_FontAsset.CreateFontAsset(sourceFont);
             Assert.That(font, Is.Not.Null, "The fixture font must include its source font data.");

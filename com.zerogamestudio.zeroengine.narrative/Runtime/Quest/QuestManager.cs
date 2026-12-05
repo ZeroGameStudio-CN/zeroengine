@@ -4,6 +4,7 @@ using UnityEngine;
 using ZeroEngine.Core;
 using ZeroEngine.Save;
 using ZeroEngine.Utils;
+using TutorialQuestState = ZeroEngine.Tutorial.QuestRequiredState;
 
 namespace ZeroEngine.Quest
 {
@@ -538,6 +539,20 @@ namespace ZeroEngine.Quest
             }
 
             return QuestState.Inactive;
+        }
+
+        /// <summary>Bind this instance to TutorialContext.QueryQuestState to share actual quest progress.</summary>
+        public TutorialQuestState? GetTutorialState(string questId)
+        {
+            if (!this || string.IsNullOrWhiteSpace(questId)) return null;
+            var id = questId.Trim();
+            switch (GetQuestState(id))
+            {
+                case QuestState.Active: return TutorialQuestState.InProgress;
+                case QuestState.Successful:
+                case QuestState.TheEnd: return TutorialQuestState.Completed;
+                default: return _questConfigs.ContainsKey(id) ? TutorialQuestState.NotStarted : (TutorialQuestState?)null;
+            }
         }
 
         public int GetQuestCompletionCount(string id)

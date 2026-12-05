@@ -109,6 +109,7 @@ namespace ZeroEngine.Tutorial.Guidance
     {
         public TutorialTargetRegistry Targets = new TutorialTargetRegistry();
         public TutorialSignalBus Signals = new TutorialSignalBus();
+        public TutorialOverlayAvoidance OverlayAvoidance { get; } = new TutorialOverlayAvoidance();
         public Transform ScopeRoot;
         public Transform Actor;
         public Camera WorldCamera;

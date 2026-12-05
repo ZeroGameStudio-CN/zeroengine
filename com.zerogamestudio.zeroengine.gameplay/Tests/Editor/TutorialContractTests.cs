@@ -114,6 +114,27 @@ namespace ZeroEngine.Tutorial.Tests
             Assert.That(new QuestCondition { QuestId = "quest" }.IsSatisfied(context), Is.True);
         }
 
+        [Test]
+        public void QuestStepWaitsForTheBoundObjectiveAndObservesAlreadyCompletedProgress()
+        {
+            var step = new WaitQuestStep { StepId = "three-actions" };
+            step.Quest.QuestId = "practice";
+            Assert.That(step.SupportsAutomaticCompletion, Is.False);
+            var sequence = Sequence(step);
+            manager.StartSequence(sequence);
+            clock += 2;
+            manager.Tick();
+            Assert.That(manager.CurrentStep, Is.SameAs(step), "A missing quest provider or elapsed time cannot complete it.");
+            QuestRequiredState state = QuestRequiredState.InProgress;
+            manager.Context.QueryQuestState = id => id == "practice" ? state : (QuestRequiredState?)null;
+            manager.Tick();
+            Assert.That(manager.CurrentStep, Is.SameAs(step));
+            state = QuestRequiredState.Completed;
+            manager.Tick();
+            Assert.That(manager.IsSequenceCompleted(sequence.SequenceId), Is.True);
+            Assert.That(step.IsCompleted(manager.Context), Is.True, "An already-completed or reloaded quest needs no new event.");
+        }
+
         [Test] public void EnterFailure_ExitsExactlyOnceWithoutCompletion()
         {
             var step = new ProbeStep { StepId = "enter", ThrowEnter = true }; var sequence = Sequence(step); int completed = 0;

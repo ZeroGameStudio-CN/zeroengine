@@ -144,6 +144,7 @@ namespace ZeroEngine.Interaction
 
         private void DetectInteractables()
         {
+#pragma warning disable CS0618
             if (InteractionManager.Instance == null) return;
 
             // 保存上一帧的结果
@@ -152,6 +153,7 @@ namespace ZeroEngine.Interaction
 
             // 获取新的检测结果
             InteractionManager.Instance.GetNearbyInteractables(DetectionCenter, _detectionRadius, _nearbyInteractables);
+#pragma warning restore CS0618
 
             // 检测进入/离开事件
             CheckEnterExitEvents();
@@ -162,7 +164,9 @@ namespace ZeroEngine.Interaction
 
         private void CheckEnterExitEvents()
         {
+#pragma warning disable CS0618
             var manager = InteractionManager.Instance;
+#pragma warning restore CS0618
 
             // 检测新进入的对象
             foreach (var interactable in _nearbyInteractables)
@@ -211,7 +215,9 @@ namespace ZeroEngine.Interaction
             _currentTarget = target;
 
             // 更新 InteractionManager 的焦点
+#pragma warning disable CS0618
             InteractionManager.Instance?.SetFocusTarget(target);
+#pragma warning restore CS0618
 
             // 触发事件
             OnTargetChanged?.Invoke(target);
@@ -272,7 +278,9 @@ namespace ZeroEngine.Interaction
 
             OnInteractRequested?.Invoke(_currentTarget);
 
+#pragma warning disable CS0618
             var result = InteractionManager.Instance?.TryInteract(_currentTarget, gameObject);
+#pragma warning restore CS0618
             if (result.HasValue && result.Value.Success)
             {
                 // 可以在这里处理交互成功后的逻辑
@@ -289,8 +297,10 @@ namespace ZeroEngine.Interaction
                 return InteractionResult.Failed(null, "No target");
             }
 
+#pragma warning disable CS0618
             return InteractionManager.Instance?.TryInteract(target, gameObject)
                 ?? InteractionResult.Failed(target, "InteractionManager not available");
+#pragma warning restore CS0618
         }
 
         #endregion
