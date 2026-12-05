@@ -25,6 +25,10 @@ Use InputSystemUIInputModule with Input System (or Both) input handling. The def
 
 ## Targets and scopes
 
+With the built-in player, set a `FocusStep`'s corner `PresentationId` and specify the buttons in `Focus.Targets`. The card follows moving controls while preserving its size. It tries its original column first, then other free positions inside the safe area. The authored position returns when the controls no longer overlap. If the screen cannot fit the card and the controls even with zero padding, the card keeps its authored position.
+
+A custom presenter can use `context.Focus.OverlayAvoidance.GetPosition(card, authoredAnchoredPosition, padding)` after sizing the card. Assign the result to `card.anchoredPosition` before laying out any dependent graphics. For an independent presenter, create a `TutorialOverlayAvoidance` and call `RegisterTargets(focusView.VisibleUiTargets)` once per guide; dispose the returned lease when that guide ends. Positions use the parent canvas coordinate system; padding and screen insets use screen pixels.
+
 Register stable IDs through `context.Focus.Targets.Register(id, gameObject)` and dispose the returned lease when its owner exits. A `TutorialTargetAnchor` can bind to a manager/context without a global scene search or implicit manager creation. A duplicate live ID is rejected; an old lease cannot remove a replacement registration.
 
 Target references support:
@@ -40,6 +44,10 @@ Paths use a complete relative path or an unambiguous name. With no explicit root
 A Focus request can highlight several targets, with **Any** or **All** completion. `Interactive=false` creates a read-only highlight. `VisibleExclusions` exposes actual dialogue content; never supply a full-screen dialogue container as the exclusion.
 
 Rectangle, circle and rounded rectangle masks support padding, feather and border style. Circle holes circumscribe target rectangles. A request supports fifteen targets plus one dialogue exclusion. Visual holes and input admission are separate: a visible dialogue hole does not make the controls underneath clickable.
+
+## Counted quest objectives
+
+Add a **WaitQuest** step, choose the quest ID, and set its required state to **Completed**. With ZE Narrative 3.2, bind `tutorial.Context.QueryQuestState = questManager.GetTutorialState;` once. A different quest service can supply the same delegate. For example, an accepted quest with one `CustomCondition` for a successful dodge and `RequiredCount = 3` stays in progress at 1/3 and 2/3. Map the quest's satisfied or submitted state to `QuestRequiredState.Completed` to advance at 3/3. A missing provider stays unsatisfied. Progress and save restoration belong to the quest service, so entering the step again observes the current count.
 
 ## Native operations
 

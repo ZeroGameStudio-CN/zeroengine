@@ -27,16 +27,7 @@ namespace ZeroEngine.Tutorial.Guidance
             {
                 foreach (var group in ui.GetComponentsInParent<CanvasGroup>())
                     if (group.alpha < .95f) return false;
-                var corners = new Vector3[4];
-                ui.GetWorldCorners(corners);
-                var camera = UICamera(ui);
-                Vector2 min = new Vector2(float.PositiveInfinity, float.PositiveInfinity), max = -min;
-                foreach (var point in corners)
-                {
-                    var screen = RectTransformUtility.WorldToScreenPoint(camera, point);
-                    min = Vector2.Min(min, screen); max = Vector2.Max(max, screen);
-                }
-                rect = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+                rect = ScreenRect(ui, UICamera(ui), new Vector3[4]);
             }
             else
             {
@@ -55,6 +46,20 @@ namespace ZeroEngine.Tutorial.Guidance
                 rect = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
             }
             return rect.width > 0 && rect.height > 0 && rect.Overlaps(new Rect(0, 0, Screen.width, Screen.height));
+        }
+
+        internal static Rect ScreenRect(RectTransform element, Camera camera, Vector3[] corners, Vector3 translation = default)
+        {
+            element.GetWorldCorners(corners);
+            var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+            var max = -min;
+            foreach (var corner in corners)
+            {
+                var point = RectTransformUtility.WorldToScreenPoint(camera, corner + translation);
+                min = Vector2.Min(min, point);
+                max = Vector2.Max(max, point);
+            }
+            return Rect.MinMaxRect(min.x, min.y, max.x, max.y);
         }
 
         public static Bounds WorldBounds(TutorialTargetReference reference, GameObject target)

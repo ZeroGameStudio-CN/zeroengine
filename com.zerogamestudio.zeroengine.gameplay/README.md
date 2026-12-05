@@ -33,6 +33,8 @@ query adapter and localization for failure presentation.
 
 ## Tutorial guidance (2.1.0)
 
+In 2.3.0, corner coaching automatically avoids a focus step's designated UI controls. `WaitQuestStep` can wait on counted objectives using the game's existing quest state provider. See the [tutorial authoring guide](Runtime/Tutorial/README.md).
+
 
 Scoped UI/world targets, multi-target masks, native click/hold/drag, context signals and CG/video/Timeline presentation are documented in [Tutorial](Runtime/Tutorial/README.md). Import Guidance Playground from Samples for an independent consumer example.
 

@@ -17,6 +17,8 @@ Narrative systems for story-driven games.
 
 ## Version
 
+In 3.2.0, bind `tutorial.Context.QueryQuestState = questManager.GetTutorialState;` to use Gameplay 2.3's **WaitQuest** step. Configure repetitions on the quest condition (for example, a successful action with `RequiredCount = 3`). The tutorial observes the current quest, including restored progress and submitted quests.
+
 2.0.0 - Initial modular release (split from ZeroEngine v1.17.0)
 
 ## 3.1.0 candidate convergence

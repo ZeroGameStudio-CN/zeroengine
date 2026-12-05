@@ -101,6 +101,8 @@ before adopting the relationship runtime.
 
 ## Upgrade Flow
 
+For counted tutorial objectives, use Gameplay 2.3.0 and Narrative 3.2.0 together. Bind the existing quest manager's `GetTutorialState` to `TutorialContext.QueryQuestState`, then select the quest on a **WaitQuest** step. Use verified pins for distribution and the local override procedure below for unreleased candidates.
+
 1. Make the ZeroEngine change in this repository.
 2. Run the relevant package tests or manual Unity validation.
 3. Commit and push ZeroEngine.
