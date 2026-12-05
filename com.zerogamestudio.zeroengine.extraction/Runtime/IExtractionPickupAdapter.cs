@@ -27,6 +27,7 @@ namespace POB.Extraction
                 request.SourceKind,
                 request.SourceId);
             ExtractionItemActionPolicyService.ApplyDefinitionPolicyToInstance(definition, item);
+            if (request.InventoryState != null && !item.TrySetInventoryState(request.InventoryState)) return false;
             pickup = new ExtractionLootPickup(item, definition, request.CanEnterSecureContainer);
             return pickup.IsValid;
         }

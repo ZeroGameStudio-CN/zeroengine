@@ -13,11 +13,12 @@ namespace POB.Extraction
         public bool CanEnterSecureContainer;
         public string SourceKind;
         public string SourceId;
+        public ZeroEngine.Inventory.InventoryInstanceData InventoryState { get; set; }
 
         public bool IsValid =>
             !string.IsNullOrEmpty(InstanceId)
             && !string.IsNullOrEmpty(DefinitionId)
-            && Quantity > 0;
+            && Quantity > 0 && (InventoryState == null || Quantity == 1 && InventoryState.IsValid && InventoryState.InstanceId == InstanceId);
 
         public ExtractionPickupAdapterRequest(
             string instanceId,

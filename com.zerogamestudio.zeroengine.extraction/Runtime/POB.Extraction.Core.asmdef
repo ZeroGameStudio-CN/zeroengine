@@ -1,7 +1,7 @@
 {
     "name": "POB.Extraction.Core",
     "rootNamespace": "POB.Extraction",
-    "references": ["ZeroEngine.Core"],
+    "references": ["ZeroEngine.Core", "ZeroEngine.Economy"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

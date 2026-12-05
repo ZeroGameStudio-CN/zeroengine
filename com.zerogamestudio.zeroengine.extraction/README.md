@@ -7,6 +7,8 @@
 - 包内可以保存通用 DTO、确定性规则、事务合同与纯逻辑服务。
 - 包内不得引用 POB 的 ScriptableObject、玩家组件、存档槽、场景 actor、UI、Addressables 或 Console。
 - POB 的配置解析、角色投影、共享钱包、场景绑定和表现留在 POB adapter。
+
+`ExtractionItemInstance.TrySetInventoryState` 接受 ZE Economy 的 `InventoryInstanceData`。单件物品可携带与自身 ID 一致的版本化载荷。注册、容器转移及 Profile 快照保留该状态，消费者通过 `CaptureInventoryState` 读取并按自己的玩法解释。无载荷时返回 `null`，既有耐久和强化字段继续由 Extraction 管理。Profile schema v7 可读取旧档，支持到 v6 的客户端按已有未来版本保护规则处理新档。
 - 现有 `POB.Extraction.Core` assembly 名在迁移阶段保留，避免无关的引用破坏；若后续改名，必须单独提供兼容迁移。
 
 ## 安装

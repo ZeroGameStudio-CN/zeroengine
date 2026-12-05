@@ -12,7 +12,7 @@ namespace POB.Extraction
 
         public bool Register(ExtractionItemInstance item)
         {
-            if (item == null || string.IsNullOrEmpty(item.InstanceId) || string.IsNullOrEmpty(item.DefinitionId))
+            if (item == null || string.IsNullOrEmpty(item.InstanceId) || string.IsNullOrEmpty(item.DefinitionId) || !item.IsInventoryStateValid)
                 return false;
             if (FindEntry(item.InstanceId) != null) return false;
 
