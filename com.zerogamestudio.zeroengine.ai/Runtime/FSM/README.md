@@ -10,8 +10,9 @@
 
 ```
 FSM/
-├── StateMachine.cs    # 状态机核心
-└── IStateNode.cs      # 状态节点接口
+├── StateMachine.cs          # 类型注册式状态机
+├── IStateNode.cs            # 状态节点接口
+└── StateTransitionPump.cs   # 宿主驱动的同步切态
 ```
 
 ---
@@ -109,3 +110,11 @@ var force = (float)fsm.GetBlackboardValue("JumpForce");
 - **使用类型全名作为Key**: 状态使用 `Type.FullName` 作为标识
 - **黑板模式**: 状态间通过黑板共享数据，避免直接依赖
 - **无自动Update**: 需要手动调用 `Update()` 以支持不同更新频率
+
+## 宿主驱动的同步切态
+
+`StateTransitionPump<TState>` 接收宿主裁决后的具体目标状态。宿主实现 `IStateTransitionHost<TState>`，负责冻结判断、进出状态的业务回调，以及稳定后挂接转场事件。状态资产的稳定 ID、请求的准入策略和时钟仍由宿主绑定。
+
+请求可携带入态回调，用真实执行 ID 确认本次请求的归属。稳定回调触发的后续请求仍受同一轮切换上限约束。进入失败时释放当前状态身份，由实现 `IStateTransitionEntryFailureHost<TState>` 的宿主清理已开始进入的资源。
+
+进入和退出同步执行。默认的 `NestedTransitionMode.DeferLatest` 在生命周期回调结束后处理末次请求。需要维持同步调用栈的既有宿主可选择 `Immediate`，此时嵌套请求在调用方继续执行前完成。两种模式都共享同一轮 64 次切换上限。合法的同态重入也产生新执行 ID，回执分别记录本次请求的执行 ID 和返回时仍在运行的执行 ID。

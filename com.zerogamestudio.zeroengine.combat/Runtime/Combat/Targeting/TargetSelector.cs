@@ -238,20 +238,10 @@ namespace ZeroEngine.Combat
 
         private ITargetable GetFirstByScore(IEnumerable<ITargetable> targets, Func<ITargetable, float> scoreFunc)
         {
-            ITargetable best = null;
-            float bestScore = float.MinValue;
-
+            var choice = new HighestScoreTarget<ITargetable>(float.MinValue);
             foreach (var target in targets)
-            {
-                float score = scoreFunc(target);
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    best = target;
-                }
-            }
-
-            return best;
+                choice.Consider(target, scoreFunc(target));
+            return choice.Target;
         }
 
         private float GetHealthPercent(ITargetable target)

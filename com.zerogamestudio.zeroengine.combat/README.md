@@ -16,6 +16,8 @@
 - `DamageType` - 伤害类型
 - `DamageCalculator` - 伤害计算器
 - `TargetSelector` - 目标选择器
+- `ThreatTable` - 按调用次数衰减的现有仇恨入口
+- `ThreatTable<TTarget>` - 按拥有者时钟衰减的仇恨与临时嘲讽
 - `HealthComponent` - 生命值组件
 
 ### AbilitySystem (技能系统)
@@ -47,3 +49,7 @@ CombatManager.Instance.DealDamage(damage, target);
 var selector = new TargetSelector(config);
 var target = selector.SelectTarget(candidates, origin);
 ```
+
+时钟驱动的宿主为每个战斗单位持有一个 `ThreatTable<TTarget>`，传入游戏时间、目标可用性和嘲讽准入。取分数时保留候选顺序，可用 `HighestScoreTarget<T>` 逐一比较已经通过项目准入的目标。
+
+`CooperationCoordinator` 统一接收进场、就绪、命中确认和结束回执。`TryGetSession` 返回会话快照。预算重置后，已释放预占的会话停止接收回执，并在更新或再次申请时回收。

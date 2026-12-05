@@ -27,7 +27,10 @@ namespace ZeroEngine.BehaviorTree
         Log,
 
         // Integration
-        RunFSM
+        RunFSM,
+        Subtree,
+        PriorityWeightedSelector,
+        Timeout
     }
 
     /// <summary>
@@ -57,6 +60,10 @@ namespace ZeroEngine.BehaviorTree
         // Type-specific data
         [Tooltip("Repeat count (Repeater: -1 for infinite)")]
         public int RepeatCount = -1;
+        [Tooltip("Propagate a failed child immediately.")]
+        public bool StopRepeatOnFailure;
+        [Tooltip("Return the last child result and allow a running child to finish and restart once in the same tick.")]
+        public bool PreserveRepeatCompletion;
 
         [Tooltip("Wait duration (WaitNode)")]
         public float WaitDuration = 1f;
@@ -66,6 +73,14 @@ namespace ZeroEngine.BehaviorTree
 
         [Tooltip("Abort mode (Conditional)")]
         public AbortMode AbortMode = AbortMode.None;
+        [Tooltip("Host binding key for a condition, action or legacy FSM child")]
+        public string BindingKey;
+        [Tooltip("Reusable tree definition for a Subtree node")]
+        public BTTreeAsset Subtree;
+        [Tooltip("Timeout measured in host simulation seconds")]
+        public float TimeoutDuration = 1f;
+        public List<BTWeightedChildSettings> WeightedChildren = new();
+        public ZeroWeightBehavior ZeroWeightBehavior;
 
         [Tooltip("Parallel success policy")]
         public ParallelSuccessPolicy SuccessPolicy = ParallelSuccessPolicy.RequireAll;
@@ -73,8 +88,20 @@ namespace ZeroEngine.BehaviorTree
         [Tooltip("Parallel failure policy")]
         public ParallelFailurePolicy FailurePolicy = ParallelFailurePolicy.RequireOne;
 
+        [Tooltip("Keep active branch order and forward a previously-running parallel result on the next tick.")]
+        public bool DeferParallelCompletion;
+
         [Tooltip("Comment/notes")]
         public string Comment;
+    }
+
+    [Serializable]
+    public sealed class BTWeightedChildSettings
+    {
+        public string ChildId;
+        public string ConditionKey;
+        public int Priority;
+        public float Weight = 1f;
     }
 
     /// <summary>
@@ -203,120 +230,148 @@ namespace ZeroEngine.BehaviorTree
             return id;
         }
 
-        /// <summary>
-        /// Build a runtime BehaviorTree from this asset.
-        /// </summary>
+        /// <summary>Build supported legacy nodes for existing callers.</summary>
         public BehaviorTree BuildRuntimeTree(GameObject owner)
         {
             var tree = new BehaviorTree(owner);
-
-            var rootData = GetRootNode();
-            if (rootData != null)
-            {
-                var rootNode = BuildNode(rootData);
-                tree.SetRoot(rootNode);
-            }
-
-            return tree;
+            try { return tree.SetRoot(new RuntimeBuilder(null).Build(this, GetRootNode(), 0)); }
+            catch (TreeBuildException) { return tree; }
         }
 
-        private IBTNode BuildNode(BTNodeData data)
+        /// <summary>Build a complete isolated runtime tree. An invalid asset never yields a partial tree.</summary>
+        public bool TryBuildRuntimeTree(object owner, BTAssetBindings bindings, out BehaviorTree tree,
+            out List<string> errors, IBlackboard blackboard = null)
         {
-            IBTNode node = data.Type switch
+            tree = null;
+            errors = Validate();
+            if (errors.Count != 0) return false;
+            try
             {
-                // Composites
-                BTNodeType.Sequence => BuildComposite(new Sequence(), data),
-                BTNodeType.Selector => BuildComposite(new Selector(), data),
-                BTNodeType.Parallel => BuildParallel(data),
-
-                // Decorators
-                BTNodeType.Repeater => BuildDecorator(new Repeater(data.RepeatCount), data),
-                BTNodeType.Inverter => BuildDecorator(new Inverter(), data),
-                BTNodeType.AlwaysSucceed => BuildDecorator(new AlwaysSucceed(), data),
-                BTNodeType.AlwaysFail => BuildDecorator(new AlwaysFail(), data),
-
-                // Leaves
-                BTNodeType.Wait => new WaitNode(data.WaitDuration),
-                BTNodeType.Log => new LogNode(data.LogMessage ?? ""),
-
-                _ => null
-            };
-
-            if (node is BTNode btNode)
-            {
-                btNode.Name = data.Name;
+                var root = new RuntimeBuilder(bindings ?? new BTAssetBindings()).Build(this, GetRootNode(), 0);
+                tree = new BehaviorTree(owner, blackboard).SetRoot(root);
+                return true;
             }
-
-            return node;
+            catch (TreeBuildException error)
+            {
+                errors.Add(error.Message);
+                return false;
+            }
         }
 
-        private BTComposite BuildComposite(BTComposite composite, BTNodeData data)
-        {
-            composite.Name = data.Name;
+        private const int MaxTreeDepth = 256;
 
-            foreach (var childId in data.ChildIds)
+        private sealed class TreeBuildException : Exception
+        {
+            public TreeBuildException(BTTreeAsset asset, BTNodeData node, string message)
+                : base($"Tree '{asset.DisplayName}', node '{node?.Id}': {message}") { }
+        }
+
+        private sealed class RuntimeBuilder
+        {
+            private readonly BTAssetBindings _bindings;
+            private readonly HashSet<(BTTreeAsset Asset, BTNodeData Node)> _active = new();
+
+            public RuntimeBuilder(BTAssetBindings bindings) => _bindings = bindings;
+
+            public IBTNode Build(BTTreeAsset asset, BTNodeData data, int depth)
             {
-                var childData = GetNode(childId);
-                if (childData != null)
+                if (data == null) return null;
+                var key = (asset, data);
+                if (depth > MaxTreeDepth || !_active.Add(key))
+                    throw new TreeBuildException(asset, data, "Cycle or excessive tree depth.");
+                try
                 {
-                    var childNode = BuildNode(childData);
-                    if (childNode != null)
+                    if (data.Type == BTNodeType.PriorityWeightedSelector && _bindings != null)
+                        return BuildWeighted(asset, data, depth);
+                    var node = Create(asset, data, depth);
+                    if (node == null) return null;
+                    if (node is BTNode named) named.Name = data.Name;
+                    if (node is BTComposite composite && data.ChildIds != null)
                     {
-                        composite.AddChild(childNode);
+                        foreach (var id in data.ChildIds)
+                        {
+                            var child = Build(asset, asset.GetNode(id), depth + 1);
+                            if (child != null) composite.AddChild(child);
+                        }
                     }
+                    else if (node is BTDecorator decorator && data.Type != BTNodeType.Subtree && data.ChildIds?.Count > 0)
+                    {
+                        var child = Build(asset, asset.GetNode(data.ChildIds[0]), depth + 1);
+                        if (child != null) decorator.SetChild(child);
+                    }
+                    return node;
                 }
+                finally { _active.Remove(key); }
             }
 
-            return composite;
+            private IBTNode Create(BTTreeAsset asset, BTNodeData data, int depth)
+            {
+                switch (data.Type)
+                {
+                    case BTNodeType.Sequence: return new Sequence();
+                    case BTNodeType.Selector: return new Selector();
+                    case BTNodeType.Parallel:
+                        var success = data.SuccessPolicy == ParallelSuccessPolicy.RequireAll ? ParallelPolicy.RequireAll : ParallelPolicy.RequireOne;
+                        var failure = data.FailurePolicy == ParallelFailurePolicy.RequireAll ? ParallelPolicy.RequireAll : ParallelPolicy.RequireOne;
+                        return data.DeferParallelCompletion ? new DeferredParallel(success, failure) : new Parallel(success, failure);
+                    case BTNodeType.Repeater: return new Repeater(data.RepeatCount, data.StopRepeatOnFailure, data.PreserveRepeatCompletion);
+                    case BTNodeType.Inverter: return new Inverter();
+                    case BTNodeType.AlwaysSucceed: return new AlwaysSucceed();
+                    case BTNodeType.AlwaysFail: return new AlwaysFail();
+                    case BTNodeType.Wait: return new WaitNode(data.WaitDuration);
+                    case BTNodeType.Log: return new LogNode(data.LogMessage ?? "");
+                }
+                if (_bindings == null) return null;
+                return data.Type switch
+                {
+                    BTNodeType.Conditional => new BoundConditional(Condition(asset, data, data.BindingKey), data.AbortMode),
+                    BTNodeType.Action => _bindings.CreateAction?.Invoke(data.BindingKey)
+                        ?? throw new TreeBuildException(asset, data, $"Unbound action '{data.BindingKey}'."),
+                    BTNodeType.RunFSM => _bindings.CreateLegacyFSM?.Invoke(data.BindingKey)
+                        ?? throw new TreeBuildException(asset, data, $"Unbound legacy state machine '{data.BindingKey}'."),
+                    BTNodeType.Subtree => new SubtreeNode().SetChild(Build(data.Subtree, data.Subtree.GetRootNode(), depth + 1)),
+                    BTNodeType.Timeout => new TimeoutNode(data.TimeoutDuration),
+                    _ => throw new TreeBuildException(asset, data, $"Unsupported node type {data.Type}.")
+                };
+            }
+
+            private Func<BTContext, bool> Condition(BTTreeAsset asset, BTNodeData data, string key) =>
+                _bindings.ResolveCondition?.Invoke(key) ?? throw new TreeBuildException(asset, data, $"Unbound condition '{key}'.");
+
+            private IBTNode BuildWeighted(BTTreeAsset asset, BTNodeData data, int depth)
+            {
+                if (_bindings.DrawWeight == null) throw new TreeBuildException(asset, data, "A host random draw is required.");
+                var options = new Dictionary<string, BTWeightedChildSettings>(StringComparer.Ordinal);
+                foreach (var entry in data.WeightedChildren) options.Add(entry.ChildId, entry);
+                var branches = new List<WeightedBranch>(data.ChildIds.Count);
+                foreach (var id in data.ChildIds)
+                {
+                    var entry = options[id];
+                    branches.Add(new WeightedBranch(Build(asset, asset.GetNode(id), depth + 1), entry.Priority, entry.Weight,
+                        string.IsNullOrEmpty(entry.ConditionKey) ? null : Condition(asset, data, entry.ConditionKey)));
+                }
+                return new PriorityWeightedSelector(branches, _bindings.DrawWeight, data.ZeroWeightBehavior) { Name = data.Name };
+            }
         }
 
-        private Parallel BuildParallel(BTNodeData data)
+        private sealed class BoundConditional : Conditional
         {
-            // Convert BTNodeData policies to runtime ParallelPolicy
-            var successPolicy = data.SuccessPolicy == ParallelSuccessPolicy.RequireAll
-                ? ParallelPolicy.RequireAll
-                : ParallelPolicy.RequireOne;
-            var failurePolicy = data.FailurePolicy == ParallelFailurePolicy.RequireAll
-                ? ParallelPolicy.RequireAll
-                : ParallelPolicy.RequireOne;
+            public BoundConditional(Func<BTContext, bool> condition, AbortMode abortMode) : base(condition, abortMode) { }
 
-            var parallel = new Parallel(successPolicy, failurePolicy);
-            parallel.Name = data.Name;
-
-            foreach (var childId in data.ChildIds)
+            protected override NodeState OnExecute(BTContext context)
             {
-                var childData = GetNode(childId);
-                if (childData != null)
-                {
-                    var childNode = BuildNode(childData);
-                    if (childNode != null)
-                    {
-                        parallel.AddChild(childNode);
-                    }
-                }
+                if (Child == null) return NodeState.Failure;
+                if (Child.CurrentState == NodeState.Running && (AbortMode & AbortMode.Self) == 0)
+                    return Child.Execute(context);
+                if (CheckCondition(context)) return Child.Execute(context);
+                Child.Abort();
+                return NodeState.Failure;
             }
-
-            return parallel;
         }
 
-        private BTDecorator BuildDecorator(BTDecorator decorator, BTNodeData data)
+        private sealed class SubtreeNode : BTDecorator
         {
-            decorator.Name = data.Name;
-
-            if (data.ChildIds.Count > 0)
-            {
-                var childData = GetNode(data.ChildIds[0]);
-                if (childData != null)
-                {
-                    var childNode = BuildNode(childData);
-                    if (childNode != null)
-                    {
-                        decorator.SetChild(childNode);
-                    }
-                }
-            }
-
-            return decorator;
+            protected override NodeState OnExecute(BTContext context) => Child.Execute(context);
         }
 
         /// <summary>
@@ -353,72 +408,114 @@ namespace ZeroEngine.BehaviorTree
             InvalidateCache();
         }
 
-        /// <summary>
-        /// Validate tree structure.
-        /// </summary>
+        /// <summary>Validate IDs, child references, and cycles within and across assets.</summary>
         public List<string> Validate()
         {
             var errors = new List<string>();
-            EnsureCache();
-
-            if (string.IsNullOrEmpty(RootNodeId))
-            {
-                errors.Add("No root node specified");
-            }
-            else if (!_nodeCache.ContainsKey(RootNodeId))
-            {
-                errors.Add($"Root node '{RootNodeId}' not found");
-            }
-
-            // Check for orphaned nodes
-            var reachable = new HashSet<string>();
-            if (!string.IsNullOrEmpty(RootNodeId))
-            {
-                CollectReachable(RootNodeId, reachable);
-            }
-
-            foreach (var node in Nodes)
-            {
-                if (!reachable.Contains(node.Id))
-                {
-                    errors.Add($"Node '{node.Id}' is not reachable from root");
-                }
-
-                // Check child references
-                foreach (var childId in node.ChildIds)
-                {
-                    if (!_nodeCache.ContainsKey(childId))
-                    {
-                        errors.Add($"Node '{node.Id}' references non-existent child '{childId}'");
-                    }
-                }
-            }
-
-            // Check for duplicate IDs
-            var seenIds = new HashSet<string>();
-            foreach (var node in Nodes)
-            {
-                if (!seenIds.Add(node.Id))
-                {
-                    errors.Add($"Duplicate node ID: '{node.Id}'");
-                }
-            }
-
+            ValidateAsset(this, new HashSet<BTTreeAsset>(), new HashSet<BTTreeAsset>(), errors, 0);
             return errors;
         }
 
-        private void CollectReachable(string nodeId, HashSet<string> visited)
+        private static void ValidateAsset(BTTreeAsset asset, HashSet<BTTreeAsset> activeAssets,
+            HashSet<BTTreeAsset> checkedAssets, List<string> errors, int depth)
         {
-            if (string.IsNullOrEmpty(nodeId) || visited.Contains(nodeId)) return;
-            visited.Add(nodeId);
-
-            var node = GetNode(nodeId);
-            if (node == null) return;
-
-            foreach (var childId in node.ChildIds)
+            if (depth > MaxTreeDepth || activeAssets.Contains(asset))
             {
-                CollectReachable(childId, visited);
+                errors.Add($"Subtree cycle or excessive depth at '{asset.DisplayName}'.");
+                return;
             }
+            if (!checkedAssets.Add(asset)) return;
+            activeAssets.Add(asset);
+            asset.InvalidateCache();
+            var reachable = new HashSet<string>(StringComparer.Ordinal);
+            var activeNodes = new HashSet<string>(StringComparer.Ordinal);
+            if (asset.GetRootNode() == null) errors.Add($"Tree '{asset.DisplayName}' has no valid root node.");
+            else asset.CollectReachable(asset.RootNodeId, reachable, activeNodes, errors, depth);
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (asset.Nodes != null)
+            {
+                foreach (var node in asset.Nodes)
+                {
+                    if (node == null || string.IsNullOrWhiteSpace(node.Id))
+                    {
+                        errors.Add($"Tree '{asset.DisplayName}' contains a node with no ID.");
+                        continue;
+                    }
+                    if (!ids.Add(node.Id)) errors.Add($"Duplicate node ID: '{node.Id}'.");
+                    if (!reachable.Contains(node.Id)) errors.Add($"Node '{node.Id}' is not reachable from root.");
+                    asset.ValidateNode(node, errors);
+                    if (node.Type == BTNodeType.Subtree && node.Subtree)
+                        ValidateAsset(node.Subtree, activeAssets, checkedAssets, errors, depth + 1);
+                }
+            }
+            activeAssets.Remove(asset);
+        }
+
+        private void CollectReachable(string id, HashSet<string> reachable, HashSet<string> active,
+            List<string> errors, int depth)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            if (depth > MaxTreeDepth || active.Contains(id))
+            {
+                errors.Add($"Cycle or excessive tree depth at node '{id}'.");
+                return;
+            }
+            if (!reachable.Add(id)) return;
+            var node = GetNode(id);
+            if (node?.ChildIds == null) return;
+            active.Add(id);
+            foreach (var child in node.ChildIds) CollectReachable(child, reachable, active, errors, depth + 1);
+            active.Remove(id);
+        }
+
+        private void ValidateNode(BTNodeData node, List<string> errors)
+        {
+            if (node.ChildIds == null)
+            {
+                errors.Add($"Node '{node.Id}' has no child list.");
+                return;
+            }
+            foreach (var child in node.ChildIds)
+                if (GetNode(child) == null) errors.Add($"Node '{node.Id}' references non-existent child '{child}'.");
+            switch (node.Type)
+            {
+                case BTNodeType.Conditional:
+                case BTNodeType.Action:
+                case BTNodeType.RunFSM:
+                    int expected = node.Type == BTNodeType.Conditional ? 1 : 0;
+                    if (node.ChildIds.Count != expected || string.IsNullOrWhiteSpace(node.BindingKey))
+                        errors.Add($"Node '{node.Id}' requires a host binding and {expected} local children.");
+                    break;
+                case BTNodeType.Subtree:
+                    if (!node.Subtree || node.ChildIds.Count != 0)
+                        errors.Add($"Node '{node.Id}' requires one subtree asset and no local children.");
+                    break;
+                case BTNodeType.Timeout:
+                    if (node.ChildIds.Count != 1 || node.TimeoutDuration <= 0f ||
+                        float.IsNaN(node.TimeoutDuration) || float.IsInfinity(node.TimeoutDuration))
+                        errors.Add($"Node '{node.Id}' requires one child and a finite positive timeout.");
+                    break;
+                case BTNodeType.PriorityWeightedSelector:
+                    ValidateWeighted(node, errors);
+                    break;
+            }
+        }
+
+        private static void ValidateWeighted(BTNodeData data, List<string> errors)
+        {
+            var remaining = new HashSet<string>(data.ChildIds, StringComparer.Ordinal);
+            if (data.WeightedChildren == null || remaining.Count == 0 || remaining.Count != data.ChildIds.Count)
+            {
+                errors.Add($"Node '{data.Id}' requires unique children with explicit weights.");
+                return;
+            }
+            foreach (var row in data.WeightedChildren)
+            {
+                if (row == null || !remaining.Remove(row.ChildId) || row.Weight < 0f ||
+                    float.IsNaN(row.Weight) || float.IsInfinity(row.Weight))
+                    errors.Add($"Node '{data.Id}' has an invalid or duplicate weighted child.");
+            }
+            if (remaining.Count != 0) errors.Add($"Node '{data.Id}' has children without weights.");
         }
 
         #endregion
@@ -429,10 +526,15 @@ namespace ZeroEngine.BehaviorTree
         {
             if (_cacheValid && _nodeCache != null) return;
 
-            _nodeCache = new Dictionary<string, BTNodeData>(Nodes.Count);
+            _nodeCache = new Dictionary<string, BTNodeData>(Nodes?.Count ?? 0, StringComparer.Ordinal);
+            if (Nodes == null)
+            {
+                _cacheValid = true;
+                return;
+            }
             foreach (var node in Nodes)
             {
-                if (!string.IsNullOrEmpty(node.Id))
+                if (!string.IsNullOrEmpty(node?.Id))
                 {
                     _nodeCache[node.Id] = node;
                 }
