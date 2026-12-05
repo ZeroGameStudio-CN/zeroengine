@@ -764,7 +764,7 @@
     {
       "id": "ze.gameplay.tutorial-guidance",
       "title": "教学通讯避让与计数任务",
-      "stage": "Previewable",
+      "stage": "Ready",
       "targetReleaseId": "",
       "availability": "TestOnly",
       "responsibleChat": "01a1f40b-7051-73f0-8bd1-fa72d62ed0b9",
@@ -772,8 +772,8 @@
       "nextAction": "候选包完成签名发布后由消费项目固定到已验证版本。",
       "entrance": "FocusStep 指定 Focus.Targets 和角落对白的 PresentationId；WaitQuestStep 通过 QuestManager.GetTutorialState 等待任务。",
       "resourcePath": "com.zerogamestudio.zeroengine.gameplay/Runtime/Tutorial/README.md",
-      "revision": "Gameplay 2.3.0 与 Narrative 3.2.0 的教学改动已合入主线。签名使用提交 4b209b72f01078aa74f5cc83431a71ce9bc28359，复用 POB 已签名的 Data 2.5.0 与其余依赖。",
-      "releaseEvidence": "",
+      "revision": "Gameplay 2.3.0 和 Narrative 3.2.0 已签名发布，沿用 Data 2.5.0。通讯窗随教学按钮避让，任务累计与恢复进度由 Quest 保存。",
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-4b209b72-8814a62208ee",
       "candidatePackageVersion": "2.3.0",
       "verificationEvidence": [
         "com.zerogamestudio.zeroengine.gameplay/Tests/Editor/TutorialOverlayAvoidanceTests.cs",
