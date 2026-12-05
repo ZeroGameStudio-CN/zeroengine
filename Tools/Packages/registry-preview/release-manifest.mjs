@@ -841,13 +841,34 @@ export default {
             "com.unity.modules.physics": "1.0.0",
             "com.unity.modules.ai": "1.0.0",
             "com.unity.modules.animation": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d21aa0f5-22e7e545abb4/"
+        },
+        "2.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.ai-2.3.0.tgz",
+          "bytes": 112087,
+          "sha256": "63d6bbd99bf95db12f606785281b8487d0a6942c403847682b4c4c3630eddca3",
+          "sha512": "sha512-QWNCIjDAEtNyUH3LwJj4yOpXr7XwQc9DTecg4Ad5iscHOPnQrqKK4B9GuJTrbXxc1UtDg0qi5fseikjhOsZS6A==",
+          "sourceCommit": "77e96e2cb78301d8b24c9616a1880255585592f3",
+          "sourceTree": "1d985dd200114f445c20ab150837034ce3980dfb",
+          "matchedSourceFiles": 199,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.ai": "1.0.0",
+            "com.unity.modules.animation": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d21aa0f5-22e7e545abb4/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-77e96e2c-49ffbe50dea1/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ai-registry.json",
       "tags": {
-        "latest": "2.2.0",
+        "latest": "2.3.0",
         "preview": "2.2.1-ze-pob.create-menus.1"
       },
       "summary": {
@@ -2420,7 +2441,44 @@ export default {
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
+    },
+    "com.zerogamestudio.zeroengine.combat": {
+      "versions": {
+        "2.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.combat-2.2.0.tgz",
+          "bytes": 103823,
+          "sha256": "80d5585f389aa34994eea024fa0b9c192a19056889ca08c433093d59245ba8b7",
+          "sha512": "sha512-Y2+71NBcOQUcDvhqHB3RScsMG1JWkLWPYo6U62W061UiU6YAYQrKu2wJ5yRVS/f6XzL9dEMiVlweKQWT5A2ZBA==",
+          "sourceCommit": "77e96e2cb78301d8b24c9616a1880255585592f3",
+          "sourceTree": "6e33389abff86184417613f58e255eca45d03b6b",
+          "matchedSourceFiles": 154,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.zerogamestudio.zeroengine.data": "2.5.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-77e96e2c-49ffbe50dea1/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.combat-registry.json",
+      "tags": {
+        "latest": "2.2.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Combat",
+        "description": "Combat framework for ZeroEngine. Includes Combat Core (CombatManager, team relations), Damage System (types, calculators), Targeting (selectors, filters, range), Health System, AbilitySystem (TCE pattern), Projectile, and Spawner.",
+        "unity": "6000.6",
+        "unityRelease": "0f1"
+      }
     }
   },
-  "updatedAt": "2026-12-05T10:11:50Z"
+  "updatedAt": "2026-12-05T14:19:54Z"
 };
