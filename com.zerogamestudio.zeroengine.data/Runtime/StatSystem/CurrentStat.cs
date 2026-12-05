@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using ZeroEngine.StatSystem.Core;
 
@@ -26,6 +27,42 @@ namespace ZeroEngine.StatSystem
         private float _currentValue;
 
         private bool _roundValues = true;
+        [NonSerialized] private StatValueRules valueRules;
+        [NonSerialized] private List<StatModifierBaseline<StatModifier>> maximumBaselines;
+
+        public StatValueRules GetValueRules() => valueRules ??= new StatValueRules(
+            CaptureMaximum, RefreshRuleValue, grant => SetCurrent(_currentValue + grant));
+
+        private StatMaximumRule CaptureMaximum()
+        {
+            NotifyModifiersChanged();
+            var baseline = new StatModifierBaseline<StatModifier>(_modifiers);
+            (maximumBaselines ??= new()).Add(baseline);
+            Func<IReadOnlyList<StatModifierOperand>, float> evaluate = modifiers =>
+                StatModifierOperand.EvaluateGrouped(BaseValue, modifiers, MinValue, base.MaxValue);
+            return new StatMaximumRule(options => baseline.Project(_modifiers, options, SampleModifier,
+                evaluate, evaluate, multiplicativeValuesAreFactors: true), () => maximumBaselines.Remove(baseline));
+        }
+
+        protected override Action<StatModifier> ModifierRemoved =>
+            maximumBaselines?.Count > 0 ? RetireModifier : null;
+
+        private void RetireModifier(StatModifier modifier)
+        {
+            foreach (var baseline in maximumBaselines) baseline.ModifierRemoved(modifier);
+        }
+
+        private void RefreshRuleValue()
+        {
+            PublishEffectiveValue(MaxValue);
+            float before = _currentValue;
+            SetCurrent(_currentValue);
+            if (before == _currentValue) OnValueChange?.Invoke(_currentValue, MaxValue);
+        }
+
+        protected override float ProjectValue(float raw) => valueRules == null ? raw :
+            StatCurrentValue.Clamp(valueRules.EffectiveMaximum(raw), MinValue, base.MaxValue);
+        protected override void RefreshProjection() => valueRules?.ModifiersChanged();
 
         /// <summary>
         /// 当前值变化时触发 (currentValue, maxValue)
@@ -55,7 +92,7 @@ namespace ZeroEngine.StatSystem
         /// <summary>
         /// 最大值（浮点，来自 Stat.Value）
         /// </summary>
-        public new float MaxValue => base.Value;
+        public new float MaxValue => Value;
 
         /// <summary>
         /// 当前值百分比 (0-1)
@@ -80,18 +117,22 @@ namespace ZeroEngine.StatSystem
         public void InitCurrent(float maxValue, float currentValue = -1, bool round = true)
         {
             BaseValue = maxValue;
-            _currentValue = currentValue < 0 ? maxValue : Mathf.Clamp(currentValue, 0, maxValue);
             _roundValues = round;
             NotifyModifiersChanged();
+            float initial = currentValue < 0 ? maxValue : Mathf.Clamp(currentValue, 0, maxValue);
+            if (valueRules?.IsActive == true) WriteCurrent(initial, StatCurrentWriteKind.Restore);
+            else _currentValue = initial;
         }
 
         /// <summary>
         /// 设置当前值
         /// </summary>
-        public void SetCurrent(float value)
+        public void SetCurrent(float value) => WriteCurrent(value, StatCurrentWriteKind.Delta);
+
+        private void WriteCurrent(float value, StatCurrentWriteKind kind)
         {
             float oldValue = _currentValue;
-            _currentValue = Mathf.Clamp(value, 0, MaxValue);
+            _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(value, oldValue, kind) ?? value, 0, MaxValue);
 
             if (Math.Abs(oldValue - _currentValue) > 0.0001f)
             {
@@ -109,7 +150,21 @@ namespace ZeroEngine.StatSystem
         /// </summary>
         public void IncreaseCurrent(float delta)
         {
+            if (valueRules?.TryRedirectGain(delta) == true) return;
             SetCurrent(_currentValue + delta);
+        }
+
+        /// <summary>Restore a gameplay state to a target value, subject to current-value rules.</summary>
+        public void RestoreCurrent(float value)
+        {
+            if (valueRules?.TryRedirectGain(value - _currentValue, StatCurrentWriteKind.Restore) == true) return;
+            WriteCurrent(value, StatCurrentWriteKind.Restore);
+        }
+
+        public override void AddModifier(StatModifier modifier)
+        {
+            base.AddModifier(modifier);
+            if (valueRules?.HasMaximumRedirect == true) _ = MaxValue;
         }
 
         /// <summary>
@@ -125,8 +180,11 @@ namespace ZeroEngine.StatSystem
             base.AddModifier(modifier);
             float newMax = MaxValue;
 
-            _currentValue = StatCurrentValue.AdjustLegacyMaximum(
-                _currentValue, oldMax, newMax, increaseType == IncreaseType.Percent);
+            float previous = _currentValue;
+            float proposed = StatCurrentValue.AdjustLegacyMaximum(
+                previous, oldMax, newMax, increaseType == IncreaseType.Percent);
+            _currentValue = valueRules == null ? proposed :
+                Mathf.Clamp(valueRules.ResolveCurrent(proposed, previous, StatCurrentWriteKind.Delta), 0, newMax);
             OnValueChange?.Invoke(_currentValue, newMax);
         }
 
@@ -141,7 +199,8 @@ namespace ZeroEngine.StatSystem
             if (removed)
             {
                 float newMax = MaxValue;
-                _currentValue = Mathf.Clamp(_currentValue, 0, newMax);
+                _currentValue = Mathf.Clamp(valueRules?.ResolveCurrent(_currentValue, _currentValue,
+                    StatCurrentWriteKind.Delta) ?? _currentValue, 0, newMax);
                 OnValueChange?.Invoke(_currentValue, newMax);
             }
 
@@ -151,8 +210,16 @@ namespace ZeroEngine.StatSystem
         /// <summary>
         /// 恢复到满值
         /// </summary>
+        public override void RemoveAllModifiersFromSource(object source)
+        {
+            base.RemoveAllModifiersFromSource(source);
+            if (valueRules?.IsActive != true) return;
+            RefreshRuleValue();
+        }
+
         public void RestoreToFull()
         {
+            if (valueRules?.TryRedirectGain(MaxValue) == true) return;
             SetCurrent(MaxValue);
         }
 

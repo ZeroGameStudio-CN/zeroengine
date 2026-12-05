@@ -1,10 +1,25 @@
 # ZeroEngine.Data
 
-属性和 Buff 的通用运行时包。当前整合候选版本为 2.3.0，保留 StatId、StatBlock 与存档合同，并加入可耗尽 Buff 的发放状态；存在观察者时仍逐层通知。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence，消费者需使用同一验证提交的包组合。候选尚未发布。
+属性和 Buff 的通用运行时包。2.4.0 增加可按来源释放的属性规则，沿用 StatId、StatBlock、Buff 发放状态和存档合同。依赖 ZeroEngine.Core、ZeroEngine.Formula 与 ZeroEngine.Persistence。
+
+在全新的 Unity 6000.6 项目中，UPM 会一并安装 Unity 的 NUnit 2.1.0，供当前签名 Formula 依赖的 Editor 测试程序集编译。
 
 `RepeatedModifiers<T>` 保留 POB 已采用的只读 `ICollection<T>` 和稳定模板块复制合同。`StatSortLayoutCache<TModifier,TSource,TAdapter>` 只复用逐项引用和 Order 完全一致的排序排列，不缓存数值；首次排序使用当前运行时的真实 `List.Sort`。它有条目和引用槽上限，非线程安全，宿主须在世界或会话边界调用 `Clear()`。原 `StatKernel.Sort` 比较器入口不变。
 
 ## 属性合同
+
+2.4.1 在切换上限转移目标时先更新两边的有效容量，再通知监听器。首次安装规则时，原有修正和当前边界使用同一轮计算。
+
+2.4.0 增加按来源释放的当前值锁定与增益转移。对已经注册的 CurrentStat 调用
+`stats.LockCurrent("actor.hp", 1, allowZero: true)` 或
+`stats.RedirectGain("actor.hp", "actor.energy", maximum: false, ratio: 1)`，保存并在效果结束时释放返回的 IDisposable。
+当前值模式支持固定值、上限、下限和只减不增。使用 `stats.LockCurrent("actor.hp", 1, StatCurrentLockMode.DecreaseOnly)` 时，普通写入受写入前的当前值与限制值约束，显式恢复可回到限制值。
+`CurrentStat.IncreaseCurrent` 是增量写入，`CurrentStat.RestoreCurrent` 是显式状态恢复。`SetCurrent` 直接应用当前值规则。
+转移可选增加、减少或两者。当前值转移按截断前的请求量计算。选 `StatCurrentGainFilter.DeltaOnly` 时，状态恢复仍留在来源属性并经过当前值规则。
+上限转移默认保留生效前的修饰器，可通过 `StatMaximumTransferOptions` 将已有修饰器也纳入选定方向。选中的修饰器按来源的基数与计算顺序累积。生效后未选方向的修饰器继续影响来源上限。
+移除原修饰器时撤销对应容量。目标沿用已配置的取值范围，当前值只在容量不足时下调。同一来源属性、同一通道的首条生效路线接收变化，转换后的变化直接写入目标。
+只减不增的宿主应调用带写入前数值和写入类型的 `ResolveCurrent` 重载。
+宿主可组合无引擎依赖的 `StatValueRules` 与 `StatModifierBaseline<T>`，继续使用自己的取整、存档和事件逻辑。
 
 - `StatId` 提供稳定标识、比较、散列和 Unity 序列化。
 - `Stat`、`CurrentStat` 和 `StatModifier` 处理数值、当前量、修正器及约束。
