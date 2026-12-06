@@ -49,6 +49,33 @@ Rectangle, circle and rounded rectangle masks support padding, feather and borde
 
 Add a **WaitQuest** step, choose the quest ID, and set its required state to **Completed**. With ZE Narrative 3.2, bind `tutorial.Context.QueryQuestState = questManager.GetTutorialState;` once. A different quest service can supply the same delegate. For example, an accepted quest with one `CustomCondition` for a successful dodge and `RequiredCount = 3` stays in progress at 1/3 and 2/3. Map the quest's satisfied or submitted state to `QuestRequiredState.Completed` to advance at 3/3. A missing provider stays unsatisfied. Progress and save restoration belong to the quest service, so entering the step again observes the current count.
 
+### Counted objective HUD
+
+Create a passive `TutorialObjectiveView` below a Canvas. It can take the game's TMP font
+and anchor to an existing HUD area. Pass localized title and instructions to
+`SetObjective` and pass current and target values from the active quest to
+`SetProgress`. With ZE Narrative, those values are available through
+`questManager.GetConditionProgressCached(questId)`. Copy the values during
+the call because that quest list is a shared buffer. Refresh after accepting
+or restoring the quest and when its progress changes. A target of zero hides
+the count and meter. The card leaves pointer input available to the game.
+
+| Preset | Use |
+| --- | --- |
+| `Compact` | A compact instruction and count with a neutral surface. |
+| `Bar` | A warm-accent card with a continuous proportional meter. |
+| `Segmented` | A deep blue-gray card with blue segments and a mint completion state. Targets from two to eight get one segment per action. Larger targets use a continuous meter. This is the POB tutorial preset. |
+
+Call `SetPreset` to switch the appearance without replacing the view and
+`SetMaximumWidth` to fit a safe area. The game owns visibility and progression.
+For a completed quest, feed the last real count before submission so the view
+can display the final value during the handoff to the next step.
+
+When verifying a recorded objective, observe its counter from the start of
+recording on canvas render callbacks. Assert the observed sequence after the
+completed card has hidden so the check also covers short-lived counts such as
+`3 / 3`.
+
 ## Native operations
 
 | Interaction | Completion |
