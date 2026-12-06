@@ -1749,13 +1749,42 @@ export default {
             "com.unity.modules.physics": "1.0.0",
             "com.unity.modules.physics2d": "1.0.0",
             "com.unity.modules.animation": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-4b209b72-8814a62208ee/"
+        },
+        "2.4.0": {
+          "asset": "com.zerogamestudio.zeroengine.gameplay-2.4.0.tgz",
+          "bytes": 135067,
+          "sha256": "4e2a65b5915185796c83217e2de55b486b9c00800a091ed24ee606f2df0336c3",
+          "sha512": "sha512-rPbYCq7+ab6NT5i1WCNxS6w2cRT6b0EWnSoaiHQ5efqb4/ckzYa4oGVCfupdcojDEbvtStbMFlFZ66B19gWeuw==",
+          "sourceCommit": "1bc8a6b247750d495ba6bfccc9d9c7e37565a3c3",
+          "sourceTree": "7700d38e2b9a38e724b7babbe13e56de172af658",
+          "matchedSourceFiles": 231,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.zerogamestudio.zeroengine.persistence": "2.1.4-ze-pob.create-menus.1",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.inputsystem": "1.7.0",
+            "com.unity.textmeshpro": "3.0.6",
+            "com.unity.modules.video": "1.0.0",
+            "com.unity.modules.director": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.animation": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-4b209b72-8814a62208ee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1bc8a6b2-e29ed24d5c50/",
       "metadataAsset": "com.zerogamestudio.zeroengine.gameplay-registry.json",
       "tags": {
-        "latest": "2.3.0",
+        "latest": "2.4.0",
         "preview": "2.1.2-ze-pob.create-menus.1"
       },
       "summary": {
@@ -2532,5 +2561,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-05T14:57:50Z"
+  "updatedAt": "2026-12-06T07:07:38Z"
 };
