@@ -772,7 +772,7 @@
       "nextAction": "候选包完成签名发布后由消费项目固定到已验证版本。",
       "entrance": "FocusStep 指定 Focus.Targets 和角落对白的 PresentationId；WaitQuestStep 通过 QuestManager.GetTutorialState 等待任务。",
       "resourcePath": "com.zerogamestudio.zeroengine.gameplay/Runtime/Tutorial/README.md",
-      "revision": "Gameplay 2.3.0 和 Narrative 3.2.0 已签名发布，沿用 Data 2.5.0。通讯窗随教学按钮避让，任务累计与恢复进度由 Quest 保存。",
+      "revision": "Gameplay 2.3.0 和 Narrative 3.2.0 已签名发布，沿用 Data 2.5.0。通讯窗随教学按钮避让，任务累计与恢复进度由 Quest 保存。 任务提示 UI 的 Gameplay 2.4.0 签名来源为 1bc8a6b247750d495ba6bfccc9d9c7e37565a3c3，沿用已验签的 Core 与 Persistence。",
       "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-4b209b72-8814a62208ee",
       "candidatePackageVersion": "2.3.0",
       "verificationEvidence": [
