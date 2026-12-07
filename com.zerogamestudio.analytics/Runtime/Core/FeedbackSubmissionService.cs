@@ -49,6 +49,7 @@ namespace ZGS.Analytics
         {
             bool callbackInvoked = false;
             string submissionId = string.Empty;
+            bool enteredFeedbackPhase = false;
 
             try
             {
@@ -74,6 +75,8 @@ namespace ZGS.Analytics
                 }
                 else
                 {
+                    CrashSentinel.EnterTransientPhase("feedback-submit", persistImmediately: true);
+                    enteredFeedbackPhase = true;
                     submissionId = Guid.NewGuid().ToString("N");
                     TimelineLogger.TimelineEntry[] entries = request.TimelineEntries ?? TimelineLogger.GetSnapshot();
                     FeedbackTimelineSnapshot timeline = FeedbackTimelineSerializer.Create(entries);
@@ -145,6 +148,11 @@ namespace ZGS.Analytics
                         false,
                         FeedbackSubmissionFailure.PackageCreationFailed));
             }
+            finally
+            {
+                if (enteredFeedbackPhase)
+                    CrashSentinel.ExitTransientPhase("feedback-submit");
+            }
 
             yield break;
         }
@@ -153,8 +161,11 @@ namespace ZGS.Analytics
             FeedbackSubmissionRequest request,
             FeedbackPackageCollector collector)
         {
-            AddLogIfPresent(collector, Application.consoleLogPath, "Player.log");
-            string logDirectory = Path.GetDirectoryName(Application.consoleLogPath);
+            string consoleLogPath = Application.consoleLogPath;
+            AddLogIfPresent(collector, consoleLogPath, "Player.log");
+            string logDirectory = !string.IsNullOrEmpty(consoleLogPath)
+                ? Path.GetDirectoryName(consoleLogPath)
+                : null;
             if (!string.IsNullOrEmpty(logDirectory))
             {
                 AddLogIfPresent(

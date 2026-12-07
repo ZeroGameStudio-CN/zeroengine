@@ -365,3 +365,29 @@ including SDK-managed session events, and may return additional properties.
 Return null for events that need no extra context. The SDK applies the properties
 before queueing, preserves existing event fields, and continues logging when
 optional context is unavailable.
+
+## Cross-session Crash Sentinel
+
+`CrashSentinel` automatically arms a per-session sentinel file after scene load whenever
+`AnalyticsBootstrap` initializes in a player build (skipped in Editor and under
+`AnalyticsBootstrap.DisableForAutomation()`). On the next launch it harvests exited
+unclean sentinels under a nonblocking OS file lock, checks process liveness (PID + start
+time), correlates unambiguous Windows native crash folders without modifying or deleting
+dumps, and emits durable `crash` events (`unclean_exit` / `native_crash`).
+
+- **Generic Windows native attribution**: parses `error.log` fault module paths and
+  classifies `native_crash_module_origin` (`windows-system`, `windows-driver`, `game-dir`,
+  `steam`, `program-files`, `user-dir`, `allowlisted`, `unknown`). Safe filenames from
+  trusted Windows system, DriverStore, game-install, or allowlisted origins are reported
+  directly; third-party and user-directory modules stay redacted as `other-module` with a
+  deterministic 8-hex SHA-256 `native_crash_module_hash` for cross-player clustering, plus
+  allowlisted `native_crash_reason` tokens.
+- **Lifecycle phase breadcrumbs**: persists `previous_phase` on the sentinel and emits it
+  for both `native_crash` and `unclean_exit`. `FeedbackSubmissionService.Submit`
+  automatically enters and exits the `feedback-submit` transient phase around attachment
+  collection and ZIP packaging.
+- **Thin game adapters**: projects with custom runtime metadata can call
+  `CrashSentinel.Configure(CrashSentinelOptions)` during `AfterAssembliesLoaded` or
+  `BeforeSceneLoad` to supply build info, custom scalar fields (`CrashSentinelCustomField`),
+  custom phase validation (`PhaseNormalizer`), event ID prefix, or startup skip rules, and
+  call `CrashSentinel.EnterTransientPhase` / `NotifyContextChanged` as needed.

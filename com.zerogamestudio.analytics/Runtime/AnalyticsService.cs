@@ -11,6 +11,8 @@ namespace ZGS.Analytics
         private static readonly List<IAnalyticsProvider> _providers = new();
         private static bool _initialized;
 
+        internal static bool IsInitialized => _initialized;
+
         #region Public API
         
         /// <summary>匿名用户ID</summary>
