@@ -901,13 +901,34 @@ export default {
             "com.unity.modules.physics": "1.0.0",
             "com.unity.modules.ai": "1.0.0",
             "com.unity.modules.animation": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-77e96e2c-49ffbe50dea1/"
+        },
+        "2.3.1": {
+          "asset": "com.zerogamestudio.zeroengine.ai-2.3.1.tgz",
+          "bytes": 113432,
+          "sha256": "f76f7a581192c628ff6354eb9e560cdadecc2b12486a4e759be252822f248c6a",
+          "sha512": "sha512-fjwH83oNVq6n/zTq1mQQOOKvZGawQmjpqo14eFRZ/BYbNQaYa0mL/Nh2jJ/yDSU5WSOAozStcpyT22MQZSah1Q==",
+          "sourceCommit": "7db36b6abd150ea2c37947cca00b73383a77969b",
+          "sourceTree": "ed198d5765489446893b489b1a290b89b1343dc3",
+          "matchedSourceFiles": 199,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.2.4-ze-pob.history-pad.1",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.ai": "1.0.0",
+            "com.unity.modules.animation": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-77e96e2c-49ffbe50dea1/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7db36b6a-530eb98eb745/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ai-registry.json",
       "tags": {
-        "latest": "2.3.0",
+        "latest": "2.3.1",
         "preview": "2.2.1-ze-pob.create-menus.1"
       },
       "summary": {
@@ -2681,5 +2702,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-08T04:53:11Z"
+  "updatedAt": "2026-12-08T05:03:30Z"
 };
