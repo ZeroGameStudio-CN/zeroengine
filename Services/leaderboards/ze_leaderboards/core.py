@@ -298,27 +298,74 @@ class RunService:
             return self._result(row) if kind == "finish" else saved.get("receipt", saved)
         if row["state"] != "active":
             raise Rejected("run_closed", 409)
-        if self.clock() >= row["expires"]:
+        now = self.clock()
+        if now >= row["expires"]:
             raise Rejected("run_expired", 403)
         if sequence != row["sequence"] + 1 or body["nonce"] != row["nonce"]:
             raise Rejected("sequence_mismatch", 409)
         policy = json.loads(row["policy"])
         cleared, state, score, policy, assessment = self._apply_progress(db, row, body, policy)
+        expires = self._next_expiry(row, policy, state, now)
+        if state == "active":
+            self._prune_active_events_locked(db, run_id, sequence, policy)
         nonce = secrets.token_hex(16)
-        db.execute("UPDATE runs SET state=?,sequence=?,nonce=?,room_index=?,room=?,cleared=?,battle_ms=?,score=?,policy=? WHERE id=?",
-                   (state, sequence, nonce, room_index, room, cleared, battle_ms, score, canonical(policy), run_id))
+        db.execute("UPDATE runs SET state=?,sequence=?,nonce=?,room_index=?,room=?,cleared=?,battle_ms=?,score=?,policy=?,expires=? WHERE id=?",
+                   (state, sequence, nonce, room_index, room, cleared, battle_ms, score, canonical(policy), expires, run_id))
         result = self._result(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
         db.execute("INSERT INTO events VALUES(?,?,?,?)", (run_id, sequence, event_hash, canonical({
-            "request": body, "receivedAt": self.clock(), "receipt": result,
+            "request": body, "receivedAt": now, "receipt": result,
             "assessment": assessment,
         })))
         return result
 
     @staticmethod
+    def _next_expiry(row, policy, state, now):
+        expires = row["expires"]
+        if state != "active":
+            return expires
+        sliding = policy.get("slidingInactivitySeconds")
+        if type(sliding) not in (int, float) or not math.isfinite(sliding) or sliding <= 0:
+            return expires
+        total_cap = policy.get("maxTotalAgeSeconds", policy["maxAgeSeconds"])
+        if type(total_cap) not in (int, float) or not math.isfinite(total_cap) or total_cap <= 0:
+            return expires
+        # Extend monotonically forward while still strictly ahead of maintenance's
+        # grace watermark (now - GRACE_SECONDS), bounded by started + maxTotalAgeSeconds.
+        return max(expires, min(row["started"] + total_cap, now + sliding))
+
+    @classmethod
+    def _prune_active_events_locked(cls, db, run_id, sequence, policy):
+        retain = policy.get("maxActiveRetainedEvents")
+        if type(retain) is not int or retain < 32 or sequence <= retain or sequence % 32 != 0:
+            return
+        cutoff = sequence - retain
+        candidates = db.execute(
+            "SELECT sequence,response FROM events WHERE run_id=? AND sequence>0 AND sequence<=? ORDER BY sequence LIMIT 128",
+            (run_id, cutoff),
+        ).fetchall()
+        if not candidates:
+            return
+        cleared = set(policy.get("_prunedCleared") or ())
+        pruned_any = False
+        for seq, raw in candidates:
+            envelope = json.loads(raw)
+            if envelope.get("assessment", {}).get("findings"):
+                continue
+            request = envelope.get("request", {})
+            if request.get("kind") == "clear" and request.get("room"):
+                cleared.add(request["room"])
+            db.execute("DELETE FROM events WHERE run_id=? AND sequence=?", (run_id, seq))
+            pruned_any = True
+        if pruned_any and cleared:
+            policy["_prunedCleared"] = sorted(cleared)
+
+    @staticmethod
     def _history(db, run_id):
         # Endless runs may contain thousands of observations. Stream the ledger
         # and keep only a bounded decision summary, never the entire JSON history.
-        result = {"start": {}, "cleared": set(), "findings": [], "findingCount": 0}
+        run_row = db.execute("SELECT policy FROM runs WHERE id=?", (run_id,)).fetchone()
+        run_policy = json.loads(run_row[0]) if run_row and isinstance(run_row[0], str) else {}
+        result = {"start": {}, "cleared": set(run_policy.get("_prunedCleared") or ()), "findings": [], "findingCount": 0}
         for row in db.execute("SELECT sequence,response FROM events WHERE run_id=? AND sequence>=0 ORDER BY sequence", (run_id,)):
             envelope = json.loads(row[1])
             request = envelope.get("request", {})

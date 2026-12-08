@@ -227,6 +227,145 @@ class PortabilityTests(unittest.TestCase):
         self.assertEqual(test.payload['channel'], 'test')
         self.assertNotEqual(prod.etag, test.etag)
 
+    def test_sliding_inactivity_extends_until_total_cap_and_remains_prunable(self):
+        from ze_leaderboards.maintenance import GRACE_SECONDS, prune_history
+
+        day = 86400
+        config = {'enabled': True, 'profiles': [{
+            'board': 'SeasonOne', 'targetBoard': 'sliding.ranked', 'boardId': 12,
+            'mode': 'stages', 'pointsPerStage': 10,
+            'maxAgeSeconds': 14 * day,
+            'slidingInactivitySeconds': 14 * day,
+            'maxTotalAgeSeconds': 90 * day,
+            'publish': True,
+            'builds': ['one'], 'rules': ['stage-v1'], 'content': ['map-v1'], 'rooms': {'arena': True},
+        }]}
+        service = StageGame(
+            str(Path(self.temp.name) / 'sliding.sqlite3'),
+            b'isolated-other-game-signing-key-32-bytes',
+            config,
+            self.sink,
+            lambda: self.clock,
+            authenticator=lambda ticket: 'mobile:fixture-player',
+        )
+        start_time = self.clock
+        receipt = service.start(self.request())
+        self.assertEqual(start_time + 14 * day, receipt['expiresAt'])
+
+        # Advance 10 days (< 14d inactivity): valid progress slides expiry forward.
+        self.clock = start_time + 10 * day
+        enter_body = {'sequence': 1, 'nonce': receipt['nonce'], 'kind': 'enter', 'roomIndex': 1, 'room': 'arena', 'battleMs': 1000}
+        r1 = service.event(receipt['runId'], receipt['token'], enter_body)
+        self.assertEqual(start_time + 24 * day, r1['expiresAt'])
+
+        # Replay keeps the exact same expiresAt even when clock moves again.
+        self.clock = start_time + 12 * day
+        r1_replay = service.event(receipt['runId'], receipt['token'], enter_body)
+        self.assertEqual(r1['expiresAt'], r1_replay['expiresAt'])
+
+        # Maintenance before expiry does not prune the live run.
+        self.assertEqual(0, prune_history(service.ledger, self.clock)['deleted'])
+
+        # Advance through periodic active play up to day 85: hard cap clamps at start + 90d.
+        r_prev = dict(r1, token=receipt['token'])
+        room = 1
+        for day_offset in (20, 32, 44, 56, 68, 80, 85):
+            self.clock = start_time + day_offset * day
+            r_prev = self.event(service, r_prev, 'clear', roomIndex=room, battleMs=room * 1000)
+            room += 1
+            r_prev = self.event(service, r_prev, 'enter', roomIndex=room, battleMs=room * 1000)
+        self.assertEqual(start_time + 90 * day, r_prev['expiresAt'])
+
+        # Past the 90-day hard cap -> rejected with run_expired even if last play was 5 days ago.
+        self.clock = start_time + 90 * day + 1
+        with self.assertRaises(Rejected) as err:
+            self.event(service, r_prev, 'clear', roomIndex=room, battleMs=room * 1000)
+        self.assertEqual(('run_expired', 403), (err.exception.code, err.exception.status))
+
+        # After expiry + grace period, maintenance sweeps and prunes cleanly.
+        pruned = prune_history(service.ledger, start_time + 90 * day + GRACE_SECONDS + 10)
+        self.assertGreater(pruned['deleted'], 0)
+
+    def test_sliding_inactivity_expires_when_player_is_inactive(self):
+        day = 86400
+        config = {'enabled': True, 'profiles': [{
+            'board': 'SeasonOne', 'targetBoard': 'inactive.ranked', 'boardId': 13,
+            'mode': 'stages', 'pointsPerStage': 10,
+            'maxAgeSeconds': 14 * day,
+            'slidingInactivitySeconds': 14 * day,
+            'maxTotalAgeSeconds': 90 * day,
+            'publish': True,
+            'builds': ['one'], 'rules': ['stage-v1'], 'content': ['map-v1'], 'rooms': {'arena': True},
+        }]}
+        service = StageGame(
+            str(Path(self.temp.name) / 'inactive.sqlite3'),
+            b'isolated-other-game-signing-key-32-bytes',
+            config,
+            self.sink,
+            lambda: self.clock,
+            authenticator=lambda ticket: 'mobile:fixture-player',
+        )
+        start_time = self.clock
+        receipt = service.start(self.request())
+        self.clock = start_time + 14 * day + 1
+        with self.assertRaises(Rejected) as err:
+            self.event(service, receipt, 'enter', roomIndex=1, battleMs=1000)
+        self.assertEqual(('run_expired', 403), (err.exception.code, err.exception.status))
+
+    def test_active_rolling_event_prune_bounds_rows_and_preserves_cleared_findings_and_batch_replay(self):
+        class FindingStageGame(StageGame):
+            def _apply_progress(self, db, row, body, policy):
+                cleared, state, score, policy, assessment = super()._apply_progress(db, row, body, policy)
+                if body['sequence'] == 10:
+                    assessment = {'findings': [{'code': 'synthetic_anomaly', 'sequence': 10}]}
+                return cleared, state, score, policy, assessment
+
+        config = {'enabled': True, 'profiles': [{
+            'board': 'SeasonOne', 'targetBoard': 'pruned.ranked', 'boardId': 14,
+            'mode': 'stages', 'pointsPerStage': 10,
+            'maxAgeSeconds': 3600,
+            'maxActiveRetainedEvents': 32,
+            'publish': True,
+            'builds': ['one'], 'rules': ['stage-v1'], 'content': ['map-v1'], 'rooms': {'arena': True},
+        }]}
+        service = FindingStageGame(
+            str(Path(self.temp.name) / 'pruned.sqlite3'),
+            b'isolated-other-game-signing-key-32-bytes',
+            config,
+            self.sink,
+            lambda: self.clock,
+            authenticator=lambda ticket: 'mobile:fixture-player',
+        )
+        receipt = service.start(self.request())
+        cur = receipt
+        # Push 48 rooms (96 events -> crosses 64 & 96 prune ticks) via batches.
+        last_batch_body = None
+        for batch_idx in range(12):
+            evs = []
+            for k in range(4):
+                room_idx = batch_idx * 4 + k + 1
+                evs.append({'kind': 'enter', 'roomIndex': room_idx, 'room': 'arena', 'battleMs': room_idx * 10})
+                evs.append({'kind': 'clear', 'roomIndex': room_idx, 'room': 'arena', 'battleMs': room_idx * 10})
+            self.clock += 5
+            last_batch_body = {'sequence': cur['sequence'] + 1, 'nonce': cur['nonce'], 'events': evs}
+            res = service.batch(receipt['runId'], receipt['token'], last_batch_body)
+            cur = dict(res, token=receipt['token'])
+
+        # Latest batch replay still works identically.
+        replayed = service.batch(receipt['runId'], receipt['token'], last_batch_body)
+        self.assertEqual(res, replayed)
+
+        with service.ledger.snapshot() as db:
+            seqs = [r[0] for r in db.execute('SELECT sequence FROM events WHERE run_id=? ORDER BY sequence', (receipt['runId'],))]
+            history = service._history(db, receipt['runId'])
+        # Start (0), finding row (10), and retained tail (65..96) must survive; intermediate clean rows pruned!
+        self.assertIn(0, seqs)
+        self.assertIn(10, seqs)
+        self.assertLess(len(seqs), 45)
+        self.assertIn('arena', history['cleared'])
+        self.assertEqual(1, history['findingCount'])
+        self.assertEqual('synthetic_anomaly', history['findings'][0]['code'])
+
 
 if __name__ == '__main__':
     unittest.main()
