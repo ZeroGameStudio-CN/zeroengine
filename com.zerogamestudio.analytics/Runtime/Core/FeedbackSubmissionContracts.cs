@@ -40,6 +40,8 @@ namespace ZGS.Analytics
         public Dictionary<string, object> ExtraData = new Dictionary<string, object>();
         public TimelineLogger.TimelineEntry[] TimelineEntries;
         public IFeedbackPackageContributor[] Contributors = Array.Empty<IFeedbackPackageContributor>();
+        public bool IncludeNativeCrashDumps = true;
+        public string[] CrashDumpFiles = Array.Empty<string>();
 
         internal string LegacyTimelineJson;
         internal string[] LegacyDirectoriesToInclude = Array.Empty<string>();
@@ -142,6 +144,7 @@ namespace ZGS.Analytics
         public const string Timeout = "F202";
         public const string Certificate = "F203";
         public const string ResponseProcessing = "F204";
+        public const string TransientTlsHandshake = "F205";
         public const string Unknown = "F299";
 
         public static string FromSubmission(FeedbackSubmissionFailure failure)
@@ -167,8 +170,23 @@ namespace ZGS.Analytics
             if (Contains(error, "timeout") || Contains(error, "timed out") || Contains(error, "time out"))
                 return Timeout;
             if (Contains(error, "certificate") || Contains(error, "ssl") || Contains(error, "tls"))
-                return Certificate;
+                return IsStrictCertificateError(error) ? Certificate : TransientTlsHandshake;
             return result == UnityWebRequest.Result.ConnectionError ? Connection : Unknown;
+        }
+
+        internal static bool IsStrictCertificateError(string error)
+        {
+            return Contains(error, "certificate has expired") ||
+                   Contains(error, "certificate expired") ||
+                   Contains(error, "not yet valid") ||
+                   Contains(error, "hostname mismatch") ||
+                   Contains(error, "host name mismatch") ||
+                   Contains(error, "certificate does not match") ||
+                   Contains(error, "self signed certificate") ||
+                   Contains(error, "self-signed certificate") ||
+                   Contains(error, "local issuer certificate") ||
+                   Contains(error, "certificate verify failed") ||
+                   Contains(error, "ca certificate error");
         }
 
         public static bool IsRetryable(string code, long httpStatusCode = 0)
@@ -187,6 +205,7 @@ namespace ZGS.Analytics
                 case Connection:
                 case Timeout:
                 case ResponseProcessing:
+                case TransientTlsHandshake:
                 case Unknown:
                     return true;
                 case Certificate:
@@ -213,7 +232,7 @@ namespace ZGS.Analytics
         {
             string code = FromTransport(result, status, error);
             if (code == Timeout) return "timeout";
-            if (code == Certificate)
+            if (code == Certificate || code == TransientTlsHandshake)
             {
                 // Hints reported by the transport, not an independently verified certificate diagnosis.
                 if (Contains(error, "certificate has expired") || Contains(error, "certificate expired") ||

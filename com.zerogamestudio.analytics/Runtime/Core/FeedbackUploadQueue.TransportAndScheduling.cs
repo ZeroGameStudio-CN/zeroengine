@@ -145,6 +145,7 @@ namespace ZGS.Analytics
             form.AddBinaryData("file", fileData, fileName, "application/zip");
 
             UnityWebRequest request = UnityWebRequest.Post(uploadUrl, form);
+            request.redirectLimit = 0;
             request.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
             if (!string.IsNullOrEmpty(idempotencyKey))
             {
@@ -152,7 +153,7 @@ namespace ZGS.Analytics
                 if (!string.IsNullOrEmpty(submissionId))
                     request.SetRequestHeader(SubmissionIdHeaderName, submissionId);
             }
-            request.timeout = 60;
+            request.timeout = ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(fileData?.Length ?? 0L);
             return request;
         }
 

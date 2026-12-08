@@ -33,7 +33,9 @@ namespace ZGS.Analytics.Tests.Editor
 
         [TestCase("F201", 0, true)]
         [TestCase("F202", 0, true)]
+        [TestCase("F203", 0, false)]
         [TestCase("F204", 0, true)]
+        [TestCase("F205", 0, true)]
         [TestCase("F299", 0, true)]
         [TestCase("F403", 403, false)]
         [TestCase("F413", 413, false)]
@@ -55,19 +57,22 @@ namespace ZGS.Analytics.Tests.Editor
                 FeedbackFailureCodes.TransportReason(UnityWebRequest.Result.ProtocolError, 403, "Forbidden"));
         }
 
-        [TestCase("SSL certificate has expired", "certificate_validity_error")]
-        [TestCase("SSL certificate is not yet valid", "certificate_validity_error")]
-        [TestCase("TLS certificate hostname mismatch", "certificate_hostname_mismatch")]
-        [TestCase("SSL CA certificate error", "certificate_trust_failed")]
-        [TestCase("SSL certificate verify failed", "certificate_trust_failed")]
-        [TestCase("TLS handshake failed", "tls_handshake_failed")]
-        [TestCase("SSL connect error", "tls_handshake_failed")]
-        [TestCase("SSL error", "certificate_tls")]
-        public void CertificateReason_PreservesOnlyAnAllowlistedTransportHint(string error, string expected)
+        [TestCase("SSL certificate has expired", "F203", "certificate_validity_error", false)]
+        [TestCase("SSL certificate is not yet valid", "F203", "certificate_validity_error", false)]
+        [TestCase("TLS certificate hostname mismatch", "F203", "certificate_hostname_mismatch", false)]
+        [TestCase("SSL CA certificate error", "F203", "certificate_trust_failed", false)]
+        [TestCase("SSL certificate verify failed", "F203", "certificate_trust_failed", false)]
+        [TestCase("TLS handshake failed", "F205", "tls_handshake_failed", true)]
+        [TestCase("SSL connect error", "F205", "tls_handshake_failed", true)]
+        [TestCase("SSL error", "F205", "certificate_tls", true)]
+        public void CertificateReason_SplitsStrictCertF203FromTransientHandshakeF205(
+            string error, string expectedCode, string expectedReason, bool expectedRetryable)
         {
             const string privateSuffix = " https://alice:password@private.invalid/player?token=secret\r\ninjected=value";
-            Assert.AreEqual("F203", FeedbackFailureCodes.FromTransport(UnityWebRequest.Result.ConnectionError, 0, error + privateSuffix));
-            Assert.AreEqual(expected, FeedbackFailureCodes.TransportReason(UnityWebRequest.Result.ConnectionError, 0, error + privateSuffix));
+            string code = FeedbackFailureCodes.FromTransport(UnityWebRequest.Result.ConnectionError, 0, error + privateSuffix);
+            Assert.AreEqual(expectedCode, code);
+            Assert.AreEqual(expectedRetryable, FeedbackFailureCodes.IsRetryable(code, 0));
+            Assert.AreEqual(expectedReason, FeedbackFailureCodes.TransportReason(UnityWebRequest.Result.ConnectionError, 0, error + privateSuffix));
         }
 
         [TestCase("Curl error 60: SSL CA certificate error https://alice:password@private.invalid", 60)]

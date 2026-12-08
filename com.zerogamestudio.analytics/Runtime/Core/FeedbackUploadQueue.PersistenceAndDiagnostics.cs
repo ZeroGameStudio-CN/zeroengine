@@ -225,10 +225,14 @@ namespace ZGS.Analytics
             if (TryDeserializeQueue(json, out List<PendingUpload> items, out bool legacy))
             {
                 _pendingUploads = items;
+                bool unlockedLegacyLock = false;
                 foreach (PendingUpload item in items)
+                {
                     if (item.updatedAt == 0 && item.retryCount > 0) item.uncertainDelivery = true;
+                    if (TryUnlockLegacyTransientTlsLock(item)) unlockedLegacyLock = true;
+                }
                 _recentSubmissions = ReadRecentSubmissions(json);
-                if (legacy)
+                if (legacy || unlockedLegacyLock)
                     TryPersistQueue(_pendingUploads);
                 return;
             }
@@ -238,7 +242,10 @@ namespace ZGS.Analytics
             {
                 _pendingUploads = items;
                 foreach (PendingUpload item in items)
+                {
                     if (item.updatedAt == 0 && item.retryCount > 0) item.uncertainDelivery = true;
+                    TryUnlockLegacyTransientTlsLock(item);
+                }
                 _recentSubmissions = ReadRecentSubmissions(backup);
                 AnalyticsLog.LogWarning("[FeedbackQueue] 主队列校验失败，已恢复备份队列");
                 return;
@@ -376,6 +383,23 @@ namespace ZGS.Analytics
             {
                 return false;
             }
+        }
+
+        private static bool TryUnlockLegacyTransientTlsLock(PendingUpload item)
+        {
+            if (item == null || !item.blocked) return false;
+            if (!string.Equals(item.lastFailureCode, FeedbackFailureCodes.Certificate, StringComparison.Ordinal))
+                return false;
+            if (!string.Equals(item.lastFailureReason, "tls_handshake_failed", StringComparison.Ordinal) &&
+                !string.Equals(item.lastFailureReason, "certificate_tls", StringComparison.Ordinal))
+                return false;
+            item.blocked = false;
+            item.blockedUntil = 0;
+            item.nextAttemptAt = 0;
+            item.lastFailureCode = FeedbackFailureCodes.TransientTlsHandshake;
+            if (item.deliveryState == FeedbackDeliveryState.NeedsAction)
+                item.deliveryState = FeedbackDeliveryState.Retrying;
+            return true;
         }
 
         private static string ComputeChecksum(string value)

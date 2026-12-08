@@ -17,6 +17,18 @@ namespace ZGS.Analytics
         /// <summary>Opt in only after the receiver supports versioned feedback receipts.</summary>
         public static bool RequireFeedbackReceipt { get; set; }
 
+        /// <summary>Exact COS &lt;bucket&gt;-&lt;appid&gt; expected for presigned PUT validation.</summary>
+        public static string ExpectedCosBucketAppId { get; set; }
+
+        /// <summary>Target upload domain: "prod" (default) or "canary".</summary>
+        public static string ArtifactUploadDomain { get; set; } = "prod";
+
+        /// <summary>Canary-only upload secret (never sent to production domain).</summary>
+        public static string CanaryUploadSecret { get; set; }
+
+        /// <summary>Enable v2 direct-to-COS upload engine with controlled v1 fallback.</summary>
+        public static bool EnableDirectUploadV2 { get; set; } = true;
+
         /// <summary>认证密钥</summary>
         public static string Secret { get; set; }
 
