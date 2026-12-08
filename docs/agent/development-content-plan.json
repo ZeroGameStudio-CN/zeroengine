@@ -786,6 +786,32 @@
           "contentId": "onboarding.isolated-preview"
         }
       ]
+    },
+    {
+      "id": "ze.ui.description-disclosure",
+      "title": "可展开的卡片说明",
+      "stage": "Playable",
+      "targetReleaseId": "",
+      "availability": "TestOnly",
+      "responsibleChat": "01a221e5-65e3-7fa1-878b-3968e7bf9ad6",
+      "chatUrl": "thread://01a221e5-65e3-7fa1-878b-3968e7bf9ad6?hostId=local",
+      "nextAction": "查看三个入口的本地实录，待确定 ZE UI 的签名包交付。",
+      "entrance": "用 DescriptionCardView 绑定页内阅读偏好、标题、简述及可选详情，在固定面板或浮窗中显示。",
+      "resourcePath": "com.zerogamestudio.zeroengine.ui/Runtime/UI/Core/DescriptionCardView.cs",
+      "candidatePackageVersion": "2.4.0",
+      "releaseEvidence": "",
+      "relatedContent": [
+        {
+          "projectId": "pob",
+          "contentId": "ui.class-description-disclosure"
+        }
+      ],
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.ui/Tests/Editor/DescriptionDisclosureTests.cs",
+        "com.zerogamestudio.zeroengine.ui/Tests/Runtime/DescriptionDisclosureLifecycleTests.cs",
+        "2026-12-01，ZE_DevHost 原生 EditMode 3 项、PlayMode 1 项通过。",
+        "职业选择页、背包职业浮窗、背包「底力强化－一」均已通过 ZE UI 2.4.0 候选实测。键盘与手柄可原地切换，背包跨条目保留页内模式，Buff 从 2 层增至 3 层时保留焦点。"
+      ]
     }
   ]
 }

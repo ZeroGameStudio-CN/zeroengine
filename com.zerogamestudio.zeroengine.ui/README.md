@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本**: 2.3.0
+- **当前版本**: 2.4.0
 - **依赖**: ZeroEngine.Core, TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -44,6 +44,22 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 `blockRaycasts=false` 的请求不会改变当前 raycast 状态。
 
 ## 包含模块
+
+### 可展开的说明
+
+在页面创建一个 `DescriptionDisclosure`，让同页的卡片共享简明或详细的选择。
+`new DescriptionDisclosure(true)` 使用详细模式作为初始值。卡片保留自己的正文，
+把切换按钮和可选的详情容器配置给 `DescriptionDisclosureView`，或用 `SetControls` 在运行时连接。
+每次选中条目调用 `view.Bind(page, hasDetails)`。只有正文的条目会隐藏按钮，回到有补充的条目时会恢复同页的选择。
+
+项目把当前获得焦点的 UI「查看详情」动作的单次按下转发给 `view.TryToggle()`。
+按钮点击和触屏点击共用同一入口。对于使用单个 TMP 文本或本地化按键提示的项目，
+在绑定前订阅 `view.RenderRequested`，根据传入的展开状态重绘。页面自行决定语言、图标、
+可改键的默认绑定和用户偏好的存储方式。
+
+固定侧栏与浮动说明可以复用 `DescriptionCardView`。用 `DescriptionCardView.Create(body, scrollRect)` 接入已有侧栏正文，或用 `DescriptionCardView.Create(style)` 在给定的 TMP 节点内创建浮窗内容。用 `DescriptionContent(title, summary, details)` 保存本地化内容，调用 `Bind(page, content)` 传入同一页的阅读偏好。换条目时从顶部开始读，动态数值或语言刷新时可传 `resetScroll: false` 保留阅读位置。
+
+`SetPrompt(expandCaption, collapseCaption, inputAvailable, glyphVisible)` 配置透明的按键提示，项目把当前设备的图标绘制到 `Glyph`，并把当前焦点收到的切换动作交给 `TryToggle()`。没有当前设备的可用输入时，卡片直接显示全文。标题和提示固定在顶部，浮窗按屏幕安全区定宽增高，只有正文超高时启用滚动。`Rendered` 可用于更新行内图标或重新定位浮窗，离开条目时用 `Hide()` 释放布局。
 
 ### UI.Core
 - `UIManager` - UI 管理器 (7 层级系统、窗口栈、遮罩和资源生命周期)
