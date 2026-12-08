@@ -1,0 +1,16 @@
+{
+  "name": "ZeroEngine.Display",
+  "rootNamespace": "ZeroEngine.Display",
+  "references": [
+    "ZeroEngine.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

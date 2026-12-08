@@ -3,6 +3,7 @@
   "rootNamespace": "ZeroEngine.PlayerSettings",
   "references": [
     "ZeroEngine.Core",
+    "ZeroEngine.Display",
     "ZeroEngine.Audio",
     "ZeroEngine.Persistence",
     "ZeroEngine.Input",

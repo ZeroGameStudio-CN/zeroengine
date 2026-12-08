@@ -7,6 +7,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.Localization.Settings;
 using ZeroEngine.Audio;
+using ZeroEngine.Display;
 using ZeroEngine.InputSystem;
 
 namespace ZeroEngine.PlayerSettings
@@ -21,6 +22,7 @@ namespace ZeroEngine.PlayerSettings
         public static readonly SettingId VSyncCount = new("display.vSyncCount");
         public static readonly SettingId FrameRateLimit = new("display.frameRateLimit");
         public static readonly SettingId Quality = new("display.quality");
+        public static readonly SettingId ConfineCursor = new("display.confineCursor");
         public static readonly SettingId MasterVolume = new("audio.master");
         public static readonly SettingId MusicVolume = new("audio.music");
         public static readonly SettingId SfxVolume = new("audio.sfx");
@@ -36,6 +38,7 @@ namespace ZeroEngine.PlayerSettings
         public static readonly SettingId ReduceMotion = new("accessibility.reduceMotion");
     }
 
+    [Serializable]
     public sealed class StandardSettingsDefaults
     {
         public string LocaleCode = "en";
@@ -46,6 +49,7 @@ namespace ZeroEngine.PlayerSettings
         public int VSyncCount = 1;
         public int FrameRateLimit = -1;
         public string QualityName = "High";
+        public bool ConfineCursor;
         public float MasterVolume = 1f;
         public float MusicVolume = 1f;
         public float SfxVolume = 1f;
@@ -68,18 +72,42 @@ namespace ZeroEngine.PlayerSettings
             Func<IReadOnlyList<string>> localeOptions,
             Func<IReadOnlyList<string>> qualityOptions)
         {
+            return Create(defaults, localeOptions, qualityOptions, displayCapabilities: null, includeConfineCursor: false);
+        }
+
+        public static IReadOnlyList<SettingDefinition> Create(
+            StandardSettingsDefaults defaults,
+            Func<IReadOnlyList<string>> localeOptions,
+            Func<IReadOnlyList<string>> qualityOptions,
+            DisplayCapabilities? displayCapabilities,
+            bool includeConfineCursor = false)
+        {
             defaults ??= new StandardSettingsDefaults();
             localeOptions ??= () => new[] { defaults.LocaleCode };
             qualityOptions ??= () => QualitySettings.names;
-            return new[]
+
+            bool hasCaps = displayCapabilities.HasValue;
+            DisplayCapabilities caps = displayCapabilities.GetValueOrDefault();
+
+            Func<IReadOnlyList<string>> windowModeOptions = hasCaps && caps.AllowedFullScreenModes.Count > 0
+                ? () => caps.AllowedFullScreenModes.Select(m => m.ToString()).ToArray()
+                : () => Enum.GetNames(typeof(FullScreenMode));
+
+            Func<bool> windowModeAvail = hasCaps ? () => caps.SupportsWindowModes : null;
+            Func<bool> resAvail = hasCaps ? () => caps.SupportsResolutionSwitching : null;
+            Func<bool> refreshAvail = hasCaps ? () => caps.SupportsRefreshRateSelection : null;
+            Func<bool> vsyncAvail = hasCaps ? () => caps.SupportsVSyncToggle : null;
+            Func<bool> confineAvail = hasCaps ? () => caps.SupportsCursorConfinement : null;
+
+            var list = new List<SettingDefinition>
             {
                 Text(StandardSettingIds.Locale, "language", defaults.LocaleCode, SettingApplyPolicy.Preview, localeOptions),
                 Text(StandardSettingIds.WindowMode, "display", defaults.WindowMode.ToString(), SettingApplyPolicy.Preview,
-                    () => Enum.GetNames(typeof(FullScreenMode))),
-                Int(StandardSettingIds.Width, "display", defaults.Width, 320, 16384, SettingApplyPolicy.Preview),
-                Int(StandardSettingIds.Height, "display", defaults.Height, 200, 16384, SettingApplyPolicy.Preview),
-                Int(StandardSettingIds.RefreshRate, "display", defaults.RefreshRate, 0, 1000, SettingApplyPolicy.Preview),
-                Int(StandardSettingIds.VSyncCount, "display", defaults.VSyncCount, 0, 4, SettingApplyPolicy.Preview),
+                    windowModeOptions, windowModeAvail),
+                Int(StandardSettingIds.Width, "display", defaults.Width, 320, 16384, SettingApplyPolicy.Preview, resAvail),
+                Int(StandardSettingIds.Height, "display", defaults.Height, 200, 16384, SettingApplyPolicy.Preview, resAvail),
+                Int(StandardSettingIds.RefreshRate, "display", defaults.RefreshRate, 0, 1000, SettingApplyPolicy.Preview, refreshAvail),
+                Int(StandardSettingIds.VSyncCount, "display", defaults.VSyncCount, 0, 4, SettingApplyPolicy.Preview, vsyncAvail),
                 Int(StandardSettingIds.FrameRateLimit, "display", defaults.FrameRateLimit, -1, 1000, SettingApplyPolicy.Preview),
                 Text(StandardSettingIds.Quality, "display", defaults.QualityName, SettingApplyPolicy.Preview, qualityOptions),
                 Float(StandardSettingIds.MasterVolume, "audio", defaults.MasterVolume, 0f, 1f),
@@ -98,15 +126,23 @@ namespace ZeroEngine.PlayerSettings
                 Bool(StandardSettingIds.HighContrast, "accessibility", defaults.HighContrast),
                 Bool(StandardSettingIds.ReduceMotion, "accessibility", defaults.ReduceMotion)
             };
+
+            if (includeConfineCursor)
+            {
+                list.Add(Bool(StandardSettingIds.ConfineCursor, "display", defaults.ConfineCursor, confineAvail));
+            }
+
+            return list;
         }
 
-        private static SettingDefinition Bool(SettingId id, string category, bool value) =>
-            new(id, category, SettingValue.Bool(value), SettingApplyPolicy.Preview, "settings." + id.Value);
+        private static SettingDefinition Bool(SettingId id, string category, bool value, Func<bool> availability = null) =>
+            new(id, category, SettingValue.Bool(value), SettingApplyPolicy.Preview, "settings." + id.Value, availability: availability);
 
         private static SettingDefinition Int(
-            SettingId id, string category, int value, int min, int max, SettingApplyPolicy policy) =>
+            SettingId id, string category, int value, int min, int max, SettingApplyPolicy policy, Func<bool> availability = null) =>
             new(id, category, SettingValue.Int(value), policy, "settings." + id.Value,
-                validator: candidate => candidate.AsInt() >= min && candidate.AsInt() <= max);
+                validator: candidate => candidate.AsInt() >= min && candidate.AsInt() <= max,
+                availability: availability);
 
         private static SettingDefinition Float(
             SettingId id, string category, float value, float min, float max) =>
@@ -118,8 +154,10 @@ namespace ZeroEngine.PlayerSettings
             string category,
             string value,
             SettingApplyPolicy policy,
-            Func<IReadOnlyList<string>> options) =>
-            new(id, category, SettingValue.String(value), policy, "settings." + id.Value, optionProvider: options);
+            Func<IReadOnlyList<string>> options,
+            Func<bool> availability = null) =>
+            new(id, category, SettingValue.String(value), policy, "settings." + id.Value,
+                optionProvider: options, availability: availability);
     }
 
     public sealed class AudioSettingsApplier : ISettingApplier

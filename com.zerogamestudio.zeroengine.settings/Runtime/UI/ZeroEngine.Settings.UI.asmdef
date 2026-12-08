@@ -2,6 +2,7 @@
   "name": "ZeroEngine.Settings.UI",
   "rootNamespace": "ZeroEngine.PlayerSettings.UI",
   "references": [
+    "ZeroEngine.Display",
     "ZeroEngine.PlayerSettings",
     "UnityEngine.UI"
   ],

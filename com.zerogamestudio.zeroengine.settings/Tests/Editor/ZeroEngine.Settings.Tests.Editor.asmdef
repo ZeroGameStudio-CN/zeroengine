@@ -2,6 +2,8 @@
   "name": "ZeroEngine.PlayerSettings.Tests.Editor",
   "rootNamespace": "ZeroEngine.PlayerSettings.Tests",
   "references": [
+    "ZeroEngine.Core",
+    "ZeroEngine.Display",
     "ZeroEngine.PlayerSettings",
     "ZeroEngine.Settings.UI",
     "UnityEngine.UI",

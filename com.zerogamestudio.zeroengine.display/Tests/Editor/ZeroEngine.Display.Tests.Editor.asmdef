@@ -1,0 +1,28 @@
+{
+  "name": "ZeroEngine.Display.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Display.Tests",
+  "references": [
+    "ZeroEngine.Core",
+    "ZeroEngine.Display",
+    "ZeroEngine.Display.UI",
+    "ZeroEngine.Display.Editor",
+    "UnityEngine.UI",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

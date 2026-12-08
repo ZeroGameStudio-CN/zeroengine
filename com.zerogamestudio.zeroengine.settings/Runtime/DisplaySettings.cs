@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
+using ZeroEngine.Display;
+using Debug = UnityEngine.Debug;
 
 namespace ZeroEngine.PlayerSettings
 {
@@ -17,6 +19,20 @@ namespace ZeroEngine.PlayerSettings
             int vSyncCount,
             int frameRateLimit,
             string qualityName)
+            : this(windowMode, width, height, refreshRate, vSyncCount, frameRateLimit, qualityName, false, false)
+        {
+        }
+
+        public DisplayState(
+            FullScreenMode windowMode,
+            int width,
+            int height,
+            int refreshRate,
+            int vSyncCount,
+            int frameRateLimit,
+            string qualityName,
+            bool confineCursor,
+            bool hasConfineCursor = true)
         {
             WindowMode = windowMode;
             Width = width;
@@ -25,6 +41,8 @@ namespace ZeroEngine.PlayerSettings
             VSyncCount = vSyncCount;
             FrameRateLimit = frameRateLimit;
             QualityName = qualityName;
+            ConfineCursor = confineCursor;
+            HasConfineCursor = hasConfineCursor;
         }
 
         public FullScreenMode WindowMode { get; }
@@ -34,6 +52,8 @@ namespace ZeroEngine.PlayerSettings
         public int VSyncCount { get; }
         public int FrameRateLimit { get; }
         public string QualityName { get; }
+        public bool ConfineCursor { get; }
+        public bool HasConfineCursor { get; }
     }
 
     public interface IDisplaySettingsDriver
@@ -42,72 +62,93 @@ namespace ZeroEngine.PlayerSettings
         SettingApplyResult Apply(DisplayState state);
     }
 
+    /// <summary>
+    /// Display driver backed by ZeroEngine.Display.IDisplayService.
+    /// Avoids redundant Screen.SetResolution calls, applies work-area clamping and DPI guards,
+    /// and respects multi-platform capabilities.
+    /// </summary>
     public sealed class UnityDisplaySettingsDriver : IDisplaySettingsDriver
     {
+        private readonly IDisplayService _displayService;
+
+        public UnityDisplaySettingsDriver()
+            : this(null)
+        {
+        }
+
+        public UnityDisplaySettingsDriver(IDisplayService displayService)
+        {
+            _displayService = displayService ?? new DisplayService();
+        }
+
+        public IDisplayService DisplayService => _displayService;
+
         public DisplayState Capture()
         {
-            var refresh = Screen.currentResolution.refreshRateRatio.value;
+            DisplayRequest req = _displayService.CaptureCurrent();
+            int hz = req.PreferredRefreshRateHz > 0
+                ? req.PreferredRefreshRateHz
+                : Mathf.RoundToInt((float)RefreshRateEquality.ToHertz(req.RefreshRate));
             return new DisplayState(
-                Screen.fullScreenMode,
-                Screen.width,
-                Screen.height,
-                Mathf.RoundToInt((float)refresh),
-                QualitySettings.vSyncCount,
-                Application.targetFrameRate,
-                QualitySettings.names[QualitySettings.GetQualityLevel()]);
+                req.FullScreenMode,
+                req.Width,
+                req.Height,
+                hz,
+                req.VSyncCount,
+                req.FrameRateLimit,
+                req.QualityName ?? string.Empty,
+                req.ConfineCursor,
+                hasConfineCursor: true);
         }
 
         public SettingApplyResult Apply(DisplayState state)
         {
-            try
-            {
-                var qualityIndex = Array.IndexOf(QualitySettings.names, state.QualityName);
-                if (qualityIndex >= 0)
-                {
-                    QualitySettings.SetQualityLevel(qualityIndex, true);
-                }
+            var request = new DisplayRequest(
+                state.WindowMode,
+                state.Width,
+                state.Height,
+                refreshRate: default,
+                preferredRefreshRateHz: state.RefreshRate,
+                vSyncCount: state.VSyncCount,
+                frameRateLimit: state.FrameRateLimit,
+                qualityName: state.QualityName,
+                confineCursor: state.HasConfineCursor ? state.ConfineCursor : (bool?)null);
 
-                QualitySettings.vSyncCount = state.VSyncCount;
-                Application.targetFrameRate = state.VSyncCount > 0 ? -1 : state.FrameRateLimit;
-                var refresh = ResolveRefreshRate(state);
-                Screen.SetResolution(state.Width, state.Height, state.WindowMode, refresh);
-                return SettingApplyResult.Applied();
-            }
-            catch (Exception exception)
-            {
-                return SettingApplyResult.Failed(exception.GetType().Name);
-            }
-        }
-
-        private static RefreshRate ResolveRefreshRate(DisplayState state)
-        {
-            var candidates = Screen.resolutions.Where(x => x.width == state.Width && x.height == state.Height).ToArray();
-            if (candidates.Length == 0 || state.RefreshRate <= 0)
-            {
-                return new RefreshRate { numerator = 0, denominator = 1 };
-            }
-
-            return candidates.OrderBy(x => Math.Abs(x.refreshRateRatio.value - state.RefreshRate))
-                .First().refreshRateRatio;
+            DisplayApplyResult result = _displayService.Apply(request, DisplayTransitionSource.UserRequest);
+            return result.Success
+                ? SettingApplyResult.Applied()
+                : SettingApplyResult.Failed(result.Error);
         }
     }
 
     public sealed class DisplaySettingsApplier : ISettingApplier
     {
-        private static readonly SettingId[] Ids =
+        private static readonly SettingId[] BaseIds =
         {
             StandardSettingIds.WindowMode, StandardSettingIds.Width, StandardSettingIds.Height,
             StandardSettingIds.RefreshRate, StandardSettingIds.VSyncCount,
-            StandardSettingIds.FrameRateLimit, StandardSettingIds.Quality
+            StandardSettingIds.FrameRateLimit, StandardSettingIds.Quality,
+            StandardSettingIds.ConfineCursor
         };
+
         private readonly IDisplaySettingsDriver _driver;
+        private readonly IDisplayService _displayService;
 
         public DisplaySettingsApplier(IDisplaySettingsDriver driver = null)
         {
             _driver = driver ?? new UnityDisplaySettingsDriver();
+            if (_driver is UnityDisplaySettingsDriver unityDriver)
+                _displayService = unityDriver.DisplayService;
         }
 
-        public IReadOnlyCollection<SettingId> SettingIds => Ids;
+        public DisplaySettingsApplier(IDisplayService displayService)
+        {
+            _displayService = displayService ?? throw new ArgumentNullException(nameof(displayService));
+            _driver = new UnityDisplaySettingsDriver(displayService);
+        }
+
+        public IReadOnlyCollection<SettingId> SettingIds => BaseIds;
+        public IDisplayService DisplayService => _displayService;
         public DisplayState Capture() => _driver.Capture();
         public SettingApplyResult Restore(DisplayState state) => _driver.Apply(state);
 
@@ -118,6 +159,7 @@ namespace ZeroEngine.PlayerSettings
                 return Task.FromResult(SettingApplyResult.Failed("window-mode-invalid"));
             }
 
+            bool hasConfine = snapshot.TryGet(StandardSettingIds.ConfineCursor, out SettingValue confineVal);
             var state = new DisplayState(
                 mode,
                 snapshot[StandardSettingIds.Width].AsInt(),
@@ -125,60 +167,150 @@ namespace ZeroEngine.PlayerSettings
                 snapshot[StandardSettingIds.RefreshRate].AsInt(),
                 snapshot[StandardSettingIds.VSyncCount].AsInt(),
                 snapshot[StandardSettingIds.FrameRateLimit].AsInt(),
-                snapshot[StandardSettingIds.Quality].AsString());
+                snapshot[StandardSettingIds.Quality].AsString(),
+                hasConfine && confineVal.AsBool(),
+                hasConfineCursor: hasConfine);
+
             return Task.FromResult(_driver.Apply(state));
         }
     }
 
-    public sealed class DisplayPreviewConfirmation
+    /// <summary>
+    /// Sole display-change confirmation driver.
+    /// Uses a monotonic clock immune to Time.timeScale and system wall-clock jumps,
+    /// propagates Restore failure results, re-checks timeouts on focus regain, and coordinates
+    /// mutual exclusion with IDisplayService when available.
+    /// </summary>
+    public sealed class DisplayPreviewConfirmation : IDisposable
     {
         private readonly DisplaySettingsApplier _applier;
+        private readonly Func<double> _monotonicClock;
         private DisplayState _previous;
+        private double _monotonicDeadline;
+        private DateTimeOffset _startWallClock;
+        private IDisposable _exclusiveLease;
 
-        public DisplayPreviewConfirmation(DisplaySettingsApplier applier, TimeSpan? timeout = null)
+        public DisplayPreviewConfirmation(
+            DisplaySettingsApplier applier,
+            TimeSpan? timeout = null,
+            Func<double> monotonicClock = null)
         {
             _applier = applier ?? throw new ArgumentNullException(nameof(applier));
             Timeout = timeout ?? TimeSpan.FromSeconds(15);
+            _monotonicClock = monotonicClock ?? (() => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency);
+            LastRestoreResult = SettingApplyResult.Applied();
         }
 
         public TimeSpan Timeout { get; }
         public bool IsPending { get; private set; }
         public DateTimeOffset Deadline { get; private set; }
+        public SettingApplyResult LastRestoreResult { get; private set; }
+
+        public double RemainingSeconds =>
+            IsPending ? Math.Max(0d, _monotonicDeadline - _monotonicClock()) : 0d;
+
+        public void Begin() => Begin(DateTimeOffset.UtcNow);
 
         public void Begin(DateTimeOffset now)
         {
             if (!IsPending)
             {
                 _previous = _applier.Capture();
+                TryAcquireExclusiveLease();
             }
 
             IsPending = true;
+            _startWallClock = now;
             Deadline = now + Timeout;
+            _monotonicDeadline = _monotonicClock() + Timeout.TotalSeconds;
+            LastRestoreResult = SettingApplyResult.Applied();
         }
 
-        public void Confirm() => IsPending = false;
-
-        public bool Update(DateTimeOffset now)
+        public void Confirm()
         {
-            if (!IsPending || now < Deadline)
-            {
-                return false;
-            }
-
-            _applier.Restore(_previous);
             IsPending = false;
+            ReleaseExclusiveLease();
+        }
+
+        public bool Update() => TryUpdate(out _);
+
+        public bool TryUpdate(out SettingApplyResult restoreResult)
+        {
+            restoreResult = SettingApplyResult.Applied();
+            if (!IsPending || _monotonicClock() < _monotonicDeadline)
+                return false;
+
+            restoreResult = RestoreAndClear();
             return true;
         }
 
-        public void Cancel()
+        public bool Update(DateTimeOffset now)
         {
             if (!IsPending)
+                return false;
+
+            // Immune to system clock jumping backward: if wall-clock moved backwards, rely on monotonic deadline.
+            bool monotonicExpired = _monotonicClock() >= _monotonicDeadline;
+            bool wallExpired = now >= _startWallClock && now >= Deadline;
+            if (!monotonicExpired && !wallExpired)
+                return false;
+
+            RestoreAndClear();
+            return true;
+        }
+
+        public bool OnApplicationFocus(bool focused)
+        {
+            if (!focused || !IsPending)
+                return false;
+
+            return Update();
+        }
+
+        public void Cancel() => CancelWithResult();
+
+        public SettingApplyResult CancelWithResult()
+        {
+            if (!IsPending)
+                return SettingApplyResult.Applied();
+
+            return RestoreAndClear();
+        }
+
+        public void Dispose()
+        {
+            if (IsPending)
+                CancelWithResult();
+            else
+                ReleaseExclusiveLease();
+        }
+
+        private SettingApplyResult RestoreAndClear()
+        {
+            SettingApplyResult result = _applier.Restore(_previous);
+            LastRestoreResult = result;
+            if (!result.Success)
             {
-                return;
+                Debug.LogError($"[DisplayPreviewConfirmation] Failed to restore previous display state: {result.Error}");
             }
 
-            _applier.Restore(_previous);
             IsPending = false;
+            ReleaseExclusiveLease();
+            return result;
+        }
+
+        private void TryAcquireExclusiveLease()
+        {
+            IDisplayService service = _applier.DisplayService;
+            if (service != null && _exclusiveLease == null)
+                service.TryBeginExclusiveTransition("DisplayPreview", out _exclusiveLease);
+        }
+
+        private void ReleaseExclusiveLease()
+        {
+            IDisposable lease = _exclusiveLease;
+            _exclusiveLease = null;
+            lease?.Dispose();
         }
     }
 }

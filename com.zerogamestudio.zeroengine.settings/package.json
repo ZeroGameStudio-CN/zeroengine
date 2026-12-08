@@ -1,12 +1,13 @@
 {
   "name": "com.zerogamestudio.zeroengine.settings",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "displayName": "ZeroEngine Settings",
-  "description": "Transactional, versioned player settings for ZeroEngine games.",
+  "description": "Transactional, versioned player settings suite for ZeroEngine games with integrated multi-platform Display, Audio, Input, Localization, Persistence, and turnkey bootstrap.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
     "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.zerogamestudio.zeroengine.display": "1.0.0",
     "com.zerogamestudio.zeroengine.persistence": "2.0.0",
     "com.zerogamestudio.zeroengine.audio": "2.2.0",
     "com.zerogamestudio.zeroengine.input": "2.1.0",
@@ -17,6 +18,7 @@
   "keywords": [
     "zeroengine",
     "settings",
+    "display",
     "preferences",
     "localization",
     "input"

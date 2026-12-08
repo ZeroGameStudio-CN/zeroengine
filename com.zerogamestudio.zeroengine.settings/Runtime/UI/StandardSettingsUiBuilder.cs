@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using ZeroEngine.Display;
 
 namespace ZeroEngine.PlayerSettings.UI
 {
@@ -238,6 +239,30 @@ namespace ZeroEngine.PlayerSettings.UI
                 _categories[StandardSettingsUiCategory.Audio],
                 _categories[StandardSettingsUiCategory.Accessibility]);
             RefreshNavigation();
+        }
+
+        /// <summary>
+        /// Shows or hides desktop-only display rows according to platform capabilities
+        /// (for example hiding Window Mode, Resolution, Refresh Rate, and VSync on mobile platforms).
+        /// </summary>
+        public void ApplyPlatformVisibility(DisplayCapabilities capabilities)
+        {
+            SetRowActive(StandardSettingIds.WindowMode, capabilities.SupportsWindowModes);
+            SetRowActive(StandardSettingIds.Width, capabilities.SupportsResolutionSwitching);
+            SetRowActive(StandardSettingIds.RefreshRate, capabilities.SupportsRefreshRateSelection);
+            SetRowActive(StandardSettingIds.VSyncCount, capabilities.SupportsVSyncToggle);
+            SetRowActive(StandardSettingIds.ConfineCursor, capabilities.SupportsCursorConfinement);
+            Rebuild();
+        }
+
+        private void SetRowActive(SettingId id, bool active)
+        {
+            if (_controls.TryGetValue(id, out Selectable control) && control != null)
+            {
+                Transform row = control.transform.parent;
+                if (row != null)
+                    row.gameObject.SetActive(active);
+            }
         }
 
         public void RefreshNavigation()

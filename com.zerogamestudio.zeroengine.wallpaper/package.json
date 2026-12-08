@@ -1,0 +1,30 @@
+{
+  "name": "com.zerogamestudio.zeroengine.wallpaper",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Wallpaper",
+  "description": "Optional desktop wallpaper mode for ZeroEngine supporting Windows WorkerW/fallback/tray/input and macOS native NSWindow desktop attachment with explicit display restore contracts.",
+  "unity": "6000.6",
+  "unityRelease": "0f1",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.zerogamestudio.zeroengine.display": "1.0.0",
+    "com.unity.ugui": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "wallpaper",
+    "desktop",
+    "windows",
+    "macos"
+  ],
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.wallpaper"
+  },
+  "license": "MIT"
+}

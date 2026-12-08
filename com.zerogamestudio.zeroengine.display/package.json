@@ -1,0 +1,33 @@
+{
+  "name": "com.zerogamestudio.zeroengine.display",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Display",
+  "description": "Multi-platform display policy, three-state display controller, desktop windowed/DPI/work-area guards, cursor confinement, and pure uGUI safe-area and responsive canvas layout adapters for ZeroEngine.",
+  "unity": "6000.6",
+  "unityRelease": "0f1",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.unity.ugui": "1.0.0",
+    "com.unity.modules.ui": "1.0.0",
+    "com.unity.modules.androidjni": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "display",
+    "resolution",
+    "window",
+    "safe-area",
+    "dpi"
+  ],
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.display"
+  },
+  "license": "MIT"
+}
