@@ -1,0 +1,19 @@
+{
+    "name": "ZeroEngine.Persistence.ES3",
+    "rootNamespace": "ZeroEngine.Save",
+    "references": [
+        "ZeroEngine.Persistence",
+        "ES3"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": ["ES3"],
+    "versionDefines": [
+        { "name": "com.moodkie.easysave3", "expression": "", "define": "ES3" }
+    ],
+    "noEngineReferences": false
+}

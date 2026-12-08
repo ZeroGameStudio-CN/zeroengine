@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using ZeroEngine.Persistence.Core;
 using UnityEngine;
 
 namespace ZeroEngine.Persistence
@@ -72,47 +73,19 @@ namespace ZeroEngine.Persistence
 
             ValidateTransition(Read(), journal);
 
-            string tempPath = _journalPath + ".tmp." + Guid.NewGuid().ToString("N");
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(journal));
+            AtomicSlotJournalFile.Publish(_journalPath, bytes);
+
+            SlotStorageOperationResult persisted = _storage.PersistFile(_journalPath);
+            if (!persisted.Success)
+                throw new IOException($"Journal durability barrier failed: {persisted.Error}", persisted.Cause);
+
             string directory = Path.GetDirectoryName(_journalPath);
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            try
+            SlotStorageOperationResult directoryPersisted = _storage.PersistDirectoryIfSupported(directory);
+            if (directoryPersisted.Status == SlotStorageOperationStatus.Failed)
             {
-                byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(journal));
-                using (var stream = new FileStream(
-                           tempPath,
-                           FileMode.CreateNew,
-                           FileAccess.Write,
-                           FileShare.None,
-                           4096,
-                           FileOptions.WriteThrough))
-                {
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush(flushToDisk: true);
-                }
-
-                if (File.Exists(_journalPath))
-                    File.Replace(tempPath, _journalPath, null, ignoreMetadataErrors: true);
-                else
-                    File.Move(tempPath, _journalPath);
-
-                SlotStorageOperationResult persisted = _storage.PersistFile(_journalPath);
-                if (!persisted.Success)
-                    throw new IOException($"Journal durability barrier failed: {persisted.Error}", persisted.Cause);
-
-                SlotStorageOperationResult directoryPersisted = _storage.PersistDirectoryIfSupported(directory);
-                if (directoryPersisted.Status == SlotStorageOperationStatus.Failed)
-                {
-                    throw new IOException(
-                        $"Journal directory durability barrier failed: {directoryPersisted.Error}",
-                        directoryPersisted.Cause);
-                }
-            }
-            finally
-            {
-                if (File.Exists(tempPath))
-                    File.Delete(tempPath);
+                throw new IOException(
+                    $"Journal directory durability barrier failed: {directoryPersisted.Error}", directoryPersisted.Cause);
             }
         }
 

@@ -6,10 +6,6 @@ using System.IO;
 using System.Collections.Generic;
 using System.Globalization;
 
-#if ES3
-using ES3Internal;
-#endif
-
 namespace ZeroEngine.Save
 {
     /// <summary>
@@ -363,13 +359,17 @@ namespace ZeroEngine.Save
     /// </summary>
     public class ES3SaveProvider : ISaveProvider
     {
-        public void Save<T>(string key, T data, string fileName) => ES3.Save(key, data, fileName);
-        public T Load<T>(string key, T defaultValue, string fileName) => ES3.Load(key, fileName, defaultValue);
-        public bool Exists(string key, string fileName) => ES3.KeyExists(key, fileName);
-        public void DeleteKey(string key, string fileName) => ES3.DeleteKey(key, fileName);
-        public void DeleteFile(string fileName) => ES3.DeleteFile(fileName);
-        public byte[] LoadBytes(string key, string fileName) => ES3.KeyExists(key, fileName) ? ES3.Load<byte[]>(key, fileName) : null;
-        public void SaveBytes(string key, byte[] bytes, string fileName) => ES3.Save(key, bytes, fileName);
+        private const string BackendType = "ZeroEngine.Save.Es3ProviderBackend, ZeroEngine.Persistence.ES3";
+        private readonly ISaveProvider _backend = (ISaveProvider)Activator.CreateInstance(
+            Type.GetType(BackendType, throwOnError: true));
+
+        public void Save<T>(string key, T data, string fileName) => _backend.Save(key, data, fileName);
+        public T Load<T>(string key, T defaultValue, string fileName) => _backend.Load(key, defaultValue, fileName);
+        public bool Exists(string key, string fileName) => _backend.Exists(key, fileName);
+        public void DeleteKey(string key, string fileName) => _backend.DeleteKey(key, fileName);
+        public void DeleteFile(string fileName) => _backend.DeleteFile(fileName);
+        public byte[] LoadBytes(string key, string fileName) => _backend.LoadBytes(key, fileName);
+        public void SaveBytes(string key, byte[] bytes, string fileName) => _backend.SaveBytes(key, bytes, fileName);
     }
 #endif
 

@@ -4,6 +4,7 @@
   "references": [
     "ZeroEngine.Multiplayer.Core",
     "ZeroEngine.Multiplayer.Configuration",
+    "ZeroEngine.Multiplayer.Recovery",
     "FishNet.Runtime"
   ],
   "includePlatforms": [],

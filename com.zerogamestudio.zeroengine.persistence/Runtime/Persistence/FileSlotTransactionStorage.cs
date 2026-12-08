@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
+using ZeroEngine.Persistence.Core;
 
 namespace ZeroEngine.Persistence
 {
@@ -11,7 +11,6 @@ namespace ZeroEngine.Persistence
     {
         public const string MissingDigest = SlotTransactionPaths.MissingDigest;
 
-        private static readonly char[] HexDigits = "0123456789abcdef".ToCharArray();
         private readonly bool _isWindows;
 
         public FileSlotTransactionStorage(
@@ -185,18 +184,7 @@ namespace ZeroEngine.Persistence
                 return MissingDigest;
 
             using (FileStream stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (SHA256 sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(stream);
-                char[] chars = new char[hash.Length * 2];
-                for (int i = 0; i < hash.Length; i++)
-                {
-                    byte b = hash[i];
-                    chars[i * 2] = HexDigits[b >> 4];
-                    chars[i * 2 + 1] = HexDigits[b & 0x0F];
-                }
-                return new string(chars);
-            }
+                return VerifiedFileIO.ComputeSha256(stream);
         }
 
         public Stream OpenReadback(string path) =>
