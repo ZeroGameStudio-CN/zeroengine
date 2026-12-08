@@ -75,6 +75,19 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 同列或同行的可交互控件优先，回环可按面板启用。默认遵循控件的 Navigation 设置。
 使用自定义输入处理的项目可提供候选条件，并由宿主保留滑条、文本输入等控件自身的方向键处理。
 
+### 图连线反馈
+
+`ConnectionFlowPreset` 为技能树、解锁路线等有依赖关系的界面选择一条连线当前的动效。
+项目提供连线方向、解锁状态和事件，界面继续负责箭头、颜色、刻度、按钮和动效时间。
+
+- `Progression` 在空闲时显示单向流光，双向关系只在悬停时沿所指方向扫一次。
+- `OnFocus` 把流光集中在悬停和确认，适合连线密集的界面。
+- `OnConfirmation` 只让刚变为可选的连线在确认时亮一次。
+
+确认时传入 `Confirmed`，悬停时传入 `Focus`，其余时间传入 `Idle`。
+`SourcePreview` 表示可达到的起点预览，`Forward` 和 `Reverse` 表示一次完整行进。
+对于可达的互为前置关系，`Source` 应当是本次满足前置条件的一端。
+
 ### UI.MVVM (可选)
 - MVVM 数据绑定框架
 - `MVVMViewBase<TViewModel>` 将 Initialize/绑定、每次 Open 的 Refresh 和 Destroy 的解绑/Dispose 接入 `UIViewBase` 生命周期。与独立 `MonoBehaviour` 的 `MVVMView<TViewModel>` 分开；产品事件、AppState 和角色数据留在消费项目。
