@@ -340,3 +340,8 @@ _tree.Blackboard.OnValueChanged += (key, value) => {
 Use `BTTreeAsset.TryBuildRuntimeTree` to validate an authored graph before adopting it.
 Provide per-owner conditions, fresh action instances and a host random source through `BTAssetBindings`.
 Subtree instances share the owning tree's context and have their own runtime progress.
+
+`LegacyWeightedSelection<TRule>` checks every guard in authored order. Fixed rule arrays use direct
+indexing during that scan. A sole eligible rule goes straight to the suppression check. The selector
+allocates reusable ordinal buffers when it first needs to choose among several eligible rules.
+Retries preserve priority, weight reads and the caller's random draws.

@@ -154,7 +154,6 @@ namespace ZeroEngine.FSM
             finally
             {
                 _pending = default;
-                _cleaningFailedEntry = false;
                 _isChangingState = false;
             }
         }
@@ -241,6 +240,10 @@ namespace ZeroEngine.FSM
                 catch (Exception cleanupError)
                 {
                     throw new AggregateException(entryError, cleanupError);
+                }
+                finally
+                {
+                    _cleaningFailedEntry = false;
                 }
                 throw;
             }
