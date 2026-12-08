@@ -18,6 +18,46 @@ namespace ZeroEngine.Gameplay.Tests.Editor
         }
 
         [Test]
+        public void ResolvesGroupTagsAndReportsDistinctOrigins()
+        {
+            var catalog = new BuildTagCatalog(new[] { "bleed", "vital" });
+            var resolver = new BuildTagResolver(catalog, new[]
+            {
+                ("card-series/bleed", " BLEED "),
+                ("card-series/bleed", "bleed"),
+                ("card-series/bleed", "unknown"),
+                ("weapon-series/bleed", "vital")
+            });
+            var origins = new List<(string Tag, string Group)>();
+
+            var tags = resolver.Resolve(new[] { " BLEED ", "bleed", "legacy", "" },
+                new[] { "card-series/bleed", "card-series/bleed", "weapon-series/bleed", "missing" },
+                (tag, group) => origins.Add((tag, group)));
+
+            Assert.That(tags, Is.EqualTo(new[] { "bleed", "legacy", "vital" }));
+            Assert.That(origins, Is.EqualTo(new (string, string)[]
+            {
+                ("bleed", null), ("legacy", null), ("bleed", "card-series/bleed"),
+                ("vital", "weapon-series/bleed")
+            }));
+        }
+
+        [Test]
+        public void GroupInheritanceAffectsMatchingRewardsWithoutAddingAnotherSource()
+        {
+            var catalog = new BuildTagCatalog(new[] { "bleed" });
+            var resolver = new BuildTagResolver(catalog, new[] { ("card-series/bleed", "bleed") });
+            var groups = new[] { "card-series/bleed" };
+            var card = new BuildTagSource("card:1", resolver.Resolve(new[] { "bleed" }, groups));
+            Assert.That(new BuildTagSnapshot(new[] { card }).GetMultiplier(new[] { "bleed" }), Is.EqualTo(1.5f));
+
+            var empty = new BuildTagResolver(catalog, null);
+            Assert.That(empty.HasBindings, Is.False);
+            Assert.That(empty.Resolve(new[] { "existing-tag" }, groups), Is.EqualTo(new[] { "existing-tag" }));
+            Assert.That(empty.Resolve(null, groups), Is.Empty);
+        }
+
+        [Test]
         public void CountsMatchingSourcesOnceAndCapsBonus()
         {
             var build = new BuildTagSnapshot(new[]

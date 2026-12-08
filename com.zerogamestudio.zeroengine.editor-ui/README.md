@@ -20,3 +20,58 @@ Workspace panels that need a canvas layout can also implement `IEditorWorkspaceF
 The 1.4.0 workspace contract also includes the typed `EditorWindowWorkspacePanel<TWindow>` adapter for reusing an IMGUI EditorWindow view inside a workspace. It creates only the active hidden view, supports optional explicit `EditorPrefs` state, and destroys the view when the panel deactivates.
 
 Version 1.5.0 adds typed workspace routes with optional owner-defined subroutes and source context. `IEditorWorkspaceRouteNavigator` moves within the existing host, `IEditorWorkspaceRouteReceiver` applies an owner panel's declared deep link, and `EditorWindowWorkspacePanel<TWindow>` forwards routes without creating a second window. Route actions remain navigation-only and do not bypass the target panel's write or destructive confirmation.
+
+## Searchable choices
+
+Editor UI 1.6.0 adds an Editor-only picker for labeled string values. Call
+`SearchableStringPickerWindow.OpenDropdown` with the options, a selection callback,
+a screen-space anchor and a title. The picker supports fuzzy search and keyboard
+navigation. Callers can supply localized labels and a manual-input action.
+`Open` presents the same searchable items in a utility window. The consuming
+editor supplies the options and applies the selected value to its own data.
+
+## Configuration inspectors
+
+Keep one `EditorUiInspector` per Inspector or authoring panel. Draw an ordinary
+ScriptableObject with `DrawSerialized`, passing optional groups of visible root
+property paths. Each field appears in its first matching group, and remaining
+fields appear in their original order. Unity's property drawers and serialized
+editing handle field values, mixed selections, and Undo. The optional
+`fieldLabel` callback supplies a `GUIContent` for project-specific labels and
+tooltips. Returning null uses the field's Unity label. Use the property only
+during the callback. The Inspector inherits the host's label width and wide
+mode. Embedded hosts can use `ResolveFieldLayout` with the actual column width
+to set Unity's field metrics within their own layout scope.
+
+`DrawSerialized` updates the passed `SerializedObject` and applies edits when it
+starts with a clean editing session. If edits are already pending, the method
+draws against the existing data and keeps the edits staged. The return value
+reports whether this call applied a change. Use `DrawSerializedLayout` when the
+host controls when to update or apply the serialized data.
+
+```csharp
+using UnityEditor;
+using ZeroEngine.EditorUI;
+
+[CustomEditor(typeof(RewardConfig)), CanEditMultipleObjects]
+public sealed class RewardConfigEditor : Editor
+{
+    private readonly EditorUiInspector _inspector = new();
+
+    private static readonly EditorUiInspectorGroup[] Groups =
+    {
+        new("identity", "Identity", new[] { "rewardId", "displayName" }),
+        new("weights", "Weights", new[] { "baseWeight", "bonusWeight" }),
+    };
+
+    public override void OnInspectorGUI()
+    {
+        _inspector.DrawSerialized(serializedObject, Groups, ungroupedTitle: "Other settings");
+    }
+}
+```
+
+Use `Section` with a stable key and a drawing callback for caller-owned fields,
+preview controls, or an existing property tree. Hosts can compose it with
+`EditorUiGUILayout.CompactHeader`, `Chip`, and `ValidationSummary`. The host
+controls its own data and serialization when using these composable blocks.

@@ -18,6 +18,7 @@ namespace ZeroEngine.EditorUI
         public static GUIStyle CompactHeader { get; private set; }
         public static GUIStyle ActionRow { get; private set; }
         public static GUIStyle Chip { get; private set; }
+        internal static GUIStyle InspectorFoldout { get; private set; }
 
         public static void EnsureCurrent()
         {
@@ -93,6 +94,14 @@ namespace ZeroEngine.EditorUI
                 padding = new RectOffset(6, 6, 1, 1),
                 fixedHeight = 18f
             };
+
+            InspectorFoldout = new GUIStyle(EditorStyles.foldout)
+            {
+                fontStyle = FontStyle.Bold,
+                fontSize = EditorUiTokens.SectionTitleSize
+            };
+            InspectorFoldout.normal.textColor = palette.Text;
+            InspectorFoldout.onNormal.textColor = palette.Text;
         }
 
         internal static bool RequiresRebuild(bool initialized, bool cachedProSkin, bool currentProSkin)
