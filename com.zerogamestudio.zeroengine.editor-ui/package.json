@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.editor-ui",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "displayName": "ZeroEngine Editor UI",
   "description": "Shared Editor-only visual language for ZeroEngine tools.",
   "unity": "6000.6",

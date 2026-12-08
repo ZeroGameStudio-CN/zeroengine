@@ -53,3 +53,12 @@ before drawing an item inside that tier. TryRedistributeTierWeights keeps the
 existing tier totals for a consumer that draws from a single combined pool.
 Projects own eligibility, content tags, random streams, player state and tuning.
 ZeroEngine.Core 2.2.2 or newer supplies the shared weighted draw and luck curve.
+
+### Content group bindings (2.5)
+
+BuildTagResolver indexes optional project bindings from stable group keys to
+catalog tag IDs. Use Resolve on committed choices and candidates before passing
+their tags to BuildTagSnapshot or RewardSelection. Direct tags also resolve
+when they predate the catalog. Tags resolve once per item, while the optional
+origin callback reports each distinct group and direct assignment for Inspector
+display. A null group in that callback identifies a direct assignment.
