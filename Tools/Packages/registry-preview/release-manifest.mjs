@@ -3044,7 +3044,40 @@ export default {
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
+    },
+    "com.zerogamestudio.zeroengine.festival": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.festival-0.1.0.tgz",
+          "bytes": 60536,
+          "sha256": "edce6614d098ab40853b5ba4dbd59bf11acaf561d779ef465e053abe12742eb7",
+          "sha512": "sha512-miIFoZ3gtbuHL9ImqPURgwnRTQGFIeUlGZcDcmt2UmzC39CePLl68UHeTlODBACir9JFV739gfvgiEnLz2N4Mw==",
+          "sourceCommit": "b68f5ae4464eda20a783b464a9051815743132b9",
+          "sourceTree": "9adbb0b6b2863a6509b9b60dd2f8de2d0f723133",
+          "matchedSourceFiles": 74,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b68f5ae4-518cfc4e54a8/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.festival-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Festival",
+        "description": "Game-independent festival calendar (Gregorian, built-in Chinese lunar table, Nth weekday), priority resolution, player preference, per-year claim ledger, on-demand prefab mount points, and non-destructive Editor/PlayMode preview.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-08T14:54:40Z"
+  "updatedAt": "2026-12-08T15:15:12Z"
 };
