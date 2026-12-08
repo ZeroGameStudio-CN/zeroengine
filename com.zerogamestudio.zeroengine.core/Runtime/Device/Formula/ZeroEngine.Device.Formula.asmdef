@@ -1,0 +1,14 @@
+{
+  "name": "ZeroEngine.Device.Formula",
+  "rootNamespace": "ZeroEngine.Device.Formula",
+  "references": ["ZeroEngine.Device", "ZeroEngine.Formula"],
+  "autoReferenced": true,
+  "defineConstraints": ["ZE_DEVICE_HAS_FORMULA"],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.formula",
+      "expression": "0.6.0",
+      "define": "ZE_DEVICE_HAS_FORMULA"
+    }
+  ]
+}

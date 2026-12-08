@@ -25,7 +25,7 @@ mixing in game-specific content.
 
 | Package | Purpose |
 | --- | --- |
-| `com.zerogamestudio.zeroengine.core` | Core helpers, logging, pooling, singleton patterns, and performance utilities. |
+| `com.zerogamestudio.zeroengine.core` | Core helpers, logging, pooling, singleton patterns, performance utilities, and device profiles. |
 | `com.zerogamestudio.zeroengine.data` | Data and stat systems for game configuration and runtime values. |
 | `com.zerogamestudio.zeroengine.data-toolkit` | Editor tooling for browsing, inspecting, and validating project data assets. |
 | `com.zerogamestudio.zeroengine.gameplay` | Reusable gameplay mechanics and trigger helpers. |
