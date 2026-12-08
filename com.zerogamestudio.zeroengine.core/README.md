@@ -3,7 +3,7 @@
 ZeroEngine 框架的核心基础设施包。
 
 ## 版本
-- **整合候选版本**: 2.2.2（尚未发布）
+- **整合候选版本**: 2.3.0（尚未发布）
 - **最小 Unity**: 6000.6+
 - **基础依赖**: uGUI 和 UI 引擎模块；现有 `UIUtils` 与 `DOTweenAdapter` 的 Canvas／EventSystem 合同直接使用这些类型。Core 单独安装同样声明它们。
 
@@ -41,6 +41,13 @@ ZeroEngine 框架的核心基础设施包。
 - `PooledList<T>` - IDisposable List 包装器
 - `PooledDictionary<K,V>` - IDisposable Dictionary 包装器
 - `FormattedValueCache` - 格式化值缓存
+
+### Device (设备能力)
+- `UnityDeviceCapabilities` - 采集 Unity 报告的平台、CPU、GPU、内存和图形能力。
+- `DevicePerformanceProfile` - 使用各项目配置的匹配规则、权重和档位评估设备。
+- `ZeroEngine.Device.Formula` - 安装 Formula 时可用的设备评分提供器。
+
+[配置与接入示例](Runtime/Device/README.md)
 
 ## 快速使用
 

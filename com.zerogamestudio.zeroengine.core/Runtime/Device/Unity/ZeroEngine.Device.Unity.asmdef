@@ -1,0 +1,6 @@
+{
+  "name": "ZeroEngine.Device.Unity",
+  "rootNamespace": "ZeroEngine.Device.Unity",
+  "references": ["ZeroEngine.Device"],
+  "autoReferenced": true
+}

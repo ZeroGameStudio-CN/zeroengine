@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.Device",
+  "rootNamespace": "ZeroEngine.Device",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}
