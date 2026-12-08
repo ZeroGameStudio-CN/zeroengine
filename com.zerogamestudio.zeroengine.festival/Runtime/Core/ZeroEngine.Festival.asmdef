@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.Festival",
+  "rootNamespace": "ZeroEngine.Festival",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}

@@ -1,0 +1,9 @@
+{
+  "name": "ZeroEngine.Festival.Unity",
+  "rootNamespace": "ZeroEngine.Festival.Unity",
+  "references": [
+    "ZeroEngine.Festival"
+  ],
+  "autoReferenced": true,
+  "noEngineReferences": false
+}

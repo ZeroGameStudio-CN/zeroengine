@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "moduleId": "com.zerogamestudio.zeroengine.festival",
+  "displayName": "节日氛围",
+  "description": "通用节日日历排期、EditMode/PlayMode 无损实时预览、以及当前场景/Prefab 挂点巡检。",
+  "order": 85,
+  "scope": "universal",
+  "documentationPath": "README.md",
+  "entries": [],
+  "panels": [
+    {
+      "id": "festival-studio",
+      "displayName": "节日氛围与预览",
+      "description": "在 EditMode（Prefab/场景）与 PlayMode 中无损切换节日或模拟日期，查看全年公历/农历排期与冲突，并巡检挂点配置。",
+      "usage": "EditMode 预览生成的临时装饰均标为 DontSave，保存场景/Prefab 前自动先还原再落盘，绝不污染原资源；PlayMode 下支持不重启实时热切。",
+      "section": "内容与表现",
+      "providerId": "zeroengine.festival",
+      "order": 20,
+      "safety": "read-only",
+      "availability": "always"
+    }
+  ]
+}

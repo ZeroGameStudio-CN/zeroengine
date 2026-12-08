@@ -1,0 +1,30 @@
+{
+  "name": "com.zerogamestudio.zeroengine.festival",
+  "version": "0.1.0",
+  "displayName": "ZeroEngine Festival",
+  "description": "Game-independent festival calendar (Gregorian, built-in Chinese lunar table, Nth weekday), priority resolution, player preference, per-year claim ledger, on-demand prefab mount points, and non-destructive Editor/PlayMode preview.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "festival",
+    "holiday",
+    "calendar",
+    "lunar",
+    "preview",
+    "dashboard"
+  ],
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.festival"
+  }
+}

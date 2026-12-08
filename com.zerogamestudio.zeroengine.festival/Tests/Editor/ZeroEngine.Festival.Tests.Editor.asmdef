@@ -1,0 +1,22 @@
+{
+  "name": "ZeroEngine.Festival.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Festival.Tests",
+  "references": [
+    "ZeroEngine.Festival",
+    "ZeroEngine.Festival.Unity",
+    "ZeroEngine.Festival.Editor",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ]
+}
