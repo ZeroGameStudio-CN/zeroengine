@@ -190,6 +190,64 @@ namespace ZeroEngine.AI.Tests
             Assert.That(host.Events, Is.EqualTo(new[] { "enter failed", "cleanup failed", "enter next", "settle next" }));
         }
 
+        [TestCase(NestedTransitionMode.DeferLatest, false)]
+        [TestCase(NestedTransitionMode.DeferLatest, true)]
+        [TestCase(NestedTransitionMode.Immediate, false)]
+        [TestCase(NestedTransitionMode.Immediate, true)]
+        public void FailedCleanupScopeAllowsSubsequentEntries(NestedTransitionMode mode, bool cleanupThrows)
+        {
+            var host = new Host();
+            var pump = new StateTransitionPump<TestState>(host, mode);
+            var idle = new TestState("idle");
+            var failed = new TestState("failed");
+            var next = new TestState("next");
+            var entryError = new InvalidOperationException("entry");
+            var cleanupError = new InvalidOperationException("cleanup");
+            pump.ChangeState(idle);
+            host.Entering = (state, _) => { if (state == failed) throw entryError; };
+            host.Cleaning = state =>
+            {
+                Assert.That(state, Is.SameAs(failed));
+                Assert.That(pump.ChangeState(next).Status, Is.EqualTo(StateTransitionStatus.Blocked));
+                if (cleanupThrows) throw cleanupError;
+            };
+
+            if (cleanupThrows)
+            {
+                var exception = Assert.Throws<AggregateException>(() => pump.ChangeState(failed));
+                CollectionAssert.AreEqual(new[] { entryError, cleanupError }, exception.InnerExceptions);
+            }
+            else
+                Assert.That(Assert.Throws<InvalidOperationException>(() => pump.ChangeState(failed)), Is.SameAs(entryError));
+
+            Assert.That(pump.CurrentState, Is.Null);
+            Assert.That(pump.IsEnteringCurrentState, Is.False);
+            Assert.That(pump.ChangeState(idle).EnteredExecutionId, Is.EqualTo(3));
+            Assert.That(pump.ChangeState(next).EnteredExecutionId, Is.EqualTo(4));
+            Assert.That(pump.CurrentState, Is.SameAs(next));
+        }
+
+        [Test]
+        public void ImmediateRecoveryInsideAnOuterEntryKeepsTheNestedSuccessor()
+        {
+            var host = new Host();
+            var pump = new StateTransitionPump<TestState>(host, NestedTransitionMode.Immediate);
+            var outer = new TestState("outer");
+            var failed = new TestState("failed");
+            var successor = new TestState("successor");
+            host.Entering = (state, _) =>
+            {
+                if (state == failed) throw new InvalidOperationException("nested entry");
+                if (state != outer) return;
+                Assert.Throws<InvalidOperationException>(() => pump.ChangeState(failed));
+                Assert.That(pump.ChangeState(successor).EnteredExecutionId, Is.EqualTo(3));
+            };
+
+            var result = pump.ChangeState(outer);
+            Assert.That(result.CurrentExecutionId, Is.EqualTo(3));
+            Assert.That(pump.CurrentState, Is.SameAs(successor));
+        }
+
         [Test]
         public void ImmediateNestedRequestsPreserveCallOrderAndTheSurvivingExecution()
         {

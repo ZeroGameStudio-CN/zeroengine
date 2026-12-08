@@ -118,3 +118,4 @@ var force = (float)fsm.GetBlackboardValue("JumpForce");
 请求可携带入态回调，用真实执行 ID 确认本次请求的归属。稳定回调触发的后续请求仍受同一轮切换上限约束。进入失败时释放当前状态身份，由实现 `IStateTransitionEntryFailureHost<TState>` 的宿主清理已开始进入的资源。
 
 进入和退出同步执行。默认的 `NestedTransitionMode.DeferLatest` 在生命周期回调结束后处理末次请求。需要维持同步调用栈的既有宿主可选择 `Immediate`，此时嵌套请求在调用方继续执行前完成。两种模式都共享同一轮 64 次切换上限。合法的同态重入也产生新执行 ID，回执分别记录本次请求的执行 ID 和返回时仍在运行的执行 ID。
+入态失败清理期间会拒绝重入。清理结束后，两种嵌套模式都可在同一实例上再次切换，后续成功的入态继续分配新的执行 ID。
