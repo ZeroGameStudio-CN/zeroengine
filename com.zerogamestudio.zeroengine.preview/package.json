@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.preview",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "displayName": "ZeroEngine Preview",
   "description": "Default-off declarative feature gates, adapter-driven development previews, asset isolation audits and explicit adoption plans.",
   "unity": "6000.6",
