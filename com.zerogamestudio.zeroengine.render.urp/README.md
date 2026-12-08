@@ -149,7 +149,8 @@ material values, never a game-specific include or setting. Blood surface opacity
 mode is the default. Install this package and the render package from the same
 tested commit. Local file paths are verification-only pins.
 
-Use `UrpVisualPalette.AdapterName` when binding the standard Unity Sprite,
+Version `0.4.7` depends on `ZeroEngine.Render` `0.7.0` for `VisualPaletteMaterials`,
+additive palette capability, and blood dissolve tags. Use `UrpVisualPalette.AdapterName` when binding the standard Unity Sprite,
 URP 2D Sprite, and URP Lit and Particle shaders through `VisualPaletteMaterials`.
 The packaged ink shaders retain the source passes and convert additive light
 to coverage in ink mode. Consumers can provide additional adapter names for
