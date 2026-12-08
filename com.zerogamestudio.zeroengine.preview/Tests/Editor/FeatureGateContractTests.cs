@@ -297,6 +297,12 @@ namespace ZeroEngine.Preview.Tests
             Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.DisabledByDefault).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { darkId }));
             Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.Released).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { relId }));
             Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.SessionActive).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { relId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.All, "inv-dev").Select(e => e.Definition.Id), Is.EquivalentTo(new[] { devId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.ClosedInProduction, "Development/inv-dev").Select(e => e.Definition.Id), Is.EquivalentTo(new[] { devId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.All, "legacy").Select(e => e.Definition.Id), Is.EquivalentTo(new[] { "legacy-preview" }));
+            Assert.That(FeatureGateInventory.ShortModeLabel(PreviewMode.Toggle), Is.EqualTo("旧开关"));
+            Assert.That(FeatureGateInventory.ShortModeLabel(PreviewMode.Selection), Is.EqualTo("旧候选"));
+            Assert.That(FeatureGateInventory.ShortModeLabel(PreviewMode.Information), Is.EqualTo("专用入口"));
 
             Assert.That(FeatureGateInventory.FormatEntryLabel(registrations[0]), Does.StartWith("[关·开发中] Dev Gate"));
             Assert.That(FeatureGateInventory.FormatEntryLabel(legacyEntry), Is.EqualTo("Legacy Preview"));

@@ -156,30 +156,81 @@ namespace ZeroEngine.Preview
             IEnumerable<PreviewRegistration> registrations,
             FeatureGateFilterMode mode)
         {
-            var items = (registrations ?? Array.Empty<PreviewRegistration>()).Where(r => r != null);
-            if (mode == FeatureGateFilterMode.All)
-                return Array.AsReadOnly(items.ToArray());
+            return Filter(registrations, mode, null);
+        }
 
+        public static IReadOnlyList<PreviewRegistration> Filter(
+            IEnumerable<PreviewRegistration> registrations,
+            FeatureGateFilterMode mode,
+            string searchQuery)
+        {
+            var items = (registrations ?? Array.Empty<PreviewRegistration>()).Where(r => r != null);
+            string query = string.IsNullOrWhiteSpace(searchQuery) ? null : searchQuery.Trim();
             var filtered = new List<PreviewRegistration>();
+
             foreach (var entry in items)
             {
-                if (!FeatureGateRuntime.TryGet(entry.Definition.Id, out var gate))
+                bool hasGate = FeatureGateRuntime.TryGet(entry.Definition.Id, out var gate);
+                if (mode != FeatureGateFilterMode.All)
+                {
+                    if (!hasGate) continue;
+                    bool matchMode = mode switch
+                    {
+                        FeatureGateFilterMode.ClosedInProduction => !gate.ProductionEnabled,
+                        FeatureGateFilterMode.InDevelopment => gate.Stage == FeatureReleaseStage.InDevelopment,
+                        FeatureGateFilterMode.DisabledByDefault => gate.Stage == FeatureReleaseStage.DisabledByDefault,
+                        FeatureGateFilterMode.Released => gate.Stage == FeatureReleaseStage.Released,
+                        FeatureGateFilterMode.SessionActive => FeatureGateRuntime.IsEnabled(gate.Id),
+                        _ => true
+                    };
+                    if (!matchMode) continue;
+                }
+
+                if (query != null && !MatchesSearch(entry, hasGate ? gate : null, query))
                     continue;
 
-                bool match = mode switch
-                {
-                    FeatureGateFilterMode.ClosedInProduction => !gate.ProductionEnabled,
-                    FeatureGateFilterMode.InDevelopment => gate.Stage == FeatureReleaseStage.InDevelopment,
-                    FeatureGateFilterMode.DisabledByDefault => gate.Stage == FeatureReleaseStage.DisabledByDefault,
-                    FeatureGateFilterMode.Released => gate.Stage == FeatureReleaseStage.Released,
-                    FeatureGateFilterMode.SessionActive => FeatureGateRuntime.IsEnabled(gate.Id),
-                    _ => true
-                };
-                if (match) filtered.Add(entry);
+                filtered.Add(entry);
             }
 
             return Array.AsReadOnly(filtered.ToArray());
         }
+
+        private static bool MatchesSearch(PreviewRegistration entry, FeatureGateDescriptor gate, string query)
+        {
+            var def = entry.Definition;
+            if (ContainsIgnoreCase(def.Id, query)
+                || ContainsIgnoreCase(def.Title, query)
+                || ContainsIgnoreCase(def.Group, query)
+                || ContainsIgnoreCase(def.Rule, query)
+                || ContainsIgnoreCase(def.Entrance, query))
+            {
+                return true;
+            }
+
+            if (gate != null)
+            {
+                if (ContainsIgnoreCase(gate.StageLabel, query))
+                    return true;
+                foreach (string root in gate.DevelopmentAssetRoots)
+                {
+                    if (ContainsIgnoreCase(root, query))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ContainsIgnoreCase(string text, string query) =>
+            !string.IsNullOrEmpty(text) && text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        public static string ShortModeLabel(PreviewMode mode) => mode switch
+        {
+            PreviewMode.Toggle => "旧开关",
+            PreviewMode.Selection => "旧候选",
+            PreviewMode.Information => "专用入口",
+            _ => "预览"
+        };
 
         public static string ShortStageLabel(FeatureReleaseStage stage) => stage switch
         {
