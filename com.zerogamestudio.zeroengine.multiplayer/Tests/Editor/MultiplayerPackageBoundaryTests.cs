@@ -52,6 +52,35 @@ namespace ZeroEngine.Multiplayer.Tests
         }
 
         [Test]
+        public void RecoverySource_HasNoUnitySdkOrConsumerDependency()
+        {
+            string recoveryRoot = Path.Combine(PackageRoot, "Runtime", "Recovery");
+            string[] runtimeFiles = Directory.GetFiles(
+                recoveryRoot,
+                "*.cs",
+                SearchOption.AllDirectories);
+            Assert.That(runtimeFiles, Is.Not.Empty);
+
+            string source = string.Join("\n", runtimeFiles.Select(File.ReadAllText));
+            Assert.That(source, Does.Not.Contain("UnityEngine"));
+            Assert.That(source, Does.Not.Contain("FishNet"));
+            Assert.That(source, Does.Not.Contain("Steamworks"));
+            Assert.That(source, Does.Not.Contain("Unity.Netcode"));
+            Assert.That(source, Does.Not.Contain("Unity.Services"));
+            Assert.That(source, Does.Not.Contain("POB"));
+            Assert.That(source, Does.Not.Contain("GalleryKeeper"));
+
+            string asmdef = File.ReadAllText(Path.Combine(
+                recoveryRoot,
+                "ZeroEngine.Multiplayer.Recovery.asmdef"));
+            Assert.That(asmdef, Does.Contain("ZeroEngine.Multiplayer.Core"));
+            Assert.That(asmdef, Does.Contain("ZeroEngine.Multiplayer.Replication"));
+            Assert.That(asmdef, Does.Not.Contain("FishNet"));
+            Assert.That(asmdef, Does.Not.Contain("Steam"));
+            Assert.That(asmdef, Does.Contain("\"noEngineReferences\": true"));
+        }
+
+        [Test]
         public void UnityConfiguration_IsInDedicatedAssembly()
         {
             string configurationRoot = Path.Combine(PackageRoot, "Runtime", "Configuration");

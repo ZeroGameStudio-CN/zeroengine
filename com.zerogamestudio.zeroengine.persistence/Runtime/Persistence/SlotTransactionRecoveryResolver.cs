@@ -1,4 +1,5 @@
 using System;
+using ZeroEngine.Persistence.Core;
 
 namespace ZeroEngine.Persistence
 {
@@ -12,125 +13,31 @@ namespace ZeroEngine.Persistence
                 throw new ArgumentNullException(nameof(evidence));
 
             SlotTransactionJournal journal = evidence.Journal;
-            if (journal == null)
+            SlotRecoveryStage stage = SlotRecoveryStage.NoJournal;
+            if (journal != null)
             {
-                if (!evidence.LiveValid)
-                    return Protect("The canonical slot is unreadable even though no transaction is pending.");
-
-                return evidence.HasUnjournaledArtifacts
-                    ? Protect("Transaction artifacts exist without a readable journal.")
-                    : new SlotRecoveryDecision
-                    {
-                        Action = SlotRecoveryAction.AcceptLive,
-                        Reason = "No transaction is pending."
-                    };
+                stage = journal.JournalSchemaVersion == 1 && (int)journal.State >= 0
+                    ? (SlotRecoveryStage)(int)journal.State
+                    : SlotRecoveryStage.Invalid;
             }
 
-            bool liveIsBase = Same(evidence.LiveSha256, journal.BaseLiveSha256);
-            bool liveIsCandidate = Same(evidence.LiveSha256, journal.CandidateSha256);
-            bool candidateMatches = Same(evidence.CandidateSha256, journal.CandidateSha256);
-            bool rollbackIsBase = Same(evidence.RollbackSha256, journal.BaseLiveSha256);
+            bool liveIsBase = journal != null && Same(evidence.LiveSha256, journal.BaseLiveSha256);
+            bool liveIsCandidate = journal != null && Same(evidence.LiveSha256, journal.CandidateSha256);
+            bool candidateValidated = journal != null && evidence.CandidateValid && Same(evidence.CandidateSha256, journal.CandidateSha256);
+            bool rollbackValidated = journal != null && evidence.RollbackValid && Same(evidence.RollbackSha256, journal.BaseLiveSha256);
 
-            switch (journal.State)
-            {
-                case SlotTransactionState.Prepared:
-                case SlotTransactionState.CandidateWritten:
-                case SlotTransactionState.CandidateValidated:
-                    if (liveIsBase && evidence.LiveValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.AbortCandidateKeepLive,
-                            Reason = "Publishing never began; canonical live still matches the base digest."
-                        };
-                    }
-                    break;
-
-                case SlotTransactionState.Publishing:
-                    if (liveIsCandidate && evidence.LiveValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.FinalizePublishedLive,
-                            Reason = "The candidate is already the validated canonical live."
-                        };
-                    }
-
-                    if (liveIsBase && evidence.LiveValid && candidateMatches && evidence.CandidateValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.RetryCandidatePublish,
-                            Reason = "Live is unchanged and the validated candidate is available."
-                        };
-                    }
-
-                    if ((!evidence.LiveValid || liveIsBase) &&
-                        rollbackIsBase && evidence.RollbackValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.RestoreRollback,
-                            Reason = "Publishing was interrupted and the verified base rollback is available."
-                        };
-                    }
-                    break;
-
-                case SlotTransactionState.Committed:
-                case SlotTransactionState.Cleaned:
-                    if (liveIsCandidate && evidence.LiveValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.FinalizePublishedLive,
-                            Reason = "Committed live matches the journal candidate digest."
-                        };
-                    }
-
-                    if (journal.State == SlotTransactionState.Cleaned &&
-                        evidence.LiveValid &&
-                        (MatchesCompletedTransaction(evidence.LiveTransactionMarker, journal, options) ||
-                         SupersedesCompletedTransaction(evidence, options)))
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.RetireCompletedEvidence,
-                            Reason = "The readable canonical live retains or supersedes a completed transaction; archive obsolete evidence without rewriting live."
-                        };
-                    }
-
-                    if (!evidence.LiveValid && rollbackIsBase && evidence.RollbackValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.RestoreRollback,
-                            Reason = "Committed live failed validation; a verified rollback is available."
-                        };
-                    }
-                    break;
-
-                case SlotTransactionState.Aborted:
-                case SlotTransactionState.RolledBack:
-                    if (liveIsBase && evidence.LiveValid)
-                    {
-                        return new SlotRecoveryDecision
-                        {
-                            Action = SlotRecoveryAction.AcceptLive,
-                            Reason = "The terminated transaction preserved or restored its base live."
-                        };
-                    }
-                    break;
-            }
-
-            return Protect("Transaction evidence is ambiguous or digest validation failed.");
+            SlotRecoveryOutcome outcome = SlotRecoveryPolicy.Resolve(
+                stage: stage,
+                liveValid: evidence.LiveValid,
+                hasUnjournaledArtifacts: evidence.HasUnjournaledArtifacts,
+                liveIsBase: liveIsBase,
+                liveIsCandidate: liveIsCandidate,
+                candidateValidated: candidateValidated,
+                rollbackValidated: rollbackValidated,
+                canRetireCompletedEvidence: () => MatchesCompletedTransaction(evidence.LiveTransactionMarker, journal, options)
+                    || SupersedesCompletedTransaction(evidence, options));
+            return new SlotRecoveryDecision { Action = (SlotRecoveryAction)(int)outcome.Action, Reason = outcome.Reason };
         }
-
-        private static SlotRecoveryDecision Protect(string reason) =>
-            new SlotRecoveryDecision
-            {
-                Action = SlotRecoveryAction.ProtectReadOnly,
-                Reason = reason
-            };
 
         private static bool Same(string left, string right) =>
             !string.IsNullOrEmpty(left) && StringComparer.Ordinal.Equals(left, right);

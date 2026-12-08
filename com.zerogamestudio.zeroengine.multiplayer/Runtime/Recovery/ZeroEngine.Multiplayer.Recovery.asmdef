@@ -1,0 +1,14 @@
+{
+    "name": "ZeroEngine.Multiplayer.Recovery",
+    "rootNamespace": "ZeroEngine.Multiplayer.Recovery",
+    "references": ["ZeroEngine.Multiplayer.Core", "ZeroEngine.Multiplayer.Replication"],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}

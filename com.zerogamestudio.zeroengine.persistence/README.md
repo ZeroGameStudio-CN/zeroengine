@@ -3,18 +3,20 @@
 持久化系统包，包含后端无关的存档槽位编排、稳定参与者合同、原子文件提升和安全截图策略；旧 Save/Settings API 仍保留用于兼容。
 
 ## 版本
-- **整合候选版本**: 2.1.2（整合候选，尚未发布）
+- **整合候选版本**: 2.2.0（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
 - **依赖**: ZeroEngine.Core
-- **可选依赖**: Easy Save 3 (ES3)
+- **可选依赖**: Easy Save 3 (ES3) 由 `ZeroEngine.Persistence.ES3` 在 ES3 已启用时装配。`SaveManager` 继续通过 `ISaveProvider` 选择 ES3 或 JSON。
 
 ## 包含模块
 
 ### Save (存档系统)
 - `ZeroEngine.Persistence.SaveParticipantRegistry` - 按注册顺序捕获和恢复稳定 key 的参与者
 - `ZeroEngine.Persistence.SaveSlotPipeline<TMetadata>` - 注入 gate、metadata/screenshot provider 和 slot backend 的编排管线
+- `ZeroEngine.Persistence.Core.AtomicSnapshotFile.Publish` 在已有目录原子替换单份快照，适合经常更新的跨进程观测。`AtomicSlotJournalFile.Publish` 为事务日志创建目录并强制落盘，两者共用同一替换与临时文件清理实现。日志调用方可以传入已有的原子移动和替换函数，沿用自己的文件锁重试策略。
 - `ZeroEngine.Persistence.AtomicFilePromotion` - 多文件临时文件提升、失败回滚和成功清理
 - `ZeroEngine.Persistence.SlotTransactionCoordinator` - 单槽单主档日志化事务写入、WriteThrough 落盘、写前陈旧并发检测与失败回滚
 - `ZeroEngine.Persistence.SlotTransactionRecovery` / `SlotTransactionRecoveryResolver` - 基于日志状态、流式 SHA-256 摘要与可读性校验的中断恢复决策及已完成证据归档
+- 直接调用恢复判定器和从磁盘启动恢复都只接受 v1 事务日志。遇到其他日志版本时会进入只读保护，即使主档、候选或回滚副本的摘要吻合。
 - `ZeroEngine.Persistence.SlotTransactionJournalStore` / `FileSlotTransactionStorage` - `.txn.journal.json` 状态机原子持久化、流式 SHA-256 与跨平台替换存储适配器
 - `ZeroEngine.Persistence.SlotWriteProtectionGate` - 线程安全单槽只读保护门控，直接实现 `ISaveSlotOperationGate`（拦截 `Save`/`Delete`，放行 `Load` 恢复）
 - `ZeroEngine.Persistence.ScreenshotFilePolicy` - 规范文件名、根目录、reparse/symlink 和 PNG/JPEG 尺寸/像素/长度校验
@@ -56,6 +58,10 @@ SaveSlotResult result = await pipeline.SaveAsync("slot-0", cancellationToken);
 `ISaveSlotBackend<TMetadata>` 负责序列化、临时文件可读回验和实际磁盘格式；
 ZE 管线只负责 capture、prepare-before-restore、稳定顺序 restore 以及结构化
 `Saved/Loaded/Deleted/Blocked/Failed/Cancelled` 结果。
+
+### 引擎无关的原子校验存储
+
+`ZeroEngine.Persistence.Core` 提供 `AtomicVerifiedFileStore<TPayload>`。项目提供编码和解码校验，存储负责同路径写入串行、暂存文件落盘读回与最后一份有效备份。主档损坏时可以原子发布已验证的新数据并保留备份，未知 schema 返回相应状态并保留磁盘现场。接入方可在写锁内比对所有者、修订和已提交回执。
 
 ### 单槽事务与中断恢复示例
 
@@ -149,3 +155,5 @@ The 2.1.2 consolidation candidate explicitly declares Unity's built-in
 JSON Serialize module (`com.unity.modules.jsonserialize`) for this package's
 direct `JsonUtility` calls. Consumers no longer need an unrelated installed
 package to supply that module. This candidate is not a published release.
+
+The Core journal writer publishes the existing encoded v1 slot journal bytes through a durable same-directory replacement. Consumer-specific validation and main-save publication remain in their existing transaction adapters.

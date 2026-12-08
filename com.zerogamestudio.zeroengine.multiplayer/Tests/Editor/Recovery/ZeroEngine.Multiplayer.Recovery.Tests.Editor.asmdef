@@ -1,0 +1,19 @@
+{
+    "name": "ZeroEngine.Multiplayer.Recovery.Tests.Editor",
+    "rootNamespace": "ZeroEngine.Multiplayer.Recovery.Tests",
+    "references": [
+        "ZeroEngine.Multiplayer.Core",
+        "ZeroEngine.Multiplayer.Recovery",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": ["Editor"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": ["nunit.framework.dll"],
+    "autoReferenced": false,
+    "defineConstraints": ["UNITY_INCLUDE_TESTS"],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

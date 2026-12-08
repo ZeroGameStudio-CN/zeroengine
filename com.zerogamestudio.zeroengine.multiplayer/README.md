@@ -30,8 +30,11 @@ This package is the preferred foundation for new ZeroEngine multiplayer work. Th
 | `ZeroEngine.Multiplayer.Configuration` | Unity `MultiplayerSessionConfig` asset | Core + Unity |
 | `ZeroEngine.Multiplayer.Local` | LocalDirect development room service and launch descriptor | Core only |
 | `ZeroEngine.Multiplayer.Presentation` | Read-only UI state projection | Core only |
+| `ZeroEngine.Multiplayer.Recovery` | Active-player and transition gates, reconnect tickets, snapshot transfer and idempotent receipt recovery | Core and Replication |
 | `ZeroEngine.Multiplayer.FishNet` | FishNet connection and identity bridge | Enabled only when the supported FishNet package is present |
 | `ZeroEngine.Multiplayer.Steam` | Steam runtime ownership, lobby, and invitation adapter | Enabled for desktop standalone targets when the supported Steamworks.NET SDK is present |
+
+`IdempotentReceiptLedger<TReceipt>` tracks pending, applied and acknowledged deliveries. The consumer validates the payload and supplies its stable ID, fingerprint and equality rule. After committing the reward, mark it applied. Use `CopyState` to save all three collections from one point in time and `Restore` to validate the complete snapshot before replacing live state.
 
 Game-specific authority, entity replication, save/checkpoint state, content manifests, and UI remain in each consumer's `IMultiplayerGameAdapter`. The package does not claim to synchronize arbitrary gameplay automatically.
 

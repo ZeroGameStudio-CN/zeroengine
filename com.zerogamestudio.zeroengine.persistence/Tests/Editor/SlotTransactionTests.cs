@@ -215,6 +215,42 @@ namespace ZeroEngine.Persistence.Tests
             CollectionAssert.AreEqual(baseBytes, File.ReadAllBytes(livePath));
         }
 
+        [TestCase(SlotTransactionState.Prepared, true, false, SlotRecoveryAction.AbortCandidateKeepLive)]
+        [TestCase(SlotTransactionState.Publishing, true, false, SlotRecoveryAction.RetryCandidatePublish)]
+        [TestCase(SlotTransactionState.Committed, true, true, SlotRecoveryAction.FinalizePublishedLive)]
+        [TestCase(SlotTransactionState.Publishing, false, false, SlotRecoveryAction.RestoreRollback)]
+        [TestCase(SlotTransactionState.RolledBack, true, false, SlotRecoveryAction.AcceptLive)]
+        public void RecoveryResolver_ProtectsAnUnrecognizedJournalEvenWhenItsHashesMatch(
+            SlotTransactionState state, bool liveValid, bool candidateIsLive, SlotRecoveryAction expectedV1)
+        {
+            string baseHash = new string('a', 64);
+            string candidateHash = new string('b', 64);
+            var evidence = new SlotRecoveryEvidence
+            {
+                Journal = new SlotTransactionJournal
+                {
+                    JournalSchemaVersion = 1,
+                    State = state,
+                    BaseLiveSha256 = baseHash,
+                    CandidateSha256 = candidateHash
+                },
+                LiveSha256 = candidateIsLive ? candidateHash : baseHash,
+                CandidateSha256 = candidateHash,
+                RollbackSha256 = baseHash,
+                LiveValid = liveValid,
+                CandidateValid = true,
+                RollbackValid = true
+            };
+
+            Assert.That(SlotTransactionRecoveryResolver.Resolve(evidence).Action, Is.EqualTo(expectedV1));
+            foreach (int version in new[] { 0, 2 })
+            {
+                evidence.Journal.JournalSchemaVersion = version;
+                Assert.That(SlotTransactionRecoveryResolver.Resolve(evidence).Action,
+                    Is.EqualTo(SlotRecoveryAction.ProtectReadOnly), $"Journal version {version}, state {state}");
+            }
+        }
+
         [Test]
         public void Recovery_PublishingStateWithPublishedLive_FinalizesToCleaned_AndRepeatedRecoveryIsIdempotent()
         {
