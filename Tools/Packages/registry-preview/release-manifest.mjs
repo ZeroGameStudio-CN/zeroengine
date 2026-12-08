@@ -251,13 +251,31 @@ export default {
           "signingOrganizationId": "16767998560366",
           "dependencies": {
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2b493837-e541ceb59c3c/"
+        },
+        "0.2.5": {
+          "asset": "com.zerogamestudio.zeroengine.ai-support-0.2.5.tgz",
+          "bytes": 30081,
+          "sha256": "82993304897eac6085e53535919ed89008819bd191b9d5f87edf8bc620f4e7f8",
+          "sha512": "sha512-XuCb6hl6B5S+W4ktCb9cN4K8TFishDqDzCPErQLmMs6tMFT7bqFdzWFwk1idoeGrOPs+cygHQ3PW6Z9UI1I/TA==",
+          "sourceCommit": "41b55f80b508688ef8bd6b27fbe3e397b70ef61d",
+          "sourceTree": "22a447ab2325eaa2133a8483f06d8ea443dd2d65",
+          "matchedSourceFiles": 15,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2b493837-e541ceb59c3c/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-41b55f80-9c917bdc70f7/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ai-support-registry.json",
       "tags": {
-        "latest": "0.2.4"
+        "latest": "0.2.5"
       },
       "summary": {
         "displayName": "ZeroEngine Agent",
@@ -2141,17 +2159,35 @@ export default {
           "signingOrganizationId": "16767998560366",
           "dependencies": {
             "com.zerogamestudio.zeroengine.editor-ui": "1.5.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-linked-d194ba36-20261118/"
+        },
+        "0.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.preview-0.2.0.tgz",
+          "bytes": 31357,
+          "sha256": "1a2b07053feccab74ee709ea6b6161ba20bce753e1e35839824d0efd2a6f57bd",
+          "sha512": "sha512-N4Ga5BUirRXjyPfPpah+4TdAwNHAg7F/MLbKWg4kqqixoMWnqB3fl0JO4lnboZZp1OFqNoZH0+60Qb0tjKSR5A==",
+          "sourceCommit": "41b55f80b508688ef8bd6b27fbe3e397b70ef61d",
+          "sourceTree": "f30556cf54a64719f48b29b9c3a09ddb5ac05818",
+          "matchedSourceFiles": 44,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "1.5.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-linked-d194ba36-20261118/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-41b55f80-9c917bdc70f7/",
       "metadataAsset": "com.zerogamestudio.zeroengine.preview-registry.json",
       "tags": {
-        "latest": "0.1.1"
+        "latest": "0.2.0"
       },
       "summary": {
         "displayName": "ZeroEngine Preview",
-        "description": "Adapter-driven development previews, session isolation and explicit adoption plans.",
+        "description": "Default-off declarative feature gates, adapter-driven development previews, asset isolation audits and explicit adoption plans.",
         "unity": "6000.6"
       }
     },
@@ -2602,5 +2638,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-07T03:29:30Z"
+  "updatedAt": "2026-12-08T04:38:02Z"
 };
