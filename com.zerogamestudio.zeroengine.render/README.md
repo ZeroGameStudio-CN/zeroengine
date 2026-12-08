@@ -95,6 +95,14 @@ apply damage, freeze controls, stats or save settings. Pipeline shaders are
 supplied by `BodyVisualResources`. The URP package provides ready-made resources.
 Authoring presets and game-specific lifetime/loading adapters remain consumers.
 
+Use `VisualPalette.Remap` for colours calculated in C# and `VisualPalette.hlsl`
+for shader colours. `VisualPaletteMaterials` caches ink variants per authored
+material and binds them to consumer-selected renderers and particle trails.
+Call `SetInk` with the shader-space colour, apply the binding on palette changes,
+and restore it on disable. Clearing the cache restores live renderers and
+invalidates old bindings so pooled effects can bind again in the next session.
+The consumer owns the setting and decides which renderers participate.
+
 `BodyVisualSampler.ReadSprite` samples the cropped sprite texture with its atlas
 UVs. It preserves row-major output and the original triangle order where
 triangles overlap. The generic overload converts each retained sample in that
@@ -131,6 +139,8 @@ Zero feather retains an explicit hard edge. The field owns no weather clock or s
 After replacing a renderer material recipe, call `SurfaceWeatherMaterialSources.NotifyRendererMaterialsChanged(renderer)`. Active adapters can immediately rebind renderers they already track. This notification does not discover new objects or mutate materials by itself. Resolve borrowed weather materials before retaining an authored source; never retain a temporary weather instance as another owner's restoration source.
 
 The consolidated baseline retains the POB-consumed blood views, surfaces, residue and upload coordination, body-bounds cache and renderer-opacity bindings from `8b06c811`. Existing `ZeroEngine.Render` APIs and asset GUIDs are preserved.
+BloodSurface reads the authored `_Fade` value only for source shaders explicitly selected by the effect material's `BloodDissolveSource` or `BloodDissolveSourceAlt` override tags. Set those tags before binding a surface. Per-material property blocks take precedence over the renderer block and shared material.
+Spatial impact and death strands share a stepped taper with strand-local shading. Settled puddle meshes carry a darker pixel edge and irregular interior shading through vertex colors.
 Audio, Particle System, Physics and Physics 2D are declared built-in dependencies. Blood collision queries and removal of borrowed spray colliders/audio must also compile in a clean consumer without unrelated gameplay packages.
 
 ## Caller-clocked surface attachments

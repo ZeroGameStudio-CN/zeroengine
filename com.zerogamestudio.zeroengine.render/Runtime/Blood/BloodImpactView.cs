@@ -401,7 +401,7 @@ namespace ZeroEngine.Render
         {
             float life=IsDeath?.48f:hitStyle==BloodImpactStyle.Viscous?.52f:hitStyle==BloodImpactStyle.Spatial?.38f:.3f;
             if(elapsed>=life)return;
-            const int sections=6,sides=4;
+            const int sections=BloodVisualResources.StrandSections,sides=4;
             int nodes=IsDeath?6:HitNodesPerJet;
             for(int i=0;i+1<count;i++)
             {
@@ -416,18 +416,21 @@ namespace ZeroEngine.Render
                 float neck=Mathf.Pow(1f-elapsed/life,.65f);
                 float width=Mathf.Min(IsDeath?.08f:.06f,Mathf.Min(a.Radius,b.Radius)*.9f)*neck*a.ThreadWidth;
                 if(width<.007f)continue;
-                width=Mathf.Max(width,Mathf.Max(pixel.x,pixel.y)*(IsDeath?.8f:hitStyle==BloodImpactStyle.Viscous?.65f:.45f));
+                float pixelRadius=Mathf.Max(pixel.x,pixel.y)*(IsDeath?.8f:hitStyle==BloodImpactStyle.Viscous?.65f:.45f);
+                width=Mathf.Max(width,pixelRadius);
                 int first=vertices.Count;
                 for(int section=0;section<=sections;section++)
                 {
                     float t=section/(float)sections;
                     var center=Vector3.Lerp(a.Position,b.Position,t)+Vector3.down*Mathf.Sin(t*Mathf.PI)*(distance*.13f+elapsed*.04f);
-                    float radius=width*(.7f+.3f*Mathf.Abs(Mathf.Cos(t*Mathf.PI)));
+                    BloodVisualResources.GetStrandProfile(section,a.Variant,out float profileWidth,out float shade);
+                    float radius=Mathf.Max(pixelRadius*.7f,width*profileWidth);
+                    var color=new Color(shade,shade,shade,1f);
                     for(int s=0;s<sides;s++)
                     {
                         float angle=s*Mathf.PI*2f/sides;
                         vertices.Add(center+side*Mathf.Cos(angle)*radius+normal*Mathf.Sin(angle)*radius*.15f);
-                        colors.Add(Color.white);
+                        colors.Add(color);
                     }
                     if(section==0)continue;
                     int ring=first+section*sides,previous=ring-sides;
