@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.preview",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "displayName": "ZeroEngine Preview",
-  "description": "Adapter-driven development previews, session isolation and explicit adoption plans.",
+  "description": "Default-off declarative feature gates, adapter-driven development previews, asset isolation audits and explicit adoption plans.",
   "unity": "6000.6",
   "dependencies": {
     "com.zerogamestudio.zeroengine.editor-ui": "1.5.0"

@@ -19,6 +19,11 @@ namespace ZeroEngine.Preview
             bool before=IsEnabled;sessionOverride=enabled;
             if(before!=IsEnabled)Notify();
         }
+        internal void ClearOverride()
+        {
+            bool before=IsEnabled;sessionOverride=null;
+            if(before!=IsEnabled)Notify();
+        }
         private void Notify()
         {
             if(Changed==null)return;
@@ -42,6 +47,12 @@ namespace ZeroEngine.Preview
             else if(value.ProductionEnabled!=productionEnabled)throw new InvalidOperationException("Conflicting production default for preview ID: "+id);
             return value;
         }
+        internal static bool TryGetFeature(string id,out PreviewFeature feature)
+        {
+            if(string.IsNullOrEmpty(id)){feature=null;return false;}
+            return features.TryGetValue(id,out feature);
+        }
+        internal static void RemoveForTests(string id){if(!string.IsNullOrEmpty(id))features.Remove(id);}
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetSession(){foreach(var feature in features.Values)feature.Reset();}
     }

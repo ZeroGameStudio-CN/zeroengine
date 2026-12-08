@@ -37,6 +37,12 @@ namespace ZeroEngine.Preview.Editor
             if(next!=selected){selected=next;choice=0;selectionId=null;message=null;plan=null;}
             var entry=entries[selected];var definition=entry.Definition;
             EditorGUILayout.LabelField(definition.Rule,EditorStyles.wordWrappedMiniLabel);
+            if(FeatureGateRuntime.TryGet(definition.Id,out var gate))
+            {
+                EditorGUILayout.LabelField("发布阶段："+gate.StageLabel,EditorStyles.wordWrappedMiniLabel);
+                if(gate.DevelopmentAssetRoots.Count>0)
+                    EditorGUILayout.LabelField("开发隔离目录："+string.Join(", ",gate.DevelopmentAssetRoots),EditorStyles.wordWrappedMiniLabel);
+            }
             using(EditorUiGUILayout.Section("当前状态"))
             {
                 EditorGUILayout.LabelField(entry.Adapter.ReadStatus(),EditorStyles.wordWrappedLabel);

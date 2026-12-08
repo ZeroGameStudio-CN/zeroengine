@@ -150,6 +150,19 @@ class SynchronizationTests(unittest.TestCase):
         self.assertEqual("keep", (target / "personal-notes.md").read_text(encoding="utf-8"))
         self.assertEqual([], self.prepare()["changed"])
 
+    def test_feature_gate_and_staged_delivery_guidance_is_synced(self):
+        target = self.installed()
+        skill_text = (target / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("default-off feature gates", skill_text)
+        self.assertIn("默认关闭功能开关", skill_text)
+        self.assertIn("references/feature-gates-and-staged-delivery.md", skill_text)
+        ref_path = target / "references/feature-gates-and-staged-delivery.md"
+        self.assertTrue(ref_path.is_file())
+        ref_text = ref_path.read_text(encoding="utf-8")
+        self.assertIn("FeatureReleaseStage.InDevelopment", ref_text)
+        self.assertIn("FeatureGateBuildGuard", ref_text)
+        self.assertIn("FeatureGateRuntime.IsEnabled", ref_text)
+
     def test_remove_preserves_local_additions_and_project_packages(self):
         target = self.installed()
         extra = target / "personal-notes.md"

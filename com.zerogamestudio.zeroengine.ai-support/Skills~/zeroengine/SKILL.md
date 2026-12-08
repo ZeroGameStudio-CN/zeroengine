@@ -1,6 +1,6 @@
 ---
 name: zeroengine
-description: Use installed ZeroEngine modules and manage their UPM installation, upgrades, removal and project guidance, including ZE Console.
+description: Use in ZeroEngine Unity projects when developing new features, prototypes, or major reworks (default-off feature gates, preview isolation, staged /main commits / 默认关闭功能开关、开发预览、资源隔离与阶段小步提交), using installed ZE modules/Console, or managing ZE UPM packages and guidance.
 ---
 
 # ZE Agent
@@ -11,6 +11,29 @@ Packages view, or in `Packages/` and `Library/PackageCache/` after package
 resolution. The checked-in guidance is readable on a fresh checkout.
 Default to ZE Console for new Unity projects. For existing projects, follow
 their documented entry and commands. See [the Console contract](references/console.md).
+
+## Feature Gates & Staged Mainline Delivery (Default-Off)
+
+For any new feature, system, prototype or major rework in a ZeroEngine project,
+follow [the Feature Gate & Staged Delivery contract](references/feature-gates-and-staged-delivery.md)
+by default without waiting to be reminded:
+
+- **Default-Off first**: Gate every unreleased feature behind an independent
+  `ZeroEngine.Preview` declarative gate (`[FeatureGate]`, `IFeatureGateProvider`
+  or `FeatureGateAsset`, defaulting to `FeatureReleaseStage.InDevelopment`) inside
+  the feature's own file/folder so concurrent `/main` tasks never contend on a
+  shared switch registry. Use fail-closed `FeatureGateRuntime.IsEnabled(id)`.
+- **Isolate unreleased assets**: Keep unreleased scenes, prefabs and assets under
+  declared `DevelopmentAssetRoots` outside `Resources/`, enabled build scenes and
+  shipped Addressables; audit with `FeatureGateBuildGuard` / `FeatureGateIsolationAudit`.
+- **Commit small default-off slices frequently to `/main`**: Do not hoard large
+  uncommitted local drafts until full completion. Each compilable, tested,
+  default-off slice can land on `/main` (or via a clean verification-submission
+  slot) under lightweight compile + unit + default-off + review gates without
+  creating a formal release/acceptance card.
+- **Explicit promotion**: Flipping a gate to `Released`, wiring formal build
+  inputs and cleaning up temporary preview hooks require explicit user
+  confirmation, full verification and updated `DevelopmentContent` evidence.
 
 ## Packages
 
