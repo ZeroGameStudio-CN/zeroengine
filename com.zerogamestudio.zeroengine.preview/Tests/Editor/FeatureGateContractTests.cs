@@ -249,5 +249,84 @@ namespace ZeroEngine.Preview.Tests
                     "Expected invalid root to fail: " + invalidRoot);
             }
         }
+
+        [Test]
+        public void InventorySummarizesClosedGatesFiltersByStageAndFormatsLabelsReadOnly()
+        {
+            string devId = UniqueId("inv-dev");
+            string darkId = UniqueId("inv-dark");
+            string relId = UniqueId("inv-rel");
+
+            var devGate = new FeatureGateDescriptor(
+                devId,
+                "Dev Gate",
+                FeatureReleaseStage.InDevelopment,
+                developmentAssetRoots: new[] { "Assets/Content/Development/inv-dev" });
+            var darkGate = new FeatureGateDescriptor(darkId, "Dark Gate", FeatureReleaseStage.DisabledByDefault);
+            var relGate = new FeatureGateDescriptor(relId, "Released Gate", FeatureReleaseStage.Released);
+
+            var legacyEntry = new PreviewRegistration(
+                new PreviewDefinition("legacy-preview", "Legacy Preview", "其他预览", "rule", "cmd", PreviewMode.Toggle),
+                new DelegatePreviewAdapter(status: () => "legacy-status", execute: (_, _) => Task.FromResult("legacy")));
+
+            var registrations = new[]
+            {
+                FeatureGateRuntime.CreateToggleRegistration(devGate),
+                FeatureGateRuntime.CreateToggleRegistration(darkGate),
+                FeatureGateRuntime.CreateToggleRegistration(relGate),
+                legacyEntry
+            };
+
+            using var controller = new PreviewController(registrations, () => new PreviewContext(true, true));
+            var before = controller.SummarizeFeatureGates();
+            Assert.That(before.TotalRegistrations, Is.EqualTo(4));
+            Assert.That(before.DeclaredGateCount, Is.EqualTo(3));
+            Assert.That(before.InDevelopmentCount, Is.EqualTo(1));
+            Assert.That(before.DisabledByDefaultCount, Is.EqualTo(1));
+            Assert.That(before.ClosedInProductionCount, Is.EqualTo(2));
+            Assert.That(before.ReleasedCount, Is.EqualTo(1));
+            Assert.That(before.LegacyPreviewCount, Is.EqualTo(1));
+            Assert.That(before.SessionEnabledGateCount, Is.EqualTo(1)); // Released gate is enabled by default
+            Assert.That(before.ClosedInProductionGates.Select(g => g.Id), Is.EquivalentTo(new[] { devId, darkId }));
+            Assert.That(before.FormatHeadline(), Does.Contain("默认关闭的新功能：2 项（开发中 1 / 待发布关闭 1）"));
+            Assert.That(before.FormatClosedList(), Does.Contain(devId).And.Contain(darkId).And.Not.Contain(relId));
+
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.All).Count, Is.EqualTo(4));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.ClosedInProduction).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { devId, darkId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.InDevelopment).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { devId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.DisabledByDefault).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { darkId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.Released).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { relId }));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.SessionActive).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { relId }));
+
+            Assert.That(FeatureGateInventory.FormatEntryLabel(registrations[0]), Does.StartWith("[关·开发中] Dev Gate"));
+            Assert.That(FeatureGateInventory.FormatEntryLabel(legacyEntry), Is.EqualTo("Legacy Preview"));
+
+            string statusAll = controller.ExecuteAsync("status", "all").GetAwaiter().GetResult();
+            Assert.That(statusAll, Does.StartWith("默认关闭的新功能：2 项"));
+
+            controller.ExecuteAsync("on", devId).GetAwaiter().GetResult();
+            var afterOn = controller.SummarizeFeatureGates();
+            Assert.That(afterOn.ClosedInProductionCount, Is.EqualTo(2));
+            Assert.That(afterOn.SessionEnabledGateCount, Is.EqualTo(2));
+            Assert.That(FeatureGateInventory.FormatEntryLabel(registrations[0]), Does.StartWith("[开·开发中] Dev Gate"));
+            Assert.That(FeatureGateInventory.Filter(controller.Entries, FeatureGateFilterMode.SessionActive).Select(e => e.Definition.Id), Is.EquivalentTo(new[] { devId, relId }));
+        }
+
+        [Test]
+        public void InventoryHandlesLegacyOnlyControllerCleanly()
+        {
+            var legacy = new PreviewRegistration(
+                new PreviewDefinition("legacy-only", "Legacy Only", "其他预览", "rule", "cmd", PreviewMode.Information),
+                new DelegatePreviewAdapter(status: () => "info"));
+            using var controller = new PreviewController(new[] { legacy }, () => new PreviewContext(true, false));
+
+            var snapshot = controller.SummarizeFeatureGates();
+            Assert.That(snapshot.DeclaredGateCount, Is.Zero);
+            Assert.That(snapshot.ClosedInProductionCount, Is.Zero);
+            Assert.That(snapshot.LegacyPreviewCount, Is.EqualTo(1));
+            Assert.That(snapshot.FormatHeadline(), Does.Contain("声明式新功能门控：0 项"));
+            Assert.That(snapshot.FormatClosedList(), Does.Contain("没有处于默认关闭状态"));
+            Assert.That(controller.ExecuteAsync("status", "all").GetAwaiter().GetResult(), Does.StartWith("[legacy-only]"));
+        }
     }
 }

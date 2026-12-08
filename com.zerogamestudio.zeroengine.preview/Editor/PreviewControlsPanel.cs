@@ -11,6 +11,8 @@ namespace ZeroEngine.Preview.Editor
     {
         private readonly PreviewController controller;
         private int selected,choice;
+        private FeatureGateFilterMode filterMode;
+        private bool showClosedList;
         private string selectionId,message,plan,selectedGroupName;
         public PreviewControlsPanel(PreviewController controller):this(controller,null){}
         public PreviewControlsPanel(PreviewController controller,string initialGroup)
@@ -24,16 +26,77 @@ namespace ZeroEngine.Preview.Editor
         {
             if(controller.Entries.Count==0){EditorGUILayout.HelpBox("没有登记的预览。",MessageType.Info);return;}
             var all=controller.Entries;
-            var groups=all.Select(e=>e.Definition.Group??string.Empty).Distinct().ToArray();
-            int groupIndex=selectedGroupName==null?0:Array.IndexOf(groups,selectedGroupName)+1;
-            int nextGroupIndex=EditorGUILayout.Popup("预览分组",groupIndex,new[]{"全部分组"}.Concat(groups.Select(g=>string.IsNullOrEmpty(g)?"未分组":g)).ToArray());
+            var summary=controller.SummarizeFeatureGates();
+            using(EditorUiGUILayout.Section("功能门控总览"))
+            {
+                EditorGUILayout.LabelField(summary.FormatHeadline(),EditorStyles.wordWrappedLabel);
+                var filterLabels=new[]
+                {
+                    $"全部（含旧预览 {all.Count}）",
+                    $"仅默认关闭的新功能 ({summary.ClosedInProductionCount})",
+                    $"仅开发中 ({summary.InDevelopmentCount})",
+                    $"仅待发布默认关闭 ({summary.DisabledByDefaultCount})",
+                    $"仅已发布门控 ({summary.ReleasedCount})",
+                    $"仅本次已开启 ({summary.SessionEnabledGateCount})"
+                };
+                var nextFilter=(FeatureGateFilterMode)EditorGUILayout.Popup("状态筛选",(int)filterMode,filterLabels);
+                if(nextFilter!=filterMode)
+                {
+                    filterMode=nextFilter;
+                    if(filterMode!=FeatureGateFilterMode.All)selectedGroupName=null;
+                    selected=choice=0;selectionId=message=plan=null;
+                }
+                if(summary.ClosedInProductionCount>0)
+                {
+                    using(new EditorGUILayout.HorizontalScope())
+                    {
+                        showClosedList=EditorGUILayout.Foldout(showClosedList,$"展开默认关闭的新功能清单（{summary.ClosedInProductionCount}）",true);
+                        if(GUILayout.Button("复制未开放清单",GUILayout.Width(116)))
+                        {
+                            EditorGUIUtility.systemCopyBuffer=summary.FormatClosedList();
+                            message="已复制默认关闭的新功能清单。";
+                        }
+                    }
+                    if(showClosedList)
+                    {
+                        foreach(var closedGate in summary.ClosedInProductionGates)
+                        {
+                            using(new EditorGUILayout.HorizontalScope())
+                            {
+                                string state=FeatureGateRuntime.IsEnabled(closedGate.Id)?"开":"关";
+                                string rootInfo=closedGate.DevelopmentAssetRoots.Count>0?$"｜隔离目录 {closedGate.DevelopmentAssetRoots.Count} 个":string.Empty;
+                                EditorGUILayout.LabelField($"[{state}·{FeatureGateInventory.ShortStageLabel(closedGate.Stage)}] {closedGate.Title} ({closedGate.Id}){rootInfo}",EditorStyles.wordWrappedMiniLabel);
+                                if(GUILayout.Button("查看",GUILayout.Width(52)))
+                                {
+                                    filterMode=FeatureGateFilterMode.ClosedInProduction;
+                                    selectedGroupName=null;
+                                    var closedEntries=FeatureGateInventory.Filter(all,filterMode);
+                                    int idx=Enumerable.Range(0,closedEntries.Count).FirstOrDefault(i=>string.Equals(closedEntries[i].Definition.Id,closedGate.Id,StringComparison.OrdinalIgnoreCase));
+                                    selected=idx;choice=0;selectionId=null;message=null;plan=null;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            var filtered=FeatureGateInventory.Filter(all,filterMode);
+            if(filtered.Count==0)
+            {
+                EditorGUILayout.HelpBox("当前筛选条件下没有功能门控。",MessageType.Info);
+                if(!string.IsNullOrEmpty(message))EditorGUILayout.HelpBox(message,MessageType.Info);
+                return;
+            }
+            var groups=filtered.Select(e=>e.Definition.Group??string.Empty).Distinct().ToArray();
+            int rawGroupIndex=selectedGroupName==null?0:Array.IndexOf(groups,selectedGroupName)+1;
+            if(selectedGroupName!=null&&rawGroupIndex<=0){selectedGroupName=null;rawGroupIndex=0;}
+            int nextGroupIndex=EditorGUILayout.Popup("预览分组",rawGroupIndex,new[]{"全部分组"}.Concat(groups.Select(g=>string.IsNullOrEmpty(g)?"未分组":g)).ToArray());
             string nextGroup=nextGroupIndex==0?null:groups[nextGroupIndex-1];
             if(nextGroup!=selectedGroupName){selectedGroupName=nextGroup;selected=choice=0;selectionId=message=plan=null;}
-            var entries=all.Where(e=>selectedGroupName==null||e.Definition.Group==selectedGroupName).ToArray();
+            var entries=filtered.Where(e=>selectedGroupName==null||e.Definition.Group==selectedGroupName).ToArray();
             if(entries.Length==0){EditorGUILayout.HelpBox("当前分组没有预览功能。",MessageType.Info);return;}
             selected=Mathf.Clamp(selected,0,entries.Length-1);
-            EditorGUILayout.LabelField("分组仅组织预览；组内功能独立启停，归组不会改变正式开放状态。",EditorStyles.wordWrappedMiniLabel);
-            int next=EditorGUILayout.Popup("预览功能",selected,entries.Select(e=>e.Definition.Title).ToArray());
+            EditorGUILayout.LabelField("分组与筛选仅用于查看与定位；组内功能独立启停，不会改变正式开放状态。",EditorStyles.wordWrappedMiniLabel);
+            int next=EditorGUILayout.Popup("预览功能",selected,entries.Select(FeatureGateInventory.FormatEntryLabel).ToArray());
             if(next!=selected){selected=next;choice=0;selectionId=null;message=null;plan=null;}
             var entry=entries[selected];var definition=entry.Definition;
             EditorGUILayout.LabelField(definition.Rule,EditorStyles.wordWrappedMiniLabel);

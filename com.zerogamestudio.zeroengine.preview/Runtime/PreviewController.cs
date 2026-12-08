@@ -27,6 +27,7 @@ namespace ZeroEngine.Preview
         }
         public PreviewRegistration Find(string id)=>id!=null&&index.TryGetValue(id.Trim(),out var value)?value:null;
         public string[] Ids=>entries.Select(e=>e.Definition.Id).Concat(new[]{"all"}).ToArray();
+        public FeatureGateInventorySnapshot SummarizeFeatureGates()=>FeatureGateInventory.Summarize(entries);
         public string Describe(PreviewRegistration entry,bool help=false)=>
             $"[{entry.Definition.Id}] {entry.Definition.Title}：{entry.Adapter.ReadStatus()}\n{(help?entry.Definition.Rule+"\n":"")}{entry.Definition.Entrance}";
 
@@ -57,7 +58,16 @@ namespace ZeroEngine.Preview
             var request=new PreviewRequest(action,selection,origin);
             if(request.Action is not ("status" or "help" or "on" or "off" or "start" or "stop"))return "用法：on/off/start/stop/status/help [功能] [候选或参数]。";
             if(string.Equals(id?.Trim(),"all",StringComparison.OrdinalIgnoreCase))
-                return request.Action is "status" or "help"?string.Join("\n",entries.Select(e=>Describe(e,request.Action=="help"))):"all 仅支持 status/help；未改变任何开关。";
+            {
+                if(request.Action is not ("status" or "help"))return "all 仅支持 status/help；未改变任何开关。";
+                string body=string.Join("\n",entries.Select(e=>Describe(e,request.Action=="help")));
+                if(request.Action=="status")
+                {
+                    var summary=SummarizeFeatureGates();
+                    if(summary.DeclaredGateCount>0)return summary.FormatHeadline()+"\n"+body;
+                }
+                return body;
+            }
             var entry=Find(id);if(entry==null)return "未知预览功能；未执行操作。";
             if(disposed)return "预览会话已关闭。";
             if(request.Action is "status" or "help")return Describe(entry,request.Action=="help");
