@@ -53,7 +53,7 @@ namespace ZeroEngine.Feedback
                 "最多 3 张，支持一键截取当前画面",
                 "Esc 关闭 · Ctrl+Enter 发送",
                 "后台正在同步待发送反馈",
-                "邮箱 / QQ / Discord",
+                "可联系到你的方式",
                 "当前游戏画面"
             },
             [SystemLanguage.ChineseTraditional] = new[]
@@ -77,7 +77,7 @@ namespace ZeroEngine.Feedback
                 "最多 3 張，支援一鍵擷取目前畫面",
                 "Esc 關閉 · Ctrl+Enter 傳送",
                 "背景正在同步待傳送回饋",
-                "信箱 / Discord",
+                "可聯繫到你的方式",
                 "目前遊戲畫面"
             },
             [SystemLanguage.English] = new[]
@@ -101,7 +101,7 @@ namespace ZeroEngine.Feedback
                 "Up to 3 images — capture current view or browse",
                 "Esc Close · Ctrl+Enter Send",
                 "Background delivery active",
-                "Email or handle",
+                "How to reach you",
                 "Game screenshot"
             },
             [SystemLanguage.Japanese] = new[]
