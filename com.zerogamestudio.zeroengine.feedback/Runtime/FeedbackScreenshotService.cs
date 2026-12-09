@@ -110,7 +110,13 @@ namespace ZeroEngine.Feedback
 
             PruneOldCaptures(DefaultRetention);
 
-            float prevAlpha = feedbackGroup != null ? feedbackGroup.alpha : 1f;
+            FeedbackPanelAnimator animator = feedbackGroup != null
+                ? feedbackGroup.GetComponent<FeedbackPanelAnimator>()
+                : null;
+            bool wasPlayingEnter = animator != null && animator.IsPlayingEnter;
+            animator?.CancelEnter();
+
+            float prevAlpha = feedbackGroup != null ? (wasPlayingEnter ? 1f : feedbackGroup.alpha) : 1f;
             if (feedbackGroup != null)
                 feedbackGroup.alpha = 0f;
 

@@ -159,13 +159,31 @@ namespace ZeroEngine.Feedback
             UpdateControlsInteractable();
 
             var animator = GetComponent<FeedbackPanelAnimator>();
-            if (animator != null)
+            bool willAutoCaptureOnStart = Application.isPlaying &&
+                                          !_autoCaptureTriggered &&
+                                          _configuration.AutoCaptureScreenshotOnOpen &&
+                                          _configuration.EnableInGameScreenshot &&
+                                          _attachments.Count == 0 &&
+                                          FeedbackScreenshotService.CanCaptureScreen();
+            if (willAutoCaptureOnStart)
+            {
+                animator?.CancelEnter();
+                CanvasGroup cg = GetComponent<CanvasGroup>();
+                if (cg != null)
+                    cg.alpha = 0f;
+            }
+            else if (animator != null)
+            {
                 animator.PlayEnter();
+            }
         }
 
         internal void SuppressAutoCaptureOnStart()
         {
             _autoCaptureTriggered = true;
+            var animator = GetComponent<FeedbackPanelAnimator>();
+            if (animator != null)
+                animator.PlayEnter();
         }
 
         public bool TryAddAttachment(string path) => TryAddAttachment(path, ownedByDraft: false);

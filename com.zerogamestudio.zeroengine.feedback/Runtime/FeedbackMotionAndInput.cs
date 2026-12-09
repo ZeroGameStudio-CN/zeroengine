@@ -201,6 +201,13 @@ namespace ZeroEngine.Feedback
             _canvasGroup.alpha = 0f;
         }
 
+        internal bool IsPlayingEnter => _playingEnter;
+
+        internal void CancelEnter()
+        {
+            _playingEnter = false;
+        }
+
         private void Update()
         {
             if (_playingEnter && _canvasGroup != null)
