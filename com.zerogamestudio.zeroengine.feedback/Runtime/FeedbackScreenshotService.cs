@@ -111,12 +111,8 @@ namespace ZeroEngine.Feedback
             PruneOldCaptures(DefaultRetention);
 
             float prevAlpha = feedbackGroup != null ? feedbackGroup.alpha : 1f;
-            bool prevBlocks = feedbackGroup != null && feedbackGroup.blocksRaycasts;
             if (feedbackGroup != null)
-            {
                 feedbackGroup.alpha = 0f;
-                feedbackGroup.blocksRaycasts = false;
-            }
 
             string savedPath = null;
             Texture2D rawCapture = null;
@@ -143,10 +139,7 @@ namespace ZeroEngine.Feedback
                     UnityEngine.Object.Destroy(rawCapture);
 
                 if (feedbackGroup != null)
-                {
                     feedbackGroup.alpha = prevAlpha;
-                    feedbackGroup.blocksRaycasts = prevBlocks;
-                }
             }
 
             onCompleted?.Invoke(savedPath);

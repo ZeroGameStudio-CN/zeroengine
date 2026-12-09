@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.feedback",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "displayName": "ZeroEngine Feedback",
   "description": "Zero-asset, cross-platform player feedback modal and queue-first delivery tracker for ZeroEngine.",
   "unity": "6000.6",

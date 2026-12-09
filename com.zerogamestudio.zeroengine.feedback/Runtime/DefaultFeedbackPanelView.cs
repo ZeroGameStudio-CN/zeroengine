@@ -230,7 +230,11 @@ namespace ZeroEngine.Feedback
             var animator = GetComponent<FeedbackPanelAnimator>();
             if (animator != null)
                 animator.PlayEnter();
-            FocusDescription();
+            bool alreadyFocusedInside = EventSystem.current != null &&
+                                        EventSystem.current.currentSelectedGameObject != null &&
+                                        EventSystem.current.currentSelectedGameObject.transform.IsChildOf(transform);
+            if (!alreadyFocusedInside)
+                FocusDescription();
         }
 
         private void Update()
@@ -1198,18 +1202,25 @@ namespace ZeroEngine.Feedback
 
         private IEnumerator CaptureScreenshotRoutine(bool isSilentAutoCapture)
         {
-            _isCapturing = true;
-            int captureGen = _draftGeneration;
-            UpdateControlsInteractable();
+            // Keep inputs & raycasts immediately responsive on frame 0 during silent open auto-capture.
+            if (!isSilentAutoCapture)
+            {
+                _isCapturing = true;
+                UpdateControlsInteractable();
+            }
 
-            // Hide ONLY our own feedback CanvasGroup so shared host game HUD canvases are never disabled.
+            int captureGen = _draftGeneration;
+
+            // Hide ONLY our own feedback CanvasGroup via alpha so shared host game HUD canvases are never disabled.
             CanvasGroup ownGroup = GetComponent<CanvasGroup>();
             string capturedPath = null;
             yield return FeedbackScreenshotService.CaptureHidingCanvasGroup(
                 ownGroup,
                 path => capturedPath = path);
 
-            _isCapturing = false;
+            if (!isSilentAutoCapture)
+                _isCapturing = false;
+
             if (!this || !gameObject || captureGen != _draftGeneration)
             {
                 if (!string.IsNullOrEmpty(capturedPath))
@@ -1225,7 +1236,8 @@ namespace ZeroEngine.Feedback
                     FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
             }
 
-            UpdateControlsInteractable();
+            if (!isSilentAutoCapture)
+                UpdateControlsInteractable();
         }
 
         private void PickAttachments()
