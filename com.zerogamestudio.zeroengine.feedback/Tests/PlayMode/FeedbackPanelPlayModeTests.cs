@@ -274,6 +274,375 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             }
         }
 
+        [UnityTest]
+        public IEnumerator DefaultForm_CategorySelectionAndInlineHistoryTabWorkTogether()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Tab EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            try
+            {
+                string id = queue.Enqueue();
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    UseDeliveryStatus = true,
+                    ShowCategorySelector = true,
+                    LanguageCodeResolver = () => "zh-CN"
+                });
+
+                FeedbackPanel.Open();
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+
+                Assert.IsTrue(FeedbackPanel.IsOpen);
+                DefaultFeedbackPanelView view = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsNotNull(view);
+                Assert.AreEqual(FeedbackCategory.Bug, view.SelectedCategory);
+                Assert.IsFalse(view.IsShowingHistoryTab);
+
+                Button crashChip = view.GetComponentsInChildren<Button>(true)
+                    .First(b => b.name == "Category_Crash");
+                crashChip.onClick.Invoke();
+                Assert.AreEqual(FeedbackCategory.Crash, view.SelectedCategory);
+
+                Button historyTab = view.GetComponentsInChildren<Button>(true)
+                    .First(b => b.name == "HistoryTab");
+                historyTab.onClick.Invoke();
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+
+                Assert.IsTrue(view.IsShowingHistoryTab);
+                Assert.IsTrue(view.GetComponentsInChildren<TMPro.TMP_Text>().Any(t => t.text == id),
+                    "Inline history tab must render queued submission receipts.");
+
+                Button formTab = view.GetComponentsInChildren<Button>(true)
+                    .First(b => b.name == "FormTab");
+                formTab.onClick.Invoke();
+                yield return null;
+                Assert.IsFalse(view.IsShowingHistoryTab);
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DefaultForm_BrandLogoRendersOnlyWhenConfigured()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Logo EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            var logoTex = new Texture2D(64, 32, TextureFormat.RGBA32, false);
+            Sprite logoSprite = Sprite.Create(logoTex, new Rect(0, 0, 64, 32), new Vector2(0.5f, 0.5f), 100f);
+            try
+            {
+                FeedbackPanel.Configure(new FeedbackUiConfiguration { AutoCaptureScreenshotOnOpen = false });
+                FeedbackPanel.Open();
+                yield return null;
+                DefaultFeedbackPanelView plainView = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsNull(plainView.transform.Find("SafeArea/Panel/Header/BrandLogo"));
+                FeedbackPanel.Close();
+                yield return null;
+
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BrandLogo = logoSprite
+                });
+                FeedbackPanel.Open();
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+                DefaultFeedbackPanelView brandedView = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                var logoRt = brandedView.transform.Find("SafeArea/Panel/Header/BrandLogo") as RectTransform;
+                Assert.IsNotNull(logoRt);
+                Assert.Greater(logoRt.rect.width, 0f);
+                Assert.Greater(logoRt.rect.height, 0f);
+                Assert.IsNotNull(brandedView.transform.Find("SafeArea/Panel/Header/BrandDivider"));
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                Object.Destroy(logoSprite);
+                Object.Destroy(logoTex);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DefaultForm_OwnedCaptureDeletedOnCloseWhileUserFileAndLatePickerStaySafe()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Owned EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            string userFile = Path.Combine(Application.temporaryCachePath, "ze-user-photo-" + Guid.NewGuid().ToString("N") + ".png");
+            Directory.CreateDirectory(FeedbackScreenshotService.CaptureDirectory);
+            string ownedCapture = Path.Combine(FeedbackScreenshotService.CaptureDirectory, "shot_owned_" + Guid.NewGuid().ToString("N") + ".jpg");
+            Action<string[]> deferredPickerCallback = null;
+            try
+            {
+                File.WriteAllBytes(userFile, new byte[] { 1, 2, 3, 4 });
+                File.WriteAllBytes(ownedCapture, new byte[] { 5, 6, 7, 8 });
+
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    AttachmentPicker = new DeferredPicker(cb => deferredPickerCallback = cb),
+                    OnInteractionSound = _ => throw new InvalidOperationException("Synthetic audio fault")
+                });
+                LogAssert.ignoreFailingMessages = true;
+                FeedbackPanel.Open();
+                yield return null;
+
+                DefaultFeedbackPanelView view = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsTrue(view.TryAddAttachment(userFile, ownedByDraft: false));
+                Assert.IsTrue(view.TryAddAttachment(ownedCapture, ownedByDraft: true));
+
+                Button addSlot = view.GetComponentsInChildren<Button>().First(b => b.name == "AddAttachment");
+                addSlot.onClick.Invoke();
+                Assert.IsNotNull(deferredPickerCallback);
+
+                FeedbackPanel.Close();
+                yield return null;
+
+                Assert.IsFalse(File.Exists(ownedCapture), "Draft-owned temp capture must be removed on close.");
+                Assert.IsTrue(File.Exists(userFile), "User-picked original file must never be deleted.");
+                Assert.DoesNotThrow(() => deferredPickerCallback(new[] { userFile }),
+                    "Late picker completion after close must be safely ignored.");
+            }
+            finally
+            {
+                LogAssert.ignoreFailingMessages = false;
+                FeedbackPanel.Close();
+                if (File.Exists(userFile)) File.Delete(userFile);
+                if (File.Exists(ownedCapture)) File.Delete(ownedCapture);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        private sealed class DeferredPicker : IFeedbackAttachmentPicker
+        {
+            private readonly Action<Action<string[]>> _capture;
+            public DeferredPicker(Action<Action<string[]>> capture) => _capture = capture;
+            public void PickAttachments(int remainingSlots, Action<string[]> completed) => _capture?.Invoke(completed);
+        }
+
+        [UnityTest]
+        public IEnumerator DefaultForm_AttachmentThumbnailRendersAndRemovesCleanly()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Thumb EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            string tempPng = Path.Combine(Application.temporaryCachePath, "ze-thumb-" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                var tex = new Texture2D(64, 36, TextureFormat.RGBA32, false);
+                var cols = new Color32[64 * 36];
+                for (int i = 0; i < cols.Length; i++) cols[i] = new Color32(42, 118, 224, 255);
+                tex.SetPixels32(cols);
+                tex.Apply();
+                File.WriteAllBytes(tempPng, tex.EncodeToPNG());
+                Object.Destroy(tex);
+
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    LanguageCodeResolver = () => "en-US"
+                });
+                FeedbackPanel.Open();
+                yield return null;
+
+                DefaultFeedbackPanelView view = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsTrue(view.TryAddAttachment(tempPng));
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+
+                Assert.AreEqual(1, view.AttachmentCount);
+                RawImage preview = view.GetComponentInChildren<RawImage>();
+                Assert.IsNotNull(preview);
+                Assert.IsNotNull(preview.texture);
+
+                Button removeButton = view.GetComponentsInChildren<Button>()
+                    .First(b => b.name == "RemoveButton");
+                removeButton.onClick.Invoke();
+                yield return null;
+
+                Assert.AreEqual(0, view.AttachmentCount);
+                Assert.IsNull(view.GetComponentInChildren<RawImage>());
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                if (File.Exists(tempPng)) File.Delete(tempPng);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DefaultForm_ThemePresetsRenderWithPositiveLayoutBounds()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Preset EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            try
+            {
+                foreach (FeedbackThemePreset preset in Enum.GetValues(typeof(FeedbackThemePreset)))
+                {
+                    FeedbackUiTheme theme = FeedbackUiTheme.CreatePreset(preset);
+                    try
+                    {
+                        FeedbackPanel.Configure(new FeedbackUiConfiguration
+                        {
+                            Theme = theme,
+                            LanguageCodeResolver = () => "zh-CN"
+                        });
+                        FeedbackPanel.Open();
+                        yield return null;
+                        Canvas.ForceUpdateCanvases();
+
+                        DefaultFeedbackPanelView view = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                        Assert.IsNotNull(view, preset.ToString());
+                        foreach (string relPath in new[] { "SafeArea/Panel", "SafeArea/Panel/Header", "SafeArea/Panel/FormScroll", "SafeArea/Panel/Footer" })
+                        {
+                            var rt = view.transform.Find(relPath) as RectTransform;
+                            Assert.IsNotNull(rt, $"{preset}: missing {relPath}");
+                            Assert.Greater(rt.rect.width, 0f, $"{preset}: zero width on {relPath}");
+                            Assert.Greater(rt.rect.height, 0f, $"{preset}: zero height on {relPath}");
+                        }
+                    }
+                    finally
+                    {
+                        FeedbackPanel.Close();
+                        Object.Destroy(theme);
+                    }
+                    yield return null;
+                }
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator FeedbackPanel_InvokesOnOpenedAndOnClosedBalancedAcrossCloseAndDestroy()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Lifecycle EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            int openedCount = 0;
+            int closedCount = 0;
+            bool wasOpenInOpened = false;
+            bool wasOpenInClosed = true;
+            try
+            {
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    OnOpened = () =>
+                    {
+                        openedCount++;
+                        wasOpenInOpened = FeedbackPanel.IsOpen;
+                    },
+                    OnClosed = () =>
+                    {
+                        closedCount++;
+                        wasOpenInClosed = FeedbackPanel.IsOpen;
+                    }
+                });
+
+                FeedbackPanel.Open();
+                yield return null;
+                Assert.AreEqual(1, openedCount);
+                Assert.AreEqual(0, closedCount);
+                Assert.IsTrue(wasOpenInOpened);
+
+                FeedbackPanel.Close();
+                yield return null;
+                Assert.AreEqual(1, closedCount);
+                Assert.IsFalse(wasOpenInClosed, "FeedbackPanel.IsOpen must already be false inside OnClosed.");
+
+                // Redundant Close must not double-fire OnClosed.
+                FeedbackPanel.Close();
+                yield return null;
+                Assert.AreEqual(1, closedCount);
+
+                // External destruction of view without calling FeedbackPanel.Close() must still fire OnClosed once.
+                FeedbackPanel.Open();
+                yield return null;
+                Assert.AreEqual(2, openedCount);
+                DefaultFeedbackPanelView view = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsNotNull(view);
+                Object.Destroy(view.gameObject);
+                yield return null;
+                Assert.AreEqual(2, closedCount);
+                Assert.IsFalse(FeedbackPanel.IsOpen);
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DefaultForm_BuiltInNativePickerCaptionEnabledByDefaultAndSupportsOptOut()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Picker EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            try
+            {
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    EnableNativeFilePicker = true,
+                    LanguageCodeResolver = () => "zh-CN"
+                });
+                FeedbackPanel.Open();
+                yield return null;
+                DefaultFeedbackPanelView defaultView = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                string expectedDefault = FeedbackNativeAttachmentPicker.IsAvailableOnCurrentPlatform() ? "选择图片" : "截取当前画面";
+                Assert.IsTrue(defaultView.GetComponentsInChildren<TMPro.TMP_Text>(true).Any(t => t.text == expectedDefault),
+                    $"Expected default '+' caption '{expectedDefault}'.");
+                FeedbackPanel.Close();
+                yield return null;
+
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    EnableNativeFilePicker = false,
+                    LanguageCodeResolver = () => "zh-CN"
+                });
+                FeedbackPanel.Open();
+                yield return null;
+                DefaultFeedbackPanelView optOutView = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsTrue(optOutView.GetComponentsInChildren<TMPro.TMP_Text>(true).Any(t => t.text == "截取当前画面"),
+                    "Opting out of native file picker must fall back to in-game capture caption.");
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
         private static IEnumerator CompleteSyntheticUpload(Action<bool> completed, bool succeeded = true)
         {
             completed(succeeded);

@@ -1,15 +1,15 @@
 {
   "name": "com.zerogamestudio.zeroengine.feedback",
-  "version": "1.2.2",
+  "version": "2.0.0",
   "displayName": "ZeroEngine Feedback",
-  "description": "Queue-first player feedback form and status presentation for ZeroEngine.",
+  "description": "Zero-asset, cross-platform player feedback modal and queue-first delivery tracker for ZeroEngine.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
     "com.zerogamestudio.analytics": "2.3.1",
     "com.zerogamestudio.zeroengine.editor-ui": "1.3.0",
     "com.zerogamestudio.zeroengine.ui": "2.0.0",
-    "com.unity.textmeshpro": "3.0.6"
+    "com.unity.ugui": "1.0.0"
   },
   "keywords": [
     "zeroengine",

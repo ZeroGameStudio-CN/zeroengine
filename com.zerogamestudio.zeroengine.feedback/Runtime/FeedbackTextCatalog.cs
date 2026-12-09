@@ -70,6 +70,11 @@ namespace ZeroEngine.Feedback
 
         internal static string Resolve(FeedbackTextId id, IFeedbackTextResolver resolver = null)
         {
+            return Resolve(id, resolver, null);
+        }
+
+        internal static string Resolve(FeedbackTextId id, IFeedbackTextResolver resolver, string languageCode)
+        {
             if (resolver != null)
             {
                 string resolved = resolver.Resolve(id);
@@ -77,7 +82,10 @@ namespace ZeroEngine.Feedback
                     return resolved;
             }
 
-            return Resolve(id, Application.systemLanguage);
+            SystemLanguage lang = !string.IsNullOrWhiteSpace(languageCode)
+                ? ParseLanguage(languageCode)
+                : Application.systemLanguage;
+            return Resolve(id, lang);
         }
 
         internal static string Resolve(FeedbackTextId id, SystemLanguage language)

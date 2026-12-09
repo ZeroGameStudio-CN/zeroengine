@@ -69,6 +69,7 @@ namespace ZeroEngine.Feedback
             }
 
             FailureNotifications.Remove(completion.SubmissionId);
+            RetryNotifications.Remove(completion.SubmissionId);
             Present(FeedbackTextId.Uploaded);
             if (_configuration.UseDeliveryStatus)
                 FeedbackSubmissionService.MarkSuccessNotified(completion.SubmissionId);
@@ -90,8 +91,16 @@ namespace ZeroEngine.Feedback
             if (!_configuration.UseDeliveryStatus || !CurrentSubmissions.Contains(status.SubmissionId)) return;
             if (status.State == FeedbackDeliveryState.Received)
             {
-                if (status.SuccessNotified) CurrentSubmissions.Remove(status.SubmissionId);
-                else HandleUploadSucceeded(new FeedbackUploadCompletion(status.SubmissionId));
+                if (status.SuccessNotified)
+                {
+                    CurrentSubmissions.Remove(status.SubmissionId);
+                    FailureNotifications.Remove(status.SubmissionId);
+                    RetryNotifications.Remove(status.SubmissionId);
+                }
+                else
+                {
+                    HandleUploadSucceeded(new FeedbackUploadCompletion(status.SubmissionId));
+                }
             }
             else if (status.State == FeedbackDeliveryState.Failed)
             {

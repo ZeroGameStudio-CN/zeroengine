@@ -355,6 +355,221 @@ namespace ZeroEngine.Feedback.Tests.Editor
             }
         }
 
+        [Test]
+        public void UiCatalog_CoversAllThirteenLocalesAndAllUiKeys()
+        {
+            Assert.AreEqual(13, FeedbackTextCatalog.UiLocaleCount);
+            var languages = new[]
+            {
+                SystemLanguage.English,
+                SystemLanguage.ChineseSimplified,
+                SystemLanguage.ChineseTraditional,
+                SystemLanguage.Japanese,
+                SystemLanguage.Korean,
+                SystemLanguage.German,
+                SystemLanguage.French,
+                SystemLanguage.Spanish,
+                SystemLanguage.Russian,
+                SystemLanguage.Portuguese,
+                SystemLanguage.Italian,
+                SystemLanguage.Dutch,
+                SystemLanguage.Polish
+            };
+
+            foreach (SystemLanguage language in languages)
+            foreach (FeedbackUiTextId id in Enum.GetValues(typeof(FeedbackUiTextId)))
+            {
+                string text = FeedbackTextCatalog.ResolveUi(id, language);
+                Assert.IsNotEmpty(text, $"{language}/{id}");
+            }
+
+            foreach (FeedbackCategory category in Enum.GetValues(typeof(FeedbackCategory)))
+            {
+                Assert.IsNotEmpty(FeedbackTextCatalog.ResolveCategoryKey(category));
+                Assert.IsNotEmpty(FeedbackTextCatalog.ResolveCategoryLabel(category, "zh-CN"));
+                Assert.IsNotEmpty(FeedbackTextCatalog.ResolveCategoryLabel(category, "en-US"));
+            }
+        }
+
+        [Test]
+        public void ThemePresets_ProvideDistinctReadablePalettes()
+        {
+            foreach (FeedbackThemePreset preset in Enum.GetValues(typeof(FeedbackThemePreset)))
+            {
+                FeedbackUiTheme theme = FeedbackUiTheme.CreatePreset(preset);
+                try
+                {
+                    Assert.IsNotNull(theme);
+                    Assert.AreEqual(HideFlags.HideAndDontSave, theme.hideFlags);
+                    float panelLum = theme.PanelColor.r * 0.299f + theme.PanelColor.g * 0.587f + theme.PanelColor.b * 0.114f;
+                    float textLum = theme.TextColor.r * 0.299f + theme.TextColor.g * 0.587f + theme.TextColor.b * 0.114f;
+                    Assert.Greater(Mathf.Abs(panelLum - textLum), 0.55f, $"Preset {preset} must maintain strong text contrast.");
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(theme);
+                }
+            }
+        }
+
+        [Test]
+        public void SubmissionController_PropagatesCategoryIntoExtraDataBeforeDecorator()
+        {
+            string previousUrl = AnalyticsConfig.ServerUrl;
+            string previousSecret = AnalyticsConfig.Secret;
+            string previousUploadSecret = AnalyticsConfig.UploadSecret;
+            try
+            {
+                AnalyticsConfig.ServerUrl = string.Empty;
+                AnalyticsConfig.Secret = string.Empty;
+                AnalyticsConfig.UploadSecret = string.Empty;
+                string observedCategory = null;
+                var decorator = new LambdaDecorator(req =>
+                {
+                    if (req.ExtraData.TryGetValue("feedback_category", out object raw))
+                        observedCategory = raw as string;
+                });
+                var controller = new FeedbackSubmissionController(new FeedbackUiConfiguration
+                {
+                    RequestDecorator = decorator,
+                    TextResolver = new SyntheticTextResolver(),
+                    StatusPresenter = new RecordingPresenter()
+                });
+
+                Exhaust(controller.Submit(
+                    new FeedbackFormData { Description = "Crash in boss room", Category = "crash" },
+                    _ => { }));
+
+                Assert.AreEqual("crash", observedCategory);
+            }
+            finally
+            {
+                AnalyticsConfig.ServerUrl = previousUrl;
+                AnalyticsConfig.Secret = previousSecret;
+                AnalyticsConfig.UploadSecret = previousUploadSecret;
+            }
+        }
+
+        [Test]
+        public void ScreenshotService_HelpersScaleFormatScopeAndPruneSafely()
+        {
+            Assert.AreEqual(new Vector2Int(1920, 1080), FeedbackScreenshotService.ComputeScaledDimensions(3840, 2160, 1920));
+            Assert.AreEqual(new Vector2Int(1080, 1920), FeedbackScreenshotService.ComputeScaledDimensions(1440, 2560, 1920));
+            Assert.AreEqual(new Vector2Int(800, 600), FeedbackScreenshotService.ComputeScaledDimensions(800, 600, 1920));
+            Assert.AreEqual(Vector2Int.zero, FeedbackScreenshotService.ComputeScaledDimensions(0, 100, 1920));
+
+            Assert.AreEqual("0 B", FeedbackScreenshotService.FormatFileSize(0));
+            Assert.AreEqual("512 B", FeedbackScreenshotService.FormatFileSize(512));
+            Assert.AreEqual("2 KB", FeedbackScreenshotService.FormatFileSize(2048));
+            Assert.AreEqual("1.5 MB", FeedbackScreenshotService.FormatFileSize(1572864));
+
+            string managedSample = Path.Combine(FeedbackScreenshotService.CaptureDirectory, "shot_test.jpg");
+            Assert.IsTrue(FeedbackScreenshotService.IsManagedCapturePath(managedSample));
+            Assert.IsFalse(FeedbackScreenshotService.IsManagedCapturePath(Path.Combine(Application.temporaryCachePath, "other.jpg")));
+            Assert.IsFalse(FeedbackScreenshotService.IsManagedCapturePath(Path.Combine(FeedbackScreenshotService.CaptureDirectory, "..", "escape.jpg")));
+
+            string tempDir = Path.Combine(Application.temporaryCachePath, "ze-prune-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string oldFile = Path.Combine(tempDir, "old.jpg");
+                string freshFile = Path.Combine(tempDir, "fresh.jpg");
+                File.WriteAllText(oldFile, "old");
+                File.WriteAllText(freshFile, "fresh");
+                File.SetLastWriteTimeUtc(oldFile, DateTime.UtcNow.AddHours(-48));
+
+                int pruned = FeedbackScreenshotService.PruneOldCaptures(TimeSpan.FromHours(24), tempDir);
+                Assert.AreEqual(1, pruned);
+                Assert.IsFalse(File.Exists(oldFile));
+                Assert.IsTrue(File.Exists(freshFile));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Test]
+        public void VisualResources_CreatesProceduralSpritesAndIconsAndReleasesCleanly()
+        {
+            try
+            {
+                Assert.IsNotNull(FeedbackVisualResources.RoundedFill16);
+                Assert.IsNotNull(FeedbackVisualResources.RoundedBorder16);
+                Assert.IsNotNull(FeedbackVisualResources.RoundedFill10);
+                Assert.IsNotNull(FeedbackVisualResources.RoundedBorder10);
+                Assert.IsNotNull(FeedbackVisualResources.RoundedPillFill);
+                Assert.IsNotNull(FeedbackVisualResources.RoundedPillBorder);
+                Assert.IsNotNull(FeedbackVisualResources.DropShadow);
+                Assert.IsNotNull(FeedbackVisualResources.AccentGradient);
+
+                foreach (FeedbackIconId icon in Enum.GetValues(typeof(FeedbackIconId)))
+                {
+                    Sprite s = FeedbackVisualResources.GetIcon(icon);
+                    Assert.IsNotNull(s, icon.ToString());
+                    Assert.Greater(s.rect.width, 0f);
+                }
+            }
+            finally
+            {
+                FeedbackVisualResources.ReleaseAll();
+            }
+        }
+
+        [Test]
+        public void SubmissionController_IsolatesThrowingStatusPresenterAndStillCompletes()
+        {
+            string previousUrl = AnalyticsConfig.ServerUrl;
+            string previousSecret = AnalyticsConfig.Secret;
+            string previousUploadSecret = AnalyticsConfig.UploadSecret;
+            try
+            {
+                AnalyticsConfig.ServerUrl = string.Empty;
+                AnalyticsConfig.Secret = string.Empty;
+                AnalyticsConfig.UploadSecret = string.Empty;
+
+                bool completedCalled = false;
+                var controller = new FeedbackSubmissionController(new FeedbackUiConfiguration
+                {
+                    UseDeliveryStatus = true,
+                    ShowUploadingStatus = true,
+                    StatusPresenter = new ThrowingPresenter()
+                });
+
+                Exhaust(controller.Submit(
+                    new FeedbackFormData { Description = "Test presenter fault tolerance" },
+                    _ => completedCalled = true));
+
+                Assert.IsTrue(completedCalled);
+                Assert.IsFalse(controller.IsSubmitting);
+            }
+            finally
+            {
+                AnalyticsConfig.ServerUrl = previousUrl;
+                AnalyticsConfig.Secret = previousSecret;
+                AnalyticsConfig.UploadSecret = previousUploadSecret;
+            }
+        }
+
+        [Test]
+        public void NativeAttachmentPicker_ParsesSingleAndMultiSelectExplorerBuffers()
+        {
+            char[] single = "C:\\Shots\\frame1.png\0\0".ToCharArray();
+            string[] singleResult = FeedbackNativeAttachmentPicker.ParseExplorerMultiSelectBuffer(single, 3);
+            Assert.AreEqual(1, singleResult.Length);
+            Assert.AreEqual("C:\\Shots\\frame1.png", singleResult[0]);
+
+            char[] multi = "C:\\Shots\0a.png\0b.jpg\0c.jpeg\0\0".ToCharArray();
+            string[] multiResult = FeedbackNativeAttachmentPicker.ParseExplorerMultiSelectBuffer(multi, 2);
+            Assert.AreEqual(2, multiResult.Length);
+            Assert.AreEqual(Path.Combine("C:\\Shots", "a.png"), multiResult[0]);
+            Assert.AreEqual(Path.Combine("C:\\Shots", "b.jpg"), multiResult[1]);
+
+            Assert.IsEmpty(FeedbackNativeAttachmentPicker.ParseExplorerMultiSelectBuffer(new[] { '\0', '\0' }, 3));
+            Assert.IsEmpty(FeedbackNativeAttachmentPicker.ParseExplorerMultiSelectBuffer(multi, 0));
+        }
+
         private static IEnumerator CompleteSyntheticUpload(Action<bool> complete, bool succeeded)
         {
             complete(succeeded);
@@ -452,6 +667,20 @@ namespace ZeroEngine.Feedback.Tests.Editor
                 Called = true;
                 request.UserName = "Tester";
             }
+        }
+
+        private sealed class LambdaDecorator : IFeedbackRequestDecorator
+        {
+            private readonly Action<FeedbackSubmissionRequest> _action;
+
+            public LambdaDecorator(Action<FeedbackSubmissionRequest> action) => _action = action;
+
+            public void Decorate(FeedbackSubmissionRequest request) => _action?.Invoke(request);
+        }
+
+        private sealed class ThrowingPresenter : IFeedbackStatusPresenter
+        {
+            public void Show(FeedbackTextId status, string text) => throw new InvalidOperationException("Synthetic presenter failure");
         }
     }
 }

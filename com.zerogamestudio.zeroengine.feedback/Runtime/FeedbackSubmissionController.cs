@@ -32,7 +32,14 @@ namespace ZeroEngine.Feedback
             }
 
             IsSubmitting = true;
-            FeedbackStatusCoordinator.HandleSubmitting();
+            try
+            {
+                FeedbackStatusCoordinator.HandleSubmitting();
+            }
+            catch (Exception exception)
+            {
+                UnityEngine.Debug.LogWarning($"[FeedbackSubmission] status_hook=HandleSubmitting ignored exception={exception.GetType().Name}");
+            }
             FeedbackSubmissionResult result = default;
             bool hasResult = false;
             FeedbackSubmissionRequest request = null;
@@ -45,6 +52,8 @@ namespace ZeroEngine.Feedback
                     Contact = data?.Contact,
                     FilesToInclude = data?.Attachments ?? Array.Empty<string>()
                 };
+                if (!string.IsNullOrWhiteSpace(data?.Category))
+                    request.ExtraData["feedback_category"] = data.Category.Trim();
                 _configuration.RequestDecorator?.Decorate(request);
             }
             catch (Exception exception)
@@ -102,7 +111,14 @@ namespace ZeroEngine.Feedback
                     FeedbackSubmissionFailure.PackageCreationFailed);
             }
 
-            FeedbackStatusCoordinator.HandleLocalResult(result);
+            try
+            {
+                FeedbackStatusCoordinator.HandleLocalResult(result);
+            }
+            catch (Exception exception)
+            {
+                UnityEngine.Debug.LogWarning($"[FeedbackSubmission] status_hook=HandleLocalResult ignored exception={exception.GetType().Name}");
+            }
             completed?.Invoke(result);
         }
     }

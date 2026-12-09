@@ -19,10 +19,37 @@ namespace ZeroEngine.Feedback
         Retrying
     }
 
+    public enum FeedbackCategory
+    {
+        Bug,
+        Crash,
+        Suggestion,
+        Other
+    }
+
+    public enum FeedbackThemePreset
+    {
+        Obsidian,
+        ParchmentLight,
+        CrimsonInk
+    }
+
+    public enum FeedbackSoundEvent
+    {
+        Open,
+        Close,
+        Click,
+        Capture,
+        Copy,
+        SubmitSuccess,
+        SubmitError
+    }
+
     public sealed class FeedbackFormData
     {
         public string Description;
         public string Contact;
+        public string Category;
         public string[] Attachments = Array.Empty<string>();
     }
 
@@ -50,6 +77,7 @@ namespace ZeroEngine.Feedback
     public sealed class FeedbackUiConfiguration
     {
         public FeedbackUiTheme Theme;
+        public Sprite BrandLogo;
         public IFeedbackTextResolver TextResolver;
         public IFeedbackRequestDecorator RequestDecorator;
         public IFeedbackAttachmentPicker AttachmentPicker;
@@ -60,31 +88,117 @@ namespace ZeroEngine.Feedback
         public bool ShowUploadingStatus = true;
         public bool ShowUploadFailureCodes;
         public bool UseDeliveryStatus;
+        public bool EnableInGameScreenshot = true;
+        public bool EnableNativeFilePicker = true;
+        public bool AutoCaptureScreenshotOnOpen = true;
+        public bool ShowCategorySelector;
+        [Range(200, 5000)] public int MaxDescriptionLength = 2000;
         public Func<string> LanguageCodeResolver;
+        public Action<FeedbackSoundEvent> OnInteractionSound;
+        public Action OnOpened;
+        public Action OnClosed;
 
         internal int AttachmentLimit => Mathf.Clamp(MaxAttachments, 1, 3);
+        internal int DescriptionLimit => Mathf.Clamp(MaxDescriptionLength, 200, 5000);
     }
 
     [CreateAssetMenu(fileName = "FeedbackUiTheme", menuName = "ZeroEngine/UI and Presentation/Feedback/Feedback UI Theme")]
     public sealed class FeedbackUiTheme : ScriptableObject
     {
         public TMP_FontAsset Font;
+        public Sprite BrandLogo;
         public Sprite PanelSprite;
         public Sprite ButtonSprite;
-        public Color OverlayColor = new Color(0f, 0f, 0f, 0.72f);
-        public Color PanelColor = new Color(0.10f, 0.11f, 0.14f, 0.98f);
-        public Color InputColor = new Color(0.16f, 0.17f, 0.21f, 1f);
-        public Color PrimaryColor = new Color(0.20f, 0.52f, 0.96f, 1f);
-        public Color SecondaryColor = new Color(0.24f, 0.25f, 0.30f, 1f);
-        public Color TextColor = Color.white;
+        public Color OverlayColor = new Color(0.055f, 0.055f, 0.063f, 0.80f);
+        public Color PanelColor = new Color(0.125f, 0.122f, 0.129f, 0.99f);
+        public Color SurfaceColor = new Color(0.165f, 0.165f, 0.173f, 1f);
+        public Color InputColor = new Color(0.106f, 0.106f, 0.114f, 1f);
+        public Color BorderColor = new Color(0.267f, 0.278f, 0.282f, 0.78f);
+        public Color FocusBorderColor = new Color(0.557f, 0.569f, 0.573f, 0.95f);
+        public Color PrimaryColor = new Color(1f, 1f, 1f, 1f);
+        public Color SecondaryColor = new Color(0.125f, 0.122f, 0.129f, 1f);
+        public Color AccentColor = new Color(1f, 1f, 1f, 1f);
+        public Color TextColor = new Color(0.898f, 0.882f, 0.894f, 1f);
+        public Color MutedTextColor = new Color(0.659f, 0.671f, 0.675f, 1f);
+        public Color SuccessColor = new Color(0.431f, 0.906f, 0.718f, 1f);
+        public Color WarningColor = new Color(0.988f, 0.827f, 0.302f, 1f);
+        public Color DangerColor = new Color(1f, 0.706f, 0.671f, 1f);
         [Min(8f)] public float Spacing = 16f;
-        [Min(8f)] public float Padding = 24f;
+        [Min(8f)] public float Padding = 28f;
 
-        internal static FeedbackUiTheme CreateRuntimeDefault()
+        public static FeedbackUiTheme CreatePreset(FeedbackThemePreset preset)
         {
             var theme = CreateInstance<FeedbackUiTheme>();
             theme.hideFlags = HideFlags.HideAndDontSave;
+            ApplyPreset(theme, preset);
             return theme;
+        }
+
+        public static void ApplyPreset(FeedbackUiTheme theme, FeedbackThemePreset preset)
+        {
+            if (theme == null)
+                return;
+
+            switch (preset)
+            {
+                case FeedbackThemePreset.ParchmentLight:
+                    theme.OverlayColor = new Color(0.06f, 0.06f, 0.07f, 0.56f);
+                    theme.PanelColor = new Color(0.969f, 0.965f, 0.953f, 0.995f);
+                    theme.SurfaceColor = new Color(0.914f, 0.910f, 0.894f, 1f);
+                    theme.InputColor = new Color(0.996f, 0.996f, 0.992f, 1f);
+                    theme.BorderColor = new Color(0.12f, 0.12f, 0.14f, 0.18f);
+                    theme.FocusBorderColor = new Color(0.12f, 0.12f, 0.14f, 0.58f);
+                    theme.PrimaryColor = new Color(0.094f, 0.094f, 0.106f, 1f);
+                    theme.SecondaryColor = new Color(0.969f, 0.965f, 0.953f, 1f);
+                    theme.AccentColor = new Color(0.094f, 0.094f, 0.106f, 1f);
+                    theme.TextColor = new Color(0.094f, 0.094f, 0.106f, 1f);
+                    theme.MutedTextColor = new Color(0.420f, 0.431f, 0.455f, 1f);
+                    theme.SuccessColor = new Color(0.12f, 0.62f, 0.36f, 1f);
+                    theme.WarningColor = new Color(0.76f, 0.50f, 0.06f, 1f);
+                    theme.DangerColor = new Color(0.78f, 0.22f, 0.22f, 1f);
+                    break;
+
+                case FeedbackThemePreset.CrimsonInk:
+                    theme.OverlayColor = new Color(0.045f, 0.035f, 0.038f, 0.82f);
+                    theme.PanelColor = new Color(0.118f, 0.102f, 0.106f, 0.99f);
+                    theme.SurfaceColor = new Color(0.176f, 0.149f, 0.157f, 1f);
+                    theme.InputColor = new Color(0.090f, 0.078f, 0.082f, 1f);
+                    theme.BorderColor = new Color(0.46f, 0.39f, 0.37f, 0.42f);
+                    theme.FocusBorderColor = new Color(0.78f, 0.66f, 0.56f, 0.72f);
+                    theme.PrimaryColor = new Color(0.74f, 0.24f, 0.25f, 1f);
+                    theme.SecondaryColor = new Color(0.118f, 0.102f, 0.106f, 1f);
+                    theme.AccentColor = new Color(0.84f, 0.71f, 0.55f, 1f);
+                    theme.TextColor = new Color(0.922f, 0.894f, 0.863f, 1f);
+                    theme.MutedTextColor = new Color(0.627f, 0.576f, 0.549f, 1f);
+                    theme.SuccessColor = new Color(0.44f, 0.80f, 0.58f, 1f);
+                    theme.WarningColor = new Color(0.91f, 0.73f, 0.34f, 1f);
+                    theme.DangerColor = new Color(0.93f, 0.48f, 0.45f, 1f);
+                    break;
+
+                case FeedbackThemePreset.Obsidian:
+                default:
+                    // Stitch "Charcoal Utility" monochrome Swiss-utility palette
+                    theme.OverlayColor = new Color(0.055f, 0.055f, 0.063f, 0.80f);
+                    theme.PanelColor = new Color(0.125f, 0.122f, 0.129f, 0.99f);
+                    theme.SurfaceColor = new Color(0.165f, 0.165f, 0.173f, 1f);
+                    theme.InputColor = new Color(0.106f, 0.106f, 0.114f, 1f);
+                    theme.BorderColor = new Color(0.267f, 0.278f, 0.282f, 0.78f);
+                    theme.FocusBorderColor = new Color(0.557f, 0.569f, 0.573f, 0.95f);
+                    theme.PrimaryColor = new Color(1f, 1f, 1f, 1f);
+                    theme.SecondaryColor = new Color(0.125f, 0.122f, 0.129f, 1f);
+                    theme.AccentColor = new Color(1f, 1f, 1f, 1f);
+                    theme.TextColor = new Color(0.898f, 0.882f, 0.894f, 1f);
+                    theme.MutedTextColor = new Color(0.659f, 0.671f, 0.675f, 1f);
+                    theme.SuccessColor = new Color(0.431f, 0.906f, 0.718f, 1f);
+                    theme.WarningColor = new Color(0.988f, 0.827f, 0.302f, 1f);
+                    theme.DangerColor = new Color(1f, 0.706f, 0.671f, 1f);
+                    break;
+            }
+        }
+
+        internal static FeedbackUiTheme CreateRuntimeDefault()
+        {
+            return CreatePreset(FeedbackThemePreset.Obsidian);
         }
     }
 }

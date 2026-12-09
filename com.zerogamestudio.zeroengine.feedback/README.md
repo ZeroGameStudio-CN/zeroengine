@@ -1,6 +1,30 @@
 # ZeroEngine Feedback
 
-Minimal player feedback UI on top of the queue-first ZGS Analytics submission service.
+Zero-dependency, cross-platform player feedback modal and receipt tracker built on top of the queue-first ZGS Analytics submission service.
+
+## Studio UI 2.0 (2.0.0)
+
+- **Zero external assets & zero visual clutter**: Swiss-utility minimal modal with 4px corners, 1px hairline dividers, and procedural SDF icons/borders generated at runtime — works identically across any Unity project with zero missing sprite references.
+- **Curated theme presets & per-project branding**: `FeedbackUiTheme.CreatePreset(FeedbackThemePreset.Obsidian | ParchmentLight | CrimsonInk)`, optional `BrandLogo` sprite slot (`FeedbackUiConfiguration.BrandLogo` or `FeedbackUiTheme.BrandLogo`, omitted cleanly when null), plus full `FeedbackUiTheme` / `PanelPrefab` override without modifying the package.
+- **Effortless screenshot & built-in desktop file picker**: opens cleanly with automatic 1-frame gameplay capture in slot 1 (`AutoCaptureScreenshotOnOpen = true`, removable with `×`), beside an intuitive `+` tile powered by a built-in zero-dependency Windows (`GetOpenFileNameW`, IL2CPP-safe) & Unity Editor image picker (`EnableNativeFilePicker = true`, up to 3 attachments, gracefully falling back to in-game capture on Steam Deck / mobile / non-Windows platforms or delegating to any custom `IFeedbackAttachmentPicker`).
+- **Zero-burden form + host lifecycle hooks**: clean description + optional contact + image tiles (optional `ShowCategorySelector` off by default), inline `History` tab with subtle status dots & copy feedback, `OnOpened` / `OnClosed` host lifecycle callbacks (cursor/input/pause integration), `Escape` / `Ctrl+Enter` shortcuts across Legacy and Input System, mobile safe-area + virtual keyboard avoidance, unscaled-time fade, automatic OS CJK SDF fallback font, and `OnInteractionSound` hook across 13 locales.
+
+```csharp
+FeedbackPanel.Configure(new FeedbackUiConfiguration
+{
+    Theme = FeedbackUiTheme.CreatePreset(FeedbackThemePreset.CrimsonInk),
+    BrandLogo = gameBrandLogoSprite,
+    UseDeliveryStatus = true,
+    ShowUploadingStatus = true,
+    ShowUploadFailureCodes = true,
+    LanguageCodeResolver = () => selectedLanguageCode,
+    OnOpened = () => PauseGameAndShowCursor(),
+    OnClosed = () => ResumeGameAndRestoreCursor(),
+    OnInteractionSound = evt => PlayUiSfx(evt)
+});
+
+FeedbackPanel.Open();
+```
 
 ## Confirmed delivery presentation (1.2.2)
 

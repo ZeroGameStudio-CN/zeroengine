@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using TMPro;
@@ -13,9 +14,13 @@ namespace ZeroEngine.Feedback
 {
     public sealed class DefaultFeedbackPanelView : MonoBehaviour
     {
+        private const float DefaultPanelWidth = 740f;
+        private const float DefaultPanelHeight = 688f;
+
         private FeedbackUiConfiguration _configuration;
         private FeedbackUiTheme _theme;
         private FeedbackSubmissionController _controller;
+
         [SerializeField] private TMP_InputField _descriptionInput;
         [SerializeField] private TMP_InputField _contactInput;
         [SerializeField] private RectTransform _attachmentArea;
@@ -24,15 +29,72 @@ namespace ZeroEngine.Feedback
         [SerializeField] private Button _sendButton;
         [SerializeField] private Button _cancelButton;
         [SerializeField] private RectTransform _safeAreaRoot;
-        private readonly List<string> _attachments = new();
         [SerializeField] private bool _built;
+
+        private RectTransform _panelRect;
+        private TMP_Text _titleText;
+        private Button _closeIconButton;
+        private Button _formTabButton;
+        private Button _historyTabButton;
+        private TMP_Text _formTabLabel;
+        private TMP_Text _historyTabLabel;
+        private Image _formTabUnderline;
+        private Image _historyTabUnderline;
+
+        private RectTransform _formScrollRoot;
+        private ScrollRect _formScroll;
+        private RectTransform _historyScrollRoot;
+        private ScrollRect _historyScroll;
+        private RectTransform _historyContent;
+
+        private RectTransform _categorySection;
+        private readonly Button[] _categoryButtons = new Button[4];
+        private readonly TMP_Text[] _categoryTexts = new TMP_Text[4];
+
+        private TMP_Text _descriptionLabel;
+        private TMP_Text _descriptionCounter;
+        private TMP_Text _contactLabel;
+        private TMP_Text _attachmentsLabel;
+        private RectTransform _attachmentGrid;
+
+        private readonly List<string> _attachments = new();
+        private readonly HashSet<string> _ownedCaptures = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Texture2D> _previewCache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, long> _fileSizeCache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<Button> _removeButtons = new();
+        private readonly Dictionary<string, Button> _historyCopyButtons = new();
+        private readonly Dictionary<string, Button> _historyRetryButtons = new();
+
+        private FeedbackCategory _selectedCategory = FeedbackCategory.Bug;
+        private bool _showingHistory;
+        private bool _isCapturing;
+        private bool _isPicking;
+        private bool _isSubmittingLocal;
+        private bool _autoCaptureTriggered;
+        private int _draftGeneration;
         private Rect _lastSafeArea;
-        private UnityEngine.UI.Button _historyButton;
+        private Vector2 _lastParentSize;
         private FeedbackSubmissionResult? _lastLocalFailure;
         private FeedbackSubmissionHistoryView _ownedDetails;
         private bool _ownsTheme;
+        private bool _isSubscribedStatus;
+        private EventSystem _eventSystem;
+        private GameObject _previousSelection;
 
-        public bool IsSubmitting => _controller != null && _controller.IsSubmitting;
+        public bool IsSubmitting => _isSubmittingLocal || (_controller != null && _controller.IsSubmitting);
+
+        private bool IsBusy => IsSubmitting || _isCapturing;
+
+        public FeedbackCategory SelectedCategory => _selectedCategory;
+
+        public bool IsShowingHistoryTab => _showingHistory;
+
+        public int AttachmentCount => _attachments.Count;
+
+        internal FeedbackUiConfiguration BoundConfiguration => _configuration;
+
+        private string Language =>
+            _configuration?.LanguageCodeResolver?.Invoke() ?? CultureInfo.CurrentUICulture.Name;
 
         internal static DefaultFeedbackPanelView Create(
             RectTransform parent,
@@ -56,94 +118,419 @@ namespace ZeroEngine.Feedback
         internal void Initialize(FeedbackUiConfiguration configuration)
         {
             _configuration = configuration ?? new FeedbackUiConfiguration();
+            _draftGeneration++;
+            _isPicking = false;
+            _isSubmittingLocal = false;
+
+            if (_ownsTheme && _theme != null)
+            {
+                if (Application.isPlaying) Destroy(_theme);
+                else DestroyImmediate(_theme);
+            }
+
             _theme = _configuration.Theme != null
                 ? _configuration.Theme
                 : FeedbackUiTheme.CreateRuntimeDefault();
             _ownsTheme = _configuration.Theme == null;
-            _controller = new FeedbackSubmissionController(_configuration);
 
-            if (!_built)
-                BuildLayout();
-
-            if (_configuration.UseDeliveryStatus && _historyButton == null && _descriptionInput != null)
+            if (Application.isPlaying)
             {
-                _historyButton = CreateButton("RecentSubmissions", _descriptionInput.transform.parent, _theme.SecondaryColor);
-                _historyButton.onClick.AddListener(() => _ownedDetails = FeedbackPanel.OpenSubmissionDetails(_lastLocalFailure));
+                _controller = new FeedbackSubmissionController(_configuration);
+                _eventSystem = EventSystem.current;
+                _previousSelection = _eventSystem != null ? _eventSystem.currentSelectedGameObject : null;
+            }
+
+            if (!_built || _panelRect == null)
+            {
+                ClearExistingChildren();
+                BuildLayout();
             }
 
             BindEvents();
-            _attachmentArea.gameObject.SetActive(_configuration.AttachmentPicker != null);
+            if (Application.isPlaying)
+                SubscribeStatusEvents();
+
+            ApplyFeatureVisibility();
             ApplyTexts();
-            UpdateAttachmentSummary();
-            UpdateSendState();
+            UpdateCategoryVisuals();
+            UpdateTabVisuals();
+            UpdateDescriptionCounter();
+            RebuildAttachmentPreviews();
+            UpdateControlsInteractable();
+
+            var animator = GetComponent<FeedbackPanelAnimator>();
+            if (animator != null)
+                animator.PlayEnter();
+        }
+
+        internal void SuppressAutoCaptureOnStart()
+        {
+            _autoCaptureTriggered = true;
+        }
+
+        public bool TryAddAttachment(string path) => TryAddAttachment(path, ownedByDraft: false);
+
+        internal bool TryAddAttachment(string path, bool ownedByDraft)
+        {
+            if (IsBusy || string.IsNullOrWhiteSpace(path) || _attachments.Count >= _configuration.AttachmentLimit)
+                return false;
+            if (_attachments.Contains(path, StringComparer.OrdinalIgnoreCase))
+                return false;
+
+            _attachments.Add(path);
+            if (ownedByDraft)
+                _ownedCaptures.Add(path);
+            RebuildAttachmentPreviews();
+            return true;
+        }
+
+        public void SetCategory(FeedbackCategory category)
+        {
+            _selectedCategory = category;
+            UpdateCategoryVisuals();
+        }
+
+        public void SwitchTab(bool showHistory)
+        {
+            if (IsBusy || _showingHistory == showHistory)
+                return;
+
+            _showingHistory = showHistory;
+            FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.Click);
+            UpdateTabVisuals();
+            if (_showingHistory)
+                RefreshInlineHistory();
         }
 
         private void Start()
         {
-            if (!_built)
+            if (!Application.isPlaying)
+                return;
+
+            if (_configuration == null || !_built || _panelRect == null)
                 Initialize(new FeedbackUiConfiguration());
 
+            if (!_autoCaptureTriggered &&
+                _configuration.AutoCaptureScreenshotOnOpen &&
+                _configuration.EnableInGameScreenshot &&
+                _attachments.Count == 0 &&
+                FeedbackScreenshotService.CanCaptureScreen())
+            {
+                _autoCaptureTriggered = true;
+                StartCoroutine(AutoCaptureOnOpenRoutine());
+                return;
+            }
+
+            FocusDescription();
+        }
+
+        private IEnumerator AutoCaptureOnOpenRoutine()
+        {
+            yield return CaptureScreenshotRoutine(isSilentAutoCapture: true);
+            var animator = GetComponent<FeedbackPanelAnimator>();
+            if (animator != null)
+                animator.PlayEnter();
             FocusDescription();
         }
 
         private void Update()
         {
-            if (_lastSafeArea != Screen.safeArea)
+            if (!Application.isPlaying)
+                return;
+
+            if (_lastSafeArea != Screen.safeArea ||
+                (_safeAreaRoot != null && _safeAreaRoot.rect.width > 1f &&
+                 Vector2.SqrMagnitude(_safeAreaRoot.rect.size - _lastParentSize) > 4f))
+            {
                 ApplySafeArea();
+            }
+
+            if (_showingHistory)
+            {
+                foreach (Button btn in _historyRetryButtons.Values)
+                {
+                    if (btn != null)
+                        btn.interactable = !FeedbackUploadQueue.IsProcessing;
+                }
+            }
+
+            // Yield shortcuts if a standalone SubmissionDetails modal is on top or an operation is in flight.
+            if (IsBusy || FeedbackPanel.HasOpenDetails)
+                return;
+
+            if (FeedbackShortcutInput.TryConsumeEscape())
+            {
+                if (_showingHistory)
+                    SwitchTab(false);
+                else
+                    FeedbackPanel.Close();
+                return;
+            }
+
+            if (!_showingHistory && FeedbackShortcutInput.WasQuickSubmitPressed())
+                Submit();
         }
 
         public void FocusDescription()
         {
-            if (isActiveAndEnabled)
+            if (isActiveAndEnabled && Application.isPlaying && !_showingHistory)
                 StartCoroutine(FocusNextFrame());
         }
 
         private IEnumerator FocusNextFrame()
         {
             yield return null;
-            _descriptionInput?.Select();
-            _descriptionInput?.ActivateInputField();
+            if (!_showingHistory && _descriptionInput != null)
+            {
+                _descriptionInput.Select();
+                // Do not slam the virtual keyboard open on phones/tablets before the player sees the modal.
+                if (!Application.isMobilePlatform)
+                    _descriptionInput.ActivateInputField();
+            }
+        }
+
+        internal void ReleaseSelection()
+        {
+            if (_eventSystem != null && _eventSystem.currentSelectedGameObject != null &&
+                _eventSystem.currentSelectedGameObject.transform.IsChildOf(transform))
+            {
+                _eventSystem.SetSelectedGameObject(
+                    _previousSelection != null && _previousSelection.activeInHierarchy
+                        ? _previousSelection
+                        : null);
+            }
+        }
+
+        private void ClearExistingChildren()
+        {
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                GameObject child = transform.GetChild(i).gameObject;
+                child.SetActive(false);
+                if (Application.isPlaying) Destroy(child);
+                else DestroyImmediate(child);
+            }
         }
 
         private void BuildLayout()
         {
             _built = true;
+            TMP_FontAsset font = FeedbackVisualResources.ResolveFont(_theme, Language);
+
             var overlay = GetComponent<Image>();
+            if (overlay == null)
+                overlay = gameObject.AddComponent<Image>();
             overlay.color = _theme.OverlayColor;
             overlay.raycastTarget = true;
+
+            var canvasGroup = GetComponent<CanvasGroup>();
+            if (canvasGroup == null)
+                canvasGroup = gameObject.AddComponent<CanvasGroup>();
 
             _safeAreaRoot = CreateRect("SafeArea", transform);
             Stretch(_safeAreaRoot);
 
-            RectTransform panel = CreateRect("Panel", _safeAreaRoot);
-            panel.anchorMin = panel.anchorMax = panel.pivot = new Vector2(0.5f, 0.5f);
-            panel.sizeDelta = new Vector2(720f, 720f);
-            var panelImage = panel.gameObject.AddComponent<Image>();
-            panelImage.sprite = _theme.PanelSprite;
+            _panelRect = CreateRect("Panel", _safeAreaRoot);
+            _panelRect.anchorMin = _panelRect.anchorMax = _panelRect.pivot = new Vector2(0.5f, 0.5f);
+            _panelRect.sizeDelta = new Vector2(DefaultPanelWidth, DefaultPanelHeight);
+
+            var panelImage = _panelRect.gameObject.AddComponent<Image>();
+            panelImage.sprite = _theme.PanelSprite != null ? _theme.PanelSprite : FeedbackVisualResources.RoundedFill4;
+            panelImage.type = Image.Type.Sliced;
             panelImage.color = _theme.PanelColor;
 
-            TMP_Text title = CreateText("Title", panel, 36f, TextAlignmentOptions.MidlineLeft);
-            title.rectTransform.anchorMin = new Vector2(0f, 1f);
-            title.rectTransform.anchorMax = Vector2.one;
-            title.rectTransform.pivot = new Vector2(0.5f, 1f);
-            title.rectTransform.offsetMin = new Vector2(_theme.Padding, -78f);
-            title.rectTransform.offsetMax = new Vector2(-_theme.Padding, -18f);
+            BuildHeader(_panelRect, font);
+            AddDivider(_panelRect, -64f, topAnchored: true);
 
-            RectTransform scrollRoot = CreateRect("FormScroll", panel);
-            scrollRoot.anchorMin = Vector2.zero;
-            scrollRoot.anchorMax = Vector2.one;
-            scrollRoot.offsetMin = new Vector2(_theme.Padding, 92f);
-            scrollRoot.offsetMax = new Vector2(-_theme.Padding, -86f);
-            var scrollRect = scrollRoot.gameObject.AddComponent<ScrollRect>();
-            scrollRect.horizontal = false;
-            scrollRect.vertical = true;
-            scrollRect.movementType = ScrollRect.MovementType.Clamped;
+            BuildFormBody(_panelRect, font);
+            BuildInlineHistoryBody(_panelRect);
 
-            RectTransform viewport = CreateRect("Viewport", scrollRoot);
+            AddDivider(_panelRect, 66f, topAnchored: false);
+            BuildFooter(_panelRect, font);
+
+            FeedbackHistoryCardBuilder.AddBorderOverlay(
+                _panelRect,
+                FeedbackVisualResources.RoundedBorder4,
+                _theme.BorderColor);
+
+            if (Application.isPlaying)
+            {
+                var animator = GetComponent<FeedbackPanelAnimator>();
+                if (animator == null)
+                    animator = gameObject.AddComponent<FeedbackPanelAnimator>();
+                animator.Configure(canvasGroup, _panelRect);
+            }
+
+            ApplySafeArea();
+        }
+
+        private void BuildHeader(RectTransform panel, TMP_FontAsset font)
+        {
+            RectTransform header = CreateRect("Header", panel);
+            header.anchorMin = new Vector2(0f, 1f);
+            header.anchorMax = Vector2.one;
+            header.pivot = new Vector2(0.5f, 1f);
+            header.offsetMin = new Vector2(0f, -64f);
+            header.offsetMax = Vector2.zero;
+
+            var hLayout = header.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hLayout.padding = new RectOffset(28, 18, 0, 0);
+            hLayout.spacing = 14f;
+            hLayout.childAlignment = TextAnchor.MiddleLeft;
+            hLayout.childControlWidth = true;
+            hLayout.childControlHeight = true;
+            hLayout.childForceExpandWidth = false;
+            hLayout.childForceExpandHeight = false;
+
+            Sprite brandLogo = _configuration.BrandLogo != null ? _configuration.BrandLogo : _theme.BrandLogo;
+            if (brandLogo != null)
+            {
+                float aspect = brandLogo.rect.height > 0f ? brandLogo.rect.width / brandLogo.rect.height : 1f;
+                float logoHeight = 24f;
+                float logoWidth = Mathf.Clamp(logoHeight * aspect, 18f, 112f);
+
+                RectTransform logoRect = CreateRect("BrandLogo", header);
+                var logoImg = logoRect.gameObject.AddComponent<Image>();
+                logoImg.sprite = brandLogo;
+                logoImg.preserveAspect = true;
+                logoImg.raycastTarget = false;
+                var logoLe = logoRect.gameObject.AddComponent<LayoutElement>();
+                logoLe.minWidth = logoWidth;
+                logoLe.preferredWidth = logoWidth;
+                logoLe.minHeight = logoHeight;
+                logoLe.preferredHeight = logoHeight;
+                logoLe.flexibleWidth = 0f;
+
+                RectTransform vSep = CreateRect("BrandDivider", header);
+                var vSepImg = vSep.gameObject.AddComponent<Image>();
+                vSepImg.color = _theme.BorderColor;
+                vSepImg.raycastTarget = false;
+                var vSepLe = vSep.gameObject.AddComponent<LayoutElement>();
+                vSepLe.minWidth = 1f;
+                vSepLe.preferredWidth = 1f;
+                vSepLe.minHeight = 16f;
+                vSepLe.preferredHeight = 16f;
+                vSepLe.flexibleWidth = 0f;
+            }
+
+            _titleText = CreateText("Title", header, font, 21f, _theme.TextColor, TextAlignmentOptions.MidlineLeft);
+            _titleText.fontStyle = FontStyles.Bold;
+            _titleText.textWrappingMode = TextWrappingModes.NoWrap;
+            _titleText.overflowMode = TextOverflowModes.Ellipsis;
+            var titleLe = _titleText.gameObject.AddComponent<LayoutElement>();
+            titleLe.flexibleWidth = 1f;
+            titleLe.minWidth = 100f;
+
+            RectTransform nav = CreateRect("Tabs", header);
+            var navLayout = nav.gameObject.AddComponent<HorizontalLayoutGroup>();
+            navLayout.spacing = 20f;
+            navLayout.childAlignment = TextAnchor.MiddleRight;
+            navLayout.childControlWidth = true;
+            navLayout.childControlHeight = true;
+            navLayout.childForceExpandWidth = false;
+            navLayout.childForceExpandHeight = false;
+            nav.gameObject.AddComponent<LayoutElement>().flexibleWidth = 0f;
+
+            _formTabButton = CreateUnderlineTabButton("FormTab", nav, font, out _formTabLabel, out _formTabUnderline);
+            _historyTabButton = CreateUnderlineTabButton("HistoryTab", nav, font, out _historyTabLabel, out _historyTabUnderline);
+
+            // 36x36 comfortable hit target around crisp 12x12 visual × glyph
+            RectTransform closeRect = CreateRect("CloseIcon", header);
+            var closeBg = closeRect.gameObject.AddComponent<Image>();
+            closeBg.sprite = FeedbackVisualResources.RoundedFill4;
+            closeBg.type = Image.Type.Sliced;
+            closeBg.color = Color.white;
+
+            _closeIconButton = closeRect.gameObject.AddComponent<Button>();
+            _closeIconButton.targetGraphic = closeBg;
+            Color transparentPanel = new Color(_theme.SurfaceColor.r, _theme.SurfaceColor.g, _theme.SurfaceColor.b, 0f);
+            _closeIconButton.colors = new ColorBlock
+            {
+                normalColor = transparentPanel,
+                highlightedColor = _theme.SurfaceColor,
+                pressedColor = Color.Lerp(_theme.SurfaceColor, Color.black, 0.12f),
+                selectedColor = _theme.SurfaceColor,
+                disabledColor = transparentPanel,
+                colorMultiplier = 1f,
+                fadeDuration = 0.08f
+            };
+            closeBg.CrossFadeColor(transparentPanel, 0f, ignoreTimeScale: true, useAlpha: true);
+            _closeIconButton.navigation = new Navigation { mode = Navigation.Mode.Automatic };
+            var closeLe = closeRect.gameObject.AddComponent<LayoutElement>();
+            closeLe.minWidth = 36f;
+            closeLe.preferredWidth = 36f;
+            closeLe.minHeight = 36f;
+            closeLe.preferredHeight = 36f;
+
+            RectTransform xRect = CreateRect("Icon", closeRect);
+            xRect.anchorMin = xRect.anchorMax = new Vector2(0.5f, 0.5f);
+            xRect.sizeDelta = new Vector2(12f, 12f);
+            var xImg = xRect.gameObject.AddComponent<Image>();
+            xImg.sprite = FeedbackVisualResources.GetIcon(FeedbackIconId.Close);
+            xImg.color = _theme.MutedTextColor;
+            xImg.raycastTarget = false;
+        }
+
+        private Button CreateUnderlineTabButton(
+            string name,
+            RectTransform parent,
+            TMP_FontAsset font,
+            out TMP_Text label,
+            out Image underline)
+        {
+            RectTransform rect = CreateRect(name, parent);
+            var hitTarget = rect.gameObject.AddComponent<Image>();
+            hitTarget.color = Color.clear;
+
+            var vLayout = rect.gameObject.AddComponent<VerticalLayoutGroup>();
+            vLayout.padding = new RectOffset(4, 4, 8, 6);
+            vLayout.spacing = 4f;
+            vLayout.childAlignment = TextAnchor.MiddleCenter;
+            vLayout.childControlWidth = true;
+            vLayout.childControlHeight = true;
+            vLayout.childForceExpandWidth = true;
+            vLayout.childForceExpandHeight = false;
+            rect.gameObject.AddComponent<LayoutElement>().flexibleWidth = 0f;
+
+            label = CreateText("Label", rect, font, 14f, Color.white, TextAlignmentOptions.Center);
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+
+            var btn = rect.gameObject.AddComponent<Button>();
+            btn.targetGraphic = label;
+            btn.navigation = new Navigation { mode = Navigation.Mode.Automatic };
+
+            RectTransform lineRect = CreateRect("Underline", rect);
+            underline = lineRect.gameObject.AddComponent<Image>();
+            underline.color = _theme.AccentColor;
+            underline.raycastTarget = false;
+            var lineLe = lineRect.gameObject.AddComponent<LayoutElement>();
+            lineLe.minHeight = 2f;
+            lineLe.preferredHeight = 2f;
+
+            return btn;
+        }
+
+        private void BuildFormBody(RectTransform panel, TMP_FontAsset font)
+        {
+            _formScrollRoot = CreateRect("FormScroll", panel);
+            _formScrollRoot.anchorMin = Vector2.zero;
+            _formScrollRoot.anchorMax = Vector2.one;
+            _formScrollRoot.offsetMin = new Vector2(0f, 67f);
+            _formScrollRoot.offsetMax = new Vector2(0f, -65f);
+
+            _formScroll = _formScrollRoot.gameObject.AddComponent<ScrollRect>();
+            _formScroll.horizontal = false;
+            _formScroll.vertical = true;
+            _formScroll.scrollSensitivity = 32f;
+            _formScroll.movementType = ScrollRect.MovementType.Clamped;
+
+            RectTransform viewport = CreateRect("Viewport", _formScrollRoot);
             Stretch(viewport);
-            viewport.gameObject.AddComponent<Image>().color = Color.clear;
+            var vpImg = viewport.gameObject.AddComponent<Image>();
+            vpImg.color = Color.clear;
+            vpImg.raycastTarget = true;
             viewport.gameObject.AddComponent<RectMask2D>();
-            scrollRect.viewport = viewport;
+            _formScroll.viewport = viewport;
 
             RectTransform content = CreateRect("Content", viewport);
             content.anchorMin = new Vector2(0f, 1f);
@@ -151,249 +538,1158 @@ namespace ZeroEngine.Feedback
             content.pivot = new Vector2(0.5f, 1f);
             content.offsetMin = Vector2.zero;
             content.offsetMax = Vector2.zero;
+
+            // 12px base spacing + 8px top padding on Contact/Attachments groups yields tight 8-10px
+            // label-to-input proximity and calm 20px section separation while keeping a 12px raycast gap below Description.
             var contentLayout = content.gameObject.AddComponent<VerticalLayoutGroup>();
-            contentLayout.spacing = _theme.Spacing;
+            contentLayout.padding = new RectOffset(28, 28, 22, 22);
+            contentLayout.spacing = 12f;
             contentLayout.childControlHeight = true;
             contentLayout.childControlWidth = true;
             contentLayout.childForceExpandHeight = false;
             contentLayout.childForceExpandWidth = true;
-            var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
-            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            scrollRect.content = content;
+            content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _formScroll.content = content;
 
-            _descriptionInput = CreateInput("Description", content, true, 260f);
-            _contactInput = CreateInput("Contact", content, false, 72f);
+            BuildCategorySegmentedBar(content, font);
 
+            // 1. Description label + counter
+            RectTransform descHeader = CreateRect("DescriptionHeader", content);
+            var dhLayout = descHeader.gameObject.AddComponent<HorizontalLayoutGroup>();
+            dhLayout.childAlignment = TextAnchor.LowerLeft;
+            dhLayout.childControlWidth = true;
+            dhLayout.childControlHeight = true;
+            dhLayout.childForceExpandWidth = false;
+            dhLayout.childForceExpandHeight = false;
+            descHeader.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+            _descriptionLabel = CreateText("DescriptionLabel", descHeader, font, 14.5f, _theme.TextColor, TextAlignmentOptions.BottomLeft);
+            _descriptionLabel.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+            _descriptionCounter = CreateText("Counter", descHeader, font, 13f, _theme.MutedTextColor, TextAlignmentOptions.BottomRight);
+            _descriptionCounter.textWrappingMode = TextWrappingModes.NoWrap;
+
+            // 2. Description input — MUST remain a direct child of Content named "Description"
+            _descriptionInput = CreateInput("Description", content, font, multiline: true, preferredHeight: 170f);
+
+            // 3. Contact group (tight 7px label-to-input proximity, 8px top section breathing room)
+            RectTransform contactGroup = CreateRect("ContactSection", content);
+            var contactLayout = contactGroup.gameObject.AddComponent<VerticalLayoutGroup>();
+            contactLayout.padding = new RectOffset(0, 0, 8, 0);
+            contactLayout.spacing = 7f;
+            contactLayout.childControlWidth = true;
+            contactLayout.childForceExpandWidth = true;
+            contactLayout.childControlHeight = true;
+            contactLayout.childForceExpandHeight = false;
+
+            _contactLabel = CreateText("ContactLabel", contactGroup, font, 14.5f, _theme.TextColor, TextAlignmentOptions.MidlineLeft);
+            _contactLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+            _contactInput = CreateInput("Contact", contactGroup, font, multiline: false, preferredHeight: 46f);
+
+            // 4. Intuitive thumbnail + "+" add-slot section
+            BuildAttachmentSection(content, font);
+        }
+
+        private void BuildCategorySegmentedBar(RectTransform content, TMP_FontAsset font)
+        {
+            _categorySection = CreateRect("CategorySection", content);
+            var barBg = _categorySection.gameObject.AddComponent<Image>();
+            barBg.sprite = FeedbackVisualResources.RoundedFill4;
+            barBg.type = Image.Type.Sliced;
+            barBg.color = _theme.InputColor;
+            barBg.raycastTarget = false;
+            _categorySection.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
+
+            var rowLayout = _categorySection.gameObject.AddComponent<HorizontalLayoutGroup>();
+            rowLayout.padding = new RectOffset(1, 1, 1, 1);
+            rowLayout.spacing = 0f;
+            rowLayout.childControlWidth = true;
+            rowLayout.childControlHeight = true;
+            rowLayout.childForceExpandWidth = false;
+            rowLayout.childForceExpandHeight = true;
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (i > 0)
+                {
+                    RectTransform sep = CreateRect("Sep_" + i, _categorySection);
+                    var sepImg = sep.gameObject.AddComponent<Image>();
+                    sepImg.color = _theme.BorderColor;
+                    sepImg.raycastTarget = false;
+                    var sepLe = sep.gameObject.AddComponent<LayoutElement>();
+                    sepLe.minWidth = 1f;
+                    sepLe.preferredWidth = 1f;
+                    sepLe.flexibleWidth = 0f;
+                }
+
+                FeedbackCategory cat = (FeedbackCategory)i;
+                RectTransform cell = CreateRect("Category_" + cat, _categorySection);
+                var bg = cell.gameObject.AddComponent<Image>();
+                bg.color = Color.white;
+                cell.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+                var btn = cell.gameObject.AddComponent<Button>();
+                btn.targetGraphic = bg;
+                btn.navigation = new Navigation { mode = Navigation.Mode.Automatic };
+                FeedbackCategory captured = cat;
+                btn.onClick.AddListener(() =>
+                {
+                    if (IsBusy)
+                        return;
+                    _selectedCategory = captured;
+                    FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.Click);
+                    UpdateCategoryVisuals();
+                });
+
+                TMP_Text label = CreateText("Label", cell, font, 14f, _theme.MutedTextColor, TextAlignmentOptions.Center);
+                Stretch(label.rectTransform, new Vector2(8f, 0f), new Vector2(-8f, 0f));
+                label.textWrappingMode = TextWrappingModes.NoWrap;
+                label.overflowMode = TextOverflowModes.Ellipsis;
+
+                _categoryButtons[i] = btn;
+                _categoryTexts[i] = label;
+            }
+
+            FeedbackHistoryCardBuilder.AddBorderOverlay(
+                _categorySection,
+                FeedbackVisualResources.RoundedBorder4,
+                _theme.BorderColor);
+        }
+
+        private void BuildAttachmentSection(RectTransform content, TMP_FontAsset font)
+        {
             _attachmentArea = CreateRect("Attachments", content);
             var attachmentLayout = _attachmentArea.gameObject.AddComponent<VerticalLayoutGroup>();
+            attachmentLayout.padding = new RectOffset(0, 0, 8, 0);
             attachmentLayout.spacing = 8f;
             attachmentLayout.childControlWidth = true;
             attachmentLayout.childForceExpandWidth = true;
             attachmentLayout.childControlHeight = true;
             attachmentLayout.childForceExpandHeight = false;
-            _attachmentArea.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            _attachmentButton = CreateButton("AddAttachment", _attachmentArea, _theme.SecondaryColor);
-            _attachmentSummary = CreateText("AttachmentSummary", _attachmentArea, 22f, TextAlignmentOptions.TopLeft);
-            _attachmentSummary.textWrappingMode = TMPro.TextWrappingModes.Normal;
-            _attachmentSummary.gameObject.AddComponent<LayoutElement>().minHeight = 28f;
-            _attachmentArea.gameObject.SetActive(_configuration.AttachmentPicker != null);
 
+            _attachmentsLabel = CreateText("AttachmentsLabel", _attachmentArea, font, 14.5f, _theme.TextColor, TextAlignmentOptions.MidlineLeft);
+            _attachmentsLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+            _attachmentGrid = CreateRect("AttachmentThumbnails", _attachmentArea);
+            var gridLayout = _attachmentGrid.gameObject.AddComponent<HorizontalLayoutGroup>();
+            gridLayout.spacing = 14f;
+            gridLayout.childAlignment = TextAnchor.UpperLeft;
+            gridLayout.childControlWidth = true;
+            gridLayout.childControlHeight = true;
+            gridLayout.childForceExpandWidth = false;
+            gridLayout.childForceExpandHeight = false;
+            _attachmentGrid.gameObject.AddComponent<LayoutElement>().preferredHeight = 150f;
+
+            _attachmentSummary = CreateText("AttachmentSummary", _attachmentArea, font, 12f, _theme.MutedTextColor, TextAlignmentOptions.TopLeft);
+            _attachmentSummary.gameObject.SetActive(false);
+        }
+
+        private void BuildInlineHistoryBody(RectTransform panel)
+        {
+            _historyScrollRoot = CreateRect("InlineHistoryScroll", panel);
+            _historyScrollRoot.anchorMin = Vector2.zero;
+            _historyScrollRoot.anchorMax = Vector2.one;
+            _historyScrollRoot.offsetMin = new Vector2(0f, 67f);
+            _historyScrollRoot.offsetMax = new Vector2(0f, -65f);
+
+            _historyScroll = _historyScrollRoot.gameObject.AddComponent<ScrollRect>();
+            _historyScroll.horizontal = false;
+            _historyScroll.vertical = true;
+            _historyScroll.scrollSensitivity = 32f;
+            _historyScroll.movementType = ScrollRect.MovementType.Clamped;
+
+            RectTransform viewport = CreateRect("Viewport", _historyScrollRoot);
+            Stretch(viewport);
+            var vpImg = viewport.gameObject.AddComponent<Image>();
+            vpImg.color = Color.clear;
+            vpImg.raycastTarget = true;
+            viewport.gameObject.AddComponent<RectMask2D>();
+            _historyScroll.viewport = viewport;
+
+            _historyContent = CreateRect("Content", viewport);
+            _historyContent.anchorMin = new Vector2(0f, 1f);
+            _historyContent.anchorMax = Vector2.one;
+            _historyContent.pivot = new Vector2(0.5f, 1f);
+            _historyContent.offsetMin = Vector2.zero;
+            _historyContent.offsetMax = Vector2.zero;
+
+            var layout = _historyContent.gameObject.AddComponent<VerticalLayoutGroup>();
+            layout.spacing = 0f;
+            layout.childControlWidth = true;
+            layout.childControlHeight = true;
+            layout.childForceExpandWidth = true;
+            layout.childForceExpandHeight = false;
+            _historyContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _historyScroll.content = _historyContent;
+
+            _historyScrollRoot.gameObject.SetActive(false);
+        }
+
+        private void BuildFooter(RectTransform panel, TMP_FontAsset font)
+        {
             RectTransform footer = CreateRect("Footer", panel);
-            footer.anchorMin = new Vector2(0f, 0f);
+            footer.anchorMin = Vector2.zero;
             footer.anchorMax = new Vector2(1f, 0f);
             footer.pivot = new Vector2(0.5f, 0f);
-            footer.offsetMin = new Vector2(_theme.Padding, 18f);
-            footer.offsetMax = new Vector2(-_theme.Padding, 78f);
+            footer.offsetMin = new Vector2(28f, 0f);
+            footer.offsetMax = new Vector2(-28f, 66f);
+
             var footerLayout = footer.gameObject.AddComponent<HorizontalLayoutGroup>();
-            footerLayout.spacing = _theme.Spacing;
+            footerLayout.spacing = 10f;
+            footerLayout.childAlignment = TextAnchor.MiddleRight;
             footerLayout.childControlWidth = true;
-            footerLayout.childForceExpandWidth = true;
             footerLayout.childControlHeight = true;
-            footerLayout.childForceExpandHeight = true;
+            footerLayout.childForceExpandWidth = false;
+            footerLayout.childForceExpandHeight = false;
 
-            _cancelButton = CreateButton("Cancel", footer, _theme.SecondaryColor);
-            _sendButton = CreateButton("Send", footer, _theme.PrimaryColor);
+            _cancelButton = CreateFooterButton(
+                "Cancel",
+                footer,
+                font,
+                fillColor: _theme.SecondaryColor,
+                borderColor: _theme.BorderColor,
+                textColor: _theme.TextColor,
+                minWidth: 86f,
+                isPrimary: false);
 
-            ApplySafeArea();
+            Color primaryTextColor = FeedbackVisualResources.GetContrastTextColor(_theme.PrimaryColor);
+            _sendButton = CreateFooterButton(
+                "Send",
+                footer,
+                font,
+                fillColor: _theme.PrimaryColor,
+                borderColor: Color.clear,
+                textColor: primaryTextColor,
+                minWidth: 86f,
+                isPrimary: true);
         }
 
-        private void BindEvents()
+        private Button CreateFooterButton(
+            string name,
+            RectTransform parent,
+            TMP_FontAsset font,
+            Color fillColor,
+            Color borderColor,
+            Color textColor,
+            float minWidth,
+            bool isPrimary)
         {
-            _descriptionInput.onValueChanged.RemoveListener(HandleDescriptionChanged);
-            _descriptionInput.onValueChanged.AddListener(HandleDescriptionChanged);
-            _attachmentButton.onClick.RemoveListener(PickAttachments);
-            _attachmentButton.onClick.AddListener(PickAttachments);
-            _cancelButton.onClick.RemoveListener(FeedbackPanel.Close);
-            _cancelButton.onClick.AddListener(FeedbackPanel.Close);
-            _sendButton.onClick.RemoveListener(Submit);
-            _sendButton.onClick.AddListener(Submit);
-        }
+            RectTransform rect = CreateRect(name, parent);
+            var bg = rect.gameObject.AddComponent<Image>();
+            bg.sprite = _theme.ButtonSprite != null ? _theme.ButtonSprite : FeedbackVisualResources.RoundedFill4;
+            bg.type = Image.Type.Sliced;
+            bg.color = Color.white;
+            if (borderColor.a > 0.01f)
+                FeedbackHistoryCardBuilder.AddBorderOverlay(rect, FeedbackVisualResources.RoundedBorder4, borderColor);
 
-        private void HandleDescriptionChanged(string _)
-        {
-            UpdateSendState();
+            var btn = rect.gameObject.AddComponent<Button>();
+            btn.targetGraphic = bg;
+            FeedbackVisualResources.ApplyButtonColors(btn, fillColor, isPrimary);
+            btn.navigation = new Navigation { mode = Navigation.Mode.Automatic };
+
+            var hLayout = rect.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hLayout.padding = new RectOffset(20, 20, 0, 0);
+            hLayout.childAlignment = TextAnchor.MiddleCenter;
+            hLayout.childControlWidth = true;
+            hLayout.childControlHeight = true;
+            hLayout.childForceExpandWidth = false;
+            hLayout.childForceExpandHeight = false;
+
+            var le = rect.gameObject.AddComponent<LayoutElement>();
+            le.minWidth = minWidth;
+            le.preferredHeight = 38f;
+
+            TMP_Text label = CreateText("Label", rect, font, 14.5f, textColor, TextAlignmentOptions.Center);
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            return btn;
         }
 
         private TMP_InputField CreateInput(
             string name,
             Transform parent,
+            TMP_FontAsset font,
             bool multiline,
             float preferredHeight)
         {
             RectTransform root = CreateRect(name, parent);
             var background = root.gameObject.AddComponent<Image>();
-            background.sprite = _theme.PanelSprite;
+            background.sprite = FeedbackVisualResources.RoundedFill4;
+            background.type = Image.Type.Sliced;
             background.color = _theme.InputColor;
             root.gameObject.AddComponent<LayoutElement>().preferredHeight = preferredHeight;
 
+            Image border = FeedbackHistoryCardBuilder.AddBorderOverlay(
+                root, FeedbackVisualResources.RoundedBorder4, _theme.BorderColor);
+            FeedbackInputFocusRing focusRing = null;
+            if (Application.isPlaying)
+            {
+                focusRing = root.gameObject.AddComponent<FeedbackInputFocusRing>();
+                focusRing.Configure(border, _theme.BorderColor, _theme.FocusBorderColor);
+            }
+
             RectTransform viewport = CreateRect("Text Area", root);
-            Stretch(viewport, new Vector2(16f, 10f), new Vector2(-16f, -10f));
+            Stretch(
+                viewport,
+                multiline ? new Vector2(16f, 14f) : new Vector2(16f, 8f),
+                multiline ? new Vector2(-16f, -14f) : new Vector2(-16f, -8f));
             viewport.gameObject.AddComponent<RectMask2D>();
 
-            TMP_Text placeholder = CreateText("Placeholder", viewport, 24f, TextAlignmentOptions.TopLeft);
-            Stretch(placeholder.rectTransform);
-            placeholder.color = new Color(_theme.TextColor.r, _theme.TextColor.g, _theme.TextColor.b, 0.52f);
+            TextAlignmentOptions align = multiline ? TextAlignmentOptions.TopLeft : TextAlignmentOptions.MidlineLeft;
+            Color placeholderColor = new Color(_theme.MutedTextColor.r, _theme.MutedTextColor.g, _theme.MutedTextColor.b, 0.65f);
 
-            TMP_Text text = CreateText("Text", viewport, 24f, TextAlignmentOptions.TopLeft);
+            TMP_Text placeholder = CreateText("Placeholder", viewport, font, 15.5f, placeholderColor, align);
+            Stretch(placeholder.rectTransform);
+            placeholder.textWrappingMode = multiline ? TextWrappingModes.Normal : TextWrappingModes.NoWrap;
+
+            TMP_Text text = CreateText("Text", viewport, font, 15.5f, _theme.TextColor, align);
             Stretch(text.rectTransform);
-            text.textWrappingMode = TMPro.TextWrappingModes.Normal;
+            text.lineSpacing = multiline ? 6f : 0f;
+            text.textWrappingMode = multiline ? TextWrappingModes.Normal : TextWrappingModes.NoWrap;
 
             var input = root.gameObject.AddComponent<TMP_InputField>();
             input.textViewport = viewport;
             input.textComponent = text;
             input.placeholder = placeholder;
+            input.richText = false;
+            input.caretColor = _theme.TextColor;
+            input.customCaretColor = true;
+            input.selectionColor = new Color(_theme.TextColor.r, _theme.TextColor.g, _theme.TextColor.b, 0.18f);
             input.lineType = multiline
                 ? TMP_InputField.LineType.MultiLineNewline
                 : TMP_InputField.LineType.SingleLine;
             input.navigation = new Navigation { mode = Navigation.Mode.Automatic };
+            if (focusRing != null)
+            {
+                input.onSelect.AddListener(_ => focusRing.SetFocused(true));
+                input.onDeselect.AddListener(_ => focusRing.SetFocused(false));
+            }
             return input;
         }
 
-        private Button CreateButton(string name, Transform parent, Color color)
+        private void AddDivider(RectTransform panel, float yOffset, bool topAnchored)
         {
-            RectTransform root = CreateRect(name, parent);
-            var image = root.gameObject.AddComponent<Image>();
-            image.sprite = _theme.ButtonSprite;
-            image.color = color;
-            var button = root.gameObject.AddComponent<Button>();
-            button.targetGraphic = image;
-            button.navigation = new Navigation { mode = Navigation.Mode.Automatic };
-            var layout = root.gameObject.AddComponent<LayoutElement>();
-            layout.minWidth = 140f;
-            layout.preferredHeight = 60f;
-            layout.flexibleWidth = 1f;
-
-            TMP_Text label = CreateText("Label", root, 24f, TextAlignmentOptions.Center);
-            Stretch(label.rectTransform, new Vector2(12f, 6f), new Vector2(-12f, -6f));
-            label.textWrappingMode = TMPro.TextWrappingModes.Normal;
-            label.raycastTarget = false;
-            return button;
+            RectTransform line = CreateRect("Divider", panel);
+            line.anchorMin = new Vector2(0f, topAnchored ? 1f : 0f);
+            line.anchorMax = new Vector2(1f, topAnchored ? 1f : 0f);
+            line.offsetMin = new Vector2(0f, topAnchored ? yOffset - 1f : yOffset);
+            line.offsetMax = new Vector2(0f, topAnchored ? yOffset : yOffset + 1f);
+            var img = line.gameObject.AddComponent<Image>();
+            img.color = _theme.BorderColor;
+            img.raycastTarget = false;
         }
 
-        private TMP_Text CreateText(
-            string name,
-            Transform parent,
-            float fontSize,
-            TextAlignmentOptions alignment)
+        private void BindEvents()
         {
-            RectTransform rect = CreateRect(name, parent);
-            var text = rect.gameObject.AddComponent<TextMeshProUGUI>();
-            if (_theme.Font != null)
-                text.font = _theme.Font;
-            text.fontSize = fontSize;
-            text.color = _theme.TextColor;
-            text.alignment = alignment;
-            text.textWrappingMode = TMPro.TextWrappingModes.Normal;
-            return text;
+            if (_descriptionInput != null)
+            {
+                _descriptionInput.characterLimit = _configuration.DescriptionLimit;
+                _descriptionInput.onValueChanged.RemoveListener(HandleDescriptionChanged);
+                _descriptionInput.onValueChanged.AddListener(HandleDescriptionChanged);
+            }
+
+            if (_cancelButton != null)
+            {
+                _cancelButton.onClick.RemoveListener(FeedbackPanel.Close);
+                _cancelButton.onClick.AddListener(FeedbackPanel.Close);
+            }
+
+            if (_closeIconButton != null)
+            {
+                _closeIconButton.onClick.RemoveListener(FeedbackPanel.Close);
+                _closeIconButton.onClick.AddListener(FeedbackPanel.Close);
+            }
+
+            if (_sendButton != null)
+            {
+                _sendButton.onClick.RemoveListener(Submit);
+                _sendButton.onClick.AddListener(Submit);
+            }
+
+            if (_formTabButton != null)
+            {
+                _formTabButton.onClick.RemoveListener(OnFormTabClicked);
+                _formTabButton.onClick.AddListener(OnFormTabClicked);
+            }
+
+            if (_historyTabButton != null)
+            {
+                _historyTabButton.onClick.RemoveListener(OnHistoryTabClicked);
+                _historyTabButton.onClick.AddListener(OnHistoryTabClicked);
+            }
+        }
+
+        private void SubscribeStatusEvents()
+        {
+            if (_isSubscribedStatus)
+                return;
+            _isSubscribedStatus = true;
+            FeedbackSubmissionService.StatusChanged += OnSubmissionStatusChanged;
+        }
+
+        private void OnSubmissionStatusChanged(FeedbackSubmissionStatus _)
+        {
+            UpdateHistoryTabTitle();
+            if (_showingHistory)
+                RefreshInlineHistory();
+        }
+
+        private void OnFormTabClicked() => SwitchTab(false);
+
+        private void OnHistoryTabClicked() => SwitchTab(true);
+
+        private IFeedbackAttachmentPicker ResolveAttachmentPicker()
+        {
+            if (_configuration.AttachmentPicker != null)
+                return _configuration.AttachmentPicker;
+            if (_configuration.EnableNativeFilePicker && FeedbackNativeAttachmentPicker.IsAvailableOnCurrentPlatform())
+                return FeedbackNativeAttachmentPicker.Default;
+            return null;
+        }
+
+        private void ApplyFeatureVisibility()
+        {
+            if (_categorySection != null)
+                _categorySection.gameObject.SetActive(_configuration.ShowCategorySelector);
+
+            bool hasAttachmentSource = ResolveAttachmentPicker() != null ||
+                                       _configuration.EnableInGameScreenshot ||
+                                       _attachments.Count > 0;
+            if (_attachmentArea != null)
+                _attachmentArea.gameObject.SetActive(hasAttachmentSource);
         }
 
         private void ApplyTexts()
         {
-            TextFor(transform.Find("SafeArea/Panel/Title"), FeedbackTextId.Title);
+            string lang = Language;
+            string explicitLang = _configuration.LanguageCodeResolver?.Invoke();
+            if (_titleText != null)
+                _titleText.text = FeedbackTextCatalog.Resolve(FeedbackTextId.Title, _configuration.TextResolver, explicitLang);
+
+            if (_formTabLabel != null)
+                _formTabLabel.text = FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.TabForm, lang);
+            UpdateHistoryTabTitle();
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (_categoryTexts[i] != null)
+                    _categoryTexts[i].text = FeedbackTextCatalog.ResolveCategoryLabel((FeedbackCategory)i, lang);
+            }
+
+            if (_descriptionLabel != null)
+                _descriptionLabel.text = FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.DescriptionLabel, lang);
             PlaceholderFor(_descriptionInput, FeedbackTextId.Description);
-            PlaceholderFor(_contactInput, FeedbackTextId.ContactOptional);
-            ButtonText(_attachmentButton, FeedbackTextId.AttachmentOptional);
+
+            if (_contactLabel != null)
+                _contactLabel.text = FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.ContactLabel, lang);
+            if (_contactInput?.placeholder is TMP_Text contactPlaceholder)
+            {
+                string customContactPlaceholder = _configuration.TextResolver?.Resolve(FeedbackTextId.ContactOptional);
+                contactPlaceholder.text = !string.IsNullOrWhiteSpace(customContactPlaceholder)
+                    ? customContactPlaceholder
+                    : FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.ContactPlaceholder, lang);
+            }
+
             ButtonText(_sendButton, FeedbackTextId.Send);
             ButtonText(_cancelButton, FeedbackTextId.Cancel);
-            if (_historyButton != null)
-                _historyButton.GetComponentInChildren<TMP_Text>().text = FeedbackTextCatalog.ResolveDetail(
-                    FeedbackDetailTextId.Recent, _configuration.LanguageCodeResolver?.Invoke() ??
-                    System.Globalization.CultureInfo.CurrentUICulture.Name);
+            UpdateAttachmentsHeaderText();
+        }
+
+        private void UpdateHistoryTabTitle()
+        {
+            if (_historyTabLabel == null)
+                return;
+
+            string baseText = FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.TabHistory, Language);
+            int count = Application.isPlaying ? FeedbackSubmissionService.GetRecentSubmissions().Count : 0;
+            _historyTabLabel.text = count > 0 ? $"{baseText} {count}" : baseText;
+        }
+
+        private void UpdateCategoryVisuals()
+        {
+            Color inactiveBg = new Color(_theme.SurfaceColor.r, _theme.SurfaceColor.g, _theme.SurfaceColor.b, 0f);
+            Color hoverBg = new Color(_theme.SurfaceColor.r, _theme.SurfaceColor.g, _theme.SurfaceColor.b, 0.55f);
+
+            for (int i = 0; i < 4; i++)
+            {
+                bool active = (FeedbackCategory)i == _selectedCategory;
+                if (_categoryButtons[i] != null)
+                {
+                    Color normal = active ? _theme.SurfaceColor : inactiveBg;
+                    _categoryButtons[i].colors = new ColorBlock
+                    {
+                        normalColor = normal,
+                        highlightedColor = active ? _theme.SurfaceColor : hoverBg,
+                        pressedColor = _theme.SurfaceColor,
+                        selectedColor = active ? _theme.SurfaceColor : hoverBg,
+                        disabledColor = normal,
+                        colorMultiplier = 1f,
+                        fadeDuration = 0.08f
+                    };
+                    if (_categoryButtons[i].targetGraphic != null)
+                        _categoryButtons[i].targetGraphic.CrossFadeColor(normal, 0f, ignoreTimeScale: true, useAlpha: true);
+                }
+                if (_categoryTexts[i] != null)
+                    _categoryTexts[i].color = active ? _theme.TextColor : _theme.MutedTextColor;
+            }
+        }
+
+        private void UpdateTabVisuals()
+        {
+            if (_formScrollRoot != null)
+                _formScrollRoot.gameObject.SetActive(!_showingHistory);
+            if (_historyScrollRoot != null)
+                _historyScrollRoot.gameObject.SetActive(_showingHistory);
+
+            ApplyTabButtonColors(_formTabButton, !_showingHistory);
+            ApplyTabButtonColors(_historyTabButton, _showingHistory);
+
+            Color clearLine = new Color(_theme.AccentColor.r, _theme.AccentColor.g, _theme.AccentColor.b, 0f);
+            if (_formTabUnderline != null)
+                _formTabUnderline.color = !_showingHistory ? _theme.AccentColor : clearLine;
+            if (_historyTabUnderline != null)
+                _historyTabUnderline.color = _showingHistory ? _theme.AccentColor : clearLine;
+
+            if (_sendButton != null)
+                _sendButton.gameObject.SetActive(!_showingHistory);
+            if (_cancelButton != null)
+            {
+                TMP_Text cancelText = _cancelButton.GetComponentInChildren<TMP_Text>();
+                if (cancelText != null)
+                {
+                    cancelText.text = _showingHistory
+                        ? FeedbackTextCatalog.ResolveDetail(FeedbackDetailTextId.Close, Language)
+                        : FeedbackTextCatalog.Resolve(
+                            FeedbackTextId.Cancel,
+                            _configuration.TextResolver,
+                            _configuration.LanguageCodeResolver?.Invoke());
+                }
+            }
+        }
+
+        private void ApplyTabButtonColors(Button tabButton, bool isActive)
+        {
+            if (tabButton == null)
+                return;
+            Color normal = isActive ? _theme.TextColor : _theme.MutedTextColor;
+            Color highlight = _theme.TextColor;
+            tabButton.colors = new ColorBlock
+            {
+                normalColor = normal,
+                highlightedColor = highlight,
+                pressedColor = highlight,
+                selectedColor = highlight,
+                disabledColor = new Color(normal.r, normal.g, normal.b, 0.4f),
+                colorMultiplier = 1f,
+                fadeDuration = 0.08f
+            };
+            if (tabButton.targetGraphic != null)
+                tabButton.targetGraphic.CrossFadeColor(normal, 0f, ignoreTimeScale: true, useAlpha: true);
+        }
+
+        private void RefreshInlineHistory()
+        {
+            if (_historyContent == null)
+                return;
+
+            GameObject selected = _eventSystem != null ? _eventSystem.currentSelectedGameObject : null;
+            string selectedId = null;
+            bool selectedRetry = false;
+            foreach (var entry in _historyCopyButtons)
+            {
+                if (entry.Value != null && entry.Value.gameObject == selected)
+                    selectedId = entry.Key;
+            }
+            foreach (var entry in _historyRetryButtons)
+            {
+                if (entry.Value != null && entry.Value.gameObject == selected)
+                {
+                    selectedId = entry.Key;
+                    selectedRetry = true;
+                }
+            }
+
+            bool hasExistingRows = _historyContent.childCount > 0;
+            float scrollPosition = hasExistingRows && _historyScroll != null ? _historyScroll.verticalNormalizedPosition : 1f;
+            _historyCopyButtons.Clear();
+            _historyRetryButtons.Clear();
+
+            for (int i = _historyContent.childCount - 1; i >= 0; i--)
+            {
+                GameObject child = _historyContent.GetChild(i).gameObject;
+                child.SetActive(false);
+                if (Application.isPlaying) Destroy(child);
+                else DestroyImmediate(child);
+            }
+
+            FeedbackHistoryCardBuilder.Populate(
+                this,
+                _historyContent,
+                _configuration,
+                _theme,
+                Language,
+                _lastLocalFailure,
+                _historyCopyButtons,
+                _historyRetryButtons,
+                RefreshInlineHistory);
+
+            Canvas.ForceUpdateCanvases();
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_historyContent);
+            if (_historyScroll != null)
+                _historyScroll.verticalNormalizedPosition = scrollPosition;
+
+            if (selectedId != null && _eventSystem != null)
+            {
+                Button target = null;
+                if (selectedRetry)
+                    _historyRetryButtons.TryGetValue(selectedId, out target);
+                if (target == null || !target.IsInteractable())
+                    _historyCopyButtons.TryGetValue(selectedId, out target);
+                if (target != null)
+                    _eventSystem.SetSelectedGameObject(target.gameObject);
+            }
+        }
+
+        private void HandleDescriptionChanged(string _)
+        {
+            UpdateDescriptionCounter();
+            UpdateSendState();
+        }
+
+        private void UpdateDescriptionCounter()
+        {
+            if (_descriptionCounter == null || _descriptionInput == null)
+                return;
+
+            int len = _descriptionInput.text != null ? _descriptionInput.text.Length : 0;
+            int limit = _configuration.DescriptionLimit;
+            _descriptionCounter.text = $"{len} / {limit}";
+            float ratio = limit > 0 ? len / (float)limit : 0f;
+            _descriptionCounter.color = ratio >= 1f
+                ? _theme.DangerColor
+                : ratio >= 0.85f
+                    ? _theme.WarningColor
+                    : _theme.MutedTextColor;
+        }
+
+        private void UpdateAttachmentsHeaderText()
+        {
+            if (_attachmentsLabel == null)
+                return;
+
+            string baseText = FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.AttachmentsLabel, Language);
+            _attachmentsLabel.text = $"{baseText} {_attachments.Count}/{_configuration.AttachmentLimit}";
+        }
+
+        private void HandleAddSlotClicked()
+        {
+            if (IsBusy || _isPicking || _attachments.Count >= _configuration.AttachmentLimit)
+                return;
+
+            if (ResolveAttachmentPicker() != null)
+            {
+                PickAttachments();
+            }
+            else if (_configuration.EnableInGameScreenshot && FeedbackScreenshotService.CanCaptureScreen())
+            {
+                StartCoroutine(CaptureScreenshotRoutine(isSilentAutoCapture: false));
+            }
+        }
+
+        private IEnumerator CaptureScreenshotRoutine(bool isSilentAutoCapture)
+        {
+            _isCapturing = true;
+            int captureGen = _draftGeneration;
+            UpdateControlsInteractable();
+
+            // Hide ONLY our own feedback CanvasGroup so shared host game HUD canvases are never disabled.
+            CanvasGroup ownGroup = GetComponent<CanvasGroup>();
+            string capturedPath = null;
+            yield return FeedbackScreenshotService.CaptureHidingCanvasGroup(
+                ownGroup,
+                path => capturedPath = path);
+
+            _isCapturing = false;
+            if (!this || !gameObject || captureGen != _draftGeneration)
+            {
+                if (!string.IsNullOrEmpty(capturedPath))
+                    FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
+                yield break;
+            }
+
+            if (!string.IsNullOrEmpty(capturedPath))
+            {
+                if (!isSilentAutoCapture)
+                    FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.Capture);
+                if (!TryAddAttachment(capturedPath, ownedByDraft: true))
+                    FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
+            }
+
+            UpdateControlsInteractable();
         }
 
         private void PickAttachments()
         {
-            if (IsSubmitting || _configuration.AttachmentPicker == null)
+            IFeedbackAttachmentPicker picker = ResolveAttachmentPicker();
+            if (IsBusy || _isPicking || picker == null)
                 return;
 
             int remaining = _configuration.AttachmentLimit - _attachments.Count;
             if (remaining <= 0)
                 return;
 
-            _configuration.AttachmentPicker.PickAttachments(remaining, selected =>
+            _isPicking = true;
+            int pickGeneration = _draftGeneration;
+            bool completedOnce = false;
+            UpdateControlsInteractable();
+
+            try
             {
-                if (selected == null)
-                    return;
-
-                foreach (string path in selected)
+                picker.PickAttachments(remaining, selected =>
                 {
-                    if (_attachments.Count >= _configuration.AttachmentLimit)
-                        break;
-                    if (!string.IsNullOrWhiteSpace(path) &&
-                        !_attachments.Contains(path, StringComparer.OrdinalIgnoreCase))
-                    {
-                        _attachments.Add(path);
-                    }
-                }
+                    if (completedOnce)
+                        return;
+                    completedOnce = true;
 
-                UpdateAttachmentSummary();
-            });
+                    if (!this || !gameObject || pickGeneration != _draftGeneration)
+                        return;
+
+                    _isPicking = false;
+                    if (IsBusy || selected == null)
+                    {
+                        UpdateControlsInteractable();
+                        return;
+                    }
+
+                    foreach (string path in selected)
+                    {
+                        if (_attachments.Count >= _configuration.AttachmentLimit)
+                            break;
+                        if (!string.IsNullOrWhiteSpace(path) &&
+                            !_attachments.Contains(path, StringComparer.OrdinalIgnoreCase))
+                        {
+                            _attachments.Add(path);
+                        }
+                    }
+
+                    RebuildAttachmentPreviews();
+                    UpdateControlsInteractable();
+                });
+            }
+            catch (Exception ex)
+            {
+                _isPicking = false;
+                Debug.LogWarning($"[ZeroEngine.Feedback] AttachmentPicker threw {ex.GetType().Name}");
+                UpdateControlsInteractable();
+            }
+        }
+
+        private void RemoveAttachmentByPath(string path)
+        {
+            if (IsBusy || string.IsNullOrEmpty(path))
+                return;
+
+            int index = _attachments.FindIndex(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                return;
+
+            string removed = _attachments[index];
+            _attachments.RemoveAt(index);
+
+            if (_ownedCaptures.Remove(removed))
+                FeedbackScreenshotService.DeleteManagedCapture(removed);
+
+            ReleaseCachedPreview(removed);
+            FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.Click);
+            RebuildAttachmentPreviews();
+        }
+
+        private float ComputeTileWidth()
+        {
+            float panelW = _panelRect != null && _panelRect.sizeDelta.x > 0f
+                ? _panelRect.sizeDelta.x
+                : DefaultPanelWidth;
+            float contentW = Mathf.Max(260f, panelW - 56f);
+            return Mathf.Clamp(Mathf.Floor((contentW - 28f) / 3f), 116f, 218f);
+        }
+
+        private void RebuildAttachmentPreviews()
+        {
+            UpdateAttachmentsHeaderText();
+            _attachmentButton = null;
+            _removeButtons.Clear();
+
+            if (_attachmentSummary != null)
+            {
+                _attachmentSummary.text = _attachments.Count == 0
+                    ? string.Empty
+                    : string.Join(" · ", _attachments.Select(Path.GetFileName));
+            }
+
+            if (_attachmentGrid == null)
+                return;
+
+            for (int i = _attachmentGrid.childCount - 1; i >= 0; i--)
+            {
+                GameObject child = _attachmentGrid.GetChild(i).gameObject;
+                child.SetActive(false);
+                if (Application.isPlaying) Destroy(child);
+                else DestroyImmediate(child);
+            }
+
+            float tileW = ComputeTileWidth();
+            float tileH = Mathf.Round(tileW * 9f / 16f);
+            var gridLe = _attachmentGrid.GetComponent<LayoutElement>();
+            if (gridLe != null)
+                gridLe.preferredHeight = tileH + 28f;
+
+            TMP_FontAsset font = FeedbackVisualResources.ResolveFont(_theme, Language);
+            for (int i = 0; i < _attachments.Count; i++)
+                CreateThumbnailItem(_attachmentGrid, _attachments[i], i, tileW, tileH, font);
+
+            bool canAddMore = _attachments.Count < _configuration.AttachmentLimit &&
+                              (ResolveAttachmentPicker() != null || _configuration.EnableInGameScreenshot);
+            if (canAddMore)
+                _attachmentButton = CreateAddSlotTile(_attachmentGrid, tileW, tileH, font);
+
+            UpdateControlsInteractable();
+            ApplyFeatureVisibility();
+        }
+
+        private Button CreateAddSlotTile(RectTransform parent, float tileW, float tileH, TMP_FontAsset font)
+        {
+            RectTransform item = CreateRect("AddAttachmentSlot", parent);
+            var itemLayout = item.gameObject.AddComponent<VerticalLayoutGroup>();
+            itemLayout.spacing = 6f;
+            itemLayout.childControlWidth = true;
+            itemLayout.childControlHeight = true;
+            itemLayout.childForceExpandWidth = true;
+            itemLayout.childForceExpandHeight = false;
+
+            var itemLe = item.gameObject.AddComponent<LayoutElement>();
+            itemLe.minWidth = tileW;
+            itemLe.preferredWidth = tileW;
+            itemLe.flexibleWidth = 0f;
+
+            RectTransform tile = CreateRect("AddAttachment", item);
+            var tileBg = tile.gameObject.AddComponent<Image>();
+            tileBg.sprite = FeedbackVisualResources.RoundedFill4;
+            tileBg.type = Image.Type.Sliced;
+            tileBg.color = Color.white;
+            tile.gameObject.AddComponent<LayoutElement>().preferredHeight = tileH;
+
+            FeedbackHistoryCardBuilder.AddBorderOverlay(tile, FeedbackVisualResources.RoundedBorder4, _theme.BorderColor);
+
+            var btn = tile.gameObject.AddComponent<Button>();
+            btn.targetGraphic = tileBg;
+            btn.colors = new ColorBlock
+            {
+                normalColor = _theme.InputColor,
+                highlightedColor = _theme.SurfaceColor,
+                pressedColor = Color.Lerp(_theme.SurfaceColor, Color.black, 0.12f),
+                selectedColor = _theme.SurfaceColor,
+                disabledColor = new Color(_theme.InputColor.r, _theme.InputColor.g, _theme.InputColor.b, 0.45f),
+                colorMultiplier = 1f,
+                fadeDuration = 0.08f
+            };
+            tileBg.CrossFadeColor(_theme.InputColor, 0f, ignoreTimeScale: true, useAlpha: true);
+            btn.navigation = new Navigation { mode = Navigation.Mode.Automatic };
+            btn.onClick.AddListener(HandleAddSlotClicked);
+
+            RectTransform plusRect = CreateRect("PlusIcon", tile);
+            plusRect.anchorMin = plusRect.anchorMax = new Vector2(0.5f, 0.5f);
+            plusRect.sizeDelta = new Vector2(26f, 26f);
+            var plusImg = plusRect.gameObject.AddComponent<Image>();
+            plusImg.sprite = FeedbackVisualResources.GetIcon(FeedbackIconId.Plus);
+            plusImg.color = _theme.MutedTextColor;
+            plusImg.raycastTarget = false;
+
+            string caption = ResolveAttachmentPicker() != null
+                ? FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.AddImage, Language)
+                : FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.CaptureScreenshot, Language);
+            TMP_Text capText = CreateText("Caption", item, font, 12.5f, _theme.MutedTextColor, TextAlignmentOptions.MidlineLeft);
+            capText.textWrappingMode = TextWrappingModes.NoWrap;
+            capText.overflowMode = TextOverflowModes.Ellipsis;
+            capText.text = caption;
+            capText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+
+            return btn;
+        }
+
+        private void CreateThumbnailItem(
+            RectTransform parent,
+            string path,
+            int index,
+            float tileW,
+            float tileH,
+            TMP_FontAsset font)
+        {
+            RectTransform item = CreateRect("Thumbnail_" + index, parent);
+            var itemLayout = item.gameObject.AddComponent<VerticalLayoutGroup>();
+            itemLayout.spacing = 6f;
+            itemLayout.childControlWidth = true;
+            itemLayout.childControlHeight = true;
+            itemLayout.childForceExpandWidth = true;
+            itemLayout.childForceExpandHeight = false;
+
+            var itemLe = item.gameObject.AddComponent<LayoutElement>();
+            itemLe.minWidth = tileW;
+            itemLe.preferredWidth = tileW;
+            itemLe.flexibleWidth = 0f;
+
+            RectTransform frame = CreateRect("Frame", item);
+            var frameBg = frame.gameObject.AddComponent<Image>();
+            frameBg.sprite = FeedbackVisualResources.RoundedFill4;
+            frameBg.type = Image.Type.Sliced;
+            frameBg.color = _theme.InputColor;
+            frameBg.raycastTarget = false;
+            frame.gameObject.AddComponent<LayoutElement>().preferredHeight = tileH;
+
+            RectTransform maskRoot = CreateRect("PreviewMask", frame);
+            Stretch(maskRoot, new Vector2(1f, 1f), new Vector2(-1f, -1f));
+            maskRoot.gameObject.AddComponent<RectMask2D>();
+
+            Texture2D preview = GetOrLoadPreviewTexture(path, out long byteSize);
+            if (preview != null)
+            {
+                RectTransform rawRect = CreateRect("PreviewImage", maskRoot);
+                Stretch(rawRect);
+                var raw = rawRect.gameObject.AddComponent<RawImage>();
+                raw.texture = preview;
+                raw.raycastTarget = false;
+                var fitter = rawRect.gameObject.AddComponent<AspectRatioFitter>();
+                fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+                fitter.aspectRatio = preview.height > 0 ? preview.width / (float)preview.height : 16f / 9f;
+            }
+            else
+            {
+                RectTransform fallbackIcon = CreateRect("FallbackIcon", maskRoot);
+                fallbackIcon.anchorMin = fallbackIcon.anchorMax = new Vector2(0.5f, 0.5f);
+                fallbackIcon.sizeDelta = new Vector2(24f, 24f);
+                var img = fallbackIcon.gameObject.AddComponent<Image>();
+                img.sprite = FeedbackVisualResources.GetIcon(FeedbackIconId.Image);
+                img.color = _theme.MutedTextColor;
+                img.raycastTarget = false;
+            }
+
+            // 40x40 invisible touch hit area framing the crisp 22x22 visual × badge in the top-right corner
+            RectTransform removeHit = CreateRect("RemoveButton", frame);
+            removeHit.anchorMin = removeHit.anchorMax = new Vector2(1f, 1f);
+            removeHit.pivot = new Vector2(1f, 1f);
+            removeHit.sizeDelta = new Vector2(40f, 40f);
+            removeHit.anchoredPosition = Vector2.zero;
+            var hitImg = removeHit.gameObject.AddComponent<Image>();
+            hitImg.color = Color.clear;
+
+            RectTransform badgeRect = CreateRect("VisualBadge", removeHit);
+            badgeRect.anchorMin = badgeRect.anchorMax = new Vector2(1f, 1f);
+            badgeRect.pivot = new Vector2(1f, 1f);
+            badgeRect.sizeDelta = new Vector2(22f, 22f);
+            badgeRect.anchoredPosition = new Vector2(-6f, -6f);
+
+            var remBg = badgeRect.gameObject.AddComponent<Image>();
+            remBg.sprite = FeedbackVisualResources.RoundedFill4;
+            remBg.type = Image.Type.Sliced;
+            remBg.color = Color.white;
+            remBg.raycastTarget = false;
+
+            var remBtn = removeHit.gameObject.AddComponent<Button>();
+            remBtn.targetGraphic = remBg;
+            Color remBase = new Color(0.055f, 0.055f, 0.063f, 0.84f);
+            remBtn.colors = new ColorBlock
+            {
+                normalColor = remBase,
+                highlightedColor = new Color(0.14f, 0.14f, 0.16f, 0.96f),
+                pressedColor = Color.black,
+                selectedColor = new Color(0.14f, 0.14f, 0.16f, 0.96f),
+                disabledColor = new Color(remBase.r, remBase.g, remBase.b, 0.35f),
+                colorMultiplier = 1f,
+                fadeDuration = 0.08f
+            };
+            remBg.CrossFadeColor(remBase, 0f, ignoreTimeScale: true, useAlpha: true);
+            string capturedPath = path;
+            remBtn.onClick.AddListener(() => RemoveAttachmentByPath(capturedPath));
+            _removeButtons.Add(remBtn);
+
+            RectTransform xRect = CreateRect("XIcon", badgeRect);
+            xRect.anchorMin = xRect.anchorMax = new Vector2(0.5f, 0.5f);
+            xRect.sizeDelta = new Vector2(9f, 9f);
+            var xImg = xRect.gameObject.AddComponent<Image>();
+            xImg.sprite = FeedbackVisualResources.GetIcon(FeedbackIconId.Close);
+            xImg.color = new Color(0.92f, 0.92f, 0.94f, 1f);
+            xImg.raycastTarget = false;
+
+            FeedbackHistoryCardBuilder.AddBorderOverlay(frame, FeedbackVisualResources.RoundedBorder4, _theme.BorderColor);
+
+            string displayName = _ownedCaptures.Contains(path)
+                ? FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.AutoCapturedScreenshot, Language)
+                : Path.GetFileName(path);
+            string infoText = byteSize > 0
+                ? $"{displayName} · {FeedbackScreenshotService.FormatFileSize(byteSize)}"
+                : displayName;
+            TMP_Text capText = CreateText("Caption", item, font, 12.5f, _theme.MutedTextColor, TextAlignmentOptions.MidlineLeft);
+            capText.textWrappingMode = TextWrappingModes.NoWrap;
+            capText.overflowMode = TextOverflowModes.Ellipsis;
+            capText.text = infoText;
+            capText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+        }
+
+        private Texture2D GetOrLoadPreviewTexture(string path, out long byteSize)
+        {
+            if (_previewCache.TryGetValue(path, out Texture2D cached))
+            {
+                _fileSizeCache.TryGetValue(path, out byteSize);
+                if (cached != null)
+                    return cached;
+            }
+
+            Texture2D loaded = FeedbackScreenshotService.LoadPreviewTexture(path, 384, out byteSize);
+            if (loaded != null)
+                _previewCache[path] = loaded;
+            _fileSizeCache[path] = byteSize;
+            return loaded;
+        }
+
+        private void ReleaseCachedPreview(string path)
+        {
+            if (_previewCache.TryGetValue(path, out Texture2D tex))
+            {
+                _previewCache.Remove(path);
+                if (tex != null)
+                {
+                    if (Application.isPlaying) Destroy(tex);
+                    else DestroyImmediate(tex);
+                }
+            }
+            _fileSizeCache.Remove(path);
+        }
+
+        private void ReleaseAllPreviewTextures()
+        {
+            foreach (Texture2D tex in _previewCache.Values)
+            {
+                if (tex != null)
+                {
+                    if (Application.isPlaying) Destroy(tex);
+                    else DestroyImmediate(tex);
+                }
+            }
+            _previewCache.Clear();
+            _fileSizeCache.Clear();
+        }
+
+        private void DeleteAllOwnedCaptures()
+        {
+            foreach (string ownedPath in _ownedCaptures)
+                FeedbackScreenshotService.DeleteManagedCapture(ownedPath);
+            _ownedCaptures.Clear();
         }
 
         private void Submit()
         {
-            if (IsSubmitting || string.IsNullOrWhiteSpace(_descriptionInput.text))
+            if (IsBusy || _descriptionInput == null || string.IsNullOrWhiteSpace(_descriptionInput.text))
                 return;
 
+            // Latch synchronously BEFORE coroutine execution so duplicate Submit/Close clicks are blocked immediately.
+            _isSubmittingLocal = true;
+            UpdateControlsInteractable();
             StartCoroutine(SubmitRoutine());
         }
 
         private IEnumerator SubmitRoutine()
         {
-            SetSubmitting(true);
+            var formData = new FeedbackFormData
+            {
+                Description = _descriptionInput.text,
+                Contact = _contactInput != null ? _contactInput.text : string.Empty,
+                Category = _configuration.ShowCategorySelector
+                    ? FeedbackTextCatalog.ResolveCategoryKey(_selectedCategory)
+                    : null,
+                Attachments = _attachments.ToArray()
+            };
+
             FeedbackSubmissionResult result = default;
-            yield return _controller.Submit(
-                new FeedbackFormData
-                {
-                    Description = _descriptionInput.text,
-                    Contact = _contactInput.text,
-                    Attachments = _attachments.ToArray()
-                },
-                value => result = value);
+            yield return _controller.Submit(formData, value => result = value);
 
             if (result.AcceptedLocally)
-                FeedbackPanel.CloseAfterAccepted();
+            {
+                // Analytics has synchronously zipped attachments before returning local acceptance;
+                // remove draft-owned temp captures so no orphan files stay on disk.
+                DeleteAllOwnedCaptures();
+                _isSubmittingLocal = false;
+                FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.SubmitSuccess);
+                FeedbackPanel.CloseAfterAccepted(this);
+            }
             else
             {
                 _lastLocalFailure = result;
-                SetSubmitting(false);
+                _isSubmittingLocal = false;
+                FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.SubmitError);
+                UpdateControlsInteractable();
+                UpdateHistoryTabTitle();
             }
         }
 
         private void OnDestroy()
         {
+            _draftGeneration++;
+            if (_isSubscribedStatus)
+            {
+                FeedbackSubmissionService.StatusChanged -= OnSubmissionStatusChanged;
+                _isSubscribedStatus = false;
+            }
+
+            ReleaseSelection();
+            ReleaseAllPreviewTextures();
+            DeleteAllOwnedCaptures();
             FeedbackPanel.CloseSubmissionDetails(_ownedDetails);
+            FeedbackPanel.NotifyViewDestroyed(this);
             if (_ownsTheme && _theme != null)
-                Destroy(_theme);
+            {
+                if (Application.isPlaying) Destroy(_theme);
+                else DestroyImmediate(_theme);
+            }
         }
 
-        private void SetSubmitting(bool submitting)
+        private void UpdateControlsInteractable()
         {
-            _descriptionInput.interactable = !submitting;
-            _contactInput.interactable = !submitting;
-            _attachmentButton.interactable = !submitting &&
-                                               _attachments.Count < _configuration.AttachmentLimit;
-            _cancelButton.interactable = !submitting;
-            _sendButton.interactable = !submitting && !string.IsNullOrWhiteSpace(_descriptionInput.text);
+            bool busy = IsBusy;
+            if (_descriptionInput != null) _descriptionInput.interactable = !busy;
+            if (_contactInput != null) _contactInput.interactable = !busy;
+            if (_cancelButton != null) _cancelButton.interactable = !busy;
+            if (_closeIconButton != null) _closeIconButton.interactable = !busy;
+            if (_formTabButton != null) _formTabButton.interactable = !busy;
+            if (_historyTabButton != null) _historyTabButton.interactable = !busy;
+            for (int i = 0; i < _categoryButtons.Length; i++)
+            {
+                if (_categoryButtons[i] != null)
+                    _categoryButtons[i].interactable = !busy;
+            }
+            for (int i = 0; i < _removeButtons.Count; i++)
+            {
+                if (_removeButtons[i] != null)
+                    _removeButtons[i].interactable = !busy;
+            }
+            if (_attachmentButton != null)
+                _attachmentButton.interactable = !busy && !_isPicking && _attachments.Count < _configuration.AttachmentLimit;
+            UpdateSendState();
         }
 
         private void UpdateSendState()
         {
-            if (_sendButton != null)
-                _sendButton.interactable = !IsSubmitting && !string.IsNullOrWhiteSpace(_descriptionInput.text);
-        }
-
-        private void UpdateAttachmentSummary()
-        {
-            if (_attachmentSummary == null)
+            if (_sendButton == null)
                 return;
 
-            _attachmentSummary.text = _attachments.Count == 0
-                ? string.Empty
-                : string.Join(" · ", _attachments.Select(Path.GetFileName));
-            _attachmentSummary.gameObject.SetActive(_attachments.Count > 0);
-            if (_attachmentButton != null)
-                _attachmentButton.interactable = _attachments.Count < _configuration.AttachmentLimit;
+            bool canSend = !IsBusy &&
+                           _descriptionInput != null &&
+                           !string.IsNullOrWhiteSpace(_descriptionInput.text);
+            bool changed = _sendButton.interactable != canSend;
+            _sendButton.interactable = canSend;
+            if (changed && _sendButton.targetGraphic != null)
+            {
+                Color target = canSend ? _sendButton.colors.normalColor : _sendButton.colors.disabledColor;
+                _sendButton.targetGraphic.CrossFadeColor(target, 0.06f, ignoreTimeScale: true, useAlpha: true);
+            }
         }
 
         private void ApplySafeArea()
@@ -410,25 +1706,76 @@ namespace ZeroEngine.Feedback
                 _lastSafeArea.yMax / Screen.height);
             _safeAreaRoot.offsetMin = Vector2.zero;
             _safeAreaRoot.offsetMax = Vector2.zero;
-        }
 
-        private void TextFor(Transform target, FeedbackTextId id)
-        {
-            if (target != null)
-                target.GetComponent<TMP_Text>().text = FeedbackTextCatalog.Resolve(id, _configuration.TextResolver);
+            var parentRect = _safeAreaRoot.parent as RectTransform;
+            Vector2 available = _safeAreaRoot.rect.size;
+            if (available.x <= 1f || available.y <= 1f)
+            {
+                float safeNormW = _lastSafeArea.width / Screen.width;
+                float safeNormH = _lastSafeArea.height / Screen.height;
+                if (parentRect != null && parentRect.rect.width > 1f && parentRect.rect.height > 1f)
+                {
+                    available = new Vector2(parentRect.rect.width * safeNormW, parentRect.rect.height * safeNormH);
+                }
+                else
+                {
+                    CanvasScaler scaler = GetComponentInParent<CanvasScaler>();
+                    float refW = scaler != null && scaler.referenceResolution.x > 0f ? scaler.referenceResolution.x : 1920f;
+                    float refH = scaler != null && scaler.referenceResolution.y > 0f ? scaler.referenceResolution.y : 1080f;
+                    available = new Vector2(refW * safeNormW, refH * safeNormH);
+                }
+            }
+            _lastParentSize = available;
+
+            if (_panelRect != null && available.x > 64f && available.y > 64f)
+            {
+                float prevW = _panelRect.sizeDelta.x;
+                float targetW = Mathf.Min(DefaultPanelWidth, available.x - 32f);
+                float targetH = Mathf.Min(DefaultPanelHeight, available.y - 32f);
+                _panelRect.sizeDelta = new Vector2(targetW, targetH);
+
+                if (Mathf.Abs(targetW - prevW) > 12f && _attachmentGrid != null)
+                    RebuildAttachmentPreviews();
+            }
         }
 
         private void PlaceholderFor(TMP_InputField input, FeedbackTextId id)
         {
             if (input?.placeholder is TMP_Text placeholder)
-                placeholder.text = FeedbackTextCatalog.Resolve(id, _configuration.TextResolver);
+                placeholder.text = FeedbackTextCatalog.Resolve(
+                    id, _configuration.TextResolver, _configuration.LanguageCodeResolver?.Invoke());
         }
 
         private void ButtonText(Button button, FeedbackTextId id)
         {
             if (button != null)
-                button.GetComponentInChildren<TMP_Text>().text =
-                    FeedbackTextCatalog.Resolve(id, _configuration.TextResolver);
+            {
+                TMP_Text text = button.GetComponentInChildren<TMP_Text>();
+                if (text != null)
+                    text.text = FeedbackTextCatalog.Resolve(
+                        id, _configuration.TextResolver, _configuration.LanguageCodeResolver?.Invoke());
+            }
+        }
+
+        private static TMP_Text CreateText(
+            string name,
+            Transform parent,
+            TMP_FontAsset font,
+            float fontSize,
+            Color color,
+            TextAlignmentOptions alignment)
+        {
+            RectTransform rect = CreateRect(name, parent);
+            var text = rect.gameObject.AddComponent<TextMeshProUGUI>();
+            if (font != null)
+                text.font = font;
+            text.fontSize = fontSize;
+            text.color = color;
+            text.alignment = alignment;
+            text.richText = false;
+            text.raycastTarget = false;
+            text.textWrappingMode = TextWrappingModes.Normal;
+            return text;
         }
 
         private static RectTransform CreateRect(string name, Transform parent)
