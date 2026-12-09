@@ -874,6 +874,10 @@ namespace ZGS.Analytics
                 return CrashSentinelProcessLiveness.Live;
             }
 
+#if UNITY_IOS && !UNITY_EDITOR
+            // IL2CPP aborts when HasExited probes another process on iOS.
+            return CrashSentinelProcessLiveness.Unknown;
+#else
             try
             {
                 using var process = Process.GetProcessById(previousPid);
@@ -895,6 +899,7 @@ namespace ZGS.Analytics
             catch (Win32Exception) { return CrashSentinelProcessLiveness.Unknown; }
             catch (UnauthorizedAccessException) { return CrashSentinelProcessLiveness.Unknown; }
             catch { return CrashSentinelProcessLiveness.Unknown; }
+#endif
         }
     }
 }

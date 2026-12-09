@@ -18,7 +18,8 @@
   "precompiledReferences": [],
   "autoReferenced": true,
   "defineConstraints": [
-    "STEAMWORKS_NET"
+    "STEAMWORKS_NET",
+    "!UNITY_IOS"
   ],
   "versionDefines": [
     {

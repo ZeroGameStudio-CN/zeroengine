@@ -375,6 +375,8 @@ unclean sentinels under a nonblocking OS file lock, checks process liveness (PID
 time), correlates unambiguous Windows native crash folders without modifying or deleting
 dumps, and emits durable `crash` events (`unclean_exit` / `native_crash`).
 
+- **iOS liveness**: previous processes with a different PID are treated as unknown.
+  Their sentinels remain deferred while the current session starts normally.
 - **Generic Windows native attribution**: parses `error.log` fault module paths and
   classifies `native_crash_module_origin` (`windows-system`, `windows-driver`, `game-dir`,
   `steam`, `program-files`, `user-dir`, `allowlisted`, `unknown`). Safe filenames from
