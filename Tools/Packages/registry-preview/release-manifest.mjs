@@ -736,13 +736,34 @@ export default {
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.unitywebrequest": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e0eae020-7f1b109e8c0f/"
+        },
+        "2.5.1": {
+          "asset": "com.zerogamestudio.analytics-2.5.1.tgz",
+          "bytes": 141952,
+          "sha256": "ec8d0538d62c7254ec7dddfffacfe66b8b710717e1e0cbbde8c7e10a34ee9bac",
+          "sha512": "sha512-dBCOmEB0FxWhB9QwgX7zS8uT7rb3o1CVd67EdeygVF/TxbEchTg4rPxMMZkwkuGHv9R7nPaRFMeVxAfkM7Jl1Q==",
+          "sourceCommit": "0e23096cdf306ed3ec4133e7d41d4f11db4722c4",
+          "sourceTree": "1e579cfdcae50a2793a97f3db39b174eb2ab2cc1",
+          "matchedSourceFiles": 121,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e0eae020-7f1b109e8c0f/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0e23096c-032b32c02529/",
       "metadataAsset": "com.zerogamestudio.analytics-registry.json",
       "tags": {
-        "latest": "2.5.0",
+        "latest": "2.5.1",
         "preview": "2.3.4-ze-pob.create-menus.1"
       },
       "summary": {
@@ -1754,18 +1775,41 @@ export default {
             "com.zerogamestudio.zeroengine.editor-ui": "1.5.0",
             "com.zerogamestudio.zeroengine.ui": "2.3.3-ze-pob.create-menus.1",
             "com.unity.textmeshpro": "3.0.6"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d21aa0f5-22e7e545abb4/"
+        },
+        "2.0.0": {
+          "asset": "com.zerogamestudio.zeroengine.feedback-2.0.0.tgz",
+          "bytes": 88485,
+          "sha256": "87f4cc7a12b5bef7d808f80f34f11ae97f9d2a84d859a41338a16474f7cdc665",
+          "sha512": "sha512-tn0EL9v7dSa9KAuXPx/Ur8K9sW8u7x6ZUfdEvg70PAklCL3VtWUxJfsRHe/InF/7fNa5D1POMVTaJFYB0FyS9w==",
+          "sourceCommit": "0e23096cdf306ed3ec4133e7d41d4f11db4722c4",
+          "sourceTree": "c596718c30fd1021a8dd52fe43875212aed8bdf9",
+          "matchedSourceFiles": 60,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.analytics": "2.5.1",
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.zerogamestudio.zeroengine.ui": "2.4.0",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d21aa0f5-22e7e545abb4/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0e23096c-032b32c02529/",
       "metadataAsset": "com.zerogamestudio.zeroengine.feedback-registry.json",
       "tags": {
-        "latest": "1.2.2",
+        "latest": "2.0.0",
         "preview": "1.2.4-ze-pob.create-menus.1"
       },
       "summary": {
         "displayName": "ZeroEngine Feedback",
-        "description": "Queue-first player feedback form and status presentation for ZeroEngine.",
+        "description": "Zero-asset, cross-platform player feedback modal and queue-first delivery tracker for ZeroEngine.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -3079,5 +3123,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-08T15:15:12Z"
+  "updatedAt": "2026-12-09T09:43:50Z"
 };
