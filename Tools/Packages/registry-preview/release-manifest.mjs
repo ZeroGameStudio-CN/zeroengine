@@ -1798,13 +1798,36 @@ export default {
             "com.unity.ugui": "1.0.0",
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.screencapture": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0e23096c-032b32c02529/"
+        },
+        "2.0.1": {
+          "asset": "com.zerogamestudio.zeroengine.feedback-2.0.1.tgz",
+          "bytes": 88500,
+          "sha256": "b92869eec10c1dcf5937f05928fa31dc18253469f49c4b445f1033cf66311c30",
+          "sha512": "sha512-zl/34MGZ1un1XNaI/FCMQHkXWYMX4y1qRERG7JuzOxmvWGiJjVuPP+91ZlMA8WLLYI0FLOaGQJKnjI0+ZhZw2Q==",
+          "sourceCommit": "02cd42fd7262bd6b81a66b3f29aa0cfe82d53697",
+          "sourceTree": "dea8fcff171d0d3e16fa4718698249aa88e9764f",
+          "matchedSourceFiles": 60,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.analytics": "2.5.1",
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.zerogamestudio.zeroengine.ui": "2.4.0",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0e23096c-032b32c02529/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-02cd42fd-8b2cb0eb836b/",
       "metadataAsset": "com.zerogamestudio.zeroengine.feedback-registry.json",
       "tags": {
-        "latest": "2.0.0",
+        "latest": "2.0.1",
         "preview": "1.2.4-ze-pob.create-menus.1"
       },
       "summary": {
@@ -3123,5 +3146,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-09T09:43:50Z"
+  "updatedAt": "2026-12-09T10:38:47Z"
 };
