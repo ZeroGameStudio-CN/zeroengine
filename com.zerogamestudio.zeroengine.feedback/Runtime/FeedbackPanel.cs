@@ -204,11 +204,15 @@ namespace ZeroEngine.Feedback
                 if (skipAutoCapture)
                     createdView.SuppressAutoCaptureOnStart();
 
-                if (!string.IsNullOrEmpty(initialAttachmentPath) &&
-                    !createdView.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned) &&
-                    initialAttachmentOwned)
+                if (!string.IsNullOrEmpty(initialAttachmentPath))
                 {
-                    FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+                    if (config.BackdropMode == FeedbackBackdropMode.BlurredScreen)
+                        createdView.TryApplyBlurredBackdropFromFile(initialAttachmentPath);
+                    if (!createdView.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned) &&
+                        initialAttachmentOwned)
+                    {
+                        FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+                    }
                 }
 
                 _ownedCanvas = createdCanvas;

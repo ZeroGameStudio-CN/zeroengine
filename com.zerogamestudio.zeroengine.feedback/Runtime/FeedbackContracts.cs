@@ -34,6 +34,19 @@ namespace ZeroEngine.Feedback
         CrimsonInk
     }
 
+    public enum FeedbackBackdropMode
+    {
+        /// <summary>
+        /// Displays a soft downsampled blur of the captured frame when screen capture runs on open,
+        /// falling back automatically to <see cref="Dim"/> when capture is disabled or unavailable.
+        /// </summary>
+        BlurredScreen,
+        /// <summary>Displays a flat translucent scrim using <see cref="FeedbackUiTheme.OverlayColor"/>.</summary>
+        Dim,
+        /// <summary>Leaves the backdrop transparent so the host project's own UI background shows through.</summary>
+        Transparent
+    }
+
     public enum FeedbackSoundEvent
     {
         Open,
@@ -77,6 +90,7 @@ namespace ZeroEngine.Feedback
     public sealed class FeedbackUiConfiguration
     {
         public FeedbackUiTheme Theme;
+        public FeedbackBackdropMode BackdropMode = FeedbackBackdropMode.BlurredScreen;
         public Sprite BrandLogo;
         public IFeedbackTextResolver TextResolver;
         public IFeedbackRequestDecorator RequestDecorator;
@@ -109,7 +123,8 @@ namespace ZeroEngine.Feedback
         public Sprite BrandLogo;
         public Sprite PanelSprite;
         public Sprite ButtonSprite;
-        public Color OverlayColor = new Color(0.055f, 0.055f, 0.063f, 0.80f);
+        public Color OverlayColor = new Color(0.045f, 0.047f, 0.055f, 0.68f);
+        public Color BlurredOverlayColor = new Color(0.045f, 0.048f, 0.056f, 0.42f);
         public Color PanelColor = new Color(0.125f, 0.122f, 0.129f, 0.99f);
         public Color SurfaceColor = new Color(0.165f, 0.165f, 0.173f, 1f);
         public Color InputColor = new Color(0.106f, 0.106f, 0.114f, 1f);
@@ -142,7 +157,8 @@ namespace ZeroEngine.Feedback
             switch (preset)
             {
                 case FeedbackThemePreset.ParchmentLight:
-                    theme.OverlayColor = new Color(0.06f, 0.06f, 0.07f, 0.56f);
+                    theme.OverlayColor = new Color(0.06f, 0.06f, 0.07f, 0.48f);
+                    theme.BlurredOverlayColor = new Color(0.95f, 0.945f, 0.935f, 0.32f);
                     theme.PanelColor = new Color(0.969f, 0.965f, 0.953f, 0.995f);
                     theme.SurfaceColor = new Color(0.914f, 0.910f, 0.894f, 1f);
                     theme.InputColor = new Color(0.996f, 0.996f, 0.992f, 1f);
@@ -159,7 +175,8 @@ namespace ZeroEngine.Feedback
                     break;
 
                 case FeedbackThemePreset.CrimsonInk:
-                    theme.OverlayColor = new Color(0.045f, 0.035f, 0.038f, 0.82f);
+                    theme.OverlayColor = new Color(0.045f, 0.041f, 0.045f, 0.68f);
+                    theme.BlurredOverlayColor = new Color(0.048f, 0.045f, 0.052f, 0.42f);
                     theme.PanelColor = new Color(0.118f, 0.102f, 0.106f, 0.99f);
                     theme.SurfaceColor = new Color(0.176f, 0.149f, 0.157f, 1f);
                     theme.InputColor = new Color(0.090f, 0.078f, 0.082f, 1f);
@@ -178,7 +195,8 @@ namespace ZeroEngine.Feedback
                 case FeedbackThemePreset.Obsidian:
                 default:
                     // Stitch "Charcoal Utility" monochrome Swiss-utility palette
-                    theme.OverlayColor = new Color(0.055f, 0.055f, 0.063f, 0.80f);
+                    theme.OverlayColor = new Color(0.045f, 0.047f, 0.055f, 0.68f);
+                    theme.BlurredOverlayColor = new Color(0.045f, 0.048f, 0.056f, 0.42f);
                     theme.PanelColor = new Color(0.125f, 0.122f, 0.129f, 0.99f);
                     theme.SurfaceColor = new Color(0.165f, 0.165f, 0.173f, 1f);
                     theme.InputColor = new Color(0.106f, 0.106f, 0.114f, 1f);

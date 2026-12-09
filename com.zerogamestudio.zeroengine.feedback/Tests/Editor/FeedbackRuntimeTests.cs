@@ -631,6 +631,113 @@ namespace ZeroEngine.Feedback.Tests.Editor
             }
         }
 
+        [Test]
+        public void Configuration_DefaultsToBlurredScreenBackdropMode()
+        {
+            var config = new FeedbackUiConfiguration();
+            Assert.That(config.BackdropMode, Is.EqualTo(FeedbackBackdropMode.BlurredScreen));
+        }
+
+        [Test]
+        public void CreateBlurredBackdrop_DownscalesSmoothsHardEdgeAndDarkensCorners()
+        {
+            var source = new Texture2D(64, 36, TextureFormat.RGBA32, false);
+            Texture2D blurred = null;
+            try
+            {
+                var pixels = new Color32[64 * 36];
+                for (int y = 0; y < 36; y++)
+                {
+                    for (int x = 0; x < 64; x++)
+                        pixels[y * 64 + x] = x < 32 ? new Color32(20, 40, 220, 255) : new Color32(240, 240, 240, 255);
+                }
+
+                source.SetPixels32(pixels);
+                source.Apply(false, false);
+
+                blurred = FeedbackScreenshotService.CreateBlurredBackdrop(
+                    source,
+                    maxDimension: 32,
+                    radius: 3,
+                    passes: 3,
+                    desaturate: 0.10f,
+                    cornerVignette: 0.24f,
+                    makeNoLongerReadable: false);
+
+                Assert.That(blurred, Is.Not.Null);
+                Assert.That(blurred.width, Is.EqualTo(32));
+                Assert.That(blurred.height, Is.EqualTo(18));
+
+                Color32 midLeft = blurred.GetPixel(15, 9);
+                Color32 midRight = blurred.GetPixel(16, 9);
+                Color32 centerBright = blurred.GetPixel(24, 9);
+                Color32 cornerBright = blurred.GetPixel(31, 0);
+
+                Assert.That(midLeft.a, Is.EqualTo(255));
+                Assert.That(Mathf.Abs(midRight.r - midLeft.r), Is.LessThan(60), "Hard step edge must be smoothed across the seam.");
+                Assert.That(cornerBright.r, Is.LessThan(centerBright.r), "Corner vignette should soften outer corners relative to center.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(source);
+                if (blurred != null)
+                    UnityEngine.Object.DestroyImmediate(blurred);
+            }
+        }
+
+        [Test]
+        public void DefaultView_AppliesBackdropModesAndSwapsTintWhenBlurredTextureArrives()
+        {
+            var root = new GameObject("FeedbackBackdropTestRoot", typeof(RectTransform));
+            var theme = FeedbackUiTheme.CreatePreset(FeedbackThemePreset.CrimsonInk);
+            try
+            {
+                var parent = (RectTransform)root.transform;
+
+                var transparentView = DefaultFeedbackPanelView.Create(parent, new FeedbackUiConfiguration
+                {
+                    Theme = theme,
+                    BackdropMode = FeedbackBackdropMode.Transparent,
+                    AutoCaptureScreenshotOnOpen = false
+                });
+                var transparentTint = transparentView.transform.Find("BackdropTint").GetComponent<UnityEngine.UI.Image>();
+                Assert.That(transparentTint.color.a, Is.EqualTo(0f));
+                Assert.That(transparentView.HasBlurredBackdrop, Is.False);
+                UnityEngine.Object.DestroyImmediate(transparentView.gameObject);
+
+                var dimView = DefaultFeedbackPanelView.Create(parent, new FeedbackUiConfiguration
+                {
+                    Theme = theme,
+                    BackdropMode = FeedbackBackdropMode.Dim,
+                    AutoCaptureScreenshotOnOpen = false
+                });
+                var dimTint = dimView.transform.Find("BackdropTint").GetComponent<UnityEngine.UI.Image>();
+                Assert.That(dimTint.color, Is.EqualTo(theme.OverlayColor));
+                UnityEngine.Object.DestroyImmediate(dimView.gameObject);
+
+                var blurView = DefaultFeedbackPanelView.Create(parent, new FeedbackUiConfiguration
+                {
+                    Theme = theme,
+                    BackdropMode = FeedbackBackdropMode.BlurredScreen,
+                    AutoCaptureScreenshotOnOpen = false
+                });
+                var blurTint = blurView.transform.Find("BackdropTint").GetComponent<UnityEngine.UI.Image>();
+                Assert.That(blurTint.color, Is.EqualTo(theme.OverlayColor), "Falls back to Dim tint until a blurred frame is supplied.");
+                Assert.That(blurView.HasBlurredBackdrop, Is.False);
+
+                var sample = new Texture2D(16, 9, TextureFormat.RGBA32, false);
+                blurView.ApplyBackdropTexture(sample);
+                Assert.That(blurView.HasBlurredBackdrop, Is.True);
+                Assert.That(blurTint.color, Is.EqualTo(theme.BlurredOverlayColor));
+                UnityEngine.Object.DestroyImmediate(blurView.gameObject);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(theme);
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
         private static void Exhaust(IEnumerator coroutine)
         {
             while (coroutine.MoveNext())

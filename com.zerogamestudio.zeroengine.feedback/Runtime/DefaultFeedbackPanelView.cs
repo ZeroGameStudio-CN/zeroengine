@@ -80,6 +80,11 @@ namespace ZeroEngine.Feedback
         private bool _isSubscribedStatus;
         private EventSystem _eventSystem;
         private GameObject _previousSelection;
+        private RectTransform _backdropRoot;
+        private RawImage _backdropImage;
+        private AspectRatioFitter _backdropAspectFitter;
+        private Image _backdropTintImage;
+        private Texture2D _backdropTexture;
 
         public bool IsSubmitting => _isSubmittingLocal || (_controller != null && _controller.IsSubmitting);
 
@@ -90,6 +95,9 @@ namespace ZeroEngine.Feedback
         public bool IsShowingHistoryTab => _showingHistory;
 
         public int AttachmentCount => _attachments.Count;
+
+        public bool HasBlurredBackdrop =>
+            _backdropTexture != null && _backdropRoot != null && _backdropRoot.gameObject.activeSelf;
 
         internal FeedbackUiConfiguration BoundConfiguration => _configuration;
 
@@ -128,6 +136,7 @@ namespace ZeroEngine.Feedback
                 else DestroyImmediate(_theme);
             }
 
+            ReleaseBackdropTexture();
             _theme = _configuration.Theme != null
                 ? _configuration.Theme
                 : FeedbackUiTheme.CreateRuntimeDefault();
@@ -342,8 +351,10 @@ namespace ZeroEngine.Feedback
             var overlay = GetComponent<Image>();
             if (overlay == null)
                 overlay = gameObject.AddComponent<Image>();
-            overlay.color = _theme.OverlayColor;
+            overlay.color = Color.clear;
             overlay.raycastTarget = true;
+
+            BuildBackdropLayers();
 
             var canvasGroup = GetComponent<CanvasGroup>();
             if (canvasGroup == null)
@@ -384,6 +395,95 @@ namespace ZeroEngine.Feedback
             }
 
             ApplySafeArea();
+        }
+
+        internal bool TryApplyBlurredBackdropFromFile(string path)
+        {
+            if (_configuration == null || _configuration.BackdropMode != FeedbackBackdropMode.BlurredScreen)
+                return false;
+
+            Texture2D blurred = FeedbackScreenshotService.LoadBlurredBackdropTexture(path);
+            if (blurred == null)
+                return false;
+
+            ApplyBackdropTexture(blurred);
+            return true;
+        }
+
+        internal void ApplyBackdropTexture(Texture2D texture)
+        {
+            if (texture == null || _configuration == null || _configuration.BackdropMode != FeedbackBackdropMode.BlurredScreen ||
+                _backdropRoot == null || _backdropImage == null)
+            {
+                FeedbackScreenshotService.DestroyTextureSafe(texture);
+                return;
+            }
+
+            ReleaseBackdropTexture();
+            _backdropTexture = texture;
+            _backdropImage.texture = texture;
+            if (_backdropAspectFitter != null && texture.height > 0)
+                _backdropAspectFitter.aspectRatio = texture.width / (float)texture.height;
+            _backdropRoot.gameObject.SetActive(true);
+            UpdateBackdropTint();
+        }
+
+        private void BuildBackdropLayers()
+        {
+            _backdropRoot = CreateRect("BlurredBackdrop", transform);
+            Stretch(_backdropRoot);
+            _backdropRoot.gameObject.AddComponent<RectMask2D>();
+            _backdropRoot.gameObject.SetActive(false);
+
+            RectTransform imageRect = CreateRect("Image", _backdropRoot);
+            Stretch(imageRect);
+            _backdropImage = imageRect.gameObject.AddComponent<RawImage>();
+            _backdropImage.color = Color.white;
+            _backdropImage.raycastTarget = false;
+            _backdropAspectFitter = imageRect.gameObject.AddComponent<AspectRatioFitter>();
+            _backdropAspectFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            _backdropAspectFitter.aspectRatio = 16f / 9f;
+
+            RectTransform tintRect = CreateRect("BackdropTint", transform);
+            Stretch(tintRect);
+            _backdropTintImage = tintRect.gameObject.AddComponent<Image>();
+            _backdropTintImage.raycastTarget = false;
+            UpdateBackdropTint();
+        }
+
+        private void UpdateBackdropTint()
+        {
+            if (_backdropTintImage == null || _theme == null)
+                return;
+
+            FeedbackBackdropMode mode = _configuration != null ? _configuration.BackdropMode : FeedbackBackdropMode.BlurredScreen;
+            switch (mode)
+            {
+                case FeedbackBackdropMode.Transparent:
+                    _backdropTintImage.color = Color.clear;
+                    break;
+                case FeedbackBackdropMode.BlurredScreen:
+                    _backdropTintImage.color = HasBlurredBackdrop ? _theme.BlurredOverlayColor : _theme.OverlayColor;
+                    break;
+                case FeedbackBackdropMode.Dim:
+                default:
+                    _backdropTintImage.color = _theme.OverlayColor;
+                    break;
+            }
+        }
+
+        private void ReleaseBackdropTexture()
+        {
+            if (_backdropImage != null)
+                _backdropImage.texture = null;
+            if (_backdropRoot != null)
+                _backdropRoot.gameObject.SetActive(false);
+            if (_backdropTexture != null)
+            {
+                FeedbackScreenshotService.DestroyTextureSafe(_backdropTexture);
+                _backdropTexture = null;
+            }
+            UpdateBackdropTint();
         }
 
         private void BuildHeader(RectTransform panel, TMP_FontAsset font)
@@ -1231,20 +1331,31 @@ namespace ZeroEngine.Feedback
 
             // Hide ONLY our own feedback CanvasGroup via alpha so shared host game HUD canvases are never disabled.
             CanvasGroup ownGroup = GetComponent<CanvasGroup>();
+            bool wantBackdrop = isSilentAutoCapture && _configuration.BackdropMode == FeedbackBackdropMode.BlurredScreen;
             string capturedPath = null;
+            Texture2D blurredBackdrop = null;
             yield return FeedbackScreenshotService.CaptureHidingCanvasGroup(
                 ownGroup,
-                path => capturedPath = path);
+                (path, backdrop) =>
+                {
+                    capturedPath = path;
+                    blurredBackdrop = backdrop;
+                },
+                buildBlurredBackdrop: wantBackdrop);
 
             if (!isSilentAutoCapture)
                 _isCapturing = false;
 
             if (!this || !gameObject || captureGen != _draftGeneration)
             {
+                FeedbackScreenshotService.DestroyTextureSafe(blurredBackdrop);
                 if (!string.IsNullOrEmpty(capturedPath))
                     FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
                 yield break;
             }
+
+            if (blurredBackdrop != null)
+                ApplyBackdropTexture(blurredBackdrop);
 
             if (!string.IsNullOrEmpty(capturedPath))
             {
@@ -1674,6 +1785,7 @@ namespace ZeroEngine.Feedback
             DeleteAllOwnedCaptures();
             FeedbackPanel.CloseSubmissionDetails(_ownedDetails);
             FeedbackPanel.NotifyViewDestroyed(this);
+            ReleaseBackdropTexture();
             if (_ownsTheme && _theme != null)
             {
                 if (Application.isPlaying) Destroy(_theme);

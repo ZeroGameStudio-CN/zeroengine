@@ -102,9 +102,22 @@ namespace ZeroEngine.Feedback
             Action<string> onCompleted,
             int maxDimension = DefaultMaxCaptureDimension)
         {
+            return CaptureHidingCanvasGroup(
+                feedbackGroup,
+                (path, _) => onCompleted?.Invoke(path),
+                buildBlurredBackdrop: false,
+                maxDimension: maxDimension);
+        }
+
+        internal static IEnumerator CaptureHidingCanvasGroup(
+            CanvasGroup feedbackGroup,
+            Action<string, Texture2D> onCompleted,
+            bool buildBlurredBackdrop,
+            int maxDimension = DefaultMaxCaptureDimension)
+        {
             if (!CanCaptureScreen())
             {
-                onCompleted?.Invoke(null);
+                onCompleted?.Invoke(null, null);
                 yield break;
             }
 
@@ -123,6 +136,7 @@ namespace ZeroEngine.Feedback
             string savedPath = null;
             Texture2D rawCapture = null;
             Texture2D exportTexture = null;
+            Texture2D blurredBackdrop = null;
             try
             {
                 yield return null;
@@ -131,6 +145,8 @@ namespace ZeroEngine.Feedback
                 try
                 {
                     savedPath = CaptureAndSaveFrame(maxDimension, out rawCapture, out exportTexture);
+                    if (buildBlurredBackdrop && rawCapture != null)
+                        blurredBackdrop = CreateBlurredBackdrop(exportTexture != null ? exportTexture : rawCapture);
                 }
                 catch (Exception ex)
                 {
@@ -148,7 +164,9 @@ namespace ZeroEngine.Feedback
                     feedbackGroup.alpha = prevAlpha;
             }
 
-            onCompleted?.Invoke(savedPath);
+            Texture2D transferredBackdrop = blurredBackdrop;
+            blurredBackdrop = null;
+            onCompleted?.Invoke(savedPath, transferredBackdrop);
         }
 
         private static string CaptureAndSaveFrame(
@@ -346,6 +364,255 @@ namespace ZeroEngine.Feedback
             return removed;
         }
 
+        /// <summary>
+        /// Loads an image file and produces a soft, shader-free frosted-glass backdrop texture.
+        /// Caller owns the returned texture and must destroy it when released.
+        /// </summary>
+        internal static Texture2D LoadBlurredBackdropTexture(
+            string path,
+            int maxDimension = 240,
+            int radius = 3,
+            int passes = 3,
+            float desaturate = 0.10f,
+            float cornerVignette = 0.24f)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return null;
+
+            Texture2D loaded = null;
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length <= 0 || info.Length > MaxPreviewFileBytes)
+                    return null;
+
+                byte[] bytes = File.ReadAllBytes(path);
+                loaded = new Texture2D(2, 2, TextureFormat.RGBA32, false)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                if (!loaded.LoadImage(bytes, markNonReadable: false))
+                    return null;
+
+                return CreateBlurredBackdrop(loaded, maxDimension, radius, passes, desaturate, cornerVignette);
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (loaded != null)
+                    DestroyTextureSafe(loaded);
+            }
+        }
+
+        /// <summary>
+        /// Builds a downsampled 3-pass separable box-blurred copy of <paramref name="source"/>
+        /// in sRGB space with mild desaturation and radial corner vignetting.
+        /// Uses zero custom shaders so frosted-glass backdrops stay immune to pipeline shader stripping.
+        /// </summary>
+        internal static Texture2D CreateBlurredBackdrop(
+            Texture2D source,
+            int maxDimension = 240,
+            int radius = 3,
+            int passes = 3,
+            float desaturate = 0.10f,
+            float cornerVignette = 0.24f,
+            bool makeNoLongerReadable = true)
+        {
+            if (source == null || source.width <= 0 || source.height <= 0)
+                return null;
+
+            Vector2Int target = ComputeScaledDimensions(source.width, source.height, Mathf.Clamp(maxDimension, 16, 512));
+            int w = target.x;
+            int h = target.y;
+            if (w <= 0 || h <= 0)
+                return null;
+
+            Texture2D readableTemp = null;
+            try
+            {
+                Texture2D readable = source;
+                if (!source.isReadable)
+                {
+                    if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                        return null;
+                    readableTemp = ResizeTexture(source, w, h);
+                    if (readableTemp == null)
+                        return null;
+                    readable = readableTemp;
+                }
+
+                int srcW = readable.width;
+                int srcH = readable.height;
+                Color32[] src = readable.GetPixels32();
+                int count = w * h;
+                if (src == null || src.Length < srcW * srcH)
+                    return null;
+
+                var rA = new float[count];
+                var gA = new float[count];
+                var bA = new float[count];
+                var rB = new float[count];
+                var gB = new float[count];
+                var bB = new float[count];
+
+                for (int y = 0; y < h; y++)
+                {
+                    int y0 = (int)((long)y * srcH / h);
+                    int y1 = (int)((long)(y + 1) * srcH / h);
+                    if (y1 <= y0) y1 = Mathf.Min(y0 + 1, srcH);
+                    int dstRow = y * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int x0 = (int)((long)x * srcW / w);
+                        int x1 = (int)((long)(x + 1) * srcW / w);
+                        if (x1 <= x0) x1 = Mathf.Min(x0 + 1, srcW);
+                        long sr = 0, sg = 0, sb = 0;
+                        int samples = 0;
+                        for (int sy = y0; sy < y1; sy++)
+                        {
+                            int srcRow = sy * srcW;
+                            for (int sx = x0; sx < x1; sx++)
+                            {
+                                Color32 c = src[srcRow + sx];
+                                sr += c.r;
+                                sg += c.g;
+                                sb += c.b;
+                                samples++;
+                            }
+                        }
+
+                        float inv = samples > 0 ? 1f / samples : 0f;
+                        int idx = dstRow + x;
+                        rA[idx] = sr * inv;
+                        gA[idx] = sg * inv;
+                        bA[idx] = sb * inv;
+                    }
+                }
+
+                int clampedRadius = Mathf.Clamp(radius, 1, 16);
+                int clampedPasses = Mathf.Clamp(passes, 1, 5);
+                float invWindow = 1f / (clampedRadius * 2 + 1);
+                for (int p = 0; p < clampedPasses; p++)
+                {
+                    for (int y = 0; y < h; y++)
+                    {
+                        int row = y * w;
+                        float sumR = rA[row] * (clampedRadius + 1);
+                        float sumG = gA[row] * (clampedRadius + 1);
+                        float sumB = bA[row] * (clampedRadius + 1);
+                        for (int k = 1; k <= clampedRadius; k++)
+                        {
+                            int sx = row + (k < w ? k : w - 1);
+                            sumR += rA[sx];
+                            sumG += gA[sx];
+                            sumB += bA[sx];
+                        }
+
+                        for (int x = 0; x < w; x++)
+                        {
+                            int dstIdx = row + x;
+                            rB[dstIdx] = sumR * invWindow;
+                            gB[dstIdx] = sumG * invWindow;
+                            bB[dstIdx] = sumB * invWindow;
+                            int outX = x - clampedRadius;
+                            int inX = x + clampedRadius + 1;
+                            int outIdx = row + (outX > 0 ? outX : 0);
+                            int inIdx = row + (inX < w ? inX : w - 1);
+                            sumR += rA[inIdx] - rA[outIdx];
+                            sumG += gA[inIdx] - gA[outIdx];
+                            sumB += bA[inIdx] - bA[outIdx];
+                        }
+                    }
+
+                    for (int x = 0; x < w; x++)
+                    {
+                        float sumR = rB[x] * (clampedRadius + 1);
+                        float sumG = gB[x] * (clampedRadius + 1);
+                        float sumB = bB[x] * (clampedRadius + 1);
+                        for (int k = 1; k <= clampedRadius; k++)
+                        {
+                            int sy = (k < h ? k : h - 1) * w + x;
+                            sumR += rB[sy];
+                            sumG += gB[sy];
+                            sumB += bB[sy];
+                        }
+
+                        for (int y = 0; y < h; y++)
+                        {
+                            int dstIdx = y * w + x;
+                            rA[dstIdx] = sumR * invWindow;
+                            gA[dstIdx] = sumG * invWindow;
+                            bA[dstIdx] = sumB * invWindow;
+                            int outY = y - clampedRadius;
+                            int inY = y + clampedRadius + 1;
+                            int outIdx = (outY > 0 ? outY : 0) * w + x;
+                            int inIdx = (inY < h ? inY : h - 1) * w + x;
+                            sumR += rB[inIdx] - rB[outIdx];
+                            sumG += gB[inIdx] - gB[outIdx];
+                            sumB += bB[inIdx] - bB[outIdx];
+                        }
+                    }
+                }
+
+                float clampedDesat = Mathf.Clamp01(desaturate);
+                float clampedVig = Mathf.Clamp01(cornerVignette);
+                float invHalfW = w > 1 ? 2f / (w - 1) : 0f;
+                float invHalfH = h > 1 ? 2f / (h - 1) : 0f;
+                var dst = new Color32[count];
+                for (int y = 0; y < h; y++)
+                {
+                    float ny = y * invHalfH - 1f;
+                    float ny2 = ny * ny;
+                    int row = y * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        float nx = x * invHalfW - 1f;
+                        float distSq = Mathf.Clamp01((nx * nx + ny2) * 0.5f);
+                        float vig = 1f - clampedVig * distSq;
+                        int idx = row + x;
+                        float r = rA[idx];
+                        float g = gA[idx];
+                        float b = bA[idx];
+                        if (clampedDesat > 0f)
+                        {
+                            float luma = r * 0.2126f + g * 0.7152f + b * 0.0722f;
+                            r += (luma - r) * clampedDesat;
+                            g += (luma - g) * clampedDesat;
+                            b += (luma - b) * clampedDesat;
+                        }
+
+                        dst[idx] = new Color32(
+                            (byte)Mathf.Clamp(Mathf.RoundToInt(r * vig), 0, 255),
+                            (byte)Mathf.Clamp(Mathf.RoundToInt(g * vig), 0, 255),
+                            (byte)Mathf.Clamp(Mathf.RoundToInt(b * vig), 0, 255),
+                            255);
+                    }
+                }
+
+                var output = new Texture2D(w, h, TextureFormat.RGBA32, false)
+                {
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                output.SetPixels32(dst);
+                output.Apply(false, makeNoLongerReadable);
+                return output;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (readableTemp != null)
+                    DestroyTextureSafe(readableTemp);
+            }
+        }
+
         private static Texture2D ResizeTexture(Texture2D source, int width, int height)
         {
             RenderTexture previous = RenderTexture.active;
@@ -371,7 +638,7 @@ namespace ZeroEngine.Feedback
             }
         }
 
-        private static void DestroyTextureSafe(Texture2D texture)
+        internal static void DestroyTextureSafe(Texture2D texture)
         {
             if (texture == null)
                 return;
