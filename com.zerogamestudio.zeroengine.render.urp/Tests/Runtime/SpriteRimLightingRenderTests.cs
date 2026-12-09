@@ -36,6 +36,650 @@ namespace ZeroEngine.Render.Tests.Runtime
         [UnityTest]
         public IEnumerator ReferenceEdges_PreserveSceneBody_KeepOpposedSides_AndFadeOnlyNearTheContour() => VerifyComposite(true, true, false, false, true);
 
+        [UnityTest]
+        public IEnumerator MixedSubmeshMesh_LightsOpaqueSubmeshesAndSkipsTransparentSubmeshes()
+        {
+            Assert.That(Application.isPlaying, Is.True);
+            RenderPipelineAsset previous = QualitySettings.renderPipeline;
+            UniversalRenderPipelineAsset pipeline = null;
+            ScriptableRendererData rendererData = null;
+            SpriteRimRendererFeature feature = null;
+            Scene preview = default;
+            GameObject cameraHost = null, actorHost = null, lampHost = null, backdrop = null;
+            Texture2D bodyTex = null, flareTex = null;
+            Material opaqueMat = null, transparentMat = null, backdropMat = null;
+            Mesh mixedMesh = null, reversedMesh = null, opaqueOnlyMesh = null;
+            SpriteRimLightingProfile profile = null;
+            var images = new List<Texture2D>();
+            try
+            {
+                var original = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+                var rendererField = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (original)
+                {
+                    var sourceData = (ScriptableRendererData[])rendererField.GetValue(original);
+                    Assert.That(sourceData, Is.Not.Null.And.Not.Empty);
+                    pipeline = Object.Instantiate(original);
+                    rendererData = Object.Instantiate(sourceData[0]);
+                }
+                else
+                {
+                    rendererData = ScriptableObject.CreateInstance<UniversalRendererData>();
+                    pipeline = UniversalRenderPipelineAsset.Create(rendererData);
+                }
+                rendererData.rendererFeatures.Clear();
+                feature = ScriptableObject.CreateInstance<SpriteRimRendererFeature>();
+                feature.Create();
+                rendererData.rendererFeatures.Add(feature);
+                rendererField.SetValue(pipeline, new[] { rendererData });
+                pipeline.supportsCameraDepthTexture = true;
+                pipeline.supportsCameraOpaqueTexture = false;
+                pipeline.supportsHDR = false;
+                pipeline.msaaSampleCount = 1;
+                pipeline.renderScale = 1f;
+                QualitySettings.renderPipeline = pipeline;
+
+                preview = SceneManager.CreateScene("Synthetic mixed submesh rim " + Guid.NewGuid().ToString("N"));
+                cameraHost = new GameObject("Synthetic mixed camera");
+                SceneManager.MoveGameObjectToScene(cameraHost, preview);
+                var camera = cameraHost.AddComponent<Camera>();
+                camera.enabled = false;
+                camera.scene = preview;
+                camera.orthographic = true;
+                camera.orthographicSize = .5f;
+                camera.aspect = 1;
+                camera.nearClipPlane = .1f;
+                camera.farClipPlane = 10;
+                camera.cullingMask = 1 << 30;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                camera.backgroundColor = new Color(.07f, .05f, .03f, 1);
+                camera.transform.position = new Vector3(0, 0, -2);
+                camera.transform.rotation = Quaternion.identity;
+                var additionalType = Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime", true);
+                var additional = cameraHost.AddComponent(additionalType);
+                additionalType.GetProperty("renderPostProcessing").SetValue(additional, false);
+                var depthOption = additionalType.GetProperty("requiresDepthOption");
+                if (depthOption != null) depthOption.SetValue(additional, Enum.Parse(depthOption.PropertyType, "On"));
+
+                bodyTex = new Texture2D(16, 16, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                flareTex = new Texture2D(16, 16, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                var whitePixels = new Color[256];
+                for (int i = 0; i < whitePixels.Length; i++) whitePixels[i] = Color.white;
+                bodyTex.SetPixels(whitePixels); bodyTex.Apply();
+                flareTex.SetPixels(whitePixels); flareTex.Apply();
+
+                var opaqueShader = AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.zerogamestudio.zeroengine.render.urp/Tests/Runtime/SpriteRimOpaqueTest.shader");
+                opaqueMat = new Material(opaqueShader) { renderQueue = (int)RenderQueue.AlphaTest };
+                opaqueMat.SetVector("_BaseColor", new Vector4(.2f, .2f, .2f, 1));
+                opaqueMat.mainTexture = bodyTex;
+
+                transparentMat = new Material(opaqueShader) { renderQueue = (int)RenderQueue.Transparent };
+                transparentMat.SetVector("_BaseColor", new Vector4(.8f, .1f, .1f, .5f));
+                transparentMat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                transparentMat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                transparentMat.SetInt("_ZWrite", 0);
+                transparentMat.mainTexture = flareTex;
+
+                // Backdrop coplanar behind the transparent flare quad to ensure transparent submesh never recolors background.
+                backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                SceneManager.MoveGameObjectToScene(backdrop, preview);
+                backdrop.layer = 30;
+                backdrop.transform.position = new Vector3(.25f, 0, .05f);
+                backdrop.transform.localScale = new Vector3(.35f, .35f, 1);
+                backdropMat = new Material(opaqueShader);
+                backdropMat.SetVector("_BaseColor", new Vector4(.15f, .15f, .15f, 1));
+                backdropMat.mainTexture = Texture2D.whiteTexture;
+                backdrop.GetComponent<Renderer>().sharedMaterial = backdropMat;
+
+                Mesh CreateQuadPairMesh(bool transparentFirst)
+                {
+                    var mesh = new Mesh { name = transparentFirst ? "ReversedMixedQuadMesh" : "MixedQuadMesh" };
+                    // Body quad: x in [-0.3125, 0.0625], y in [-0.25, 0.25] (6x8 art cells at 16 PPU).
+                    // Transparent flare quad: x in [0.1875, 0.375], y in [-0.125, 0.125] (separated on right).
+                    var vertices = new[]
+                    {
+                        new Vector3(-.3125f, -.25f, 0), new Vector3(.0625f, -.25f, 0), new Vector3(.0625f, .25f, 0), new Vector3(-.3125f, .25f, 0),
+                        new Vector3(.1875f, -.125f, 0), new Vector3(.375f, -.125f, 0), new Vector3(.375f, .125f, 0), new Vector3(.1875f, .125f, 0)
+                    };
+                    var uvs = new[]
+                    {
+                        new Vector2(0, 0), new Vector2(.375f, 0), new Vector2(.375f, .5f), new Vector2(0, .5f),
+                        new Vector2(0, 0), new Vector2(.1875f, 0), new Vector2(.1875f, .25f), new Vector2(0, .25f)
+                    };
+                    mesh.vertices = vertices;
+                    mesh.uv = uvs;
+                    mesh.subMeshCount = 2;
+                    int[] bodyTris = { 0, 2, 1, 0, 3, 2 };
+                    int[] flareTris = { 4, 6, 5, 4, 7, 6 };
+                    mesh.SetTriangles(transparentFirst ? flareTris : bodyTris, 0);
+                    mesh.SetTriangles(transparentFirst ? bodyTris : flareTris, 1);
+                    mesh.RecalculateBounds();
+                    return mesh;
+                }
+
+                opaqueOnlyMesh = new Mesh { name = "OpaqueOnlyQuadMesh" };
+                opaqueOnlyMesh.vertices = new[]
+                {
+                    new Vector3(-.3125f, -.25f, 0), new Vector3(.0625f, -.25f, 0), new Vector3(.0625f, .25f, 0), new Vector3(-.3125f, .25f, 0)
+                };
+                opaqueOnlyMesh.uv = new[] { new Vector2(0, 0), new Vector2(.375f, 0), new Vector2(.375f, .5f), new Vector2(0, .5f) };
+                opaqueOnlyMesh.SetTriangles(new[] { 0, 2, 1, 0, 3, 2 }, 0);
+                opaqueOnlyMesh.RecalculateBounds();
+
+                mixedMesh = CreateQuadPairMesh(transparentFirst: false);
+                reversedMesh = CreateQuadPairMesh(transparentFirst: true);
+
+                actorHost = new GameObject("Synthetic mixed Spine-like actor");
+                SceneManager.MoveGameObjectToScene(actorHost, preview);
+                actorHost.layer = 30;
+                var filter = actorHost.AddComponent<MeshFilter>();
+                var actor = actorHost.AddComponent<MeshRenderer>();
+                filter.sharedMesh = opaqueOnlyMesh;
+                actor.sharedMaterials = new[] { opaqueMat };
+
+                lampHost = new GameObject("Synthetic mixed light");
+                SceneManager.MoveGameObjectToScene(lampHost, preview);
+                var light = lampHost.AddComponent<SpriteRimLight>();
+                light.Radius = Vector2.one * 2;
+                light.LightColor = new Color(.15f, .85f, .25f, 1);
+                light.Intensity = 1;
+                lampHost.transform.position = new Vector3(-.6f, 0, 0);
+
+                profile = ScriptableObject.CreateInstance<SpriteRimLightingProfile>();
+                profile.InnerWrapStrength = 0;
+                profile.Strength = 1;
+                profile.WeakDistance = 2;
+                profile.StrongDistance = 1;
+                profile.StrongScale = 0;
+                profile.MinimumExposure = 1;
+                profile.MaximumLight = 3;
+                profile.GammaBlend = true;
+                profile.LimitAddedHdr = true;
+                profile.ReferenceEdgeResponse = true;
+
+                var lighting = actorHost.AddComponent<SpriteRimLighting>();
+                lighting.enabled = false;
+                lighting.Configure(new Renderer[] { actor }, new[] { light }, profile);
+                yield return null;
+
+                Texture2D Capture() { var tex = Render(camera); images.Add(tex); return tex; }
+
+                // 1. Opaque-only baseline vs lit (matches Spine frame when transparent flare slot is hidden).
+                var opaqueUnlit = Capture();
+                lighting.enabled = true;
+                lighting.UpdateLighting();
+                Assert.That(lighting.ActiveTargetCount, Is.EqualTo(1));
+                var opaqueLit = Capture();
+                // Left edge of body quad (x = -0.3125 -> pixel x = 12..15, center y = 32).
+                var bodyEdgeUnlit = opaqueUnlit.GetPixel(13, 32);
+                var bodyEdgeLit = opaqueLit.GetPixel(13, 32);
+                Assert.That(bodyEdgeLit.g, Is.GreaterThan(bodyEdgeUnlit.g + .1f), "Opaque-only body left edge must receive green rim light.");
+
+                // 2. [Opaque, Transparent] (matches QR6 when transparent flare slot becomes visible).
+                filter.sharedMesh = mixedMesh;
+                actor.sharedMaterials = new[] { opaqueMat, transparentMat };
+                lighting.enabled = false;
+                var mixedUnlit = Capture();
+                lighting.enabled = true;
+                lighting.UpdateLighting();
+                Assert.That(lighting.ActiveTargetCount, Is.EqualTo(1), "Appending a transparent submesh must not disable rim lighting on opaque submeshes.");
+                var mixedLit = Capture();
+                var mixedBodyEdge = mixedLit.GetPixel(13, 32);
+                Assert.That(mixedBodyEdge.g, Is.GreaterThan(bodyEdgeUnlit.g + .1f), "Opaque body submesh must remain rim-lit while a transparent submesh is active.");
+                Assert.That(mixedBodyEdge.g, Is.EqualTo(bodyEdgeLit.g).Within(.05f), "Toggling a transparent submesh must not drop or flicker the opaque body's rim light.");
+                // Transparent flare pixel (x in [0.1875, 0.375] -> pixel x = 49, y = 32) must remain unchanged by rim lighting.
+                var flareUnlit = mixedUnlit.GetPixel(49, 32);
+                var flareLit = mixedLit.GetPixel(49, 32);
+                Assert.That(Mathf.Abs(flareLit.r - flareUnlit.r), Is.LessThan(.004f), "Transparent submesh must retain its own blending without rim recolor.");
+                Assert.That(Mathf.Abs(flareLit.g - flareUnlit.g), Is.LessThan(.004f));
+                Assert.That(Mathf.Abs(flareLit.b - flareUnlit.b), Is.LessThan(.004f));
+
+                // 3. [Transparent, Opaque] (transparent submesh at index 0, opaque body at index 1).
+                filter.sharedMesh = reversedMesh;
+                actor.sharedMaterials = new[] { transparentMat, opaqueMat };
+                lighting.enabled = false;
+                var reversedUnlit = Capture();
+                lighting.enabled = true;
+                lighting.UpdateLighting();
+                Assert.That(lighting.ActiveTargetCount, Is.EqualTo(1), "Opaque submesh at non-zero index must still be rim-lit when submesh 0 is transparent.");
+                Assert.That(lighting.GetPixelStep(actor).x, Is.GreaterThan(0f), "Pixel grid measurement must use the first eligible opaque submesh.");
+                var reversedLit = Capture();
+                var reversedBodyEdge = reversedLit.GetPixel(13, 32);
+                Assert.That(reversedBodyEdge.g, Is.EqualTo(mixedBodyEdge.g).Within(.01f), "Non-zero opaque submesh must render identically to submesh 0.");
+                var reversedFlareUnlit = reversedUnlit.GetPixel(49, 32);
+                var reversedFlareLit = reversedLit.GetPixel(49, 32);
+                Assert.That(Mathf.Abs(reversedFlareLit.g - reversedFlareUnlit.g), Is.LessThan(.004f));
+
+                // 4. All transparent submeshes must still be skipped completely.
+                actor.sharedMaterials = new[] { transparentMat, transparentMat };
+                lighting.enabled = false;
+                var allTransUnlit = Capture();
+                lighting.enabled = true;
+                lighting.UpdateLighting();
+                Assert.That(lighting.ActiveTargetCount, Is.Zero, "A renderer with only transparent submeshes must be skipped.");
+                var allTransLit = Capture();
+                AssertSameImage(allTransUnlit, allTransLit, "Fully transparent multi-submesh renderers must not paint a rim.");
+            }
+            finally
+            {
+                foreach (var img in images) if (img) Object.DestroyImmediate(img);
+                if (actorHost) Object.DestroyImmediate(actorHost);
+                if (lampHost) Object.DestroyImmediate(lampHost);
+                if (backdrop) Object.DestroyImmediate(backdrop);
+                if (cameraHost) Object.DestroyImmediate(cameraHost);
+                if (mixedMesh) Object.DestroyImmediate(mixedMesh);
+                if (reversedMesh) Object.DestroyImmediate(reversedMesh);
+                if (opaqueOnlyMesh) Object.DestroyImmediate(opaqueOnlyMesh);
+                if (opaqueMat) Object.DestroyImmediate(opaqueMat);
+                if (transparentMat) Object.DestroyImmediate(transparentMat);
+                if (backdropMat) Object.DestroyImmediate(backdropMat);
+                if (bodyTex) Object.DestroyImmediate(bodyTex);
+                if (flareTex) Object.DestroyImmediate(flareTex);
+                if (profile) Object.DestroyImmediate(profile);
+                if (preview.IsValid()) SceneManager.UnloadSceneAsync(preview);
+                QualitySettings.renderPipeline = previous;
+                if (feature) Object.DestroyImmediate(feature);
+                if (rendererData) Object.DestroyImmediate(rendererData);
+                if (pipeline) Object.DestroyImmediate(pipeline);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator SilhouetteOutline_DrawsOnlyExteriorContour_SkipsInternalSeamsAndTransparentSubmeshes()
+        {
+            Assert.That(Application.isPlaying, Is.True);
+            RenderPipelineAsset previous = QualitySettings.renderPipeline;
+            UniversalRenderPipelineAsset pipeline = null; ScriptableRendererData rendererData = null; SpriteRimRendererFeature feature = null;
+            Scene preview = default;
+            GameObject cameraHost = null, backdrop = null, actorHost = null;
+            Mesh mixedMesh = null;
+            Material backdropMat = null, opaqueMat = null, transparentMat = null;
+            Texture2D bodyTex = null, flareTex = null;
+            var images = new List<Texture2D>();
+            try
+            {
+                var original = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+                var rendererField = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (original)
+                {
+                    var sourceData = (ScriptableRendererData[])rendererField.GetValue(original);
+                    pipeline = Object.Instantiate(original);
+                    rendererData = Object.Instantiate(sourceData[0]);
+                }
+                else
+                {
+                    rendererData = ScriptableObject.CreateInstance<UniversalRendererData>();
+                    pipeline = UniversalRenderPipelineAsset.Create(rendererData);
+                }
+                var featuresField = typeof(ScriptableRendererData).GetField("m_RendererFeatures", BindingFlags.Instance | BindingFlags.NonPublic);
+                var list = new List<ScriptableRendererFeature>((List<ScriptableRendererFeature>)featuresField.GetValue(rendererData));
+                list.RemoveAll(item => item is SpriteRimRendererFeature);
+                feature = ScriptableObject.CreateInstance<SpriteRimRendererFeature>();
+                list.Add(feature); featuresField.SetValue(rendererData, list);
+                rendererData.SetDirty();
+                rendererField.SetValue(pipeline, new[] { rendererData });
+                pipeline.supportsHDR = true;
+                pipeline.supportsCameraDepthTexture = true;
+                QualitySettings.renderPipeline = pipeline;
+
+                preview = SceneManager.CreateScene("SpriteSilhouetteOutlineRenderPreview");
+                cameraHost = new GameObject("Outline camera"); SceneManager.MoveGameObjectToScene(cameraHost, preview);
+                cameraHost.transform.position = new Vector3(0, 0, -5);
+                var camera = cameraHost.AddComponent<Camera>();
+                camera.orthographic = true; camera.orthographicSize = .5f; camera.nearClipPlane = .1f; camera.farClipPlane = 20;
+                camera.clearFlags = CameraClearFlags.SolidColor; camera.backgroundColor = new Color(.01f, .01f, .01f, 1);
+                camera.allowHDR = true; camera.allowMSAA = false;
+                var cameraData = camera.GetUniversalAdditionalCameraData();
+                cameraData.renderPostProcessing = false; cameraData.requiresDepthTexture = true; cameraData.SetRenderer(0);
+
+                var unlit = Shader.Find("Universal Render Pipeline/Unlit");
+                Assert.That(unlit, Is.Not.Null);
+                backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad); SceneManager.MoveGameObjectToScene(backdrop, preview);
+                backdrop.transform.position = new Vector3(0, 0, .4f); backdrop.transform.localScale = Vector3.one * 4;
+                backdropMat = new Material(unlit) { color = new Color(.01f, .01f, .01f, 1) };
+                backdrop.GetComponent<Renderer>().sharedMaterial = backdropMat;
+
+                // 20x20 part texture: 2px transparent border around a 16x16 opaque body (like Spine atlas regions).
+                bodyTex = new Texture2D(20, 20, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                for (int y = 0; y < 20; y++)
+                    for (int x = 0; x < 20; x++)
+                        bodyTex.SetPixel(x, y, x >= 2 && x < 18 && y >= 2 && y < 18 ? new Color(.12f, .12f, .12f, 1) : Color.clear);
+                bodyTex.Apply();
+
+                flareTex = new Texture2D(8, 8, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                for (int y = 0; y < 8; y++)
+                    for (int x = 0; x < 8; x++)
+                        flareTex.SetPixel(x, y, new Color(.8f, .1f, .1f, .5f));
+                flareTex.Apply();
+
+                opaqueMat = new Material(unlit);
+                opaqueMat.SetTexture("_BaseMap", bodyTex); opaqueMat.SetTexture("_MainTex", bodyTex);
+                opaqueMat.SetColor("_BaseColor", Color.white);
+                opaqueMat.SetFloat("_AlphaClip", 1); opaqueMat.SetFloat("_Cutoff", .5f);
+                opaqueMat.EnableKeyword("_ALPHATEST_ON");
+                opaqueMat.renderQueue = (int)RenderQueue.AlphaTest;
+
+                transparentMat = new Material(unlit);
+                transparentMat.SetTexture("_BaseMap", flareTex); transparentMat.SetTexture("_MainTex", flareTex);
+                transparentMat.SetColor("_BaseColor", Color.white);
+                transparentMat.SetFloat("_Surface", 1);
+                transparentMat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                transparentMat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                transparentMat.SetInt("_ZWrite", 0);
+                transparentMat.renderQueue = (int)RenderQueue.Transparent;
+
+                // Submesh 0: two overlapping opaque Spine-like quads; Submesh 1: transparent flare sticking out on the right.
+                // 64px viewport spans [-0.5, +0.5], 1px = 1/64 = 0.015625.
+                // Part A: x in [-16/64, +4/64] (opaque x = 18..33), Part B: x in [-4/64, +16/64] (opaque x = 30..45).
+                // Combined opaque silhouette spans x = 18..45, y = 24..39; internal seam sits at x = 29..33.
+                const float px = 1f / 64f;
+                mixedMesh = new Mesh
+                {
+                    vertices = new[]
+                    {
+                        // Part A
+                        new Vector3(-16 * px, -10 * px, 0f), new Vector3(4 * px, -10 * px, 0f),
+                        new Vector3(4 * px, 10 * px, 0f),    new Vector3(-16 * px, 10 * px, 0f),
+                        // Part B (overlapping right on top of Part A)
+                        new Vector3(-4 * px, -10 * px, -0.001f), new Vector3(16 * px, -10 * px, -0.001f),
+                        new Vector3(16 * px, 10 * px, -0.001f),  new Vector3(-4 * px, 10 * px, -0.001f),
+                        // Transparent flare sticking out to the right (x = 50..57)
+                        new Vector3(18 * px, -4 * px, -0.002f), new Vector3(26 * px, -4 * px, -0.002f),
+                        new Vector3(26 * px, 4 * px, -0.002f),  new Vector3(18 * px, 4 * px, -0.002f),
+                    },
+                    uv = new[]
+                    {
+                        new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1),
+                        new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1),
+                        new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1),
+                    },
+                    colors = new[]
+                    {
+                        Color.white, Color.white, Color.white, Color.white,
+                        Color.white, Color.white, Color.white, Color.white,
+                        Color.white, Color.white, Color.white, Color.white,
+                    },
+                    subMeshCount = 2
+                };
+                mixedMesh.SetTriangles(new[] { 0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6 }, 0);
+                mixedMesh.SetTriangles(new[] { 8, 10, 9, 8, 11, 10 }, 1);
+                mixedMesh.RecalculateBounds();
+
+                actorHost = new GameObject("Overlapping Spine actor"); SceneManager.MoveGameObjectToScene(actorHost, preview);
+                var filter = actorHost.AddComponent<MeshFilter>(); filter.sharedMesh = mixedMesh;
+                var actor = actorHost.AddComponent<MeshRenderer>(); actor.sharedMaterials = new[] { opaqueMat, transparentMat };
+                yield return null;
+
+                Texture2D Capture() { var image = Render(camera); images.Add(image); return image; }
+
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+                var baseline = Capture();
+
+                // Activate silhouette outline with NO rim lights in the scene (proving independence from SpriteRimLighting).
+                var hdrBlue = new Color(0.25f, 1.3f, 2.8f, 1f);
+                SpriteSilhouetteOutlineRegistry.SetOutline(actor, hdrBlue, pixelWidth: 1);
+                var outlined = Capture();
+                Assert.That(SpriteSilhouetteOutlineRegistry.LastDrawnCount, Is.EqualTo(1));
+
+                // 1. Exterior pixels just outside the unified opaque silhouette (x = 17 and x = 46, y = 32) must receive HDR blue outline.
+                var leftOuter = outlined.GetPixel(17, 32);
+                var rightOuter = outlined.GetPixel(46, 32);
+                Assert.That(leftOuter.b, Is.GreaterThan(1.5f), "Left exterior silhouette pixel must receive HDR blue outline.");
+                Assert.That(rightOuter.b, Is.GreaterThan(1.5f), "Right exterior silhouette pixel must receive HDR blue outline.");
+
+                // 2. Internal overlapping part-seam pixels (x = 29, 30, 33, y = 32) must stay completely untouched (no internal outline!).
+                foreach (int seamX in new[] { 29, 30, 33 })
+                {
+                    var basePx = baseline.GetPixel(seamX, 32);
+                    var outPx = outlined.GetPixel(seamX, 32);
+                    Assert.That(Mathf.Abs(outPx.b - basePx.b), Is.LessThan(.005f),
+                        $"Internal Spine seam at x={seamX} must NOT be outlined.");
+                }
+
+                // 3. Exterior pixel right beside the transparent flare submesh (x = 58, y = 32) must NOT be outlined.
+                var flareOuterBase = baseline.GetPixel(58, 32);
+                var flareOuter = outlined.GetPixel(58, 32);
+                Assert.That(Mathf.Abs(flareOuter.b - flareOuterBase.b), Is.LessThan(.005f),
+                    "Transparent submesh must not generate a silhouette outline.");
+
+                // 4. Clearing outline restores exact baseline.
+                SpriteSilhouetteOutlineRegistry.ClearOutline(actor);
+                var cleared = Capture();
+                Assert.That(SpriteSilhouetteOutlineRegistry.LastDrawnCount, Is.EqualTo(0));
+                AssertSameImage(baseline, cleared, "Clearing silhouette outline must restore exact baseline image.");
+            }
+            finally
+            {
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+                foreach (var img in images) if (img) Object.DestroyImmediate(img);
+                if (actorHost) Object.DestroyImmediate(actorHost);
+                if (backdrop) Object.DestroyImmediate(backdrop);
+                if (cameraHost) Object.DestroyImmediate(cameraHost);
+                if (mixedMesh) Object.DestroyImmediate(mixedMesh);
+                if (opaqueMat) Object.DestroyImmediate(opaqueMat);
+                if (transparentMat) Object.DestroyImmediate(transparentMat);
+                if (backdropMat) Object.DestroyImmediate(backdropMat);
+                if (bodyTex) Object.DestroyImmediate(bodyTex);
+                if (flareTex) Object.DestroyImmediate(flareTex);
+                if (preview.IsValid()) SceneManager.UnloadSceneAsync(preview);
+                QualitySettings.renderPipeline = previous;
+                if (feature) Object.DestroyImmediate(feature);
+                if (rendererData) Object.DestroyImmediate(rendererData);
+                if (pipeline) Object.DestroyImmediate(pipeline);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator SilhouetteOutline_LitMode_MatchesUrpLitSurfaceUnderAmbientMainAndAdditionalLights()
+        {
+            Assert.That(Application.isPlaying, Is.True);
+            RenderPipelineAsset previous = QualitySettings.renderPipeline;
+            AmbientMode previousAmbientMode = RenderSettings.ambientMode;
+            Color previousAmbientLight = RenderSettings.ambientLight;
+            UniversalRenderPipelineAsset pipeline = null; ScriptableRendererData rendererData = null; SpriteRimRendererFeature feature = null;
+            Scene preview = default;
+            GameObject cameraHost = null, backdrop = null, actorHost = null, refQuad = null, mainLightObj = null, pointLightObj = null;
+            Mesh actorMesh = null;
+            Material backdropMat = null, actorMat = null, refLitMat = null;
+            Texture2D bodyTex = null;
+            var images = new List<Texture2D>();
+            try
+            {
+                var original = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+                var rendererField = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (original)
+                {
+                    var sourceData = (ScriptableRendererData[])rendererField.GetValue(original);
+                    pipeline = Object.Instantiate(original);
+                    rendererData = Object.Instantiate(sourceData[0]);
+                }
+                else
+                {
+                    rendererData = ScriptableObject.CreateInstance<UniversalRendererData>();
+                    pipeline = UniversalRenderPipelineAsset.Create(rendererData);
+                }
+                var featuresField = typeof(ScriptableRendererData).GetField("m_RendererFeatures", BindingFlags.Instance | BindingFlags.NonPublic);
+                var list = new List<ScriptableRendererFeature>((List<ScriptableRendererFeature>)featuresField.GetValue(rendererData));
+                list.RemoveAll(item => item is SpriteRimRendererFeature);
+                feature = ScriptableObject.CreateInstance<SpriteRimRendererFeature>();
+                list.Add(feature); featuresField.SetValue(rendererData, list);
+                rendererData.SetDirty();
+                rendererField.SetValue(pipeline, new[] { rendererData });
+                pipeline.supportsHDR = true;
+                pipeline.supportsCameraDepthTexture = true;
+                typeof(UniversalRenderPipelineAsset).GetField("m_MainLightRenderingMode", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(pipeline, LightRenderingMode.PerPixel);
+                typeof(UniversalRenderPipelineAsset).GetField("m_AdditionalLightsRenderingMode", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(pipeline, LightRenderingMode.PerPixel);
+                pipeline.maxAdditionalLightsCount = 8;
+                QualitySettings.renderPipeline = pipeline;
+
+                preview = SceneManager.CreateScene("SpriteSilhouetteOutlineLitParity");
+                SceneManager.SetActiveScene(preview);
+                RenderSettings.ambientMode = AmbientMode.Flat;
+                RenderSettings.ambientLight = new Color(0.21f, 0.23f, 0.26f, 1f);
+
+                cameraHost = new GameObject("Lit parity camera"); SceneManager.MoveGameObjectToScene(cameraHost, preview);
+                cameraHost.transform.position = new Vector3(0, 0, -5);
+                var camera = cameraHost.AddComponent<Camera>();
+                camera.enabled = false;
+                camera.scene = preview;
+                camera.orthographic = true; camera.orthographicSize = .5f; camera.aspect = 1f; camera.nearClipPlane = .1f; camera.farClipPlane = 20;
+                camera.clearFlags = CameraClearFlags.SolidColor; camera.backgroundColor = new Color(.01f, .01f, .01f, 1);
+                camera.allowHDR = true; camera.allowMSAA = false;
+                camera.cullingMask = 1 << 30;
+                var cameraData = camera.GetUniversalAdditionalCameraData();
+                cameraData.renderPostProcessing = false; cameraData.requiresDepthTexture = true; cameraData.SetRenderer(0);
+
+                var unlit = Shader.Find("Universal Render Pipeline/Unlit");
+                var urpLit = Shader.Find("Universal Render Pipeline/Lit");
+                Assert.That(unlit, Is.Not.Null);
+                Assert.That(urpLit, Is.Not.Null);
+
+                backdrop = GameObject.CreatePrimitive(PrimitiveType.Quad); SceneManager.MoveGameObjectToScene(backdrop, preview);
+                backdrop.layer = 30;
+                backdrop.transform.position = new Vector3(0, 0, .4f); backdrop.transform.localScale = Vector3.one * 4;
+                backdropMat = new Material(unlit) { color = new Color(.01f, .01f, .01f, 1) };
+                backdrop.GetComponent<Renderer>().sharedMaterial = backdropMat;
+
+                bodyTex = new Texture2D(16, 16, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                for (int y = 0; y < 16; y++)
+                    for (int x = 0; x < 16; x++)
+                        bodyTex.SetPixel(x, y, x >= 2 && x < 14 && y >= 2 && y < 14 ? new Color(.1f, .1f, .1f, 1) : Color.clear);
+                bodyTex.Apply();
+
+                actorMat = new Material(unlit);
+                actorMat.SetTexture("_BaseMap", bodyTex); actorMat.SetTexture("_MainTex", bodyTex);
+                actorMat.SetColor("_BaseColor", Color.white);
+                actorMat.SetFloat("_AlphaClip", 1); actorMat.SetFloat("_Cutoff", .5f);
+                actorMat.EnableKeyword("_ALPHATEST_ON");
+                actorMat.renderQueue = (int)RenderQueue.AlphaTest;
+
+                // Actor centered at x = 0; opaque body spans x in [-6/64, +6/64] (pixels 26..37),
+                // so right exterior outline pixel is at x = 38 (world x ≈ +0.1016, y = 0).
+                const float px = 1f / 64f;
+                actorMesh = new Mesh
+                {
+                    vertices = new[]
+                    {
+                        new Vector3(-8 * px, -8 * px, 0f), new Vector3(8 * px, -8 * px, 0f),
+                        new Vector3(8 * px, 8 * px, 0f),   new Vector3(-8 * px, 8 * px, 0f),
+                    },
+                    uv = new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1) },
+                    normals = new[] { Vector3.back, Vector3.back, Vector3.back, Vector3.back },
+                    colors = new[] { Color.white, Color.white, Color.white, Color.white },
+                };
+                actorMesh.SetTriangles(new[] { 0, 2, 1, 0, 3, 2 }, 0);
+                actorMesh.RecalculateBounds();
+
+                actorHost = new GameObject("Lit outline actor"); SceneManager.MoveGameObjectToScene(actorHost, preview);
+                actorHost.layer = 30;
+                var filter = actorHost.AddComponent<MeshFilter>(); filter.sharedMesh = actorMesh;
+                var actor = actorHost.AddComponent<MeshRenderer>(); actor.sharedMaterial = actorMat;
+
+                // Exact POB SuperArmorLevel.I HDR blue and OutlineThickness = 0.5.
+                var superArmorBlue = new Color(0.266666651f, 0.6770314f, 2.99607849f, 1f);
+                const float outlineThickness = 0.5f;
+
+                // Reference URP Lit quad configured identically to POBLit (Specular workflow, Specular=(0,0,0), Smoothness=0,
+                // Albedo = superArmorBlue.linear * outlineThickness) placed right beside the right outline edge at x = +10/64 (pixel 42).
+                refQuad = GameObject.CreatePrimitive(PrimitiveType.Quad); SceneManager.MoveGameObjectToScene(refQuad, preview);
+                refQuad.layer = 30;
+                refQuad.transform.position = new Vector3(10 * px, 0f, 0f);
+                refQuad.transform.localScale = new Vector3(4 * px, 12 * px, 1f);
+                refLitMat = new Material(urpLit);
+                refLitMat.SetFloat("_WorkflowMode", 0f); // Specular
+                refLitMat.EnableKeyword("_SPECULAR_SETUP");
+                refLitMat.SetColor("_SpecColor", Color.black);
+                refLitMat.SetFloat("_Smoothness", 0f);
+                refLitMat.SetFloat("_EnvironmentReflections", 0f);
+                refLitMat.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+                refLitMat.SetFloat("_SpecularHighlights", 0f);
+                refLitMat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                Color scaledBaseColor = QualitySettings.activeColorSpace == ColorSpace.Linear
+                    ? (superArmorBlue.linear * outlineThickness).gamma
+                    : superArmorBlue * outlineThickness;
+                scaledBaseColor.a = 1f;
+                refLitMat.SetColor("_BaseColor", scaledBaseColor);
+                refQuad.GetComponent<Renderer>().sharedMaterial = refLitMat;
+
+                // Main directional light illuminating the front (-Z) face.
+                mainLightObj = new GameObject("Main light"); SceneManager.MoveGameObjectToScene(mainLightObj, preview);
+                var mainLight = mainLightObj.AddComponent<Light>();
+                mainLight.type = LightType.Directional;
+                mainLight.color = new Color(0.95f, 0.92f, 1f, 1f);
+                mainLight.intensity = 0.25f;
+                mainLight.shadows = LightShadows.None;
+                mainLight.cullingMask = 1 << 30;
+                mainLightObj.transform.rotation = Quaternion.Euler(20f, 0f, 0f);
+
+                // Additional point light centered right between the outline pixel (x = +6.5/64) and reference quad (x = +10/64).
+                pointLightObj = new GameObject("Point light"); SceneManager.MoveGameObjectToScene(pointLightObj, preview);
+                var pointLight = pointLightObj.AddComponent<Light>();
+                pointLight.type = LightType.Point;
+                pointLight.color = new Color(0.8f, 0.95f, 1f, 1f);
+                pointLight.intensity = 0.6f;
+                pointLight.range = 4f;
+                pointLight.shadows = LightShadows.None;
+                pointLight.cullingMask = 1 << 30;
+                pointLightObj.transform.position = new Vector3(8.25f * px, 0f, -1.2f);
+                yield return null;
+
+                Texture2D Capture() { var image = Render(camera); images.Add(image); return image; }
+
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+
+                // 1. Lit mode with colorScale = 0.5 must match the adjacent URP Lit reference quad under ambient + main + point light.
+                SpriteSilhouetteOutlineRegistry.SetOutline(actor, superArmorBlue, pixelWidth: 1, lit: true, colorScale: outlineThickness);
+                var litWithPoint = Capture();
+                var outlinePx = litWithPoint.GetPixel(38, 32);
+                var refPx = litWithPoint.GetPixel(42, 32);
+                Assert.That(outlinePx.b, Is.GreaterThan(0.5f), "Lit outline should still render clearly visible blue.");
+                Assert.That(outlinePx.r, Is.EqualTo(refPx.r).Within(0.01f), $"Lit outline R ({outlinePx.r}) must match URP Lit R ({refPx.r}).");
+                Assert.That(outlinePx.g, Is.EqualTo(refPx.g).Within(0.01f), $"Lit outline G ({outlinePx.g}) must match URP Lit G ({refPx.g}).");
+                Assert.That(outlinePx.b, Is.EqualTo(refPx.b).Within(0.02f), $"Lit outline B ({outlinePx.b}) must match URP Lit B ({refPx.b}).");
+
+                // 2. Disabling the additional point light must dim both the outline and the URP Lit quad together.
+                pointLight.enabled = false;
+                yield return null;
+                var litNoPoint = Capture();
+                var outlineNoPoint = litNoPoint.GetPixel(38, 32);
+                var refNoPoint = litNoPoint.GetPixel(42, 32);
+                Assert.That(outlineNoPoint.b, Is.LessThan(outlinePx.b * 0.85f), "Additional point light must contribute to lit silhouette outline.");
+                Assert.That(outlineNoPoint.r, Is.EqualTo(refNoPoint.r).Within(0.005f), $"Without point light, outline R ({outlineNoPoint.r}) must match URP Lit R ({refNoPoint.r}).");
+                Assert.That(outlineNoPoint.g, Is.EqualTo(refNoPoint.g).Within(0.005f), $"Without point light, outline G ({outlineNoPoint.g}) must match URP Lit G ({refNoPoint.g}).");
+                Assert.That(outlineNoPoint.b, Is.EqualTo(refNoPoint.b).Within(0.01f), $"Without point light, outline B ({outlineNoPoint.b}) must match URP Lit B ({refNoPoint.b}).");
+
+                // 3. Unlit mode remains much brighter than lit scaled mode (confirming root cause of previous HDR blowout).
+                SpriteSilhouetteOutlineRegistry.SetOutline(actor, superArmorBlue, pixelWidth: 1, lit: false, colorScale: 1f);
+                var unlitFrame = Capture();
+                var unlitPx = unlitFrame.GetPixel(38, 32);
+                Assert.That(unlitPx.b, Is.GreaterThan(outlinePx.b * 2.0f), "Unlit HDR outline should stay significantly brighter than scene-lit scaled outline.");
+                Assert.That(unlitPx.b, Is.GreaterThan(outlineNoPoint.b * 3.5f), "Unlit HDR outline should stay far brighter than ambient+main lit outline.");
+            }
+            finally
+            {
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+                RenderSettings.ambientMode = previousAmbientMode;
+                RenderSettings.ambientLight = previousAmbientLight;
+                foreach (var img in images) if (img) Object.DestroyImmediate(img);
+                if (actorHost) Object.DestroyImmediate(actorHost);
+                if (refQuad) Object.DestroyImmediate(refQuad);
+                if (mainLightObj) Object.DestroyImmediate(mainLightObj);
+                if (pointLightObj) Object.DestroyImmediate(pointLightObj);
+                if (backdrop) Object.DestroyImmediate(backdrop);
+                if (cameraHost) Object.DestroyImmediate(cameraHost);
+                if (actorMesh) Object.DestroyImmediate(actorMesh);
+                if (actorMat) Object.DestroyImmediate(actorMat);
+                if (refLitMat) Object.DestroyImmediate(refLitMat);
+                if (backdropMat) Object.DestroyImmediate(backdropMat);
+                if (bodyTex) Object.DestroyImmediate(bodyTex);
+                if (preview.IsValid()) SceneManager.UnloadSceneAsync(preview);
+                QualitySettings.renderPipeline = previous;
+                if (feature) Object.DestroyImmediate(feature);
+                if (rendererData) Object.DestroyImmediate(rendererData);
+                if (pipeline) Object.DestroyImmediate(pipeline);
+            }
+        }
+
         private IEnumerator VerifyComposite(bool verifyWrap = false, bool verifySpatial = false, bool verifyNative = false, bool verifyContour = false, bool verifyReference = false)
         {
             Assert.That(Application.isPlaying, Is.True);

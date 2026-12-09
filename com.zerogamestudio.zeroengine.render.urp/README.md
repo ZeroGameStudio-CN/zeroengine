@@ -101,8 +101,10 @@ scan or per-frame light scan is needed.
 ## Rendering and ownership
 
 The feature runs after opaque/alpha-clipped drawing. Depth prevents recoloring
-occluded or dissolved pixels; transparent source materials retain their own
-rendering and are skipped. Transparent overlays render normally afterward.
+occluded or dissolved pixels; transparent submeshes (`renderQueue > RenderQueue.GeometryLast`)
+retain their own rendering and are skipped per submesh, so mixed-material actors such as Spine
+skeletons with transparent VFX slots keep steady rim lighting on their opaque/cutout submeshes.
+Transparent overlays render normally afterward.
 The system does not replace shared materials or modify source property blocks.
 Its own materials/masks are released on disable or target replacement.
 
@@ -116,6 +118,22 @@ it does not add normal maps or independently reproduce shadow attenuation.
 Only registered actors visible to a game base camera update their silhouette.
 Scene lights are captured from that camera's URP culling results. Disabling an
 actor or removing its light removes its contribution in the same camera render.
+
+## Unified Silhouette Exterior Outline
+
+Multi-part actors (such as Spine skeletons whose overlapping body parts share
+per-region atlas alpha edges) can register an exterior silhouette outline via
+`SpriteSilhouetteOutlineRegistry.SetOutline(renderer, color, pixelWidth, lit, colorScale)` and
+clear it with `ClearOutline(renderer)`. `SpriteRimRendererFeature` executes an
+independent pass at `AfterRenderingOpaques + 2` (only when `ActiveCount > 0`)
+that merges all eligible opaque/cutout submeshes into one art-grid silhouette
+mask, skips transparent VFX submeshes (`renderQueue > RenderQueue.GeometryLast`),
+and draws only strictly exterior contour pixels with scene-depth occlusion —
+preventing internal part-seam outlines without requiring rim lights to be active.
+Passing `lit: true` with a caller-supplied `colorScale` (e.g. an existing shader's
+outline thickness factor) shades the exterior contour with URP scene ambient SH,
+main light, per-actor visible additional lights, shadows and fog to match
+neighboring diffuse Lit outline shaders.
 Both response styles use the same scene-color composite.
 
 ## Validation and consumption

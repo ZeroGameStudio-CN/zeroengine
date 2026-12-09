@@ -39,6 +39,7 @@ namespace ZeroEngine.Render.Urp
         public readonly Renderer Renderer;
         public readonly SpriteRimSilhouette Silhouette;
         public readonly List<Material> Materials = new();
+        public readonly List<int> SubmeshIndices = new();
         private readonly Shader shader;
         private readonly bool supportsPrimary;
         private readonly LocalKeyword nativeReferenceKeyword;
@@ -220,7 +221,7 @@ namespace ZeroEngine.Render.Urp
             if (!Renderer || selectedCount == 0 || !shader || !shader.isSupported) return false;
             int padding = Mathf.CeilToInt(Mathf.Max(profile.WeakDistance, profile.StrongDistance) + Mathf.Abs(profile.StrongScale));
             if (!Silhouette.Update(Mathf.Max(1, padding)) || !Silhouette.SupportsDepthComposite) return false;
-            int count = Silhouette.SourceMaterialCount;
+            int count = Silhouette.EligibleSubmeshCount;
             int changes = !hasUpload || Materials.Count != count ? -1 : 0;
             while (Materials.Count < count) Materials.Add(new Material(shader) { hideFlags = HideFlags.HideAndDontSave });
             while (Materials.Count > count)
@@ -308,8 +309,14 @@ namespace ZeroEngine.Render.Urp
                 if ((changes & 1024) != 0) material.SetVectorArray(NativeGeometryId, nativeGeometry);
             }
             hasUpload = count > 0; uploadedCount = selectedCount; uploadedNativeReference = useNativeReference;
+            SubmeshIndices.Clear();
             for (int i = 0; i < count; i++)
-            { var texture = Silhouette.GetSourceTexture(i, out var st); Materials[i].SetTexture(SourceId, texture); Materials[i].SetVector(SourceStId, st); }
+            {
+                SubmeshIndices.Add(Silhouette.GetEligibleSubmeshIndex(i));
+                var texture = Silhouette.GetEligibleSourceTexture(i, out var st);
+                Materials[i].SetTexture(SourceId, texture);
+                Materials[i].SetVector(SourceStId, st);
+            }
             return count > 0;
         }
 
@@ -322,7 +329,7 @@ namespace ZeroEngine.Render.Urp
         public void Dispose()
         {
             foreach (var material in Materials) if (material) CoreUtils.Destroy(material);
-            Materials.Clear(); Silhouette.Dispose();
+            Materials.Clear(); SubmeshIndices.Clear(); Silhouette.Dispose();
             primaryLight = previousPrimaryLight = null;
         }
     }

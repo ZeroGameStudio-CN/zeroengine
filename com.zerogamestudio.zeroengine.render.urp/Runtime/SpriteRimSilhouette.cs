@@ -5,7 +5,7 @@ using UnityEngine.Rendering;
 
 namespace ZeroEngine.Render.Urp
 {
-    /// <summary>One art-grid texel per mask cell. Draws the posed renderer directly, including all submeshes.</summary>
+    /// <summary>One art-grid texel per mask cell. Draws eligible opaque/cutout submeshes directly.</summary>
     internal sealed class SpriteRimSilhouette : IDisposable
     {
         private static readonly int CaptureMatrix = Shader.PropertyToID("_RimCaptureMatrix");
@@ -19,27 +19,31 @@ namespace ZeroEngine.Render.Urp
         private readonly MaterialPropertyBlock sourceProperties = new();
         private readonly MaterialPropertyBlock submeshProperties = new();
         private readonly List<Material> sourceMaterials = new();
+        private readonly List<int> eligibleSubmeshes = new();
         private Texture measuredTexture;
         private Vector2 pixelStep;
         private Vector2Int measuredMultiplier;
         private Vector2 measuredOverride;
         private float measuredPpu;
         private Vector2 measuredSTScale;
+        private int measuredSubmesh = -1;
         private RenderTexture mask;
         public UnityEngine.Rendering.RTHandle ReferenceHandle { get; private set; }
         public Vector4 ReferenceFrame { get; private set; }
-        public int SourceMaterialCount { get; private set; }
-        internal bool SupportsDepthComposite
+        internal Vector2 LocalMin { get; private set; }
+        internal Vector2 LocalSize { get; private set; }
+        internal float LocalCenterZ { get; private set; }
+        internal float LocalFrontZ { get; private set; }
+        public int EligibleSubmeshCount => eligibleSubmeshes.Count;
+        internal bool SupportsDepthComposite => eligibleSubmeshes.Count > 0;
+        internal static bool IsDepthCompositeMaterial(Material source) =>
+            source && source.renderQueue <= (int)RenderQueue.GeometryLast;
+        internal int GetEligibleSubmeshIndex(int slot) => eligibleSubmeshes[slot];
+        internal Texture GetEligibleSourceTexture(int slot, out Vector4 st)
         {
-            get
-            {
-                if (SourceMaterialCount == 0) return false;
-                for (int i = 0; i < SourceMaterialCount; i++)
-                    if (!sourceMaterials[i] || sourceMaterials[i].renderQueue > (int)RenderQueue.GeometryLast) return false;
-                return true;
-            }
+            int submesh = eligibleSubmeshes[slot];
+            return GetSource(sourceMaterials[submesh], submesh, out st);
         }
-        internal Texture GetSourceTexture(int index, out Vector4 st) => GetSource(sourceMaterials[index], index, out st);
         public RenderTexture Texture => mask;
         public Vector2 PixelStep => pixelStep;
         public Matrix4x4 WorldToMask { get; private set; }
@@ -78,24 +82,32 @@ namespace ZeroEngine.Render.Urp
 
         public bool Update(int width)
         {
-            if (!renderer || !renderer.enabled || !renderer.gameObject.activeInHierarchy || !material || commands == null) return false;
-            sourceMaterials.Clear(); renderer.GetSharedMaterials(sourceMaterials);
+            if (!renderer || !renderer.enabled || renderer.forceRenderingOff || !renderer.gameObject.activeInHierarchy || !material || commands == null) return false;
+            sourceMaterials.Clear();
+            eligibleSubmeshes.Clear();
+            renderer.GetSharedMaterials(sourceMaterials);
             var materials = sourceMaterials;
-            SourceMaterialCount = materials.Count;
-            if (!SupportsDepthComposite) return false;
             if (materials.Count == 0) return false;
-            var firstTexture = GetSource(materials[0], 0, out var firstSt);
+            var filter = renderer.GetComponent<MeshFilter>();
+            int meshSubmeshCount = renderer is SpriteRenderer ? 1 : filter && filter.sharedMesh ? filter.sharedMesh.subMeshCount : materials.Count;
+            int submeshLimit = Mathf.Min(materials.Count, meshSubmeshCount);
+            for (int i = 0; i < submeshLimit; i++)
+                if (IsDepthCompositeMaterial(materials[i])) eligibleSubmeshes.Add(i);
+            if (eligibleSubmeshes.Count == 0) return false;
+            int primarySubmesh = eligibleSubmeshes[0];
+            var firstTexture = GetSource(materials[primarySubmesh], primarySubmesh, out var firstSt);
             var metadata = renderer.GetComponent<SpriteRimPixelGrid>();
             if (!metadata) metadata = renderer.GetComponentInParent<SpriteRimPixelGrid>();
             var multiplier = metadata ? metadata.TextureTexelsPerArtPixel : Vector2Int.one;
             var explicitPpu = metadata ? metadata.PixelsPerUnitOverride : Vector2.zero;
             float spritePpu = renderer is SpriteRenderer sr && sr.sprite ? sr.sprite.pixelsPerUnit : 0f;
             if (pixelStep.x <= 0 || firstTexture != measuredTexture || multiplier != measuredMultiplier ||
-                explicitPpu != measuredOverride || spritePpu != measuredPpu || measuredSTScale != new Vector2(firstSt.x,firstSt.y))
+                explicitPpu != measuredOverride || spritePpu != measuredPpu ||
+                measuredSTScale != new Vector2(firstSt.x, firstSt.y) || measuredSubmesh != primarySubmesh)
             {
-                if (!SpriteRimPixelGrid.TryMeasure(renderer, firstTexture, firstSt, out pixelStep)) return false;
+                if (!SpriteRimPixelGrid.TryMeasure(renderer, firstTexture, firstSt, out pixelStep, primarySubmesh)) return false;
                 measuredTexture = firstTexture; measuredMultiplier = multiplier; measuredOverride = explicitPpu; measuredPpu = spritePpu;
-                measuredSTScale = new Vector2(firstSt.x,firstSt.y);
+                measuredSTScale = new Vector2(firstSt.x, firstSt.y); measuredSubmesh = primarySubmesh;
             }
             var bounds = renderer.localBounds;
             int padding = width + 1;
@@ -125,6 +137,10 @@ namespace ZeroEngine.Render.Urp
             }
             Vector2 localMin = gridOrigin + Vector2.Scale(min, pixelStep);
             Vector2 size = new Vector2(w * pixelStep.x, h * pixelStep.y);
+            LocalMin = localMin;
+            LocalSize = size;
+            LocalCenterZ = bounds.center.z;
+            LocalFrontZ = Mathf.Min(bounds.min.z, bounds.max.z);
             WorldToMask = Matrix4x4.Scale(new Vector3(1f / size.x, 1f / size.y, 1f)) *
                 Matrix4x4.Translate(new Vector3(-localMin.x, -localMin.y, 0)) * renderer.worldToLocalMatrix;
             Info = new Vector4(1f / w, 1f / h, 0, 0);
@@ -133,15 +149,13 @@ namespace ZeroEngine.Render.Urp
             commands.Clear(); commands.SetRenderTarget(mask); commands.ClearRenderTarget(false, true, Color.clear);
             commands.SetGlobalMatrix(CaptureMatrix, GL.GetGPUProjectionMatrix(projection, true) * renderer.worldToLocalMatrix);
             // SpriteRenderer supplies its flip through the native renderer matrix.
-            var filter = renderer.GetComponent<MeshFilter>();
-            int count = renderer is SpriteRenderer ? 1 : filter && filter.sharedMesh ? filter.sharedMesh.subMeshCount : materials.Count;
-            SourceMaterialCount = Mathf.Min(materials.Count, count);
-            for (int i = 0; i < Mathf.Min(materials.Count, count); i++)
+            for (int i = 0; i < eligibleSubmeshes.Count; i++)
             {
-                var texture = GetSource(materials[i], i, out var st);
+                int submesh = eligibleSubmeshes[i];
+                var texture = GetSource(materials[submesh], submesh, out var st);
                 if (!texture) continue;
                 commands.SetGlobalTexture(CaptureTexture, texture); commands.SetGlobalVector(CaptureST, st);
-                commands.DrawRenderer(renderer, material, i, 0);
+                commands.DrawRenderer(renderer, material, submesh, 0);
             }
             var previous = RenderTexture.active;
             try { Graphics.ExecuteCommandBuffer(commands); }

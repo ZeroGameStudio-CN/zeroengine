@@ -16,6 +16,7 @@ namespace ZeroEngine.Render.Urp
         [SerializeField, InspectorName("使用标记场景灯光")] private bool useSceneLights = true;
         [SerializeField, InspectorName("显式二维灯光")] private SpriteRimLight[] lights = Array.Empty<SpriteRimLight>();
         private readonly List<SpriteRimDraw> draws = new();
+        private readonly List<Material> sharedMaterials = new(2);
         private static SpriteRimLightingProfile defaultProfile;
 
         public int TargetCount => draws.Count;
@@ -45,11 +46,25 @@ namespace ZeroEngine.Render.Urp
             if (targets == null) return;
             foreach (var target in targets)
             {
-                if (!target || !target.sharedMaterial) continue;
+                if (!target || !HasAnySharedMaterial(target)) continue;
                 bool alreadyBound = false;
                 foreach (var draw in draws) if (draw.Renderer == target) { alreadyBound = true; break; }
                 if (!alreadyBound) draws.Add(new SpriteRimDraw(target));
             }
+        }
+
+        private bool HasAnySharedMaterial(Renderer target)
+        {
+            if (target.sharedMaterial) return true;
+            sharedMaterials.Clear();
+            try
+            {
+                target.GetSharedMaterials(sharedMaterials);
+                for (int i = 0; i < sharedMaterials.Count; i++)
+                    if (sharedMaterials[i]) return true;
+                return false;
+            }
+            finally { sharedMaterials.Clear(); }
         }
 
         /// <summary>Explicit-light previews can update immediately. Scene lights update during URP camera preparation.</summary>

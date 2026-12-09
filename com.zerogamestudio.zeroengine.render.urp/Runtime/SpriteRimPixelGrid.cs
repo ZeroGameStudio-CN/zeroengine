@@ -16,7 +16,7 @@ namespace ZeroEngine.Render.Urp
         [Tooltip("Optional local grid phase for custom mesh art. Sprite pivot alignment is automatic.")]
         [InspectorName("本地网格偏移")] public Vector2 GridOriginLocal;
 
-        internal static bool TryMeasure(Renderer renderer, Texture texture, Vector4 textureST, out Vector2 step)
+        internal static bool TryMeasure(Renderer renderer, Texture texture, Vector4 textureST, out Vector2 step, int primarySubmesh = 0)
         {
             step = Vector2.zero;
             var metadata = renderer.GetComponent<SpriteRimPixelGrid>();
@@ -41,10 +41,10 @@ namespace ZeroEngine.Render.Urp
             if (uv.Length != positions.Length) return false;
             var horizontal = new List<float>();
             var vertical = new List<float>();
-            // The primary material defines the actor grid; secondary atlas densities cannot distort it.
-            for (int sub = 0; sub < Mathf.Min(mesh.subMeshCount, 1); sub++)
+            // The primary opaque/cutout submesh defines the actor grid; secondary atlas densities cannot distort it.
+            if (primarySubmesh >= 0 && primarySubmesh < mesh.subMeshCount)
             {
-                var triangles = mesh.GetTriangles(sub);
+                var triangles = mesh.GetTriangles(primarySubmesh);
                 for (int i = 0; i + 2 < Mathf.Min(triangles.Length, 48); i += 3)
                 {
                     int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
