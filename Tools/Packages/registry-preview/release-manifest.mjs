@@ -4352,7 +4352,74 @@ export default {
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
+    },
+    "com.zerogamestudio.zeroengine.asset-budget": {
+      "versions": {
+        "0.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.asset-budget-0.2.0.tgz",
+          "bytes": 24744,
+          "sha256": "0d71ccee515b61e6435228c7723c97977f7a83bf23ef53c751d96dd972cb3622",
+          "sha512": "sha512-WjdApWSJpV4iRXXkkPFDgi1oFq9rXfkgiSPRN+g04sY+kTSs57omGeHlpzl7+mETaBai4v/tMWkmy4nFFqMo8w==",
+          "sourceCommit": "d58a832871dd5e021605b249d91c4af35036fae7",
+          "sourceTree": "1eaf54a18b8b81f94c6aa748b06f5cf5ef45759f",
+          "matchedSourceFiles": 23,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d58a8328-6443466fc9af/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.asset-budget-registry.json",
+      "tags": {
+        "latest": "0.2.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Asset Budget",
+        "description": "\u8de8\u9879\u76ee\u7684 Unity \u8d44\u6e90\u5305\u4f53\u3001\u7ba1\u7ebf\u53d8\u4f53\u4e0e\u5185\u5b58\u9884\u7b97\u5ba1\u8ba1\u3001\u5b89\u5168\u4fee\u590d\u4e0e EditMode \u56de\u5f52\u95e8\u7981\u5de5\u5177\uff08\u7eaf Editor-only\uff0c\u96f6\u8fd0\u884c\u65f6\u4fb5\u5165\uff09\u3002",
+        "unity": "6000.6"
+      }
+    },
+    "com.zerogamestudio.zeroengine.localization.tmp": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.localization.tmp-0.1.0.tgz",
+          "bytes": 22246,
+          "sha256": "209a803c71999dba3c0b211084eec0a3aca74089be5bcd9db2356a4ff7b63a42",
+          "sha512": "sha512-70N6mBtI14doIF0CPmMP1I/xl/Uf8XY5UC3bXp86xIj6jiJnf+ZBMoiWWzilou8vC1PHQgebJHQN17M55Bbg/g==",
+          "sourceCommit": "d58a832871dd5e021605b249d91c4af35036fae7",
+          "sourceTree": "abeb037731ffa5bf9409d6f8d7d4532fe873abbe",
+          "matchedSourceFiles": 30,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.localization": "2.1.1-ze-core.240.1",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d58a8328-6443466fc9af/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.localization.tmp-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Localization TMP",
+        "description": "Locale-aware TextMesh Pro font routing, shutdown safety, static/dynamic atlas generation, glyph coverage validation, and release font budget governance for ZeroEngine.",
+        "unity": "6000.6",
+        "unityRelease": "0f1"
+      }
     }
   },
-  "updatedAt": "2026-12-10T12:57:55Z"
+  "updatedAt": "2026-12-10T13:45:43Z"
 };
