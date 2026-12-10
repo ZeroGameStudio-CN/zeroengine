@@ -9,6 +9,14 @@ namespace ZeroEngine.Render
     {
         private const int MaximumConcurrent = 16;
         private const int SmallParticleBudget = BodyVisual.MaximumSmallParticles;
+        private static readonly int WorldDropsActiveId = Shader.PropertyToID("_WorldDropsActive");
+        private static readonly int TintId = Shader.PropertyToID("_Tint");
+        private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
+        private static readonly int OpacityId = Shader.PropertyToID("_Opacity");
+        private static readonly int MotionSpeedId = Shader.PropertyToID("_MotionSpeed");
+        private static readonly int DripPeriodId = Shader.PropertyToID("_DripPeriod");
+        private static readonly int ClockId = Shader.PropertyToID("_BodyClock");
+        private static readonly int RetiringId = Shader.PropertyToID("_BodyRetiring");
         private readonly Transform origin;
         private readonly Func<Renderer> body;
         private readonly Func<bool, IRenderPoseSource> sourceFactory;
@@ -16,6 +24,25 @@ namespace ZeroEngine.Render
         private readonly BodyVisualResources resources;
         private bool disposed, statusEffectsVisible = true;
         private VisualPalette palette;
+        private float depthOffset;
+        private bool externalBleedDropsManaged;
+        private BleedWorldDrops.WorldSpaceMode terrainSpaceMode = BleedWorldDrops.WorldSpaceMode.Plane2D;
+        private int terrain2DFloorMask, terrain2DWallMask, terrain2DOneWayLayer = -1;
+        private BleedWorldDrops.FloorProbe terrain2DFloorProbe;
+        private BleedWorldDrops.WallProbe terrain2DWallProbe;
+        private int terrain3DMask = Physics.DefaultRaycastLayers;
+        private float terrain3DMaxDistance = 12f;
+        private QueryTriggerInteraction terrain3DTriggerInteraction = QueryTriggerInteraction.Ignore;
+        private BleedWorldDrops.FloorProbe3D terrain3DFloorProbe;
+        private BleedWorldDrops.WallProbe3D terrain3DWallProbe;
+        private BodyVisibleBounds visibleBounds;
+        private BleedWorldDrops bleedWorldDrops;
+        private readonly List<BleedWorldDrops.WoundSite> bleedSites2D = new(4);
+        private readonly List<BleedWorldDrops.WoundSite3D> bleedSites3D = new(4);
+        private float lastBleedClock = -1f;
+        private float lastBleedHostTime = -1f;
+        private Color cachedBleedTint = new(0.78f, 0.035f, 0.055f, 0.95f);
+        private float cachedBleedIntensity = 1f, cachedBleedOpacity = 1f, cachedBleedMotionSpeed = 0.8f, cachedBleedDripPeriod = 1.15f;
         private readonly BodyVisualBoundsCache boundsCache = new();
         public BodyVisualHost(Transform origin, Func<Renderer> body,
             Func<bool, IRenderPoseSource> sourceFactory, Func<float> clock, BodyVisualResources resources)
@@ -28,9 +55,58 @@ namespace ZeroEngine.Render
         }
         public void SetStatusEffectsVisible(bool visible) => statusEffectsVisible = visible;
         public void SetPalette(VisualPalette value) => palette = value;
+        /// <summary>Camera-facing depth bias along -forward to avoid 3D perspective Z-fighting (HD-2D). Keep 0 for 2D.</summary>
+        public void SetDepthOffset(float overlayTowardCamera)
+        {
+            depthOffset = BodyVisualSettings.InRange(overlayTowardCamera, 0f, 1f) ? overlayTowardCamera : 0f;
+            foreach (var group in groups.Values) group.Visual.SetDepthOffset(depthOffset);
+            if (bleedWorldDrops != null && terrainSpaceMode == BleedWorldDrops.WorldSpaceMode.Billboard3D)
+                bleedWorldDrops.DepthOffset = depthOffset;
+        }
+        /// <summary>Configures built-in 2D terrain probes for world-space bleed droplets and floor stains.</summary>
+        public void ConfigureTerrain2D(int floorLayerMask, int wallLayerMask = 0, int oneWayPlatformLayer = -1,
+            BleedWorldDrops.FloorProbe customFloorProbe = null, BleedWorldDrops.WallProbe customWallProbe = null)
+        {
+            terrainSpaceMode = BleedWorldDrops.WorldSpaceMode.Plane2D;
+            terrain2DFloorMask = floorLayerMask;
+            terrain2DWallMask = wallLayerMask;
+            terrain2DOneWayLayer = oneWayPlatformLayer;
+            terrain2DFloorProbe = customFloorProbe;
+            terrain2DWallProbe = customWallProbe;
+            RecreateOwnedBleedDropsIfActive();
+        }
+        /// <summary>Configures 3D / HD-2D billboard mode, 3D Physics.Raycast terrain probes, flat ground puddles, and depth offset.</summary>
+        public void ConfigureTerrain3D(int layerMask = Physics.DefaultRaycastLayers, float maxDistance = 12f,
+            BleedWorldDrops.FloorProbe3D customFloorProbe = null, BleedWorldDrops.WallProbe3D customWallProbe = null,
+            float overlayDepthOffset = 0.015f, QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.Ignore)
+        {
+            terrainSpaceMode = BleedWorldDrops.WorldSpaceMode.Billboard3D;
+            terrain3DMask = layerMask;
+            terrain3DMaxDistance = BodyVisualSettings.InRange(maxDistance, 0.1f, 500f) ? maxDistance : 12f;
+            terrain3DTriggerInteraction = triggerInteraction;
+            terrain3DFloorProbe = customFloorProbe;
+            terrain3DWallProbe = customWallProbe;
+            SetDepthOffset(overlayDepthOffset);
+            RecreateOwnedBleedDropsIfActive();
+        }
+        /// <summary>Opt out of built-in BleedWorldDrops when an external caller (e.g. Spine pinned-wound view) owns them.</summary>
+        public void SetExternalBleedDropsManaged(bool managed)
+        {
+            externalBleedDropsManaged = managed;
+            if (managed && bleedWorldDrops != null)
+            {
+                bleedWorldDrops.Dispose();
+                bleedWorldDrops = null;
+                lastBleedClock = -1f;
+            }
+        }
         /// <summary>Opt in only for ordinary sprite renderers without custom world bounds or skinning.</summary>
         public void SetBodyBoundsCacheEligibility(Func<Renderer, bool> predicate) => boundsCache.SetEligibility(predicate);
         public int GetBodyBoundsReadCount() => boundsCache.NativeReadsThisPass;
+        public bool HasPendingTail => (visibleBounds != null && visibleBounds.HasTextures) ||
+                                      (bleedWorldDrops != null && bleedWorldDrops.HasActiveParticles);
+        internal BleedWorldDrops OwnedBleedWorldDrops => bleedWorldDrops;
+        internal BodyVisibleBounds OwnedVisibleBounds => visibleBounds;
         private bool IsAlive => !disposed && origin && origin.gameObject.activeInHierarchy;
         private bool clearing;
         private bool statusVisualsEnabled;
@@ -105,15 +181,36 @@ namespace ZeroEngine.Render
         {
             if (!IsAlive || !body() || settings == null || !settings.IsValid ||
                 float.IsNaN(duration) || float.IsInfinity(duration) || duration < 0f || clearing || active.Count >= MaximumConcurrent) return null;
-            var selectedShader = settings.AppearanceTemplate ? settings.AppearanceTemplate.shader :
-                (int)settings.Kind >= (int)BodyVisualKind.Poisoned ? resources.Surface : resources.Body;
+            var prepared = settings.Copy();
+            var selectedShader = ResolveShader(prepared);
             if (!selectedShader || !selectedShader.isSupported || selectedShader.FindPropertyIndex("_BodyClock") < 0 ||
                 selectedShader.FindPropertyIndex("_Mode") < 0) return null;
-            var lease = new Lease(this, settings, selectedShader, (clockOverride ?? clock)(), duration, retainResources, clockOverride);
+            var lease = new Lease(this, prepared, selectedShader, (clockOverride ?? clock)(), duration, retainResources, clockOverride);
             active.Add(lease);
-            if (!Refresh(settings.Kind, settings.Kind == BodyVisualKind.ShadowPulse)) { lease.Dispose(); return null; }
+            if (!Refresh(prepared.Kind, prepared.Kind == BodyVisualKind.ShadowPulse)) { lease.Dispose(); return null; }
             Render();
             return lease.IsActive ? lease : null;
+        }
+
+        private Shader ResolveShader(BodyVisualSettings prepared)
+        {
+            var template = prepared.AppearanceTemplate;
+            bool isVisibleStatusKind = prepared.Kind is BodyVisualKind.Poisoned or BodyVisualKind.Weakened or BodyVisualKind.Resonating;
+            if (isVisibleStatusKind && resources.VisibleStatus && resources.VisibleStatus.isSupported &&
+                resources.MaskReduction && resources.MaskReduction.isSupported)
+            {
+                if (!template || template.shader == resources.Surface)
+                {
+                    prepared.AppearanceTemplate = null;
+                    return resources.VisibleStatus;
+                }
+            }
+            if (prepared.Kind == BodyVisualKind.Bleeding && !template &&
+                resources.BleedSurface && resources.BleedSurface.isSupported)
+                return resources.BleedSurface;
+
+            return template ? template.shader :
+                (int)prepared.Kind >= (int)BodyVisualKind.Poisoned ? resources.Surface : resources.Body;
         }
         public void Advance()
         {
@@ -179,6 +276,7 @@ namespace ZeroEngine.Render
             if (group == null || restartPulse || group.Shader != selected.Shader || !SameAppearance(group.Settings, merged))
             {
                 var visual = new BodyVisual(origin, sourceFactory(merged.IncludeWeapons), selected.Shader, merged, resources: resources);
+                visual.SetDepthOffset(depthOffset);
                 if (!visual.Update(elapsed, body()))
                 {
                     visual.Dispose();
@@ -229,6 +327,12 @@ namespace ZeroEngine.Render
             if (statusVisualsEnabled != statusEffectsVisible)
             {
                 statusVisualsEnabled = statusEffectsVisible;
+                if (!statusEffectsVisible)
+                {
+                    visibleBounds?.Clear();
+                    bleedWorldDrops?.Clear();
+                    lastBleedClock = -1f;
+                }
                 for (int i = 0; i <= (int)BodyVisualKind.FrozenSolid; i++)
                 {
                     var kind = (BodyVisualKind)i;
@@ -246,11 +350,14 @@ namespace ZeroEngine.Render
             bool hasIce = groups.ContainsKey(BodyVisualKind.Frozen) || solid != null;
             float coatOpacity = hasIce && groups.ContainsKey(BodyVisualKind.Glow) ? 1f - Mathf.Sqrt(.32f) : 1f;
             // Enumerate stable kinds, since an unsupported source can remove a group during this pass.
+            bool needsVisibleBounds = false;
+            Group activeBleedGroup = null;
             for (int i = 0; i <= (int)BodyVisualKind.FrozenSolid; i++)
             {
                 var kind = (BodyVisualKind)i;
                 if (!groups.TryGetValue(kind, out var group)) continue;
                 bool pulse = kind == BodyVisualKind.ShadowPulse;
+                group.Visual.SetDepthOffset(depthOffset);
                 group.Visual.SetPalette(palette);
                 group.Visual.SetPresence(pulse ? 1f : group.Presence, group.Retiring);
                 float opacity = group.Settings.IsIce || kind == BodyVisualKind.Glow ? coatOpacity : 1f;
@@ -265,7 +372,162 @@ namespace ZeroEngine.Render
                     groups.Remove(kind);
                     group.Dispose();
                 }
+                else
+                {
+                    if (BodyVisibleBounds.UsesVisibleBounds(group.Visual.SurfaceMaterial))
+                        needsVisibleBounds = true;
+                    if (kind == BodyVisualKind.Bleeding)
+                        activeBleedGroup = group;
+                }
             }
+            AdvanceVisibleBounds(needsVisibleBounds);
+            AdvanceOwnedBleedDrops(activeBleedGroup);
+        }
+
+        private void AdvanceVisibleBounds(bool needed)
+        {
+            if (needed && resources.MaskReduction && resources.MaskReduction.isSupported)
+            {
+                visibleBounds ??= new BodyVisibleBounds(origin, resources.MaskReduction);
+                visibleBounds.Advance();
+            }
+            else if (visibleBounds != null && visibleBounds.HasTextures)
+            {
+                visibleBounds.Advance();
+            }
+        }
+
+        private void AdvanceOwnedBleedDrops(Group bleedGroup)
+        {
+            if (externalBleedDropsManaged || !resources.BleedWorldDrops || !resources.BleedWorldDrops.isSupported)
+                return;
+            var hostRenderer = body();
+            float hostTime = clock();
+            float hostDt = lastBleedHostTime < 0f ? 0f : Mathf.Max(0f, hostTime - lastBleedHostTime);
+            lastBleedHostTime = hostTime;
+
+            if (!statusEffectsVisible)
+            {
+                bleedWorldDrops?.Clear();
+                lastBleedClock = -1f;
+                return;
+            }
+
+            if (bleedGroup != null && bleedGroup.Visual.AtmosphereMaterial &&
+                bleedGroup.Visual.AtmosphereMaterial.HasProperty(WorldDropsActiveId))
+            {
+                var surf = bleedGroup.Visual.SurfaceMaterial;
+                var atm = bleedGroup.Visual.AtmosphereMaterial;
+                var atmRend = bleedGroup.Visual.AtmosphereRenderer;
+                bleedWorldDrops ??= CreateOwnedBleedDrops();
+                if (!bleedWorldDrops.IsSupported)
+                {
+                    atm.SetFloat(WorldDropsActiveId, 0f);
+                    return;
+                }
+
+                atm.SetFloat(WorldDropsActiveId, 1f);
+                float visualClock = surf.GetFloat(ClockId);
+                bool emitting = !bleedGroup.Retiring && surf.GetFloat(RetiringId) < 0.5f;
+                float dt;
+                if (lastBleedClock < 0f || visualClock < lastBleedClock - 0.05f)
+                {
+                    dt = hostDt;
+                    if (emitting) bleedWorldDrops.ResetOnset();
+                }
+                else
+                {
+                    dt = Mathf.Max(0f, visualClock - lastBleedClock);
+                }
+                lastBleedClock = visualClock;
+
+                cachedBleedTint = surf.GetColor(TintId);
+                cachedBleedIntensity = surf.GetFloat(IntensityId);
+                cachedBleedOpacity = surf.GetFloat(OpacityId);
+                cachedBleedMotionSpeed = surf.GetFloat(MotionSpeedId);
+                cachedBleedDripPeriod = surf.HasProperty(DripPeriodId) ? surf.GetFloat(DripPeriodId) : 1.15f;
+
+                bleedWorldDrops.SetAppearance(cachedBleedTint, cachedBleedIntensity, cachedBleedOpacity, palette);
+                bleedWorldDrops.SyncSorting(atmRend ? atmRend : hostRenderer, atmRend ? 0 : 3);
+                ResolveBleedTorsoBounds(hostRenderer, out Vector3 center, out float halfW, out float footY, out float height, out float flipSign);
+                if (terrainSpaceMode == BleedWorldDrops.WorldSpaceMode.Billboard3D)
+                {
+                    Vector3 right = bleedGroup.Visual.PresentationRight;
+                    BleedWorldDrops.BuildCanonicalWoundSites3D(center, right, halfW, footY, height, flipSign, bleedSites3D);
+                    bleedWorldDrops.Advance3D(visualClock, dt, center, right, halfW, footY, height, emitting,
+                        cachedBleedMotionSpeed, cachedBleedDripPeriod, bleedSites3D);
+                }
+                else
+                {
+                    BleedWorldDrops.BuildCanonicalWoundSites(center, halfW, footY, height, flipSign, bleedSites2D);
+                    bleedWorldDrops.Advance(visualClock, dt, center, halfW, footY, height, emitting,
+                        cachedBleedMotionSpeed, cachedBleedDripPeriod, bleedSites2D);
+                }
+                return;
+            }
+
+            if (bleedWorldDrops != null && bleedWorldDrops.HasActiveParticles && hostRenderer)
+            {
+                bleedWorldDrops.SetAppearance(cachedBleedTint, cachedBleedIntensity, cachedBleedOpacity, palette);
+                bleedWorldDrops.SyncSorting(hostRenderer, 3);
+                ResolveBleedTorsoBounds(hostRenderer, out Vector3 center, out float halfW, out float footY, out float height, out _);
+                if (terrainSpaceMode == BleedWorldDrops.WorldSpaceMode.Billboard3D)
+                {
+                    Vector3 right = hostRenderer.transform.right;
+                    bleedWorldDrops.Advance3D(0f, hostDt, center, right, halfW, footY, height, false,
+                        cachedBleedMotionSpeed, cachedBleedDripPeriod);
+                }
+                else
+                {
+                    bleedWorldDrops.Advance(0f, hostDt, center, halfW, footY, height, false,
+                        cachedBleedMotionSpeed, cachedBleedDripPeriod);
+                }
+            }
+        }
+
+        private BleedWorldDrops CreateOwnedBleedDrops()
+        {
+            if (terrainSpaceMode == BleedWorldDrops.WorldSpaceMode.Billboard3D)
+            {
+                var floor = terrain3DFloorProbe ?? BleedWorldDrops.CreatePhysics3DFloorProbe(terrain3DMask, terrain3DMaxDistance, terrain3DTriggerInteraction);
+                var wall = terrain3DWallProbe ?? BleedWorldDrops.CreatePhysics3DWallProbe(terrain3DMask, terrain3DTriggerInteraction);
+                return new BleedWorldDrops(origin, resources.BleedWorldDrops, BleedWorldDrops.WorldSpaceMode.Billboard3D,
+                    floor, wall, terrain3DMask, depthOffset > 0f ? depthOffset : 0.015f, terrain3DTriggerInteraction);
+            }
+            return new BleedWorldDrops(origin, resources.BleedWorldDrops, terrain2DFloorProbe, terrain2DWallProbe,
+                terrain2DFloorMask, terrain2DWallMask, terrain2DOneWayLayer);
+        }
+
+        private void RecreateOwnedBleedDropsIfActive()
+        {
+            if (bleedWorldDrops == null) return;
+            bleedWorldDrops.Dispose();
+            bleedWorldDrops = null;
+            lastBleedClock = -1f;
+        }
+
+        private void ResolveBleedTorsoBounds(Renderer hostRenderer, out Vector3 torsoCenter, out float torsoHalfWidth,
+            out float footY, out float bodyHeight, out float flipSign)
+        {
+            flipSign = hostRenderer && ((hostRenderer is SpriteRenderer sr && sr.flipX) || hostRenderer.transform.lossyScale.x < 0f) ? -1f : 1f;
+            if (hostRenderer)
+            {
+                var b = hostRenderer.bounds;
+                footY = b.min.y;
+                bodyHeight = Mathf.Max(0.45f, Mathf.Min(b.size.y, 4.0f));
+                torsoCenter = new Vector3(origin ? origin.position.x : b.center.x, footY + bodyHeight * 0.5f,
+                    origin ? origin.position.z : b.center.z);
+                float horizExtent = terrainSpaceMode == BleedWorldDrops.WorldSpaceMode.Billboard3D
+                    ? Mathf.Max(b.extents.x, b.extents.z)
+                    : b.extents.x;
+                torsoHalfWidth = Mathf.Clamp(horizExtent * 0.45f, BleedWorldDrops.WorldPixel * 2.5f, 0.45f);
+                return;
+            }
+            var p = origin ? origin.position : Vector3.zero;
+            footY = p.y;
+            bodyHeight = 1.2f;
+            torsoCenter = new Vector3(p.x, p.y + 0.6f, p.z);
+            torsoHalfWidth = 0.28f;
         }
 
         private static int SurfaceOrder(BodyVisualKind kind) => kind switch
@@ -309,6 +571,9 @@ namespace ZeroEngine.Render
                 while (active.Count > 0) active[active.Count - 1].Dispose();
                 foreach (var group in groups.Values) group.Dispose();
                 groups.Clear();
+                visibleBounds?.Clear();
+                bleedWorldDrops?.Clear();
+                lastBleedClock = -1f;
             }
             finally { clearing = false; }
         }
@@ -317,6 +582,15 @@ namespace ZeroEngine.Render
             kind == BodyVisualKind.FrozenSolid || kind == BodyVisualKind.Burning || kind == BodyVisualKind.Poisoned ||
             kind == BodyVisualKind.Bleeding || kind == BodyVisualKind.Electrified ||
             kind == BodyVisualKind.Weakened || kind == BodyVisualKind.Resonating;
-        public void Dispose() { if (disposed) return; Clear(); disposed = true; }
+        public void Dispose()
+        {
+            if (disposed) return;
+            Clear();
+            visibleBounds?.Dispose();
+            visibleBounds = null;
+            bleedWorldDrops?.Dispose();
+            bleedWorldDrops = null;
+            disposed = true;
+        }
     }
 }

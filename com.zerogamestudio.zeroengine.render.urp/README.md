@@ -174,6 +174,10 @@ The packaged ink shaders retain the source passes and convert additive light
 to coverage in ink mode. Consumers can provide additional adapter names for
 their own or third-party shaders.
 
+Version `0.6.0` depends on `ZeroEngine.Render` `0.9.0`:
+- `BodyVisualResourcesLoader.Load()` now populates the complete 7-shader `BodyVisualResources` bundle (`Body`, `Surface`, `Specks`, `VisibleStatus`, `MaskReduction`, `BleedSurface`, `BleedWorldDrops`) so any 2D or HD-2D URP project gets all finalized status effects out of the box from `BodyVisualHost`.
+- `BleedWorldDrops.shader` adds `meta.x == 3` flat 3D horizontal ground blood puddles for `BleedWorldDrops.WorldSpaceMode.Billboard3D` while preserving `meta.x == 2` 2D side-view ground stains unchanged.
+
 Version `0.5.0` depends on `ZeroEngine.Render` `0.8.0` and updates the bundled
 16-PPU body status shaders (`EntityBodyVisual`, `EntityBodySurface`,
 `EntityBodyStatusFinal`, `EntityBodySpecks`) while adding URP Resource shaders

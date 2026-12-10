@@ -43,7 +43,15 @@ namespace ZeroEngine.Render
         private int compositionOrder, particleBudget = MaximumSmallParticles;
         private float presence = -1f;
         private bool retiring;
+        private float depthOffset;
+        private Vector3 lastPlaneRight = Vector3.right;
+        private Vector3 lastPlaneForward = Vector3.forward;
         public bool HasSmallParticles => specks != null && specks.HasParticles;
+        internal Material SurfaceMaterial => material;
+        internal Material AtmosphereMaterial => atmosphereMaterial;
+        internal Renderer AtmosphereRenderer => atmosphereRenderer;
+        internal Vector3 PresentationRight => lastPlaneRight;
+        internal Vector3 PresentationForward => lastPlaneForward;
         private readonly List<Vector2> sourceUvs = new();
         private readonly List<int> sourceIndices = new();
         private readonly MaterialPropertyBlock sourceTextureProperties = new();
@@ -111,6 +119,7 @@ namespace ZeroEngine.Render
                 atmosphereRenderer.receiveShadows = false;
                 atmosphereRenderer.enabled = false;
                 if (settings.HasSmallParticles &&
+                    !(settings.Kind == BodyVisualKind.Bleeding && material.HasProperty("_WorldDropsActive")) &&
                     SystemInfo.supportsAsyncGPUReadback)
                 {
                     var specksShader = resources.Specks;
@@ -142,6 +151,10 @@ namespace ZeroEngine.Render
             compositionOrder = Mathf.Clamp(sortingOffset, 0, 64);
             particleBudget = Mathf.Clamp(smallParticleBudget, 0, MaximumSmallParticles);
         }
+
+        /// <summary>Optional camera-facing depth separation along -forward to avoid 3D perspective Z-fighting (HD-2D). Keep 0 for 2D.</summary>
+        public void SetDepthOffset(float overlayTowardCamera)
+            => depthOffset = BodyVisualSettings.InRange(overlayTowardCamera, 0f, 1f) ? overlayTowardCamera : 0f;
 
         /// <summary>Owner-clocked presence; source lifetime and gameplay state remain with the caller.</summary>
         public void SetPresence(float amount, bool isRetiring)
@@ -199,8 +212,46 @@ namespace ZeroEngine.Render
             style.sortingOrder = body.sortingOrder + (pulse ? -1 : 1 + compositionOrder);
             bool surfaceLook = material.HasProperty("_BodySurface") && material.GetFloat("_BodySurface") > 0.5f;
             float scale = pulse ? sample.Scale : settings.Kind == BodyVisualKind.Glow && !surfaceLook ? 1.035f : 1f;
+            // Align silhouette & atmosphere to body's facing plane so rotated HD-2D billboards never collapse.
+            Vector3 bodyForward = body.transform.forward;
+            Vector3 bodyUp = body.transform.up;
+            bool planeAlignedWithOrigin = Mathf.Abs(Vector3.Dot(origin.forward.normalized, bodyForward.normalized)) > 0.9999f;
+            Matrix4x4 worldToPlane, planeToWorld;
+            Quaternion planeWorldRot;
+            Vector3 planeRight, planeUp, planeForward;
+            if (planeAlignedWithOrigin)
+            {
+                worldToPlane = origin.worldToLocalMatrix;
+                planeToWorld = origin.localToWorldMatrix;
+                planeWorldRot = origin.rotation;
+                planeForward = origin.forward.sqrMagnitude > 1e-6f ? origin.forward.normalized : Vector3.forward;
+                planeUp = origin.up.sqrMagnitude > 1e-6f ? origin.up.normalized : Vector3.up;
+                planeRight = Vector3.Cross(planeUp, planeForward);
+                planeRight = planeRight.sqrMagnitude > 1e-6f ? planeRight.normalized : Vector3.right;
+            }
+            else
+            {
+                planeForward = bodyForward.sqrMagnitude > 1e-6f ? bodyForward.normalized : Vector3.forward;
+                planeUp = bodyUp.sqrMagnitude > 1e-6f ? bodyUp.normalized : Vector3.up;
+                planeRight = Vector3.Cross(planeUp, planeForward);
+                if (planeRight.sqrMagnitude <= 1e-6f) planeRight = Vector3.right;
+                else planeRight.Normalize();
+                planeUp = Vector3.Cross(planeForward, planeRight).normalized;
+                planeWorldRot = Quaternion.LookRotation(planeForward, planeUp);
+                planeToWorld = Matrix4x4.TRS(origin.position, planeWorldRot, Vector3.one);
+                worldToPlane = planeToWorld.inverse;
+            }
+            lastPlaneRight = planeRight;
+            lastPlaneForward = planeForward;
+
+            Vector3 styleDepthLocal = Vector3.zero;
+            if (depthOffset > 0f)
+            {
+                float zShift = pulse ? depthOffset : -(depthOffset + compositionOrder * 0.0005f);
+                styleDepthLocal = origin.InverseTransformVector(planeForward * zShift);
+            }
             // Expand the visual around the body centre, never the feet, Core or collider.
-            root.transform.localPosition = pulsePivot * (1f - scale);
+            root.transform.localPosition = pulsePivot * (1f - scale) + styleDepthLocal;
             root.transform.localScale = Vector3.one * scale;
             material.SetFloat(Clock, elapsed);
             float fallbackPresence = presence < 0f || material.HasProperty(Presence) ? 1f : Mathf.SmoothStep(0f, 1f, presence);
@@ -208,15 +259,18 @@ namespace ZeroEngine.Render
             ApplyPresence(material);
             // Transform extents as axis contributions, not an AABB diagonal (which cancels under rotation).
             var localBounds = body.localBounds;
-            var toOrigin = origin.worldToLocalMatrix * body.localToWorldMatrix;
-            var x = toOrigin.MultiplyVector(Vector3.right * localBounds.extents.x);
-            var y = toOrigin.MultiplyVector(Vector3.up * localBounds.extents.y);
-            var z = toOrigin.MultiplyVector(Vector3.forward * localBounds.extents.z);
+            var toPlane = worldToPlane * body.localToWorldMatrix;
+            var x = toPlane.MultiplyVector(Vector3.right * localBounds.extents.x);
+            var y = toPlane.MultiplyVector(Vector3.up * localBounds.extents.y);
+            var z = toPlane.MultiplyVector(Vector3.forward * localBounds.extents.z);
             var size = new Vector3(Mathf.Max((Mathf.Abs(x.x) + Mathf.Abs(y.x) + Mathf.Abs(z.x)) * 2f, 0.001f),
                 Mathf.Max((Mathf.Abs(x.y) + Mathf.Abs(y.y) + Mathf.Abs(z.y)) * 2f, 0.001f), 1f);
-            var bounds = new Vector4(pulsePivot.x, pulsePivot.y, 1f / size.x, 1f / size.y);
+            Vector3 pivotInPlane = planeAlignedWithOrigin
+                ? pulsePivot
+                : worldToPlane.MultiplyPoint3x4(boundsCache != null ? boundsCache.GetCenter(body) : body.bounds.center);
+            var bounds = new Vector4(pivotInPlane.x, pivotInPlane.y, 1f / size.x, 1f / size.y);
             material.SetVector(BodyBounds, bounds);
-            material.SetMatrix(WorldToBody, origin.worldToLocalMatrix);
+            material.SetMatrix(WorldToBody, worldToPlane);
             view.Apply(snapshot);
             // Every authored surface, including glow/pulse, needs the current sprite frame's private UV mapping.
             if (atmosphereRenderer || material.HasProperty("_BodySourceTexelSize"))
@@ -244,9 +298,29 @@ namespace ZeroEngine.Render
                     padding = Vector4.Max(padding, required);
                 }
                 padding = new Vector4(Mathf.Clamp(padding.x, 0, 32), Mathf.Clamp(padding.y, 0, 48), Mathf.Clamp(padding.z, 0, 32), 0);
-                atmosphere.transform.localPosition = pulsePivot + Vector3.up * ((padding.y - padding.z) * 0.5f * sourcePixelSize);
-                atmosphere.transform.localScale = new Vector3(size.x + padding.x * 2f * sourcePixelSize,
-                    size.y + (padding.y + padding.z) * sourcePixelSize, 1f);
+                float atmW = size.x + padding.x * 2f * sourcePixelSize;
+                float atmH = size.y + (padding.y + padding.z) * sourcePixelSize;
+                float atmYOffset = (padding.y - padding.z) * 0.5f * sourcePixelSize;
+                float atmDepthShift = depthOffset > 0f ? -(depthOffset * 1.35f + compositionOrder * 0.0005f) : 0f;
+                if (planeAlignedWithOrigin)
+                {
+                    atmosphere.transform.localRotation = Quaternion.identity;
+                    atmosphere.transform.localPosition = pulsePivot + Vector3.up * atmYOffset +
+                        (atmDepthShift != 0f ? origin.InverseTransformVector(planeForward * atmDepthShift) : Vector3.zero);
+                    atmosphere.transform.localScale = new Vector3(atmW, atmH, 1f);
+                }
+                else
+                {
+                    Vector3 worldPos = planeToWorld.MultiplyPoint3x4(
+                        new Vector3(pivotInPlane.x, pivotInPlane.y + atmYOffset, pivotInPlane.z + atmDepthShift));
+                    atmosphere.transform.position = worldPos;
+                    atmosphere.transform.rotation = planeWorldRot;
+                    Vector3 parentLossy = origin.lossyScale;
+                    atmosphere.transform.localScale = new Vector3(
+                        atmW / Mathf.Max(Mathf.Abs(parentLossy.x), 1e-5f),
+                        atmH / Mathf.Max(Mathf.Abs(parentLossy.y), 1e-5f),
+                        1f / Mathf.Max(Mathf.Abs(parentLossy.z), 1e-5f));
+                }
                 atmosphere.layer = body.gameObject.layer;
                 atmosphereRenderer.sortingLayerID = body.sortingLayerID;
                 atmosphereRenderer.sortingOrder = body.sortingOrder + 2 + compositionOrder;
@@ -254,12 +328,18 @@ namespace ZeroEngine.Render
                 atmosphereMaterial.SetFloat(Opacity, sample.Opacity * accentOpacity * fallbackPresence);
                 ApplyPresence(atmosphereMaterial);
                 atmosphereMaterial.SetVector(BodyBounds, bounds);
-                atmosphereMaterial.SetMatrix(WorldToBody, origin.worldToLocalMatrix);
+                atmosphereMaterial.SetMatrix(WorldToBody, worldToPlane);
                 atmosphereRenderer.enabled = true;
                 particles?.Update(elapsed, body, bounds, sourcePixelSize, silhouette);
                 localizedFire?.Update(elapsed, body, bounds, sourcePixelSize);
-                specks?.Update(elapsed, body, bounds, sourcePixelSize, silhouette, accentOpacity, compositionOrder, particleBudget,
-                    !retiring, presence < 0f ? 1f : presence);
+                if (specks != null)
+                {
+                    specks.SetPresentationPlane(planeRight, planeUp, planeForward,
+                        depthOffset > 0f ? depthOffset * 1.6f + compositionOrder * 0.0005f : 0f,
+                        planeAlignedWithOrigin ? (Matrix4x4?)null : planeToWorld);
+                    specks.Update(elapsed, body, bounds, sourcePixelSize, silhouette, accentOpacity, compositionOrder, particleBudget,
+                        !retiring, presence < 0f ? 1f : presence);
+                }
                 if (particles != null) atmosphereMaterial.SetFloat("_UseParticles", particles.NeedsFallback ? 0f : 1f);
             }
             return true;

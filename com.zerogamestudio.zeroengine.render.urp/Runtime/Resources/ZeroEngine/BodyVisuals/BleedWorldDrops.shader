@@ -192,9 +192,9 @@ Shader "ZeroEngine/BodyVisuals/BleedWorldDrops"
                     alpha = 0.92;
                     tone = isInk ? (bias > 0.5 ? 3.0 : 0.0) : (bias > 0.5 ? 3.0 : 2.0);
                 }
-                else
+                else if (kind < 2.5)
                 {
-                    // World-space grounded blood stain / puddle (wPx = 3..7, hPx = 2)
+                    // World-space grounded blood stain / puddle for 2D side-view (wPx = 3..7, hPx = 2)
                     // Anchored flush along the real 2D platform surface with organic tapered wings + wet impact glint
                     float halfW = max(1.0, (wPx - 1.0) * 0.5);
                     float nx = (cell.x - halfW) / max(halfW, 0.5);
@@ -223,6 +223,31 @@ Shader "ZeroEngine/BodyVisuals/BleedWorldDrops"
                         tone = isGlint ? 3.0 : (isOuter ? 2.0 : 0.0);
                     else
                         tone = isGlint ? 3.0 : (isOuter ? 1.0 : (topRow ? 2.0 : 1.0));
+                }
+                else
+                {
+                    // World-space flat 3D ground blood puddle for HD-2D / 3D scenes (wPx x hPx pixel ellipse)
+                    float2 halfDim = max(float2(1.0, 1.0), (float2(wPx, hPx) - 1.0) * 0.5);
+                    float2 nd = (cell - halfDim) / max(halfDim, float2(0.5, 0.5));
+                    float wobble = (frac(sin(dot(cell + floor(seed * 23.0), float2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.24;
+                    float rad = length(nd) + wobble * smoothstep(0.45, 0.95, length(nd));
+                    if (rad > 1.04) return 0;
+
+                    if (env < 0.82)
+                    {
+                        float keep = saturate(env / 0.82);
+                        float b = bayer4(cell + floor(seed * 13.0));
+                        if (keep < b * 0.94 + 0.03) return 0;
+                    }
+
+                    bool isOuter = rad > 0.72;
+                    bool isCenter = rad < 0.44;
+                    bool isGlint = isCenter && (nd.x + nd.y) > -0.15 && pulse > 0.20;
+                    alpha = isOuter ? (isInk ? 0.70 : 0.60) : (isCenter ? (isInk ? 0.90 : 0.84) : (isInk ? 0.82 : 0.76));
+                    if (isInk)
+                        tone = isGlint ? 3.0 : (isOuter ? 2.0 : 0.0);
+                    else
+                        tone = isGlint ? 3.0 : (isOuter ? 1.0 : (isCenter ? 2.0 : 1.0));
                 }
 
                 float finalA = saturate(alpha * env) * _Tint.a * _Opacity * intenGate;

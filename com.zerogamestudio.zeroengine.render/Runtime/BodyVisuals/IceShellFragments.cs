@@ -19,8 +19,24 @@ namespace ZeroEngine.Render
                 Valid = !float.IsNaN(y) && !float.IsInfinity(y) && Normal.y > .25f;
             }
         }
+        public readonly struct GroundSurface3D
+        {
+            public readonly Vector3 Point;
+            public readonly Vector3 Normal;
+            public readonly bool Valid;
+            public GroundSurface3D(Vector3 point, Vector3 normal)
+            {
+                Point = point;
+                Normal = normal.sqrMagnitude > 1e-6f ? normal.normalized : Vector3.up;
+                Valid = !float.IsNaN(point.x) && !float.IsInfinity(point.x) &&
+                        !float.IsNaN(point.y) && !float.IsInfinity(point.y) &&
+                        !float.IsNaN(point.z) && !float.IsInfinity(point.z) && Normal.y > .25f;
+            }
+        }
         public delegate bool FloorProbe(float worldX, float startY, out GroundSurface surface);
         public delegate bool WallProbe(Vector2 origin, float directionX, float maxDistance, out float hitX);
+        public delegate bool FloorProbe3D(Vector3 worldOrigin, out GroundSurface3D surface);
+        public delegate bool WallProbe3D(Vector3 worldOrigin, Vector3 direction, float maxDistance, out Vector3 hitPoint);
 
         public const int MaximumPieces = 32;
         public const int MaximumVertices = 30000;
@@ -48,6 +64,12 @@ namespace ZeroEngine.Render
         private readonly List<Vector3> rotatedRelScratch = new(64);
         private float lifetime, lastElapsed = -1f;
         private bool lingerMode;
+        private bool useCustomPlane;
+        private Vector3 planeOrigin;
+        private Vector3 planeRight = Vector3.right;
+        private Vector3 planeForward = Vector3.forward;
+        private Quaternion planeRotation = Quaternion.identity;
+        private float planeDepthOffset;
         private int installedSlots;
         private bool disposed;
         public int PieceCount => pieces.Count;
@@ -80,19 +102,128 @@ namespace ZeroEngine.Render
             Clear();
         }
 
+        public static FloorProbe3D CreatePhysics3DFloorProbe(int layerMask = Physics.DefaultRaycastLayers,
+            float maxDistance = 12f, QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.Ignore)
+        {
+            var hits = new RaycastHit[4];
+            float dist = Finite(maxDistance) && maxDistance > 0f ? maxDistance : 12f;
+            return (Vector3 worldOrigin, out GroundSurface3D surface) =>
+            {
+                surface = default;
+                if (!FinitePoint(worldOrigin)) return false;
+                int count = Physics.RaycastNonAlloc(worldOrigin, Vector3.down, hits, dist, layerMask, triggerInteraction);
+                float bestDist = float.MaxValue;
+                int bestIdx = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    var hit = hits[i];
+                    if (!hit.collider || hit.normal.y <= .25f) continue;
+                    if (hit.distance < bestDist) { bestDist = hit.distance; bestIdx = i; }
+                }
+                if (bestIdx < 0) return false;
+                surface = new GroundSurface3D(hits[bestIdx].point, hits[bestIdx].normal);
+                return surface.Valid;
+            };
+        }
+
+        public static WallProbe3D CreatePhysics3DWallProbe(int layerMask = Physics.DefaultRaycastLayers,
+            QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.Ignore)
+        {
+            var hits = new RaycastHit[4];
+            return (Vector3 worldOrigin, Vector3 direction, float maxDistance, out Vector3 hitPoint) =>
+            {
+                hitPoint = default;
+                if (!FinitePoint(worldOrigin) || direction.sqrMagnitude <= 1e-6f || !Finite(maxDistance) || maxDistance <= .01f)
+                    return false;
+                Vector3 dir = direction.normalized;
+                int count = Physics.RaycastNonAlloc(worldOrigin, dir, hits, maxDistance, layerMask, triggerInteraction);
+                float bestDist = float.MaxValue;
+                int bestIdx = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    var hit = hits[i];
+                    if (!hit.collider || hit.distance <= 0f || Mathf.Abs(hit.normal.y) > .55f) continue;
+                    if (hit.distance < bestDist) { bestDist = hit.distance; bestIdx = i; }
+                }
+                if (bestIdx < 0) return false;
+                hitPoint = hits[bestIdx].point;
+                return true;
+            };
+        }
+
         public bool Capture(Renderer body, int requestedPieces, float duration, Vector2 impact)
             => Capture(body, requestedPieces, duration, impact, null, null, false);
 
+        /// <summary>Captures a 3D / HD-2D rotated billboard or sprite pose in its facing plane with 3D terrain probing.</summary>
+        public bool Capture3D(Renderer body, int requestedPieces, float duration, Vector3 impact,
+            FloorProbe3D floorProbe3D = null, WallProbe3D wallProbe3D = null, bool groundLinger = false, float depthOffset = 0.015f)
+        {
+            if (disposed || !filter || !renderer || !body || !FinitePoint(impact)) return false;
+            Vector3 bodyFwd = body.transform.forward.sqrMagnitude > 1e-6f ? body.transform.forward.normalized : Vector3.forward;
+            Vector3 bodyUp = body.transform.up.sqrMagnitude > 1e-6f ? body.transform.up.normalized : Vector3.up;
+            Vector3 rawRight = Vector3.Cross(bodyUp, bodyFwd);
+            Vector3 horizRight = new(rawRight.x, 0f, rawRight.z);
+            Vector3 pRight = horizRight.sqrMagnitude > 1e-6f ? horizRight.normalized : Vector3.right;
+            Vector3 pFwd = Vector3.Cross(Vector3.up, pRight).normalized;
+            Vector3 pOrigin = new(body.bounds.center.x, 0f, body.bounds.center.z);
+            float pDepth = Finite(depthOffset) && depthOffset > 0f ? depthOffset : 0f;
+
+            FloorProbe adaptedFloor = null;
+            if (floorProbe3D != null)
+            {
+                adaptedFloor = (float u, float startY, out GroundSurface surface) =>
+                {
+                    surface = default;
+                    Vector3 probeWorld = pOrigin + pRight * u + Vector3.up * startY;
+                    if (!floorProbe3D(probeWorld, out var surf3D) || !surf3D.Valid) return false;
+                    var projectedNormal = new Vector2(Vector3.Dot(surf3D.Normal, pRight), surf3D.Normal.y);
+                    surface = new GroundSurface(surf3D.Point.y, projectedNormal);
+                    return surface.Valid;
+                };
+            }
+            WallProbe adaptedWall = null;
+            if (wallProbe3D != null)
+            {
+                adaptedWall = (Vector2 origin2D, float dirX, float maxDist, out float hitU) =>
+                {
+                    hitU = 0f;
+                    Vector3 probeWorld = pOrigin + pRight * origin2D.x + Vector3.up * origin2D.y;
+                    if (!wallProbe3D(probeWorld, pRight * Mathf.Sign(dirX), maxDist, out var hitPt) || !FinitePoint(hitPt))
+                        return false;
+                    hitU = Vector3.Dot(hitPt - pOrigin, pRight);
+                    return Finite(hitU);
+                };
+            }
+
+            Vector2 impactPlane = new(Vector3.Dot(impact - pOrigin, pRight), impact.y);
+            return CaptureInternal(body, requestedPieces, duration, impactPlane, adaptedFloor, adaptedWall, groundLinger,
+                true, pOrigin, pRight, pFwd, pDepth);
+        }
+
         public bool Capture(Renderer body, int requestedPieces, float duration, Vector2 impact,
             FloorProbe floorProbe, WallProbe wallProbe = null, bool groundLinger = false)
+            => CaptureInternal(body, requestedPieces, duration, impact, floorProbe, wallProbe, groundLinger,
+                false, Vector3.zero, Vector3.right, Vector3.forward, 0f);
+
+        private bool CaptureInternal(Renderer body, int requestedPieces, float duration, Vector2 impact,
+            FloorProbe floorProbe, WallProbe wallProbe, bool groundLinger,
+            bool customPlane, Vector3 pOrigin, Vector3 pRight, Vector3 pForward, float pDepthOffset)
         {
             if (disposed || !filter || !renderer) return false;
             Clear();
+            useCustomPlane = customPlane;
+            planeOrigin = pOrigin;
+            planeRight = pRight;
+            planeForward = pForward;
+            planeRotation = customPlane ? Quaternion.LookRotation(pForward, Vector3.up) : Quaternion.identity;
+            planeDepthOffset = pDepthOffset;
             if (!body || !body.enabled || !body.gameObject.activeInHierarchy || !template ||
                 !Finite(duration) || duration <= 0f || !Finite(impact.x) || !Finite(impact.y) ||
                 !HasInvertibleTransform(filter.transform)) return false;
             var bounds = body.bounds;
-            if (!Finite(bounds.size.x) || !Finite(bounds.size.y) || bounds.size.x <= .0001f || bounds.size.y <= .0001f) return false;
+            if (!Finite(bounds.size.x) || !Finite(bounds.size.y) || bounds.size.y <= .0001f ||
+                (!customPlane && bounds.size.x <= .0001f) ||
+                (customPlane && bounds.size.x <= .0001f && bounds.size.z <= .0001f)) return false;
             using var snapshot = new RenderPoseSnapshot();
             if (!snapshot.TryCapture(body, body.transform) || snapshot.Layers.Count == 0) return false;
 
@@ -138,7 +269,7 @@ namespace ZeroEngine.Render
                         ClipVertex Vertex(int id)
                         {
                             var p = points[id]; p.x *= layer.FlipX ? -1 : 1; p.y *= layer.FlipY ? -1 : 1;
-                            var wp = matrix.MultiplyPoint3x4(p);
+                            var wp = WorldToPlane(matrix.MultiplyPoint3x4(p));
                             if (wp.x < triMin.x) triMin.x = wp.x;
                             if (wp.y < triMin.y) triMin.y = wp.y;
                             if (wp.x > triMax.x) triMax.x = wp.x;
@@ -160,7 +291,7 @@ namespace ZeroEngine.Render
                         var ids = layer.Mesh.GetTriangles(sub);
                         ClipVertex Vertex(int id)
                         {
-                            var wp = matrix.MultiplyPoint3x4(points[id]);
+                            var wp = WorldToPlane(matrix.MultiplyPoint3x4(points[id]));
                             if (wp.x < triMin.x) triMin.x = wp.x;
                             if (wp.y < triMin.y) triMin.y = wp.y;
                             if (wp.x > triMax.x) triMax.x = wp.x;
@@ -586,12 +717,12 @@ namespace ZeroEngine.Render
             first.AddRange(second);
         }
 
-        private void Add(ClipVertex vertex, int cell, int texture, float span, Vector3 worldOrigin)
+        private void Add(ClipVertex vertex, int cell, int texture, float span, Vector3 planeShift)
         {
             int id = rest.Count;
-            Vector3 worldPoint = vertex.Point + worldOrigin;
-            rest.Add(worldPoint);
-            positions.Add(filter.transform.InverseTransformPoint(worldPoint));
+            Vector3 planePoint = vertex.Point + planeShift;
+            rest.Add(planePoint);
+            positions.Add(filter.transform.InverseTransformPoint(PlaneToWorld(planePoint)));
             normals.Add(Vector3.forward);
             uvs.Add(vertex.Uv);
             restDirs.Add(Vector2.zero);
@@ -792,7 +923,9 @@ namespace ZeroEngine.Render
                 if (clampFloor && centrePos.y + minFinalY < localFloorPlane)
                     centrePos.y = localFloorPlane - minFinalY;
 
-                Vector3 worldNormal = rotation * piece.RestNormal;
+                Vector3 worldNormal = useCustomPlane
+                    ? planeRotation * (rotation * piece.RestNormal)
+                    : rotation * piece.RestNormal;
                 Vector3 rawLocalN = normalToLocal.MultiplyVector(worldNormal);
                 Vector3 localNormal = rawLocalN.sqrMagnitude > 1e-12f ? rawLocalN.normalized : Vector3.forward;
                 // Channel pack: R=chipSnow, G=settledBlend (grounded cooling), B=1, A=per-chunk melt fade.
@@ -801,7 +934,7 @@ namespace ZeroEngine.Render
                 for (int k = 0; k < vertCount; k++)
                 {
                     int i = piece.Start + k;
-                    var worldPoint = centrePos + rotatedRelScratch[k];
+                    var worldPoint = PlaneToWorld(centrePos + rotatedRelScratch[k]);
                     positions[i] = inverse.MultiplyPoint3x4(worldPoint);
                     normals[i] = localNormal;
                     Vector3 rd = rotation * new Vector3(restDirs[i].x, restDirs[i].y, 0f);
@@ -844,6 +977,26 @@ namespace ZeroEngine.Render
             pieces.Clear(); sites.Clear(); textures.Clear(); indices.Clear(); rotatedRelScratch.Clear();
             lastElapsed = -1f;
             lingerMode = false;
+            useCustomPlane = false;
+            planeOrigin = Vector3.zero;
+            planeRight = Vector3.right;
+            planeForward = Vector3.forward;
+            planeRotation = Quaternion.identity;
+            planeDepthOffset = 0f;
+        }
+
+        private Vector3 WorldToPlane(Vector3 worldPoint)
+        {
+            if (!useCustomPlane) return worldPoint;
+            Vector3 rel = worldPoint - planeOrigin;
+            return new Vector3(Vector3.Dot(rel, planeRight), worldPoint.y, Vector3.Dot(rel, planeForward));
+        }
+
+        private Vector3 PlaneToWorld(Vector3 planePoint)
+        {
+            if (!useCustomPlane) return planePoint;
+            return planeOrigin + planeRight * planePoint.x + Vector3.up * planePoint.y +
+                   planeForward * (planePoint.z - planeDepthOffset);
         }
 
         public void Dispose()

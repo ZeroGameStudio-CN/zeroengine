@@ -33,7 +33,21 @@ namespace ZeroEngine.Render
         private int serial, bloodSite;
         private bool wasEmitting = true;
         private bool pendingIceEntry, pendingIceExit;
+        private Vector3 planeRight = Vector3.right;
+        private Vector3 planeUp = Vector3.up;
+        private Vector3 planeForward = Vector3.forward;
+        private float depthOffset;
+        private Matrix4x4? planeToWorldOverride;
         public void SetPalette(VisualPalette palette) => palette.Apply(material);
+
+        public void SetPresentationPlane(Vector3 right, Vector3 up, Vector3 forward, float overlayDepthOffset, Matrix4x4? planeToWorld = null)
+        {
+            planeRight = right.sqrMagnitude > 1e-6f ? right.normalized : Vector3.right;
+            planeUp = up.sqrMagnitude > 1e-6f ? up.normalized : Vector3.up;
+            planeForward = forward.sqrMagnitude > 1e-6f ? forward.normalized : Vector3.forward;
+            depthOffset = Mathf.Max(0f, overlayDepthOffset);
+            planeToWorldOverride = planeToWorld;
+        }
 
         public bool HasParticles => specks.Count > 0;
         private struct Speck
@@ -75,6 +89,7 @@ namespace ZeroEngine.Render
             float opacity, int sortingOffset, int budget, bool emitting = true, float presence = 1f)
         {
             if (disposed) return;
+            Matrix4x4 toWorld = planeToWorldOverride ?? origin.localToWorldMatrix;
             budget = Mathf.Clamp(budget, 0, Capacity);
             while (specks.Count > budget) specks.RemoveAt(0);
             float delta = lastClock < 0f ? 0f : Mathf.Max(0f, clock - lastClock);
@@ -131,7 +146,7 @@ namespace ZeroEngine.Render
                 });
             }
             float worldPixel = BodyVisual.EmissionPixelSize(pixelSize) * Mathf.Max(0.00001f,
-                (origin.TransformVector(Vector3.right).magnitude + origin.TransformVector(Vector3.up).magnitude) * 0.5f);
+                (toWorld.MultiplyVector(Vector3.right).magnitude + toWorld.MultiplyVector(Vector3.up).magnitude) * 0.5f);
             float coverage = Mathf.Clamp((1f / bounds.z + 1f / bounds.w) / (pixelSize * 72f), 0.6f, 2f);
             float rate = (snow ? 4.5f : 7f) * coverage * speed * presence;
             // These small, silhouette-born chips belong to the coat transition, not the
@@ -139,12 +154,12 @@ namespace ZeroEngine.Render
             if (solidIce && delta > 0f && anchors.Count > 0 && budget > 0 && speed > 0f && presence > .05f &&
                 (pendingIceEntry || pendingIceExit))
             {
-                EmitIceChips(clock, body, bounds, worldPixel, budget, pendingIceEntry);
+                EmitIceChips(clock, body, bounds, worldPixel, budget, pendingIceEntry, toWorld);
                 pendingIceEntry = pendingIceExit = false;
             }
             if (blood && emitting && delta > 0f && rate > 0f && anchors.Count > 0 && clock >= nextBirth)
             {
-                EmitBloodSpurt(clock, body, bounds, worldPixel, budget);
+                EmitBloodSpurt(clock, body, bounds, worldPixel, budget, toWorld);
                 // One fresh burst only: a hidden/full emitter must never repay missed bursts.
                 nextBirth = clock + (.28f + Hash(serial + 19) * .08f) / Mathf.Max(speed, .05f);
             }
@@ -155,15 +170,15 @@ namespace ZeroEngine.Render
                 {
                     float seed = Hash(++serial);
                     var anchor = anchors[Mathf.Min(anchors.Count - 1, (int)(Hash(serial * 29 + 7) * anchors.Count))];
-                    var position = origin.TransformPoint(new Vector3(bounds.x + (anchor.x - 0.5f) / bounds.z,
+                    var position = toWorld.MultiplyPoint3x4(new Vector3(bounds.x + (anchor.x - 0.5f) / bounds.z,
                         bounds.y + (anchor.y - 0.5f) / bounds.w, 0f));
                     specks.Add(new Speck
                     {
                         Position = position, Born = clock, Seed = seed, RetiredAt = emitting ? -1f : clock,
                         Lifetime = (snow ? 1.1f + seed * 0.6f : 0.55f + seed * 0.55f) / Mathf.Max(speed, 0.05f),
                         Size = worldPixel * (snow ? 2.3f + seed * 0.9f : 0.7f + seed * 0.7f) * (releaseCrystals ? .7f : 1f),
-                        Velocity = new Vector3((seed - 0.5f) * worldPixel * 9f,
-                            worldPixel * (snow ? -5f - seed * 4f : 12f + seed * 10f), 0f) * speed
+                        Velocity = (planeRight * ((seed - 0.5f) * worldPixel * 9f) +
+                            planeUp * (worldPixel * (snow ? -5f - seed * 4f : 12f + seed * 10f))) * speed
                     });
                     if (rate > 0f) nextBirth += 1f / rate;
                 }
@@ -186,7 +201,7 @@ namespace ZeroEngine.Render
                 }
                 else speck.Position += speck.Velocity * step * (snow ? 1f : 1f - age * 0.55f);
                 float drift = Mathf.Sin((clock - speck.Born) * (snow ? 3f : 5f) * speed + speck.Seed * 6f);
-                speck.Position.x += drift * worldPixel * speed * step * (blood ? 0f : snow ? 1.2f : 0.65f);
+                speck.Position += planeRight * (drift * worldPixel * speed * step * (blood ? 0f : snow ? 1.2f : 0.65f));
                 specks[i] = speck;
             }
             root.layer = body.gameObject.layer;
@@ -197,7 +212,7 @@ namespace ZeroEngine.Render
             renderer.enabled = specks.Count > 0;
         }
 
-        private void EmitIceChips(float clock, Renderer body, Vector4 bounds, float worldPixel, int budget, bool entering)
+        private void EmitIceChips(float clock, Renderer body, Vector4 bounds, float worldPixel, int budget, bool entering, Matrix4x4 toWorld)
         {
             int count = Mathf.Min(entering ? 6 : 8, budget);
             // Reserve a little of the existing shared budget, even if old snow filled it.
@@ -206,7 +221,7 @@ namespace ZeroEngine.Render
             {
                 float seed = Hash(++serial);
                 var anchor = anchors[Mathf.Min(anchors.Count - 1, i * anchors.Count / count)];
-                var position = origin.TransformPoint(new Vector3(bounds.x + (anchor.x - .5f) / bounds.z,
+                var position = toWorld.MultiplyPoint3x4(new Vector3(bounds.x + (anchor.x - .5f) / bounds.z,
                     bounds.y + (anchor.y - .5f) / bounds.w, 0f));
                 specks.Add(new Speck
                 {
@@ -214,14 +229,14 @@ namespace ZeroEngine.Render
                     RetiredAt = entering ? -1f : clock,
                     Lifetime = (.48f + seed * .17f) / Mathf.Max(speed, .05f),
                     Size = worldPixel * (entering ? 3f : 4f) * (.75f + seed * .5f),
-                    Velocity = new Vector3((anchor.x - .5f) * 2.2f, (entering ? .65f : .25f) + seed * .5f, 0f) * (worldPixel * 32f * speed),
+                    Velocity = (planeRight * ((anchor.x - .5f) * 2.2f) + planeUp * ((entering ? .65f : .25f) + seed * .5f)) * (worldPixel * 32f * speed),
                     Acceleration = Vector3.down * (worldPixel * 112f * speed * speed),
                     Angle = (seed - .5f) * Mathf.PI
                 });
             }
         }
 
-        private void EmitBloodSpurt(float clock, Renderer body, Vector4 bounds, float worldPixel, int budget)
+        private void EmitBloodSpurt(float clock, Renderer body, Vector4 bounds, float worldPixel, int budget, Matrix4x4 toWorld)
         {
             int available = budget - specks.Count;
             if (available <= 0) return;
@@ -247,10 +262,10 @@ namespace ZeroEngine.Render
                 bloodAnchors.Add(anchor);
                 int count = Mathf.Min(3, (budget - specks.Count) / (sites - site));
                 float seed = Hash(++serial);
-                var position = origin.TransformPoint(new Vector3(bounds.x + (anchor.x - .5f) / bounds.z,
+                var position = toWorld.MultiplyPoint3x4(new Vector3(bounds.x + (anchor.x - .5f) / bounds.z,
                     bounds.y + (anchor.y - .5f) / bounds.w, 0f));
-                float side = position.x < body.bounds.center.x ? -1f : 1f;
-                var direction = new Vector3(side, .25f + seed * .3f, 0f).normalized;
+                float side = Vector3.Dot(position - body.bounds.center, planeRight) < 0f ? -1f : 1f;
+                var direction = (planeRight * side + planeUp * (.25f + seed * .3f)).normalized;
                 // Size is independent of the animated silhouette; only birth positions follow the pose.
                 float jetSize = worldPixel * 9f;
                 float travel = Mathf.Max(worldPixel, jetSize / 8f);
@@ -260,7 +275,7 @@ namespace ZeroEngine.Render
                     Position = position + direction * jetSize * .42f,
                     Velocity = direction * travel * (4f * speed),
                     Born = clock, Lifetime = .38f / motion, Size = jetSize, Seed = seed, RetiredAt = -1f,
-                    Angle = Mathf.Atan2(-direction.x, direction.y), Jet = true
+                    Angle = Mathf.Atan2(-side, .25f + seed * .3f), Jet = true
                 });
                 for (int i = 1; i < count; i++)
                 {
@@ -268,7 +283,7 @@ namespace ZeroEngine.Render
                     specks.Add(new Speck
                     {
                         Position = position + direction * jetSize * .5f,
-                        Velocity = new Vector3(side * (14f + fragment * 13f), 3f + i * 4f, 0f) * (travel * speed),
+                        Velocity = (planeRight * (side * (14f + fragment * 13f)) + planeUp * (3f + i * 4f)) * (travel * speed),
                         Acceleration = Vector3.down * (travel * 48f * speed * speed),
                         Born = clock, Lifetime = (.64f + fragment * .12f) / motion,
                         Size = worldPixel * 3f,
@@ -282,6 +297,8 @@ namespace ZeroEngine.Render
         private void Rebuild(float clock)
         {
             vertices.Clear(); uvs.Clear(); colors.Clear(); indices.Clear();
+            Vector3 bias = depthOffset > 0f ? -planeForward * depthOffset : Vector3.zero;
+            bool axisAligned2D = depthOffset <= 0f && Mathf.Abs(planeRight.x - 1f) < 1e-4f && Mathf.Abs(planeUp.y - 1f) < 1e-4f;
             foreach (var speck in specks)
             {
                 float age = Mathf.Clamp01((clock - speck.Born) / speck.Lifetime);
@@ -296,23 +313,37 @@ namespace ZeroEngine.Render
                         float pixel = speck.Size / (speck.Jet ? 9f : 3f);
                         var dimensions = speck.Jet ? new Vector2(9f, 7f) : new Vector2(3f, 4f);
                         var size = dimensions * pixel;
-                        var lower = speck.Position - new Vector3(size.x, size.y, 0f) * .5f;
-                        lower.x = Mathf.Round(lower.x / pixel) * pixel;
-                        lower.y = Mathf.Round(lower.y / pixel) * pixel;
-                        var world = lower + new Vector3(corner.x * size.x, corner.y * size.y, 0f);
+                        Vector3 world;
+                        if (axisAligned2D)
+                        {
+                            var lower = speck.Position - new Vector3(size.x, size.y, 0f) * .5f;
+                            lower.x = Mathf.Round(lower.x / pixel) * pixel;
+                            lower.y = Mathf.Round(lower.y / pixel) * pixel;
+                            world = lower + new Vector3(corner.x * size.x, corner.y * size.y, 0f);
+                        }
+                        else
+                        {
+                            world = speck.Position + bias +
+                                planeRight * ((corner.x - .5f) * size.x) +
+                                planeUp * ((corner.y - .5f) * size.y);
+                        }
                         vertices.Add(origin.InverseTransformPoint(world));
                         bool mirror = speck.Jet ? speck.Angle > 0f : speck.Seed > .5f;
                         uvs.Add(new Vector2(mirror ? 1f - corner.x : corner.x, corner.y));
                     }
                     else
                     {
-                        var offset = new Vector3(corner.x - .5f, (corner.y - .5f) * (snow ? 1f : 1.7f), 0f) * speck.Size;
+                        float ox = (corner.x - .5f) * speck.Size;
+                        float oy = (corner.y - .5f) * (snow ? 1f : 1.7f) * speck.Size;
                         if (speck.Crystal)
                         {
                             float cosine = Mathf.Cos(speck.Angle), sine = Mathf.Sin(speck.Angle);
-                            offset = new Vector3(offset.x * cosine - offset.y * sine, offset.x * sine + offset.y * cosine, 0f);
+                            float rx = ox * cosine - oy * sine;
+                            float ry = ox * sine + oy * cosine;
+                            ox = rx; oy = ry;
                         }
-                        vertices.Add(origin.InverseTransformPoint(speck.Position + offset));
+                        var world = speck.Position + bias + planeRight * ox + planeUp * oy;
+                        vertices.Add(origin.InverseTransformPoint(world));
                         uvs.Add(corner);
                     }
                     colors.Add(blood || snow ? new Color(speck.Seed, age, blood && speck.Jet ? 1f : 0f, alpha) : new Color(1f, 1f, 1f, alpha));

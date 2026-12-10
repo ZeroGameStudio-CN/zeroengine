@@ -18,6 +18,7 @@ Shader "ZeroEngine/BodyVisuals/BleedSurface"
         [HideInInspector] _BodyPresence ("Presence", Float) = -1
         [HideInInspector] _BodyRetiring ("Retiring", Float) = 0
         [HideInInspector] _PinnedReady ("Wounds ready", Float) = 0
+        [HideInInspector] _WorldDropsActive ("World drops active", Float) = 0
         [HideInInspector] _BodyVisibleBoundsTex ("Visible rectangle", 2D) = "black" {}
         [HideInInspector] _BodyLayer ("Surface or droplets", Float) = 0
         [HideInInspector] _BodySurface ("Body appearance", Float) = 1

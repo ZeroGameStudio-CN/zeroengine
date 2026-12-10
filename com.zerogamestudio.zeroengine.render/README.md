@@ -93,6 +93,11 @@ actor may supply an independent gameplay-domain clock for its ice appearance.
 `FrozenSolid`, `Burning`, `Poisoned`, `Bleeding`, `Electrified`, `Weakened` and
 `Resonating`) while leaving `ShadowPulse` and `Glow` unaffected.
 
+Version `0.9.0` adds out-of-the-box `BodyVisualHost` integration and 3D / HD-2D billboard support:
+- `BodyVisualResources` now optionally carries `VisibleStatus`, `MaskReduction`, `BleedSurface` and `BleedWorldDrops` alongside `Body`, `Surface` and `Specks` (backward-compatible 3-arg constructor retained).
+- `BodyVisualHost` automatically selects `VisibleStatus` + advances an owned GPU `BodyVisibleBounds` for `Poisoned`, `Weakened` and `Resonating`, and automatically selects `BleedSurface` + drives an owned `BleedWorldDrops` for `Bleeding` (with `SetExternalBleedDropsManaged(true)` for callers using custom Spine pinned-wound views).
+- HD-2D / 3D support: `BodyVisual` aligns silhouette masks, atmosphere quads and specks to rotated billboard planes (so Y-rotated billboards never collapse), `BodyVisualHost.SetDepthOffset(float)` prevents 3D perspective Z-fighting, `BodyVisualHost.ConfigureTerrain3D(...)` enables 3D `Physics.Raycast` ground probes and flat-on-ground 3D pixel blood puddles (`BleedWorldDrops.WorldSpaceMode.Billboard3D` + `Advance3D`), and `IceShellFragments.Capture3D(...)` shatters rotated billboards in their facing plane with 3D ground bounces.
+
 Version `0.8.0` adds three pipeline-agnostic body-status primitives under
 `Runtime/BodyVisuals/`:
 - `BodyVisibleBounds`: reduces a posed `_BodyMask` RenderTexture on the GPU into

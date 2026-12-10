@@ -17,7 +17,13 @@ namespace ZeroEngine.Render.Urp
         public const string PixelIcePuddlePath = "ZeroEngine/BodyVisuals/PixelIcePuddle";
 
         public static BodyVisualResources Load() => new BodyVisualResources(
-            Resources.Load<Shader>(BodyPath), Resources.Load<Shader>(SurfacePath), Resources.Load<Shader>(SpecksPath));
+            Resources.Load<Shader>(BodyPath),
+            Resources.Load<Shader>(SurfacePath),
+            Resources.Load<Shader>(SpecksPath),
+            Resources.Load<Shader>(VisibleStatusPath),
+            Resources.Load<Shader>(MaskReductionPath),
+            Resources.Load<Shader>(BleedSurfacePath),
+            Resources.Load<Shader>(BleedWorldDropsPath));
 
         public static Shader LoadStatusFinal() => Resources.Load<Shader>(StatusFinalPath);
         public static Shader LoadVisibleStatus() => Resources.Load<Shader>(VisibleStatusPath);
