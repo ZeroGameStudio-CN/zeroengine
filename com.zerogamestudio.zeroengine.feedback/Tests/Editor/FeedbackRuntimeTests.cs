@@ -902,6 +902,23 @@ namespace ZeroEngine.Feedback.Tests.Editor
             }
         }
 
+        [Test]
+        public void IosPhotoPickerPlugin_EnablesObjcExceptionsAndGuardsTryCatch()
+        {
+            const string pluginPath = "Packages/com.zerogamestudio.zeroengine.feedback/Plugins/iOS/ZEFeedbackPhotoPicker.mm";
+            string fullPluginPath = Path.GetFullPath(pluginPath);
+            string fullMetaPath = fullPluginPath + ".meta";
+            Assert.That(File.Exists(fullPluginPath), Is.True, "Missing iOS photo picker plugin source.");
+            Assert.That(File.Exists(fullMetaPath), Is.True, "Missing iOS photo picker plugin meta.");
+
+            string metaText = File.ReadAllText(fullMetaPath);
+            StringAssert.Contains("-fobjc-arc", metaText);
+            StringAssert.Contains("-fobjc-exceptions", metaText);
+
+            string sourceText = File.ReadAllText(fullPluginPath);
+            StringAssert.Contains("#if __has_feature(objc_exceptions)", sourceText);
+        }
+
         private static void Exhaust(IEnumerator coroutine)
         {
             while (coroutine.MoveNext())

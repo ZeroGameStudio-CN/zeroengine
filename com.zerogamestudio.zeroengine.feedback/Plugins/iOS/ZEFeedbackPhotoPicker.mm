@@ -294,7 +294,9 @@ void ZEFeedbackIos_OpenPhotoPicker(
                     return;
                 }
 
+#if __has_feature(objc_exceptions)
                 @try {
+#endif
                     if ([g_activeIosPickerDelegate isKindOfClass:[ZEFeedbackPhotoPickerDelegate class]]) {
                         [(ZEFeedbackPhotoPickerDelegate *)g_activeIosPickerDelegate finishWithJoinedPaths:@""];
                     }
@@ -322,6 +324,7 @@ void ZEFeedbackIos_OpenPhotoPicker(
                     picker.delegate = delegate;
                     picker.presentationController.delegate = delegate;
                     [presenter presentViewController:picker animated:YES completion:nil];
+#if __has_feature(objc_exceptions)
                 }
                 @catch (NSException *exception) {
                     NSLog(@"[ZeroEngine.Feedback] iOS photo picker raised %@: %@", exception.name, exception.reason);
@@ -331,6 +334,7 @@ void ZEFeedbackIos_OpenPhotoPicker(
                         callback(requestId, "");
                     }
                 }
+#endif
             } else {
                 callback(requestId, "");
             }

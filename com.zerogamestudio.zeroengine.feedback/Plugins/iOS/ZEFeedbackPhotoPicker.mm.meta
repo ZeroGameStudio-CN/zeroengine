@@ -33,7 +33,7 @@ PluginImporter:
       enabled: 1
       settings:
         AddToEmbeddedBinaries: false
-        CompileFlags: -fobjc-arc
+        CompileFlags: -fobjc-arc -fobjc-exceptions
         FrameworkDependencies: PhotosUI;UniformTypeIdentifiers;ImageIO;UIKit
   - first:
       tvOS: tvOS
