@@ -32,16 +32,19 @@ namespace ZeroEngine.AssetBudget.Tests
         public void ScannerAndFixer_RespectGuardsAndApplySafeTextureAndMeshFixes()
         {
             string uiPath = WriteTempPng("ui_rgba.png", 64, 64);
+            string scaledPath = WriteTempPng("scaled_nonmod4.png", 130, 130);
             string pixelPath = WriteTempPng("pixel_point.png", 64, 64);
             string normalPath = WriteTempPng("normal_map.png", 64, 64);
             string spriteMipPath = WriteTempPng("sprite_mip.png", 64, 64);
             string meshPath = CreateTempMeshAsset("baked_relief.asset");
             AssetDatabase.ImportAsset(uiPath, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(scaledPath, ImportAssetOptions.ForceSynchronousImport);
             AssetDatabase.ImportAsset(pixelPath, ImportAssetOptions.ForceSynchronousImport);
             AssetDatabase.ImportAsset(normalPath, ImportAssetOptions.ForceSynchronousImport);
             AssetDatabase.ImportAsset(spriteMipPath, ImportAssetOptions.ForceSynchronousImport);
 
             ConfigureTexture(uiPath, TextureImporterType.Default, FilterMode.Bilinear, false, TextureImporterCompression.Uncompressed);
+            ConfigureTexture(scaledPath, TextureImporterType.Default, FilterMode.Bilinear, false, TextureImporterCompression.Uncompressed, maxSize: 64);
             ConfigureTexture(pixelPath, TextureImporterType.Sprite, FilterMode.Point, false, TextureImporterCompression.Uncompressed);
             ConfigureTexture(normalPath, TextureImporterType.NormalMap, FilterMode.Bilinear, false, TextureImporterCompression.Uncompressed);
             ConfigureTexture(spriteMipPath, TextureImporterType.Sprite, FilterMode.Bilinear, true, TextureImporterCompression.CompressedHQ);
@@ -61,17 +64,24 @@ namespace ZeroEngine.AssetBudget.Tests
                 profile.flagUncompressedMeshes = true;
 
                 AssetBudgetReport before = AssetBudgetScanner.Scan(profile);
-                Assert.That(before.scannedTextures, Is.EqualTo(4));
+                Assert.That(before.scannedTextures, Is.EqualTo(5));
                 Assert.That(before.scannedMeshes, Is.EqualTo(1));
 
                 Assert.That(before.findings.Any(f => f.assetPath == uiPath && f.category == BudgetCategory.TextureUncompressedRgba32 && f.autoFixSafe), Is.True);
+                Assert.That(before.findings.Any(f => f.assetPath == scaledPath && f.category == BudgetCategory.TextureUncompressedRgba32 && f.autoFixSafe), Is.True);
                 Assert.That(before.findings.Any(f => f.assetPath == pixelPath && f.category == BudgetCategory.TextureUncompressedRgba32), Is.False, "Point-filtered pixel art must be skipped.");
                 Assert.That(before.findings.Any(f => f.assetPath == normalPath && f.category == BudgetCategory.TextureUncompressedRgba32), Is.False, "NormalMap must never be converted to BC7.");
                 Assert.That(before.findings.Any(f => f.assetPath == spriteMipPath && f.category == BudgetCategory.TextureSpriteMipmap && f.autoFixSafe), Is.True);
                 Assert.That(before.findings.Any(f => f.assetPath == meshPath && f.category == BudgetCategory.MeshReadableOrUncompressed && f.autoFixSafe), Is.True);
 
                 int applied = AssetBudgetFixer.ApplySafeFixes(before.findings);
-                Assert.That(applied, Is.EqualTo(3));
+                Assert.That(applied, Is.EqualTo(4));
+
+                var scaledImp = (TextureImporter)AssetImporter.GetAtPath(scaledPath);
+                var scaledSt = scaledImp.GetPlatformTextureSettings("Standalone");
+                Assert.That(scaledSt.overridden, Is.True);
+                Assert.That(scaledSt.maxTextureSize, Is.EqualTo(64), "Standalone override must preserve the default maxTextureSize cap.");
+                Assert.That(scaledSt.format, Is.EqualTo(TextureImporterFormat.BC7));
 
                 var uiImp = (TextureImporter)AssetImporter.GetAtPath(uiPath);
                 var uiSt = uiImp.GetPlatformTextureSettings("Standalone");
@@ -193,13 +203,15 @@ namespace ZeroEngine.AssetBudget.Tests
             TextureImporterType type,
             FilterMode filter,
             bool mipmap,
-            TextureImporterCompression compression)
+            TextureImporterCompression compression,
+            int maxSize = 2048)
         {
             var imp = (TextureImporter)AssetImporter.GetAtPath(assetPath);
             imp.textureType = type;
             imp.filterMode = filter;
             imp.mipmapEnabled = mipmap;
             imp.textureCompression = compression;
+            imp.maxTextureSize = maxSize;
             imp.isReadable = false;
             imp.SaveAndReimport();
         }

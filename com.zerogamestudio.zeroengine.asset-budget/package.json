@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.asset-budget",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "displayName": "ZeroEngine Asset Budget",
   "description": "跨项目的 Unity 资源包体、管线变体与内存预算审计、安全修复与 EditMode 回归门禁工具（纯 Editor-only，零运行时侵入）。",
   "unity": "6000.6",

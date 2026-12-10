@@ -68,10 +68,19 @@ namespace ZeroEngine.AssetBudget
                         if (imp == null || imp.textureType == TextureImporterType.NormalMap || imp.filterMode == FilterMode.Point)
                             continue;
                         imp.GetSourceTextureWidthAndHeight(out int w, out int h);
-                        if (w % 4 != 0 || h % 4 != 0)
-                            continue;
                         var st = imp.GetPlatformTextureSettings("Standalone");
+                        int targetMaxSize = (st != null && st.overridden) ? st.maxTextureSize : imp.maxTextureSize;
+                        int ew = w, eh = h;
+                        if (Math.Max(ew, eh) > targetMaxSize && targetMaxSize > 0)
+                        {
+                            float s = (float)targetMaxSize / Math.Max(ew, eh);
+                            ew = Math.Max(1, Mathf.RoundToInt(ew * s));
+                            eh = Math.Max(1, Mathf.RoundToInt(eh * s));
+                        }
+                        if (ew % 4 != 0 || eh % 4 != 0)
+                            continue;
                         st.overridden = true;
+                        st.maxTextureSize = targetMaxSize;
                         st.format = TextureImporterFormat.BC7;
                         st.textureCompression = TextureImporterCompression.CompressedHQ;
                         st.compressionQuality = 100;
