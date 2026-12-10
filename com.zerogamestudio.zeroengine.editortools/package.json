@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.editortools",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "displayName": "ZeroEngine Editor Tools",
-  "description": "Reusable ZeroEngine editor tooling framework for project profiles, tool hubs, generators, validators, and test runner tasks.",
+  "description": "Reusable ZeroEngine editor tooling framework for project profiles, tool hubs, generators, validators, test runner tasks, snapshots, and asset/file utilities.",
   "unity": "6000.6",
   "dependencies": {
     "com.zerogamestudio.zeroengine.editor-ui": "1.4.0",
