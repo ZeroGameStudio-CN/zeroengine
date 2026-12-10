@@ -6,7 +6,7 @@ Zero-dependency, cross-platform player feedback modal and receipt tracker built 
 
 - **Zero external assets & zero visual clutter**: Swiss-utility minimal modal with 4px corners, 1px hairline dividers, and procedural SDF icons/borders generated at runtime — works identically across any Unity project with zero missing sprite references.
 - **Curated theme presets & per-project branding**: `FeedbackUiTheme.CreatePreset(FeedbackThemePreset.Obsidian | ParchmentLight | CrimsonInk)`, optional `BrandLogo` sprite slot (`FeedbackUiConfiguration.BrandLogo` or `FeedbackUiTheme.BrandLogo`, omitted cleanly when null), plus full `FeedbackUiTheme` / `PanelPrefab` override without modifying the package.
-- **Effortless screenshot & built-in desktop file picker**: opens cleanly with automatic 1-frame gameplay capture in slot 1 (`AutoCaptureScreenshotOnOpen = true`, removable with `×`), beside an intuitive `+` tile powered by a built-in zero-dependency Windows (`GetOpenFileNameW`, IL2CPP-safe) & Unity Editor image picker (`EnableNativeFilePicker = true`, up to 3 attachments, gracefully falling back to in-game capture on Steam Deck / mobile / non-Windows platforms or delegating to any custom `IFeedbackAttachmentPicker`).
+- **Effortless screenshot & built-in cross-platform photo picker**: opens cleanly with automatic 1-frame gameplay capture in slot 1 (`AutoCaptureScreenshotOnOpen = true`, removable with `×`), beside an intuitive `+` tile powered by a built-in zero-dependency, permission-free image/photo picker across Unity Editor, Windows (`GetOpenFileNameW`), macOS (universal `arm64 + x86_64` `NSOpenPanel` bundle), Linux (`zenity` / `kdialog`), Android (`ACTION_PICK_IMAGES` with `ACTION_OPEN_DOCUMENT` fallback), and iOS (`PHPickerViewController`, iOS 14+) (`EnableNativeFilePicker = true`, up to 3 attachments, gracefully falling back to in-game capture on Steam Deck / Big Picture or unsupported runtimes, or delegating to any custom `IFeedbackAttachmentPicker`).
 - **Zero-burden form + host lifecycle hooks**: clean description + optional contact + image tiles (optional `ShowCategorySelector` off by default), inline `History` tab with subtle status dots & copy feedback, `OnOpened` / `OnClosed` host lifecycle callbacks (cursor/input/pause integration), `Escape` / `Ctrl+Enter` shortcuts across Legacy and Input System, mobile safe-area + virtual keyboard avoidance, unscaled-time fade, automatic OS CJK SDF fallback font, and `OnInteractionSound` hook across 13 locales.
 
 ```csharp
@@ -97,9 +97,12 @@ using ZeroEngine.Feedback;
 FeedbackPanel.Open();
 ```
 
-The default form contains a required description, optional contact, Send and Cancel.
-Attachments are hidden unless an `IFeedbackAttachmentPicker` is configured. It supports
-at most three selected files.
+The default form contains a required description, optional contact, Send, Cancel, and up to three
+image attachments. Built-in native picking works with zero extra permissions on Unity Editor,
+Windows (`GetOpenFileNameW`), macOS (universal `NSOpenPanel` bundle), Linux (`zenity` / `kdialog`),
+Android (`ACTION_PICK_IMAGES` with `ACTION_OPEN_DOCUMENT` fallback), and iOS (`PHPickerViewController`,
+iOS 14+), yielding automatically to in-game screenshot capture on Steam Deck / Big Picture or when no
+system picker is available. Provide `AttachmentPicker` to override the built-in implementation.
 
 ```csharp
 FeedbackPanel.Configure(new FeedbackUiConfiguration

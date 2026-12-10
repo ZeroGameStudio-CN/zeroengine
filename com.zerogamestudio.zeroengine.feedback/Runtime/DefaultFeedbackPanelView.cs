@@ -1423,24 +1423,35 @@ namespace ZeroEngine.Feedback
                     completedOnce = true;
 
                     if (!this || !gameObject || pickGeneration != _draftGeneration)
+                    {
+                        DeleteUnmanagedOrRejectedStagingFiles(selected, keepExistingAttachments: false);
                         return;
+                    }
 
                     _isPicking = false;
                     if (IsBusy || selected == null)
                     {
+                        DeleteUnmanagedOrRejectedStagingFiles(selected, keepExistingAttachments: true);
                         UpdateControlsInteractable();
                         return;
                     }
 
                     foreach (string path in selected)
                     {
-                        if (_attachments.Count >= _configuration.AttachmentLimit)
-                            break;
-                        if (!string.IsNullOrWhiteSpace(path) &&
-                            !_attachments.Contains(path, StringComparer.OrdinalIgnoreCase))
+                        if (string.IsNullOrWhiteSpace(path))
+                            continue;
+                        bool isManaged = FeedbackScreenshotService.IsManagedCapturePath(path);
+                        bool alreadyAttached = _attachments.Contains(path, StringComparer.OrdinalIgnoreCase);
+                        if (_attachments.Count >= _configuration.AttachmentLimit || alreadyAttached)
                         {
-                            _attachments.Add(path);
+                            if (isManaged && !alreadyAttached)
+                                FeedbackScreenshotService.DeleteManagedCapture(path);
+                            continue;
                         }
+
+                        _attachments.Add(path);
+                        if (isManaged)
+                            _ownedCaptures.Add(path);
                     }
 
                     RebuildAttachmentPreviews();
@@ -1452,6 +1463,22 @@ namespace ZeroEngine.Feedback
                 _isPicking = false;
                 Debug.LogWarning($"[ZeroEngine.Feedback] AttachmentPicker threw {ex.GetType().Name}");
                 UpdateControlsInteractable();
+            }
+        }
+
+        private void DeleteUnmanagedOrRejectedStagingFiles(string[] paths, bool keepExistingAttachments)
+        {
+            if (paths == null || paths.Length == 0)
+                return;
+
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string path = paths[i];
+                if (!FeedbackScreenshotService.IsManagedCapturePath(path))
+                    continue;
+                if (keepExistingAttachments && _attachments.Contains(path, StringComparer.OrdinalIgnoreCase))
+                    continue;
+                FeedbackScreenshotService.DeleteManagedCapture(path);
             }
         }
 

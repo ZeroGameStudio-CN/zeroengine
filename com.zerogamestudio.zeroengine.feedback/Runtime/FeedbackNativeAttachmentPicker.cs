@@ -1,21 +1,49 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 using UnityEngine;
+using Debug = UnityEngine.Debug;
 
 namespace ZeroEngine.Feedback
 {
     /// <summary>
-    /// Built-in zero-dependency attachment picker for Unity Editor and Windows Standalone.
-    /// Uses UnityEditor.EditorUtility in Editor and Win32 comdlg32.dll GetOpenFileNameW on Windows
-    /// (pointer-only IL2CPP-safe struct). Automatically yields to in-game screenshot capture on
-    /// Steam Deck / Big Picture / non-Windows platforms or when a project provides a custom picker.
+    /// Built-in zero-dependency cross-platform attachment picker:
+    /// - Unity Editor: EditorUtility.OpenFilePanelWithFilters (png/jpg/jpeg).
+    /// - Windows Standalone: Win32 comdlg32.dll GetOpenFileNameW (pointer-only IL2CPP-safe struct, multi-select).
+    /// - macOS Standalone: Universal (arm64 + x86_64) AppKit NSOpenPanel bundle (ZEFeedbackMacPicker).
+    /// - Linux Standalone: Background zenity / kdialog process when available on PATH (no GTK ABI coupling).
+    /// - Android: Permission-free system Photo Picker (ACTION_PICK_IMAGES) with ACTION_OPEN_DOCUMENT / ACTION_GET_CONTENT fallback.
+    /// - iOS: Permission-free PHPickerViewController (iOS 14+) with HEIC/EXIF normalization into managed temp cache.
+    /// Automatically yields to in-game screenshot capture on Steam Deck / Big Picture, headless/batchmode,
+    /// unsupported OS runtimes, or when a host project supplies a custom <see cref="IFeedbackAttachmentPicker"/>.
     /// </summary>
     internal sealed class FeedbackNativeAttachmentPicker : IFeedbackAttachmentPicker
     {
+        internal const char PathRecordSeparator = '\u001e';
+        private static readonly TimeSpan StagingRetention = TimeSpan.FromHours(24);
         internal static readonly FeedbackNativeAttachmentPicker Default = new();
+
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+        private static int _nextRequestId;
+        private static readonly object PendingLock = new();
+#endif
+
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+        private static bool _linuxToolProbed;
+        private static string _cachedZenityPath;
+        private static string _cachedKdialogPath;
+#endif
+
+#if UNITY_IOS && !UNITY_EDITOR
+        private static bool _iosAvailabilityChecked;
+        private static bool _iosAvailable;
+#endif
 
         private FeedbackNativeAttachmentPicker()
         {
@@ -23,8 +51,14 @@ namespace ZeroEngine.Feedback
 
         internal static bool IsAvailableOnCurrentPlatform()
         {
-#if UNITY_EDITOR || UNITY_STANDALONE_WIN
+#if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX
             return !IsSteamDeckOrBigPicture();
+#elif UNITY_STANDALONE_LINUX
+            return !IsSteamDeckOrBigPicture() && HasLinuxDialogTool();
+#elif UNITY_ANDROID
+            return true;
+#elif UNITY_IOS
+            return IsIosPickerAvailable();
 #else
             return false;
 #endif
@@ -54,12 +88,17 @@ namespace ZeroEngine.Feedback
                     "Select Image",
                     string.Empty,
                     new[] { "Image", "png,jpg,jpeg" });
-                completed(!string.IsNullOrWhiteSpace(path) && File.Exists(path)
-                    ? new[] { path }
-                    : Array.Empty<string>());
+                completed(FilterExistingPaths(new[] { path }, remainingSlots));
 #elif UNITY_STANDALONE_WIN
-                string[] paths = OpenWindowsFilePanel(remainingSlots);
-                completed(paths ?? Array.Empty<string>());
+                completed(FilterExistingPaths(OpenWindowsFilePanel(remainingSlots), remainingSlots));
+#elif UNITY_STANDALONE_OSX
+                completed(FilterExistingPaths(OpenMacFilePanel(remainingSlots), remainingSlots));
+#elif UNITY_STANDALONE_LINUX
+                OpenLinuxFilePanelAsync(remainingSlots, completed);
+#elif UNITY_ANDROID
+                OpenAndroidPhotoPickerAsync(remainingSlots, completed);
+#elif UNITY_IOS
+                OpenIosPhotoPickerAsync(remainingSlots, completed);
 #else
                 completed(Array.Empty<string>());
 #endif
@@ -69,6 +108,14 @@ namespace ZeroEngine.Feedback
                 Debug.LogWarning($"[ZeroEngine.Feedback] Built-in file picker failed: {ex.GetType().Name}: {ex.Message}");
                 completed(Array.Empty<string>());
             }
+        }
+
+        internal static string PrepareManagedPickDirectory()
+        {
+            FeedbackScreenshotService.PruneOldCaptures(StagingRetention);
+            string dir = FeedbackScreenshotService.CaptureDirectory;
+            Directory.CreateDirectory(dir);
+            return dir;
         }
 
         /// <summary>
@@ -112,6 +159,130 @@ namespace ZeroEngine.Feedback
             return results.ToArray();
         }
 
+        /// <summary>
+        /// Splits native single-string path payloads (macOS, iOS, Linux zenity/kdialog) cleanly
+        /// without invoking shell escaping or fragile JNI string-array unboxing.
+        /// </summary>
+        internal static string[] ParseDelimitedPaths(string payload, char separator, int maxCount)
+        {
+            if (string.IsNullOrEmpty(payload) || maxCount <= 0)
+                return Array.Empty<string>();
+
+            string trimmed = payload.TrimEnd('\r', '\n');
+            if (trimmed.Length == 0)
+                return Array.Empty<string>();
+
+            string[] rawParts = trimmed.Split(new[] { separator }, StringSplitOptions.RemoveEmptyEntries);
+            var results = new List<string>(Math.Min(rawParts.Length, maxCount));
+            for (int i = 0; i < rawParts.Length && results.Count < maxCount; i++)
+            {
+                string candidate = rawParts[i].TrimEnd('\r', '\n');
+                if (!string.IsNullOrWhiteSpace(candidate))
+                    results.Add(candidate);
+            }
+            return results.ToArray();
+        }
+
+        internal static string FindExecutableInPath(string fileName, string pathEnv, char pathSeparator, Func<string, bool> fileExists)
+        {
+            if (string.IsNullOrWhiteSpace(fileName) || string.IsNullOrWhiteSpace(pathEnv) || fileExists == null)
+                return null;
+
+            string[] entries = pathEnv.Split(new[] { pathSeparator }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < entries.Length; i++)
+            {
+                string dir = entries[i].Trim();
+                if (dir.Length == 0)
+                    continue;
+                try
+                {
+                    string candidate = Path.Combine(dir, fileName);
+                    if (fileExists(candidate))
+                        return candidate;
+                }
+                catch
+                {
+                    // Skip malformed PATH segments.
+                }
+            }
+            return null;
+        }
+
+        internal static bool TryBuildLinuxDialogCommand(
+            string zenityPath,
+            string kdialogPath,
+            int remainingSlots,
+            out string executable,
+            out string arguments,
+            out char separator)
+        {
+            bool multi = remainingSlots > 1;
+            if (!string.IsNullOrWhiteSpace(zenityPath))
+            {
+                executable = zenityPath;
+                separator = PathRecordSeparator;
+                string multiFlag = multi ? "--multiple " : string.Empty;
+                arguments = $"--file-selection {multiFlag}--title=\"Select Image\" --separator=\"{PathRecordSeparator}\" --file-filter=\"Image | *.png *.jpg *.jpeg *.PNG *.JPG *.JPEG\"";
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(kdialogPath))
+            {
+                executable = kdialogPath;
+                separator = '\n';
+                string multiFlag = multi ? "--multiple --separate-output " : string.Empty;
+                arguments = $"{multiFlag}--title \"Select Image\" --getopenfilename \"\" \"Image (*.png *.jpg *.jpeg)\"";
+                return true;
+            }
+
+            executable = null;
+            arguments = null;
+            separator = PathRecordSeparator;
+            return false;
+        }
+
+        internal static string DecodeNullTerminatedUtf8(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero)
+                return string.Empty;
+
+            int length = 0;
+            while (Marshal.ReadByte(ptr, length) != 0)
+                length++;
+
+            if (length == 0)
+                return string.Empty;
+
+            var bytes = new byte[length];
+            Marshal.Copy(ptr, bytes, 0, length);
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        internal static byte[] EncodeNullTerminatedUtf8(string value)
+        {
+            string text = value ?? string.Empty;
+            int byteCount = Encoding.UTF8.GetByteCount(text);
+            var bytes = new byte[byteCount + 1];
+            Encoding.UTF8.GetBytes(text, 0, text.Length, bytes, 0);
+            bytes[byteCount] = 0;
+            return bytes;
+        }
+
+        private static string[] FilterExistingPaths(string[] candidates, int maxCount)
+        {
+            if (candidates == null || candidates.Length == 0 || maxCount <= 0)
+                return Array.Empty<string>();
+
+            var existing = new List<string>(Math.Min(candidates.Length, maxCount));
+            for (int i = 0; i < candidates.Length && existing.Count < maxCount; i++)
+            {
+                string path = candidates[i];
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                    existing.Add(path);
+            }
+            return existing.ToArray();
+        }
+
 #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
         private const int PathCapacity = 32768;
         private const uint OfnNoChangeDir = 0x00000008;
@@ -153,14 +324,7 @@ namespace ZeroEngine.Feedback
                 {
                     var buffer = new char[PathCapacity];
                     Marshal.Copy(pathPtr, buffer, 0, PathCapacity);
-                    string[] parsed = ParseExplorerMultiSelectBuffer(buffer, remainingSlots);
-                    var existing = new List<string>(parsed.Length);
-                    for (int i = 0; i < parsed.Length; i++)
-                    {
-                        if (!string.IsNullOrWhiteSpace(parsed[i]) && File.Exists(parsed[i]))
-                            existing.Add(parsed[i]);
-                    }
-                    return existing.ToArray();
+                    return ParseExplorerMultiSelectBuffer(buffer, remainingSlots);
                 }
 
                 int error = CommDlgExtendedError();
@@ -214,5 +378,327 @@ namespace ZeroEngine.Feedback
         [DllImport("user32.dll", ExactSpelling = true)]
         private static extern IntPtr GetActiveWindow();
 #endif
+
+#if UNITY_STANDALONE_OSX && !UNITY_EDITOR
+        private static string[] OpenMacFilePanel(int remainingSlots)
+        {
+            IntPtr resultPtr = IntPtr.Zero;
+            try
+            {
+                resultPtr = ZEFeedbackMac_OpenImagePanel(remainingSlots, EncodeNullTerminatedUtf8("Select Image"));
+                string joined = DecodeNullTerminatedUtf8(resultPtr);
+                return ParseDelimitedPaths(joined, PathRecordSeparator, remainingSlots);
+            }
+            finally
+            {
+                if (resultPtr != IntPtr.Zero)
+                    ZEFeedbackMac_FreeString(resultPtr);
+            }
+        }
+
+        [DllImport("ZEFeedbackMacPicker", ExactSpelling = true)]
+        private static extern IntPtr ZEFeedbackMac_OpenImagePanel(int maxCount, byte[] titleUtf8);
+
+        [DllImport("ZEFeedbackMacPicker", ExactSpelling = true)]
+        private static extern void ZEFeedbackMac_FreeString(IntPtr ptr);
+#endif
+
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+        private static bool HasLinuxDialogTool()
+        {
+            if (!_linuxToolProbed)
+            {
+                string pathEnv = Environment.GetEnvironmentVariable("PATH");
+                _cachedZenityPath = FindExecutableInPath("zenity", pathEnv, Path.PathSeparator, File.Exists);
+                _cachedKdialogPath = FindExecutableInPath("kdialog", pathEnv, Path.PathSeparator, File.Exists);
+                _linuxToolProbed = true;
+            }
+            return !string.IsNullOrWhiteSpace(_cachedZenityPath) || !string.IsNullOrWhiteSpace(_cachedKdialogPath);
+        }
+
+        private static void OpenLinuxFilePanelAsync(int remainingSlots, Action<string[]> completed)
+        {
+            if (!HasLinuxDialogTool() ||
+                !TryBuildLinuxDialogCommand(_cachedZenityPath, _cachedKdialogPath, remainingSlots, out string executable, out string arguments, out char separator))
+            {
+                completed(Array.Empty<string>());
+                return;
+            }
+
+            FeedbackMainThreadDispatcher.EnsureInitialized();
+            var worker = new Thread(() =>
+            {
+                string[] results = Array.Empty<string>();
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = executable,
+                        Arguments = arguments,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true,
+                        StandardOutputEncoding = Encoding.UTF8
+                    };
+                    using Process process = Process.Start(psi);
+                    if (process != null)
+                    {
+                        // Drain stderr asynchronously so noisy GTK/Qt theme warnings cannot deadlock the pipe buffer.
+                        process.ErrorDataReceived += (_, _) => { };
+                        process.BeginErrorReadLine();
+                        string stdout = process.StandardOutput.ReadToEnd();
+                        process.WaitForExit();
+                        if (process.ExitCode == 0)
+                            results = FilterExistingPaths(ParseDelimitedPaths(stdout, separator, remainingSlots), remainingSlots);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    string message = $"[ZeroEngine.Feedback] Linux file picker failed: {ex.GetType().Name}: {ex.Message}";
+                    FeedbackMainThreadDispatcher.Enqueue(() => Debug.LogWarning(message));
+                }
+
+                FeedbackMainThreadDispatcher.Enqueue(() => completed(results));
+            })
+            {
+                IsBackground = true,
+                Name = "ZEFeedbackLinuxPicker"
+            };
+            worker.Start();
+        }
+#endif
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private sealed class AndroidPendingEntry
+        {
+            public AndroidPickCallbackProxy Proxy;
+            public Action<string[]> Completed;
+            public int RemainingSlots;
+        }
+
+        private static readonly Dictionary<int, AndroidPendingEntry> AndroidPending = new();
+
+        private sealed class AndroidPickCallbackProxy : AndroidJavaProxy
+        {
+            public AndroidPickCallbackProxy()
+                : base("com.zerogamestudio.zeroengine.feedback.ZEFeedbackPicker$Callback")
+            {
+            }
+
+            public void onPickCompleted(int requestId, string joinedPaths)
+            {
+                AndroidPendingEntry entry = null;
+                lock (PendingLock)
+                {
+                    if (AndroidPending.TryGetValue(requestId, out entry))
+                        AndroidPending.Remove(requestId);
+                }
+
+                if (entry == null)
+                    return;
+
+                string payload = joinedPaths ?? string.Empty;
+                int limit = entry.RemainingSlots;
+                Action<string[]> callback = entry.Completed;
+                FeedbackMainThreadDispatcher.Enqueue(() =>
+                {
+                    string[] paths = FilterExistingPaths(ParseDelimitedPaths(payload, PathRecordSeparator, limit), limit);
+                    callback(paths);
+                });
+            }
+        }
+
+        private static void OpenAndroidPhotoPickerAsync(int remainingSlots, Action<string[]> completed)
+        {
+            FeedbackMainThreadDispatcher.EnsureInitialized();
+            string outputDir = PrepareManagedPickDirectory();
+            int requestId = Interlocked.Increment(ref _nextRequestId);
+            var proxy = new AndroidPickCallbackProxy();
+            var entry = new AndroidPendingEntry
+            {
+                Proxy = proxy,
+                Completed = completed,
+                RemainingSlots = remainingSlots
+            };
+
+            lock (PendingLock)
+                AndroidPending[requestId] = entry;
+
+            try
+            {
+                using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using AndroidJavaObject activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
+                if (activity == null)
+                {
+                    RemoveAndroidPending(requestId);
+                    completed(Array.Empty<string>());
+                    return;
+                }
+
+                using var pickerClass = new AndroidJavaClass("com.zerogamestudio.zeroengine.feedback.ZEFeedbackPicker");
+                pickerClass.CallStatic(
+                    "openImagePicker",
+                    activity,
+                    requestId,
+                    remainingSlots,
+                    outputDir,
+                    FeedbackScreenshotService.MaxPreviewFileBytes,
+                    proxy);
+            }
+            catch
+            {
+                RemoveAndroidPending(requestId);
+                throw;
+            }
+        }
+
+        private static void RemoveAndroidPending(int requestId)
+        {
+            lock (PendingLock)
+                AndroidPending.Remove(requestId);
+        }
+#endif
+
+#if UNITY_IOS && !UNITY_EDITOR
+        private delegate void IosPickCallback(int requestId, IntPtr joinedPathsPtr);
+
+        private sealed class IosPendingEntry
+        {
+            public Action<string[]> Completed;
+            public int RemainingSlots;
+        }
+
+        private static readonly Dictionary<int, IosPendingEntry> IosPending = new();
+
+        private static bool IsIosPickerAvailable()
+        {
+            if (!_iosAvailabilityChecked)
+            {
+                try
+                {
+                    _iosAvailable = ZEFeedbackIos_IsAvailable() != 0;
+                }
+                catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                {
+                    _iosAvailable = false;
+                }
+                _iosAvailabilityChecked = true;
+            }
+            return _iosAvailable;
+        }
+
+        private static void OpenIosPhotoPickerAsync(int remainingSlots, Action<string[]> completed)
+        {
+            FeedbackMainThreadDispatcher.EnsureInitialized();
+            string outputDir = PrepareManagedPickDirectory();
+            int requestId = Interlocked.Increment(ref _nextRequestId);
+            lock (PendingLock)
+            {
+                IosPending[requestId] = new IosPendingEntry
+                {
+                    Completed = completed,
+                    RemainingSlots = remainingSlots
+                };
+            }
+
+            try
+            {
+                ZEFeedbackIos_OpenPhotoPicker(
+                    requestId,
+                    remainingSlots,
+                    EncodeNullTerminatedUtf8(outputDir),
+                    FeedbackScreenshotService.MaxPreviewFileBytes,
+                    HandleIosPickCompleted);
+            }
+            catch
+            {
+                lock (PendingLock)
+                    IosPending.Remove(requestId);
+                throw;
+            }
+        }
+
+        [AOT.MonoPInvokeCallback(typeof(IosPickCallback))]
+        private static void HandleIosPickCompleted(int requestId, IntPtr joinedPathsPtr)
+        {
+            string payload = DecodeNullTerminatedUtf8(joinedPathsPtr);
+            IosPendingEntry entry = null;
+            lock (PendingLock)
+            {
+                if (IosPending.TryGetValue(requestId, out entry))
+                    IosPending.Remove(requestId);
+            }
+
+            if (entry == null)
+                return;
+
+            int limit = entry.RemainingSlots;
+            Action<string[]> callback = entry.Completed;
+            FeedbackMainThreadDispatcher.Enqueue(() =>
+            {
+                string[] paths = FilterExistingPaths(ParseDelimitedPaths(payload, PathRecordSeparator, limit), limit);
+                callback(paths);
+            });
+        }
+
+        [DllImport("__Internal", ExactSpelling = true)]
+        private static extern int ZEFeedbackIos_IsAvailable();
+
+        [DllImport("__Internal", ExactSpelling = true)]
+        private static extern void ZEFeedbackIos_OpenPhotoPicker(
+            int requestId,
+            int maxCount,
+            byte[] outputDirUtf8,
+            long maxFileBytes,
+            IosPickCallback callback);
+#endif
+    }
+
+    internal sealed class FeedbackMainThreadDispatcher : MonoBehaviour
+    {
+        private static readonly ConcurrentQueue<Action> Queue = new();
+        private static FeedbackMainThreadDispatcher _instance;
+
+        internal static void EnsureInitialized()
+        {
+            if (_instance != null)
+                return;
+
+            var host = new GameObject("ZeroEngineFeedbackDispatcher")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            if (Application.isPlaying)
+                DontDestroyOnLoad(host);
+            _instance = host.AddComponent<FeedbackMainThreadDispatcher>();
+        }
+
+        internal static void Enqueue(Action action)
+        {
+            if (action != null)
+                Queue.Enqueue(action);
+        }
+
+        private void Update()
+        {
+            while (Queue.TryDequeue(out Action action))
+            {
+                try
+                {
+                    action();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ZeroEngine.Feedback] Dispatched callback threw {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_instance == this)
+                _instance = null;
+        }
     }
 }

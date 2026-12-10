@@ -17,7 +17,7 @@ namespace ZeroEngine.Feedback
         private const string CaptureFolderName = "ZeroEngineFeedbackCaptures";
         private const int DefaultMaxCaptureDimension = 1920;
         private const int DefaultJpgQuality = 82;
-        private const long MaxPreviewFileBytes = 20L * 1024L * 1024L;
+        internal const long MaxPreviewFileBytes = 20L * 1024L * 1024L;
         private static readonly TimeSpan DefaultRetention = TimeSpan.FromHours(24);
 
         public static string CaptureDirectory => Path.Combine(Application.temporaryCachePath, CaptureFolderName);

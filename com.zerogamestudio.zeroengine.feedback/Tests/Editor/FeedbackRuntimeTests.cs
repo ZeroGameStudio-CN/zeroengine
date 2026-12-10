@@ -570,6 +570,110 @@ namespace ZeroEngine.Feedback.Tests.Editor
             Assert.IsEmpty(FeedbackNativeAttachmentPicker.ParseExplorerMultiSelectBuffer(multi, 0));
         }
 
+        [Test]
+        public void NativeAttachmentPicker_ParsesDelimitedPayloadsWithUnicodeAndSpaces()
+        {
+            char sep = FeedbackNativeAttachmentPicker.PathRecordSeparator;
+            string payload = $"/Users/test/My Shots/截图 1.png{sep}/tmp/photo_2.jpg{sep}/tmp/photo_3.jpeg\n";
+            string[] parsed = FeedbackNativeAttachmentPicker.ParseDelimitedPaths(payload, sep, 2);
+            Assert.AreEqual(2, parsed.Length);
+            Assert.AreEqual("/Users/test/My Shots/截图 1.png", parsed[0]);
+            Assert.AreEqual("/tmp/photo_2.jpg", parsed[1]);
+
+            string[] newlineParsed = FeedbackNativeAttachmentPicker.ParseDelimitedPaths("/a/1.png\n/b/2.jpg\r\n", '\n', 3);
+            Assert.AreEqual(new[] { "/a/1.png", "/b/2.jpg" }, newlineParsed);
+
+            Assert.IsEmpty(FeedbackNativeAttachmentPicker.ParseDelimitedPaths(string.Empty, sep, 3));
+            Assert.IsEmpty(FeedbackNativeAttachmentPicker.ParseDelimitedPaths("\r\n", sep, 3));
+            Assert.IsEmpty(FeedbackNativeAttachmentPicker.ParseDelimitedPaths(payload, sep, 0));
+        }
+
+        [Test]
+        public void NativeAttachmentPicker_ResolvesPathExecutablesAndBuildsLinuxDialogCommands()
+        {
+            string found = FeedbackNativeAttachmentPicker.FindExecutableInPath(
+                "zenity",
+                "/empty::/usr/local/bin:/usr/bin",
+                ':',
+                p => p == Path.Combine("/usr/bin", "zenity"));
+            Assert.AreEqual(Path.Combine("/usr/bin", "zenity"), found);
+            Assert.IsNull(FeedbackNativeAttachmentPicker.FindExecutableInPath("zenity", "/usr/bin", ':', _ => false));
+
+            Assert.IsTrue(FeedbackNativeAttachmentPicker.TryBuildLinuxDialogCommand(
+                "/usr/bin/zenity", "/usr/bin/kdialog", 3, out string exeMulti, out string argsMulti, out char sepMulti));
+            Assert.AreEqual("/usr/bin/zenity", exeMulti);
+            StringAssert.Contains("--multiple", argsMulti);
+            Assert.AreEqual(FeedbackNativeAttachmentPicker.PathRecordSeparator, sepMulti);
+
+            Assert.IsTrue(FeedbackNativeAttachmentPicker.TryBuildLinuxDialogCommand(
+                "/usr/bin/zenity", null, 1, out _, out string argsSingle, out _));
+            StringAssert.DoesNotContain("--multiple", argsSingle);
+
+            Assert.IsTrue(FeedbackNativeAttachmentPicker.TryBuildLinuxDialogCommand(
+                null, "/usr/bin/kdialog", 2, out string kdeExe, out string kdeArgs, out char kdeSep));
+            Assert.AreEqual("/usr/bin/kdialog", kdeExe);
+            StringAssert.Contains("--multiple --separate-output", kdeArgs);
+            Assert.AreEqual('\n', kdeSep);
+
+            Assert.IsFalse(FeedbackNativeAttachmentPicker.TryBuildLinuxDialogCommand(null, null, 2, out _, out _, out _));
+        }
+
+        [Test]
+        public void NativeAttachmentPicker_RoundTripsNullTerminatedUtf8()
+        {
+            const string sample = "/var/mobile/Containers/测试目录/frame 01.jpg";
+            byte[] encoded = FeedbackNativeAttachmentPicker.EncodeNullTerminatedUtf8(sample);
+            Assert.AreEqual(0, encoded[encoded.Length - 1]);
+
+            IntPtr unmanaged = System.Runtime.InteropServices.Marshal.AllocHGlobal(encoded.Length);
+            try
+            {
+                System.Runtime.InteropServices.Marshal.Copy(encoded, 0, unmanaged, encoded.Length);
+                Assert.AreEqual(sample, FeedbackNativeAttachmentPicker.DecodeNullTerminatedUtf8(unmanaged));
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(unmanaged);
+            }
+
+            Assert.AreEqual(string.Empty, FeedbackNativeAttachmentPicker.DecodeNullTerminatedUtf8(IntPtr.Zero));
+        }
+
+        [Test]
+        public void NativeAttachmentPicker_ShipsCrossPlatformPluginsWithUniversalMacBinary()
+        {
+            var pkgInfo = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(FeedbackPanel).Assembly);
+            Assert.IsNotNull(pkgInfo, "Could not resolve ZeroEngine.Feedback PackageInfo.");
+            string packageRoot = pkgInfo.resolvedPath;
+            Assert.IsTrue(File.Exists(Path.Combine(packageRoot, "Plugins", "macOS", "ZEFeedbackMacPicker.mm")));
+            Assert.IsTrue(File.Exists(Path.Combine(packageRoot, "Plugins", "iOS", "ZEFeedbackPhotoPicker.mm")));
+            Assert.IsTrue(File.Exists(Path.Combine(packageRoot, "Plugins", "Android", "ZEFeedbackPicker.java")));
+
+            string macBinary = Path.Combine(
+                packageRoot, "Plugins", "macOS", "ZEFeedbackMacPicker.bundle", "Contents", "MacOS", "ZEFeedbackMacPicker");
+            Assert.IsTrue(File.Exists(macBinary), "Missing compiled universal macOS bundle binary.");
+
+            byte[] header = File.ReadAllBytes(macBinary);
+            Assert.GreaterOrEqual(header.Length, 28);
+            uint magic = ReadBigEndianUInt32(header, 0);
+            Assert.AreEqual(0xCAFEBABEu, magic, "ZEFeedbackMacPicker must be a universal fat Mach-O binary.");
+            uint archCount = ReadBigEndianUInt32(header, 4);
+            Assert.GreaterOrEqual(archCount, 2u);
+            var cpuTypes = new HashSet<uint>();
+            for (uint i = 0; i < archCount; i++)
+                cpuTypes.Add(ReadBigEndianUInt32(header, (int)(8 + i * 20)));
+            CollectionAssert.Contains(cpuTypes, 0x01000007u, "Missing x86_64 slice.");
+            CollectionAssert.Contains(cpuTypes, 0x0100000Cu, "Missing arm64 slice.");
+        }
+
+        private static uint ReadBigEndianUInt32(byte[] data, int offset)
+        {
+            return ((uint)data[offset] << 24)
+                 | ((uint)data[offset + 1] << 16)
+                 | ((uint)data[offset + 2] << 8)
+                 | data[offset + 3];
+        }
+
         private static IEnumerator CompleteSyntheticUpload(Action<bool> complete, bool succeeded)
         {
             complete(succeeded);
