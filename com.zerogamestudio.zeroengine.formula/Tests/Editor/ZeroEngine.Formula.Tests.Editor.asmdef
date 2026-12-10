@@ -3,7 +3,9 @@
   "rootNamespace": "ZeroEngine.Formula.Tests.Editor",
   "references": [
     "ZeroEngine.Formula",
-    "ZeroEngine.Formula.Editor"
+    "ZeroEngine.Formula.Editor",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
   ],
   "includePlatforms": [
     "Editor"
@@ -12,8 +14,10 @@
   "allowUnsafeCode": false,
   "overrideReferences": false,
   "precompiledReferences": [],
-  "autoReferenced": true,
-  "defineConstraints": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
   "versionDefines": [],
   "noEngineReferences": false
 }

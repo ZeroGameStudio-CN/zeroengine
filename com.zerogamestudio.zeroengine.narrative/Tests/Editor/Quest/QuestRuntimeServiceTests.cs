@@ -329,6 +329,10 @@ namespace ZeroEngine.Quest.Tests.Editor
             {
                 Object.DestroyImmediate(manager.gameObject);
             }
+
+            typeof(Singleton<QuestManager>)
+                .GetField("_instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                ?.SetValue(null, null);
         }
 
         private sealed class SingleConfigSource : IQuestConfigSource

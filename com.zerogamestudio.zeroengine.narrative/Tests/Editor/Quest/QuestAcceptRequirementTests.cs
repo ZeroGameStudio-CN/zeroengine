@@ -134,6 +134,9 @@ namespace ZeroEngine.Quest.Tests.Editor
         {
             foreach (var manager in Object.FindObjectsOfType<QuestManager>())
                 Object.DestroyImmediate(manager.gameObject);
+            typeof(ZeroEngine.Core.Singleton<QuestManager>)
+                .GetField("_instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)
+                ?.SetValue(null, null);
         }
     }
 }
