@@ -89,6 +89,20 @@ lease when its logical source ends. Timed views, retirement tails, shared small
 particle budgets and resource-retain callbacks use the supplied clocks. The
 host has no Buff/Core/Addressables/Spine SDK or wall-time dependency. A frozen
 actor may supply an independent gameplay-domain clock for its ice appearance.
+`SetStatusEffectsVisible` gates all status kinds uniformly (`Frozen`,
+`FrozenSolid`, `Burning`, `Poisoned`, `Bleeding`, `Electrified`, `Weakened` and
+`Resonating`) while leaving `ShadowPulse` and `Glow` unaffected.
+
+Version `0.8.0` adds three pipeline-agnostic body-status primitives under
+`Runtime/BodyVisuals/`:
+- `BodyVisibleBounds`: reduces a posed `_BodyMask` RenderTexture on the GPU into
+  a 1×1 `_BodyVisibleBoundsTex` using a caller-supplied reduction shader.
+- `BleedWorldDrops`: caller-clocked world-space 16-PPU onset spurts, gravity
+  droplets, bounce splashes and real 2D terrain-probed ground stains with
+  `VisualPalette` support, decoupled from gameplay and buff systems.
+- `IceShellFragments`: bounded, caller-clocked Voronoi fracture of a copied
+  `RenderPoseSnapshot` with deterministic floor/slope/wall/ledge collisions and
+  floor-space downward crumble melt.
 
 `BodyVisualSettings` and `VisualPalette` describe appearance only; they never
 apply damage, freeze controls, stats or save settings. Pipeline shaders are

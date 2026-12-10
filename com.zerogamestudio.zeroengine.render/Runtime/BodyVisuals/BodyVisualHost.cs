@@ -315,7 +315,8 @@ namespace ZeroEngine.Render
 
         private static bool IncludesStatus(BodyVisualKind kind) => kind == BodyVisualKind.Frozen ||
             kind == BodyVisualKind.FrozenSolid || kind == BodyVisualKind.Burning || kind == BodyVisualKind.Poisoned ||
-            kind == BodyVisualKind.Bleeding || kind == BodyVisualKind.Electrified;
+            kind == BodyVisualKind.Bleeding || kind == BodyVisualKind.Electrified ||
+            kind == BodyVisualKind.Weakened || kind == BodyVisualKind.Resonating;
         public void Dispose() { if (disposed) return; Clear(); disposed = true; }
     }
 }

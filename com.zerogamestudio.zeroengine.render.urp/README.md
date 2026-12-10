@@ -174,6 +174,15 @@ The packaged ink shaders retain the source passes and convert additive light
 to coverage in ink mode. Consumers can provide additional adapter names for
 their own or third-party shaders.
 
+Version `0.5.0` depends on `ZeroEngine.Render` `0.8.0` and updates the bundled
+16-PPU body status shaders (`EntityBodyVisual`, `EntityBodySurface`,
+`EntityBodyStatusFinal`, `EntityBodySpecks`) while adding URP Resource shaders
+exposed through `BodyVisualResourcesLoader`:
+- `BodyMaskReduction` + `BodyVisibleRect.hlsl` (pure URP HLSL GPU silhouette bounds reduction for `BodyVisibleBounds`)
+- `BodyVisibleStatus` (visible-bounds-anchored `Poisoned` skulls/bubbles, un-outlined `Weakened` chevrons, and exterior-safe `Resonating` acoustic ghost echo)
+- `BleedSurface` + `BleedWounds.hlsl` and `BleedWorldDrops` (dual-palette bleed cuts and world-space terrain-probed droplet/splash/ground-stain rendering)
+- `EntityIceFragments`, `PixelIceShard`, and `PixelIcePuddle` (Voronoi shell fracture and 16-PPU cel-shaded ice shatter/crumb shaders)
+
 The package body tests cover caller-clocked playback, current-pose masks, fixed
 pixel emission, source composition and borrowed asset cleanup. A consumer must
 also check real game-camera output before adopting an extraction.
