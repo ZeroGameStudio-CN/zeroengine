@@ -80,6 +80,7 @@ namespace ZeroEngine.Feedback
         private bool _isSubscribedStatus;
         private EventSystem _eventSystem;
         private GameObject _previousSelection;
+        private RectTransform _shadowRect;
         private RectTransform _backdropRoot;
         private RawImage _backdropImage;
         private AspectRatioFitter _backdropAspectFitter;
@@ -363,12 +364,24 @@ namespace ZeroEngine.Feedback
             _safeAreaRoot = CreateRect("SafeArea", transform);
             Stretch(_safeAreaRoot);
 
+            float panelLum = _theme.PanelColor.r * 0.299f + _theme.PanelColor.g * 0.587f + _theme.PanelColor.b * 0.114f;
+            bool isLightPanel = panelLum > 0.65f;
+
+            _shadowRect = CreateRect("PanelShadow", _safeAreaRoot);
+            _shadowRect.anchorMin = _shadowRect.anchorMax = _shadowRect.pivot = new Vector2(0.5f, 0.5f);
+            _shadowRect.sizeDelta = new Vector2(DefaultPanelWidth + 44f, DefaultPanelHeight + 44f);
+            var shadowImage = _shadowRect.gameObject.AddComponent<Image>();
+            shadowImage.sprite = FeedbackVisualResources.DropShadow;
+            shadowImage.type = Image.Type.Sliced;
+            shadowImage.color = new Color(1f, 1f, 1f, isLightPanel ? 0.62f : 1f);
+            shadowImage.raycastTarget = false;
+
             _panelRect = CreateRect("Panel", _safeAreaRoot);
             _panelRect.anchorMin = _panelRect.anchorMax = _panelRect.pivot = new Vector2(0.5f, 0.5f);
             _panelRect.sizeDelta = new Vector2(DefaultPanelWidth, DefaultPanelHeight);
 
             var panelImage = _panelRect.gameObject.AddComponent<Image>();
-            panelImage.sprite = _theme.PanelSprite != null ? _theme.PanelSprite : FeedbackVisualResources.RoundedFill4;
+            panelImage.sprite = _theme.PanelSprite != null ? _theme.PanelSprite : FeedbackVisualResources.RoundedFill10;
             panelImage.type = Image.Type.Sliced;
             panelImage.color = _theme.PanelColor;
 
@@ -383,8 +396,20 @@ namespace ZeroEngine.Feedback
 
             FeedbackHistoryCardBuilder.AddBorderOverlay(
                 _panelRect,
-                FeedbackVisualResources.RoundedBorder4,
+                _theme.PanelSprite != null ? FeedbackVisualResources.RoundedBorder4 : FeedbackVisualResources.RoundedBorder10,
                 _theme.BorderColor);
+
+            RectTransform topHighlight = CreateRect("TopHighlight", _panelRect);
+            topHighlight.anchorMin = new Vector2(0f, 1f);
+            topHighlight.anchorMax = Vector2.one;
+            topHighlight.pivot = new Vector2(0.5f, 1f);
+            topHighlight.offsetMin = new Vector2(10f, -1f);
+            topHighlight.offsetMax = new Vector2(-10f, 0f);
+            var topHighlightImg = topHighlight.gameObject.AddComponent<Image>();
+            topHighlightImg.color = isLightPanel
+                ? new Color(1f, 1f, 1f, 0.55f)
+                : new Color(1f, 1f, 1f, 0.08f);
+            topHighlightImg.raycastTarget = false;
 
             if (Application.isPlaying)
             {
@@ -402,7 +427,10 @@ namespace ZeroEngine.Feedback
             if (_configuration == null || _configuration.BackdropMode != FeedbackBackdropMode.BlurredScreen)
                 return false;
 
-            Texture2D blurred = FeedbackScreenshotService.LoadBlurredBackdropTexture(path);
+            Texture2D blurred = FeedbackScreenshotService.LoadBlurredBackdropTexture(
+                path,
+                _theme != null ? _theme.BackdropBlurStrength : 0.42f,
+                _theme != null ? _theme.BackdropDesaturation : 0.62f);
             if (blurred == null)
                 return false;
 
@@ -1341,7 +1369,9 @@ namespace ZeroEngine.Feedback
                     capturedPath = path;
                     blurredBackdrop = backdrop;
                 },
-                buildBlurredBackdrop: wantBackdrop);
+                buildBlurredBackdrop: wantBackdrop,
+                blurStrength: _theme != null ? _theme.BackdropBlurStrength : 0.42f,
+                desaturate: _theme != null ? _theme.BackdropDesaturation : 0.62f);
 
             if (!isSilentAutoCapture)
                 _isCapturing = false;
@@ -1523,17 +1553,18 @@ namespace ZeroEngine.Feedback
 
             var btn = tile.gameObject.AddComponent<Button>();
             btn.targetGraphic = tileBg;
+            Color tileNormal = Color.Lerp(_theme.InputColor, _theme.SurfaceColor, 0.48f);
             btn.colors = new ColorBlock
             {
-                normalColor = _theme.InputColor,
+                normalColor = tileNormal,
                 highlightedColor = _theme.SurfaceColor,
                 pressedColor = Color.Lerp(_theme.SurfaceColor, Color.black, 0.12f),
                 selectedColor = _theme.SurfaceColor,
-                disabledColor = new Color(_theme.InputColor.r, _theme.InputColor.g, _theme.InputColor.b, 0.45f),
+                disabledColor = new Color(tileNormal.r, tileNormal.g, tileNormal.b, 0.45f),
                 colorMultiplier = 1f,
                 fadeDuration = 0.08f
             };
-            tileBg.CrossFadeColor(_theme.InputColor, 0f, ignoreTimeScale: true, useAlpha: true);
+            tileBg.CrossFadeColor(tileNormal, 0f, ignoreTimeScale: true, useAlpha: true);
             btn.navigation = new Navigation { mode = Navigation.Mode.Automatic };
             btn.onClick.AddListener(HandleAddSlotClicked);
 
@@ -1875,6 +1906,8 @@ namespace ZeroEngine.Feedback
                 float targetW = Mathf.Min(DefaultPanelWidth, available.x - 32f);
                 float targetH = Mathf.Min(DefaultPanelHeight, available.y - 32f);
                 _panelRect.sizeDelta = new Vector2(targetW, targetH);
+                if (_shadowRect != null)
+                    _shadowRect.sizeDelta = new Vector2(targetW + 44f, targetH + 44f);
 
                 if (Mathf.Abs(targetW - prevW) > 12f && _attachmentGrid != null)
                     RebuildAttachmentPreviews();

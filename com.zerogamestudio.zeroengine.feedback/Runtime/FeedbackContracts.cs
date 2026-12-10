@@ -123,16 +123,18 @@ namespace ZeroEngine.Feedback
         public Sprite BrandLogo;
         public Sprite PanelSprite;
         public Sprite ButtonSprite;
-        public Color OverlayColor = new Color(0.045f, 0.047f, 0.055f, 0.68f);
-        public Color BlurredOverlayColor = new Color(0.045f, 0.048f, 0.056f, 0.42f);
-        public Color PanelColor = new Color(0.125f, 0.122f, 0.129f, 0.99f);
-        public Color SurfaceColor = new Color(0.165f, 0.165f, 0.173f, 1f);
-        public Color InputColor = new Color(0.106f, 0.106f, 0.114f, 1f);
-        public Color BorderColor = new Color(0.267f, 0.278f, 0.282f, 0.78f);
-        public Color FocusBorderColor = new Color(0.557f, 0.569f, 0.573f, 0.95f);
-        public Color PrimaryColor = new Color(1f, 1f, 1f, 1f);
-        public Color SecondaryColor = new Color(0.125f, 0.122f, 0.129f, 1f);
-        public Color AccentColor = new Color(1f, 1f, 1f, 1f);
+        public Color OverlayColor = new Color(0.042f, 0.044f, 0.052f, 0.68f);
+        public Color BlurredOverlayColor = new Color(0.042f, 0.045f, 0.054f, 0.38f);
+        [Range(0f, 1f)] public float BackdropBlurStrength = 0.42f;
+        [Range(0f, 1f)] public float BackdropDesaturation = 0.62f;
+        public Color PanelColor = new Color(0.118f, 0.118f, 0.128f, 0.985f);
+        public Color SurfaceColor = new Color(0.168f, 0.170f, 0.184f, 1f);
+        public Color InputColor = new Color(0.088f, 0.090f, 0.100f, 1f);
+        public Color BorderColor = new Color(0.86f, 0.88f, 0.94f, 0.14f);
+        public Color FocusBorderColor = new Color(0.92f, 0.94f, 0.98f, 0.46f);
+        public Color PrimaryColor = new Color(0.95f, 0.95f, 0.97f, 1f);
+        public Color SecondaryColor = new Color(0.156f, 0.158f, 0.170f, 1f);
+        public Color AccentColor = new Color(0.95f, 0.95f, 0.97f, 1f);
         public Color TextColor = new Color(0.898f, 0.882f, 0.894f, 1f);
         public Color MutedTextColor = new Color(0.659f, 0.671f, 0.675f, 1f);
         public Color SuccessColor = new Color(0.431f, 0.906f, 0.718f, 1f);
@@ -157,15 +159,17 @@ namespace ZeroEngine.Feedback
             switch (preset)
             {
                 case FeedbackThemePreset.ParchmentLight:
-                    theme.OverlayColor = new Color(0.06f, 0.06f, 0.07f, 0.48f);
-                    theme.BlurredOverlayColor = new Color(0.95f, 0.945f, 0.935f, 0.32f);
-                    theme.PanelColor = new Color(0.969f, 0.965f, 0.953f, 0.995f);
+                    theme.OverlayColor = new Color(0.055f, 0.058f, 0.068f, 0.48f);
+                    theme.BlurredOverlayColor = new Color(0.945f, 0.940f, 0.932f, 0.34f);
+                    theme.BackdropBlurStrength = 0.42f;
+                    theme.BackdropDesaturation = 0.48f;
+                    theme.PanelColor = new Color(0.969f, 0.965f, 0.953f, 0.99f);
                     theme.SurfaceColor = new Color(0.914f, 0.910f, 0.894f, 1f);
                     theme.InputColor = new Color(0.996f, 0.996f, 0.992f, 1f);
-                    theme.BorderColor = new Color(0.12f, 0.12f, 0.14f, 0.18f);
-                    theme.FocusBorderColor = new Color(0.12f, 0.12f, 0.14f, 0.58f);
+                    theme.BorderColor = new Color(0.12f, 0.12f, 0.14f, 0.15f);
+                    theme.FocusBorderColor = new Color(0.12f, 0.12f, 0.14f, 0.48f);
                     theme.PrimaryColor = new Color(0.094f, 0.094f, 0.106f, 1f);
-                    theme.SecondaryColor = new Color(0.969f, 0.965f, 0.953f, 1f);
+                    theme.SecondaryColor = new Color(0.922f, 0.916f, 0.904f, 1f);
                     theme.AccentColor = new Color(0.094f, 0.094f, 0.106f, 1f);
                     theme.TextColor = new Color(0.094f, 0.094f, 0.106f, 1f);
                     theme.MutedTextColor = new Color(0.420f, 0.431f, 0.455f, 1f);
@@ -175,16 +179,18 @@ namespace ZeroEngine.Feedback
                     break;
 
                 case FeedbackThemePreset.CrimsonInk:
-                    theme.OverlayColor = new Color(0.045f, 0.041f, 0.045f, 0.68f);
-                    theme.BlurredOverlayColor = new Color(0.048f, 0.045f, 0.052f, 0.42f);
-                    theme.PanelColor = new Color(0.118f, 0.102f, 0.106f, 0.99f);
-                    theme.SurfaceColor = new Color(0.176f, 0.149f, 0.157f, 1f);
-                    theme.InputColor = new Color(0.090f, 0.078f, 0.082f, 1f);
-                    theme.BorderColor = new Color(0.46f, 0.39f, 0.37f, 0.42f);
-                    theme.FocusBorderColor = new Color(0.78f, 0.66f, 0.56f, 0.72f);
-                    theme.PrimaryColor = new Color(0.74f, 0.24f, 0.25f, 1f);
-                    theme.SecondaryColor = new Color(0.118f, 0.102f, 0.106f, 1f);
-                    theme.AccentColor = new Color(0.84f, 0.71f, 0.55f, 1f);
+                    theme.OverlayColor = new Color(0.042f, 0.040f, 0.046f, 0.68f);
+                    theme.BlurredOverlayColor = new Color(0.044f, 0.042f, 0.049f, 0.38f);
+                    theme.BackdropBlurStrength = 0.42f;
+                    theme.BackdropDesaturation = 0.62f;
+                    theme.PanelColor = new Color(0.114f, 0.100f, 0.105f, 0.985f);
+                    theme.SurfaceColor = new Color(0.168f, 0.145f, 0.152f, 1f);
+                    theme.InputColor = new Color(0.082f, 0.072f, 0.076f, 1f);
+                    theme.BorderColor = new Color(0.88f, 0.78f, 0.74f, 0.15f);
+                    theme.FocusBorderColor = new Color(0.84f, 0.71f, 0.56f, 0.54f);
+                    theme.PrimaryColor = new Color(0.75f, 0.25f, 0.26f, 1f);
+                    theme.SecondaryColor = new Color(0.155f, 0.136f, 0.143f, 1f);
+                    theme.AccentColor = new Color(0.85f, 0.72f, 0.56f, 1f);
                     theme.TextColor = new Color(0.922f, 0.894f, 0.863f, 1f);
                     theme.MutedTextColor = new Color(0.627f, 0.576f, 0.549f, 1f);
                     theme.SuccessColor = new Color(0.44f, 0.80f, 0.58f, 1f);
@@ -195,16 +201,18 @@ namespace ZeroEngine.Feedback
                 case FeedbackThemePreset.Obsidian:
                 default:
                     // Stitch "Charcoal Utility" monochrome Swiss-utility palette
-                    theme.OverlayColor = new Color(0.045f, 0.047f, 0.055f, 0.68f);
-                    theme.BlurredOverlayColor = new Color(0.045f, 0.048f, 0.056f, 0.42f);
-                    theme.PanelColor = new Color(0.125f, 0.122f, 0.129f, 0.99f);
-                    theme.SurfaceColor = new Color(0.165f, 0.165f, 0.173f, 1f);
-                    theme.InputColor = new Color(0.106f, 0.106f, 0.114f, 1f);
-                    theme.BorderColor = new Color(0.267f, 0.278f, 0.282f, 0.78f);
-                    theme.FocusBorderColor = new Color(0.557f, 0.569f, 0.573f, 0.95f);
-                    theme.PrimaryColor = new Color(1f, 1f, 1f, 1f);
-                    theme.SecondaryColor = new Color(0.125f, 0.122f, 0.129f, 1f);
-                    theme.AccentColor = new Color(1f, 1f, 1f, 1f);
+                    theme.OverlayColor = new Color(0.042f, 0.044f, 0.052f, 0.68f);
+                    theme.BlurredOverlayColor = new Color(0.042f, 0.045f, 0.054f, 0.38f);
+                    theme.BackdropBlurStrength = 0.42f;
+                    theme.BackdropDesaturation = 0.62f;
+                    theme.PanelColor = new Color(0.118f, 0.118f, 0.128f, 0.985f);
+                    theme.SurfaceColor = new Color(0.168f, 0.170f, 0.184f, 1f);
+                    theme.InputColor = new Color(0.088f, 0.090f, 0.100f, 1f);
+                    theme.BorderColor = new Color(0.86f, 0.88f, 0.94f, 0.14f);
+                    theme.FocusBorderColor = new Color(0.92f, 0.94f, 0.98f, 0.46f);
+                    theme.PrimaryColor = new Color(0.95f, 0.95f, 0.97f, 1f);
+                    theme.SecondaryColor = new Color(0.156f, 0.158f, 0.170f, 1f);
+                    theme.AccentColor = new Color(0.95f, 0.95f, 0.97f, 1f);
                     theme.TextColor = new Color(0.898f, 0.882f, 0.894f, 1f);
                     theme.MutedTextColor = new Color(0.659f, 0.671f, 0.675f, 1f);
                     theme.SuccessColor = new Color(0.431f, 0.906f, 0.718f, 1f);

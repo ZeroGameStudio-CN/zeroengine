@@ -636,6 +636,25 @@ namespace ZeroEngine.Feedback.Tests.Editor
         {
             var config = new FeedbackUiConfiguration();
             Assert.That(config.BackdropMode, Is.EqualTo(FeedbackBackdropMode.BlurredScreen));
+
+            var theme = FeedbackUiTheme.CreatePreset(FeedbackThemePreset.Obsidian);
+            try
+            {
+                Assert.That(theme.BackdropBlurStrength, Is.InRange(0.35f, 0.50f));
+                Assert.That(theme.BackdropDesaturation, Is.InRange(0.50f, 0.75f));
+                FeedbackScreenshotService.ResolveBlurParameters(theme.BackdropBlurStrength, out int maxDim, out int radius, out int passes);
+                Assert.That(maxDim, Is.GreaterThanOrEqualTo(420));
+                Assert.That(radius, Is.EqualTo(2));
+                Assert.That(passes, Is.EqualTo(3));
+
+                FeedbackScreenshotService.ResolveBlurParameters(0f, out _, out int zeroRadius, out int zeroPasses);
+                Assert.That(zeroRadius, Is.EqualTo(0));
+                Assert.That(zeroPasses, Is.EqualTo(0));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(theme);
+            }
         }
 
         [Test]
@@ -660,8 +679,9 @@ namespace ZeroEngine.Feedback.Tests.Editor
                     maxDimension: 32,
                     radius: 3,
                     passes: 3,
-                    desaturate: 0.10f,
-                    cornerVignette: 0.24f,
+                    desaturate: 0.62f,
+                    cornerVignette: 0.46f,
+                    grainAmplitude: 0f,
                     makeNoLongerReadable: false);
 
                 Assert.That(blurred, Is.Not.Null);
@@ -729,6 +749,8 @@ namespace ZeroEngine.Feedback.Tests.Editor
                 blurView.ApplyBackdropTexture(sample);
                 Assert.That(blurView.HasBlurredBackdrop, Is.True);
                 Assert.That(blurTint.color, Is.EqualTo(theme.BlurredOverlayColor));
+                Assert.That(blurView.transform.Find("SafeArea/PanelShadow"), Is.Not.Null);
+                Assert.That(blurView.transform.Find("SafeArea/Panel/TopHighlight"), Is.Not.Null);
                 UnityEngine.Object.DestroyImmediate(blurView.gameObject);
             }
             finally
