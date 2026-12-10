@@ -1,5 +1,6 @@
 """Offline portability contract; no real account, Steam call or production data."""
 import copy
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -365,6 +366,60 @@ class PortabilityTests(unittest.TestCase):
         self.assertIn('arena', history['cleared'])
         self.assertEqual(1, history['findingCount'])
         self.assertEqual('synthetic_anomaly', history['findings'][0]['code'])
+
+    def test_active_rolling_event_prune_advances_cursor_past_more_than_128_findings(self):
+        class ManyFindingsStageGame(StageGame):
+            def _apply_progress(self, db, row, body, policy):
+                cleared, state, score, policy, assessment = super()._apply_progress(db, row, body, policy)
+                if body['sequence'] <= 150:
+                    assessment = {'findings': [{'code': 'synthetic_anomaly', 'sequence': body['sequence']}]}
+                return cleared, state, score, policy, assessment
+
+        config = {'enabled': True, 'profiles': [{
+            'board': 'SeasonOne', 'targetBoard': 'pruned.findings', 'boardId': 15,
+            'mode': 'stages', 'pointsPerStage': 10,
+            'maxAgeSeconds': 3600,
+            'maxActiveRetainedEvents': 32,
+            'publish': True,
+            'builds': ['one'], 'rules': ['stage-v1'], 'content': ['map-v1'], 'rooms': {'arena': True},
+        }]}
+        service = ManyFindingsStageGame(
+            str(Path(self.temp.name) / 'pruned-many-findings.sqlite3'),
+            b'isolated-other-game-signing-key-32-bytes',
+            config,
+            self.sink,
+            lambda: self.clock,
+            authenticator=lambda ticket: 'mobile:fixture-player',
+        )
+        receipt = service.start(self.request())
+        cur = receipt
+        # 144 rooms = 288 events: seq 1..150 carry findings (> 128 batch limit), seq 151..288 are clean.
+        for batch_idx in range(36):
+            evs = []
+            for k in range(4):
+                room_idx = batch_idx * 4 + k + 1
+                evs.append({'kind': 'enter', 'roomIndex': room_idx, 'room': 'arena', 'battleMs': room_idx * 10})
+                evs.append({'kind': 'clear', 'roomIndex': room_idx, 'room': 'arena', 'battleMs': room_idx * 10})
+            self.clock += 1
+            res = service.batch(receipt['runId'], receipt['token'], {
+                'sequence': cur['sequence'] + 1, 'nonce': cur['nonce'], 'events': evs,
+            })
+            cur = dict(res, token=receipt['token'])
+
+        with service.ledger.snapshot() as db:
+            seqs = [r[0] for r in db.execute('SELECT sequence FROM events WHERE run_id=? ORDER BY sequence', (receipt['runId'],))]
+            stored_policy = json.loads(db.execute('SELECT policy FROM runs WHERE id=?', (receipt['runId'],)).fetchone()[0])
+            history = service._history(db, receipt['runId'])
+
+        # All 150 findings remain preserved, clean rows 151..256 are pruned, and tail 257..288 stays retained.
+        self.assertIn(0, seqs)
+        self.assertEqual(list(range(1, 151)), [s for s in seqs if 1 <= s <= 150])
+        self.assertEqual([], [s for s in seqs if 151 <= s <= 256])
+        self.assertEqual(list(range(257, 289)), [s for s in seqs if s > 256])
+        self.assertEqual(256, stored_policy.get('_prunedThroughSeq'))
+        self.assertIn('arena', history['cleared'])
+        self.assertEqual(150, history['findingCount'])
+        self.assertEqual(128, len(history['findings']))
 
 
 if __name__ == '__main__':

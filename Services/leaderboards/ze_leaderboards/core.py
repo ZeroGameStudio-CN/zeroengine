@@ -339,15 +339,23 @@ class RunService:
         if type(retain) is not int or retain < 32 or sequence <= retain or sequence % 32 != 0:
             return
         cutoff = sequence - retain
+        cursor = policy.get("_prunedThroughSeq")
+        if type(cursor) is not int or cursor < 0:
+            cursor = 0
+        if cursor >= cutoff:
+            return
         candidates = db.execute(
-            "SELECT sequence,response FROM events WHERE run_id=? AND sequence>0 AND sequence<=? ORDER BY sequence LIMIT 128",
-            (run_id, cutoff),
+            "SELECT sequence,response FROM events WHERE run_id=? AND sequence>? AND sequence<=? ORDER BY sequence LIMIT 128",
+            (run_id, cursor, cutoff),
         ).fetchall()
         if not candidates:
+            policy["_prunedThroughSeq"] = cutoff
             return
         cleared = set(policy.get("_prunedCleared") or ())
         pruned_any = False
+        last_scanned = cursor
         for seq, raw in candidates:
+            last_scanned = seq
             envelope = json.loads(raw)
             if envelope.get("assessment", {}).get("findings"):
                 continue
@@ -358,6 +366,7 @@ class RunService:
             pruned_any = True
         if pruned_any and cleared:
             policy["_prunedCleared"] = sorted(cleared)
+        policy["_prunedThroughSeq"] = cutoff if len(candidates) < 128 else last_scanned
 
     @staticmethod
     def _history(db, run_id):
