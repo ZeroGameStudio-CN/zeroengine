@@ -4395,13 +4395,33 @@ export default {
             "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d58a8328-6443466fc9af/"
+        },
+        "0.2.1": {
+          "asset": "com.zerogamestudio.zeroengine.asset-budget-0.2.1.tgz",
+          "bytes": 24958,
+          "sha256": "52a6f11df9c9fc4ec3358f6284b28a15904c679111816276427740eee98dc01b",
+          "sha512": "sha512-wNzIZrMjPsESRw96yrpbo/HkNHSFY1slqhP/FUJukflxUI5qZPAign/t3z+VDCHTuk9qKaetjEcqkaJlbhfwcA==",
+          "sourceCommit": "363807bbd37fef6202bf14823907f1b738865ef8",
+          "sourceTree": "06fe2088b7adb6804659a28aecfdb79763959b01",
+          "matchedSourceFiles": 23,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d58a8328-6443466fc9af/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-363807bb-3315159d4463/",
       "metadataAsset": "com.zerogamestudio.zeroengine.asset-budget-registry.json",
       "tags": {
-        "latest": "0.2.0"
+        "latest": "0.2.1"
       },
       "summary": {
         "displayName": "ZeroEngine Asset Budget",
@@ -4444,5 +4464,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-10T13:54:58Z"
+  "updatedAt": "2026-12-10T13:59:44Z"
 };
