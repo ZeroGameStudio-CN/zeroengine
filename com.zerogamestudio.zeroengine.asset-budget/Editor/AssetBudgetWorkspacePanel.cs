@@ -110,7 +110,7 @@ namespace ZeroEngine.AssetBudget
             }
 
             EditorGUILayout.Space(6);
-            string[] tabs = { "全部", "RGBA32", "Readable贴图", "2D Mip", "网格", "长音效", "大字体" };
+            string[] tabs = { "全部", "RGBA32", "Readable贴图", "2D Mip", "网格", "长音效", "大字体", "死自发光", "URP变体", "DX12", "IL2CPP", "动态TMP" };
             _categoryFilter = GUILayout.Toolbar(_categoryFilter + 1, tabs) - 1;
 
             _scroll = EditorGUILayout.BeginScrollView(_scroll);

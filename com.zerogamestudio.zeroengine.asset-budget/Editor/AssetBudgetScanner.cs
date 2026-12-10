@@ -4,12 +4,19 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace ZeroEngine.AssetBudget
 {
     public static class AssetBudgetScanner
     {
+        private const string UrpLitShaderName = "Universal Render Pipeline/Lit";
+        private const string ProjectSettingsAssetPath = "ProjectSettings/ProjectSettings.asset";
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+        private static readonly int EmissionMapId = Shader.PropertyToID("_EmissionMap");
+
         public static AssetBudgetReport Scan(AssetBudgetProfile profile)
         {
             if (profile == null)
@@ -25,13 +32,22 @@ namespace ZeroEngine.AssetBudget
                 .Where(r => !string.IsNullOrWhiteSpace(r) && AssetDatabase.IsValidFolder(r))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            if (roots.Length == 0)
-                return report;
 
-            ScanTextures(profile, roots, report);
-            ScanMeshes(profile, roots, report);
-            ScanAudio(profile, roots, report);
-            ScanFonts(profile, roots, report);
+            if (roots.Length > 0)
+            {
+                ScanTextures(profile, roots, report);
+                ScanMeshes(profile, roots, report);
+                ScanAudio(profile, roots, report);
+                ScanFonts(profile, roots, report);
+                ScanTmpDynamicFonts(profile, roots, report);
+                if (profile.flagDeadUrpLitEmission)
+                    ScanMaterials(profile, roots, report);
+                if (profile.flagUrpUnusedTerrainHoles || profile.flagUrpReflectionProbeFeatures)
+                    ScanUrpPipelineAssets(profile, roots, report);
+            }
+
+            if (profile.flagRedundantWindowsDx12 || profile.flagIl2CppNotOptimizeSize)
+                ScanBuildSettings(profile, report);
 
             foreach (var f in report.findings)
             {
@@ -280,7 +296,174 @@ namespace ZeroEngine.AssetBudget
                         autoFixSafe = false,
                         estDiskSavedBytes = bytes / 2L,
                         detail = $"{bytes / 1048576.0:F2} MiB 字体二进制",
-                        recommendedAction = "按项目文本与安全字集做 retain_gids=True 子集化",
+                        recommendedAction = "使用静态字集图集（并清理源字体依赖）或按项目文本与安全字集做 retain_gids=True 子集化",
+                    });
+                }
+            }
+        }
+
+        private static void ScanTmpDynamicFonts(AssetBudgetProfile profile, string[] roots, AssetBudgetReport report)
+        {
+            if (profile.maxDynamicTmpFontAssetBytes <= 0)
+                return;
+
+            string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            foreach (string guid in AssetDatabase.FindAssets("t:TMP_FontAsset", roots))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase) || IsExcluded(profile, path))
+                    continue;
+                string full = Path.GetFullPath(Path.Combine(projectRoot, path));
+                if (!File.Exists(full))
+                    continue;
+                long bytes = new FileInfo(full).Length;
+                if (bytes <= profile.maxDynamicTmpFontAssetBytes)
+                    continue;
+
+                var asset = AssetDatabase.LoadMainAssetAtPath(path);
+                if (asset == null)
+                    continue;
+                using var so = new SerializedObject(asset);
+                var popMode = so.FindProperty("m_AtlasPopulationMode");
+                if (popMode == null || popMode.intValue != 1) // 1 == AtlasPopulationMode.Dynamic
+                    continue;
+
+                report.findings.Add(new AssetBudgetFinding
+                {
+                    assetPath = path,
+                    category = BudgetCategory.TmpDynamicFontDiskBudget,
+                    severity = BudgetSeverity.Warning,
+                    autoFixSafe = false,
+                    estDiskSavedBytes = Math.Max(0L, bytes - (1024L * 1024L)),
+                    detail = $"动态 TMP 字体资产体积 {bytes / 1048576.0:F2} MiB 超过预算 {profile.maxDynamicTmpFontAssetBytes / 1048576.0:F2} MiB",
+                    recommendedAction = "使用 ClearFontAssetData(true) + PruneUnusedAtlasTextures 清理动态缓存并控制页尺寸为 1024x1024",
+                });
+            }
+        }
+
+        private static void ScanMaterials(AssetBudgetProfile profile, string[] roots, AssetBudgetReport report)
+        {
+            foreach (string guid in AssetDatabase.FindAssets("t:Material", roots))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase) || IsExcluded(profile, path))
+                    continue;
+                var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (mat == null || mat.shader == null)
+                    continue;
+                report.scannedMaterials++;
+
+                if (!string.Equals(mat.shader.name, UrpLitShaderName, StringComparison.Ordinal))
+                    continue;
+                if (!mat.IsKeywordEnabled("_EMISSION"))
+                    continue;
+
+                Texture emissionMap = mat.HasProperty(EmissionMapId) ? mat.GetTexture(EmissionMapId) : null;
+                Color emissionColor = mat.HasProperty(EmissionColorId) ? mat.GetColor(EmissionColorId) : Color.black;
+                if (emissionMap != null || emissionColor.maxColorComponent > 0.0001f)
+                    continue;
+
+                report.findings.Add(new AssetBudgetFinding
+                {
+                    assetPath = path,
+                    category = BudgetCategory.MaterialDeadEmission,
+                    severity = BudgetSeverity.Warning,
+                    autoFixSafe = true,
+                    estDiskSavedBytes = 4L * 1024L,
+                    detail = $"URP/Lit 启用死 _EMISSION 关键词（黑色自发光且无 EmissionMap，giFlags={mat.globalIlluminationFlags}）",
+                    recommendedAction = "禁用 _EMISSION 并同步设置 globalIlluminationFlags = EmissiveIsBlack (m_LightmapFlags=4)",
+                });
+            }
+        }
+
+        private static void ScanUrpPipelineAssets(AssetBudgetProfile profile, string[] roots, AssetBudgetReport report)
+        {
+            bool hasTerrainData = profile.flagUrpUnusedTerrainHoles &&
+                                  AssetDatabase.FindAssets("t:TerrainData").Length > 0;
+
+            foreach (string guid in AssetDatabase.FindAssets("t:RenderPipelineAsset", roots))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase) || IsExcluded(profile, path))
+                    continue;
+                var asset = AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(path);
+                if (asset == null)
+                    continue;
+                report.scannedPipelineAssets++;
+
+                using var so = new SerializedObject(asset);
+                var issues = new List<string>();
+                if (profile.flagUrpUnusedTerrainHoles && !hasTerrainData)
+                {
+                    var terrainHoles = so.FindProperty("m_SupportsTerrainHoles");
+                    if (terrainHoles != null && terrainHoles.boolValue)
+                        issues.Add("m_SupportsTerrainHoles=1");
+                }
+
+                if (profile.flagUrpReflectionProbeFeatures)
+                {
+                    var probeBlend = so.FindProperty("m_ReflectionProbeBlending");
+                    if (probeBlend != null && probeBlend.boolValue)
+                        issues.Add("m_ReflectionProbeBlending=1");
+                    var probeBox = so.FindProperty("m_ReflectionProbeBoxProjection");
+                    if (probeBox != null && probeBox.boolValue)
+                        issues.Add("m_ReflectionProbeBoxProjection=1");
+                }
+
+                if (issues.Count > 0)
+                {
+                    report.findings.Add(new AssetBudgetFinding
+                    {
+                        assetPath = path,
+                        category = BudgetCategory.UrpUnusedPipelineFeatures,
+                        severity = BudgetSeverity.Warning,
+                        autoFixSafe = true,
+                        estDiskSavedBytes = 2L * 1024L * 1024L,
+                        detail = "URP 管线启用冗余变体开关：" + string.Join(", ", issues),
+                        recommendedAction = "关闭未使用的 TerrainHoles / ReflectionProbeBlending / ReflectionProbeBoxProjection 以削减 URP/Lit 变体",
+                    });
+                }
+            }
+        }
+
+        private static void ScanBuildSettings(AssetBudgetProfile profile, AssetBudgetReport report)
+        {
+            if (profile.flagRedundantWindowsDx12)
+            {
+                bool autoApi = PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64);
+                var apis = PlayerSettings.GetGraphicsAPIs(BuildTarget.StandaloneWindows64) ?? Array.Empty<GraphicsDeviceType>();
+                bool hasDx11 = Array.IndexOf(apis, GraphicsDeviceType.Direct3D11) >= 0;
+                bool hasDx12 = Array.IndexOf(apis, GraphicsDeviceType.Direct3D12) >= 0;
+                if (autoApi || (hasDx11 && hasDx12))
+                {
+                    report.findings.Add(new AssetBudgetFinding
+                    {
+                        assetPath = ProjectSettingsAssetPath,
+                        category = BudgetCategory.BuildGraphicsApiRedundantDx12,
+                        severity = BudgetSeverity.Warning,
+                        autoFixSafe = true,
+                        estDiskSavedBytes = 24L * 1024L * 1024L,
+                        estCpuRamSavedBytes = 20L * 1024L * 1024L,
+                        detail = $"Windows Standalone Graphics APIs 包含冗余 DX12（auto={autoApi}, apis={string.Join(",", apis)}）",
+                        recommendedAction = "Windows Standalone 仅保留 Direct3D11（裁减 DX12 Shader 字节码与 D3D12Core.dll，构建编译近乎提速一倍）",
+                    });
+                }
+            }
+
+            if (profile.flagIl2CppNotOptimizeSize)
+            {
+                var codeGen = PlayerSettings.GetIl2CppCodeGeneration(NamedBuildTarget.Standalone);
+                if (codeGen != Il2CppCodeGeneration.OptimizeSize)
+                {
+                    report.findings.Add(new AssetBudgetFinding
+                    {
+                        assetPath = ProjectSettingsAssetPath,
+                        category = BudgetCategory.BuildIl2CppNotOptimizeSize,
+                        severity = BudgetSeverity.Warning,
+                        autoFixSafe = true,
+                        estDiskSavedBytes = 12L * 1024L * 1024L,
+                        detail = $"Standalone IL2CPP CodeGeneration={codeGen}（非 OptimizeSize）",
+                        recommendedAction = "将 Standalone IL2CPP Code Generation 切换为 OptimizeSize 减小 GameAssembly.dll 体积",
                     });
                 }
             }

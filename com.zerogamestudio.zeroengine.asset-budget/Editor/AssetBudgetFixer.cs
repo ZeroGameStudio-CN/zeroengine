@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace ZeroEngine.AssetBudget
 {
@@ -17,6 +19,10 @@ namespace ZeroEngine.AssetBudget
             var texBc7Fixes = new List<string>();
             var texMipFixes = new List<string>();
             var audioFixes = new List<string>();
+            var materialFixes = new List<string>();
+            var urpPipelineFixes = new List<AssetBudgetFinding>();
+            bool fixDx12 = false;
+            bool fixIl2CppSize = false;
 
             foreach (var f in findings)
             {
@@ -35,6 +41,18 @@ namespace ZeroEngine.AssetBudget
                         break;
                     case BudgetCategory.MeshReadableOrUncompressed:
                         meshFixes.Add(f.assetPath);
+                        break;
+                    case BudgetCategory.MaterialDeadEmission:
+                        materialFixes.Add(f.assetPath);
+                        break;
+                    case BudgetCategory.UrpUnusedPipelineFeatures:
+                        urpPipelineFixes.Add(f);
+                        break;
+                    case BudgetCategory.BuildGraphicsApiRedundantDx12:
+                        fixDx12 = true;
+                        break;
+                    case BudgetCategory.BuildIl2CppNotOptimizeSize:
+                        fixIl2CppSize = true;
                         break;
                 }
             }
@@ -142,7 +160,7 @@ namespace ZeroEngine.AssetBudget
                 var mesh = AssetDatabase.LoadAssetAtPath<Mesh>(path);
                 if (!mesh || mesh.vertexCount <= 0 || mesh.bounds.size.magnitude > 100f)
                     continue;
-                var so = new SerializedObject(mesh);
+                using var so = new SerializedObject(mesh);
                 var propComp = so.FindProperty("m_MeshCompression");
                 if (propComp != null && propComp.intValue < 2)
                 {
@@ -151,6 +169,80 @@ namespace ZeroEngine.AssetBudget
                     EditorUtility.SetDirty(mesh);
                     applied++;
                 }
+            }
+
+            foreach (string path in materialFixes)
+            {
+                var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (mat == null || mat.shader == null ||
+                    !string.Equals(mat.shader.name, "Universal Render Pipeline/Lit", StringComparison.Ordinal))
+                    continue;
+                if (!mat.IsKeywordEnabled("_EMISSION"))
+                    continue;
+                if (mat.HasProperty("_EmissionMap") && mat.GetTexture("_EmissionMap") != null)
+                    continue;
+                if (mat.HasProperty("_EmissionColor") && mat.GetColor("_EmissionColor").maxColorComponent > 0.0001f)
+                    continue;
+
+                mat.DisableKeyword("_EMISSION");
+                mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack;
+                EditorUtility.SetDirty(mat);
+                applied++;
+            }
+
+            foreach (var finding in urpPipelineFixes)
+            {
+                var asset = AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(finding.assetPath);
+                if (asset == null)
+                    continue;
+                using var so = new SerializedObject(asset);
+                bool changed = false;
+                if (finding.detail != null && finding.detail.Contains("m_SupportsTerrainHoles=1", StringComparison.Ordinal))
+                {
+                    var prop = so.FindProperty("m_SupportsTerrainHoles");
+                    if (prop != null && prop.boolValue)
+                    {
+                        prop.boolValue = false;
+                        changed = true;
+                    }
+                }
+                if (finding.detail != null && finding.detail.Contains("m_ReflectionProbeBlending=1", StringComparison.Ordinal))
+                {
+                    var prop = so.FindProperty("m_ReflectionProbeBlending");
+                    if (prop != null && prop.boolValue)
+                    {
+                        prop.boolValue = false;
+                        changed = true;
+                    }
+                }
+                if (finding.detail != null && finding.detail.Contains("m_ReflectionProbeBoxProjection=1", StringComparison.Ordinal))
+                {
+                    var prop = so.FindProperty("m_ReflectionProbeBoxProjection");
+                    if (prop != null && prop.boolValue)
+                    {
+                        prop.boolValue = false;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(asset);
+                    applied++;
+                }
+            }
+
+            if (fixDx12)
+            {
+                PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+                PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D11 });
+                applied++;
+            }
+
+            if (fixIl2CppSize)
+            {
+                PlayerSettings.SetIl2CppCodeGeneration(NamedBuildTarget.Standalone, Il2CppCodeGeneration.OptimizeSize);
+                applied++;
             }
 
             if (applied > 0)

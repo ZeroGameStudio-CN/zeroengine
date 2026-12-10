@@ -19,6 +19,11 @@ namespace ZeroEngine.AssetBudget
         MeshReadableOrUncompressed = 3,
         AudioLongDecompressOnLoad = 4,
         FontLargeCollection = 5,
+        MaterialDeadEmission = 6,
+        UrpUnusedPipelineFeatures = 7,
+        BuildGraphicsApiRedundantDx12 = 8,
+        BuildIl2CppNotOptimizeSize = 9,
+        TmpDynamicFontDiskBudget = 10,
     }
 
     [CreateAssetMenu(menuName = "ZeroEngine/Asset Budget/Asset Budget Profile", fileName = "AssetBudgetProfile")]
@@ -56,6 +61,22 @@ namespace ZeroEngine.AssetBudget
         [Header("Fonts")]
         [Tooltip("Flag raw .ttc/.otf/.ttf font binaries larger than this byte threshold for localization subsetting.")]
         public long maxFontBinaryBytes = 8L * 1024L * 1024L;
+        [Tooltip("Flag dynamic TMP_FontAsset files exceeding this disk size budget (bytes).")]
+        public long maxDynamicTmpFontAssetBytes = 4L * 1024L * 1024L;
+
+        [Header("Materials & Shaders")]
+        [Tooltip("Flag URP/Lit materials with dead black _EMISSION keyword or missing EmissiveIsBlack lightmap flag.")]
+        public bool flagDeadUrpLitEmission = true;
+
+        [Header("URP & Player Build Settings")]
+        [Tooltip("Flag URP pipeline assets that enable TerrainHoles when no TerrainData exists in the project.")]
+        public bool flagUrpUnusedTerrainHoles = false;
+        [Tooltip("Flag URP pipeline assets that enable ReflectionProbeBlending or ReflectionProbeBoxProjection.")]
+        public bool flagUrpReflectionProbeFeatures = false;
+        [Tooltip("Flag Windows Standalone builds that include Direct3D12 alongside Direct3D11.")]
+        public bool flagRedundantWindowsDx12 = false;
+        [Tooltip("Flag Standalone IL2CPP builds that do not use OptimizeSize code generation.")]
+        public bool flagIl2CppNotOptimizeSize = false;
     }
 
     [Serializable]
@@ -81,6 +102,8 @@ namespace ZeroEngine.AssetBudget
         public int scannedMeshes;
         public int scannedAudioClips;
         public int scannedFonts;
+        public int scannedMaterials;
+        public int scannedPipelineAssets;
         public long totalEstVramSavedBytes;
         public long totalEstCpuRamSavedBytes;
         public long totalEstDiskSavedBytes;

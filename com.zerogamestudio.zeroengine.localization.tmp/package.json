@@ -1,0 +1,30 @@
+{
+  "name": "com.zerogamestudio.zeroengine.localization.tmp",
+  "version": "0.1.0",
+  "displayName": "ZeroEngine Localization TMP",
+  "description": "Locale-aware TextMesh Pro font routing, shutdown safety, static/dynamic atlas generation, glyph coverage validation, and release font budget governance for ZeroEngine.",
+  "unity": "6000.6",
+  "unityRelease": "0f1",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.localization": "2.1.0",
+    "com.unity.ugui": "1.0.0",
+    "com.unity.modules.ui": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "localization",
+    "tmp",
+    "textmeshpro",
+    "fonts",
+    "i18n"
+  ],
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.localization.tmp"
+  }
+}

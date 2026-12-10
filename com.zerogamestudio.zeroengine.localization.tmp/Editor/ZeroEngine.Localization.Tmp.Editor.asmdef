@@ -1,0 +1,21 @@
+{
+    "name": "ZeroEngine.Localization.Tmp.Editor",
+    "rootNamespace": "ZeroEngine.Localization.Tmp.Editor",
+    "references": [
+        "ZeroEngine.Localization",
+        "ZeroEngine.Localization.Tmp",
+        "Unity.TextMeshPro",
+        "Unity.ugui"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

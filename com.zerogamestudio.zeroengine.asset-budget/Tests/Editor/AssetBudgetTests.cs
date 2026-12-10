@@ -116,6 +116,58 @@ namespace ZeroEngine.AssetBudget.Tests
             Assert.That(json, Does.Contain("\"schemaVersion\": 2"));
         }
 
+        [Test]
+        public void ScannerAndFixer_DetectsAndClearsDeadUrpLitEmissionWhenShaderAvailable()
+        {
+            var urpLit = Shader.Find("Universal Render Pipeline/Lit");
+            if (urpLit == null)
+            {
+                Assert.Pass("URP/Lit shader is not installed in this test host.");
+                return;
+            }
+
+            string deadPath = $"{_tempFolder}/dead_emission.mat";
+            string livePath = $"{_tempFolder}/live_emission.mat";
+            var deadMat = new Material(urpLit);
+            deadMat.EnableKeyword("_EMISSION");
+            deadMat.SetColor("_EmissionColor", Color.black);
+            deadMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+            AssetDatabase.CreateAsset(deadMat, deadPath);
+
+            var liveMat = new Material(urpLit);
+            liveMat.EnableKeyword("_EMISSION");
+            liveMat.SetColor("_EmissionColor", Color.white);
+            AssetDatabase.CreateAsset(liveMat, livePath);
+            AssetDatabase.SaveAssets();
+
+            var profile = ScriptableObject.CreateInstance<AssetBudgetProfile>();
+            try
+            {
+                profile.name = "MaterialTestProfile";
+                profile.includeRoots = new List<string> { _tempFolder };
+                profile.excludePathContains = new List<string>();
+                profile.flagDeadUrpLitEmission = true;
+
+                AssetBudgetReport before = AssetBudgetScanner.Scan(profile);
+                Assert.That(before.findings.Any(f => f.assetPath == deadPath && f.category == BudgetCategory.MaterialDeadEmission && f.autoFixSafe), Is.True);
+                Assert.That(before.findings.Any(f => f.assetPath == livePath && f.category == BudgetCategory.MaterialDeadEmission), Is.False);
+
+                int applied = AssetBudgetFixer.ApplySafeFixes(before.findings);
+                Assert.That(applied, Is.EqualTo(1));
+
+                var fixedMat = AssetDatabase.LoadAssetAtPath<Material>(deadPath);
+                Assert.That(fixedMat.IsKeywordEnabled("_EMISSION"), Is.False);
+                Assert.That(fixedMat.globalIlluminationFlags, Is.EqualTo(MaterialGlobalIlluminationFlags.EmissiveIsBlack));
+
+                AssetBudgetReport after = AssetBudgetScanner.Scan(profile);
+                Assert.That(after.findings.Any(f => f.category == BudgetCategory.MaterialDeadEmission), Is.False);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(profile);
+            }
+        }
+
         private string WriteTempPng(string fileName, int width, int height)
         {
             string assetPath = $"{_tempFolder}/{fileName}";
