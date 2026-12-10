@@ -81,3 +81,35 @@
 - Fields:
   - `Message` (`System.String`, default `""`): Log message emitted when the effect runs.
   - `Target` (`ZeroEngine.TCE.TceTargetMode`, default `FromTrigger`): Target actor selection used by the effect.
+
+### Lock Current Stat
+
+- Component ID: `zeroengine.tce.effect.lock_stat_current`
+- Data type: `ZeroEngine.TCE.LockStatCurrentEffectData`
+- Runtime type: `ZeroEngine.TCE.LockStatCurrentEffect`
+- Summary: Locks a current value for the lifetime of the effect.
+- Description: Decrease Only blocks ordinary increases and caps explicit restoration. AllowZero applies to fixed values.
+- Fields:
+  - `AllowZero` (`System.Boolean`, default `true`): Let a fixed stat reach zero when depleted.
+  - `Mode` (`ZeroEngine.TCE.TceStatCurrentLockMode`, default `Fixed`): Fixed value, upper bound, lower bound, or decrease only.
+  - `Stat` (`System.String`, default `null`): Host stat ID.
+  - `Target` (`ZeroEngine.TCE.TceTargetMode`, default `FromTrigger`): Target actor selection used by the effect.
+  - `Value` (`System.Single`, default `1`): Value used by the selected mode, limited by the effective maximum.
+
+### Redirect Stat Gain
+
+- Component ID: `zeroengine.tce.effect.redirect_stat_gain`
+- Data type: `ZeroEngine.TCE.RedirectStatGainEffectData`
+- Runtime type: `ZeroEngine.TCE.RedirectStatGainEffect`
+- Summary: Redirects selected current changes and maximum modifiers.
+- Description: Converted changes are terminal. Maximum changes follow their original modifier sources.
+- Fields:
+  - `Channel` (`ZeroEngine.TCE.TceStatGainChannel`, default `Current`): Select current value, maximum value, or both using the same multiplier.
+  - `CurrentDirection` (`ZeroEngine.TCE.TceStatTransferDirection`, default `Increase`): Transfer current increases, decreases, or both.
+  - `CurrentGainFilter` (`ZeroEngine.TCE.TceStatCurrentGainFilter`, default `AllWrites`): Include explicit restoration or transfer only ordinary current deltas.
+  - `From` (`System.String`, default `null`): Source stat ID.
+  - `IncludeExistingMaximumModifiers` (`System.Boolean`, default `false`): Include modifiers already present when this effect starts.
+  - `MaximumDirection` (`ZeroEngine.TCE.TceStatTransferDirection`, default `Increase`): Transfer maximum increases, decreases, or both.
+  - `Ratio` (`System.Single`, default `1`): Positive conversion multiplier.
+  - `Target` (`ZeroEngine.TCE.TceTargetMode`, default `FromTrigger`): Target actor selection used by the effect.
+  - `To` (`System.String`, default `null`): Destination stat ID.

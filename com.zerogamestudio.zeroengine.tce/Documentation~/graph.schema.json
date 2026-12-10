@@ -34,7 +34,9 @@
       "type": "array",
       "items": {
         "oneOf": [
-          { "$ref": "#/$defs/zeroengine_tce_effect_debug_log" }
+          { "$ref": "#/$defs/zeroengine_tce_effect_debug_log" },
+          { "$ref": "#/$defs/zeroengine_tce_effect_lock_stat_current" },
+          { "$ref": "#/$defs/zeroengine_tce_effect_redirect_stat_gain" }
         ]
       }
     }
@@ -147,6 +149,48 @@
           "properties": {
             "Message": { "description": "Log message emitted when the effect runs.", "type": "string" },
             "Target": { "description": "Target actor selection used by the effect.", "type": "string", "enum": ["FromTrigger", "Self", "Source"] }
+          }
+        }
+      }
+    },
+    "zeroengine_tce_effect_lock_stat_current": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["componentId", "fields"],
+      "properties": {
+        "componentId": { "const": "zeroengine.tce.effect.lock_stat_current" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "AllowZero": { "description": "Let a fixed stat reach zero when depleted.", "type": "boolean" },
+            "Mode": { "description": "Fixed value, upper bound, lower bound, or decrease only.", "type": "string", "enum": ["Fixed", "UpperBound", "LowerBound", "DecreaseOnly"] },
+            "Stat": { "description": "Host stat ID.", "type": "string" },
+            "Target": { "description": "Target actor selection used by the effect.", "type": "string", "enum": ["FromTrigger", "Self", "Source"] },
+            "Value": { "description": "Value used by the selected mode, limited by the effective maximum.", "type": "number" }
+          }
+        }
+      }
+    },
+    "zeroengine_tce_effect_redirect_stat_gain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["componentId", "fields"],
+      "properties": {
+        "componentId": { "const": "zeroengine.tce.effect.redirect_stat_gain" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "Channel": { "description": "Select current value, maximum value, or both using the same multiplier.", "type": "string", "enum": ["Current", "Maximum", "Both"] },
+            "CurrentDirection": { "description": "Transfer current increases, decreases, or both.", "type": "string", "enum": ["Increase", "Decrease", "Both"] },
+            "CurrentGainFilter": { "description": "Include explicit restoration or transfer only ordinary current deltas.", "type": "string", "enum": ["AllWrites", "DeltaOnly"] },
+            "From": { "description": "Source stat ID.", "type": "string" },
+            "IncludeExistingMaximumModifiers": { "description": "Include modifiers already present when this effect starts.", "type": "boolean" },
+            "MaximumDirection": { "description": "Transfer maximum increases, decreases, or both.", "type": "string", "enum": ["Increase", "Decrease", "Both"] },
+            "Ratio": { "description": "Positive conversion multiplier.", "type": "number" },
+            "Target": { "description": "Target actor selection used by the effect.", "type": "string", "enum": ["FromTrigger", "Self", "Source"] },
+            "To": { "description": "Destination stat ID.", "type": "string" }
           }
         }
       }

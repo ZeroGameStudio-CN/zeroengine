@@ -44,7 +44,7 @@ namespace ZeroEngine.Render.Urp
         private sealed class RimPass : ScriptableRenderPass
         {
             private readonly List<SpriteRimDraw> draws = new();
-            private readonly List<SpriteRimNativeSource> nativeSources = new();
+            private readonly SpriteRimLightFrame nativeSources = new();
             private readonly Plane[] planes = new Plane[6];
             private static readonly int SceneColorId = Shader.PropertyToID("_RimEnhanceSceneColor");
             private static readonly int SceneScaleId = Shader.PropertyToID("_RimEnhanceSceneScaleBias");
@@ -58,41 +58,10 @@ namespace ZeroEngine.Render.Urp
             }
             internal bool Prepare(ScriptableRenderer renderer, Camera camera, LightData lightData)
             {
-                nativeSources.Clear();
-                NativeArray<VisibleLight> lights = lightData.visibleLights;
-                bool useShadowIndices = HasPackedShadowIndices(renderer);
-                for (int i = 0; i < lights.Length; i++)
-                {
-                    var light = lights[i].light;
-                    if (!light || !light.isActiveAndEnabled || !float.IsFinite(light.intensity) || light.intensity <= 0 ||
-                        (light.type != LightType.Point && light.type != LightType.Spot)) continue;
-                    if (!light.TryGetComponent<SpriteRimLightSource>(out var source) || !source.isActiveAndEnabled) continue;
-                    // URP packs forward shadow parameters in visible-light order, skipping the main light.
-                    int index = i - (lightData.mainLightIndex >= 0 && i > lightData.mainLightIndex ? 1 : 0);
-                    int shadowIndex = useShadowIndices && i != lightData.mainLightIndex &&
-                        index < lightData.additionalLightsCount && light.shadows != LightShadows.None && light.shadowStrength > 0
-                        ? index : -1;
-                    nativeSources.Add(new SpriteRimNativeSource(light, source, shadowIndex));
-                }
+                nativeSources.Prepare(renderer, lightData);
                 GeometryUtility.CalculateFrustumPlanes(camera, planes);
-                SpriteRimRegistry.Collect(camera, planes, nativeSources, draws);
+                SpriteRimRegistry.Collect(camera, planes, nativeSources.Sources, draws);
                 return draws.Count > 0;
-            }
-
-            private static bool HasPackedShadowIndices(ScriptableRenderer renderer)
-            {
-                var asset = UniversalRenderPipeline.asset;
-                if (!asset || !asset.supportsAdditionalLightShadows) return false;
-                var renderers = asset.renderers;
-                var data = asset.rendererDataList;
-                for (int i = 0; i < renderers.Length && i < data.Length; i++)
-                {
-                    if (renderers[i] != renderer || data[i] is not UniversalRendererData universal) continue;
-                    // Deferred without transparent shadow receiving packs only shadow casters.
-                    return universal.renderingMode == RenderingMode.Forward ||
-                        universal.renderingMode == RenderingMode.ForwardPlus || universal.shadowTransparentReceive;
-                }
-                return false;
             }
 
             private sealed class PassData
@@ -152,7 +121,7 @@ namespace ZeroEngine.Render.Urp
             }
             internal void Dispose()
             {
-                nativeSources.Clear();
+                nativeSources.Sources.Clear();
                 draws.Clear();
             }
         }

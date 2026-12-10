@@ -2,6 +2,20 @@
 
 Reusable cinematic runtime contracts and validation for Timeline-backed authored performances.
 
+Version 2.3 adds explicit service-managed Timeline track bindings. Set
+`CinematicBindingRequirement.ManagedByProjectService` through the three-argument
+constructor when an integration owns a native track's binding. The track must
+still exist in the sequence and pass normal authoring validation. The service
+must bind it during `EnterCinematic`; playback checks the actual binding after
+Enter and before start commands or graph playback, and aborts/returns entered
+services if it is missing. Ordinary requirements keep registry binding behavior
+and existing serialized assets default to ordinary mode. The base package has no
+Cinemachine dependency.
+
+`CinematicBindingRegistry.TryResolve(PropertyName, out Object)` resolves native
+exposed-reference identity against stable registered names. `PropertyName.ToString()`
+is diagnostic text and is not a round-trip stable key.
+
 This package intentionally contains project-agnostic playback policy, sequence catalogs, binding resolution, watchdog timeout handling, and authoring validation. Downstream projects provide adapters for input, camera, lifecycle events, narrative commands, UI, save, battle, quest, and other business systems.
 
 ## Runtime Responsibilities
@@ -76,3 +90,15 @@ For MCP-based validation, confirm the selected Unity instance is the intended Ze
 `CinematicPerformanceTimingPattern` describes ordered contacts, typed actor/audio cues and light pulse envelopes independently of gameplay results. `Validate()` rejects invalid duration, ordering, cue identities and pulse bounds; overlapping light pulses use the strongest envelope value. Consumers retain their rule authority and apply playback speed externally.
 
 The serialized fields and numeric cue channels are stable for native Unity author assets. Product-specific rendering, accessibility settings, actor-light adapters and battle outcomes remain in consumer projects.
+
+## Position ownership (2.2.0 candidate)
+
+`CinematicPositionScope` borrows only world position. Its caller supplies the current owner/binding predicate; it does not depend on characters, turn scheduling, TCE, Buff, stats or equipment. `TrySetPosition` and `TryGetPosition` stop permanently after an observed placement, parent, activity or owner change. `TryRestore` supports Timeline sampling without closing the scope; `Dispose` restores only an owned placement and releases once.
+
+Keep the predicate side-effect-free. Revoke its binding generation when a subject is disabled or rebound, including a disable/re-enable between samples. Ordinary playback cancellation can still restore its own placement: retire ownership only for a real handoff. Rotation, scale and parenting are never restored by this scope. No GameObject, global registry or update loop is created.
+
+This is an additive API; existing Timeline assets, serialized IDs and playback contracts are unchanged. Remove the new callers before rolling back to 2.1.0. Package publication and consumer adoption are separate from local candidate verification.
+
+## Terminal callback reentry
+
+Completion, cancellation, skip and timeout finish one captured playback. Reentrant stop/timeout calls from its terminal commands or project-service exits return `None` and do not repeat cleanup. An interrupting play request made from that same terminal stack returns `AlreadyPlaying`; it cannot take over a Director that the old stack is still restoring. Start the next sequence after the terminal call has returned. Normal external interruption, later replay and failure results keep their existing contracts. This does not change cancellation during an initial Enter callback or add a request queue.

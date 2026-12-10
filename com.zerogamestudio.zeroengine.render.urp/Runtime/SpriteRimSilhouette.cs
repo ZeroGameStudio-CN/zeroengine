@@ -80,9 +80,9 @@ namespace ZeroEngine.Render.Urp
             return texture;
         }
 
-        public bool Update(int width)
+        public bool Update(int width, bool requireSourceDepth = true)
         {
-            if (!renderer || !renderer.enabled || renderer.forceRenderingOff || !renderer.gameObject.activeInHierarchy || !material || commands == null) return false;
+            if (!renderer || !renderer.enabled || (requireSourceDepth && renderer.forceRenderingOff) || !renderer.gameObject.activeInHierarchy || !material || commands == null) return false;
             sourceMaterials.Clear();
             eligibleSubmeshes.Clear();
             renderer.GetSharedMaterials(sourceMaterials);
@@ -92,7 +92,7 @@ namespace ZeroEngine.Render.Urp
             int meshSubmeshCount = renderer is SpriteRenderer ? 1 : filter && filter.sharedMesh ? filter.sharedMesh.subMeshCount : materials.Count;
             int submeshLimit = Mathf.Min(materials.Count, meshSubmeshCount);
             for (int i = 0; i < submeshLimit; i++)
-                if (IsDepthCompositeMaterial(materials[i])) eligibleSubmeshes.Add(i);
+                if (!requireSourceDepth || IsDepthCompositeMaterial(materials[i])) eligibleSubmeshes.Add(i);
             if (eligibleSubmeshes.Count == 0) return false;
             int primarySubmesh = eligibleSubmeshes[0];
             var firstTexture = GetSource(materials[primarySubmesh], primarySubmesh, out var firstSt);

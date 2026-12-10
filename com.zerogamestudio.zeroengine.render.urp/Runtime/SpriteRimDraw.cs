@@ -216,16 +216,20 @@ namespace ZeroEngine.Render.Urp
             return weights;
         }
 
-        internal bool Update(SpriteRimLightingProfile profile)
+        internal bool Update(SpriteRimLightingProfile profile, MaterialPropertyBlock projected = null)
         {
-            if (!Renderer || selectedCount == 0 || !shader || !shader.isSupported) return false;
+            if (!Renderer || selectedCount == 0 || (projected == null && (!shader || !shader.isSupported))) return false;
             int padding = Mathf.CeilToInt(Mathf.Max(profile.WeakDistance, profile.StrongDistance) + Mathf.Abs(profile.StrongScale));
-            if (!Silhouette.Update(Mathf.Max(1, padding)) || !Silhouette.SupportsDepthComposite) return false;
+            if (!Silhouette.Update(Mathf.Max(1, padding), requireSourceDepth: projected == null) ||
+                (projected == null && !Silhouette.SupportsDepthComposite)) return false;
             int count = Silhouette.EligibleSubmeshCount;
-            int changes = !hasUpload || Materials.Count != count ? -1 : 0;
-            while (Materials.Count < count) Materials.Add(new Material(shader) { hideFlags = HideFlags.HideAndDontSave });
-            while (Materials.Count > count)
-            { int i = Materials.Count - 1; CoreUtils.Destroy(Materials[i]); Materials.RemoveAt(i); }
+            int changes = !hasUpload || (projected == null && Materials.Count != count) ? -1 : 0;
+            if (projected == null)
+            {
+                while (Materials.Count < count) Materials.Add(new Material(shader) { hideFlags = HideFlags.HideAndDontSave });
+                while (Materials.Count > count)
+                { int i = Materials.Count - 1; CoreUtils.Destroy(Materials[i]); Materials.RemoveAt(i); }
+            }
             var axisX = ((Vector3)Silhouette.WorldToMask.GetRow(0)).normalized;
             var axisY = ((Vector3)Silhouette.WorldToMask.GetRow(1)).normalized;
             bool usePrimary = profile.ReferenceEdgeResponse && supportsPrimary;
@@ -270,6 +274,34 @@ namespace ZeroEngine.Render.Urp
                 1f / Mathf.Max(.001f, profile.ResponsePower));
             if (!uploadedWrap.Equals(wrap)) { uploadedWrap = wrap; changes |= 128; }
             float exposure = Mathf.Lerp(1, Mathf.Clamp(profile.MinimumExposure * weightedExposure / Mathf.Max(total, .000001f), .01f, 1), selected[0].Score);
+            var style = new Vector4(exposure, Mathf.Max(.01f, profile.MaximumLight), Mathf.Clamp01(profile.Strength),
+                (profile.GammaBlend && QualitySettings.activeColorSpace == ColorSpace.Linear ? 1 : 0) + (profile.LimitAddedHdr ? 2 : 0));
+            var edge = profile.EdgeTint; var inner = profile.InnerTint;
+            var edgeVector = new Vector4(edge.r, edge.g, edge.b, edge.a);
+            var innerVector = new Vector4(inner.r, inner.g, inner.b, inner.a);
+            if (projected != null)
+            {
+                projected.SetTexture("_RimRefMask", Silhouette.Texture);
+                projected.SetVector("_RimRefRow0", Silhouette.WorldToMask.GetRow(0));
+                projected.SetVector("_RimRefRow1", Silhouette.WorldToMask.GetRow(1));
+                projected.SetVector("_RimRefMaskInfo", Silhouette.Info);
+                projected.SetVector("_RimRefFrame", Silhouette.ReferenceFrame);
+                projected.SetVector("_RimRefStyle", style);
+                projected.SetVector("_RimRefEdgeTint", edgeVector);
+                projected.SetVector("_RimRefInnerTint", innerVector);
+                projected.SetInt(CountId, selectedCount);
+                projected.SetVector(WrapId, uploadedWrap);
+                projected.SetVectorArray(Rows0Id, rows0);
+                projected.SetVectorArray(Rows1Id, rows1);
+                projected.SetVectorArray(Rows2Id, rows2);
+                projected.SetVectorArray(ColorsId, colors);
+                projected.SetVectorArray(ShapesId, shapes);
+                projected.SetVectorArray(PowersId, powers);
+                projected.SetVectorArray(BandsId, bands);
+                projected.SetVectorArray(ShadowsId, shadows);
+                if (fallbackBoxes != null) projected.SetMatrixArray(FallbackBoxesId, fallbackBoxes);
+                return true;
+            }
             var center = Renderer.bounds.center;
             foreach (var material in Materials)
             {
@@ -288,11 +320,9 @@ namespace ZeroEngine.Render.Urp
                 material.SetVector("_RimRefRow1", Silhouette.WorldToMask.GetRow(1));
                 material.SetVector("_RimRefMaskInfo", Silhouette.Info); material.SetVector("_RimRefFrame", Silhouette.ReferenceFrame);
                 material.SetVector("_RimRefCenterWS", new Vector4(center.x, center.y, center.z, 0));
-                material.SetVector("_RimRefStyle", new Vector4(exposure, Mathf.Max(.01f, profile.MaximumLight), Mathf.Clamp01(profile.Strength),
-                    (profile.GammaBlend && QualitySettings.activeColorSpace == ColorSpace.Linear ? 1 : 0) + (profile.LimitAddedHdr ? 2 : 0)));
-                var edge = profile.EdgeTint; var inner = profile.InnerTint;
-                material.SetVector("_RimRefEdgeTint", new Vector4(edge.r, edge.g, edge.b, edge.a));
-                material.SetVector("_RimRefInnerTint", new Vector4(inner.r, inner.g, inner.b, inner.a));
+                material.SetVector("_RimRefStyle", style);
+                material.SetVector("_RimRefEdgeTint", edgeVector);
+                material.SetVector("_RimRefInnerTint", innerVector);
                 material.SetFloat("_RimReferenceEdgeResponse", profile.ReferenceEdgeResponse ? 1 : 0);
                 material.SetFloat("_RimEnhanceContourStrength", !profile.ReferenceEdgeResponse && float.IsFinite(profile.ContourStrength) ? Mathf.Clamp01(profile.ContourStrength) : 0);
                 if (changes == -1 || uploadedCount != selectedCount) material.SetInt(CountId, selectedCount);

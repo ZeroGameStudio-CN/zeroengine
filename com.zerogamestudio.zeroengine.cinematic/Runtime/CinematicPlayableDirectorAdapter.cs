@@ -9,6 +9,7 @@ namespace ZeroEngine.Cinematic
         private CinematicProjectPlaybackServices _activeServices = CinematicProjectPlaybackServices.None;
         private ICinematicCommandExecutor _activeCommandExecutor;
         private bool _hasActivePlayback;
+        private bool _isTerminating;
 
         public CinematicPlayResult Play(
             CinematicSequenceDefinition sequence,
@@ -50,7 +51,7 @@ namespace ZeroEngine.Cinematic
                     sequenceId: request.SequenceId);
             }
 
-            if (_hasActivePlayback)
+            if (_isTerminating || _hasActivePlayback)
             {
                 return new CinematicPlayResult(
                     CinematicPlayStatus.AlreadyPlaying,
@@ -87,6 +88,13 @@ namespace ZeroEngine.Cinematic
             for (var i = 0; i < bindingRequirements.Count; i++)
             {
                 var requirement = bindingRequirements[i];
+                if (requirement.ManagedByProjectService)
+                {
+                    if (requirement.Track == null)
+                        return new CinematicPlayResult(CinematicPlayStatus.BindingMissing,
+                            $"Managed Cinematic binding '{requirement.BindingKey}' has no track.", sequenceId: sequence.SequenceId);
+                    continue;
+                }
                 if (!registry.TryResolve(requirement.BindingKey, out var binding))
                 {
                     return new CinematicPlayResult(
@@ -100,7 +108,7 @@ namespace ZeroEngine.Cinematic
             for (var i = 0; i < bindingRequirements.Count; i++)
             {
                 var requirement = bindingRequirements[i];
-                if (requirement.Track != null && registry.TryResolve(requirement.BindingKey, out var binding))
+                if (!requirement.ManagedByProjectService && requirement.Track != null && registry.TryResolve(requirement.BindingKey, out var binding))
                 {
                     director.SetGenericBinding(requirement.Track, binding);
                 }
@@ -118,6 +126,17 @@ namespace ZeroEngine.Cinematic
             _activeServices = services;
             _activeCommandExecutor = commandExecutor;
             _hasActivePlayback = true;
+
+            // Native integrations own their binding lifetime, but cannot omit the binding.
+            // Check after Enter and before commands or graph playback can run.
+            for (var i = 0; i < bindingRequirements.Count; i++)
+            {
+                var requirement = bindingRequirements[i];
+                if (requirement.ManagedByProjectService && director.GetGenericBinding(requirement.Track) == null)
+                    return StopWithResult(director, new CinematicPlayResult(CinematicPlayStatus.BindingMissing,
+                        $"Project service did not bind Cinematic track '{requirement.BindingKey}'.",
+                        requiresAbortCleanup: true, sequenceId: sequence.SequenceId));
+            }
 
             var startCommandResult = ExecuteCommands(CinematicCommandPhase.OnStart, sequence, context, commandExecutor);
             if (!startCommandResult.Succeeded)
@@ -140,7 +159,7 @@ namespace ZeroEngine.Cinematic
 
         public CinematicPlayResult Stop(PlayableDirector director, CinematicPlayStatus terminalStatus)
         {
-            if (!_hasActivePlayback)
+            if (_isTerminating || !_hasActivePlayback)
             {
                 return CinematicPlayResult.None;
             }
@@ -151,7 +170,7 @@ namespace ZeroEngine.Cinematic
 
         public CinematicPlayResult EvaluateTimeout(PlayableDirector director, float elapsedSeconds)
         {
-            if (!_hasActivePlayback)
+            if (_isTerminating || !_hasActivePlayback)
             {
                 return CinematicPlayResult.None;
             }
@@ -169,52 +188,64 @@ namespace ZeroEngine.Cinematic
 
         private CinematicPlayResult StopWithResult(PlayableDirector director, CinematicPlayResult result)
         {
-            if (director != null)
+            if (_isTerminating)
             {
-                director.Stop();
+                return CinematicPlayResult.None;
             }
-
-            if (_hasActivePlayback)
+            _isTerminating = true;
+            try
             {
-                var terminalCommandPhase = GetTerminalCommandPhase(result.Status, _activeContext.Sequence);
-                var commandResult = ExecuteCommands(
-                    terminalCommandPhase,
-                    _activeContext.Sequence,
-                    _activeContext,
-                    _activeCommandExecutor);
-                if (!commandResult.Succeeded)
+                if (director != null)
                 {
-                    result = new CinematicPlayResult(
-                        CinematicPlayStatus.Failed,
-                        commandResult.Message,
-                        requiresAbortCleanup: true,
-                        sequenceId: _activeContext.Request.SequenceId);
-                    if (terminalCommandPhase != CinematicCommandPhase.OnAbort)
+                    director.Stop();
+                }
+
+                if (_hasActivePlayback)
+                {
+                    var terminalCommandPhase = GetTerminalCommandPhase(result.Status, _activeContext.Sequence);
+                    var commandResult = ExecuteCommands(
+                        terminalCommandPhase,
+                        _activeContext.Sequence,
+                        _activeContext,
+                        _activeCommandExecutor);
+                    if (!commandResult.Succeeded)
                     {
-                        var abortCommandResult = ExecuteCommands(
-                            CinematicCommandPhase.OnAbort,
-                            _activeContext.Sequence,
-                            _activeContext,
-                            _activeCommandExecutor);
-                        if (!abortCommandResult.Succeeded)
+                        result = new CinematicPlayResult(
+                            CinematicPlayStatus.Failed,
+                            commandResult.Message,
+                            requiresAbortCleanup: true,
+                            sequenceId: _activeContext.Request.SequenceId);
+                        if (terminalCommandPhase != CinematicCommandPhase.OnAbort)
                         {
-                            result = new CinematicPlayResult(
-                                CinematicPlayStatus.Failed,
-                                abortCommandResult.Message,
-                                requiresAbortCleanup: true,
-                                sequenceId: _activeContext.Request.SequenceId);
+                            var abortCommandResult = ExecuteCommands(
+                                CinematicCommandPhase.OnAbort,
+                                _activeContext.Sequence,
+                                _activeContext,
+                                _activeCommandExecutor);
+                            if (!abortCommandResult.Succeeded)
+                            {
+                                result = new CinematicPlayResult(
+                                    CinematicPlayStatus.Failed,
+                                    abortCommandResult.Message,
+                                    requiresAbortCleanup: true,
+                                    sequenceId: _activeContext.Request.SequenceId);
+                            }
                         }
                     }
                 }
-            }
 
-            if (_hasActivePlayback)
+                if (_hasActivePlayback)
+                {
+                    result = _activeServices.Exit(_activeContext, result);
+                }
+
+                ClearActivePlayback();
+                return result;
+            }
+            finally
             {
-                result = _activeServices.Exit(_activeContext, result);
+                _isTerminating = false;
             }
-
-            ClearActivePlayback();
-            return result;
         }
 
         private void ClearActivePlayback()

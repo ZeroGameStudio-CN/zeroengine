@@ -107,6 +107,10 @@ var bullet = PoolManager.Instance.Spawn(bulletPrefab, pos, rot, PoolType.Project
 PoolManager.Instance.Despawn(bullet);
 // 或
 bullet.Despawn();
+
+// 代次安全租约（2.4.0）：同一代次幂等归还，不误伤回池后再借出的新调用方
+var lease = PoolManager.Instance.SpawnLease(bulletPrefab, pos, rot, PoolType.Projectiles);
+if (lease.IsCurrent) lease.Dispose();
 ```
 
 ### ZeroGC
