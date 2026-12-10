@@ -44,6 +44,7 @@ Shader "Hidden/ZeroEngine/CharacterHighlightGuard"
             float4 positionCS : SV_POSITION;
             float2 uv : TEXCOORD0;
             float alpha : TEXCOORD1;
+            float fragEyeDepth : TEXCOORD2;
             UNITY_VERTEX_OUTPUT_STEREO
         };
 
@@ -67,9 +68,43 @@ Shader "Hidden/ZeroEngine/CharacterHighlightGuard"
             UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
             float3 posWS = TransformObjectToWorld(input.positionOS);
             output.positionCS = TransformWorldToHClip(posWS);
+            output.fragEyeDepth = -TransformWorldToView(posWS).z;
             output.uv = input.uv;
             output.alpha = input.color.a;
             return output;
+        }
+
+        float DeviceDepthToClipZ(float rawDepth)
+        {
+        #if defined(UNITY_REVERSED_Z)
+            return rawDepth;
+        #else
+            return lerp(UNITY_NEAR_CLIP_VALUE, 1.0, rawDepth);
+        #endif
+        }
+
+        float SceneEyeDepthFromFragment(float fragEyeDepth, float fragRawDepth, float sceneRawDepth)
+        {
+        #if defined(UNITY_REVERSED_Z)
+            if (sceneRawDepth <= 1e-7)
+                return 1e9;
+        #else
+            if (sceneRawDepth >= 1.0 - 1e-7)
+                return 1e9;
+        #endif
+            float clipDelta = DeviceDepthToClipZ(sceneRawDepth) - DeviceDepthToClipZ(fragRawDepth);
+            if (unity_OrthoParams.w > 0.5)
+            {
+                float p22 = UNITY_MATRIX_P[2][2];
+                if (abs(p22) <= 1e-8)
+                    return fragEyeDepth;
+                return fragEyeDepth - clipDelta / p22;
+            }
+            float p23 = UNITY_MATRIX_P[2][3];
+            if (abs(p23) <= 1e-8)
+                return fragEyeDepth;
+            float invSceneDepth = rcp(max(fragEyeDepth, 1e-4)) + clipDelta / p23;
+            return invSceneDepth <= 1e-6 ? 1e9 : rcp(invSceneDepth);
         }
 
         float3 ApplyCharacterHighlightGuard(float3 color)
@@ -106,7 +141,10 @@ Shader "Hidden/ZeroEngine/CharacterHighlightGuard"
             clip(alpha - 0.01);
             float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
             float sceneDepth = SampleSceneDepth(screenUV);
-            clip(0.00002 - abs(input.positionCS.z - sceneDepth));
+            float fragEyeDepth = max(input.fragEyeDepth, 1e-4);
+            float sceneEyeDepth = SceneEyeDepthFromFragment(fragEyeDepth, input.positionCS.z, sceneDepth);
+            float depthTolerance = max(0.002, fragEyeDepth * 0.00008);
+            clip(depthTolerance - abs(fragEyeDepth - sceneEyeDepth));
             float2 sceneUV = screenUV * _GuardSceneScaleBias.xy + _GuardSceneScaleBias.zw;
             return SAMPLE_TEXTURE2D_X(_GuardSceneColor, sampler_PointClamp, sceneUV);
         }

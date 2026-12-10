@@ -139,8 +139,9 @@ namespace ZeroEngine.Render.Urp
             Vector2 size = new Vector2(w * pixelStep.x, h * pixelStep.y);
             LocalMin = localMin;
             LocalSize = size;
-            LocalCenterZ = bounds.center.z;
-            LocalFrontZ = Mathf.Min(bounds.min.z, bounds.max.z);
+            bool isSpriteRenderer = renderer is SpriteRenderer;
+            LocalCenterZ = isSpriteRenderer ? 0f : bounds.center.z;
+            LocalFrontZ = isSpriteRenderer ? 0f : Mathf.Min(bounds.min.z, bounds.max.z);
             WorldToMask = Matrix4x4.Scale(new Vector3(1f / size.x, 1f / size.y, 1f)) *
                 Matrix4x4.Translate(new Vector3(-localMin.x, -localMin.y, 0)) * renderer.worldToLocalMatrix;
             Info = new Vector4(1f / w, 1f / h, 0, 0);

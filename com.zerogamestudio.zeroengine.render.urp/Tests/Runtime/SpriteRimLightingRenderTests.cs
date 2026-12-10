@@ -680,6 +680,439 @@ namespace ZeroEngine.Render.Tests.Runtime
             }
         }
 
+        [UnityTest]
+        public IEnumerator DistantPerspective_OccludedRimOutlineAndHighlightGuard_NeverBleedThroughForegroundActor()
+        {
+            Assert.That(Application.isPlaying, Is.True);
+            RenderPipelineAsset previous = QualitySettings.renderPipeline;
+            UniversalRenderPipelineAsset pipeline = null;
+            ScriptableRendererData rendererData = null;
+            SpriteRimRendererFeature rimFeature = null;
+            CharacterHighlightGuardRendererFeature guardFeature = null;
+            Scene preview = default;
+            GameObject cameraHost = null, fgHost = null, bgHost = null, lampHost = null, volumeHost = null;
+            Texture2D tex = null;
+            Sprite sprite = null;
+            Material fgMat = null, bgMat = null;
+            SpriteRimLightingProfile profile = null;
+            VolumeProfile volumeProfile = null;
+            var images = new List<Texture2D>();
+            try
+            {
+                var original = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+                var rendererField = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (original)
+                {
+                    var sourceData = (ScriptableRendererData[])rendererField.GetValue(original);
+                    pipeline = Object.Instantiate(original);
+                    rendererData = Object.Instantiate(sourceData[0]);
+                }
+                else
+                {
+                    var universalData = ScriptableObject.CreateInstance<UniversalRendererData>();
+                    universalData.postProcessData = AssetDatabase.LoadAssetAtPath<PostProcessData>("Packages/com.unity.render-pipelines.universal/Runtime/Data/PostProcessData.asset");
+                    rendererData = universalData;
+                    pipeline = UniversalRenderPipelineAsset.Create(rendererData);
+                }
+                if (rendererData is UniversalRendererData urd && !urd.postProcessData)
+                    urd.postProcessData = AssetDatabase.LoadAssetAtPath<PostProcessData>("Packages/com.unity.render-pipelines.universal/Runtime/Data/PostProcessData.asset");
+                var featuresField = typeof(ScriptableRendererData).GetField("m_RendererFeatures", BindingFlags.Instance | BindingFlags.NonPublic);
+                var list = new List<ScriptableRendererFeature>((List<ScriptableRendererFeature>)featuresField.GetValue(rendererData));
+                list.RemoveAll(item => item is SpriteRimRendererFeature || item is CharacterHighlightGuardRendererFeature);
+                rimFeature = ScriptableObject.CreateInstance<SpriteRimRendererFeature>();
+                guardFeature = ScriptableObject.CreateInstance<CharacterHighlightGuardRendererFeature>();
+                typeof(CharacterHighlightGuardRendererFeature).GetField("restoreAfterPostProcess", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(guardFeature, false);
+                rimFeature.Create();
+                guardFeature.Create();
+                list.Add(rimFeature);
+                list.Add(guardFeature);
+                featuresField.SetValue(rendererData, list);
+                rendererData.SetDirty();
+                rendererField.SetValue(pipeline, new[] { rendererData });
+                pipeline.supportsHDR = true;
+                pipeline.supportsCameraDepthTexture = true;
+                pipeline.msaaSampleCount = 1;
+                QualitySettings.renderPipeline = pipeline;
+
+                preview = SceneManager.CreateScene("DistantPerspectiveOcclusion " + Guid.NewGuid().ToString("N"));
+                cameraHost = new GameObject("Distant perspective camera");
+                SceneManager.MoveGameObjectToScene(cameraHost, preview);
+                // Matches POB's real distant perspective camera (near=0.01, far=500, distance=50, fov=25).
+                cameraHost.transform.position = new Vector3(0f, 0f, -50f);
+                var camera = cameraHost.AddComponent<Camera>();
+                camera.enabled = false;
+                camera.scene = preview;
+                camera.orthographic = false;
+                camera.fieldOfView = 25f;
+                camera.aspect = 1f;
+                camera.nearClipPlane = 0.01f;
+                camera.farClipPlane = 500f;
+                camera.cullingMask = 1 << 30;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                camera.backgroundColor = new Color(0.02f, 0.02f, 0.03f, 1f);
+                camera.allowHDR = true;
+                camera.allowMSAA = false;
+                var cameraData = camera.GetUniversalAdditionalCameraData();
+                cameraData.renderPostProcessing = false;
+                cameraData.requiresDepthTexture = true;
+                cameraData.SetRenderer(0);
+
+                tex = new Texture2D(16, 16, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                var whitePixels = new Color[256];
+                for (int i = 0; i < whitePixels.Length; i++) whitePixels[i] = Color.white;
+                tex.SetPixels(whitePixels);
+                tex.Apply();
+                // 16px at PPU=2 => 8x8 world units (each art pixel = 0.5 world units, ~1.4 screen pixels at d=50).
+                sprite = Sprite.Create(tex, new Rect(0, 0, 16, 16), new Vector2(0.5f, 0.5f), 2f);
+
+                var opaqueShader = AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.zerogamestudio.zeroengine.render.urp/Tests/Runtime/SpriteRimOpaqueTest.shader");
+                Assert.That(opaqueShader, Is.Not.Null);
+                fgMat = new Material(opaqueShader) { renderQueue = (int)RenderQueue.AlphaTest };
+                fgMat.SetVector("_BaseColor", new Vector4(0.18f, 0.18f, 0.18f, 1f));
+                bgMat = new Material(opaqueShader) { renderQueue = (int)RenderQueue.AlphaTest };
+                bgMat.SetVector("_BaseColor", new Vector4(0.18f, 0.18f, 0.18f, 1f));
+
+                // Foreground covers x in [-6, +2], background covers x in [-2, +6] -> overlap in [-2, +2].
+                fgHost = new GameObject("Foreground actor");
+                SceneManager.MoveGameObjectToScene(fgHost, preview);
+                fgHost.layer = 30;
+                fgHost.transform.position = new Vector3(-2f, 0f, 0f);
+                var fgRenderer = fgHost.AddComponent<SpriteRenderer>();
+                fgRenderer.sprite = sprite;
+                fgRenderer.sharedMaterial = fgMat;
+
+                bgHost = new GameObject("Background actor");
+                SceneManager.MoveGameObjectToScene(bgHost, preview);
+                bgHost.layer = 30;
+                bgHost.transform.position = new Vector3(2f, 0f, 2f);
+                var bgRenderer = bgHost.AddComponent<SpriteRenderer>();
+                bgRenderer.sprite = sprite;
+                bgRenderer.sharedMaterial = bgMat;
+
+                lampHost = new GameObject("Red rim light");
+                SceneManager.MoveGameObjectToScene(lampHost, preview);
+                var rimLight = lampHost.AddComponent<SpriteRimLight>();
+                rimLight.Shape = LightType.Point;
+                rimLight.Radius = new Vector2(20f, 20f);
+                rimLight.LightColor = new Color(1f, 0.12f, 0.06f, 1f);
+                rimLight.Intensity = 2f;
+                lampHost.transform.position = new Vector3(-6f, 0f, 1.5f);
+
+                profile = ScriptableObject.CreateInstance<SpriteRimLightingProfile>();
+                profile.Strength = 1f;
+                profile.WeakDistance = 2f;
+                profile.StrongDistance = 2f;
+                profile.InnerWrapStrength = 0f;
+
+                var bgRim = bgHost.AddComponent<SpriteRimLighting>();
+                bgRim.Configure(new Renderer[] { bgRenderer }, new[] { rimLight }, profile);
+                bgRim.enabled = false;
+                yield return null;
+
+                Texture2D Capture() { var image = Render(camera); images.Add(image); return image; }
+
+                // Verify both BaseShip NPC spacing (z=2.0) and close combat spacing (z=0.025).
+                foreach (float bgZ in new[] { 2.0f, 0.025f })
+                {
+                    bgHost.transform.position = new Vector3(2f, 0f, bgZ);
+                    bgRim.enabled = false;
+                    SpriteSilhouetteOutlineRegistry.ClearAll();
+                    CharacterHighlightGuardRegistry.ResetPlay();
+                    yield return null;
+                    var baseline = Capture();
+
+                    // 1. Rim light on the LEFT of bg (occluded by fg across x in [-2, +2]) must NOT bleed onto fg.
+                    lampHost.transform.position = new Vector3(-6f, 0f, bgZ);
+                    bgRim.enabled = true;
+                    bgRim.UpdateLighting();
+                    var rimLeft = Capture();
+
+                    float maxFgRimDelta = 0f;
+                    for (int x = 18; x <= 35; x++)
+                        maxFgRimDelta = Mathf.Max(maxFgRimDelta, Mathf.Abs(rimLeft.GetPixel(x, 32).r - baseline.GetPixel(x, 32).r));
+                    Assert.That(maxFgRimDelta, Is.LessThan(0.005f),
+                        $"Background rim at z={bgZ} must not bleed through foreground actor under distant near=0.01 perspective (maxFgRimDelta={maxFgRimDelta}).");
+
+                    // Rim light on the RIGHT of bg (unoccluded right edge) MUST still render.
+                    lampHost.transform.position = new Vector3(10f, 0f, bgZ);
+                    bgRim.UpdateLighting();
+                    var rimRight = Capture();
+                    float maxBgVisibleRimDelta = 0f;
+                    for (int x = 44; x <= 51; x++)
+                        maxBgVisibleRimDelta = Mathf.Max(maxBgVisibleRimDelta, rimRight.GetPixel(x, 32).r - baseline.GetPixel(x, 32).r);
+                    Assert.That(maxBgVisibleRimDelta, Is.GreaterThan(0.15f),
+                        $"Background visible right edge at z={bgZ} must still receive rim lighting (delta={maxBgVisibleRimDelta}).");
+
+                    // 2. Silhouette outline on bg must NOT bleed onto fg, while its visible right exterior outline MUST render.
+                    bgRim.enabled = false;
+                    var hdrBlue = new Color(0.25f, 1.3f, 2.8f, 1f);
+                    SpriteSilhouetteOutlineRegistry.SetOutline(bgRenderer, hdrBlue, pixelWidth: 2);
+                    var outlined = Capture();
+                    Assert.That(SpriteSilhouetteOutlineRegistry.LastDrawnCount, Is.EqualTo(1));
+
+                    float maxFgOutlineDelta = 0f;
+                    for (int x = 18; x <= 35; x++)
+                        maxFgOutlineDelta = Mathf.Max(maxFgOutlineDelta, Mathf.Abs(outlined.GetPixel(x, 32).b - baseline.GetPixel(x, 32).b));
+                    Assert.That(maxFgOutlineDelta, Is.LessThan(0.005f),
+                        $"Background silhouette outline at z={bgZ} must not bleed through foreground actor (maxFgOutlineDelta={maxFgOutlineDelta}).");
+
+                    float maxBgVisibleOutlineBlue = 0f;
+                    for (int x = 47; x <= 55; x++)
+                        maxBgVisibleOutlineBlue = Mathf.Max(maxBgVisibleOutlineBlue, outlined.GetPixel(x, 32).b - baseline.GetPixel(x, 32).b);
+                    Assert.That(maxBgVisibleOutlineBlue, Is.GreaterThan(1.0f),
+                        $"Background visible right exterior silhouette outline at z={bgZ} must render (deltaB={maxBgVisibleOutlineBlue}).");
+
+                    SpriteSilhouetteOutlineRegistry.ClearAll();
+                }
+
+                // 3. Highlight guard registered ONLY on background actor at z=2 must NOT compress an unguarded bright-white foreground actor at z=0.
+                bgHost.transform.position = new Vector3(2f, 0f, 2f);
+                fgMat.SetVector("_BaseColor", new Vector4(2.5f, 2.5f, 2.5f, 1f));
+                bgMat.SetVector("_BaseColor", new Vector4(2.5f, 2.5f, 2.5f, 1f));
+                volumeHost = new GameObject("Bloom volume");
+                SceneManager.MoveGameObjectToScene(volumeHost, preview);
+                var volume = volumeHost.AddComponent<Volume>();
+                volume.isGlobal = true;
+                volume.priority = 100f;
+                volumeProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+                var bloom = volumeProfile.Add<Bloom>(true);
+                bloom.active = true;
+                bloom.intensity.Override(3.5f);
+                bloom.threshold.Override(0.8f);
+                bloom.scatter.Override(0f);
+                bloom.maxIterations.Override(1);
+                volume.sharedProfile = volumeProfile;
+                cameraData.renderPostProcessing = true;
+                CharacterHighlightGuardRegistry.ResetPlay();
+                CharacterHighlightGuardRegistry.ClearSupportedShaderNames();
+                yield return null;
+                VolumeManager.instance.Update(camera.transform, cameraData.volumeLayerMask);
+
+                var unguardedPost = Capture();
+                CharacterHighlightGuardRegistry.Register(bgRenderer);
+                var guardedPost = Capture();
+                Assert.That(CharacterHighlightGuardRendererFeature.LastDrawnRendererCount, Is.EqualTo(1));
+
+                float fgOverlapDelta = Mathf.Abs(guardedPost.GetPixel(29, 32).r - unguardedPost.GetPixel(29, 32).r);
+                Assert.That(fgOverlapDelta, Is.LessThan(0.02f),
+                    $"Background highlight guard must not compress overlapping unguarded foreground pixels (delta={fgOverlapDelta}).");
+
+                float bgVisibleDrop = unguardedPost.GetPixel(44, 32).r - guardedPost.GetPixel(44, 32).r;
+                Assert.That(bgVisibleDrop, Is.GreaterThan(0.15f),
+                    $"Guarded background actor's visible pixels must still be compressed (drop={bgVisibleDrop}).");
+            }
+            finally
+            {
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+                CharacterHighlightGuardRegistry.ResetPlay();
+                foreach (var img in images) if (img) Object.DestroyImmediate(img);
+                if (volumeHost) Object.DestroyImmediate(volumeHost);
+                if (volumeProfile) Object.DestroyImmediate(volumeProfile);
+                if (lampHost) Object.DestroyImmediate(lampHost);
+                if (bgHost) Object.DestroyImmediate(bgHost);
+                if (fgHost) Object.DestroyImmediate(fgHost);
+                if (cameraHost) Object.DestroyImmediate(cameraHost);
+                if (profile) Object.DestroyImmediate(profile);
+                if (fgMat) Object.DestroyImmediate(fgMat);
+                if (bgMat) Object.DestroyImmediate(bgMat);
+                if (sprite) Object.DestroyImmediate(sprite);
+                if (tex) Object.DestroyImmediate(tex);
+                if (preview.IsValid()) SceneManager.UnloadSceneAsync(preview);
+                QualitySettings.renderPipeline = previous;
+                if (rimFeature) Object.DestroyImmediate(rimFeature);
+                if (guardFeature) Object.DestroyImmediate(guardFeature);
+                if (rendererData) Object.DestroyImmediate(rendererData);
+                if (pipeline) Object.DestroyImmediate(pipeline);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ObliqueReflectionPerspective_OccludedRimAndOutline_ClipForegroundAndRenderAgainstSkybox()
+        {
+            Assert.That(Application.isPlaying, Is.True);
+            RenderPipelineAsset previous = QualitySettings.renderPipeline;
+            UniversalRenderPipelineAsset pipeline = null;
+            ScriptableRendererData rendererData = null;
+            SpriteRimRendererFeature rimFeature = null;
+            Scene preview = default;
+            GameObject cameraHost = null, fgHost = null, bgHost = null, lampHost = null;
+            Texture2D tex = null;
+            Sprite sprite = null;
+            Material fgMat = null, bgMat = null;
+            SpriteRimLightingProfile profile = null;
+            var images = new List<Texture2D>();
+            try
+            {
+                var original = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+                var rendererField = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (original)
+                {
+                    var sourceData = (ScriptableRendererData[])rendererField.GetValue(original);
+                    pipeline = Object.Instantiate(original);
+                    rendererData = Object.Instantiate(sourceData[0]);
+                }
+                else
+                {
+                    rendererData = ScriptableObject.CreateInstance<UniversalRendererData>();
+                    pipeline = UniversalRenderPipelineAsset.Create(rendererData);
+                }
+                var featuresField = typeof(ScriptableRendererData).GetField("m_RendererFeatures", BindingFlags.Instance | BindingFlags.NonPublic);
+                var list = new List<ScriptableRendererFeature>((List<ScriptableRendererFeature>)featuresField.GetValue(rendererData));
+                list.RemoveAll(item => item is SpriteRimRendererFeature);
+                rimFeature = ScriptableObject.CreateInstance<SpriteRimRendererFeature>();
+                list.Add(rimFeature);
+                featuresField.SetValue(rendererData, list);
+                rendererData.SetDirty();
+                rendererField.SetValue(pipeline, new[] { rendererData });
+                pipeline.supportsHDR = true;
+                pipeline.supportsCameraDepthTexture = true;
+                pipeline.msaaSampleCount = 1;
+                QualitySettings.renderPipeline = pipeline;
+
+                preview = SceneManager.CreateScene("ObliqueReflectionOcclusion " + Guid.NewGuid().ToString("N"));
+                cameraHost = new GameObject("Oblique reflection camera");
+                SceneManager.MoveGameObjectToScene(cameraHost, preview);
+                // Match PlaneReflection.cs: mirrored camera sits below the water plane (y = -2, normal +Y) looking slightly up at actors centered at y = 3.
+                cameraHost.transform.position = new Vector3(0f, -5f, -45f);
+                cameraHost.transform.LookAt(new Vector3(0f, 3f, 0f), Vector3.up);
+                var camera = cameraHost.AddComponent<Camera>();
+                camera.enabled = false;
+                camera.scene = preview;
+                camera.orthographic = false;
+                camera.fieldOfView = 25f;
+                camera.aspect = 1f;
+                camera.nearClipPlane = 0.03f;
+                camera.farClipPlane = 500f;
+                camera.cullingMask = 1 << 30;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                camera.backgroundColor = new Color(0.02f, 0.02f, 0.03f, 1f);
+                camera.allowHDR = true;
+                camera.allowMSAA = false;
+                var cameraData = camera.GetUniversalAdditionalCameraData();
+                cameraData.renderPostProcessing = false;
+                cameraData.requiresDepthTexture = true;
+                cameraData.SetRenderer(0);
+
+                // Apply oblique near clip plane matching PlaneReflection.cs (plane y = -2, normal +Y, camera below plane so clipPlane.w < 0).
+                var viewPos = camera.worldToCameraMatrix.MultiplyPoint(new Vector3(0f, -2f, 0f));
+                var viewNormal = camera.worldToCameraMatrix.MultiplyVector(Vector3.up).normalized;
+                var clipPlane = new Vector4(viewNormal.x, viewNormal.y, viewNormal.z, -Vector3.Dot(viewPos, viewNormal));
+                camera.projectionMatrix = camera.CalculateObliqueMatrix(clipPlane);
+
+                tex = new Texture2D(16, 16, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                var whitePixels = new Color[256];
+                for (int i = 0; i < whitePixels.Length; i++) whitePixels[i] = Color.white;
+                tex.SetPixels(whitePixels);
+                tex.Apply();
+                sprite = Sprite.Create(tex, new Rect(0, 0, 16, 16), new Vector2(0.5f, 0.5f), 2f);
+
+                var opaqueShader = AssetDatabase.LoadAssetAtPath<Shader>("Packages/com.zerogamestudio.zeroengine.render.urp/Tests/Runtime/SpriteRimOpaqueTest.shader");
+                Assert.That(opaqueShader, Is.Not.Null);
+                fgMat = new Material(opaqueShader) { renderQueue = (int)RenderQueue.AlphaTest };
+                fgMat.SetVector("_BaseColor", new Vector4(0.18f, 0.18f, 0.18f, 1f));
+                bgMat = new Material(opaqueShader) { renderQueue = (int)RenderQueue.AlphaTest };
+                bgMat.SetVector("_BaseColor", new Vector4(0.18f, 0.18f, 0.18f, 1f));
+
+                fgHost = new GameObject("Foreground actor");
+                SceneManager.MoveGameObjectToScene(fgHost, preview);
+                fgHost.layer = 30;
+                fgHost.transform.position = new Vector3(-2f, 3f, 0f);
+                var fgRenderer = fgHost.AddComponent<SpriteRenderer>();
+                fgRenderer.sprite = sprite;
+                fgRenderer.sharedMaterial = fgMat;
+
+                bgHost = new GameObject("Background actor");
+                SceneManager.MoveGameObjectToScene(bgHost, preview);
+                bgHost.layer = 30;
+                bgHost.transform.position = new Vector3(2f, 3f, 2f);
+                var bgRenderer = bgHost.AddComponent<SpriteRenderer>();
+                bgRenderer.sprite = sprite;
+                bgRenderer.sharedMaterial = bgMat;
+
+                lampHost = new GameObject("Red rim light");
+                SceneManager.MoveGameObjectToScene(lampHost, preview);
+                var rimLight = lampHost.AddComponent<SpriteRimLight>();
+                rimLight.Shape = LightType.Point;
+                rimLight.Radius = new Vector2(20f, 20f);
+                rimLight.LightColor = new Color(1f, 0.12f, 0.06f, 1f);
+                rimLight.Intensity = 2f;
+                lampHost.transform.position = new Vector3(-6f, 3f, 2f);
+
+                profile = ScriptableObject.CreateInstance<SpriteRimLightingProfile>();
+                profile.Strength = 1f;
+                profile.WeakDistance = 2f;
+                profile.StrongDistance = 2f;
+                profile.InnerWrapStrength = 0f;
+
+                var bgRim = bgHost.AddComponent<SpriteRimLighting>();
+                bgRim.Configure(new Renderer[] { bgRenderer }, new[] { rimLight }, profile);
+                bgRim.enabled = false;
+                yield return null;
+
+                Texture2D Capture() { var image = Render(camera); images.Add(image); return image; }
+
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+                var baseline = Capture();
+
+                // 1. Rim light on left of bg must not bleed through fg in oblique reflection camera.
+                bgRim.enabled = true;
+                bgRim.UpdateLighting();
+                var rimLeft = Capture();
+                float maxFgRimDelta = 0f;
+                for (int x = 18; x <= 35; x++)
+                    maxFgRimDelta = Mathf.Max(maxFgRimDelta, Mathf.Abs(rimLeft.GetPixel(x, 32).r - baseline.GetPixel(x, 32).r));
+                Assert.That(maxFgRimDelta, Is.LessThan(0.005f),
+                    $"Oblique reflection camera must not bleed background rim onto foreground actor (delta={maxFgRimDelta}).");
+
+                // Visible right rim of bg MUST still render cleanly under oblique reflection projection.
+                lampHost.transform.position = new Vector3(10f, 3f, 2f);
+                bgRim.UpdateLighting();
+                var rimRight = Capture();
+                float maxBgVisibleRimDelta = 0f;
+                for (int x = 44; x <= 55; x++)
+                    maxBgVisibleRimDelta = Mathf.Max(maxBgVisibleRimDelta, rimRight.GetPixel(x, 32).r - baseline.GetPixel(x, 32).r);
+                Assert.That(maxBgVisibleRimDelta, Is.GreaterThan(0.15f),
+                    $"Oblique reflection camera must still render unoccluded background rim (delta={maxBgVisibleRimDelta}).");
+
+                // 2. Silhouette outline must not bleed onto fg, AND must still draw against cleared skybox depth (no backdrop).
+                bgRim.enabled = false;
+                var hdrBlue = new Color(0.25f, 1.3f, 2.8f, 1f);
+                SpriteSilhouetteOutlineRegistry.SetOutline(bgRenderer, hdrBlue, pixelWidth: 2);
+                var outlined = Capture();
+
+                float maxFgOutlineDelta = 0f;
+                for (int x = 18; x <= 35; x++)
+                    maxFgOutlineDelta = Mathf.Max(maxFgOutlineDelta, Mathf.Abs(outlined.GetPixel(x, 32).b - baseline.GetPixel(x, 32).b));
+                Assert.That(maxFgOutlineDelta, Is.LessThan(0.005f),
+                    $"Oblique reflection camera must not bleed background silhouette outline onto foreground actor (delta={maxFgOutlineDelta}).");
+
+                float maxSkyboxOutlineBlue = 0f;
+                for (int x = 44; x <= 58; x++)
+                    maxSkyboxOutlineBlue = Mathf.Max(maxSkyboxOutlineBlue, outlined.GetPixel(x, 32).b - baseline.GetPixel(x, 32).b);
+                Assert.That(maxSkyboxOutlineBlue, Is.GreaterThan(1.0f),
+                    $"Oblique reflection silhouette outline must still draw cleanly over cleared skybox depth (deltaB={maxSkyboxOutlineBlue}).");
+            }
+            finally
+            {
+                SpriteSilhouetteOutlineRegistry.ClearAll();
+                foreach (var img in images) if (img) Object.DestroyImmediate(img);
+                if (lampHost) Object.DestroyImmediate(lampHost);
+                if (bgHost) Object.DestroyImmediate(bgHost);
+                if (fgHost) Object.DestroyImmediate(fgHost);
+                if (cameraHost) Object.DestroyImmediate(cameraHost);
+                if (profile) Object.DestroyImmediate(profile);
+                if (fgMat) Object.DestroyImmediate(fgMat);
+                if (bgMat) Object.DestroyImmediate(bgMat);
+                if (sprite) Object.DestroyImmediate(sprite);
+                if (tex) Object.DestroyImmediate(tex);
+                if (preview.IsValid()) SceneManager.UnloadSceneAsync(preview);
+                QualitySettings.renderPipeline = previous;
+                if (rimFeature) Object.DestroyImmediate(rimFeature);
+                if (rendererData) Object.DestroyImmediate(rendererData);
+                if (pipeline) Object.DestroyImmediate(pipeline);
+            }
+        }
+
         private IEnumerator VerifyComposite(bool verifyWrap = false, bool verifySpatial = false, bool verifyNative = false, bool verifyContour = false, bool verifyReference = false)
         {
             Assert.That(Application.isPlaying, Is.True);

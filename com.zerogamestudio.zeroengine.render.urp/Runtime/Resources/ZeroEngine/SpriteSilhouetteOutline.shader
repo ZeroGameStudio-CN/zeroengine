@@ -62,6 +62,7 @@ Shader "Hidden/ZeroEngine/SpriteSilhouetteOutline"
                 float2 uv : TEXCOORD0;
                 float3 positionWS : TEXCOORD1;
                 float fogFactor : TEXCOORD2;
+                float fragEyeDepth : TEXCOORD3;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -72,10 +73,44 @@ Shader "Hidden/ZeroEngine/SpriteSilhouetteOutline"
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
                 VertexPositionInputs posInputs = GetVertexPositionInputs(input.positionOS);
                 output.positionCS = posInputs.positionCS;
+                output.fragEyeDepth = -posInputs.positionVS.z;
                 output.positionWS = posInputs.positionWS;
                 output.uv = input.uv;
                 output.fogFactor = ComputeFogFactor(posInputs.positionCS.z);
                 return output;
+            }
+
+            float DeviceDepthToClipZ(float rawDepth)
+            {
+            #if defined(UNITY_REVERSED_Z)
+                return rawDepth;
+            #else
+                return lerp(UNITY_NEAR_CLIP_VALUE, 1.0, rawDepth);
+            #endif
+            }
+
+            float SceneEyeDepthFromFragment(float fragEyeDepth, float fragRawDepth, float sceneRawDepth)
+            {
+            #if defined(UNITY_REVERSED_Z)
+                if (sceneRawDepth <= 1e-7)
+                    return 1e9;
+            #else
+                if (sceneRawDepth >= 1.0 - 1e-7)
+                    return 1e9;
+            #endif
+                float clipDelta = DeviceDepthToClipZ(sceneRawDepth) - DeviceDepthToClipZ(fragRawDepth);
+                if (unity_OrthoParams.w > 0.5)
+                {
+                    float p22 = UNITY_MATRIX_P[2][2];
+                    if (abs(p22) <= 1e-8)
+                        return fragEyeDepth;
+                    return fragEyeDepth - clipDelta / p22;
+                }
+                float p23 = UNITY_MATRIX_P[2][3];
+                if (abs(p23) <= 1e-8)
+                    return fragEyeDepth;
+                float invSceneDepth = rcp(max(fragEyeDepth, 1e-4)) + clipDelta / p23;
+                return invSceneDepth <= 1e-6 ? 1e9 : rcp(invSceneDepth);
             }
 
             float MaskAlpha(float2 uv)
@@ -127,11 +162,10 @@ Shader "Hidden/ZeroEngine/SpriteSilhouetteOutline"
 
                 float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
                 float sceneDepth = SampleSceneDepth(screenUV);
-                #if defined(UNITY_REVERSED_Z)
-                    clip(input.positionCS.z - sceneDepth + 0.0001);
-                #else
-                    clip(sceneDepth - input.positionCS.z + 0.0001);
-                #endif
+                float fragEyeDepth = max(input.fragEyeDepth, 1e-4);
+                float sceneEyeDepth = SceneEyeDepthFromFragment(fragEyeDepth, input.positionCS.z, sceneDepth);
+                float depthBias = max(0.001, fragEyeDepth * 0.00004);
+                clip(sceneEyeDepth - fragEyeDepth + depthBias);
 
                 float3 baseColor = _SilhouetteOutlineColor.rgb * _SilhouetteOutlineColorScale;
                 if (_SilhouetteOutlineLit <= 0.5)
