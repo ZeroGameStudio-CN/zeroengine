@@ -866,18 +866,37 @@ export default {
           "dependencies": {
             "com.unity.ugui": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "2.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.core-2.5.0.tgz",
+          "bytes": 68438,
+          "sha256": "52c36274ad8139135c8414deabe9ed9e328ad95be6f72c8e901c520e3a7601bb",
+          "sha512": "sha512-fwsgv7kfevyZbd19P0PidPXCMUTNiiVgigMaF9QW7h+OmYLVLJNhhcH4nm5pRvQvFH/lJj2BBMGwNxUTzuFltg==",
+          "sourceCommit": "8827b54f79e4be3577612dad8ada8d539426b02b",
+          "sourceTree": "55aa8c4cf8f5ce9101969be9b78aaeb8633b8f66",
+          "matchedSourceFiles": 160,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-8827b54f-5c37b4edd8c8/",
       "metadataAsset": "com.zerogamestudio.zeroengine.core-registry.json",
       "tags": {
-        "latest": "2.4.0",
+        "latest": "2.5.0",
         "preview": "2.2.4-ze-pob.history-pad.1"
       },
       "summary": {
         "displayName": "ZeroEngine Core",
-        "description": "Core infrastructure for ZeroEngine framework. Includes Singleton patterns (Singleton, MonoSingleton, PersistentSingleton), EventManager, Object Pooling (PoolManager, IPoolable), Performance utilities (ZeroGC, ListPool, FormattedValueCache), and common utilities (ZeroLog, DateUtils).",
+        "description": "Core infrastructure for ZeroEngine framework. Includes Singleton patterns (Singleton, MonoSingleton, PersistentSingleton), EventManager, Object Pooling (PoolManager, IPoolable), Performance utilities (ZeroGC, ListPool, FormattedValueCache), Content Governance (StableContentIdPolicy, ContentTierPolicy, ContentIdAliasCatalog/Resolver), Diagnostics (LoadingTelemetryRecorder), and common utilities (ZeroLog, DateUtils).",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -3382,18 +3401,38 @@ export default {
             "com.unity.render-pipelines.universal": "17.6.0",
             "com.zerogamestudio.zeroengine.render": "0.10.0",
             "com.unity.modules.terrain": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-133b69cd-db4fbb41e17e/"
+        },
+        "0.9.0": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-0.9.0.tgz",
+          "bytes": 233544,
+          "sha256": "a9b38544986e4b64677acd7aa8f55eaef63335fb15933ff24ab83dd1fcce680b",
+          "sha512": "sha512-hWGMF3U4oNnSEt7QyfmbuN5RoDY0IPXN1YsAo9uv9JkjKU7k03StDWnaZw87tbprSiW8YRdAPDNc+7WIEOM4ew==",
+          "sourceCommit": "8827b54f79e4be3577612dad8ada8d539426b02b",
+          "sourceTree": "069fa282482bc06bd419ab9e9a958e14cbd31176",
+          "matchedSourceFiles": 192,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "0.10.1",
+            "com.unity.modules.terrain": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-133b69cd-db4fbb41e17e/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-8827b54f-5c37b4edd8c8/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "tags": {
-        "latest": "0.8.0",
+        "latest": "0.9.0",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "summary": {
         "displayName": "ZeroEngine Render URP",
-        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes and weather-aware ground material adapters.",
+        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, HD-2D cutaway transition/shader contracts, pixel character layout, and RenderGraph cinematic impact features.",
         "unity": "6000.6"
       }
     },
@@ -4226,17 +4265,37 @@ export default {
             "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.test-framework": "1.8.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "1.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.editortools-1.2.0.tgz",
+          "bytes": 24728,
+          "sha256": "0bce0ea94ae190b3e9a9a4a64e1c85b9e85e558c04e06103d250bff1dc845a50",
+          "sha512": "sha512-C2/aVhZ6Dq8ZZrFs9LYnbUg0WnsK281k6OAJAln9UB0thONUa0S1XJphGEUfrWJ0TbAv8TRCTY4W360zPhO/qQ==",
+          "sourceCommit": "8827b54f79e4be3577612dad8ada8d539426b02b",
+          "sourceTree": "6844a0a0035348e11c49424a35c0cda1b7627e83",
+          "matchedSourceFiles": 48,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.test-framework": "1.8.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-8827b54f-5c37b4edd8c8/",
       "metadataAsset": "com.zerogamestudio.zeroengine.editortools-registry.json",
       "tags": {
-        "latest": "1.1.1"
+        "latest": "1.2.0"
       },
       "summary": {
         "displayName": "ZeroEngine Editor Tools",
-        "description": "Reusable ZeroEngine editor tooling framework for project profiles, tool hubs, generators, validators, and test runner tasks.",
+        "description": "Reusable ZeroEngine editor tooling framework for project profiles, tool hubs, generators, validators, test runner tasks, snapshots, and asset/file utilities.",
         "unity": "6000.6"
       }
     },
@@ -4464,5 +4523,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-10T13:59:44Z"
+  "updatedAt": "2026-12-10T16:35:14Z"
 };
