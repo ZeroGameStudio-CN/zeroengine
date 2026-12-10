@@ -79,5 +79,28 @@ namespace ZeroEngine.Render.Tests
                 UnityEngine.Object.DestroyImmediate(host);
             }
         }
+
+        [Test]
+        public void CinematicImpactPulse_DestroyedCameraDisposalReleasesRegistryEntry()
+        {
+            var host = new GameObject("ZE_RetiredCinematicImpactCamera");
+            var camera = host.AddComponent<Camera>();
+            var registry = (System.Collections.IDictionary)typeof(CinematicImpactFeature.Pulse)
+                .GetField("Cameras", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                ?.GetValue(null);
+            Assert.That(registry, Is.Not.Null);
+
+            using var pulse = new CinematicImpactFeature.Pulse(camera);
+            try
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+                pulse.Dispose();
+                Assert.That(registry.Contains(camera), Is.False);
+            }
+            finally
+            {
+                registry.Remove(camera);
+            }
+        }
     }
 }

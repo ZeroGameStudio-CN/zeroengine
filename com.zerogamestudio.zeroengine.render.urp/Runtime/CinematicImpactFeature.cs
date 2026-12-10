@@ -140,7 +140,7 @@ namespace ZeroEngine.Render.Urp
             public Pulse(Camera camera)
             {
                 _camera = camera;
-                if (_camera != null)
+                if (!ReferenceEquals(_camera, null))
                 {
                     Cameras[_camera] = this;
                 }
@@ -194,7 +194,7 @@ namespace ZeroEngine.Render.Urp
             {
                 _wave = Vector4.zero;
                 _domain = Vector4.zero;
-                if (_camera != null && Cameras.TryGetValue(_camera, out var current) && ReferenceEquals(current, this))
+                if (!ReferenceEquals(_camera, null) && Cameras.TryGetValue(_camera, out var current) && ReferenceEquals(current, this))
                 {
                     Cameras.Remove(_camera);
                 }
