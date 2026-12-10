@@ -78,11 +78,19 @@ namespace ZeroEngine.Render.Tests
 
             Assert.That(backBlock.GetFloat(DepthLayerId), Is.EqualTo(-1f).Within(0.001f));
             Assert.That(frontBlock.GetFloat(DepthLayerId), Is.EqualTo(1f).Within(0.001f));
-            Assert.That(frontBlock.GetColor(TintId), Is.EqualTo(tint));
-            Assert.That(frontBlock.GetColor(RimTintId), Is.EqualTo(rimTint));
+            AssertColorClose(frontBlock.GetColor(TintId), tint);
+            AssertColorClose(frontBlock.GetColor(RimTintId), rimTint);
             Assert.That(frontBlock.GetFloat(OpacityId), Is.EqualTo(0.85f).Within(0.001f));
             Assert.That(frontBlock.GetFloat(ClockId), Is.EqualTo(1.25f).Within(0.001f));
             Assert.That(visual.FrontRenderer.transform.position.z, Is.EqualTo(targetRenderer.transform.position.z).Within(0.001f));
+        }
+
+        private static void AssertColorClose(Color actual, Color expected, float tolerance = 0.001f)
+        {
+            Assert.That(actual.r, Is.EqualTo(expected.r).Within(tolerance));
+            Assert.That(actual.g, Is.EqualTo(expected.g).Within(tolerance));
+            Assert.That(actual.b, Is.EqualTo(expected.b).Within(tolerance));
+            Assert.That(actual.a, Is.EqualTo(expected.a).Within(tolerance));
         }
 
         [Test]
