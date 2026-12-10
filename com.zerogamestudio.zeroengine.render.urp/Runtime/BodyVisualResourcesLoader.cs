@@ -15,6 +15,7 @@ namespace ZeroEngine.Render.Urp
         public const string IceFragmentsPath = "ZeroEngine/BodyVisuals/EntityIceFragments";
         public const string PixelIceShardPath = "ZeroEngine/BodyVisuals/PixelIceShard";
         public const string PixelIcePuddlePath = "ZeroEngine/BodyVisuals/PixelIcePuddle";
+        public const string NanoHexBarrierPath = "ZeroEngine/BodyVisuals/NanoHexBarrier";
 
         public static BodyVisualResources Load() => new BodyVisualResources(
             Resources.Load<Shader>(BodyPath),
@@ -33,5 +34,6 @@ namespace ZeroEngine.Render.Urp
         public static Shader LoadIceFragments() => Resources.Load<Shader>(IceFragmentsPath);
         public static Shader LoadPixelIceShard() => Resources.Load<Shader>(PixelIceShardPath);
         public static Shader LoadPixelIcePuddle() => Resources.Load<Shader>(PixelIcePuddlePath);
+        public static Shader LoadNanoHexBarrier() => Resources.Load<Shader>(NanoHexBarrierPath);
     }
 }
