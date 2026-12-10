@@ -169,11 +169,10 @@ namespace ZeroEngine.Feedback
             UpdateControlsInteractable();
 
             var animator = GetComponent<FeedbackPanelAnimator>();
+            ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
             bool willAutoCaptureOnStart = Application.isPlaying &&
                                           !_autoCaptureTriggered &&
-                                          _configuration.AutoCaptureScreenshotOnOpen &&
-                                          _configuration.EnableInGameScreenshot &&
-                                          _attachments.Count == 0 &&
+                                          (wantAutoAttach || wantBackdrop) &&
                                           FeedbackScreenshotService.CanCaptureScreen();
             if (willAutoCaptureOnStart)
             {
@@ -230,6 +229,25 @@ namespace ZeroEngine.Feedback
                 RefreshInlineHistory();
         }
 
+        internal static void ResolveOpenCaptureNeeds(
+            FeedbackUiConfiguration configuration,
+            int existingAttachmentCount,
+            out bool attachScreenshot,
+            out bool buildBackdrop)
+        {
+            if (configuration == null)
+            {
+                attachScreenshot = false;
+                buildBackdrop = false;
+                return;
+            }
+
+            attachScreenshot = configuration.AutoCaptureScreenshotOnOpen &&
+                               configuration.EnableInGameScreenshot &&
+                               existingAttachmentCount == 0;
+            buildBackdrop = configuration.BackdropMode == FeedbackBackdropMode.BlurredScreen;
+        }
+
         private void Start()
         {
             if (!Application.isPlaying)
@@ -238,10 +256,9 @@ namespace ZeroEngine.Feedback
             if (_configuration == null || !_built || _panelRect == null)
                 Initialize(new FeedbackUiConfiguration());
 
+            ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
             if (!_autoCaptureTriggered &&
-                _configuration.AutoCaptureScreenshotOnOpen &&
-                _configuration.EnableInGameScreenshot &&
-                _attachments.Count == 0 &&
+                (wantAutoAttach || wantBackdrop) &&
                 FeedbackScreenshotService.CanCaptureScreen())
             {
                 _autoCaptureTriggered = true;
@@ -1355,11 +1372,32 @@ namespace ZeroEngine.Feedback
                 UpdateControlsInteractable();
             }
 
+            bool wantAttach;
+            bool wantBackdrop;
+            if (isSilentAutoCapture)
+            {
+                ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out wantAttach, out wantBackdrop);
+            }
+            else
+            {
+                wantAttach = _configuration.EnableInGameScreenshot && _attachments.Count < _configuration.AttachmentLimit;
+                wantBackdrop = false;
+            }
+
+            if (!wantAttach && !wantBackdrop)
+            {
+                if (!isSilentAutoCapture)
+                {
+                    _isCapturing = false;
+                    UpdateControlsInteractable();
+                }
+                yield break;
+            }
+
             int captureGen = _draftGeneration;
 
             // Hide ONLY our own feedback CanvasGroup via alpha so shared host game HUD canvases are never disabled.
             CanvasGroup ownGroup = GetComponent<CanvasGroup>();
-            bool wantBackdrop = isSilentAutoCapture && _configuration.BackdropMode == FeedbackBackdropMode.BlurredScreen;
             string capturedPath = null;
             Texture2D blurredBackdrop = null;
             yield return FeedbackScreenshotService.CaptureHidingCanvasGroup(
@@ -1371,7 +1409,8 @@ namespace ZeroEngine.Feedback
                 },
                 buildBlurredBackdrop: wantBackdrop,
                 blurStrength: _theme != null ? _theme.BackdropBlurStrength : 0.42f,
-                desaturate: _theme != null ? _theme.BackdropDesaturation : 0.62f);
+                desaturate: _theme != null ? _theme.BackdropDesaturation : 0.62f,
+                saveToFile: wantAttach);
 
             if (!isSilentAutoCapture)
                 _isCapturing = false;

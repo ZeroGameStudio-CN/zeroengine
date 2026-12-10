@@ -37,8 +37,9 @@ namespace ZeroEngine.Feedback
     public enum FeedbackBackdropMode
     {
         /// <summary>
-        /// Displays a soft downsampled blur of the captured frame when screen capture runs on open,
-        /// falling back automatically to <see cref="Dim"/> when capture is disabled or unavailable.
+        /// Displays a soft downsampled blur of the current frame captured when the panel opens
+        /// (even when <see cref="FeedbackUiConfiguration.AutoCaptureScreenshotOnOpen"/> is disabled),
+        /// falling back automatically to <see cref="Dim"/> when screen capture is unavailable.
         /// </summary>
         BlurredScreen,
         /// <summary>Displays a flat translucent scrim using <see cref="FeedbackUiTheme.OverlayColor"/>.</summary>

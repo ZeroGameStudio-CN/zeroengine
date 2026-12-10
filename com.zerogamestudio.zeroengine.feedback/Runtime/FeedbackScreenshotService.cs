@@ -115,15 +115,17 @@ namespace ZeroEngine.Feedback
             bool buildBlurredBackdrop,
             float blurStrength = 0.42f,
             float desaturate = 0.62f,
-            int maxDimension = DefaultMaxCaptureDimension)
+            int maxDimension = DefaultMaxCaptureDimension,
+            bool saveToFile = true)
         {
-            if (!CanCaptureScreen())
+            if (!CanCaptureScreen() || (!saveToFile && !buildBlurredBackdrop))
             {
                 onCompleted?.Invoke(null, null);
                 yield break;
             }
 
-            PruneOldCaptures(DefaultRetention);
+            if (saveToFile)
+                PruneOldCaptures(DefaultRetention);
 
             FeedbackPanelAnimator animator = feedbackGroup != null
                 ? feedbackGroup.GetComponent<FeedbackPanelAnimator>()
@@ -146,7 +148,20 @@ namespace ZeroEngine.Feedback
 
                 try
                 {
-                    savedPath = CaptureAndSaveFrame(maxDimension, out rawCapture, out exportTexture);
+                    if (saveToFile)
+                    {
+                        savedPath = CaptureAndSaveFrame(maxDimension, out rawCapture, out exportTexture);
+                    }
+                    else
+                    {
+                        rawCapture = ScreenCapture.CaptureScreenshotAsTexture();
+                        if (rawCapture != null && (rawCapture.width <= 0 || rawCapture.height <= 0))
+                        {
+                            DestroyTextureSafe(rawCapture);
+                            rawCapture = null;
+                        }
+                    }
+
                     if (buildBlurredBackdrop && rawCapture != null)
                         blurredBackdrop = CreateBlurredBackdrop(exportTexture != null ? exportTexture : rawCapture, blurStrength, desaturate);
                 }

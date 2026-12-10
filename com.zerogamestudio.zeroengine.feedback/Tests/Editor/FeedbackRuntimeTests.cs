@@ -666,6 +666,44 @@ namespace ZeroEngine.Feedback.Tests.Editor
             CollectionAssert.Contains(cpuTypes, 0x0100000Cu, "Missing arm64 slice.");
         }
 
+        [Test]
+        public void OpenCaptureNeeds_DecouplesBlurredBackdropFromAutoAttachScreenshot()
+        {
+            var defaultCfg = new FeedbackUiConfiguration
+            {
+                BackdropMode = FeedbackBackdropMode.BlurredScreen,
+                AutoCaptureScreenshotOnOpen = true,
+                EnableInGameScreenshot = true
+            };
+            DefaultFeedbackPanelView.ResolveOpenCaptureNeeds(defaultCfg, 0, out bool attach1, out bool blur1);
+            Assert.IsTrue(attach1);
+            Assert.IsTrue(blur1);
+
+            var backdropOnlyCfg = new FeedbackUiConfiguration
+            {
+                BackdropMode = FeedbackBackdropMode.BlurredScreen,
+                AutoCaptureScreenshotOnOpen = false,
+                EnableInGameScreenshot = false
+            };
+            DefaultFeedbackPanelView.ResolveOpenCaptureNeeds(backdropOnlyCfg, 0, out bool attach2, out bool blur2);
+            Assert.IsFalse(attach2);
+            Assert.IsTrue(blur2, "BlurredScreen must still capture a backdrop frame when auto-attach is disabled.");
+
+            var attachOnlyCfg = new FeedbackUiConfiguration
+            {
+                BackdropMode = FeedbackBackdropMode.Dim,
+                AutoCaptureScreenshotOnOpen = true,
+                EnableInGameScreenshot = true
+            };
+            DefaultFeedbackPanelView.ResolveOpenCaptureNeeds(attachOnlyCfg, 0, out bool attach3, out bool blur3);
+            Assert.IsTrue(attach3);
+            Assert.IsFalse(blur3);
+
+            DefaultFeedbackPanelView.ResolveOpenCaptureNeeds(defaultCfg, 1, out bool attach4, out bool blur4);
+            Assert.IsFalse(attach4, "Should not auto-attach when an attachment is already seeded.");
+            Assert.IsTrue(blur4);
+        }
+
         private static uint ReadBigEndianUInt32(byte[] data, int offset)
         {
             return ((uint)data[offset] << 24)
