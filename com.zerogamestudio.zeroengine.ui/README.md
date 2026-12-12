@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本**: 2.4.0
+- **当前版本**: 2.5.0
 - **依赖**: ZeroEngine.Core, TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -87,6 +87,18 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 确认时传入 `Confirmed`，悬停时传入 `Focus`，其余时间传入 `Idle`。
 `SourcePreview` 表示可达到的起点预览，`Forward` 和 `Reverse` 表示一次完整行进。
 对于可达的互为前置关系，`Source` 应当是本次满足前置条件的一端。
+
+### UI.NodeGraph 节点图谱
+
+`ZeroEngine.UI.NodeGraph` 提供项目无关的 2D 节点图谱交互、连线渲染、光学点击动效、动态星空底板与缩放控制组件，业务数据、解锁规则与文案由宿主以快照形式提供。
+
+- `NodeGraphViewportController` + `NodeGraphViewportMotion`：平滑平移、惯性阻尼、滚轮围绕光标缩放、双击复位、`Fit` / `FitAnimated` / `FocusBounds` / `StepZoom` / `EnsurePointVisible`，并通过 `ViewChanged` 同步内容层与叠加层。
+- `NodeGraphConnectionsGraphic`：基于 `ConnectionFlowPreset` 与 `NodeGraphNodeSnapshot` / `NodeGraphEdgeSnapshot` 绘制直线/贝塞尔连线、单向/互为前置去重、外置 4 角轨道聚焦框、紧凑等级刻度弧（2–8 级）、GPU 流光与单路径确认解锁波；配对 `NodeGraphOpticalClickVfx` 时可开启 `SuppressPurchaseArrival`。
+- `NodeGraphOpticalClickVfx`：零 GC 分配前景 `MaskableGraphic`，提供升级/满级双反向游标弧 + 内接星印 + 光针星芒 + 螺旋彗尾、子节点唤醒锁定弧与反向收缩撤销反馈。
+- `NodeGraphStarfieldBackdrop` + `ZeroEngine/UI/NodeGraphStarfield`：深海星空视差粒子、坐标微网格、悬停聚光、升级晶体谐振波与全重置水平校准扫描线；配合 `ZeroEngine/UI/NodeGraphDisplayEmission` 可在无项目全局时钟的情况下通过 `_ZENodeGraphTime` 驱动。
+- `NodeGraphSdfSprites` + `NodeGraphZoomDock`：可释放的 192×192 SDF 光学凹槽节点框（圆/菱/六边/矩形，内腔亮度严格低于 0.35 避免发光过曝）、9 宫格纯白胶囊/预烘焙磨砂玻璃底板与 `− | 100% | +` 缩放控制条。
+
+所有带时间推进的组件均支持注入 `DeltaTimeProvider`（默认 `Time.unscaledDeltaTime`），便于宿主在暂停界面接入自定义实时时钟或确定性单测。
 
 ### UI.MVVM (可选)
 - MVVM 数据绑定框架
