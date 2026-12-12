@@ -40,10 +40,10 @@ merge conflicts while keeping Player builds safe.
 
 ## 3. Frequent Staged `/main` Commits (阶段化小步提交主线)
 
-- Do **not** hold thousands of local pending files until an entire multi-week feature
-  is ready for release. Commit each compilable, self-contained, default-off slice
-  directly to `/main` (or through the project's authorized clean verification-submission
-  slot such as `POB_Verify_NN` when the main dev workspace carries unrelated drafts).
+- Prepare compilable, self-contained, default-off slices. Obtain explicit submission
+  authority covering the slice before committing to `/main` via the project's
+  supported route. Keep each unapproved candidate local. Passing verification
+  alone does not authorize a commit.
 - **Lightweight gate for a default-off staged slice**:
   1. Compiles with 0 errors (`Console Error = 0`).
   2. Targeted EditMode/unit tests pass (including default-off & isolation contracts).

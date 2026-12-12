@@ -5,10 +5,13 @@ description: Use in ZeroEngine Unity projects when developing new features, prot
 
 # ZE Agent
 
-Start with the project's guidance and [the installed inventory](references/installed-packages.md).
-Read the module README for the API. Look up package source by ID in Unity's
-Packages view, or in `Packages/` and `Library/PackageCache/` after package
-resolution. The checked-in guidance is readable on a fresh checkout.
+Start with the project's package lookup instructions. The
+[generated inventory](references/installed-packages.md) reflects the last sync.
+Check the relevant entry against `Packages/packages-lock.json` and the
+resolved package's `package.json`. If an entry is missing or stale, use
+the resolved module README and source for API decisions. Look up the ID in
+Unity's Packages view or in `Packages/` and `Library/PackageCache/`.
+Refresh copied guidance only through [Skill lifecycle](#skill-lifecycle).
 Default to ZE Console for new Unity projects. For existing projects, follow
 their documented entry and commands. See [the Console contract](references/console.md).
 
@@ -26,11 +29,10 @@ by default without waiting to be reminded:
 - **Isolate unreleased assets**: Keep unreleased scenes, prefabs and assets under
   declared `DevelopmentAssetRoots` outside `Resources/`, enabled build scenes and
   shipped Addressables; audit with `FeatureGateBuildGuard` / `FeatureGateIsolationAudit`.
-- **Commit small default-off slices frequently to `/main`**: Do not hoard large
-  uncommitted local drafts until full completion. Each compilable, tested,
-  default-off slice can land on `/main` (or via a clean verification-submission
-  slot) under lightweight compile + unit + default-off + review gates without
-  creating a formal release/acceptance card.
+- **Prepare small default-off slices**: Keep each slice compilable and tested.
+  Submit to `/main` only with explicit authority covering the slice and after
+  compile, unit, default-off and review checks. Keep unapproved work local.
+  Staged submission alone does not require a formal release/acceptance card.
 - **Explicit promotion**: Flipping a gate to `Released`, wiring formal build
   inputs and cleaning up temporary preview hooks require explicit user
   confirmation, full verification and updated `DevelopmentContent` evidence.
