@@ -2013,18 +2013,38 @@ export default {
             "com.zerogamestudio.zeroengine.core": "2.4.0",
             "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
             "com.unity.textmeshpro": "3.0.6"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "2.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.ui-2.5.0.tgz",
+          "bytes": 163824,
+          "sha256": "bdfebebbfd967b7a63fa3bd72660cc1b6b667fc0a30c358af16a0503bb6c788f",
+          "sha512": "sha512-IgNEud4Gb6kGv2MawF6h1j/Vpcg+WXOxIz/rMQY0WpSkpl1AjMpf8HO7qSk+OxKVR35zWkc1RDh+RD3BNvULwg==",
+          "sourceCommit": "861d9fd5e725682fde3e281f15feed3718d7d2e9",
+          "sourceTree": "34db2241d146925b4cdddbe6e9ee01c131d9553d",
+          "matchedSourceFiles": 275,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.5.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
+            "com.unity.textmeshpro": "3.0.6"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-861d9fd5-75effeb049b9/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ui-registry.json",
       "tags": {
-        "latest": "2.4.0",
+        "latest": "2.5.0",
         "preview": "2.4.1-ze-core.240.1"
       },
       "summary": {
         "displayName": "ZeroEngine UI",
-        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), and optional MVVM framework.",
+        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), NodeGraph UI (pan/zoom viewport, connections, optical VFX, SDF frames, starfield backdrop, zoom dock), and optional MVVM framework.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -4626,5 +4646,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-12T09:26:13Z"
+  "updatedAt": "2026-12-12T12:03:56Z"
 };
