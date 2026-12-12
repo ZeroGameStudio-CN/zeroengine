@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.render",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "displayName": "ZeroEngine Render",
   "description": "Caller-clocked pose snapshots, surface attachments, composited body visuals and portable shading primitives.",
   "unity": "6000.6",
@@ -18,6 +18,8 @@
     "com.unity.modules.audio": "1.0.0",
     "com.unity.modules.particlesystem": "1.0.0",
     "com.unity.modules.physics": "1.0.0",
-    "com.unity.modules.physics2d": "1.0.0"
+    "com.unity.modules.physics2d": "1.0.0",
+    "com.unity.modules.tilemap": "1.0.0",
+    "com.unity.modules.ui": "1.0.0"
   }
 }

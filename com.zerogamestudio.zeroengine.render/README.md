@@ -23,6 +23,32 @@ lets another presentation layer identify an original material behind a temporary
 weather borrow; the URP owner unregisters that mapping when releasing the borrow.
 There is no dependency on a product scene, actor, material library or content name.
 
+## Blood presentation in 0.11.0
+
+Create a `BloodVisualContext` per visual session. The default
+`BloodArtDirection.Baseline` keeps the existing effects. To opt into puddles,
+drips, footprints and the lens overlay, supply decal and lens shaders, set
+`ResidueParent` to the live room and call `SetArtDirection`. Configure
+`TerrainMask`, `ExcludedWallMask`, `ViewCamera` and the optional host callbacks
+before emitting effects. Tilemap and UI modules allow wall detection to check
+painted cells and ignore renderers below a Canvas.
+
+Call `ClearScope()` before reusing a room and `Dispose()` when the session ends.
+Switching back to `Baseline` clears the extra decals and lens. The existing
+three-argument resource constructor remains available. The URP loader in
+`com.zerogamestudio.zeroengine.render.urp` 0.10.0 supplies all four shaders.
+
+## StatusVisualTrack
+
+A single track follows a held visual strength and two one-shot signals.
+Call `Advance(delta, target, smoothTime)` with the host clock. `Normalize(count, maximum)`
+maps a bounded count to a strength. Use `Emphasize()` for a confirmed action, including a
+renewal at the cap, and `Relieve()` for an explicit interruption. Retargeting alone
+never plays either signal. A zero target cancels the accent and permits a relief tail.
+`Accent` and `Relief` return progress and opacity, with an independent `Variation`
+per accent. Release the host binding when its subject is released. The track has no
+subscriptions, static registries or dependency on TCE or a particular shader.
+
 ## SpritePoseHistory
 
 Construct with distinct, caller-owned `SpriteRenderer` targets. `TryCapture`
@@ -160,7 +186,7 @@ After replacing a renderer material recipe, call `SurfaceWeatherMaterialSources.
 The consolidated baseline retains the POB-consumed blood views, surfaces, residue and upload coordination, body-bounds cache and renderer-opacity bindings from `8b06c811`. Existing `ZeroEngine.Render` APIs and asset GUIDs are preserved.
 BloodSurface reads the authored `_Fade` value only for source shaders explicitly selected by the effect material's `BloodDissolveSource` or `BloodDissolveSourceAlt` override tags. Set those tags before binding a surface. Per-material property blocks take precedence over the renderer block and shared material.
 Spatial impact and death strands share a stepped taper with strand-local shading. Settled puddle meshes carry a darker pixel edge and irregular interior shading through vertex colors.
-Audio, Particle System, Physics and Physics 2D are declared built-in dependencies. Blood collision queries and removal of borrowed spray colliders/audio must also compile in a clean consumer without unrelated gameplay packages.
+The built-in dependencies are Audio, Particle System, Physics, Physics 2D, Tilemap and UI. Blood collision queries and removal of borrowed spray colliders/audio must also compile in a clean consumer without unrelated gameplay packages.
 
 ## Caller-clocked surface attachments
 

@@ -11,6 +11,7 @@ namespace ZeroEngine.Render
     {
         public const int Limit = 60;
         private const float RetirementSeconds = 1.4f;
+        private static readonly int BloodArtStyleId = Shader.PropertyToID("_BloodArtStyle");
         private static readonly ProfilerMarker Marker = new(ProfilerCategory.Scripts, "ZeroEngine.DeathBlood.Residue");
         private BloodVisualContext context;
         private readonly Queue<Entry> retained = new();
@@ -55,15 +56,23 @@ namespace ZeroEngine.Render
 
         public static bool Retain(BloodVisualContext context, Transform body, MeshRenderer renderer, Transform rim, MeshRenderer rimRenderer, Color rawTint, bool bone)
         {
-            if (!body || !rim || !context.WorldEnabled || !context.DebrisEnabled || !context.RetainResidue) return false;
+            if (!body || !rim || context == null || context.IsDisposed || !context.WorldEnabled || !context.DebrisEnabled || !context.RetainResidue) return false;
+            if (context.ResidueParent && !context.ResidueParent.gameObject.activeInHierarchy) return false;
             var current=context.Residue;
+            if (current && (!current.gameObject.activeInHierarchy || current.transform.parent != context.ResidueParent || current.ownerTransition != context.ScopeVersion))
+            {
+                Clear(context);
+                current = null;
+            }
             if (!current)
             {
                 var root = new GameObject("Settled death flesh and bone") { hideFlags = HideFlags.DontSave };
                 current = root.AddComponent<BloodResidueStore>();
                 current.properties??=new MaterialPropertyBlock();
                 current.context=context;context.Residue=current;
-                current.ownerTransition=context.ScopeVersion;context.PaletteChanged+=current.PaletteChanged;
+                current.ownerTransition=context.ScopeVersion;
+                context.PaletteChanged+=current.PaletteChanged;
+                context.ArtDirectionChanged+=current.PaletteChanged;
                 if(context.ResidueParent)root.transform.SetParent(context.ResidueParent,true);
             }
             body.SetParent(current.transform, true); rim.SetParent(current.transform, true);
@@ -94,7 +103,21 @@ namespace ZeroEngine.Render
         }
 
         private void Awake() => properties = new MaterialPropertyBlock();
-        private void OnDisable(){if(context!=null)context.PaletteChanged-=PaletteChanged;}
+        private void OnEnable()
+        {
+            if (context == null || context.IsDisposed) return;
+            context.PaletteChanged -= PaletteChanged;
+            context.PaletteChanged += PaletteChanged;
+            context.ArtDirectionChanged -= PaletteChanged;
+            context.ArtDirectionChanged += PaletteChanged;
+            PaletteChanged();
+        }
+        private void OnDisable()
+        {
+            if (context == null) return;
+            context.PaletteChanged -= PaletteChanged;
+            context.ArtDirectionChanged -= PaletteChanged;
+        }
         private void OnDestroy(){if(context!=null && context.Residue==this)context.Residue=null;}
 
         private void Update()
@@ -127,11 +150,16 @@ namespace ZeroEngine.Render
             entry.Visual.Body.position = entry.Position + Vector3.down * (entry.Sink * Mathf.SmoothStep(0f, 1f, t));
             var color = entry.Bone ? entry.RawTint : context.RemapBlood(entry.RawTint);
             color.a = fade;
+            float artStyle = (int)context.ArtDirection;
             entry.Visual.BodyRenderer.GetPropertyBlock(properties);
-            properties.SetColor("_BaseColor", color); entry.Visual.BodyRenderer.SetPropertyBlock(properties);
+            properties.SetColor("_BaseColor", color);
+            properties.SetFloat(BloodArtStyleId, artStyle);
+            entry.Visual.BodyRenderer.SetPropertyBlock(properties);
             var shadow = entry.Shadow; shadow.a *= fade;
             entry.Visual.RimRenderer.GetPropertyBlock(properties);
-            properties.SetColor("_BaseColor", shadow); entry.Visual.RimRenderer.SetPropertyBlock(properties);
+            properties.SetColor("_BaseColor", shadow);
+            properties.SetFloat(BloodArtStyleId, artStyle);
+            entry.Visual.RimRenderer.SetPropertyBlock(properties);
         }
 
         private void Recycle(Entry entry)

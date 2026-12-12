@@ -1,10 +1,17 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-`ZeroEngine.Render.Urp`
-depends only on Unity and URP. Gameplay classes, actor discovery, configuration,
-pooling and project assets stay in the consumer. The existing UnityEngine-only
-`com.zerogamestudio.zeroengine.render` package remains independent.
+Version 0.10.0 requires `com.zerogamestudio.zeroengine.render` 0.11.0.
+Gameplay classes, actor discovery, configuration and project assets stay in
+the consumer. The underlying Render package remains independent of URP.
+
+## Blood presentation
+
+`BloodVisualResourcesLoader.Load(authoredSpray)` supplies surface, spatial,
+decal and lens shaders for a caller-owned `BloodVisualContext`. The spray
+template is optional and stays owned by the caller. Keep the default
+`Baseline` style for existing scenes. See Render's blood presentation section
+for choosing another style, room reuse and disposal.
 
 ## Sprite palette compatibility
 
@@ -12,6 +19,19 @@ Use the URP version supplied with the Editor. In URP 17.7, the lit, normals
 and unlit vertex paths initialize the instance ID before skinning so each
 sprite uses its own flip and tint. URP 17.6 keeps its original per-sprite
 setup. Existing materials keep their shader names, properties and GUIDs.
+
+## Status lens
+
+Include `Packages/com.zerogamestudio.zeroengine.render.urp/Runtime/Shaders/StatusLens.hlsl`
+after URP Core. `ZEStatusLensUV` takes normalized screen coordinates, aspect, clock,
+weight and sway. Pass the texture and sampler via `TEXTURE2D_ARGS` to
+`ZEStatusLensColor`, together with the source scale/bias, aspect, blur radius,
+echo vector and dispersion. The radius is a fraction of viewport height. Pass
+`true` as the final `softFocus` argument for a nine-tap blur with diagonal samples.
+Omitting it keeps the five-tap cross. Both paths use the same two echo samples.
+`ZEThinFilm` exposes coverage, reflection, shadow and glint
+for a rounded film at local radius one. The consumer selects its own colors, render
+stage, trigger, lifetime and art direction.
 
 ## Enable
 
@@ -143,6 +163,25 @@ outline thickness factor) shades the exterior contour with URP scene ambient SH,
 main light, per-actor visible additional lights, shadows and fog to match
 neighboring diffuse Lit outline shaders.
 Both response styles use the same scene-color composite.
+
+## Screen-space outlines for transparent effects
+
+Use `RendererOutlinePass` for a sprite, mesh or particle effect whose coverage
+depends on its own color pass. Create one pass per style, call `AddGroup` with
+each live `List<Renderer>`, and enqueue the pass once on the intended camera.
+Call `RemoveGroup` before recycling a list or its owner. Skip enqueueing when
+`GroupCount` is zero. The consumer owns camera choice, material lifetime,
+renderer discovery and any pool or scene callbacks.
+
+The shared mask retains native color, alpha and compatible scene depth.
+Overlapping groups in one pass form a single silhouette. The composite uses
+material pass 0, with `_BlitTexture` bound to that mask. For a two-color edge,
+include `Runtime/Shaders/RendererOutline.hlsl` after URP Core and Core Blit,
+then call `ZeRendererOutline(uv, _Width, outerColor, innerColor)`. Use straight
+alpha blending. `_Width` is the largest sample radius in pixels at 1080p.
+Omit this property for a full-screen custom composite. Shaders without a
+recognized forward, 2D or unlit color pass are skipped. Screen-space masks do
+not reproduce effects generated entirely by a separate camera or post pass.
 
 ## Validation and consumption
 

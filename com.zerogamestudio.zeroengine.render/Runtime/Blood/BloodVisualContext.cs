@@ -5,27 +5,138 @@ namespace ZeroEngine.Render
     /// <summary>Caller-owned visual session. No actor lookup, damage, save or room manager.</summary>
     public sealed class BloodVisualContext : IDisposable
     {
+        private static readonly int ZeroBloodPaletteId = Shader.PropertyToID("_ZeroBloodPalette");
+        private bool useInkPalette;
+        public bool IsDisposed {get;private set;}
+
         public BloodVisualResources Resources {get;}
         public BloodSurfaceUploadQueue Uploads {get;} = new();
         public Func<float> DeltaTime {get;set;} = () => Time.deltaTime;
+        public Func<float> RealtimeDeltaTime {get;set;} = () => Time.unscaledDeltaTime;
         public Func<Camera> ViewCamera {get;set;} = () => Camera.main;
         public Func<Color,Color> RemapBlood {get;set;} = value => value;
         public Action<GameObject> PrepareAuthoredSpray {get;set;}
+        public Func<Renderer, bool> IsExcludedBackdropRenderer {get;set;}
+        public Func<bool> SuppressHitLensOverlay {get;set;}
+        public Func<bool> ExternalVignetteActive {get;set;}
         public Transform ResidueParent {get;set;}
         public int TerrainMask {get;set;} = ~0;
+        public int ExcludedWallMask {get;set;} = 1 << 5;
         public int OneWayLayer {get;set;} = -1;
         public bool WorldEnabled {get;set;}
         public bool DebrisEnabled {get;set;} = true;
         public bool RetainResidue {get;set;} = true;
+        public BloodArtDirection ArtDirection {get;private set;} = BloodArtDirection.Baseline;
+        public bool UseInkPalette
+        {
+            get => useInkPalette;
+            set
+            {
+                if (IsDisposed || useInkPalette == value) return;
+                useInkPalette = value;
+                Shader.SetGlobalFloat(ZeroBloodPaletteId, useInkPalette ? 1f : 0f);
+                BloodWorldSplatterPool.RefreshPalette(this);
+                if (DeathLens) DeathLens.RefreshUniforms();
+            }
+        }
         public int ScopeVersion {get;private set;}
         public int ActiveBursts {get;set;}
         public int CollisionCount {get;set;}
         public int SettledCount {get;set;}
         internal BloodResidueStore Residue;
+        internal BloodWorldSplatterPool WorldSplatters;
+        internal BloodDeathLensOverlay DeathLens;
         public event Action PaletteChanged;
-        public BloodVisualContext(BloodVisualResources resources) => Resources=resources??throw new ArgumentNullException(nameof(resources));
-        public void RefreshPalette() => PaletteChanged?.Invoke();
-        public void ClearScope(){ScopeVersion++;BloodResidueStore.Clear(this);Uploads.Clear();}
-        public void Dispose(){WorldEnabled=false;ClearScope();PaletteChanged=null;Resources.Dispose();}
+        public event Action ArtDirectionChanged;
+
+        public int ActiveFloorPuddles => WorldSplatters ? WorldSplatters.ActiveFloorPuddles : 0;
+        public int ActiveWallSplatters => WorldSplatters ? WorldSplatters.ActiveWallSplatters : 0;
+        public int ActiveFootprints => WorldSplatters ? WorldSplatters.ActiveFootprints : 0;
+        public int ActiveDrips => WorldSplatters ? WorldSplatters.ActiveDrips : 0;
+        public int AllocatedSplatterSlotObjects => WorldSplatters ? WorldSplatters.AllocatedSlotObjects : 0;
+        public int CachedBackdropCount => WorldSplatters ? WorldSplatters.CachedBackdropCount : 0;
+        public bool IsLensOverlayPlaying => DeathLens && DeathLens.IsPlaying;
+
+        public BloodVisualContext(BloodVisualResources resources)
+        {
+            Resources = resources ?? throw new ArgumentNullException(nameof(resources));
+            Shader.SetGlobalFloat(ZeroBloodPaletteId, 0f);
+        }
+
+        public void SetArtDirection(BloodArtDirection direction)
+        {
+            if (IsDisposed) return;
+            if (!Enum.IsDefined(typeof(BloodArtDirection), direction))
+                throw new ArgumentOutOfRangeException(nameof(direction));
+            if (ArtDirection == direction) return;
+            ArtDirection = direction;
+            if (direction == BloodArtDirection.Baseline)
+            {
+                BloodWorldSplatterPool.Clear(this);
+                BloodDeathLensOverlay.StopAndClear(this);
+            }
+            ArtDirectionChanged?.Invoke();
+        }
+
+        public void RefreshPalette()
+        {
+            if (IsDisposed) return;
+            Shader.SetGlobalFloat(ZeroBloodPaletteId, useInkPalette ? 1f : 0f);
+            BloodWorldSplatterPool.RefreshPalette(this);
+            if (DeathLens) DeathLens.RefreshUniforms();
+            PaletteChanged?.Invoke();
+        }
+
+        public void OnDeathBurst(Vector3 origin, Vector2 direction, Vector2 pixelSize, uint seed) =>
+            BloodWorldSplatterPool.OnDeathBurst(this, origin, direction, pixelSize, seed);
+
+        public void OnHitSpray(Vector3 origin, Vector2 direction, Vector2 pixelSize, uint seed) =>
+            BloodWorldSplatterPool.OnHitSpray(this, origin, direction, pixelSize, seed);
+
+        public void SpawnCrowdFloorPuddle(Vector3 floorPoint, Vector2 floorNormal, Vector2 pixelSize, uint seed) =>
+            BloodWorldSplatterPool.SpawnCrowdFloorPuddle(this, floorPoint, new Vector3(floorNormal.x, floorNormal.y, 0f), pixelSize, seed);
+
+        public void SpawnCrowdFloorPuddle(Vector3 floorPoint, Vector3 floorNormal, Vector2 pixelSize, uint seed) =>
+            BloodWorldSplatterPool.SpawnCrowdFloorPuddle(this, floorPoint, floorNormal, pixelSize, seed);
+
+        public void SpawnBodyDrip(Vector3 origin, Vector2 pixelSize, uint seed) =>
+            BloodWorldSplatterPool.SpawnBodyDrip(this, origin, pixelSize, seed);
+
+        public void SpawnFootprint(Vector3 footWorldPos, float facingDirX, Vector2 pixelSize, float opacityScale, uint seed) =>
+            BloodWorldSplatterPool.SpawnFootprint(this, footWorldPos, facingDirX, pixelSize, opacityScale, seed);
+
+        public void PlayLensOverlay(Vector2 hitDirection, uint seed, bool isDeath = true) =>
+            BloodDeathLensOverlay.Play(this, hitDirection, seed, isDeath);
+
+        public void StopLensOverlay() => BloodDeathLensOverlay.StopAndClear(this);
+        public void ClearWorldSplatters() => BloodWorldSplatterPool.Clear(this);
+        public bool TryProbeBackdrop(Vector3 origin, float maxDist, out float wallZ) =>
+            BloodWorldSplatterPool.TryProbeBackdrop(this, origin, maxDist, out wallZ);
+
+        public void ClearScope()
+        {
+            ScopeVersion++;
+            BloodResidueStore.Clear(this);
+            BloodWorldSplatterPool.Clear(this);
+            BloodDeathLensOverlay.StopAndClear(this);
+            Uploads.Clear();
+        }
+
+        public void Dispose()
+        {
+            if (IsDisposed)
+            {
+                Resources.Dispose();
+                return;
+            }
+            IsDisposed = true;
+            WorldEnabled = false;
+            ArtDirection = BloodArtDirection.Baseline;
+            useInkPalette = false;
+            ClearScope();
+            PaletteChanged = null;
+            ArtDirectionChanged = null;
+            Resources.Dispose();
+        }
     }
 }

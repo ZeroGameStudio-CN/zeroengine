@@ -9,6 +9,13 @@ namespace ZeroEngine.Render
     public class BloodImpactView : MonoBehaviour
     {
         private const int HitNodesPerJet=5;
+        private const float UpgradedHitStrandMaxAge=.28f;
+        private static readonly int BaseColorId=Shader.PropertyToID("_BaseColor");
+        private static readonly int PixelWorldSizeId=Shader.PropertyToID("_PixelWorldSize");
+        private static readonly int IsStrandId=Shader.PropertyToID("_IsStrand");
+        private static readonly int StrandBreakId=Shader.PropertyToID("_StrandBreak");
+        private static readonly int BloodOxidationId=Shader.PropertyToID("_BloodOxidation");
+        private static readonly int BloodArtStyleId=Shader.PropertyToID("_BloodArtStyle");
         private struct Drop
         {
             public Transform Body,Rim;
@@ -39,6 +46,7 @@ namespace ZeroEngine.Render
         private Mesh threads;
         private MeshRenderer threadRenderer;
         private MaterialPropertyBlock properties;
+        private MaterialPropertyBlock strandProperties;
         private ContactFilter2D terrain;
         private IDisposable lifetime;
         private Func<float> clock;
@@ -68,12 +76,30 @@ namespace ZeroEngine.Render
             get { int active=0;for(int i=0;i<count;i++)if(drops[i].Alive && drops[i].Landed)active++;return Playing?active:0; }
         }
         public Transform VisualRoot=>visuals;
-        private void Awake()=>properties=new MaterialPropertyBlock();
-        public void Play(BloodVisualContext visualContext,bool death,uint seed,Vector2 pixelSize,Vector2 direction,Func<float> sourceClock,float intensity,IDisposable lease,BloodImpactStyle style=BloodImpactStyle.Original)
+        private void Awake(){properties=new MaterialPropertyBlock();strandProperties=new MaterialPropertyBlock();}
+        public void Play(BloodVisualContext visualContext,bool death,uint seed,Vector2 pixelSize,Vector2 direction,Func<float> sourceClock,float intensity,IDisposable lease,BloodImpactStyle style=BloodImpactStyle.Original,bool triggerLensOverlay=false)
         {
-            Stop();
-            context=visualContext??throw new ArgumentNullException(nameof(visualContext));
-            lifetime=lease;clock=sourceClock;IsDeath=death;pixel=pixelSize;hitStyle=style;
+            bool ownsLease=false;
+            try
+            {
+                Stop();
+                lifetime=lease;
+                ownsLease=true;
+                properties??=new MaterialPropertyBlock();
+                strandProperties??=new MaterialPropertyBlock();
+                context=visualContext??throw new ArgumentNullException(nameof(visualContext));
+                clock=sourceClock;IsDeath=death;pixel=pixelSize;hitStyle=style;
+                PlayBody(death,seed,direction,intensity,triggerLensOverlay);
+            }
+            catch
+            {
+                try { Stop(); }
+                finally { if(!ownsLease)lease?.Dispose(); }
+                throw;
+            }
+        }
+        private void PlayBody(bool death,uint seed,Vector2 direction,float intensity,bool triggerLensOverlay)
+        {
             elapsed=0; Landed=Contacts=0;roomVersion=context.ScopeVersion;
             tint=Color.red;float redness=0;
             foreach(var particles in GetComponentsInChildren<ParticleSystem>(true))
@@ -198,7 +224,7 @@ namespace ZeroEngine.Render
                 }
                 Draw(ref drop);
             }
-            Playing=true;context.PaletteChanged+=RefreshPalette;if(visuals)visuals.gameObject.SetActive(true);
+            Playing=true;context.PaletteChanged+=RefreshPalette;context.ArtDirectionChanged+=RefreshPalette;if(visuals)visuals.gameObject.SetActive(true);
             if(Composite)
             {
                 PrepareAuthoredSpray(random,direction,intensity);
@@ -207,6 +233,20 @@ namespace ZeroEngine.Render
             }
             else if(death)Advance(.035f);
             else DrawThreads();
+            if(context.ArtDirection!=BloodArtDirection.Baseline)
+            {
+                if(death)
+                {
+                    context.OnDeathBurst(transform.position,direction,pixel,seed);
+                    context.PlayLensOverlay(direction,seed,isDeath:true);
+                }
+                else
+                {
+                    context.OnHitSpray(transform.position,direction,pixel,seed);
+                    if(triggerLensOverlay)
+                        context.PlayLensOverlay(direction,seed,isDeath:false);
+                }
+            }
         }
         private Transform MakeRenderer(string label,out MeshRenderer renderer,out MeshFilter filter)
         {
@@ -324,7 +364,14 @@ namespace ZeroEngine.Render
             var shade=context.RemapBlood(tint*(drop.Shade*(drop.Landed?(IsDeath?.82f:.92f):1f)));
             float tail=IsDeath?1f:1.4f,hold=IsDeath?3.4f:6f;
             shade.a=drop.Landed?Mathf.Clamp01((hold-(elapsed-drop.ImpactAt))/tail):1f;
-            properties.SetColor("_BaseColor",shade);properties.SetVector("_PixelWorldSize",new Vector4(pixel.x,pixel.y,0,0));
+            properties.Clear();
+            properties.SetColor(BaseColorId,shade);properties.SetVector(PixelWorldSizeId,new Vector4(pixel.x,pixel.y,0,0));
+            var art=context.ArtDirection;
+            if(art!=BloodArtDirection.Baseline)
+            {
+                properties.SetFloat(BloodArtStyleId,(int)art);
+                properties.SetFloat(BloodOxidationId,Mathf.Clamp01((elapsed-.28f)/3.8f));
+            }
             drop.Renderer.SetPropertyBlock(properties);
             if(!IsDeath)DrawContact(ref drop,shade.a);
         }
@@ -345,7 +392,12 @@ namespace ZeroEngine.Render
             drop.Rim.gameObject.SetActive(true);drop.Rim.position=point+new Vector3(normal.x,normal.y,0)*.004f;
             drop.Rim.rotation=Quaternion.FromToRotation(Vector3.up,new Vector3(normal.x,normal.y,0));
             drop.Rim.localScale=drop.Landed?new Vector3(drop.Body.localScale.x*1.12f,.008f,drop.Body.localScale.z*1.12f):new Vector3(size,.008f,size*.8f);
-            properties.SetColor("_BaseColor",new Color(.008f,.005f,.01f,fade*(drop.Landed?.3f:.44f)/(1f+height)));
+            properties.Clear();
+            properties.SetVector(PixelWorldSizeId,new Vector4(pixel.x,pixel.y,0,0));
+            properties.SetColor(BaseColorId,new Color(.008f,.005f,.01f,fade*(drop.Landed?.3f:.44f)/(1f+height)));
+            var art=context.ArtDirection;
+            if(art!=BloodArtDirection.Baseline)
+                properties.SetFloat(BloodArtStyleId,(int)art);
             drop.RimRenderer.SetPropertyBlock(properties);
         }
         private void DrawThreads()
@@ -358,7 +410,19 @@ namespace ZeroEngine.Render
                 threadRenderer.sharedMaterial=resources.ImpactMaterial;
             }
             float span=IsDeath?.32f:.22f;
-            if(elapsed>=span && !threadRenderer.enabled)return;
+            bool upgraded=context.ArtDirection!=BloodArtDirection.Baseline;
+            if(upgraded && !IsDeath && elapsed>UpgradedHitStrandMaxAge)
+            {
+                if(threadRenderer.enabled)
+                {
+                    threads.Clear();
+                    strandProperties.Clear();
+                    threadRenderer.SetPropertyBlock(strandProperties);
+                    threadRenderer.enabled=false;
+                }
+                return;
+            }
+            if(!Composite && !IsDeath && elapsed>=span && !threadRenderer.enabled)return;
             vertices.Clear();triangles.Clear();colors.Clear();
             if(Composite || IsDeath)
             {
@@ -392,10 +456,24 @@ namespace ZeroEngine.Render
         private void UploadThreads()
         {
             threads.Clear();threadRenderer.enabled=vertices.Count>0;
-            if(vertices.Count==0)return;
+            if(vertices.Count==0)
+            {
+                strandProperties.Clear();
+                threadRenderer.SetPropertyBlock(strandProperties);
+                return;
+            }
             threads.SetVertices(vertices);threads.SetColors(colors);threads.SetTriangles(triangles,0);threads.RecalculateBounds();
             var color=context.RemapBlood(tint*.78f);color.a=1f;
-            properties.SetColor("_BaseColor",color);properties.SetVector("_PixelWorldSize",new Vector4(pixel.x,pixel.y,0,0));threadRenderer.SetPropertyBlock(properties);
+            strandProperties.Clear();
+            strandProperties.SetColor(BaseColorId,color);strandProperties.SetVector(PixelWorldSizeId,new Vector4(pixel.x,pixel.y,0,0));
+            var art=context.ArtDirection;
+            if(art!=BloodArtDirection.Baseline)
+            {
+                strandProperties.SetFloat(IsStrandId,1f);
+                strandProperties.SetFloat(StrandBreakId,Mathf.Clamp01(elapsed/(IsDeath?.36f:UpgradedHitStrandMaxAge)));
+                strandProperties.SetFloat(BloodArtStyleId,(int)art);
+            }
+            threadRenderer.SetPropertyBlock(strandProperties);
         }
         private void DrawSpatialThreads()
         {
@@ -484,13 +562,19 @@ namespace ZeroEngine.Render
         }
         public void Stop(bool restoreNative=true)
         {
-            if(context!=null)context.PaletteChanged-=RefreshPalette;
-            Playing=false;lifetime?.Dispose();lifetime=null;clock=null;
-            pendingSprayRandom=null;
-            if(authoredSpray)authoredSpray.Stop(true,ParticleSystemStopBehavior.StopEmittingAndClear);
-            if(visuals)visuals.gameObject.SetActive(false);
-            if(restoreNative)
-            {foreach(var renderer in muted)if(renderer&&!renderer.enabled)renderer.enabled=true;muted.Clear();}
+            var oldLifetime=lifetime;
+            lifetime=null;
+            try
+            {
+                if(context!=null){context.PaletteChanged-=RefreshPalette;context.ArtDirectionChanged-=RefreshPalette;}
+                Playing=false;clock=null;
+                pendingSprayRandom=null;
+                if(authoredSpray)authoredSpray.Stop(true,ParticleSystemStopBehavior.StopEmittingAndClear);
+                if(visuals)visuals.gameObject.SetActive(false);
+                if(restoreNative)
+                {foreach(var renderer in muted)if(renderer&&!renderer.enabled)renderer.enabled=true;muted.Clear();}
+            }
+            finally { oldLifetime?.Dispose(); }
         }
         protected virtual void OnDisable()=>Stop();
         protected virtual void OnDestroy()

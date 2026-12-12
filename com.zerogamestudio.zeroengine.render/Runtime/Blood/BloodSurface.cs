@@ -18,6 +18,8 @@ namespace ZeroEngine.Render
         private readonly BloodVisualResources resources;
         private static readonly int SourceFadeId = Shader.PropertyToID("_Fade");
         private static readonly int StainSourceFadeId = Shader.PropertyToID("_StainSourceFade");
+        private static readonly int StainArtParamsId = Shader.PropertyToID("_StainArtParams");
+        private static readonly int StainSpriteBoundsId = Shader.PropertyToID("_StainSpriteBounds");
         private readonly MaterialPropertyBlock sourceProperties = new();
         private readonly MaterialPropertyBlock slotProperties = new();
         private Shader dissolveSource, alternateDissolveSource;
@@ -84,7 +86,7 @@ namespace ZeroEngine.Render
             foreach(var layer in layers)if(layer.Overlay)layer.Overlay.enabled=false;
             if(bloodMask)resources.ReturnLookup(bloodMask);bloodMask=null;material=null;
         }
-        public void Render(IReadOnlyList<Renderer> sources,Color bloodColor)
+        public void Render(IReadOnlyList<Renderer> sources,Color bloodColor,BloodArtDirection artDirection=BloodArtDirection.Baseline,float hitDirBias=0f)
         {
             using var sample=UpdateMarker.Auto();
             for(int i=layers.Count-1;i>=0;i--)
@@ -96,6 +98,13 @@ namespace ZeroEngine.Render
                 }
             foreach(var layer in layers)if(layer.Overlay)layer.Overlay.enabled=false;
             if(Intensity<=0 || sources==null || MaskUploads==0)return;
+            bool isUpgraded=artDirection!=BloodArtDirection.Baseline;
+            Vector4 artParams=Vector4.zero;
+            if(isUpgraded)
+            {
+                var profile=BloodArtProfile.For(artDirection);
+                artParams=new Vector4(profile.HeadProtect,profile.LowerWeight,hitDirBias,profile.StyleId);
+            }
             for(int layerIndex=0;layerIndex<sources.Count;layerIndex++)
             {
                 var renderer=sources[layerIndex];
@@ -149,6 +158,7 @@ namespace ZeroEngine.Render
                     layer.Overlay.SetSharedMaterials(layer.OverlayMaterials);
                 }
                 layer.Overlay.sortingLayerID=renderer.sortingLayerID;layer.Overlay.sortingOrder=renderer.sortingOrder+1;
+                Vector4 boundsVec=isUpgraded?ReadLocalBounds(renderer):default;
                 for(int i=0;i<slots;i++)
                 {
                     block.Clear();
@@ -163,10 +173,43 @@ namespace ZeroEngine.Render
                     block.SetFloat(StainSourceFadeId, SourceFade(renderer, original, i));
                     block.SetVector("_StainFlip",renderer is SpriteRenderer sr?new Vector4(sr.flipX?-1:1,sr.flipY?-1:1,0,0):Vector4.one);
                     block.SetColor("_BloodColor",bloodColor);
+                    if(isUpgraded)
+                    {
+                        block.SetVector(StainArtParamsId,artParams);
+                        block.SetVector(StainSpriteBoundsId,boundsVec);
+                    }
                     layer.Overlay.SetPropertyBlock(block,i);
                 }
                 layer.Overlay.enabled=true;
             }
+        }
+        private static Vector4 ReadLocalBounds(Renderer renderer)
+        {
+            if(renderer is SpriteRenderer sr && sr.sprite)
+            {
+                var b=sr.sprite.bounds;
+                float bx0=b.min.x,bx1=b.max.x,by0=b.min.y,by1=b.max.y;
+                if(sr.drawMode!=SpriteDrawMode.Simple && b.size.x>0.0001f && b.size.y>0.0001f)
+                {
+                    float px=-b.min.x/b.size.x,py=-b.min.y/b.size.y;
+                    bx0=-px*sr.size.x;bx1=(1f-px)*sr.size.x;
+                    by0=-py*sr.size.y;by1=(1f-py)*sr.size.y;
+                }
+                float minX=sr.flipX?-bx1:bx0,maxX=sr.flipX?-bx0:bx1;
+                float minY=sr.flipY?-by1:by0,maxY=sr.flipY?-by0:by1;
+                return new Vector4(minY,maxY,minX,maxX);
+            }
+            if(renderer is SkinnedMeshRenderer smr && smr.sharedMesh)
+            {
+                var b=smr.sharedMesh.bounds;
+                return new Vector4(b.min.y,b.max.y,b.min.x,b.max.x);
+            }
+            if(renderer && renderer.TryGetComponent<MeshFilter>(out var mf) && mf.sharedMesh)
+            {
+                var b=mf.sharedMesh.bounds;
+                return new Vector4(b.min.y,b.max.y,b.min.x,b.max.x);
+            }
+            return new Vector4(-0.5f,0.5f,-0.5f,0.5f);
         }
         public void Dispose()
         {

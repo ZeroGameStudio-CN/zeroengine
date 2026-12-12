@@ -13,6 +13,12 @@ namespace ZeroEngine.Render
     {
         private const int Count = 30;
         private const int DebrisCount = 6;
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int PixelWorldSizeId = Shader.PropertyToID("_PixelWorldSize");
+        private static readonly int IsStrandId = Shader.PropertyToID("_IsStrand");
+        private static readonly int StrandBreakId = Shader.PropertyToID("_StrandBreak");
+        private static readonly int BloodOxidationId = Shader.PropertyToID("_BloodOxidation");
+        private static readonly int BloodArtStyleId = Shader.PropertyToID("_BloodArtStyle");
         private static readonly ProfilerMarker UpdateMarker = new(ProfilerCategory.Scripts, "ZeroEngine.DeathBlood.Update");
         private static readonly ProfilerMarker GroundMarker = new(ProfilerCategory.Scripts, "ZeroEngine.DeathBlood.Ground");
         private readonly Drop[] drops = new Drop[Count];
@@ -20,6 +26,7 @@ namespace ZeroEngine.Render
         private readonly RaycastHit2D[] hits = new RaycastHit2D[4];
         private readonly List<GroundEmitter> groundEmitters = new();
         private MaterialPropertyBlock properties;
+        private MaterialPropertyBlock strandProperties;
         private Mesh strandMesh;
         private Transform strandRoot;
         private MeshRenderer strandRenderer;
@@ -81,11 +88,13 @@ namespace ZeroEngine.Render
         {
             Stop();
             context=visualContext??throw new ArgumentNullException(nameof(visualContext));
-            lifetime=lease;context.PaletteChanged+=OnPaletteChanged;
+            lifetime=lease;context.PaletteChanged+=OnPaletteChanged;context.ArtDirectionChanged+=OnPaletteChanged;
             properties ??= new MaterialPropertyBlock();
+            strandProperties ??= new MaterialPropertyBlock();
             pixelWorldSize = sourcePixelSize;
             SprayDirection = direction.sqrMagnitude > .0001f ? direction.normalized : Vector2.zero;
-            properties.SetVector("_PixelWorldSize", new Vector4(sourcePixelSize.x, sourcePixelSize.y, 0f, 0f));
+            properties.Clear();
+            properties.SetVector(PixelWorldSizeId, new Vector4(sourcePixelSize.x, sourcePixelSize.y, 0f, 0f));
             terrain = new ContactFilter2D { useTriggers = false };
             terrain.SetLayerMask(context.TerrainMask);
             var random = new System.Random(unchecked((int)(seed * 747796405u + 2891336453u)));
@@ -169,6 +178,8 @@ namespace ZeroEngine.Render
             if (context.DebrisEnabled) PrepareDebris(random);
             PrepareStrands();
             Advance(.04f);
+            if (context.ArtDirection != BloodArtDirection.Baseline)
+                context.OnDeathBurst(transform.position, direction, sourcePixelSize, seed);
         }
 
         private void PrepareDebris(System.Random random)
@@ -375,7 +386,7 @@ namespace ZeroEngine.Render
                 if (elapsed >= drop.Life) { drop.Body.gameObject.SetActive(false); drop.Rim.gameObject.SetActive(false); continue; }
                 LiveDrops++;
                 for (int s = 0; s < steps && !drop.Settled; s++) Move(ref drop, step);
-                if (NeedsRedraw(drop)) Draw(ref drop, elapsed);
+                if (NeedsRedraw(drop, i)) Draw(ref drop, elapsed);
             }
             LiveDebris = 0;
             for (int i = 0; i < DebrisCount; i++)
@@ -387,7 +398,7 @@ namespace ZeroEngine.Render
                 { piece.Body.gameObject.SetActive(false); piece.Rim.gameObject.SetActive(false); continue; }
                 LiveDebris++;
                 for (int s = 0; s < steps && !piece.Settled; s++) Move(ref piece, step);
-                if (NeedsRedraw(piece)) Draw(ref piece, elapsed);
+                if (NeedsRedraw(piece, i)) Draw(ref piece, elapsed);
                 if (piece.Settled && elapsed - piece.ImpactAt >= .32f)
                 {
                     Color rawTint = piece.Kind == 2 ? new Color(.68f, .61f, .51f, 1f) * piece.Shade : sourceTint * (piece.Shade * .55f);
@@ -403,9 +414,19 @@ namespace ZeroEngine.Render
             if (LiveDrops == 0 && LiveDebris == 0) Finish();
         }
 
-        // Once the landing spread is complete, world pose and full-alpha colour are
-        // constant until fade. Palette changes already redraw explicitly in OnPaletteChanged.
-        private bool NeedsRedraw(in Drop drop) => !drop.Settled || elapsed - drop.ImpactAt < .32f || elapsed >= drop.Life - 1.1f;
+        // Once landing spread and upgraded oxidation complete, world pose and colour are
+        // constant until fade. Palette/art changes redraw explicitly in OnPaletteChanged.
+        private bool NeedsRedraw(in Drop drop, int index)
+        {
+            if (!drop.Settled || elapsed - drop.ImpactAt < .32f || elapsed >= drop.Life - 1.1f) return true;
+            if (drop.Kind == 0 && context != null && context.ArtDirection != BloodArtDirection.Baseline)
+            {
+                float ox = BloodArtProfile.For(context.ArtDirection).OxidationSeconds;
+                if (ox > 0.01f && elapsed < drop.ImpactAt + 0.35f + ox + 0.1f && ((Time.frameCount + index) & 3) == 0)
+                    return true;
+            }
+            return false;
+        }
 
         private void Move(ref Drop drop, float delta)
         {
@@ -505,7 +526,15 @@ namespace ZeroEngine.Render
             else if (drop.Kind == 2) red = new Color(.68f, .61f, .51f, 1f) * drop.Shade;
             else red = context.RemapBlood(drop.Settled ? red * .92f : red);
             red.a = fade;
-            properties.SetColor("_BaseColor", red);
+            properties.Clear();
+            properties.SetVector(PixelWorldSizeId, new Vector4(pixelWorldSize.x, pixelWorldSize.y, 0f, 0f));
+            properties.SetColor(BaseColorId, red);
+            var art = context.ArtDirection;
+            if (art != BloodArtDirection.Baseline)
+            {
+                properties.SetFloat(BloodArtStyleId, (int)art);
+                properties.SetFloat(BloodOxidationId, Mathf.Clamp01((age - .30f) / 3.8f));
+            }
             drop.Renderer.SetPropertyBlock(properties);
             DrawContactShadow(ref drop, fade);
         }
@@ -533,7 +562,12 @@ namespace ZeroEngine.Render
             drop.Rim.position = contact + new Vector3(normal.x, normal.y, 0f) * .005f;
             drop.Rim.rotation = Quaternion.FromToRotation(Vector3.up, new Vector3(normal.x, normal.y, 0f));
             drop.Rim.localScale = new Vector3(size, .008f, size * .8f);
-            properties.SetColor("_BaseColor", new Color(.008f, .005f, .01f, fade * (drop.Settled ? .30f : .44f) / (1f + height)));
+            properties.Clear();
+            properties.SetVector(PixelWorldSizeId, new Vector4(pixelWorldSize.x, pixelWorldSize.y, 0f, 0f));
+            properties.SetColor(BaseColorId, new Color(.008f, .005f, .01f, fade * (drop.Settled ? .30f : .44f) / (1f + height)));
+            var art = context.ArtDirection;
+            if (art != BloodArtDirection.Baseline)
+                properties.SetFloat(BloodArtStyleId, (int)art);
             drop.RimRenderer.SetPropertyBlock(properties);
         }
 
@@ -609,8 +643,22 @@ namespace ZeroEngine.Render
             {
                 strandMesh.SetVertices(strandVertices); strandMesh.SetColors(strandColors); strandMesh.SetTriangles(strandTriangles, 0);
                 strandMesh.RecalculateNormals(); strandMesh.RecalculateBounds();
-                properties.SetColor("_BaseColor", context.RemapBlood(sourceTint * new Color(.9f,.9f,.9f,1f)));
-                strandRenderer.SetPropertyBlock(properties);
+                strandProperties.Clear();
+                strandProperties.SetVector(PixelWorldSizeId, new Vector4(pixelWorldSize.x, pixelWorldSize.y, 0f, 0f));
+                strandProperties.SetColor(BaseColorId, context.RemapBlood(sourceTint * new Color(.9f,.9f,.9f,1f)));
+                var art = context.ArtDirection;
+                if (art != BloodArtDirection.Baseline)
+                {
+                    strandProperties.SetFloat(IsStrandId, 1f);
+                    strandProperties.SetFloat(StrandBreakId, Mathf.Clamp01(elapsed / .34f));
+                    strandProperties.SetFloat(BloodArtStyleId, (int)art);
+                }
+                strandRenderer.SetPropertyBlock(strandProperties);
+            }
+            else
+            {
+                strandProperties.Clear();
+                strandRenderer.SetPropertyBlock(strandProperties);
             }
             strandRoot.gameObject.SetActive(LiveStrands != 0);
         }
@@ -619,7 +667,7 @@ namespace ZeroEngine.Render
 
         private void Finish()
         {
-            if(context!=null)context.PaletteChanged-=OnPaletteChanged;
+            if(context!=null){context.PaletteChanged-=OnPaletteChanged;context.ArtDirectionChanged-=OnPaletteChanged;}
             RestoreGroundParticles();
             if (playing)
             {

@@ -12,39 +12,47 @@ namespace ZeroEngine.Render
         private readonly Mesh[] meshes=new Mesh[3],puddles=new Mesh[3],volumes=new Mesh[3],debrisMeshes=new Mesh[6];
         private readonly Mesh[,] impactShapes=new Mesh[3,3];
         private readonly Stack<Texture2D> lookupPool=new(128);
+        private bool disposed;
         private Material material,shadowMaterial,impactMaterial,impactShadow,surfaceMaterial;
         // Borrowed authored input; the caller retains the asset and its dependencies.
         public ParticleSystem AuthoredSprayTemplate {get;set;}
         public Shader SurfaceShader {get;}
         private Shader SpatialShader {get;}
+        public Shader DecalShader {get;}
+        public Shader DeathLensShader {get;}
         public BloodVisualResources(Shader surface, Shader spatial, ParticleSystem authoredSprayTemplate=null)
+            : this(surface, spatial, authoredSprayTemplate, null, null) { }
+
+        public BloodVisualResources(Shader surface, Shader spatial, ParticleSystem authoredSprayTemplate, Shader decal, Shader deathLens)
         {
-            SurfaceShader=surface;SpatialShader=spatial;AuthoredSprayTemplate=authoredSprayTemplate;
+            SurfaceShader=surface;SpatialShader=spatial;AuthoredSprayTemplate=authoredSprayTemplate;DecalShader=decal;DeathLensShader=deathLens;
         }
         private static Material Make(Shader shader,string name,int queue)
         {
             if(!shader || !shader.isSupported)throw new InvalidOperationException("Runtime blood shader unavailable");
             return new Material(shader){name=name,hideFlags=HideFlags.HideAndDontSave,renderQueue=queue};
         }
-        public Material DropMaterial {get{if(!material){material=Make(SpatialShader,"World pixel blood",2040);material.SetFloat("_ZWrite",1);}return material;}}
-        public Material ShadowMaterial {get{if(!shadowMaterial){shadowMaterial=new Material(DropMaterial){name="World blood contact",hideFlags=HideFlags.HideAndDontSave,renderQueue=2999};shadowMaterial.SetFloat("_Shadow",1);shadowMaterial.SetFloat("_ZWrite",0);}return shadowMaterial;}}
-        public Material ImpactMaterial {get{if(!impactMaterial){impactMaterial=Make(SpatialShader,"Actor pixel blood",2040);impactMaterial.SetFloat("_ZWrite",1);}return impactMaterial;}}
-        public Material ImpactShadow {get{if(!impactShadow){impactShadow=new Material(ImpactMaterial){name="Actor blood contact",hideFlags=HideFlags.HideAndDontSave,renderQueue=2030};impactShadow.SetFloat("_Shadow",1);impactShadow.SetFloat("_ZWrite",0);}return impactShadow;}}
-        public Material SurfaceMaterial=>surfaceMaterial?surfaceMaterial:surfaceMaterial=Make(SurfaceShader,"Actor blood surface",3005);
-        public Mesh DropMeshFor(int v)=>meshes[v]?meshes[v]:meshes[v]=MakeMesh(v);
-        public Mesh PuddleMeshFor(int v)=>puddles[v]?puddles[v]:puddles[v]=MakePuddle(v);
-        public Mesh VolumeMeshFor(int v)=>volumes[v]?volumes[v]:volumes[v]=MakeVolume(v);
-        public Mesh DebrisMeshFor(int v,bool bone){int i=v+(bone?3:0);return debrisMeshes[i]?debrisMeshes[i]:debrisMeshes[i]=MakeVolume(v,bone?2:1);}
-        public Mesh ImpactShape(int v,int kind)=>impactShapes[v,kind]?impactShapes[v,kind]:impactShapes[v,kind]=CreateOwnedBloodMesh(v,kind==1,kind==2);
+        public Material DropMaterial {get{disposed=false;if(!material){material=Make(SpatialShader,"World pixel blood",2040);material.SetFloat("_ZWrite",1);}return material;}}
+        public Material ShadowMaterial {get{disposed=false;if(!shadowMaterial){shadowMaterial=new Material(DropMaterial){name="World blood contact",hideFlags=HideFlags.HideAndDontSave,renderQueue=2999};shadowMaterial.SetFloat("_Shadow",1);shadowMaterial.SetFloat("_ZWrite",0);}return shadowMaterial;}}
+        public Material ImpactMaterial {get{disposed=false;if(!impactMaterial){impactMaterial=Make(SpatialShader,"Actor pixel blood",2040);impactMaterial.SetFloat("_ZWrite",1);}return impactMaterial;}}
+        public Material ImpactShadow {get{disposed=false;if(!impactShadow){impactShadow=new Material(ImpactMaterial){name="Actor blood contact",hideFlags=HideFlags.HideAndDontSave,renderQueue=2030};impactShadow.SetFloat("_Shadow",1);impactShadow.SetFloat("_ZWrite",0);}return impactShadow;}}
+        public Material SurfaceMaterial{get{disposed=false;return surfaceMaterial?surfaceMaterial:surfaceMaterial=Make(SurfaceShader,"Actor blood surface",3005);}}
+        public Mesh DropMeshFor(int v){disposed=false;return meshes[v]?meshes[v]:meshes[v]=MakeMesh(v);}
+        public Mesh PuddleMeshFor(int v){disposed=false;return puddles[v]?puddles[v]:puddles[v]=MakePuddle(v);}
+        public Mesh VolumeMeshFor(int v){disposed=false;return volumes[v]?volumes[v]:volumes[v]=MakeVolume(v);}
+        public Mesh DebrisMeshFor(int v,bool bone){disposed=false;int i=v+(bone?3:0);return debrisMeshes[i]?debrisMeshes[i]:debrisMeshes[i]=MakeVolume(v,bone?2:1);}
+        public Mesh ImpactShape(int v,int kind){disposed=false;return impactShapes[v,kind]?impactShapes[v,kind]:impactShapes[v,kind]=CreateOwnedBloodMesh(v,kind==1,kind==2);}
         public Texture2D TakeLookup()
         {
+            disposed=false;
             while(lookupPool.Count>0){var t=lookupPool.Pop();if(t)return t;}
             return new Texture2D(64,64,TextureFormat.RGBA32,false,true){name="Actor blood lookup",filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp,hideFlags=HideFlags.HideAndDontSave};
         }
-        public void ReturnLookup(Texture2D texture){if(!texture)return;if(lookupPool.Count<128)lookupPool.Push(texture);else DestroyOwned(texture);}
+        public void ReturnLookup(Texture2D texture){if(!texture)return;if(!disposed && lookupPool.Count<128)lookupPool.Push(texture);else DestroyOwned(texture);}
         public static void DestroyOwned(UnityEngine.Object value){if(!value)return;if(Application.isPlaying)UnityEngine.Object.Destroy(value);else UnityEngine.Object.DestroyImmediate(value);}
         public void Dispose()
         {
+            disposed=true;
             foreach(var v in meshes)DestroyOwned(v);foreach(var v in puddles)DestroyOwned(v);foreach(var v in volumes)DestroyOwned(v);foreach(var v in debrisMeshes)DestroyOwned(v);foreach(var v in impactShapes)DestroyOwned(v);
             Array.Clear(meshes,0,3);Array.Clear(puddles,0,3);Array.Clear(volumes,0,3);Array.Clear(debrisMeshes,0,6);Array.Clear(impactShapes,0,9);
             DestroyOwned(material);DestroyOwned(shadowMaterial);DestroyOwned(impactMaterial);DestroyOwned(impactShadow);DestroyOwned(surfaceMaterial);material=shadowMaterial=impactMaterial=impactShadow=surfaceMaterial=null;
