@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "moduleId": "com.zerogamestudio.zeroengine.display",
+  "displayName": "显示设置",
+  "description": "检查分辨率、显示模式与窗口策略配置。",
+  "order": 610,
+  "scope": "universal",
+  "documentationPath": "README.md",
+  "entries": [],
+  "panels": [
+    {
+      "id": "validate-display-policy",
+      "providerId": "zeroengine.display",
+      "displayName": "显示策略检查",
+      "description": "检查项目中的 DisplayPolicyAsset，不修改资源。",
+      "usage": "点击检查显示策略资源，在控制台查看检查总数与各资源的警告。",
+      "section": "质量与性能",
+      "order": 20,
+      "safety": "read-only",
+      "availability": "edit-mode"
+    }
+  ]
+}

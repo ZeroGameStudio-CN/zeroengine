@@ -3,6 +3,7 @@
   "rootNamespace": "ZeroEngine.Display.Tests",
   "references": [
     "ZeroEngine.Core",
+    "ZeroEngine.EditorUI.Editor",
     "ZeroEngine.Display",
     "ZeroEngine.Display.UI",
     "ZeroEngine.Display.Editor",

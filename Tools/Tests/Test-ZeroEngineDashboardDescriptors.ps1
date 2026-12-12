@@ -207,7 +207,8 @@ foreach ($menuPath in $menuPaths) {
 Assert-Condition (@($menuPaths | Where-Object { $_ -eq 'ZGS/工作台' }).Count -eq 1) 'Exactly one ZGS/工作台 MenuItem is required.'
 
 $editorUiPackage = Get-Content -LiteralPath (Join-Path $RootPath 'com.zerogamestudio.zeroengine.editor-ui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-Assert-Condition ($editorUiPackage.version -eq '1.5.0') 'editor-ui package version must be 1.5.0.'
+# The Dashboard dependency above is its published minimum, independent of the source package.
+Assert-Condition ($editorUiPackage.version -eq '1.6.0') 'editor-ui package version must be 1.6.0.'
 
 if (-not [string]::IsNullOrWhiteSpace($ProjectManifest)) {
     $manifest = Get-Content -LiteralPath $ProjectManifest -Raw -Encoding UTF8 | ConvertFrom-Json

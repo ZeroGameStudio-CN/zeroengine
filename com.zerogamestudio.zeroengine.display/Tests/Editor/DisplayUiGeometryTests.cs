@@ -1,4 +1,6 @@
 using NUnit.Framework;
+using UnityEditor;
+using ZeroEngine.EditorUI;
 using UnityEngine;
 using UnityEngine.UI;
 using ZeroEngine.Display.Editor;
@@ -104,6 +106,34 @@ namespace ZeroEngine.Display.Tests
             finally
             {
                 UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void DisplayPolicyPanel_OffersReadOnlyValidationOnDemand()
+        {
+            var provider = new DisplayPolicyWorkspaceProvider();
+            Assert.That(provider.CreatePanel("unknown"), Is.Null);
+            using var panel = provider.CreatePanel("validate-display-policy");
+            Assert.That(panel, Is.Not.Null);
+            var owner = ScriptableObject.CreateInstance<EditorWindow>();
+            try
+            {
+                EditorWorkspaceAction action = null;
+                var context = new EditorWorkspacePanelContext(
+                    owner, "com.zerogamestudio.zeroengine.display", "validate-display-policy",
+                    (candidate, _) => { action = candidate; return false; });
+
+                panel.OnGUI(context);
+
+                Assert.That(action, Is.Not.Null);
+                Assert.That(action.Enabled, Is.True);
+                Assert.That(action.Safety, Is.EqualTo(EditorWorkspaceActionSafety.ReadOnly));
+                Assert.That(action.Execute, Is.EqualTo((System.Action)DisplayPolicyAssetValidator.ValidateAllProjectAssets));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(owner);
             }
         }
 

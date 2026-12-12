@@ -14,7 +14,6 @@ namespace ZeroEngine.Display.Editor
             return asset.Validate();
         }
 
-        [MenuItem("Tools/ZeroEngine/Display/Validate Display Policy Assets")]
         public static void ValidateAllProjectAssets()
         {
             string[] guids = AssetDatabase.FindAssets("t:DisplayPolicyAsset");

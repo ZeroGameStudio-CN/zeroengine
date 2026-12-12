@@ -9,6 +9,14 @@ Multi-platform display controller, policy model, windowed work-area/DPI safeguar
 - `ZeroEngine.Display.Editor`: `DisplayPolicyAsset` validation and non-persistent Editor GameView preview utilities.
 - `ZeroEngine.Display.Tests.Editor`: EditMode unit and contract tests.
 
+## Validate display policies
+
+With Dashboard installed, open `ZGS > 工作台 > 质量与性能 > 显示策略检查`
+and select **检查显示策略资源** in Edit Mode. The Console lists warnings and a
+summary. Display uses the shared Editor UI package for this read-only panel.
+Without Dashboard, Editor scripts can still call
+`ZeroEngine.Display.Editor.DisplayPolicyAssetValidator.ValidateAllProjectAssets()`.
+
 ## Core Guarantees
 
 - **Single display writer**: Serializes display transitions and coordinates mutual exclusion with desktop wallpaper mode, preview confirmation, and startup sync.
