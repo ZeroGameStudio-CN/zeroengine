@@ -366,6 +366,43 @@ Return null for events that need no extra context. The SDK applies the propertie
 before queueing, preserves existing event fields, and continues logging when
 optional context is unavailable.
 
+## Opt-in gameplay observations
+
+These helpers do not subscribe to game callbacks, create identities, or enable uploads.
+Projects decide what a committed room, a run, and active gameplay mean. Keep game
+modes, professions, difficulty rules, route IDs, and item categories in the project.
+
+- Declare one `StartupMilestones` instance for the entire startup flow. Use 1–32
+  fixed lower-case keys such as `"main_menu"` and `"world_ready"`. On the main
+  thread, call `TryRecord` after the step succeeds. The event is `startup_milestone`
+  with `schema_version=1`, `step` and `startup_seconds`. Pass debug and mod flags
+  explicitly. Editor and isolated automation do not send. A rejected step may
+  be retried. Only the first provider acceptance per step and session counts.
+- Capture `AnalyticsRunContext.Start(runId)` on a new run. Save its opaque
+  identifier and start version. Restore with `new AnalyticsRunContext(id, savedVersion)`.
+  Pass null for an unknown legacy version. `TryApplyTo` adds `run_id` and
+  `run_start_version` without changing the provider's `app_version`. Drop the event
+  if the supplied identity conflicts. Never pass a player name, file path or contact.
+- Call `GameplayFrameTimes.Record` with unscaled seconds only during active play.
+  Use a fresh properties dictionary for each `TryWriteTo`. It returns false until
+  the first valid frame. The 1 ms histogram caps percentiles at 200 ms and reports
+  the number above 200 ms separately. The 1% low estimate is 1000 divided by P99.
+  Snapshots are cumulative. Do not sum snapshots. Reset on a fresh run.
+
+```csharp
+var data = new Dictionary<string, object> { ["room_index"] = committedRoom };
+if (run.TryApplyTo(data))
+{
+    frames.TryWriteTo(data);
+    AnalyticsService.TryLogEvent("run_progress", data, default);
+}
+```
+
+Each new observation uses a fresh envelope, even after returning to the same room.
+Retain the original envelope for transport retries. Keep existing durable checkpoint
+and settlement contracts in the game. When migrating a producer, replace the
+corresponding local emission in the same change to avoid double counting.
+
 ## Cross-session Crash Sentinel
 
 `CrashSentinel` automatically arms a per-session sentinel file after scene load whenever
