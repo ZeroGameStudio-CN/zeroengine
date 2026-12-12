@@ -1,9 +1,17 @@
 # ZeroEngine Render URP
 
-Unity 6000.6 / URP 17.6 pixel-art rim lighting. `ZeroEngine.Render.Urp`
+Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
+`ZeroEngine.Render.Urp`
 depends only on Unity and URP. Gameplay classes, actor discovery, configuration,
 pooling and project assets stay in the consumer. The existing UnityEngine-only
 `com.zerogamestudio.zeroengine.render` package remains independent.
+
+## Sprite palette compatibility
+
+Use the URP version supplied with the Editor. In URP 17.7, the lit, normals
+and unlit vertex paths initialize the instance ID before skinning so each
+sprite uses its own flip and tint. URP 17.6 keeps its original per-sprite
+setup. Existing materials keep their shader names, properties and GUIDs.
 
 ## Enable
 

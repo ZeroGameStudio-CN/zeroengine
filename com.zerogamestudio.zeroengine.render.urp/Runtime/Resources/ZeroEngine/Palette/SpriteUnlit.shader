@@ -58,8 +58,13 @@ Shader "Hidden/ZeroEngine/Palette/SpriteUnlit"
 
             Varyings UnlitVertex(Attributes input)
             {
+                #if UNITY_VERSION >= 60070000
+                UNITY_SETUP_INSTANCE_ID(input);
+                #endif
                 UNITY_SKINNED_VERTEX_COMPUTE(input);
+                #if UNITY_VERSION < 60070000
                 SetUpSpriteInstanceProperties();
+                #endif
                 input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
 
                 Varyings o = CommonUnlitVertex(input);

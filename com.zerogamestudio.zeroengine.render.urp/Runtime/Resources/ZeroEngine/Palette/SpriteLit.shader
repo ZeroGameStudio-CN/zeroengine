@@ -65,8 +65,13 @@ Shader "Hidden/ZeroEngine/Palette/SpriteLit"
 
             Varyings LitVertex(Attributes input)
             {
+                #if UNITY_VERSION >= 60070000
+                UNITY_SETUP_INSTANCE_ID(input);
+                #endif
                 UNITY_SKINNED_VERTEX_COMPUTE(input);
+                #if UNITY_VERSION < 60070000
                 SetUpSpriteInstanceProperties();
+                #endif
                 input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
 
                 Varyings o = CommonLitVertex(input);
@@ -119,8 +124,13 @@ Shader "Hidden/ZeroEngine/Palette/SpriteLit"
 
             Varyings NormalsRenderingVertex(Attributes input)
             {
+                #if UNITY_VERSION >= 60070000
+                UNITY_SETUP_INSTANCE_ID(input);
+                #endif
                 UNITY_SKINNED_VERTEX_COMPUTE(input);
+                #if UNITY_VERSION < 60070000
                 SetUpSpriteInstanceProperties();
+                #endif
                 input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
 
                 Varyings o = CommonNormalsVertex(input);
@@ -131,8 +141,10 @@ Shader "Hidden/ZeroEngine/Palette/SpriteLit"
 
             half4 NormalsRenderingFragment(Varyings input) : SV_Target
             {
+                #if UNITY_VERSION < 60070000
                 // Setup instancing for SpriteFlip is used in NormalsRenderingShared
                 SetUpSpriteInstanceProperties();
+                #endif
 
                 return CommonNormalsFragment(input, input.color);
             }
@@ -176,8 +188,13 @@ Shader "Hidden/ZeroEngine/Palette/SpriteLit"
 
             Varyings UnlitVertex(Attributes input)
             {
+                #if UNITY_VERSION >= 60070000
+                UNITY_SETUP_INSTANCE_ID(input);
+                #endif
                 UNITY_SKINNED_VERTEX_COMPUTE(input);
+                #if UNITY_VERSION < 60070000
                 SetUpSpriteInstanceProperties();
+                #endif
                 input.positionOS = UnityFlipSprite(input.positionOS, unity_SpriteProps.xy);
 
                 Varyings o = CommonUnlitVertex(input);
