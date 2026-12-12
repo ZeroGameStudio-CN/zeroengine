@@ -142,6 +142,246 @@ namespace ZeroGameStudio.ConfigPipeline.Tests
                 Does.Contain("CONFIG_REFERENCE_TARGET_INVALID"));
         }
 
+        [Test]
+        public void Validate_NormalizedDocument_SkipsAuthoringOnlyPrimaryKey()
+        {
+            const string schemaJson =
+                "{\"$id\":\"zgs.sample.authoring-pk\",\"x-zgs-schema-version\":1," +
+                "\"type\":\"object\",\"additionalProperties\":false," +
+                "\"required\":[\"entries\"],\"properties\":{" +
+                "\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\"," +
+                "\"additionalProperties\":false,\"required\":[\"authorId\",\"order\",\"value\"]," +
+                "\"properties\":{" +
+                "\"authorId\":{\"type\":\"string\",\"x-zgs-primary-key\":true,\"x-zgs-authoring-only\":true}," +
+                "\"order\":{\"type\":\"integer\",\"x-zgs-number-type\":\"int32\",\"x-zgs-authoring-only\":true}," +
+                "\"value\":{\"type\":\"string\"}}}}}}";
+            ConfigSchema schema = ConfigSchemaParser.Parse(Encoding.UTF8.GetBytes(schemaJson));
+            var source = new ConfigDocument(
+                "sample.authoring-pk",
+                schema.SchemaId,
+                schema.SchemaVersion,
+                new ConfigObjectNode(new[]
+                {
+                    new ConfigProperty("entries", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("authorId", new ConfigStringNode("row.1")),
+                            new ConfigProperty("order", new ConfigIntegerNode(1)),
+                            new ConfigProperty("value", new ConfigStringNode("alpha"))
+                        }),
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("authorId", new ConfigStringNode("row.2")),
+                            new ConfigProperty("order", new ConfigIntegerNode(2)),
+                            new ConfigProperty("value", new ConfigStringNode("beta"))
+                        })
+                    }))
+                }));
+
+            ConfigNormalizationResult normalized = ConfigSchemaNormalizer.Normalize(source, schema, "client");
+            Assert.That(normalized.IsValid, Is.True);
+
+            var diagnostics = new ConfigReferenceValidator(schema).Validate(
+                normalized.Document,
+                new ConfigValidationContext("client"));
+
+            Assert.That(diagnostics, Is.Empty);
+        }
+
+        [Test]
+        public void Validate_AuthoringDocument_StillRejectsDuplicateAuthoringOnlyPrimaryKeyWhenPresent()
+        {
+            const string schemaJson =
+                "{\"$id\":\"zgs.sample.authoring-pk-dup\",\"x-zgs-schema-version\":1," +
+                "\"type\":\"object\",\"additionalProperties\":false," +
+                "\"required\":[\"entries\"],\"properties\":{" +
+                "\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\"," +
+                "\"additionalProperties\":false,\"required\":[\"authorId\",\"value\"]," +
+                "\"properties\":{" +
+                "\"authorId\":{\"type\":\"string\",\"x-zgs-primary-key\":true,\"x-zgs-authoring-only\":true}," +
+                "\"value\":{\"type\":\"string\"}}}}}}";
+            ConfigSchema schema = ConfigSchemaParser.Parse(Encoding.UTF8.GetBytes(schemaJson));
+            var source = new ConfigDocument(
+                "sample.authoring-pk-dup",
+                schema.SchemaId,
+                schema.SchemaVersion,
+                new ConfigObjectNode(new[]
+                {
+                    new ConfigProperty("entries", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("authorId", new ConfigStringNode("row.1")),
+                            new ConfigProperty("value", new ConfigStringNode("alpha"))
+                        }),
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("authorId", new ConfigStringNode("row.1")),
+                            new ConfigProperty("value", new ConfigStringNode("beta"))
+                        })
+                    }))
+                }));
+
+            var diagnostics = new ConfigReferenceValidator(schema).Validate(
+                source,
+                new ConfigValidationContext("client"));
+
+            Assert.That(
+                diagnostics.Select(diagnostic => diagnostic.Code),
+                Does.Contain("CONFIG_PRIMARY_KEY_DUPLICATE"));
+        }
+
+        [Test]
+        public void Validate_ScopedPrimaryKey_SkippedWhenExcludedByTargetScopeAndEnforcedWhenIncluded()
+        {
+            const string schemaJson =
+                "{\"$id\":\"zgs.sample.scoped-pk\",\"x-zgs-schema-version\":1," +
+                "\"type\":\"object\",\"additionalProperties\":false," +
+                "\"required\":[\"rules\"],\"properties\":{" +
+                "\"rules\":{\"type\":\"array\",\"items\":{\"type\":\"object\"," +
+                "\"additionalProperties\":false,\"required\":[\"serverRuleId\",\"label\"]," +
+                "\"properties\":{" +
+                "\"serverRuleId\":{\"type\":\"string\",\"x-zgs-primary-key\":true,\"x-zgs-scope\":\"server\"}," +
+                "\"label\":{\"type\":\"string\"}}}}}}";
+            ConfigSchema schema = ConfigSchemaParser.Parse(Encoding.UTF8.GetBytes(schemaJson));
+            var source = new ConfigDocument(
+                "sample.scoped-pk",
+                schema.SchemaId,
+                schema.SchemaVersion,
+                new ConfigObjectNode(new[]
+                {
+                    new ConfigProperty("rules", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("serverRuleId", new ConfigStringNode("rule.1")),
+                            new ConfigProperty("label", new ConfigStringNode("first"))
+                        })
+                    }))
+                }));
+
+            ConfigNormalizationResult clientNormalized = ConfigSchemaNormalizer.Normalize(source, schema, "client");
+            Assert.That(clientNormalized.IsValid, Is.True);
+            Assert.That(
+                new ConfigReferenceValidator(schema).Validate(
+                    clientNormalized.Document,
+                    new ConfigValidationContext("client")),
+                Is.Empty);
+
+            var serverDiagnosticsOnClientDoc = new ConfigReferenceValidator(schema).Validate(
+                clientNormalized.Document,
+                new ConfigValidationContext("server"));
+            Assert.That(
+                serverDiagnosticsOnClientDoc.Select(diagnostic => diagnostic.Code),
+                Does.Contain("CONFIG_PRIMARY_KEY_MISSING"));
+        }
+
+        [Test]
+        public void Validate_CompositePrimaryKey_WithExcludedComponent_SkipsExcludedButStillRequiresActiveComponent()
+        {
+            const string schemaJson =
+                "{\"$id\":\"zgs.sample.scoped-composite-pk\",\"x-zgs-schema-version\":1," +
+                "\"type\":\"object\",\"additionalProperties\":false," +
+                "\"required\":[\"rows\"],\"properties\":{" +
+                "\"rows\":{\"type\":\"array\",\"items\":{\"type\":\"object\"," +
+                "\"additionalProperties\":false,\"required\":[\"id\",\"serverShard\"]," +
+                "\"properties\":{" +
+                "\"id\":{\"type\":\"string\",\"x-zgs-primary-key\":true}," +
+                "\"serverShard\":{\"type\":\"string\",\"x-zgs-primary-key\":true,\"x-zgs-scope\":\"server\"}}}}}}";
+            ConfigSchema schema = ConfigSchemaParser.Parse(Encoding.UTF8.GetBytes(schemaJson));
+            var clientValidDoc = new ConfigDocument(
+                "sample.scoped-composite-pk",
+                schema.SchemaId,
+                schema.SchemaVersion,
+                new ConfigObjectNode(new[]
+                {
+                    new ConfigProperty("rows", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(new[] { new ConfigProperty("id", new ConfigStringNode("row.a")) }),
+                        new ConfigObjectNode(new[] { new ConfigProperty("id", new ConfigStringNode("row.a")) })
+                    }))
+                }));
+
+            Assert.That(
+                new ConfigReferenceValidator(schema).Validate(
+                    clientValidDoc,
+                    new ConfigValidationContext("client")),
+                Is.Empty);
+
+            var clientMissingActiveDoc = new ConfigDocument(
+                "sample.scoped-composite-pk",
+                schema.SchemaId,
+                schema.SchemaVersion,
+                new ConfigObjectNode(new[]
+                {
+                    new ConfigProperty("rows", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(System.Array.Empty<ConfigProperty>())
+                    }))
+                }));
+
+            var missingDiagnostics = new ConfigReferenceValidator(schema).Validate(
+                clientMissingActiveDoc,
+                new ConfigValidationContext("client"));
+            Assert.That(
+                missingDiagnostics.Select(diagnostic => diagnostic.Code),
+                Does.Contain("CONFIG_PRIMARY_KEY_MISSING"));
+        }
+
+        [Test]
+        public void Validate_ReferenceToStrippedAuthoringOnlyPrimaryKey_RemainsRejected()
+        {
+            const string schemaJson =
+                "{\"$id\":\"zgs.sample.ref-authoring-pk\",\"x-zgs-schema-version\":1," +
+                "\"type\":\"object\",\"additionalProperties\":false," +
+                "\"required\":[\"entries\",\"links\"],\"properties\":{" +
+                "\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\"," +
+                "\"additionalProperties\":false,\"required\":[\"authorId\",\"value\"]," +
+                "\"properties\":{" +
+                "\"authorId\":{\"type\":\"string\",\"x-zgs-primary-key\":true,\"x-zgs-authoring-only\":true}," +
+                "\"value\":{\"type\":\"string\"}}}}," +
+                "\"links\":{\"type\":\"array\",\"items\":{\"type\":\"object\"," +
+                "\"additionalProperties\":false,\"required\":[\"targetAuthorId\"]," +
+                "\"properties\":{" +
+                "\"targetAuthorId\":{\"type\":\"string\",\"x-zgs-ref\":" +
+                "\"#/properties/entries/items/properties/authorId\"}}}}}}";
+            ConfigSchema schema = ConfigSchemaParser.Parse(Encoding.UTF8.GetBytes(schemaJson));
+            var source = new ConfigDocument(
+                "sample.ref-authoring-pk",
+                schema.SchemaId,
+                schema.SchemaVersion,
+                new ConfigObjectNode(new[]
+                {
+                    new ConfigProperty("entries", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("authorId", new ConfigStringNode("row.1")),
+                            new ConfigProperty("value", new ConfigStringNode("alpha"))
+                        })
+                    })),
+                    new ConfigProperty("links", new ConfigArrayNode(new ConfigNode[]
+                    {
+                        new ConfigObjectNode(new[]
+                        {
+                            new ConfigProperty("targetAuthorId", new ConfigStringNode("row.1"))
+                        })
+                    }))
+                }));
+
+            ConfigNormalizationResult normalized = ConfigSchemaNormalizer.Normalize(source, schema, "client");
+            Assert.That(normalized.IsValid, Is.True);
+
+            var diagnostics = new ConfigReferenceValidator(schema).Validate(
+                normalized.Document,
+                new ConfigValidationContext("client"));
+
+            Assert.That(
+                diagnostics.Select(diagnostic => diagnostic.Code),
+                Does.Contain("CONFIG_REFERENCE_TARGET_INVALID"));
+        }
+
         private static ConfigDocument Document(string categoryReference)
         {
             return new ConfigDocument(

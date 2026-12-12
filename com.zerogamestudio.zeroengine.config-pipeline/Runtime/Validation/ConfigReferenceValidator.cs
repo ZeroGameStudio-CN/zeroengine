@@ -24,6 +24,7 @@ namespace ZeroGameStudio.ConfigPipeline
             }
 
             var diagnostics = new List<ConfigDiagnostic>();
+            ConfigFieldScope? targetScope = TryParseTargetScope(context?.TargetScope);
             var primaryKeys = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             var compositePrimaryKeys = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             var references = new List<ReferenceValue>();
@@ -33,6 +34,7 @@ namespace ZeroGameStudio.ConfigPipeline
                 "#",
                 "$",
                 document,
+                targetScope,
                 primaryKeys,
                 compositePrimaryKeys,
                 references,
@@ -69,6 +71,7 @@ namespace ZeroGameStudio.ConfigPipeline
             string schemaPath,
             string dataPath,
             ConfigDocument document,
+            ConfigFieldScope? targetScope,
             Dictionary<string, HashSet<string>> primaryKeys,
             Dictionary<string, HashSet<string>> compositePrimaryKeys,
             List<ReferenceValue> references,
@@ -117,6 +120,7 @@ namespace ZeroGameStudio.ConfigPipeline
                     schemaPath,
                     dataPath,
                     document,
+                    targetScope,
                     primaryKeys,
                     compositePrimaryKeys,
                     diagnostics);
@@ -134,6 +138,7 @@ namespace ZeroGameStudio.ConfigPipeline
                         schemaPath + "/properties/" + EscapePointer(property.Name),
                         dataPath + "/" + EscapePointer(property.Name),
                         document,
+                        targetScope,
                         primaryKeys,
                         compositePrimaryKeys,
                         references,
@@ -152,6 +157,7 @@ namespace ZeroGameStudio.ConfigPipeline
                         schemaPath + "/items",
                         dataPath + "/" + index,
                         document,
+                        targetScope,
                         primaryKeys,
                         compositePrimaryKeys,
                         references,
@@ -201,6 +207,7 @@ namespace ZeroGameStudio.ConfigPipeline
             string schemaPath,
             string dataPath,
             ConfigDocument document,
+            ConfigFieldScope? targetScope,
             Dictionary<string, HashSet<string>> primaryKeys,
             Dictionary<string, HashSet<string>> compositePrimaryKeys,
             List<ConfigDiagnostic> diagnostics)
@@ -215,12 +222,19 @@ namespace ZeroGameStudio.ConfigPipeline
 
             var keyValues = new string[keyProperties.Length];
             bool valid = true;
+            bool hasMissingExcludedComponent = false;
             for (int index = 0; index < keyProperties.Length; index++)
             {
                 ConfigSchemaProperty keyProperty = keyProperties[index];
                 string keyDataPath = dataPath + "/" + EscapePointer(keyProperty.Name);
                 if (!dataObject.TryGetValue(keyProperty.Name, out ConfigNode keyNode))
                 {
+                    if (!IsPropertyActiveForTarget(keyProperty.Schema, targetScope))
+                    {
+                        hasMissingExcludedComponent = true;
+                        continue;
+                    }
+
                     diagnostics.Add(Error(
                         "CONFIG_PRIMARY_KEY_MISSING",
                         document,
@@ -243,7 +257,7 @@ namespace ZeroGameStudio.ConfigPipeline
                 }
             }
 
-            if (!valid)
+            if (!valid || hasMissingExcludedComponent)
             {
                 return;
             }
@@ -287,6 +301,39 @@ namespace ZeroGameStudio.ConfigPipeline
                     dataPath,
                     "Duplicate composite primary key (" + identity + ")."));
             }
+        }
+
+        private static ConfigFieldScope? TryParseTargetScope(string scope)
+        {
+            switch (scope)
+            {
+                case "shared":
+                    return ConfigFieldScope.Shared;
+                case "client":
+                    return ConfigFieldScope.Client;
+                case "server":
+                    return ConfigFieldScope.Server;
+                default:
+                    return null;
+            }
+        }
+
+        private static bool IsPropertyActiveForTarget(
+            ConfigSchemaNode propertySchema,
+            ConfigFieldScope? targetScope)
+        {
+            if (propertySchema.AuthoringOnly)
+            {
+                return false;
+            }
+
+            if (!targetScope.HasValue)
+            {
+                return true;
+            }
+
+            return propertySchema.Scope == ConfigFieldScope.Shared ||
+                   propertySchema.Scope == targetScope.Value;
         }
 
         private static string CreateCompositePrimaryKeyIdentity(IReadOnlyList<string> values)

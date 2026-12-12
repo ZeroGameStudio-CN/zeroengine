@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.1
+
+- Respect `x-zgs-authoring-only` and `x-zgs-scope` exclusions in
+  `ConfigReferenceValidator.CollectObjectPrimaryKey` so normalized runtime
+  documents do not report false `CONFIG_PRIMARY_KEY_MISSING` errors for
+  stripped authoring-only or out-of-scope primary keys while preserving
+  duplicate/missing checks for active keys and fail-closed `x-zgs-ref` target
+  validation.
+
 ## Unreleased
 
 - Consolidate shared preset/composite-key authoring and governed grouped/inline views.
