@@ -366,6 +366,21 @@ Return null for events that need no extra context. The SDK applies the propertie
 before queueing, preserves existing event fields, and continues logging when
 optional context is unavailable.
 
+## Opt-in typed observations
+
+Declare an `AnalyticsEventSchema` once for a project event. The constructor takes
+the event key, integer schema version, whether a run is required and up to 32
+required scalar fields. Use `AnalyticsField.Category` with stable category codes,
+`Number` with an explicit unit, `Flag`, or `AttemptId` with an opaque random key.
+Do not put player names, account ids or unreviewed strings in these fields.
+
+Validate with `TryPrepare` offline. Supply an `AnalyticsRunContext` only for in-run
+events. After consent, use `TryLog` with the original event id and occurrence time,
+including on retries. Invalid input is rejected before calling providers. No
+automatic events are added. The project owns the event definition and game
+outcomes. Register approved metric definitions separately in the data service.
+Changing interpretation or units requires a new version.
+
 ## Opt-in gameplay observations
 
 These helpers do not subscribe to game callbacks, create identities, or enable uploads.

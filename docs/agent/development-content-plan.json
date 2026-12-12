@@ -812,6 +812,21 @@
         "2026-12-01，ZE_DevHost 原生 EditMode 3 项、PlayMode 1 项通过。",
         "职业选择页、背包职业浮窗、背包「底力强化－一」均已通过 ZE UI 2.4.0 候选实测。键盘与手柄可原地切换，背包跨条目保留页内模式，Buff 从 2 层增至 3 层时保留焦点。"
       ]
+    },
+    {
+      "id": "ze.analytics.typed-events",
+      "title": "可选的事件字段声明与对局上下文校验",
+      "availability": "DevelopmentOnly",
+      "entrance": "项目在采集点显式使用 AnalyticsEventSchema，离线校验走 TryPrepare。",
+      "resourcePath": "com.zerogamestudio.analytics/Runtime/AnalyticsEventSchema.cs",
+      "verificationEvidence": [
+        "com.zerogamestudio.analytics/Tests/Editor/AnalyticsEventSchemaTests.cs",
+        "Unity 6000.6.9f1 DevHost，声明与玩法埋点共 8 项 EditMode 测试通过。"
+      ],
+      "nextAction": "待包发布及消费项目接入验收。当前未改动已发布包与游戏依赖。",
+      "stage": "Previewable",
+      "targetReleaseId": "",
+      "responsibleChat": "01a2697d-1216-74e0-beb7-1b454068929a"
     }
   ]
 }
