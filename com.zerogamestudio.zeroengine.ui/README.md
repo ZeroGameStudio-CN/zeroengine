@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本**: 2.5.0
+- **当前版本**: 2.6.0
 - **依赖**: ZeroEngine.Core, TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -74,6 +74,18 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 
 同列或同行的可交互控件优先，回环可按面板启用。默认遵循控件的 Navigation 设置。
 使用自定义输入处理的项目可提供候选条件，并由宿主保留滑条、文本输入等控件自身的方向键处理。
+
+2.6 的 `TryMove(current, direction, preferred)` 在当前 EventSystem 确认选中后记忆焦点，
+并沿面板内的父级 ScrollRect 逐层跟随。传入键盘、手柄、重绑按键、虚拟方向键或辅助设备
+已解析的 MoveDirection，只在成功时消费移动事件。自有选中回调的项目仍可使用
+`FindNext` 和 `RecordMove`，再调用 `ScrollFocus.RevealSelection(selected, panelRoot)`。
+鼠标悬停、触摸点击不发送方向意图。
+
+可在 ScrollRect 上预设 `ScrollFocus.Padding` 和 `Duration`，默认边距为 24 个布局单位，
+动画为 0.12 秒，使用非缩放时间。恢复焦点时传 `immediate: true`。组件按条目四角计算
+位置，限制在内容边界，并对屏幕空间画布处理可见区域和主显示器安全区。世界空间画布
+按视口计算。滚轮和开始拖动自动取消跟随，手动摇杆滚动或程序接管前调用 `Cancel()`。
+原有滚动控制器迁移时只保留一个写入者。虚拟列表需由宿主先生成目标条目并完成布局。
 
 ### 图连线反馈
 

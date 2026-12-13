@@ -28,6 +28,22 @@ namespace ZeroEngine.UI
             (candidate.transform == root || candidate.transform.IsChildOf(root)) &&
             (include?.Invoke(candidate) ?? (candidate.navigation.mode != Navigation.Mode.None));
 
+        /// <summary>Handle a resolved navigation intent. Pointer, text editing and analog scrolling stay with the host.</summary>
+        public bool TryMove(Selectable current, MoveDirection direction, Selectable preferred = null,
+            bool reveal = true)
+        {
+            var events = EventSystem.current;
+            if (!events || events.alreadySelecting || !current || events.currentSelectedGameObject != current.gameObject)
+                return false;
+            var next = FindNext(current, direction, preferred);
+            if (!next) return false;
+            next.Select();
+            if (!next || !events || events.currentSelectedGameObject != next.gameObject) return false;
+            RecordMove(current, next);
+            if (reveal) ScrollFocus.RevealSelection(next, root);
+            return true;
+        }
+
         public Selectable FindNext(Selectable current, MoveDirection direction, Selectable preferred = null)
         {
             if (!CanFocus(current) || direction == MoveDirection.None)
