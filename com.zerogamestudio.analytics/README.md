@@ -2,8 +2,10 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 2.2.1
+**版本**: 2.6.0
 **Unity**: 6000.6+
+
+2.6.0 新增可选的事件字段声明、对局上下文、启动节点与帧耗时统计。由项目显式调用，升级后原有事件照常上报。
 
 2.0.1 的 Editor 面板使用 `com.zerogamestudio.zeroengine.editor-ui@1.3.0`。通过 Git URL 安装时，消费工程必须把 Analytics 与 editor-ui 直接 pin 到同一 ZeroEngine commit；Git UPM 依赖不会自动解析同仓 sibling package。
 
@@ -365,6 +367,58 @@ including SDK-managed session events, and may return additional properties.
 Return null for events that need no extra context. The SDK applies the properties
 before queueing, preserves existing event fields, and continues logging when
 optional context is unavailable.
+
+## Opt-in typed observations
+
+Declare an `AnalyticsEventSchema` once for a project event. The constructor takes
+the event key, integer schema version, whether a run is required and up to 32
+required scalar fields. Use `AnalyticsField.Category` with stable category codes,
+`Number` with an explicit unit, `Flag`, or `AttemptId` with an opaque random key.
+Do not put player names, account ids or unreviewed strings in these fields.
+
+Validate with `TryPrepare` offline. Supply an `AnalyticsRunContext` only for in-run
+events. After consent, use `TryLog` with the original event id and occurrence time,
+including on retries. Invalid input is rejected before calling providers. No
+automatic events are added. The project owns the event definition and game
+outcomes. Register approved metric definitions separately in the data service.
+Changing interpretation or units requires a new version.
+
+## Opt-in gameplay observations
+
+These helpers do not subscribe to game callbacks, create identities, or enable uploads.
+Projects decide what a committed room, a run, and active gameplay mean. Keep game
+modes, professions, difficulty rules, route IDs, and item categories in the project.
+
+- Declare one `StartupMilestones` instance for the entire startup flow. Use 1–32
+  fixed lower-case keys such as `"main_menu"` and `"world_ready"`. On the main
+  thread, call `TryRecord` after the step succeeds. The event is `startup_milestone`
+  with `schema_version=1`, `step` and `startup_seconds`. Pass debug and mod flags
+  explicitly. Editor and isolated automation do not send. A rejected step may
+  be retried. Only the first provider acceptance per step and session counts.
+- Capture `AnalyticsRunContext.Start(runId)` on a new run. Save its opaque
+  identifier and start version. Restore with `new AnalyticsRunContext(id, savedVersion)`.
+  Pass null for an unknown legacy version. `TryApplyTo` adds `run_id` and
+  `run_start_version` without changing the provider's `app_version`. Drop the event
+  if the supplied identity conflicts. Never pass a player name, file path or contact.
+- Call `GameplayFrameTimes.Record` with unscaled seconds only during active play.
+  Use a fresh properties dictionary for each `TryWriteTo`. It returns false until
+  the first valid frame. The 1 ms histogram caps percentiles at 200 ms and reports
+  the number above 200 ms separately. The 1% low estimate is 1000 divided by P99.
+  Snapshots are cumulative. Do not sum snapshots. Reset on a fresh run.
+
+```csharp
+var data = new Dictionary<string, object> { ["room_index"] = committedRoom };
+if (run.TryApplyTo(data))
+{
+    frames.TryWriteTo(data);
+    AnalyticsService.TryLogEvent("run_progress", data, default);
+}
+```
+
+Each new observation uses a fresh envelope, even after returning to the same room.
+Retain the original envelope for transport retries. Keep existing durable checkpoint
+and settlement contracts in the game. When migrating a producer, replace the
+corresponding local emission in the same change to avoid double counting.
 
 ## Cross-session Crash Sentinel
 
