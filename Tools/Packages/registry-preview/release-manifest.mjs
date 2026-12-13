@@ -301,13 +301,32 @@ export default {
           "dependencies": {
             "com.unity.ugui": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-independent-d194ba36-20261118/"
+        },
+        "0.1.2": {
+          "asset": "com.zerogamestudio.zeroengine.capture-0.1.2.tgz",
+          "bytes": 22644,
+          "sha256": "7aac4c219e573d5a65001aebe98017e935e4163ab40f6aec81b760b5605609df",
+          "sha512": "sha512-bKPi1RzDAnMpctAq6pkUyN4h89kE9a2k7N9V44/Oe3sP5gyWxzA5W8VMuamNN0uSehljJsCAAUzXGuR+NOGfcQ==",
+          "sourceCommit": "98d1fad99f5f53170f419b19bac217e7aceee372",
+          "sourceTree": "98431441f83876eb64b9c149a95dbdb3fd90b059",
+          "matchedSourceFiles": 28,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-independent-d194ba36-20261118/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-98d1fad9-09cdb3116efa/",
       "metadataAsset": "com.zerogamestudio.zeroengine.capture-registry.json",
       "tags": {
-        "latest": "0.1.1"
+        "latest": "0.1.2"
       },
       "summary": {
         "displayName": "ZeroEngine Capture",
@@ -4646,5 +4665,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-12T12:03:56Z"
+  "updatedAt": "2026-12-13T05:33:25Z"
 };
