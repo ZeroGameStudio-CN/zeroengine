@@ -396,13 +396,29 @@ export default {
           "packageJsonReformatted": false,
           "omittedGitIgnore": [],
           "signingOrganizationId": "16767998560366",
+          "dependencies": {},
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-15c04bdc-6700c8c627e6/"
+        },
+        "0.11.0": {
+          "asset": "com.zerogamestudio.zeroengine.gamefeel-0.11.0.tgz",
+          "bytes": 69479,
+          "sha256": "40e5e714e1d2fe716646d095a1e47ce025f5f53a129c09f0a8197a5901e58a21",
+          "sha512": "sha512-J1WAM7ksn/U05wXepEzfbbYR6HaYFrj7U4b8BPHSKcGfE6/Any3frJ+CSeUeoyXEGcZ200hhWxdqyF5ZGLMh3w==",
+          "sourceCommit": "d4163d8e1ebf08a20c3af1a5c25d9511e87fbc22",
+          "sourceTree": "8223c324051856562d27828f3fabc165e0723b3b",
+          "matchedSourceFiles": 90,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
           "dependencies": {}
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-15c04bdc-6700c8c627e6/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d4163d8e-f65baeab3f70/",
       "metadataAsset": "com.zerogamestudio.zeroengine.gamefeel-registry.json",
       "tags": {
-        "latest": "0.10.0"
+        "latest": "0.11.0"
       },
       "summary": {
         "displayName": "ZeroEngine Game Feel",
@@ -4706,5 +4722,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-13T08:47:11Z"
+  "updatedAt": "2026-12-13T11:33:39Z"
 };
