@@ -7,6 +7,8 @@ namespace ZeroEngine.GameFeel
     {
         public readonly float BaseVolume, MaximumVolume, MinimumPitch, CurvePower;
         public readonly int MaximumHits;
+        internal readonly int DetailAt, WeightAt;
+        internal readonly bool LayersOnly;
         public FeedbackAudioSettings(float baseVolume, float maximumVolume, float minimumPitch, float curvePower, int maximumHits)
         {
             BaseVolume = Clamp(baseVolume, 0, 1);
@@ -14,6 +16,20 @@ namespace ZeroEngine.GameFeel
             MinimumPitch = Clamp(minimumPitch, .01f, 1);
             CurvePower = Finite(curvePower) ? Math.Max(.1f, curvePower) : 1;
             MaximumHits = Math.Max(2, maximumHits);
+            DetailAt = WeightAt = 0;
+            LayersOnly = false;
+        }
+
+        /// <summary>Distinct texture and weight clips only. Never replay the onset as an echo.</summary>
+        public FeedbackAudioSettings(float baseVolume, float maximumVolume, float minimumPitch,
+            float curvePower, int maximumHits, int detailAt, int weightAt)
+            : this(baseVolume, maximumVolume, minimumPitch, curvePower, maximumHits)
+        {
+            if (detailAt < 2 || detailAt > MaximumHits) throw new ArgumentOutOfRangeException(nameof(detailAt));
+            if (weightAt < detailAt || weightAt > MaximumHits) throw new ArgumentOutOfRangeException(nameof(weightAt));
+            DetailAt = detailAt;
+            WeightAt = weightAt;
+            LayersOnly = true;
         }
         public static FeedbackAudioSettings Default => new FeedbackAudioSettings(.65f, 1, .85f, 1, 16);
         internal static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
@@ -51,9 +67,10 @@ namespace ZeroEngine.GameFeel
             float strength = (float)Math.Pow(raw, settings.CurvePower);
             float volume = Math.Min(1, requestedVolume * Lerp(settings.BaseVolume, settings.MaximumVolume, strength));
             float pitch = Clamp(basePitch * Lerp(1, settings.MinimumPitch, strength), .01f, 3);
-            int secondThreshold = Math.Max(2, (int)Math.Ceiling(settings.MaximumHits * .25f));
+            int secondThreshold = settings.LayersOnly ? settings.DetailAt :
+                Math.Max(2, (int)Math.Ceiling(settings.MaximumHits * .25f));
             int thirdThreshold = Math.Max(secondThreshold + 1, (int)Math.Ceiling(settings.MaximumHits * .5f));
-            int pulses = contacts >= thirdThreshold ? 2 : contacts >= secondThreshold ? 1 : 0;
+            int pulses = settings.LayersOnly ? 0 : contacts >= thirdThreshold ? 2 : contacts >= secondThreshold ? 1 : 0;
             float secondStrength = Fraction(secondThreshold, settings.MaximumHits, Math.Min(contacts, settings.MaximumHits));
             float secondVolume = pulses >= 1 ? Math.Min(1, volume * Lerp(.5f, .65f, secondStrength)) : 0;
             float secondPitch = Clamp(basePitch * Lerp(1.04f, .97f, secondStrength), .01f, 3);
@@ -67,7 +84,8 @@ namespace ZeroEngine.GameFeel
                 clusterVolume = Math.Min(1, volume * Lerp(.3f, .55f, secondStrength));
                 clusterPitch = Clamp(basePitch * Lerp(1.06f, .98f, secondStrength), .01f, 3);
             }
-            int weightThreshold = Math.Max(secondThreshold, (int)Math.Ceiling(settings.MaximumHits * .5f));
+            int weightThreshold = settings.LayersOnly ? settings.WeightAt :
+                Math.Max(secondThreshold, (int)Math.Ceiling(settings.MaximumHits * .5f));
             if (weightAvailable && contacts >= weightThreshold)
             {
                 float weightStrength = Fraction(weightThreshold, settings.MaximumHits, Math.Min(contacts, settings.MaximumHits));

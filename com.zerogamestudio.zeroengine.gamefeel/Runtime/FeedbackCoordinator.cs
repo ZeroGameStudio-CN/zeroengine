@@ -26,9 +26,9 @@ namespace ZeroEngine.GameFeel
 
         private static long _nextOwnerId;
         private readonly long _ownerId;
-        private readonly Entry[] _entries;
+        private Entry[] _entries;
         private readonly Dictionary<FeedbackKey, int> _slots;
-        private readonly int[] _expiryHeap;
+        private int[] _expiryHeap;
         private int _heapCount;
         private int _firstFree;
         private long _generation = 1;
@@ -182,6 +182,24 @@ namespace ZeroEngine.GameFeel
             _count = 0;
             _revision = 0;
             _lastObservedTime = double.NegativeInfinity;
+        }
+
+        // Only the protected onset channel opts in to growth. Fixed-budget users still
+        // receive CapacityExceeded without evicting a committed or reserved key.
+        internal void ExpandFullHistory()
+        {
+            if (_firstFree >= 0) return;
+            int previous = Capacity;
+            int size = checked(previous * 2);
+            Array.Resize(ref _entries, size);
+            Array.Resize(ref _expiryHeap, size);
+            for (int i = previous; i < size; ++i)
+            {
+                _entries[i].NextFree = i + 1 < size ? i + 1 : -1;
+                _entries[i].HeapIndex = -1;
+            }
+            _firstFree = previous;
+            _revision = checked(_revision + 1);
         }
 
         private void InitializeFreeSlots()

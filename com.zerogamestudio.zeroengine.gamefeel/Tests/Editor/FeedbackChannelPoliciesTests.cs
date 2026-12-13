@@ -113,6 +113,71 @@ namespace ZeroEngine.GameFeel.Tests
         }
 
         [Test]
+        public void DetailAndWeightAreIndependentOfReplayAndPlateau()
+        {
+            var settings = new FeedbackAudioSettings(1, 1, .86f, .9f, 8, 2, 5);
+            for (int n = 1; n <= 20; ++n)
+            {
+                var layers = FeedbackAudioLayers.Evaluate(n, .8f, 1, .025, settings, true, true);
+                Assert.That(layers.HasCluster, Is.EqualTo(n >= 2));
+                Assert.That(layers.HasWeight, Is.EqualTo(n >= 5));
+                Assert.That(layers.ExtraPulses, Is.Zero);
+                Assert.That(layers.SecondVolume + layers.ThirdVolume, Is.Zero);
+                if (n >= 8) Assert.That(layers.WeightVolume, Is.EqualTo(.36f).Within(1e-5));
+            }
+            Assert.Throws<ArgumentOutOfRangeException>(() => new FeedbackAudioSettings(1, 1, 1, 1, 8, 1, 4));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new FeedbackAudioSettings(1, 1, 1, 1, 8, 5, 4));
+        }
+
+        [Test]
+        public void ContactLaneAnchorsTimeAndCommitsEachLayerAfterOutputOnly()
+        {
+            var batch = new FeedbackAudioBatch(new FeedbackAudioSettings(.8f, 1, .8f, 1, 8, 2, 5),
+                .025, .18, .89f, .62f);
+            batch.Begin(1, 1);
+            Assert.That(batch.Add(Key(), 1, 0), Is.False);
+            Assert.That(batch.Add(Key(), 1, .25f), Is.True);
+            Assert.That(batch.Add(Key(), 1.001, .8f), Is.False);
+            Assert.That(batch.Count, Is.EqualTo(1));
+            Assert.That(batch.Layers(false, false).Volume, Is.EqualTo(.64f).Within(.0001f));
+            batch.AdmitMain();
+            Assert.That(batch.Add(Key(target: 2), 1.002, .5f), Is.True);
+            Assert.That(batch.Layers(false, true).HasCluster, Is.False);
+            Assert.That(batch.Layers(true, true).HasCluster, Is.True);
+            batch.AdmitDetail();
+            for (ulong i = 3; i <= 8; ++i) batch.Add(Key(target: i), 1.024, 1f);
+            Assert.That(batch.Layers(true, true).HasCluster, Is.False);
+            Assert.That(batch.Layers(true, true).HasWeight, Is.True);
+            batch.AdmitWeight();
+            Assert.That(batch.Layers(true, true).HasWeight, Is.False);
+            Assert.That(batch.Add(Key(target: 9), 1.025, 1), Is.False);
+            batch.Begin(1.025, 1);
+            Assert.That(batch.MainGain, Is.EqualTo(.89f));
+            Assert.That(batch.PreviousGain, Is.EqualTo(.62f));
+            Assert.That(batch.DetailPlayed || batch.WeightPlayed || batch.MainPlayed, Is.False);
+            batch.Begin(.5, 1);
+            Assert.That(batch.MainGain, Is.EqualTo(1));
+            batch.Reset();
+            Assert.That(batch.Count, Is.Zero);
+        }
+
+        [Test]
+        public void FailedMainAndDisabledWindowNeverConsumeFutureOnsets()
+        {
+            var lane = new FeedbackAudioBatch(FeedbackAudioSettings.Default, 0, .18, .5f, .5f);
+            lane.Begin(1, 1);
+            Assert.That(lane.Add(Key(), 1, 1), Is.True);
+            Assert.That(lane.Add(Key(), 1, 1), Is.False);
+            lane.Begin(1, 1);
+            Assert.That(lane.MainGain, Is.EqualTo(1));
+            Assert.That(lane.Add(Key(), 1, 1), Is.True);
+            lane.AdmitMain();
+            lane.Begin(1.3, 1);
+            Assert.That(lane.PreviousGain, Is.EqualTo(1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => lane.Begin(double.NaN, 1));
+        }
+
+        [Test]
         public void PooledScaleCompositionIsIdempotentAndHdrAttenuationKeepsLowComponents()
         {
             Assert.That(default(FeedbackScaleState).Multiplier, Is.EqualTo(1));

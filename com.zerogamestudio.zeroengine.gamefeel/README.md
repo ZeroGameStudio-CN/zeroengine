@@ -79,6 +79,56 @@ damage. A zero configured stop creates no request and receives no hidden minimum
 Two-argument `FeedbackKey` construction and the existing ledger/reservation APIs
 remain available.
 
+### Layered contacts and protected onsets
+
+For distinct contact samples, configure independent detail and weight thresholds.
+The seven-argument profile suppresses repeat pulses. The original five-argument
+profile keeps its existing behavior.
+
+```csharp
+var mix = new FeedbackAudioSettings(1, 1, .86f, .9f, 8, detailAt: 2, weightAt: 5);
+var lane = new FeedbackAudioBatch(mix, .025, rapidIntervalSeconds: .18,
+    rapidGain: .89f, previousGain: .62f);
+```
+
+Keep a lane for each independent family of sounds. When a contact falls outside
+`Contains(now)`, flush pending accents and call `Begin(now, pitch)`. Call
+`Add(contact, now, gain)` for each contact. Start the main voice immediately
+when `Count > 0 && !MainPlayed`. Scale its gain by `MainGain` and apply
+`PreviousGain` only to a still-owned previous tail. Commit using `AdmitMain()`
+on success. At the end of the frame use `Layers(hasDetail, hasWeight)` and
+commit only successful accents with `AdmitDetail()` and `AdmitWeight()`.
+A duplicate can raise the peak without adding to density. Reset on world exit.
+For a complete mixer, implement `IFeedbackAudioOutput<TClip, TVoice>` and construct
+`FeedbackAudioMixer<TClip, TVoice>` with the seven-argument profile. Supply an
+optional listener-relative horizontal coordinate to `TryPlay` and call `Flush`
+at the end of each frame. Use the shared lane for one contact family and keyed
+lanes for distinct material sounds. If all material lanes are busy, `TryPlay`
+returns false before starting any output. Choose an explicit fallback in the sink.
+The sink owns voice priority, mixer routing, clip availability and lifetime.
+It must return null when playback fails and check that a pooled voice still
+belongs to the supplied clip and part before updating it.
+
+`FeedbackAudioPan` uses the extreme positions of distinct contacts in the
+batch. The main sound tracks their midpoint, the detail follows the outer
+edge and the weight stays near the listener. A single location has zero
+width regardless of hit count. A missing direction stays centered. Preload
+`FeedbackAudioSamples.Accent` and `StereoTexture` to supply mono and wide
+versions of the same detail. The wide clip adds a complementary side signal
+that cancels in mono. Each accent consumes at most one voice per batch.
+The consumer supplies the sound data.
+
+For protected local cues, call `FeedbackOnsetGate.TryBegin` with a valid
+action key before starting the voice. Use `Cancel` only for a failed start.
+One gate owns each role. Invalid keys pass through without a reservation.
+The constructor capacity is a warm size. New simultaneous peaks grow storage
+geometrically. The gate retains the high-water capacity and expires keys at
+their original deadlines. Other coordinators retain their fixed capacities.
+
+`FeedbackContactGroups` maps distinct local contacts to an attack or pulse.
+Use `Scale` with a consumer-authored step and ceiling for bounded camera and
+haptic upgrades. Existing device and amplitude budgets still apply.
+
 ### Signal and model adapters
 
 Implement the small `IFeedbackSignal` interface and equality using exact owned
