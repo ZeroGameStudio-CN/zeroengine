@@ -816,7 +816,7 @@
     {
       "id": "ze.analytics.typed-events",
       "title": "可选的事件字段声明与对局上下文校验",
-      "availability": "DevelopmentOnly",
+      "availability": "Released",
       "entrance": "项目在采集点显式使用 AnalyticsEventSchema，离线校验走 TryPrepare。",
       "resourcePath": "com.zerogamestudio.analytics/Runtime/AnalyticsEventSchema.cs",
       "verificationEvidence": [
@@ -824,11 +824,12 @@
         "Unity 6000.6.9f1 DevHost，声明与玩法埋点共 8 项 EditMode 测试通过。",
         "2.6.0 候选在 Unity 6000.6.9f1 的 Analytics 编辑器回归中通过 150 项，覆盖事件声明、对局上下文与既有上传流程。"
       ],
-      "nextAction": "验证 2.6.0 签名包，发布后由项目选择接入字段声明与对局上下文。",
+      "nextAction": "消费项目按需声明新事件，并分别验证采集与分析结果。",
       "stage": "Ready",
       "targetReleaseId": "",
       "responsibleChat": "01a2697d-1216-74e0-beb7-1b454068929a",
-      "revision": "com.zerogamestudio.analytics@2.6.0"
+      "revision": "com.zerogamestudio.analytics@2.6.0",
+      "releaseEvidence": "ZE Registry 2.6.0，源码 fe83a8f00905ddece19330c7af95e4183207bbe3，Unity 签名有效，SHA-256 2cc178d861097a942a6e92b79a681262fef5182802f5a8682bd1b82c0153fc39，https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-fe83a8f0-98ab4cb68770"
     }
   ]
 }
