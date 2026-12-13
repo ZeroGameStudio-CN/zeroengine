@@ -44,6 +44,8 @@ project-specific rendering dependency is required by the implementation.
 The native order of supplied overlay roots and nested sorting overrides is kept
 when borrowing the camera: their orders are temporarily compressed into the top
 of the highest existing sorting layer, then restored on both success and failure.
+Version 0.1.2 restores sorting layers in camera space before switching the
+roots back to Overlay, including in projects with custom sorting layers.
 No layer configuration or world-renderer state is changed. This protects ordinary
 sprite/UI ordering; custom render passes that draw after the UI still need their
 own camera contract and are not made faithful by changing Canvas sorting.

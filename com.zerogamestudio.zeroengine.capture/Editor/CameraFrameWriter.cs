@@ -74,8 +74,10 @@ namespace ZeroEngine.Capture
             }
             finally
             {
-                foreach (var state in states) state.Restore();
+                // Overlay canvases ignore sortingLayerID assignments in Unity 6.
+                // Restore the layer while each root is still in camera space.
                 foreach (var state in sorting) state.Restore();
+                foreach (var state in states) state.Restore();
                 foreach (var pair in layers)
                     if (pair.Key != null) pair.Key.layer = pair.Value;
                 if (camera != null)
