@@ -2,8 +2,10 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 2.2.1
+**版本**: 2.6.0
 **Unity**: 6000.6+
+
+2.6.0 新增可选的事件字段声明、对局上下文、启动节点与帧耗时统计。由项目显式调用，升级后原有事件照常上报。
 
 2.0.1 的 Editor 面板使用 `com.zerogamestudio.zeroengine.editor-ui@1.3.0`。通过 Git URL 安装时，消费工程必须把 Analytics 与 editor-ui 直接 pin 到同一 ZeroEngine commit；Git UPM 依赖不会自动解析同仓 sibling package。
 

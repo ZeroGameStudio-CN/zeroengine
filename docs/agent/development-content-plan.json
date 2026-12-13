@@ -821,12 +821,14 @@
       "resourcePath": "com.zerogamestudio.analytics/Runtime/AnalyticsEventSchema.cs",
       "verificationEvidence": [
         "com.zerogamestudio.analytics/Tests/Editor/AnalyticsEventSchemaTests.cs",
-        "Unity 6000.6.9f1 DevHost，声明与玩法埋点共 8 项 EditMode 测试通过。"
+        "Unity 6000.6.9f1 DevHost，声明与玩法埋点共 8 项 EditMode 测试通过。",
+        "2.6.0 候选在 Unity 6000.6.9f1 的 Analytics 编辑器回归中通过 150 项，覆盖事件声明、对局上下文与既有上传流程。"
       ],
-      "nextAction": "待包发布及消费项目接入验收。当前未改动已发布包与游戏依赖。",
-      "stage": "Previewable",
+      "nextAction": "验证 2.6.0 签名包，发布后由项目选择接入字段声明与对局上下文。",
+      "stage": "Ready",
       "targetReleaseId": "",
-      "responsibleChat": "01a2697d-1216-74e0-beb7-1b454068929a"
+      "responsibleChat": "01a2697d-1216-74e0-beb7-1b454068929a",
+      "revision": "com.zerogamestudio.analytics@2.6.0"
     }
   ]
 }
