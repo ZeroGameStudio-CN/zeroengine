@@ -43,7 +43,8 @@ namespace ZeroEngine.Persistence.Core
     {
         internal static SlotRecoveryOutcome Resolve(SlotRecoveryStage stage, bool liveValid,
             bool hasUnjournaledArtifacts, bool liveIsBase, bool liveIsCandidate, bool candidateValidated,
-            bool rollbackValidated, Func<bool> canRetireCompletedEvidence)
+            bool rollbackValidated, Func<bool> canRetireCompletedEvidence,
+            bool rollbackIntentConfirmed = false)
         {
             switch (stage)
             {
@@ -62,9 +63,11 @@ namespace ZeroEngine.Persistence.Core
                     break;
 
                 case SlotRecoveryStage.Publishing:
-                    if (liveIsCandidate && liveValid)
+                    if (liveIsCandidate && liveValid && !rollbackIntentConfirmed)
                         return new(SlotRecoveryInstruction.FinalizePublishedLive, "The candidate is already the validated canonical live.");
-                    if (liveIsBase && liveValid && candidateValidated)
+                    if (rollbackIntentConfirmed && liveIsBase && liveValid)
+                        return new(SlotRecoveryInstruction.RestoreRollback, "An interrupted rollback already restored the verified base live; finalize RolledBack.");
+                    if (liveIsBase && liveValid && candidateValidated && !rollbackIntentConfirmed)
                         return new(SlotRecoveryInstruction.RetryCandidatePublish, "Live is unchanged and the validated candidate is available.");
                     if ((!liveValid || liveIsBase) && rollbackValidated)
                         return new(SlotRecoveryInstruction.RestoreRollback, "Publishing was interrupted and the verified base rollback is available.");
@@ -72,9 +75,11 @@ namespace ZeroEngine.Persistence.Core
 
                 case SlotRecoveryStage.Committed:
                 case SlotRecoveryStage.Cleaned:
-                    if (liveIsCandidate && liveValid)
+                    if (liveIsCandidate && liveValid && !rollbackIntentConfirmed)
                         return new(SlotRecoveryInstruction.FinalizePublishedLive, "Committed live matches the journal candidate digest.");
-                    if (stage == SlotRecoveryStage.Cleaned && liveValid && canRetireCompletedEvidence())
+                    if (rollbackIntentConfirmed && liveIsBase && liveValid)
+                        return new(SlotRecoveryInstruction.RestoreRollback, "An interrupted rollback already restored the verified base live; finalize RolledBack.");
+                    if (stage == SlotRecoveryStage.Cleaned && liveValid && !rollbackIntentConfirmed && canRetireCompletedEvidence())
                         return new(SlotRecoveryInstruction.RetireCompletedEvidence, "The readable canonical live retains or supersedes a completed transaction; archive obsolete evidence without rewriting live.");
                     if (!liveValid && rollbackValidated)
                         return new(SlotRecoveryInstruction.RestoreRollback, "Committed live failed validation; a verified rollback is available.");

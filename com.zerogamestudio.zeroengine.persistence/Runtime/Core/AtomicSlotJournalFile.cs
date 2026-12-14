@@ -21,7 +21,7 @@ namespace ZeroEngine.Persistence.Core
 
             string directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
+                Directory.CreateDirectory(VerifiedFileIO.ToFileAccessPath(directory));
 
             AtomicSnapshotFile.Replace(path, journalBytes, durable: true, ignoreMetadataErrors: true,
                 moveFile: moveFile, replaceFile: replaceFile);

@@ -88,9 +88,9 @@ namespace ZeroEngine.Persistence.Core
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(CurrentPath));
+                Directory.CreateDirectory(VerifiedFileIO.ToFileAccessPath(Path.GetDirectoryName(CurrentPath)));
                 // Retain the lock file. Deleting it on close can give two writers different lock handles.
-                using var writer = new FileStream(_writerLockPath, FileMode.OpenOrCreate,
+                using var writer = new FileStream(VerifiedFileIO.ToFileAccessPath(_writerLockPath), FileMode.OpenOrCreate,
                     FileAccess.ReadWrite, FileShare.None);
 
                 VerifiedFileResult<TPayload> current = ReadFile(CurrentPath);
@@ -110,16 +110,21 @@ namespace ZeroEngine.Persistence.Core
                     VerifiedFileResult<TPayload> pending = ReadFile(PendingPath);
                     if (pending.Status != VerifiedFileStatus.Valid)
                         return pending;
-                    if (!StringComparer.Ordinal.Equals(pending.Sha256, expectedSha256))
+                    if (!VerifiedFileIO.DigestEquals(pending.Sha256, expectedSha256))
                         return new VerifiedFileResult<TPayload>(VerifiedFileStatus.Corrupt, PendingPath);
 
                     switch (chooseWrite?.Invoke(baseline, pending) ?? VerifiedFileWriteDecision.Publish)
                     {
                         case VerifiedFileWriteDecision.Publish:
                             if (current.Status == VerifiedFileStatus.Missing)
-                                File.Move(PendingPath, CurrentPath);
+                                File.Move(
+                                    VerifiedFileIO.ToFileAccessPath(PendingPath),
+                                    VerifiedFileIO.ToFileAccessPath(CurrentPath));
                             else
-                                File.Replace(PendingPath, CurrentPath, current.Succeeded ? PreviousPath : null,
+                                File.Replace(
+                                    VerifiedFileIO.ToFileAccessPath(PendingPath),
+                                    VerifiedFileIO.ToFileAccessPath(CurrentPath),
+                                    current.Succeeded ? VerifiedFileIO.ToFileAccessPath(PreviousPath) : null,
                                     ignoreMetadataErrors: true);
                             return new VerifiedFileResult<TPayload>(VerifiedFileStatus.Valid, CurrentPath,
                                 pending.Payload, pending.Sha256);
@@ -158,7 +163,7 @@ namespace ZeroEngine.Persistence.Core
         {
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                using var stream = new FileStream(VerifiedFileIO.ToFileAccessPath(path), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 string hash = VerifiedFileIO.ComputeSha256(stream);
                 stream.Position = 0;
                 switch (_decode(stream, out TPayload payload, out string diagnostic))
@@ -187,7 +192,7 @@ namespace ZeroEngine.Persistence.Core
         {
             try
             {
-                File.Delete(PendingPath);
+                File.Delete(VerifiedFileIO.ToFileAccessPath(PendingPath));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {

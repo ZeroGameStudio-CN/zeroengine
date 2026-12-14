@@ -47,10 +47,15 @@ namespace ZeroEngine.Persistence
                 throw new ArgumentException("Candidate path is required.", nameof(candidatePath));
 
             EnsureParent(candidatePath);
-            if (File.Exists(candidatePath))
-                File.Delete(candidatePath);
-            if (!string.IsNullOrEmpty(livePath) && File.Exists(livePath))
-                File.Copy(livePath, candidatePath, overwrite: false);
+            string accessCandidate = SlotTransactionPaths.ToFileAccessPath(candidatePath);
+            if (File.Exists(accessCandidate))
+                File.Delete(accessCandidate);
+            if (!string.IsNullOrEmpty(livePath))
+            {
+                string accessLive = SlotTransactionPaths.ToFileAccessPath(livePath);
+                if (File.Exists(accessLive))
+                    File.Copy(accessLive, accessCandidate, overwrite: false);
+            }
         }
 
         public SlotStorageOperationResult PersistFile(string path)
@@ -58,7 +63,7 @@ namespace ZeroEngine.Persistence
             try
             {
                 using (var stream = new FileStream(
-                           path,
+                           SlotTransactionPaths.ToFileAccessPath(path),
                            FileMode.Open,
                            FileAccess.ReadWrite,
                            FileShare.Read,
@@ -92,14 +97,17 @@ namespace ZeroEngine.Persistence
                 return MissingDigest;
 
             EnsureParent(rollbackPath);
-            File.Copy(livePath, rollbackPath, overwrite: true);
+            File.Copy(
+                SlotTransactionPaths.ToFileAccessPath(livePath),
+                SlotTransactionPaths.ToFileAccessPath(rollbackPath),
+                overwrite: true);
             SlotStorageOperationResult persisted = PersistFile(rollbackPath);
             if (!persisted.Success)
                 throw new IOException($"Rollback durability barrier failed: {persisted.Error}", persisted.Cause);
 
             string liveDigest = ComputeSha256(livePath);
             string rollbackDigest = ComputeSha256(rollbackPath);
-            if (!StringComparer.Ordinal.Equals(liveDigest, rollbackDigest))
+            if (!SlotTransactionPaths.DigestEquals(liveDigest, rollbackDigest))
                 throw new IOException("Rollback digest does not match the live slot.");
 
             return rollbackDigest;
@@ -111,15 +119,21 @@ namespace ZeroEngine.Persistence
                 throw new PlatformNotSupportedException(Capabilities.DisabledReason);
 
             EnsureParent(livePath);
-            if (File.Exists(livePath))
+            string accessCandidate = SlotTransactionPaths.ToFileAccessPath(candidatePath);
+            string accessLive = SlotTransactionPaths.ToFileAccessPath(livePath);
+            if (File.Exists(accessLive))
             {
-                if (File.Exists(rollbackPath))
-                    File.Delete(rollbackPath);
+                if (!string.IsNullOrEmpty(rollbackPath))
+                {
+                    string accessRollback = SlotTransactionPaths.ToFileAccessPath(rollbackPath);
+                    if (File.Exists(accessRollback))
+                        File.Delete(accessRollback);
+                }
                 ReplaceExistingFile(candidatePath, livePath, rollbackPath);
             }
             else
             {
-                File.Move(candidatePath, livePath);
+                File.Move(accessCandidate, accessLive);
             }
         }
 
@@ -137,8 +151,8 @@ namespace ZeroEngine.Persistence
             if (string.IsNullOrEmpty(rollbackPath) ||
                 string.IsNullOrEmpty(livePath) ||
                 string.IsNullOrEmpty(expectedSha256) ||
-                !File.Exists(rollbackPath) ||
-                !StringComparer.Ordinal.Equals(ComputeSha256(rollbackPath), expectedSha256))
+                !FileExists(rollbackPath) ||
+                !SlotTransactionPaths.DigestEquals(ComputeSha256(rollbackPath), expectedSha256))
             {
                 return false;
             }
@@ -147,26 +161,31 @@ namespace ZeroEngine.Persistence
             try
             {
                 EnsureParent(livePath);
-                File.Copy(rollbackPath, restoreCandidate, overwrite: false);
+                File.Copy(
+                    SlotTransactionPaths.ToFileAccessPath(rollbackPath),
+                    SlotTransactionPaths.ToFileAccessPath(restoreCandidate),
+                    overwrite: false);
                 SlotStorageOperationResult persisted = persistFile(restoreCandidate);
                 if (!persisted.Success)
                     return false;
 
-                if (File.Exists(livePath))
+                if (FileExists(livePath))
                 {
                     string failedLive = livePath + ".failed." + Guid.NewGuid().ToString("N");
                     ReplaceExistingFile(restoreCandidate, livePath, failedLive);
                 }
                 else
                 {
-                    File.Move(restoreCandidate, livePath);
+                    File.Move(
+                        SlotTransactionPaths.ToFileAccessPath(restoreCandidate),
+                        SlotTransactionPaths.ToFileAccessPath(livePath));
                 }
 
                 persisted = persistFile(livePath);
                 if (!persisted.Success)
                     return false;
 
-                return StringComparer.Ordinal.Equals(ComputeSha256(livePath), expectedSha256);
+                return SlotTransactionPaths.DigestEquals(ComputeSha256(livePath), expectedSha256);
             }
             catch
             {
@@ -180,15 +199,19 @@ namespace ZeroEngine.Persistence
 
         public string ComputeSha256(string path)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            if (string.IsNullOrEmpty(path))
                 return MissingDigest;
 
-            using (FileStream stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            string accessPath = SlotTransactionPaths.ToFileAccessPath(path);
+            if (!File.Exists(accessPath))
+                return MissingDigest;
+
+            using (FileStream stream = File.Open(accessPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 return VerifiedFileIO.ComputeSha256(stream);
         }
 
         public Stream OpenReadback(string path) =>
-            File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            File.Open(SlotTransactionPaths.ToFileAccessPath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
 
         public string Quarantine(string path, string reason)
         {
@@ -201,11 +224,14 @@ namespace ZeroEngine.Persistence
             string quarantine = path + ".quarantine." + safeReason + "." +
                                 DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "." +
                                 Guid.NewGuid().ToString("N").Substring(0, 8);
-            File.Copy(path, quarantine, overwrite: false);
+            File.Copy(
+                SlotTransactionPaths.ToFileAccessPath(path),
+                SlotTransactionPaths.ToFileAccessPath(quarantine),
+                overwrite: false);
             SlotStorageOperationResult persisted = PersistFile(quarantine);
             if (!persisted.Success)
                 throw new IOException($"Quarantine durability barrier failed: {persisted.Error}", persisted.Cause);
-            if (!StringComparer.Ordinal.Equals(ComputeSha256(path), ComputeSha256(quarantine)))
+            if (!SlotTransactionPaths.DigestEquals(ComputeSha256(path), ComputeSha256(quarantine)))
                 throw new IOException("Quarantine digest verification failed.");
 
             return quarantine;
@@ -217,41 +243,50 @@ namespace ZeroEngine.Persistence
                 return Array.Empty<string>();
 
             string directory = Path.GetDirectoryName(livePath) ?? string.Empty;
-            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            string accessDirectory = SlotTransactionPaths.ToFileAccessPath(directory);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(accessDirectory))
                 return Array.Empty<string>();
 
             string fileName = Path.GetFileName(livePath);
-            return Directory.GetFiles(directory, fileName + ".txn.*", SearchOption.TopDirectoryOnly)
+            return Directory.GetFiles(accessDirectory, fileName + SlotTransactionPaths.TransactionArtifactInfix + "*", SearchOption.TopDirectoryOnly)
                 .OrderBy(path => path, StringComparer.Ordinal)
                 .ToArray();
         }
 
-        public bool FileExists(string path) => !string.IsNullOrEmpty(path) && File.Exists(path);
+        public bool FileExists(string path) =>
+            !string.IsNullOrEmpty(path) && File.Exists(SlotTransactionPaths.ToFileAccessPath(path));
 
         public void DeleteFile(string path)
         {
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                File.Delete(path);
+            if (string.IsNullOrEmpty(path))
+                return;
+            string accessPath = SlotTransactionPaths.ToFileAccessPath(path);
+            if (File.Exists(accessPath))
+                File.Delete(accessPath);
         }
 
         private void ReplaceExistingFile(string source, string destination, string backup)
         {
+            string accessSource = SlotTransactionPaths.ToFileAccessPath(source);
+            string accessDestination = SlotTransactionPaths.ToFileAccessPath(destination);
+            string accessBackup = string.IsNullOrEmpty(backup) ? null : SlotTransactionPaths.ToFileAccessPath(backup);
             if (_isWindows)
             {
-                File.Replace(source, destination, backup, ignoreMetadataErrors: true);
+                File.Replace(accessSource, accessDestination, accessBackup, ignoreMetadataErrors: true);
                 return;
             }
 
             // On POSIX platforms, persist the verified rollback copy before atomic single-file replace.
-            CreateVerifiedRollback(destination, backup);
-            File.Replace(source, destination, null, ignoreMetadataErrors: true);
+            if (!string.IsNullOrEmpty(backup))
+                CreateVerifiedRollback(destination, backup);
+            File.Replace(accessSource, accessDestination, null, ignoreMetadataErrors: true);
         }
 
         private static void EnsureParent(string path)
         {
             string directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
+                Directory.CreateDirectory(SlotTransactionPaths.ToFileAccessPath(directory));
         }
     }
 }

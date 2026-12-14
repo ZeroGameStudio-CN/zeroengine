@@ -8,8 +8,6 @@ namespace ZeroEngine.Persistence
 {
     public sealed class SlotTransactionRecovery
     {
-        private const string RecoveryDirectoryName = "SaveRecovery";
-
         private readonly ISlotTransactionStorage _storage;
         private readonly ISlotWriteProtection _writeProtection;
         private readonly SlotRecoveryOptions _options;
@@ -39,11 +37,28 @@ namespace ZeroEngine.Persistence
             if (validateSlot == null)
                 throw new ArgumentNullException(nameof(validateSlot));
 
+            bool initiallyProtected;
+            SlotWriteProtection initialProtection;
+            long initialProtectionVersion = 0L;
+            if (_writeProtection is ISlotVersionedWriteProtection versionedAtEntry)
+            {
+                initiallyProtected = versionedAtEntry.TryGetProtectionWithVersion(
+                    slotId,
+                    out initialProtection,
+                    out initialProtectionVersion);
+            }
+            else
+            {
+                initiallyProtected = _writeProtection.TryGetProtection(slotId, out initialProtection);
+            }
+            bool canClearInitialTransactionGuard =
+                initiallyProtected && initialProtection.Reason == SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous;
+
             var store = new SlotTransactionJournalStore(livePath, _storage);
             SlotTransactionJournal journal;
             try
             {
-                store.CleanupOrphanedTemps();
+                ExecuteUnderNonHardProtection(slotId, null, () => store.CleanupOrphanedTemps(), out _);
                 journal = store.Read();
             }
             catch (Exception exception)
@@ -56,6 +71,15 @@ namespace ZeroEngine.Persistence
                 return Protect(
                     slotId,
                     $"Transaction journal belongs to a different slot than '{slotId}'.");
+            }
+
+            if (journal != null &&
+                !SlotTransactionJournalValidator.IsValidForRecovery(
+                    journal,
+                    requireIdentityAndSequence: true,
+                    out string invalidJournalReason))
+            {
+                return Protect(slotId, invalidJournalReason);
             }
 
             IReadOnlyList<string> artifacts = _storage.EnumerateTransactionArtifacts(livePath);
@@ -92,9 +116,7 @@ namespace ZeroEngine.Persistence
                 LiveTransactionMarker = SafeReadMarker(livePath, readLiveTransactionMarker),
                 LiveValid = liveExists
                     ? SafeValidate(livePath, validateSlot)
-                    : journal == null || StringComparer.Ordinal.Equals(
-                        journal.BaseLiveSha256,
-                        SlotTransactionPaths.MissingDigest),
+                    : journal == null || SlotTransactionPaths.IsMissingDigest(journal.BaseLiveSha256),
                 CandidateValid = _storage.FileExists(candidatePath) && SafeValidate(candidatePath, validateSlot),
                 RollbackValid = _storage.FileExists(rollbackPath) && SafeValidate(rollbackPath, validateSlot)
             };
@@ -105,60 +127,129 @@ namespace ZeroEngine.Persistence
                 switch (decision.Action)
                 {
                     case SlotRecoveryAction.AcceptLive:
-                        _writeProtection.Clear(slotId);
+                        if (journal != null)
+                            ClearResolvedProtectionIfUnchanged(slotId, canClearInitialTransactionGuard, initialProtectionVersion);
                         return Success(decision);
 
                     case SlotRecoveryAction.AbortCandidateKeepLive:
-                        journal.State = SlotTransactionState.Aborted;
-                        journal.LastDurableStep = "StartupAborted";
-                        store.Write(journal);
-                        _writeProtection.Clear(slotId);
+                        if (!ExecuteUnderNonHardProtection(
+                                slotId,
+                                decision,
+                                () =>
+                                {
+                                    journal.State = SlotTransactionState.Aborted;
+                                    journal.LastDurableStep = "StartupAborted";
+                                    store.Write(journal);
+                                },
+                                out SlotTransactionRecoveryResult abortBlocked))
+                            return abortBlocked;
+                        ClearResolvedProtectionIfUnchanged(slotId, canClearInitialTransactionGuard, initialProtectionVersion);
                         return Success(decision);
 
                     case SlotRecoveryAction.FinalizePublishedLive:
-                        FinalizeToCleaned(store, journal);
-                        _writeProtection.Clear(slotId);
+                        if (!ExecuteUnderNonHardProtection(
+                                slotId,
+                                decision,
+                                () => FinalizeToCleaned(store, journal),
+                                out SlotTransactionRecoveryResult finalizeBlocked))
+                            return finalizeBlocked;
+                        ClearResolvedProtectionIfUnchanged(slotId, canClearInitialTransactionGuard, initialProtectionVersion);
                         return Success(decision);
 
                     case SlotRecoveryAction.RetryCandidatePublish:
-                        _storage.ReplaceLiveWithBackup(candidatePath, livePath, rollbackPath);
-                        if (!_storage.PersistFile(livePath).Success ||
-                            !StringComparer.Ordinal.Equals(
-                                _storage.ComputeSha256(livePath),
-                                journal.CandidateSha256) ||
-                            !SafeValidate(livePath, validateSlot))
-                        {
-                            throw new InvalidDataException("Retried candidate publish failed validation.");
-                        }
+                        string retryRollbackPath = SlotTransactionPaths.IsMissingDigest(journal.BaseLiveSha256)
+                            ? null
+                            : rollbackPath;
+                        if (!ExecuteUnderNonHardProtection(
+                                slotId,
+                                decision,
+                                () =>
+                                {
+                                    _storage.ReplaceLiveWithBackup(candidatePath, livePath, retryRollbackPath);
+                                    if (!_storage.PersistFile(livePath).Success ||
+                                        !SlotTransactionPaths.DigestEquals(
+                                            _storage.ComputeSha256(livePath),
+                                            journal.CandidateSha256) ||
+                                        !SafeValidate(livePath, validateSlot))
+                                    {
+                                        throw new InvalidDataException("Retried candidate publish failed validation.");
+                                    }
 
-                        FinalizeToCleaned(store, journal);
-                        _writeProtection.Clear(slotId);
+                                    FinalizeToCleaned(store, journal);
+                                },
+                                out SlotTransactionRecoveryResult retryBlocked))
+                            return retryBlocked;
+                        ClearResolvedProtectionIfUnchanged(slotId, canClearInitialTransactionGuard, initialProtectionVersion);
                         return Success(decision);
 
                     case SlotRecoveryAction.RestoreRollback:
-                        if (!_storage.RestoreVerifiedRollback(
-                                rollbackPath,
-                                livePath,
-                                journal.BaseLiveSha256) ||
+                        bool alreadyRestoredBase =
+                            evidence.LiveValid &&
+                            SlotTransactionPaths.DigestEquals(evidence.LiveSha256, journal.BaseLiveSha256) &&
+                            SlotTransactionPaths.DigestEquals(journal.RollbackIntentSha256, journal.BaseLiveSha256);
+
+                        if (!alreadyRestoredBase)
+                        {
+                            if (!ExecuteUnderNonHardProtection(
+                                    slotId,
+                                    decision,
+                                    () =>
+                                    {
+                                        if (string.IsNullOrEmpty(journal.RollbackIntentSha256))
+                                        {
+                                            journal.RollbackIntentSha256 = journal.BaseLiveSha256;
+                                            journal.LastDurableStep = "StartupRollbackIntent";
+                                            store.Write(journal);
+                                        }
+
+                                        if (!SlotTransactionPaths.DigestEquals(
+                                                _storage.ComputeSha256(livePath),
+                                                journal.BaseLiveSha256) &&
+                                            !_storage.RestoreVerifiedRollback(
+                                                rollbackPath,
+                                                livePath,
+                                                journal.BaseLiveSha256))
+                                        {
+                                            throw new InvalidDataException("Verified rollback restore failed.");
+                                        }
+                                    },
+                                    out SlotTransactionRecoveryResult restoreBlocked))
+                                return restoreBlocked;
+                        }
+
+                        if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(livePath), journal.BaseLiveSha256) ||
                             !SafeValidate(livePath, validateSlot))
                         {
                             throw new InvalidDataException("Verified rollback restore failed.");
                         }
 
-                        journal.State = SlotTransactionState.RolledBack;
-                        journal.LastDurableStep = "StartupRollbackRestored";
-                        store.Write(journal);
-                        _writeProtection.Clear(slotId);
+                        if (!ExecuteUnderNonHardProtection(
+                                slotId,
+                                decision,
+                                () =>
+                                {
+                                    journal.State = SlotTransactionState.RolledBack;
+                                    journal.LastDurableStep = "StartupRollbackRestored";
+                                    store.Write(journal);
+                                },
+                                out SlotTransactionRecoveryResult rolledBackBlocked))
+                            return rolledBackBlocked;
+                        ClearResolvedProtectionIfUnchanged(slotId, canClearInitialTransactionGuard, initialProtectionVersion);
                         return Success(decision);
 
                     case SlotRecoveryAction.RetireCompletedEvidence:
-                        ArchiveAndRetireCompletedEvidence(
-                            slotId,
-                            livePath,
-                            store.JournalPath,
-                            artifacts,
-                            evidence.LiveSha256);
-                        _writeProtection.Clear(slotId);
+                        if (!ExecuteUnderNonHardProtection(
+                                slotId,
+                                decision,
+                                () => ArchiveAndRetireCompletedEvidence(
+                                    slotId,
+                                    livePath,
+                                    store.JournalPath,
+                                    artifacts,
+                                    evidence.LiveSha256),
+                                out SlotTransactionRecoveryResult retireBlocked))
+                            return retireBlocked;
+                        ClearResolvedProtectionIfUnchanged(slotId, canClearInitialTransactionGuard, initialProtectionVersion);
                         return Success(decision);
 
                     default:
@@ -174,20 +265,84 @@ namespace ZeroEngine.Persistence
             }
         }
 
+        private bool ExecuteUnderNonHardProtection(
+            string slotId,
+            SlotRecoveryDecision decision,
+            Action mutation,
+            out SlotTransactionRecoveryResult blockedResult)
+        {
+            blockedResult = null;
+            if (_writeProtection is ISlotVersionedWriteProtection versioned)
+            {
+                SlotWriteProtection blocking = default(SlotWriteProtection);
+                bool executed = versioned.TryExecutePublishTransition(
+                    slotId,
+                    (isProtected, protection, _) =>
+                    {
+                        if (isProtected && SlotWriteProtectionGate.IsHardReadOnlyReason(protection.Reason))
+                        {
+                            blocking = protection;
+                            return false;
+                        }
+                        return true;
+                    },
+                    mutation);
+                if (!executed)
+                {
+                    blockedResult = new SlotTransactionRecoveryResult
+                    {
+                        Decision = decision,
+                        Success = false,
+                        IsReadOnly = true,
+                        Error = $"Startup recovery mutation blocked by hard protection ({blocking.Reason}): {blocking.Details}"
+                    };
+                    return false;
+                }
+                return true;
+            }
+
+            if (_writeProtection.TryGetProtection(slotId, out SlotWriteProtection current) &&
+                SlotWriteProtectionGate.IsHardReadOnlyReason(current.Reason))
+            {
+                blockedResult = new SlotTransactionRecoveryResult
+                {
+                    Decision = decision,
+                    Success = false,
+                    IsReadOnly = true,
+                    Error = $"Startup recovery mutation blocked by hard protection ({current.Reason}): {current.Details}"
+                };
+                return false;
+            }
+
+            mutation();
+            return true;
+        }
+
+        private void ClearResolvedProtectionIfUnchanged(
+            string slotId,
+            bool canClearInitialTransactionGuard,
+            long initialProtectionVersion)
+        {
+            if (!canClearInitialTransactionGuard)
+                return;
+
+            if (_writeProtection is ISlotVersionedWriteProtection versioned)
+                versioned.ClearIfVersionMatches(slotId, initialProtectionVersion);
+            else
+                _writeProtection.Clear(slotId);
+        }
+
         internal static bool HasUnexpectedArtifacts(
             IReadOnlyList<string> artifacts,
             params string[] knownPaths)
         {
             try
             {
-                StringComparer comparer = Path.DirectorySeparatorChar == '\\'
-                    ? StringComparer.OrdinalIgnoreCase
-                    : StringComparer.Ordinal;
                 var known = new HashSet<string>(
                     knownPaths
                         .Where(path => !string.IsNullOrEmpty(path))
                         .Select(Path.GetFullPath),
-                    comparer);
+                    SlotTransactionPaths.PathComparer);
                 return artifacts.Any(path => !known.Contains(Path.GetFullPath(path)));
             }
             catch
@@ -269,20 +424,18 @@ namespace ZeroEngine.Persistence
         {
             if (!_storage.FileExists(livePath))
                 throw new FileNotFoundException("Completed transaction live disappeared.", livePath);
-            if (!StringComparer.Ordinal.Equals(_storage.ComputeSha256(livePath), expectedLiveSha256))
+            if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(livePath), expectedLiveSha256))
                 throw new IOException("Completed transaction live changed before evidence archive.");
 
             string safeSlotToken = SlotTransactionPaths.SanitizeToken(slotId, nameof(slotId));
             string liveDirectory = Path.GetDirectoryName(livePath) ?? string.Empty;
-            string recoveryRoot = Path.Combine(liveDirectory, RecoveryDirectoryName);
+            string recoveryRoot = Path.Combine(liveDirectory, SlotTransactionPaths.RecoveryDirectoryName);
             string evidenceDirectory = Path.Combine(
                 recoveryRoot,
                 $"{safeSlotToken}_CompletedTransaction_{DateTime.UtcNow:yyyyMMddTHHmmssfffZ}_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(evidenceDirectory);
+            Directory.CreateDirectory(SlotTransactionPaths.ToFileAccessPath(evidenceDirectory));
 
-            StringComparer pathComparer = Path.DirectorySeparatorChar == '\\'
-                ? StringComparer.OrdinalIgnoreCase
-                : StringComparer.Ordinal;
+            StringComparer pathComparer = SlotTransactionPaths.PathComparer;
             string fullJournalPath = Path.GetFullPath(journalPath);
             var activeArtifacts = artifacts
                 .Where(path => !string.IsNullOrEmpty(path))
@@ -302,13 +455,15 @@ namespace ZeroEngine.Persistence
                         sourcePath);
 
                 string destinationPath = Path.Combine(evidenceDirectory, Path.GetFileName(sourcePath));
+                string accessSource = SlotTransactionPaths.ToFileAccessPath(sourcePath);
+                string accessDest = SlotTransactionPaths.ToFileAccessPath(destinationPath);
                 try
                 {
-                    File.Copy(sourcePath, destinationPath, overwrite: false);
+                    File.Copy(accessSource, accessDest, overwrite: false);
                 }
-                catch (IOException exception) when (File.Exists(destinationPath))
+                catch (IOException exception) when (File.Exists(accessDest))
                 {
-                    if (!StringComparer.Ordinal.Equals(
+                    if (!SlotTransactionPaths.DigestEquals(
                             _storage.ComputeSha256(sourcePath),
                             _storage.ComputeSha256(destinationPath)))
                     {
@@ -326,7 +481,7 @@ namespace ZeroEngine.Persistence
                         persisted.Cause);
                 }
 
-                if (!StringComparer.Ordinal.Equals(
+                if (!SlotTransactionPaths.DigestEquals(
                         _storage.ComputeSha256(sourcePath),
                         _storage.ComputeSha256(destinationPath)))
                 {
@@ -334,7 +489,7 @@ namespace ZeroEngine.Persistence
                 }
             }
 
-            if (!StringComparer.Ordinal.Equals(_storage.ComputeSha256(livePath), expectedLiveSha256))
+            if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(livePath), expectedLiveSha256))
                 throw new IOException("Completed transaction live changed during evidence archive.");
 
             foreach (string artifact in activeArtifacts.Where(path => !pathComparer.Equals(path, fullJournalPath)))
@@ -357,11 +512,12 @@ namespace ZeroEngine.Persistence
         {
             try
             {
-                if (!Directory.Exists(recoveryRoot))
+                string accessRoot = SlotTransactionPaths.ToFileAccessPath(recoveryRoot);
+                if (!Directory.Exists(accessRoot))
                     return;
 
                 int keep = Math.Max(0, _options.CompletedEvidenceRetentionCount);
-                DirectoryInfo[] directories = new DirectoryInfo(recoveryRoot)
+                DirectoryInfo[] directories = new DirectoryInfo(accessRoot)
                     .GetDirectories($"{safeSlotToken}_CompletedTransaction_*", SearchOption.TopDirectoryOnly)
                     .OrderByDescending(directory => directory.LastWriteTimeUtc)
                     .ThenByDescending(directory => directory.Name, StringComparer.Ordinal)

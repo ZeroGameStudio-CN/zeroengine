@@ -86,5 +86,53 @@ namespace ZeroEngine.Persistence.Core.Tests
                     Directory.Delete(root, recursive: true);
             }
         }
+
+        [Test]
+        public void VerifiedFileIO_DigestEqualsIsCaseInsensitiveOnlyForValidSha256Hex()
+        {
+            string lower = new string('a', 64);
+            string upper = new string('A', 64);
+            Assert.That(VerifiedFileIO.DigestEquals(lower, upper), Is.True);
+            Assert.That(VerifiedFileIO.NormalizeSha256(upper), Is.EqualTo(lower));
+            Assert.That(VerifiedFileIO.DigestEquals("<missing>", "<missing>"), Is.True);
+            Assert.That(VerifiedFileIO.DigestEquals("<missing>", "<MISSING>"), Is.False);
+            Assert.That(VerifiedFileIO.DigestEquals(lower, new string('b', 64)), Is.False);
+            Assert.That(VerifiedFileIO.IsSha256Hex(new string('g', 64)), Is.False);
+        }
+
+        [Test]
+        public void AtomicSlotJournalFile_PublishesAndReplacesAcrossLongWindowsPaths()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ZeLongJournal-" + Guid.NewGuid().ToString("N"));
+            string deepDir = root;
+            while (deepDir.Length < 245)
+                deepDir = Path.Combine(deepDir, "segment_long_path_0123456789");
+            string journalPath = Path.Combine(deepDir, "Slot_1.es3.txn.journal.json");
+            byte[] first = Encoding.UTF8.GetBytes("{\"JournalSchemaVersion\":1,\"State\":1}");
+            byte[] second = Encoding.UTF8.GetBytes("{\"JournalSchemaVersion\":1,\"State\":4}");
+
+            try
+            {
+                if (Path.DirectorySeparatorChar == '\\')
+                {
+                    Assert.That(journalPath.Length, Is.GreaterThanOrEqualTo(260));
+                    Assert.That(
+                        VerifiedFileIO.ToFileAccessPath(journalPath).StartsWith(@"\\?\", StringComparison.Ordinal),
+                        Is.True);
+                }
+
+                AtomicSlotJournalFile.Publish(journalPath, first);
+                CollectionAssert.AreEqual(first, File.ReadAllBytes(VerifiedFileIO.ToFileAccessPath(journalPath)));
+
+                AtomicSlotJournalFile.Publish(journalPath, second);
+                CollectionAssert.AreEqual(second, File.ReadAllBytes(VerifiedFileIO.ToFileAccessPath(journalPath)));
+            }
+            finally
+            {
+                string accessRoot = VerifiedFileIO.ToFileAccessPath(root);
+                if (Directory.Exists(accessRoot))
+                    Directory.Delete(accessRoot, recursive: true);
+            }
+        }
     }
 }
