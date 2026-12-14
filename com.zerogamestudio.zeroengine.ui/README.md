@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本**: 2.6.0
+- **当前版本**: 2.7.0
 - **依赖**: ZeroEngine.Core, TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -118,13 +118,17 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 
 ### UI.Toast
 - `Toast` - gameplay notification facade
-- `ToastManager` - queue, overflow, duplicate, priority, and group policy runtime
-- `ToastRootPresenter` - default presenter router for multiple anchor lanes
-- `ToastContainer` - default UGUI anchor container
+- `ToastManager` - queue, overflow, duplicate, priority, group, and anchor-hold arbitration runtime
+- `ToastAnchorHold` / `ToastAnchorHoldOptions` / `ToastAnchorHoldSnapshot` - scoped anchor suppression (`DeferLatest` / `DeferAll` / `Drop`), freshness expiry, and high-priority/error piercing
+- `IToastAnchorLayoutProvider` / `ToastSafeAreaLayout` / `ToastSafeAreaLayoutProvider` - opt-in `Screen.safeArea` insets, custom HUD-band avoidance, piercing offset, and sorting-order elevation
+- `ToastRootPresenter` - default presenter router for multiple anchor lanes (reacts to hold state and layout hooks)
+- `ToastContainer` - default UGUI anchor container (`TryGetView` / `ItemRoot` for custom presentation adapters)
 - `ToastItemView` - default TextMeshPro item view
 - `ToastSettings` - style and behavior defaults
 
-The toast system is project-neutral. Games should create a local adapter for localization and call-site semantics.
+The toast system is project-neutral. Games should create a local adapter for localization, HUD-band offsets, and call-site semantics.
+
+2.7.0 新增通用的锚点占坑仲裁与安全区布局钩子：对白、过场、加载或临时横幅等上层界面可通过 `Toast.HoldAnchor(anchor, options)` 获取可释放句柄，按 `MaxSuppressedPriority` / `MaxSuppressedSeverity` 延后（保留最新或全量入队）或丢弃普通提示，并在释放时重播未过期条目，同时允许高优先级或 `Error`/`Critical` 提示携带 `PiercingOffset` 与 `PiercingSortingOrderOverride` 穿透显示。`ToastRootPresenter` 支持按需启用 `SetSafeAreaInsetsEnabled` 或注入 `IToastAnchorLayoutProvider` 对齐各锚点的安全区与 HUD 避让带。
 
 ### UI.Transition
 - `ScreenTransitionPresenter` - 全屏过场 MonoBehaviour 与唯一服务 owner

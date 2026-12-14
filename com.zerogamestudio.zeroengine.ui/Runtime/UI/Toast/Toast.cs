@@ -45,5 +45,25 @@ namespace ZeroEngine.UI.Toast
         {
             Manager.ClearGroup(groupKey);
         }
+
+        public static ToastAnchorHold HoldAnchor(ToastAnchor anchor, ToastAnchorHoldOptions? options = null)
+        {
+            return Manager.HoldAnchor(anchor, options);
+        }
+
+        public static bool IsAnchorHeld(ToastAnchor anchor)
+        {
+            return Manager.IsAnchorHeld(anchor);
+        }
+
+        public static void ClearDeferred(ToastAnchor? anchor = null)
+        {
+            Manager.ClearDeferred(anchor);
+        }
+
+        public static void ClearAllHolds()
+        {
+            Manager.ClearAllHolds();
+        }
     }
 }

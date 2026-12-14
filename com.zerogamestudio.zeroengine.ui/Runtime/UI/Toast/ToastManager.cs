@@ -8,9 +8,25 @@ namespace ZeroEngine.UI.Toast
 {
     public sealed class ToastManager
     {
+        private sealed class AnchorHoldRecord
+        {
+            public ToastAnchor Anchor;
+            public ToastAnchorHoldOptions Options;
+        }
+
+        private sealed class DeferredRequestEntry
+        {
+            public ToastRequest Request;
+            public float EnqueuedAt;
+            public float FreshnessSeconds;
+        }
+
         private readonly List<ToastHandle> active = new List<ToastHandle>();
         private readonly Queue<ToastHandle> queued = new Queue<ToastHandle>();
         private readonly Dictionary<string, ToastHandle> dedupeLookup = new Dictionary<string, ToastHandle>();
+        private readonly List<AnchorHoldRecord> anchorHolds = new List<AnchorHoldRecord>();
+        private readonly List<DeferredRequestEntry> deferred = new List<DeferredRequestEntry>();
+        private readonly Func<float> timeProvider;
         private int nextId = 1;
         private ToastSettings settings;
         private IToastTextResolver resolver;
@@ -18,11 +34,23 @@ namespace ZeroEngine.UI.Toast
         private bool warnedMissingPresenter;
         private float nextAllowedShowTime;
 
+        public ToastManager() : this(null)
+        {
+        }
+
+        public ToastManager(Func<float> timeProvider)
+        {
+            this.timeProvider = timeProvider;
+        }
+
         public int ActiveCount => active.Count;
         public int QueuedCount => queued.Count;
+        public int DeferredCount => deferred.Count;
 
         public event Action<ToastHandle> ToastShown;
+        public event Action<ToastHandle> ToastRefreshed;
         public event Action<ToastHandle, ToastDismissReason> ToastDismissed;
+        public event Action<ToastAnchor, ToastAnchorHoldSnapshot> AnchorHoldStateChanged;
 
         public void Configure(ToastSettings toastSettings, IToastTextResolver textResolver, IToastPresenter toastPresenter)
         {
@@ -40,11 +68,14 @@ namespace ZeroEngine.UI.Toast
             if (presenter == null && Application.isPlaying)
                 ToastRuntimeBootstrap.EnsurePresenter(settings);
 
+            var now = Now();
+            if (TryHandleAnchorHold(request, now))
+                return null;
+
             var duplicate = FindDuplicate(request);
             if (duplicate != null)
                 return HandleDuplicate(duplicate, request);
 
-            var now = Time.unscaledTime;
             if (ShouldDelayForInterval(now))
                 return QueueNew(request);
 
@@ -54,6 +85,106 @@ namespace ZeroEngine.UI.Toast
             return ShowNow(CreateHandle(request), now);
         }
 
+        public ToastAnchorHold HoldAnchor(ToastAnchor anchor, ToastAnchorHoldOptions? options = null)
+        {
+            var record = new AnchorHoldRecord
+            {
+                Anchor = anchor,
+                Options = options ?? ToastAnchorHoldOptions.Default
+            };
+            anchorHolds.Add(record);
+            NotifyAnchorHoldStateChanged(anchor);
+            return new ToastAnchorHold(anchor, replay => ReleaseAnchorHold(record, replay));
+        }
+
+        public bool IsAnchorHeld(ToastAnchor anchor)
+        {
+            for (int i = 0; i < anchorHolds.Count; i++)
+            {
+                if (anchorHolds[i].Anchor == anchor)
+                    return true;
+            }
+
+            return false;
+        }
+
+        public bool IsRequestSuppressedByHold(ToastRequest request)
+        {
+            if (request == null || anchorHolds.Count == 0) return false;
+            for (int i = 0; i < anchorHolds.Count; i++)
+            {
+                var record = anchorHolds[i];
+                if (record.Anchor == request.Anchor && record.Options.Covers(request))
+                    return true;
+            }
+
+            return false;
+        }
+
+        public bool HasPiercingVisibleToast(ToastAnchor anchor)
+        {
+            if (!IsAnchorHeld(anchor)) return false;
+            for (int i = 0; i < active.Count; i++)
+            {
+                var req = active[i].Request;
+                if (req.Anchor == anchor && !IsRequestSuppressedByHold(req))
+                    return true;
+            }
+
+            return false;
+        }
+
+        public ToastAnchorHoldSnapshot GetAnchorHoldSnapshot(ToastAnchor anchor)
+        {
+            int count = 0;
+            bool hideNonPiercing = false;
+            Vector2 piercingOffset = Vector2.zero;
+            int piercingSortingOrder = 0;
+
+            for (int i = 0; i < anchorHolds.Count; i++)
+            {
+                var record = anchorHolds[i];
+                if (record.Anchor != anchor) continue;
+                count++;
+                if (record.Options.HideNonPiercingVisible)
+                    hideNonPiercing = true;
+                if (record.Options.PiercingOffset.sqrMagnitude > piercingOffset.sqrMagnitude)
+                    piercingOffset = record.Options.PiercingOffset;
+                if (record.Options.PiercingSortingOrderOverride > piercingSortingOrder)
+                    piercingSortingOrder = record.Options.PiercingSortingOrderOverride;
+            }
+
+            bool hasPiercing = count > 0 && HasPiercingVisibleToast(anchor);
+            return new ToastAnchorHoldSnapshot(anchor, count, hideNonPiercing, hasPiercing, piercingOffset, piercingSortingOrder);
+        }
+
+        public void ClearDeferred(ToastAnchor? anchor = null)
+        {
+            if (!anchor.HasValue)
+            {
+                deferred.Clear();
+                return;
+            }
+
+            for (int i = deferred.Count - 1; i >= 0; i--)
+            {
+                if (deferred[i].Request.Anchor == anchor.Value)
+                    deferred.RemoveAt(i);
+            }
+        }
+
+        public void ClearAllHolds()
+        {
+            if (anchorHolds.Count == 0) return;
+            var affected = new HashSet<ToastAnchor>();
+            for (int i = 0; i < anchorHolds.Count; i++)
+                affected.Add(anchorHolds[i].Anchor);
+            anchorHolds.Clear();
+            deferred.Clear();
+            foreach (var anchor in affected)
+                NotifyAnchorHoldStateChanged(anchor);
+        }
+
         internal void Tick(float unscaledTime)
         {
             TryDrainQueue(unscaledTime);
@@ -61,6 +192,8 @@ namespace ZeroEngine.UI.Toast
 
         public void ClearAll()
         {
+            deferred.Clear();
+
             while (queued.Count > 0)
                 CompleteDismiss(queued.Dequeue(), ToastDismissReason.Cleared, false);
 
@@ -68,11 +201,13 @@ namespace ZeroEngine.UI.Toast
                 DismissInternal(active[i], ToastDismissReason.Cleared);
 
             presenter?.ClearAll();
+            NotifyAllHeldAnchors();
         }
 
         public void ClearGroup(string groupKey)
         {
             if (string.IsNullOrWhiteSpace(groupKey)) return;
+            RemoveDeferredGroup(groupKey);
             DismissQueuedGroup(groupKey);
 
             for (int i = active.Count - 1; i >= 0; i--)
@@ -84,7 +219,7 @@ namespace ZeroEngine.UI.Toast
 
         private ToastHandle ShowNow(ToastRequest request)
         {
-            return ShowNow(CreateHandle(request), Time.unscaledTime);
+            return ShowNow(CreateHandle(request), Now());
         }
 
         private ToastHandle ShowNow(ToastHandle handle, float unscaledTime)
@@ -99,6 +234,8 @@ namespace ZeroEngine.UI.Toast
                 WarnMissingPresenter();
 
             Reposition();
+            if (IsAnchorHeld(handle.Request.Anchor))
+                NotifyAnchorHoldStateChanged(handle.Request.Anchor);
             ToastShown?.Invoke(handle);
             return handle;
         }
@@ -140,7 +277,10 @@ namespace ZeroEngine.UI.Toast
                     existing.ReplaceRequest(request);
                     RegisterDedupe(existing);
                     if (active.Contains(existing))
+                    {
                         presenter?.RefreshToast(existing, ResolveText(request), ResolveStyle(request), ResolveTimings(request));
+                        ToastRefreshed?.Invoke(existing);
+                    }
                     return existing;
                 case ToastDuplicatePolicy.StackDuplicate:
                 default:
@@ -175,12 +315,15 @@ namespace ZeroEngine.UI.Toast
         private void DismissInternal(ToastHandle handle, ToastDismissReason reason, bool drainQueue)
         {
             if (handle == null) return;
+            var anchor = handle.Request.Anchor;
             if (active.Remove(handle))
             {
                 CompleteDismiss(handle, reason, true);
                 Reposition();
+                if (IsAnchorHeld(anchor))
+                    NotifyAnchorHoldStateChanged(anchor);
                 if (drainQueue)
-                    TryDrainQueue(Time.unscaledTime);
+                    TryDrainQueue(Now());
                 return;
             }
 
@@ -221,12 +364,176 @@ namespace ZeroEngine.UI.Toast
             if (settings.ShowInterval > 0f)
             {
                 if (active.Count > 0 && nextAllowedShowTime - unscaledTime > 0.0001f) return;
-                ShowNow(queued.Dequeue(), unscaledTime);
+                var next = DequeueFirstEligible();
+                if (next != null)
+                    ShowNow(next, unscaledTime);
                 return;
             }
 
             while (queued.Count > 0 && active.Count < settings.MaxVisible)
-                ShowNow(queued.Dequeue(), unscaledTime);
+            {
+                var next = DequeueFirstEligible();
+                if (next == null) break;
+                ShowNow(next, unscaledTime);
+            }
+        }
+
+        private ToastHandle DequeueFirstEligible()
+        {
+            if (queued.Count == 0) return null;
+            if (anchorHolds.Count == 0)
+                return queued.Dequeue();
+
+            ToastHandle selected = null;
+            int count = queued.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var candidate = queued.Dequeue();
+                if (selected == null && !IsRequestSuppressedByHold(candidate.Request))
+                {
+                    selected = candidate;
+                    continue;
+                }
+
+                queued.Enqueue(candidate);
+            }
+
+            return selected;
+        }
+
+        private bool TryHandleAnchorHold(ToastRequest request, float now)
+        {
+            if (anchorHolds.Count == 0) return false;
+
+            bool covered = false;
+            var effectiveMode = ToastAnchorHoldMode.DeferAll;
+            float effectiveFreshness = 0f;
+
+            for (int i = 0; i < anchorHolds.Count; i++)
+            {
+                var record = anchorHolds[i];
+                if (record.Anchor != request.Anchor || !record.Options.Covers(request))
+                    continue;
+
+                covered = true;
+                if (record.Options.Mode == ToastAnchorHoldMode.Drop)
+                    effectiveMode = ToastAnchorHoldMode.Drop;
+                else if (record.Options.Mode == ToastAnchorHoldMode.DeferLatest && effectiveMode != ToastAnchorHoldMode.Drop)
+                    effectiveMode = ToastAnchorHoldMode.DeferLatest;
+
+                if (record.Options.DeferredFreshnessSeconds > 0f)
+                {
+                    effectiveFreshness = effectiveFreshness <= 0f
+                        ? record.Options.DeferredFreshnessSeconds
+                        : Mathf.Min(effectiveFreshness, record.Options.DeferredFreshnessSeconds);
+                }
+            }
+
+            if (!covered) return false;
+            if (effectiveMode == ToastAnchorHoldMode.Drop) return true;
+
+            if (effectiveMode == ToastAnchorHoldMode.DeferLatest)
+            {
+                for (int i = deferred.Count - 1; i >= 0; i--)
+                {
+                    if (deferred[i].Request.Anchor == request.Anchor)
+                        deferred.RemoveAt(i);
+                }
+
+                deferred.Add(new DeferredRequestEntry
+                {
+                    Request = request,
+                    EnqueuedAt = now,
+                    FreshnessSeconds = effectiveFreshness
+                });
+                return true;
+            }
+
+            if (settings.MaxQueued <= 0) return true;
+            while (deferred.Count >= settings.MaxQueued)
+                deferred.RemoveAt(0);
+
+            deferred.Add(new DeferredRequestEntry
+            {
+                Request = request,
+                EnqueuedAt = now,
+                FreshnessSeconds = effectiveFreshness
+            });
+            return true;
+        }
+
+        private void ReleaseAnchorHold(AnchorHoldRecord record, bool replayDeferred)
+        {
+            if (!anchorHolds.Remove(record)) return;
+
+            var anchor = record.Anchor;
+            NotifyAnchorHoldStateChanged(anchor);
+
+            if (!replayDeferred)
+            {
+                if (!IsAnchorHeld(anchor))
+                    ClearDeferred(anchor);
+                return;
+            }
+
+            var now = Now();
+            List<DeferredRequestEntry> readyToReplay = null;
+            for (int i = 0; i < deferred.Count; i++)
+            {
+                var entry = deferred[i];
+                if (entry.Request.Anchor != anchor) continue;
+                if (IsRequestSuppressedByHold(entry.Request)) continue;
+
+                readyToReplay ??= new List<DeferredRequestEntry>();
+                readyToReplay.Add(entry);
+            }
+
+            if (readyToReplay != null)
+            {
+                for (int i = 0; i < readyToReplay.Count; i++)
+                    deferred.Remove(readyToReplay[i]);
+
+                for (int i = 0; i < readyToReplay.Count; i++)
+                {
+                    var entry = readyToReplay[i];
+                    if (entry.FreshnessSeconds > 0f && now - entry.EnqueuedAt > entry.FreshnessSeconds)
+                        continue;
+                    Show(entry.Request);
+                }
+            }
+
+            TryDrainQueue(now);
+        }
+
+        private void RemoveDeferredGroup(string groupKey)
+        {
+            for (int i = deferred.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(deferred[i].Request.GroupKey, groupKey, StringComparison.Ordinal))
+                    deferred.RemoveAt(i);
+            }
+        }
+
+        private void NotifyAnchorHoldStateChanged(ToastAnchor anchor)
+        {
+            AnchorHoldStateChanged?.Invoke(anchor, GetAnchorHoldSnapshot(anchor));
+        }
+
+        private void NotifyAllHeldAnchors()
+        {
+            if (anchorHolds.Count == 0 || AnchorHoldStateChanged == null) return;
+            var notified = new HashSet<ToastAnchor>();
+            for (int i = 0; i < anchorHolds.Count; i++)
+            {
+                var anchor = anchorHolds[i].Anchor;
+                if (notified.Add(anchor))
+                    AnchorHoldStateChanged.Invoke(anchor, GetAnchorHoldSnapshot(anchor));
+            }
+        }
+
+        private float Now()
+        {
+            return timeProvider != null ? timeProvider() : Time.unscaledTime;
         }
 
         private void Reposition()

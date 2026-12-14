@@ -12,7 +12,16 @@ namespace ZeroEngine.UI.Toast
         private readonly Dictionary<int, ToastItemView> views = new Dictionary<int, ToastItemView>();
 
         public ToastAnchor Anchor => anchor;
+        public RectTransform ItemRoot => itemRoot != null ? itemRoot : (RectTransform)transform;
         public int VisibleCount => views.Count;
+
+        public bool TryGetView(ToastHandle handle, out ToastItemView view)
+        {
+            if (handle != null && views.TryGetValue(handle.Id, out view) && view != null)
+                return true;
+            view = null;
+            return false;
+        }
 
         public void Configure(ToastAnchor targetAnchor, RectTransform targetItemRoot, ToastItemView targetItemPrefab)
         {

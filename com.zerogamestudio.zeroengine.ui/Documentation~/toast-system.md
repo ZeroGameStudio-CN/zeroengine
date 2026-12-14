@@ -44,3 +44,26 @@ Toast.Show(new ToastRequest
 ## Project Localization
 
 Resolve localized text in the project adapter before calling `Toast.Show`, or implement `IToastTextResolver` and pass it to `Toast.Configure`.
+
+## Anchor Hold Arbitration & Safe-Area Layout (2.7.0)
+
+Higher-priority UI layers (dialogue banners, cutscenes, loading overlays, onboarding cues) can temporarily hold a `ToastAnchor` via a scoped `IDisposable`:
+
+```csharp
+var holdOptions = ToastAnchorHoldOptions.Default;
+holdOptions.Mode = ToastAnchorHoldMode.DeferLatest;
+holdOptions.DeferredFreshnessSeconds = 6f;
+holdOptions.PiercingOffset = new Vector2(0f, -156f);
+holdOptions.PiercingSortingOrderOverride = 305;
+
+using (Toast.HoldAnchor(ToastAnchor.TopCenter, holdOptions))
+{
+    // Low/Normal + Info/Success/Warning toasts at TopCenter defer while held.
+    // High/Critical priority or Error/Critical severity toasts still pierce cleanly
+    // with PiercingOffset and PiercingSortingOrderOverride applied by ToastRootPresenter.
+}
+```
+
+- Call `hold.Dispose()` to release and replay fresh deferred toasts, or `hold.Cancel()` to release without replaying.
+- Call `presenter.SetSafeAreaInsetsEnabled(true, new Vector2(24f, 24f))` or `presenter.SetLayoutProvider(customProvider)` to align anchors inside `Screen.safeArea` and reserve game-specific HUD bands (such as mobile status/buff rows).
+- Subscribe to `Toast.Runtime.ToastRefreshed` and use `ToastContainer.TryGetView(handle, out var view)` when layering custom project skins on top of the default presenter.
