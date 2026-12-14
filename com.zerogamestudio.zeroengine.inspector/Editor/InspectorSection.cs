@@ -10,9 +10,9 @@ namespace ZeroEngine.Inspector
     internal static class InspectorSection
     {
         private static readonly Dictionary<(int, bool, TextAnchor), GUIStyle> TextStyles = new();
-        internal static Color Surface => EditorGUIUtility.isProSkin ? new Color32(43, 45, 49, 255) : new Color32(222, 224, 228, 255);
-        internal static Color Row => EditorGUIUtility.isProSkin ? new Color32(53, 55, 59, 255) : new Color32(211, 213, 217, 255);
-        internal static Color Alternate => EditorGUIUtility.isProSkin ? new Color32(58, 60, 64, 255) : new Color32(218, 220, 224, 255);
+        internal static Color Surface => ConfigFormPalette.Section;
+        internal static Color Row => ConfigFormPalette.SectionBody;
+        internal static Color Alternate => Color.Lerp(ConfigFormPalette.SectionBody, ConfigFormPalette.Section, 0.5f);
         internal static Color Ink => ConfigFormPalette.Heading;
         internal static Color Muted => ConfigFormPalette.SummaryCaption;
 

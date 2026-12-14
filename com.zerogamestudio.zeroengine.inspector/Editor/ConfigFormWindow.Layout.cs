@@ -251,8 +251,10 @@ namespace ZeroEngine.Inspector
                 var choices = InspectorWidgetCatalog.Options(property, member);
                 if (choices.Length > 1 || slot.display.widget != InspectorWidget.Default)
                 {
-                    row.Add(ActionButton(slot.display.widget==InspectorWidget.Default ? "控件" : InspectorWidgetCatalog.Caption(slot.display.widget),
-                        () => {editingDisplay=editingDisplay==slot.path?null:slot.path;Refresh();}, "widget-edit-"+slot.path, "设置这个字段的显示控件"));
+                    var widgetBtn = ActionButton(slot.display.widget==InspectorWidget.Default ? "控件" : InspectorWidgetCatalog.Caption(slot.display.widget),
+                        () => {editingDisplay=editingDisplay==slot.path?null:slot.path;Refresh();}, "widget-edit-"+slot.path, "设置这个字段的显示控件");
+                    widgetBtn.AddToClassList("cfg-widget-btn");
+                    row.Add(widgetBtn);
                     if (editingDisplay == slot.path)
                         displayEditor = InspectorWidgetDesigner.Build(slot.display, choices,
                             choices.ToDictionary(kind => kind, kind => InspectorWidgetCatalog.Default(kind, property)), choice =>
@@ -261,6 +263,12 @@ namespace ZeroEngine.Inspector
                             editingDisplay=null;
                             EditLayout("设置 Inspector 字段控件",()=>slot.display=choice);
                         });
+                }
+                else
+                {
+                    var spacer = new VisualElement { pickingMode = PickingMode.Ignore };
+                    spacer.AddToClassList("cfg-widget-spacer");
+                    row.Add(spacer);
                 }
             }
             var menu = new ToolbarMenu { text = "⋯", tooltip = "字段操作" };

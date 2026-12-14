@@ -1,5 +1,11 @@
 # ZeroEngine Inspector · Change log
 
+## 0.12.0-preview.1 · Local evaluation
+
+全面迁移至 ZeroEngine Editor UI 2.0 UI Toolkit 设计系统（`ZeTokens` / `ZeWindowShell` / `ZeSectionCard` / `ZeDiffCard` / `ZeNoticeBanner` / `ZeEmptyState`），移除硬编码双套色板并统一 Dark/Light 主题与 `Vector2` 复合输入排版；新增 `Ctrl+F` / `Ctrl+S` / `Esc` 工作台快捷键、`InspectorChoiceGrid.DrawTypePickerButton`（直连 `ZeTypePickerPopup` 模糊搜索浮层）及 `Assets/` 零 UPM 依赖动态样式表回退加载。
+
+Migrated all Inspector views onto ZeroEngine Editor UI 2.0 UI Toolkit Design System (`ZeTokens` / `ZeWindowShell` / `ZeSectionCard` / `ZeDiffCard` / `ZeNoticeBanner` / `ZeEmptyState`), removed hardcoded dual theme palettes, unified Dark/Light native controls and composite field layouts, added workbench keyboard shortcuts (`Ctrl+F` / `Ctrl+S` / `Esc`), `InspectorChoiceGrid.DrawTypePickerButton`, and UPM/`Assets/` dynamic stylesheet resolution.
+
 ## 0.11.0-preview.5 · Local evaluation
 
 恢复提示跟随原资产的 GUID。移走该资产后，新建在同一路径的文件可以独立编辑。审阅窗保留本机诊断，不向命令客户端提供副本路径。

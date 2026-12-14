@@ -1,5 +1,11 @@
 # ZeroEngine Preview · Change log
 
+## 0.4.0-preview.2 · Local evaluation
+
+将 `PreviewSessionView` 迁移至 ZeroEngine Editor UI 2.0（`ZeTheme` + `ZeNoticeBanner`），并同步更新依赖至 `com.zerogamestudio.zeroengine.editor-ui` `2.0.0-preview.1`。
+
+Migrated `PreviewSessionView` onto ZeroEngine Editor UI 2.0 (`ZeTheme` + `ZeNoticeBanner`) and updated the Editor UI dependency to `2.0.0-preview.1`.
+
 ## 0.4.0-preview.1 · Local evaluation
 
 新增只读会话卡，分别展示当前状态和正式运行默认值。查看时不注册预览或扫描资产。

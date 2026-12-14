@@ -43,7 +43,7 @@ namespace ZeroEngine.Inspector
             if (style) root.styleSheets.Add(style);
             root.RegisterCallback<KeyDownEvent>(evt =>
             {
-                if (evt.keyCode != KeyCode.F || !(evt.ctrlKey || evt.commandKey)) return;
+                if (evt.keyCode != KeyCode.F || !ConfigFormWindow.IsPrimaryShortcut(evt)) return;
                 if (search.resolvedStyle.display == DisplayStyle.None) return;
                 search.Focus();
                 search.Q<TextField>()?.Focus();

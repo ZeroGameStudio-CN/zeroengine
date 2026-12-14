@@ -157,7 +157,13 @@ namespace ZeroEngine.EditorUI.Toolkit
         private static StyleSheet _tokensSheet;
         private static StyleSheet _layoutSheet;
         private static StyleSheet _controlsSheet;
+        private static bool _sheetsResolved;
         private static bool _loggedMissingSheetWarning;
+
+        static ZeTheme()
+        {
+            EditorApplication.projectChanged += InvalidateStylesheetCache;
+        }
 
         private static Color32 C(byte r, byte g, byte b, byte a = 255) => new(r, g, b, a);
 
@@ -396,6 +402,7 @@ namespace ZeroEngine.EditorUI.Toolkit
             _tokensSheet = null;
             _layoutSheet = null;
             _controlsSheet = null;
+            _sheetsResolved = false;
             _loggedMissingSheetWarning = false;
         }
 
@@ -416,53 +423,79 @@ namespace ZeroEngine.EditorUI.Toolkit
 
         private static void EnsureSheetsLoaded()
         {
-            if (_tokensSheet == null) _tokensSheet = LoadSheet(TokensSheetPath, "ZeTokens");
-            if (_layoutSheet == null) _layoutSheet = LoadSheet(LayoutSheetPath, "ZeLayout");
-            if (_controlsSheet == null) _controlsSheet = LoadSheet(ControlsSheetPath, "ZeControls");
+            if (_sheetsResolved && _tokensSheet != null && _layoutSheet != null && _controlsSheet != null)
+                return;
+            if (_sheetsResolved)
+                return;
 
-            if (!_loggedMissingSheetWarning && (_tokensSheet == null || _layoutSheet == null || _controlsSheet == null))
+            _sheetsResolved = true;
+
+            // 1. Canonical UPM package path (zero asset search)
+            var t = AssetDatabase.LoadAssetAtPath<StyleSheet>(TokensSheetPath);
+            var l = AssetDatabase.LoadAssetAtPath<StyleSheet>(LayoutSheetPath);
+            var c = AssetDatabase.LoadAssetAtPath<StyleSheet>(ControlsSheetPath);
+            if (t != null && l != null && c != null)
             {
-                _loggedMissingSheetWarning = true;
-                Debug.LogWarning(
-                    "[ZeroEngine.EditorUI] One or more Design System stylesheets could not be resolved " +
-                    $"(Tokens={_tokensSheet != null}, Layout={_layoutSheet != null}, Controls={_controlsSheet != null}). " +
-                    "Verify Editor/Toolkit/Styles/ZeTokens.uss, ZeLayout.uss and ZeControls.uss exist in the package or Assets folder.");
+                _tokensSheet = t;
+                _layoutSheet = l;
+                _controlsSheet = c;
+                return;
             }
-        }
 
-        /// <summary>
-        /// Loads from canonical UPM path first, then falls back to AssetDatabase search for Asset Store Assets/ installs.
-        /// </summary>
-        private static StyleSheet LoadSheet(string canonicalUpmPath, string sheetBaseName)
-        {
-            var direct = AssetDatabase.LoadAssetAtPath<StyleSheet>(canonicalUpmPath);
-            if (direct != null) return direct;
+            // 2. Co-located Assets/ fallback: require all three sheets from the same /Toolkit/Styles directory
+            string[] guids = AssetDatabase.FindAssets("ZeTokens t:StyleSheet");
+            string resolvedDir = null;
+            int completeCandidates = 0;
 
-            string[] guids = AssetDatabase.FindAssets($"{sheetBaseName} t:StyleSheet");
             for (int i = 0; i < guids.Length; i++)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guids[i]);
                 if (string.IsNullOrEmpty(path)) continue;
-                if (!string.Equals(Path.GetFileNameWithoutExtension(path), sheetBaseName, StringComparison.Ordinal))
+                if (!string.Equals(Path.GetFileNameWithoutExtension(path), "ZeTokens", StringComparison.Ordinal))
                     continue;
-                if (path.Replace('\\', '/').IndexOf("/Toolkit/Styles/", StringComparison.OrdinalIgnoreCase) >= 0)
+
+                string normalized = path.Replace('\\', '/');
+                if (normalized.IndexOf("/Toolkit/Styles/", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                string dir = normalized.Substring(0, normalized.LastIndexOf('/'));
+                var candTokens = AssetDatabase.LoadAssetAtPath<StyleSheet>(dir + "/ZeTokens.uss");
+                var candLayout = AssetDatabase.LoadAssetAtPath<StyleSheet>(dir + "/ZeLayout.uss");
+                var candControls = AssetDatabase.LoadAssetAtPath<StyleSheet>(dir + "/ZeControls.uss");
+                if (candTokens != null && candLayout != null && candControls != null)
                 {
-                    var found = AssetDatabase.LoadAssetAtPath<StyleSheet>(path);
-                    if (found != null) return found;
+                    completeCandidates++;
+                    if (resolvedDir == null)
+                    {
+                        resolvedDir = dir;
+                        _tokensSheet = candTokens;
+                        _layoutSheet = candLayout;
+                        _controlsSheet = candControls;
+                    }
                 }
             }
 
-            for (int i = 0; i < guids.Length; i++)
+            if (completeCandidates > 1)
             {
-                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                if (string.Equals(Path.GetFileNameWithoutExtension(path), sheetBaseName, StringComparison.Ordinal))
-                {
-                    var found = AssetDatabase.LoadAssetAtPath<StyleSheet>(path);
-                    if (found != null) return found;
-                }
+                Debug.LogWarning(
+                    $"[ZeroEngine.EditorUI] Multiple Design System stylesheet directories found ({completeCandidates}); using '{resolvedDir}'.");
             }
 
-            return null;
+            if (_tokensSheet == null || _layoutSheet == null || _controlsSheet == null)
+            {
+                _tokensSheet ??= t;
+                _layoutSheet ??= l;
+                _controlsSheet ??= c;
+
+                if (!_loggedMissingSheetWarning)
+                {
+                    _loggedMissingSheetWarning = true;
+                    Debug.LogWarning(
+                        "[ZeroEngine.EditorUI] One or more Design System stylesheets could not be resolved " +
+                        $"(Tokens={_tokensSheet != null}, Layout={_layoutSheet != null}, Controls={_controlsSheet != null}). " +
+                        "Verify Editor/Toolkit/Styles/ZeTokens.uss, ZeLayout.uss and ZeControls.uss exist together in the package or Assets folder.");
+                }
+            }
         }
 
         private static void AddSheetIfMissing(VisualElement root, StyleSheet sheet)

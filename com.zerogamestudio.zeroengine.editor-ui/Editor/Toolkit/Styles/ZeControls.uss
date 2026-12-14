@@ -34,7 +34,7 @@
 }
 
 .ze-root .ze-btn:disabled {
-    opacity: 0.45;
+    opacity: 0.62;
 }
 
 .ze-root .ze-btn--primary {
@@ -516,7 +516,7 @@
 
 .ze-root .ze-diff__context {
     font-size: var(--ze-font-sm);
-    color: var(--ze-text-muted);
+    color: var(--ze-text-secondary);
     margin-top: 2px;
     white-space: normal;
 }
