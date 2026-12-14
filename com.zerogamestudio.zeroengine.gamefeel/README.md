@@ -153,6 +153,24 @@ value key containing the effect and its location or object lifetime. Keys
 expire independently on fixed deadlines. Rewind clears history and
 capacity pressure forgets the oldest key. Never gate gameplay with it.
 
+### Shared sounds and dense number streams (0.13.0)
+
+`FeedbackSecondaryChannel` admits one transient per explicit sound identity.
+Use the same nonzero ID at each opted-in call site and a single listener clock.
+Pass the original pitch, the effective user gain and the intended pan to
+`TryBegin`. Start only on `Decision.Start` and cancel the returned onset when
+the sink fails. Merged events do not postpone the next onset. Keep ordinary
+audio and distinct protected actions outside this channel. The adapter owns
+the choice of eligible sounds and the shared focus lifetime.
+
+Call `FeedbackNumberDensity.Observe` with the active display count. The separate
+entry and exit thresholds avoid switching on every new or expired number.
+`Resolve` can promote a mergeable adaptive stream to short accumulation.
+Route its returned context and durations through the existing number merger.
+Important, anonymous, individual and action displays are unchanged. The
+consumer still supplies the target lifetime and the style, including whether
+a hit is critical. Reset density at view or session teardown.
+
 ### Signal and model adapters
 
 Implement the small `IFeedbackSignal` interface and equality using exact owned
