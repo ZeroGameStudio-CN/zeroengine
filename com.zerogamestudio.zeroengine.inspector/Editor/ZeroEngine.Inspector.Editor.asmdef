@@ -1,0 +1,15 @@
+{
+  "name": "ZeroEngine.Inspector.Editor",
+  "rootNamespace": "ZeroEngine.Inspector",
+  "references": [
+    "ZeroEngine.Preview",
+    "ZeroEngine.Preview.Editor",
+    "ZeroEngine.EditorUI.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [],
+  "autoReferenced": false
+}

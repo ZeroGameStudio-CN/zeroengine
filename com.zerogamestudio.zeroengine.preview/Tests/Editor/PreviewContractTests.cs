@@ -48,12 +48,31 @@ namespace ZeroEngine.Preview.Tests
             adapter.Choices=new[]{new PreviewChoice("a","A"),new PreviewChoice("A","duplicate")};
             c.ExecuteAsync("start","class","a").GetAwaiter().GetResult();Assert.That(adapter.Mutations,Is.EqualTo(1));
         }
-        [Test] public async Task ResetDuringPendingStartBlocksReplacementAndCleansTheLateCompletion()
+        // Test Framework 1.1.x cannot schedule Task-returning NUnit tests.
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator ResetDuringPendingStartBlocksReplacementAndCleansTheLateCompletion()
         {
-            var adapter=new Adapter{Pending=new TaskCompletionSource<string>()};using var c=new PreviewController(new[]{Entry("ui",adapter)},()=>new PreviewContext(true,true));
-            var start=c.ExecuteAsync("on","ui");c.Reset(PreviewResetReason.PlayModeExit);
-            Assert.That(await c.ExecuteAsync("on","ui"),Does.Contain("尚未收尾"));
-            adapter.Pending.SetResult("late");Assert.That(await start,Does.Contain("取消"));Assert.That(adapter.Resets,Is.EqualTo(2));Assert.That(c.IsApplying,Is.False);
+            var adapter = new Adapter { Pending = new TaskCompletionSource<string>() };
+            using var c = new PreviewController(new[] { Entry("ui", adapter) }, () => new PreviewContext(true, true));
+            var start = c.ExecuteAsync("on", "ui");
+            c.Reset(PreviewResetReason.PlayModeExit);
+            var blocked = c.ExecuteAsync("on", "ui");
+            var limit = UnityEngine.Time.realtimeSinceStartupAsDouble + 10;
+            while (!blocked.IsCompleted)
+            {
+                Assert.Less(UnityEngine.Time.realtimeSinceStartupAsDouble, limit, "Replacement was not rejected");
+                yield return null;
+            }
+            Assert.That(blocked.GetAwaiter().GetResult(), Does.Contain("尚未收尾"));
+            adapter.Pending.SetResult("late");
+            while (!start.IsCompleted)
+            {
+                Assert.Less(UnityEngine.Time.realtimeSinceStartupAsDouble, limit, "Pending adapter did not finish");
+                yield return null;
+            }
+            Assert.That(start.GetAwaiter().GetResult(), Does.Contain("取消"));
+            Assert.That(adapter.Resets, Is.EqualTo(2));
+            Assert.That(c.IsApplying, Is.False);
         }
         [Test] public void FailedStartCleansAndResetContinuesAfterOneAdapterThrows()
         {

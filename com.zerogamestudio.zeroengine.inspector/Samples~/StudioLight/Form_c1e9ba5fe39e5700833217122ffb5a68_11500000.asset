@@ -1,0 +1,55 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 202be3d2fa5758e45971cb1bfde598e1, type: 3}
+  m_Name: Form_c1e9ba5fe39e5700833217122ffb5a68_11500000
+  m_EditorClassIdentifier: ZeroEngine.Inspector.Editor::ZeroEngine.Inspector.ConfigFormLayout
+  version: 1
+  targetScript: {fileID: 11500000, guid: c1e9ba5fe39e5700833217122ffb5a68, type: 3}
+  groups:
+  - label: 灯光定位
+    fields:
+    - path: aimOffset
+      signature: Vector2:Vector2
+      label: 照射落点
+      pinned: 0
+      display:
+        widget: 4
+        tone: 3
+        minimum: -2
+        maximum: 2
+        minimumY: -1
+        maximumY: 1
+        unit: "m"
+    - path: distance
+      signature: Float:float
+      label: 投射距离
+      pinned: 0
+      display:
+        widget: 1
+        tone: 0
+        minimum: 0
+        maximum: 10
+        minimumY: 0
+        maximumY: 0
+        unit: "m"
+    - path: showAim
+      signature: Boolean:bool
+      label: 场景辅助线
+      pinned: 0
+      display:
+        widget: 3
+        tone: 2
+        minimum: 0
+        maximum: 1
+        minimumY: 0
+        maximumY: 0
+        unit: ""

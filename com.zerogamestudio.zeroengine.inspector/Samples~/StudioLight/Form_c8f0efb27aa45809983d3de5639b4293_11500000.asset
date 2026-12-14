@@ -1,0 +1,65 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 202be3d2fa5758e45971cb1bfde598e1, type: 3}
+  m_Name: Form_c8f0efb27aa45809983d3de5639b4293_11500000
+  m_EditorClassIdentifier: ZeroEngine.Inspector.Editor::ZeroEngine.Inspector.ConfigFormLayout
+  version: 1
+  targetScript: {fileID: 11500000, guid: c8f0efb27aa45809983d3de5639b4293, type: 3}
+  assetKind: 灯光配置
+  coverTone: 3
+  groups:
+  - label: 光源
+    role: 6
+    fields:
+    - path: intensity
+      signature: Float:float
+      label: 输出强度
+      pinned: 0
+      display:
+        widget: 1
+        tone: 3
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: beamRange
+      signature: Vector2:Vector2
+      label: 照射角度
+      pinned: 0
+      display:
+        widget: 2
+        tone: 1
+        minimum: 0
+        maximum: 90
+        unit: "°"
+  - label: 模式
+    role: 2
+    fields:
+    - path: mode
+      signature: Enum:Enum
+      label: 灯光模式
+      pinned: 0
+      display:
+        widget: 3
+        tone: 2
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: shadows
+      signature: Boolean:bool
+      label: 投射阴影
+      pinned: 0
+      display:
+        widget: 3
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
