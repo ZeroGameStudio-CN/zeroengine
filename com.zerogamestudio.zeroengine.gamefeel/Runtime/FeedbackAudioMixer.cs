@@ -60,6 +60,9 @@ namespace ZeroEngine.GameFeel
         private readonly double window;
         private double lastTime = double.NegativeInfinity;
 
+        /// <summary>Optional per-listener policy. Leave null for the original gain and cadence.</summary>
+        public FeedbackAudioFocus Focus { get; set; }
+
         public FeedbackAudioMixer(IFeedbackAudioOutput<TClip,TVoice> output, FeedbackAudioSettings settings,
             double windowSeconds, float contactGain = 1, int materialCapacity = 8,
             int detailCapacity = 8, int weightCapacity = 4, double rapidIntervalSeconds = 0,
@@ -99,15 +102,19 @@ namespace ZeroEngine.GameFeel
                 lane.Main = clip;
                 lane.Detail = lane.Weight = null;
             }
-            if (output.Available(detail) && !ReferenceEquals(detail, lane.Main)) lane.Detail = detail;
-            if (output.Available(weight) && !ReferenceEquals(weight, lane.Main)) lane.Weight = weight;
-            beat.Add(contact, now, volume, position);
+            if (Focus == null || ReferenceEquals(clip, lane.Main))
+            {
+                if (output.Available(detail) && !ReferenceEquals(detail, lane.Main)) lane.Detail = detail;
+                if (output.Available(weight) && !ReferenceEquals(weight, lane.Main)) lane.Weight = weight;
+            }
+            if (beat.Add(contact, now, volume, position)) Focus?.Observe(now);
             output.Observe(lane.Main, beat.Count, beat.MainPlayed);
             if (!beat.MainPlayed)
             {
                 var layers = beat.Layers(false, false);
                 var voice = output.Start(lane.Main, lane.Main, FeedbackAudioPart.Main,
-                    layers.Pitch, layers.Volume * gain * beat.MainGain, beat.Placement.Main);
+                    layers.Pitch, layers.Volume * gain * beat.MainGain *
+                    (Focus?.ImpactGain(FeedbackAudioPart.Main, now) ?? 1), beat.Placement.Main);
                 if (voice == null) return true;
                 if (beat.PreviousGain < 1 && !ReferenceEquals(voice, lane.Voice) && lane.Voice != null &&
                     output.Playing(lane.Voice, lane.Playing, FeedbackAudioPart.Main))
@@ -148,7 +155,8 @@ namespace ZeroEngine.GameFeel
             if (!lane.Pending) return;
             lane.Pending = false;
             if (!output.Available(lane.Main)) return;
-            var pan = lane.Beat.Placement;
+            if (Focus != null && !lane.Beat.Contains(now)) return;
+            var pan = lane.Beat.FocusedPlacement(Focus?.Direction(now) ?? 0);
             if (lane.Voice != null && output.Playing(lane.Voice, lane.Playing, FeedbackAudioPart.Main))
                 output.SetPan(lane.Voice, pan.Main);
             var detail = output.Available(lane.Detail) ? lane.Detail : output.DefaultAccent(FeedbackAudioPart.Detail, pan.Width);
@@ -166,12 +174,13 @@ namespace ZeroEngine.GameFeel
         private bool Accent(Accents pool, FeedbackAudioPart part, TClip main, TClip clip, float pitch,
             float volume, float pan, double now)
         {
-            if (now < pool.Last + window) return false;
+            if (now < pool.Last + Math.Max(window, Focus?.AccentInterval(part, now) ?? 0)) return false;
             for (int i = 0; i < pool.Slots.Length; ++i)
             {
                 var prior = pool.Slots[i];
                 if (prior.voice != null && output.Playing(prior.voice, prior.clip, part)) continue;
-                var voice = output.Start(main, clip, part, pitch, gain * volume, pan);
+                var voice = output.Start(main, clip, part, pitch, gain * volume *
+                    (Focus?.ImpactGain(part, now) ?? 1), pan);
                 if (voice == null) return false;
                 pool.Slots[i] = (voice, clip);
                 pool.Last = now;
@@ -193,6 +202,7 @@ namespace ZeroEngine.GameFeel
             foreach (var lane in lanes) lane.Reset();
             details.Reset();
             weights.Reset();
+            Focus?.Reset();
             lastTime = double.NegativeInfinity;
         }
     }

@@ -18,6 +18,8 @@ namespace ZeroEngine.GameFeel
         private float left, right;
         private bool positioned;
         public FeedbackAudioPan Placement => positioned ? new FeedbackAudioPan(left, right) : default;
+        internal FeedbackAudioPan FocusedPlacement(float direction) =>
+            positioned ? new FeedbackAudioPan(left, right, direction) : default;
 
         public int Count => contacts.Count;
         public bool MainPlayed { get; private set; }

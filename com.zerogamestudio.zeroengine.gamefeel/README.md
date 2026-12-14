@@ -129,6 +129,30 @@ their original deadlines. Other coordinators retain their fixed capacities.
 Use `Scale` with a consumer-authored step and ceiling for bounded camera and
 haptic upgrades. Existing device and amplitude budgets still apply.
 
+### Dense contacts and secondary effects (0.12.0)
+
+Set a mixer's optional `Focus` to a new `FeedbackAudioFocus` per listener.
+Call `Protect(now, horizontal)` after a local cue successfully starts. Use
+the mixer's monotonic clock and a listener-relative horizontal direction in
+[-1, 1]. The default rolling threshold is 16 distinct contacts in 200 ms.
+Pressure persists for 450 ms after the last dense window. During pressure,
+the first 100 ms of each protected cue have extra headroom followed by a
+120 ms release. New impacts retain more low-frequency weight than attack
+energy. Opposing contacts keep their full width while the focus biases
+the midpoint. One-sided hits stay on their actual side.
+
+Opting in also prevents a stale flush from starting late accents or a
+different clip on a shared lane from replacing authored layers. Do not
+share a focus between mixers. Reset the mixer on session changes. Leave
+`Focus` null for the original cadence and gains.
+
+For optional secondary sounds use `SecondaryGain(now)` at onset. Use a
+`FeedbackRepeatWindow<TKey>` for repeated cosmetic outputs. Query
+`Contains` before spawning, then `Record` only a successful start. Use a
+value key containing the effect and its location or object lifetime. Keys
+expire independently on fixed deadlines. Rewind clears history and
+capacity pressure forgets the oldest key. Never gate gameplay with it.
+
 ### Signal and model adapters
 
 Implement the small `IFeedbackSignal` interface and equality using exact owned

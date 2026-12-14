@@ -194,6 +194,103 @@ namespace ZeroEngine.GameFeel.Tests
         }
 
         [Test]
+        public void OnlyDistinctContactsEngageFocusAndQuietMixRecovers()
+        {
+            var focus = new FeedbackAudioFocus(3);
+            var sink = new Output();
+            var mix = new FeedbackAudioMixer<object, Voice>(sink, Mix, .025) { Focus = focus };
+            var clip = new object();
+            focus.Protect(1, 1);
+            for (int i = 0; i < 30; ++i)
+                mix.TryPlay(clip, new FeedbackKey(1, 1), 1, 1, 1, -.8f);
+            Assert.IsFalse(focus.Dense(1));
+            Assert.That(sink.Played[0].Gain, Is.EqualTo(1));
+            Assert.That(focus.SecondaryGain(1), Is.EqualTo(1));
+            mix.TryPlay(clip, new FeedbackKey(2, 1), 1, 1, 1, .8f);
+            mix.TryPlay(clip, new FeedbackKey(3, 1), 1, 1, 1, .7f);
+            mix.Flush(1);
+            Assert.That(sink.Played[0].Pan, Is.GreaterThan(.2f));
+            Assert.AreSame(sink.Wide, sink.Played[1].Clip);
+            Assert.That(focus.SecondaryGain(1), Is.LessThan(.25f));
+            Assert.That(focus.ImpactGain(FeedbackAudioPart.Weight, 1),
+                Is.GreaterThan(focus.ImpactGain(FeedbackAudioPart.Main, 1)));
+            Assert.That(focus.SecondaryGain(1.16), Is.InRange(.25f, .5f));
+            Assert.That(focus.SecondaryGain(1.5), Is.EqualTo(1));
+            Assert.That(focus.Direction(1.5), Is.Zero);
+        }
+
+        [Test]
+        public void DenseLayersKeepBothEdgesAndNeverDelayTheNextOnset()
+        {
+            var sink = new Output();
+            var mix = new FeedbackAudioMixer<object, Voice>(sink, Mix, .025) { Focus = new FeedbackAudioFocus(2) };
+            object main = new(), foreign = new();
+            void Hit(double t, float side, bool both)
+            {
+                mix.Focus.Protect(t, side);
+                for (int i = 0; i < 8; i++)
+                    mix.TryPlay(main, new FeedbackKey(1 + i, 2), t, 1, 1, both && i%2==0 ? -.9f : .9f, true);
+                mix.TryPlay(foreign, new FeedbackKey(20, 2), t, 1, 1, null, true, foreign, foreign);
+                mix.Flush(t);
+            }
+            Hit(1, -1, true);
+            Assert.That(sink.Played.Count, Is.EqualTo(3));
+            Assert.That(sink.Played[0].Pan, Is.LessThan(0));
+            Assert.AreSame(sink.Wide, sink.Played[1].Clip);
+            Assert.That(sink.Played[1].Pan, Is.LessThan(sink.Played[0].Pan));
+            Assert.That(sink.Played[2].Pan, Is.InRange(-.1f,0f));
+            Hit(1.06, 1, true);
+            Assert.That(sink.Played.Count, Is.EqualTo(4));
+            Assert.That(sink.Played[3].Pan, Is.GreaterThan(.2f));
+            Assert.That(sink.Played[3].Gain, Is.LessThan(.5f));
+            Hit(1.21, -1, false);
+            Assert.That(sink.Played.Count, Is.EqualTo(7));
+            Assert.That(sink.Played[4].Pan, Is.GreaterThan(0));
+            Assert.AreSame(sink.Narrow, sink.Played[5].Clip);
+            mix.Reset();
+            Assert.IsFalse(mix.Focus.Dense(1.21));
+        }
+
+        [Test]
+        public void FocusExpiresOldAccentsAndRewindsWithoutMutingNewContacts()
+        {
+            var sink = new Output();
+            var mix = new FeedbackAudioMixer<object, Voice>(sink, Mix, .025) { Focus = new FeedbackAudioFocus(2) };
+            var clip = new object();
+            for (int i=1; i<=8; i++) mix.TryPlay(clip,new FeedbackKey(i,1),2,1,1);
+            mix.Flush(2.06);
+            Assert.That(sink.Played.Count, Is.EqualTo(1));
+            mix.TryPlay(clip,new FeedbackKey(1,1),.2,1,1);
+            Assert.That(sink.Played[1].Gain, Is.EqualTo(1));
+            Assert.Throws<ArgumentOutOfRangeException>(()=>new FeedbackAudioFocus(1));
+            Assert.Throws<ArgumentOutOfRangeException>(()=>new FeedbackAudioFocus(2,double.NaN));
+        }
+
+        [Test]
+        public void CosmeticWindowRejectsOnlyExactRepeatsAndNeverSlides()
+        {
+            var w = new FeedbackRepeatWindow<(int,int)>(2,.125);
+            Assert.IsFalse(w.Contains((2,1),1));
+            Assert.IsFalse(w.Contains((2,1),1)); // failed creation, no Record
+            w.Record((2,1),1);
+            w.Record((2,1),1.05);
+            Assert.IsTrue(w.Contains((2,1),1.06));
+            Assert.IsFalse(w.Contains((2,2),1.06));
+            w.Record((2,2),1.06);
+            Assert.IsFalse(w.Contains((2,1),1.125));
+            w.Record((2,1),1.125);
+            w.Record((2,3),1.13);
+            Assert.IsFalse(w.Contains((2,2),1.13));
+            Assert.IsTrue(w.Contains((2,1),1.13));
+            Assert.IsFalse(w.Contains((2,1),.4));
+            w.Record((1,1),double.NaN);
+            Assert.IsFalse(w.Contains((1,1),.4));
+            w.Record((1,1),.4);
+            w.Reset();
+            Assert.IsFalse(w.Contains((1,1),.4));
+        }
+
+        [Test]
         public void FailedMainCanRetryAndRapidAttacksOnlyTurnDownTheOwnedTail()
         {
             var sink = new Output { Reject = true };
