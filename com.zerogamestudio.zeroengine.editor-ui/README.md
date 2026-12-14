@@ -1,6 +1,31 @@
 # ZeroEngine Editor UI
 
-Editor-only visual primitives shared by ZeroEngine authoring tools. The package has no runtime, Odin, asset-loading, file, network, or package-discovery dependency.
+Editor-only visual primitives and unified UI Toolkit Design System shared by ZeroEngine authoring tools. The package has no runtime, Odin, asset-loading, file, network, or package-discovery dependency.
+
+## Version 2.0 — UI Toolkit Design System (`ZeroEngine.EditorUI.Toolkit`)
+
+Version 2.0 introduces a unified, scoped UI Toolkit Design System under `ZeroEngine.EditorUI.Toolkit` while preserving 100% backward compatibility with all 1.x IMGUI APIs (`EditorUiGUILayout`, `EditorUiInspector`, `EditorUiPalette`, `EditorWorkspacePanel`).
+
+- **Design Tokens & Responsive Theme (`ZeTheme`)**: Call `ZeTheme.Attach(rootVisualElement)` to load `ZeTokens.uss`, `ZeLayout.uss`, and `ZeControls.uss` strictly inside `.ze-root`. Automatically resolves stylesheets from either UPM (`Packages/...`) or traditional Asset Store (`Assets/...`) installs with explicit diagnostics if missing. Single-source `ZeTheme.GetPalette(isDark)` maintains byte-for-byte WCAG AA (>= 4.5:1) parity between USS and `Painter2D` controls. Supports root chrome breakpoints (`.ze-narrow < 440px`, `.ze-medium < 720px`, `.ze-wide >= 720px`), locked preview widths (`SetLockedWidth`), and container-scoped responsive stacking (`AttachContainerScope`).
+- **Editing Transaction Contract (`IZeEditableControl<T>`)**: Interactive controls (`ZeMeterSlider`, `ZeRangeSlider`, `ZePad2D`) expose `EditStarted`, `ValueChanged`, `ValueCommitted`, `EditCancelled`, `SetValueWithoutNotify`, and `CancelActiveDrag`, enabling single-step Unity `Undo` grouping per drag and clean `Esc` / detach cancellation without dirty leftovers.
+- **Unity Version Compatibility**: The ZE monorepo `package.json` tracks Unity `6000.6` for repository audit parity, while `Editor/Toolkit` uses single-source UI Toolkit APIs verified on both **Unity 2022.3 LTS** and **Unity 6** for standalone commercial packaging.
+- **Vector Icons (`ZeIcon`)**: DPI-independent `Painter2D` vector icons that inherit USS `color`.
+- **10 Core Commercial-Grade Components**:
+  - `ZeWindowShell` — unified header, badge/action slots, optional toolbar, scrollable or responsive split-pane body, and status footer.
+  - `ZeSearchBar` — inset search bar with `Ctrl+F` shortcut binding, live match counter, Esc clear, and toggleable filter chips.
+  - `ZeSectionCard` — collapsible surface card with semantic category rail, chevron, count badge, and header actions.
+  - `ZeSegmentedControl` — pill-bar segmented control with automatic `DropdownField` fallback when space is narrow.
+  - `ZeMeterSlider` & `ZeRangeSlider` — `Painter2D` single-value and dual-handle interval sliders with synced exact `FloatField`s, keyboard stepping, and `Esc` drag cancel.
+  - `ZePad2D` — `Painter2D` 2D coordinate pad with origin crosshairs, X/Y fields, Arrow/Shift nudging, and `Esc` drag cancel.
+  - `ZeDiffCard` — Original vs Draft comparison card with delta badge, long-text foldout disclosure, single-item revert, and narrow-pane stacking.
+  - `ZeVirtualTable<T>` — virtualized sortable multi-column table built on `ListView` with empty-state support.
+  - `ZeTypePickerPopup` — fuzzy-searchable polymorphic type/component picker dropdown supporting localized aliases, categories, and keyboard navigation (`↑↓`, `Enter`, `Esc`).
+  - `ZeNoticeBanner` & `ZeEmptyState` — semantic inline alerts and onboarding guidance cards.
+- **Interactive Gallery**: Open **Tools → ZeroEngine → Editor UI → Design System Gallery** to test Dark/Light skins, responsive breakpoints, and all 10 components live.
+
+---
+
+## 1.x Compatibility & Legacy Primitives
 
 Git URL consumers must add this package directly to `Packages/manifest.json` at the same ZeroEngine canonical revision as every consuming package. Git UPM dependencies do not resolve this sibling Git package transitively.
 

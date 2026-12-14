@@ -1,0 +1,172 @@
+/* ============================================================================
+ * ZeroEngine Editor UI 2.0 — Design Tokens (Dark & Light, WCAG AA Calibrated)
+ * Scope: strictly local to .ze-root so Unity built-in windows stay untouched.
+ * Single-source parity with ZeTheme.GetPalette(isDark) for Painter2D controls.
+ * ========================================================================== */
+
+.ze-root {
+    /* Spacing, Radius & Typography Tokens */
+    --ze-space-xs: 4px;
+    --ze-space-sm: 8px;
+    --ze-space-md: 12px;
+    --ze-space-lg: 16px;
+
+    --ze-radius-sm: 4px;
+    --ze-radius-md: 6px;
+    --ze-radius-lg: 8px;
+    --ze-radius-pill: 999px;
+
+    --ze-font-xs: 10px;
+    --ze-font-sm: 11px;
+    --ze-font-md: 12px;
+    --ze-font-lg: 14px;
+    --ze-font-title: 15px;
+
+    --ze-row-height: 28px;
+    --ze-btn-height: 26px;
+
+    /* Elevation hierarchy (Dark default) */
+    --ze-bg-base: rgb(36, 38, 42);
+    --ze-bg-chrome: rgb(44, 46, 52);
+    --ze-bg-surface: rgb(48, 50, 56);
+    --ze-bg-hover: rgb(58, 62, 70);
+    --ze-bg-active: rgb(68, 72, 82);
+    --ze-bg-inset: rgb(28, 30, 34);
+    --ze-bg-row-alt: rgba(255, 255, 255, 0.028);
+
+    /* Borders */
+    --ze-border-frame: rgb(24, 25, 29);
+    --ze-border-subtle: rgb(72, 76, 86);
+    --ze-border-strong: rgb(104, 110, 124);
+
+    /* Typography colors (all >= 4.5:1 against --ze-bg-surface) */
+    --ze-text-primary: rgb(238, 240, 245);
+    --ze-text-secondary: rgb(192, 198, 210);
+    --ze-text-muted: rgb(156, 163, 176);
+    --ze-text-on-accent: rgb(255, 255, 255);
+
+    /* Brand Accent & Focus Ring (WCAG AA >= 4.5:1 for white-on-accent & hover) */
+    --ze-accent: rgb(38, 98, 206);
+    --ze-accent-hover: rgb(48, 112, 224);
+    --ze-accent-pressed: rgb(30, 82, 178);
+    --ze-accent-soft: rgb(38, 56, 86);
+    --ze-accent-text: rgb(146, 196, 255);
+    --ze-focus-ring: rgb(134, 202, 255);
+
+    /* Semantic Statuses (opaque tinted badge surfaces + high-contrast AA text >= 4.5:1) */
+    --ze-info: rgb(118, 192, 255);
+    --ze-info-soft: rgb(34, 54, 76);
+    --ze-success: rgb(106, 224, 166);
+    --ze-success-soft: rgb(34, 62, 50);
+    --ze-warning: rgb(250, 198, 92);
+    --ze-warning-soft: rgb(68, 56, 32);
+    --ze-danger: rgb(255, 146, 146);
+    --ze-danger-soft: rgb(74, 38, 42);
+
+    /* Section Category Accents */
+    --ze-cat-general: rgb(126, 134, 148);
+    --ze-cat-timing: rgb(100, 182, 250);
+    --ze-cat-motion: rgb(174, 140, 248);
+    --ze-cat-media: rgb(240, 132, 174);
+    --ze-cat-resource: rgb(88, 208, 150);
+    --ze-cat-combat: rgb(244, 152, 86);
+
+    /* Track & Thumb (exact parity with ZeTheme.GetPalette(true)) */
+    --ze-track-bg: rgb(76, 80, 92);
+    --ze-thumb-bg: rgb(242, 245, 252);
+    --ze-thumb-border: rgb(24, 26, 32);
+
+    color: var(--ze-text-primary);
+    background-color: var(--ze-bg-base);
+    font-size: var(--ze-font-md);
+}
+
+.ze-root.ze-light {
+    /* Elevation hierarchy (Light skin) */
+    --ze-bg-base: rgb(228, 231, 236);
+    --ze-bg-chrome: rgb(238, 240, 244);
+    --ze-bg-surface: rgb(248, 249, 251);
+    --ze-bg-hover: rgb(230, 235, 244);
+    --ze-bg-active: rgb(216, 224, 238);
+    --ze-bg-inset: rgb(255, 255, 255);
+    --ze-bg-row-alt: rgba(0, 0, 0, 0.028);
+
+    /* Borders */
+    --ze-border-frame: rgb(174, 180, 192);
+    --ze-border-subtle: rgb(192, 198, 208);
+    --ze-border-strong: rgb(146, 154, 168);
+
+    /* Typography colors (all >= 4.5:1 against --ze-bg-surface) */
+    --ze-text-primary: rgb(22, 26, 34);
+    --ze-text-secondary: rgb(70, 78, 92);
+    --ze-text-muted: rgb(94, 102, 116);
+    --ze-text-on-accent: rgb(255, 255, 255);
+
+    /* Brand Accent & Focus Ring (Light AA >= 5.5:1) */
+    --ze-accent: rgb(30, 92, 204);
+    --ze-accent-hover: rgb(22, 74, 174);
+    --ze-accent-pressed: rgb(16, 58, 144);
+    --ze-accent-soft: rgb(220, 232, 252);
+    --ze-accent-text: rgb(18, 72, 172);
+    --ze-focus-ring: rgb(14, 62, 160);
+
+    /* Semantic Statuses (Light AA >= 4.8:1 on soft tint) */
+    --ze-info: rgb(16, 86, 162);
+    --ze-info-soft: rgb(224, 238, 252);
+    --ze-success: rgb(14, 108, 60);
+    --ze-success-soft: rgb(220, 244, 230);
+    --ze-warning: rgb(138, 78, 4);
+    --ze-warning-soft: rgb(252, 238, 212);
+    --ze-danger: rgb(172, 28, 28);
+    --ze-danger-soft: rgb(252, 224, 224);
+
+    /* Section Category Accents */
+    --ze-cat-general: rgb(104, 112, 128);
+    --ze-cat-timing: rgb(22, 102, 186);
+    --ze-cat-motion: rgb(116, 70, 202);
+    --ze-cat-media: rgb(180, 50, 108);
+    --ze-cat-resource: rgb(16, 124, 72);
+    --ze-cat-combat: rgb(188, 86, 20);
+
+    /* Track & Thumb (exact parity with ZeTheme.GetPalette(false)) */
+    --ze-track-bg: rgb(174, 180, 194);
+    --ze-thumb-bg: rgb(255, 255, 255);
+    --ze-thumb-border: rgb(112, 120, 136);
+}
+
+/* Shared text utility classes */
+.ze-root .ze-text-title {
+    font-size: var(--ze-font-title);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    white-space: normal;
+}
+
+.ze-root .ze-text-section {
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-text-body {
+    font-size: var(--ze-font-md);
+    color: var(--ze-text-primary);
+    white-space: normal;
+}
+
+.ze-root .ze-text-caption {
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-secondary);
+    white-space: normal;
+}
+
+.ze-root .ze-text-muted {
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-muted);
+}
+
+.ze-root .ze-text-emphasis {
+    font-size: var(--ze-font-md);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+}

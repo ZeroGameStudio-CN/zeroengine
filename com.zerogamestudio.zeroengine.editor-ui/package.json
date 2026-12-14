@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.editor-ui",
-  "version": "1.6.0",
+  "version": "2.0.0-preview.1",
   "displayName": "ZeroEngine Editor UI",
-  "description": "Shared Editor-only visual language for ZeroEngine tools.",
+  "description": "Unified UI Toolkit Design System and backward-compatible Editor visual primitives for ZeroEngine authoring tools.",
   "unity": "6000.6",
   "dependencies": {},
   "keywords": [
