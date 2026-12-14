@@ -1,0 +1,23 @@
+{
+  "name": "ZeroEngine.Inspector.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Inspector.Tests",
+  "references": [
+    "ZeroEngine.EditorUI.Editor",
+    "ZeroEngine.Inspector.Editor",
+    "ZeroEngine.Inspector.TestFixtures",
+    "ZeroEngine.Preview",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "autoReferenced": false
+}

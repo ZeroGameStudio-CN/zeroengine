@@ -1,0 +1,10 @@
+{
+  "name": "ZeroEngine.Inspector.StudioLight.Editor",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "references": [
+    "ZeroEngine.Inspector.Editor"
+  ],
+  "autoReferenced": false
+}

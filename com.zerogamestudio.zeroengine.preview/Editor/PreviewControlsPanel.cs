@@ -60,7 +60,7 @@ namespace ZeroEngine.Preview.Editor
                 ? context.AvailableWidth
                 : EditorGUIUtility.currentViewWidth;
 
-            DrawSummaryAndFilterBar(all, summary);
+            DrawSummaryAndFilterBar(all, summary, availableWidth);
 
             var filteredByModeAndSearch = FeatureGateInventory.Filter(all, filterMode, searchQuery);
             var groups = filteredByModeAndSearch
@@ -71,7 +71,7 @@ namespace ZeroEngine.Preview.Editor
             if (selectedGroupName != null && Array.IndexOf(groups, selectedGroupName) < 0)
                 selectedGroupName = null;
 
-            DrawGroupAndSearchBar(groups);
+            DrawGroupAndSearchBar(groups, availableWidth);
 
             var entries = filteredByModeAndSearch
                 .Where(e => selectedGroupName == null || e.Definition.Group == selectedGroupName)
@@ -116,7 +116,7 @@ namespace ZeroEngine.Preview.Editor
 
         private void DrawSummaryAndFilterBar(
             IReadOnlyList<PreviewRegistration> all,
-            FeatureGateInventorySnapshot summary)
+            FeatureGateInventorySnapshot summary, float width)
         {
             using (EditorUiGUILayout.Section("功能门控总览"))
             {
@@ -133,70 +133,65 @@ namespace ZeroEngine.Preview.Editor
                 GUILayout.Space(4f);
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    DrawFilterTab(FeatureGateFilterMode.All, $"全部 ({all.Count})");
-                    DrawFilterTab(FeatureGateFilterMode.ClosedInProduction, $"默认关闭 ({summary.ClosedInProductionCount})");
-                    DrawFilterTab(FeatureGateFilterMode.InDevelopment, $"开发中 ({summary.InDevelopmentCount})");
-                    DrawFilterTab(FeatureGateFilterMode.DisabledByDefault, $"待发布 ({summary.DisabledByDefaultCount})");
-                    DrawFilterTab(FeatureGateFilterMode.Released, $"已发布 ({summary.ReleasedCount})");
-                    DrawFilterTab(FeatureGateFilterMode.SessionActive, $"本次已开 ({summary.SessionEnabledGateCount})");
-                    GUILayout.FlexibleSpace();
-                }
-            }
-        }
-
-        private void DrawFilterTab(FeatureGateFilterMode mode, string label)
-        {
-            bool active = filterMode == mode;
-            if (EditorUiGUILayout.SelectionButton(label, active, GUILayout.Height(21f)))
-            {
-                if (filterMode != mode)
-                {
-                    filterMode = mode;
-                    selectedGroupName = null;
-                    ClearTransientFeedback();
-                }
-            }
-        }
-
-        private void DrawGroupAndSearchBar(string[] groups)
-        {
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                if (EditorUiGUILayout.SelectionButton("全部分组", selectedGroupName == null, GUILayout.Height(20f)))
-                {
-                    if (selectedGroupName != null)
+                    var labels = new[] { $"全部 {all.Count}", $"默认关闭 {summary.ClosedInProductionCount}",
+                        $"开发中 {summary.InDevelopmentCount}", $"待发布 {summary.DisabledByDefaultCount}",
+                        $"已发布 {summary.ReleasedCount}", $"本次已开 {summary.SessionEnabledGateCount}" };
+                    int next = (int)filterMode;
+                    if (width < SplitThresholdWidth)
                     {
+                        next = EditorGUILayout.Popup((int)filterMode, labels);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < labels.Length; i++)
+                        {
+                            if (EditorUiGUILayout.SelectionButton(labels[i], i == (int)filterMode, GUILayout.Height(21f)))
+                                next = i;
+                        }
+                        GUILayout.FlexibleSpace();
+                    }
+                    if (next != (int)filterMode)
+                    {
+                        filterMode = (FeatureGateFilterMode)next;
                         selectedGroupName = null;
+                        listScroll = Vector2.zero;
                         ClearTransientFeedback();
                     }
                 }
+            }
+        }
 
-                foreach (string group in groups)
+        private void DrawGroupAndSearchBar(string[] groups, float width)
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                var labels = new string[groups.Length + 1];
+                labels[0] = "全部分组";
+                for (int i = 0; i < groups.Length; i++)
+                    labels[i + 1] = string.IsNullOrEmpty(groups[i]) ? "未分组" : groups[i];
+                int current = selectedGroupName == null ? 0 : Array.IndexOf(groups, selectedGroupName) + 1;
+                int next = EditorGUILayout.Popup(current, labels, GUILayout.Width(Mathf.Clamp(width * .36f, 80f, 210f)));
+                if (next != current)
                 {
-                    string display = string.IsNullOrEmpty(group) ? "未分组" : group;
-                    bool active = selectedGroupName == group;
-                    if (EditorUiGUILayout.SelectionButton(display, active, GUILayout.Height(20f)))
-                    {
-                        if (selectedGroupName != group)
-                        {
-                            selectedGroupName = group;
-                            ClearTransientFeedback();
-                        }
-                    }
+                    selectedGroupName = next == 0 ? null : groups[next - 1];
+                    listScroll = Vector2.zero;
+                    ClearTransientFeedback();
                 }
 
                 GUILayout.FlexibleSpace();
                 GUILayout.Label("搜索", EditorStyles.miniLabel, GUILayout.Width(28f));
-                string nextSearch = EditorGUILayout.TextField(searchQuery, EditorStyles.toolbarSearchField, GUILayout.Width(170f));
+                string nextSearch = EditorGUILayout.TextField(searchQuery, EditorStyles.toolbarSearchField, GUILayout.MinWidth(52f), GUILayout.ExpandWidth(true));
                 if (!string.Equals(nextSearch, searchQuery, StringComparison.Ordinal))
                 {
                     searchQuery = nextSearch;
+                    listScroll = Vector2.zero;
                     ClearTransientFeedback();
                 }
 
                 if (!string.IsNullOrEmpty(searchQuery) && GUILayout.Button("×", EditorStyles.miniButton, GUILayout.Width(20f)))
                 {
                     searchQuery = string.Empty;
+                    listScroll = Vector2.zero;
                     GUI.FocusControl(null);
                     ClearTransientFeedback();
                 }

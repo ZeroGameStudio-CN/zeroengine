@@ -1,0 +1,16 @@
+{
+  "name": "ZeroEngine.Inspector.Odin.Editor",
+  "rootNamespace": "ZeroEngine.Inspector",
+  "references": [
+    "ZeroEngine.Inspector.Editor",
+    "ZeroEngine.Preview"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "defineConstraints": [
+    "ODIN_INSPECTOR"
+  ],
+  "overrideReferences": false,
+  "autoReferenced": false
+}

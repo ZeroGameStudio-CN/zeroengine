@@ -1,0 +1,31 @@
+{
+  "name": "com.zerogamestudio.zeroengine.inspector",
+  "version": "0.12.0-preview.1",
+  "displayName": "ZeroEngine Inspector",
+  "description": "Type-based Inspector layouts, editable field widgets and reviewed configuration drafts for Unity Editor.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.1",
+    "com.zerogamestudio.zeroengine.preview": "0.4.0-preview.2",
+    "com.unity.modules.audio": "1.0.0",
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0"
+  },
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.inspector"
+  },
+  "samples": [
+    {
+      "displayName": "Studio Light",
+      "description": "A lighting profile and a prefab rig with a two-axis aim pad, per-script layouts and editable controls.",
+      "path": "Samples~/StudioLight"
+    }
+  ]
+}

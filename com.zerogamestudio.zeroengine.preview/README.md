@@ -1,5 +1,13 @@
 # ZeroEngine Preview
 
+## Read-only session card
+
+In an Editor assembly reference ZeroEngine.Preview.Editor and call PreviewSessionView.Build(declaration)
+with the existing descriptor. It takes a snapshot, checks registered metadata and shows session state
+and the production default. It never scans project assets, locates providers, registers a gate, or writes
+a setting. Rebuild it after an explicit session change. To see it in the three-package trial, open
+Tools → ZeroEngine → Inspector → 开始使用. Runtime builds do not include the card.
+
 Portable control of default-off declarative feature gates, development previews and build-isolation audits. Runtime code contains no project types or player-storage APIs. The Editor panel is an adapter-driven view hosted by ZeroEngine Editor UI.
 
 ## Declarative feature gates (trunk-based staged delivery)
@@ -47,3 +55,14 @@ Package tests use synthetic adapters and in-memory assets; they cover identity, 
 Consumers should install via ZE Registry or signed ZE Archives (or pin `https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.preview#<tested-commit>` for legacy Git consumers), and declare its Editor UI dependency explicitly. A local `file:` dependency is for temporary validation only.
 
 To run package tests, include `com.zerogamestudio.zeroengine.preview` in the consumer manifest's `testables` array and run `ZeroEngine.Preview.Tests.PreviewContractTests` and `ZeroEngine.Preview.Tests.FeatureGateContractTests`. See [Unity package testing](https://docs.unity3d.com/cn/current/Manual/cus-tests.html).
+
+## Inspect a session / 只读预览清单
+
+FeatureGateInventory.Summarize returns an observation. WasEnabled(id),
+the session total and FormatClosedList use the captured state in the
+summarizer, even if someone changes a switch later. Take another snapshot
+for a live answer. The legacy three-argument constructor keeps its supplied
+count. An observed session override grants no production change.
+
+预览面板保留原有启用和重置规则。窄窗切换到下拉筛选，分组不再挤压搜索框。
+自动化可读取清单说明范围，禁止把本次会话已开启当作生产已开放。

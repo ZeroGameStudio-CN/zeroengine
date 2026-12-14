@@ -1,0 +1,48 @@
+# ZeroEngine Inspector · Change log
+
+## 0.11.0-preview.5 · Local evaluation
+
+恢复提示跟随原资产的 GUID。移走该资产后，新建在同一路径的文件可以独立编辑。审阅窗保留本机诊断，不向命令客户端提供副本路径。
+
+Follow the affected GUID across moves. Keep recovery details in the local
+review window without exposing backup paths to command clients.
+
+## 0.11.0-preview.4 · Local evaluation
+
+遇到不能核实的恢复结果，阻止通过本工具再次写入受影响的资产，直到重启 Unity。工作台单独提供处理步骤和可复制的技术详情。
+
+An unconfirmed rollback suspends ZE writes to affected assets for the rest of
+the Editor session. The workbench separates recovery steps from local diagnostics.
+
+## 0.11.0-preview.3 · Local evaluation
+
+保存抛错或首次复读失败时，不把之后观察到的内容归为本次写入。恢复失败时提示核对副本、保护其他改动并重新导入。
+
+Treat the write result as unknown if the save or its immediate read fails.
+Show the original cause and recovery instructions before further edits.
+
+## 0.11.0-preview.2 · Local evaluation
+
+事务末尾发现模板冲突时，恢复单个资产前重新核对 GUID、元数据和已写入内容。临时文件占用时短暂重试恢复。持续失败或文件已变更时，保留原始字节副本并提示错误详情。
+
+Recheck the saved bytes, asset GUID and metadata on every rollback attempt.
+Bound recovery retries for transient file access failures. Keep an original
+copy and error details when a safe replacement cannot be confirmed.
+
+## 0.11.0-preview.1 · Local evaluation
+
+增加开始使用窗口、无命令包起草示例、窄窗口布局，以及基于草稿身份的键鼠审阅。保存结果来自事务中的最终校验。
+
+Adds a local start window, a Studio Light proposal exercise without Pipeline, responsive layouts and identity-bound review actions. Save results come from the transaction’s final verification.
+
+The three-package compatibility trial targets Unity 2022.3.62f3 and Unity 6. Test existing
+editor integrations and keep matching dependencies together when upgrading or rolling back.
+
+## 0.10.0-preview.1 · Local evaluation
+
+加入显式登记的单字段提案、来源指纹与人工审阅。保留原生表单和按脚本存储的模板。
+
+Added single-field proposals with origin and content checks. Existing script layout identities remain in use.
+
+This entry describes the working copy. No package registry, customer project
+or marketplace release is implied. See README.md for integration limits.

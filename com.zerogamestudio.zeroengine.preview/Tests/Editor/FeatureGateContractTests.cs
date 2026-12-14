@@ -310,8 +310,13 @@ namespace ZeroEngine.Preview.Tests
             string statusAll = controller.ExecuteAsync("status", "all").GetAwaiter().GetResult();
             Assert.That(statusAll, Does.StartWith("默认关闭的新功能：2 项"));
 
+            string frozenList = before.FormatClosedList();
             controller.ExecuteAsync("on", devId).GetAwaiter().GetResult();
             var afterOn = controller.SummarizeFeatureGates();
+            Assert.That(before.WasEnabled(devId), Is.False);
+            Assert.That(afterOn.WasEnabled(devId), Is.True);
+            Assert.That(before.FormatClosedList(), Is.EqualTo(frozenList));
+            Assert.That(afterOn.FormatClosedList(), Is.Not.EqualTo(frozenList));
             Assert.That(afterOn.ClosedInProductionCount, Is.EqualTo(2));
             Assert.That(afterOn.SessionEnabledGateCount, Is.EqualTo(2));
             Assert.That(FeatureGateInventory.FormatEntryLabel(registrations[0]), Does.StartWith("[开·开发中] Dev Gate"));

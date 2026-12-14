@@ -1,0 +1,21 @@
+{
+  "name": "ZeroEngine.Inspector.Pipeline.Editor",
+  "references": [
+    "ZeroEngine.Inspector.Editor",
+    "Unity.Pipeline.Attributes"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "ZE_PIPELINE_COMMANDS"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.pipeline",
+      "expression": "[1.0.1,2.0.0)",
+      "define": "ZE_PIPELINE_COMMANDS"
+    }
+  ]
+}

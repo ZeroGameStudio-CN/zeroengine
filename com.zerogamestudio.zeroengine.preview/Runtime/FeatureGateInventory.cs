@@ -24,6 +24,9 @@ namespace ZeroEngine.Preview
     /// </summary>
     public sealed class FeatureGateInventorySnapshot
     {
+        private readonly HashSet<string> enabledAtCapture = new(StringComparer.OrdinalIgnoreCase);
+        public bool WasEnabled(string gateId) => gateId != null && enabledAtCapture.Contains(gateId);
+
         public int TotalRegistrations { get; }
         public int DeclaredGateCount { get; }
         public int InDevelopmentCount { get; }
@@ -39,15 +42,21 @@ namespace ZeroEngine.Preview
             int totalRegistrations,
             IReadOnlyList<FeatureGateDescriptor> allDeclaredGates,
             int sessionEnabledGateCount)
+            : this(totalRegistrations, allDeclaredGates, (int?)sessionEnabledGateCount) { }
+
+        internal FeatureGateInventorySnapshot(int totalRegistrations, IReadOnlyList<FeatureGateDescriptor> allDeclaredGates)
+            : this(totalRegistrations, allDeclaredGates, null) { }
+
+        private FeatureGateInventorySnapshot(
+            int totalRegistrations, IReadOnlyList<FeatureGateDescriptor> allDeclaredGates, int? sessionEnabledGateCount)
         {
             if (totalRegistrations < 0) throw new ArgumentOutOfRangeException(nameof(totalRegistrations));
-            AllDeclaredGates = allDeclaredGates ?? Array.Empty<FeatureGateDescriptor>();
+            AllDeclaredGates = Array.AsReadOnly(allDeclaredGates?.ToArray() ?? Array.Empty<FeatureGateDescriptor>());
             if (totalRegistrations < AllDeclaredGates.Count)
                 throw new ArgumentOutOfRangeException(nameof(totalRegistrations));
 
             TotalRegistrations = totalRegistrations;
             DeclaredGateCount = AllDeclaredGates.Count;
-            SessionEnabledGateCount = Math.Max(0, sessionEnabledGateCount);
 
             int inDev = 0;
             int dark = 0;
@@ -55,6 +64,7 @@ namespace ZeroEngine.Preview
             var closed = new List<FeatureGateDescriptor>();
             foreach (var gate in AllDeclaredGates)
             {
+                if (FeatureGateRuntime.IsEnabled(gate.Id)) enabledAtCapture.Add(gate.Id);
                 switch (gate.Stage)
                 {
                     case FeatureReleaseStage.InDevelopment:
@@ -71,6 +81,7 @@ namespace ZeroEngine.Preview
                 }
             }
 
+            SessionEnabledGateCount = Math.Max(0, sessionEnabledGateCount ?? enabledAtCapture.Count);
             InDevelopmentCount = inDev;
             DisabledByDefaultCount = dark;
             ReleasedCount = released;
@@ -99,7 +110,7 @@ namespace ZeroEngine.Preview
             sb.AppendLine($"默认关闭的新功能清单（共 {ClosedInProductionGates.Count} 项）：");
             foreach (var gate in ClosedInProductionGates)
             {
-                string current = FeatureGateRuntime.IsEnabled(gate.Id) ? "开" : "关";
+                string current = WasEnabled(gate.Id) ? "开" : "关";
                 string roots = gate.DevelopmentAssetRoots.Count > 0
                     ? $"，隔离目录 {gate.DevelopmentAssetRoots.Count} 个"
                     : string.Empty;
@@ -120,22 +131,22 @@ namespace ZeroEngine.Preview
     {
         public static FeatureGateInventorySnapshot Summarize(IEnumerable<PreviewRegistration> registrations)
         {
-            var items = (registrations ?? Array.Empty<PreviewRegistration>()).Where(r => r != null).ToArray();
+            var items = registrations ?? Array.Empty<PreviewRegistration>();
             var declared = new List<FeatureGateDescriptor>();
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int sessionEnabled = 0;
+            int count = 0;
 
             foreach (var entry in items)
             {
+                if (entry == null) continue;
+                count++;
                 if (!FeatureGateRuntime.TryGet(entry.Definition.Id, out var gate)) continue;
                 if (!seenIds.Add(gate.Id)) continue;
                 declared.Add(gate);
-                if (FeatureGateRuntime.IsEnabled(gate.Id))
-                    sessionEnabled++;
             }
 
             declared.Sort((a, b) => string.Compare(a.Id, b.Id, StringComparison.Ordinal));
-            return new FeatureGateInventorySnapshot(items.Length, Array.AsReadOnly(declared.ToArray()), sessionEnabled);
+            return new FeatureGateInventorySnapshot(count, declared);
         }
 
         public static FeatureGateInventorySnapshot Summarize(IEnumerable<FeatureGateDescriptor> descriptors)
@@ -148,8 +159,7 @@ namespace ZeroEngine.Preview
             }
 
             var ordered = unique.Values.OrderBy(d => d.Id, StringComparer.Ordinal).ToArray();
-            int sessionEnabled = ordered.Count(d => FeatureGateRuntime.IsEnabled(d.Id));
-            return new FeatureGateInventorySnapshot(ordered.Length, Array.AsReadOnly(ordered), sessionEnabled);
+            return new FeatureGateInventorySnapshot(ordered.Length, ordered);
         }
 
         public static IReadOnlyList<PreviewRegistration> Filter(
