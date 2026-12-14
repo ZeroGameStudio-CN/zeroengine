@@ -29,12 +29,33 @@
     color: var(--ze-text-primary);
 }
 
+.cfg-form .unity-foldout__checkmark {
+    -unity-background-image-tint-color: var(--ze-text-primary);
+}
+
+.cfg-form .unity-toolbar-search-field__search-button,
+.cfg-form .unity-toolbar-search-field__cancel-button,
+.cfg-form .unity-toolbar-menu__arrow,
+.cfg-form .unity-base-popup-field__arrow,
+.cfg-form .unity-enum-field__arrow,
+.cfg-form .unity-object-field__selector {
+    -unity-background-image-tint-color: var(--ze-text-secondary);
+}
+
 .cfg-form .unity-base-text-field__input,
-.cfg-form .unity-popup-field__input {
+.cfg-form .unity-popup-field__input,
+.cfg-form .unity-enum-field__input,
+.cfg-form .unity-object-field__input {
     background-color: var(--ze-bg-inset);
     border-width: 1px;
-    border-color: var(--ze-border-subtle);
+    border-color: var(--ze-border-strong);
     border-radius: var(--ze-radius-sm);
+    color: var(--ze-text-primary);
+}
+
+.cfg-form .unity-enum-field__text,
+.cfg-form .unity-base-popup-field__text,
+.cfg-form .unity-object-field-display__label {
     color: var(--ze-text-primary);
 }
 
@@ -72,7 +93,7 @@
 .cfg-form .unity-toolbar-search-field {
     background-color: var(--ze-bg-inset);
     border-width: 1px;
-    border-color: var(--ze-border-subtle);
+    border-color: var(--ze-border-strong);
     border-radius: var(--ze-radius-sm);
     color: var(--ze-text-primary);
 }
@@ -197,7 +218,7 @@
     padding: 2px 6px;
     border-radius: var(--ze-radius-sm);
     font-size: var(--ze-font-sm);
-    color: var(--ze-text-muted);
+    color: var(--ze-text-secondary);
 }
 
 .cfg-value-status {
@@ -382,7 +403,7 @@
     margin-left: 8px;
     min-width: 40px;
     font-size: var(--ze-font-sm);
-    color: var(--ze-text-muted);
+    color: var(--ze-text-secondary);
     flex-shrink: 0;
     -unity-text-align: middle-right;
 }
@@ -506,7 +527,7 @@
     width: 20px;
     flex-shrink: 0;
     -unity-text-align: middle-center;
-    color: var(--ze-text-muted);
+    color: var(--ze-text-secondary);
 }
 
 .cfg-pin {
@@ -526,15 +547,26 @@
     -unity-font-style: bold;
 }
 
+.cfg-widget-btn,
+.cfg-widget-spacer {
+    width: 44px;
+    min-width: 44px;
+    margin-left: 3px;
+    margin-right: 2px;
+    flex-shrink: 0;
+}
+
 .cfg-form .cfg-menu {
-    width: 24px;
+    width: 26px;
     min-height: 22px;
     margin: 0;
     border-width: 1px;
     border-color: rgba(0, 0, 0, 0);
     border-radius: var(--ze-radius-sm);
     background-color: rgba(0, 0, 0, 0);
-    color: var(--ze-text-secondary);
+    color: var(--ze-text-primary);
+    font-size: 14px;
+    -unity-font-style: bold;
 }
 
 .cfg-form .cfg-menu:hover,
@@ -559,7 +591,7 @@
     min-height: 22px;
     -unity-text-align: middle-center;
     font-size: var(--ze-font-sm);
-    color: var(--ze-text-muted);
+    color: var(--ze-text-secondary);
 }
 
 .cfg-drop-slim {

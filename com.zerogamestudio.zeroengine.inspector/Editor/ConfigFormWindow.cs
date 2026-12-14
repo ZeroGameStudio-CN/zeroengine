@@ -19,26 +19,64 @@ namespace ZeroEngine.Inspector
         internal const string StylePath =
             "Packages/com.zerogamestudio.zeroengine.inspector/Editor/ConfigFormWindow.uss";
         private static StyleSheet cachedStyle;
+        private static bool styleResolved;
+        private static bool loggedMissingStyle;
         private const HideFlags DraftFlags = HideFlags.HideInHierarchy | HideFlags.DontSave;
 
-        /// <summary>Loads the Inspector workbench stylesheet from UPM or Assets/ fallback.</summary>
+        static ConfigFormWindow()
+        {
+            EditorApplication.projectChanged += InvalidateStyleCache;
+        }
+
+        internal static void InvalidateStyleCache()
+        {
+            cachedStyle = null;
+            styleResolved = false;
+            loggedMissingStyle = false;
+        }
+
+        /// <summary>Loads the Inspector workbench stylesheet from UPM or co-located Assets/ fallback.</summary>
         internal static StyleSheet LoadStyleSheet()
         {
-            if (cachedStyle != null) return cachedStyle;
+            if (styleResolved) return cachedStyle;
+            styleResolved = true;
+
             cachedStyle = AssetDatabase.LoadAssetAtPath<StyleSheet>(StylePath);
             if (cachedStyle != null) return cachedStyle;
 
             string[] guids = AssetDatabase.FindAssets("ConfigFormWindow t:StyleSheet");
+            string resolvedPath = null;
+            int colocatedMatches = 0;
+
             for (int i = 0; i < guids.Length; i++)
             {
                 string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                if (string.Equals(Path.GetFileNameWithoutExtension(path), "ConfigFormWindow", StringComparison.Ordinal))
+                if (string.IsNullOrEmpty(path)) continue;
+                if (!string.Equals(Path.GetFileNameWithoutExtension(path), "ConfigFormWindow", StringComparison.Ordinal))
+                    continue;
+
+                // Require sibling ConfigFormWindow.cs so another plugin's stylesheet is never loaded by name collision.
+                string siblingScript = Path.ChangeExtension(path, ".cs");
+                if (AssetDatabase.LoadAssetAtPath<MonoScript>(siblingScript) == null)
+                    continue;
+
+                colocatedMatches++;
+                if (cachedStyle == null)
                 {
+                    resolvedPath = path;
                     cachedStyle = AssetDatabase.LoadAssetAtPath<StyleSheet>(path);
-                    if (cachedStyle != null) return cachedStyle;
                 }
             }
-            return null;
+
+            if (colocatedMatches > 1)
+                Debug.LogWarning($"[ZeroEngine.Inspector] Multiple co-located ConfigFormWindow.uss assets found ({colocatedMatches}); using '{resolvedPath}'.");
+
+            if (cachedStyle == null && !loggedMissingStyle)
+            {
+                loggedMissingStyle = true;
+                Debug.LogWarning("[ZeroEngine.Inspector] ConfigFormWindow.uss could not be resolved next to ConfigFormWindow.cs.");
+            }
+            return cachedStyle;
         }
 
         [SerializeField] private InspectorWorkbenchSession session = new();
@@ -101,15 +139,80 @@ namespace ZeroEngine.Inspector
             Refresh();
         }
 
+        internal static bool IsPrimaryShortcut(KeyDownEvent evt)
+        {
+            bool primary = Application.platform == RuntimePlatform.OSXEditor
+                ? evt.commandKey && !evt.ctrlKey
+                : evt.ctrlKey && !evt.commandKey;
+            return primary && !evt.shiftKey && !evt.altKey;
+        }
+
+        private static VisualElement FindAncestorWithClass(VisualElement element, string className)
+        {
+            for (var cursor = element; cursor != null; cursor = cursor.parent)
+                if (cursor.ClassListContains(className)) return cursor;
+            return null;
+        }
+
         private void OnKeyDownShortcut(KeyDownEvent evt)
         {
-            if (evt.keyCode != KeyCode.F || !(evt.ctrlKey || evt.commandKey)) return;
-            var search = rootVisualElement.Q<ToolbarSearchField>("value-search")
-                ?? rootVisualElement.Q<ToolbarSearchField>("layout-search");
-            if (search == null) return;
-            search.Focus();
-            search.Q<TextField>()?.Focus();
-            evt.StopPropagation();
+            if (evt.keyCode == KeyCode.F && IsPrimaryShortcut(evt))
+            {
+                var focused = rootVisualElement.focusController?.focusedElement as VisualElement;
+                var activePane = FindAncestorWithClass(focused, "cfg-layout")
+                    ?? FindAncestorWithClass(focused, "cfg-values");
+                var search = activePane?.Q<ToolbarSearchField>("layout-search")
+                    ?? activePane?.Q<ToolbarSearchField>("value-search")
+                    ?? rootVisualElement.Q<ToolbarSearchField>("value-search")
+                    ?? rootVisualElement.Q<ToolbarSearchField>("layout-search");
+                if (search == null) return;
+                search.Focus();
+                search.Q<TextField>()?.Focus();
+                evt.StopPropagation();
+                return;
+            }
+
+            if (evt.keyCode == KeyCode.S && IsPrimaryShortcut(evt))
+            {
+                if (!ConfigFormPreview.IsActive || !draft || !SamplesAvailable || reviewed != null || activeGrip != null) return;
+                var resolution = Resolve();
+                if (ValuesChanged)
+                {
+                    if (CanWrite(resolution)) ReviewValues();
+                    else
+                    {
+                        notice = ConfigFormWriteGuard.Find(session.Current)
+                            ?? "当前存在写入保护或模板问题，请先解决后再审查并保存数值草稿。";
+                        Refresh();
+                    }
+                    evt.StopPropagation();
+                }
+                else if (DraftChanged && CanSaveLayout(resolution))
+                {
+                    SaveTemplate();
+                    evt.StopPropagation();
+                }
+                return;
+            }
+
+            if (evt.keyCode == KeyCode.Escape && activeGrip == null)
+            {
+                if (reviewed != null)
+                {
+                    reviewed = null;
+                    Refresh();
+                    evt.StopPropagation();
+                    return;
+                }
+
+                var focused = rootVisualElement.focusController?.focusedElement as VisualElement;
+                var activeSearch = focused?.GetFirstAncestorOfType<ToolbarSearchField>();
+                if (activeSearch != null && !string.IsNullOrEmpty(activeSearch.value))
+                {
+                    activeSearch.value = string.Empty;
+                    evt.StopPropagation();
+                }
+            }
         }
 
         private void SetWidth(float width)
@@ -619,8 +722,8 @@ namespace ZeroEngine.Inspector
             status.AddToClassList("cfg-layout-status");
             status.EnableInClassList("cfg-status-saved", hasSavedLayout);
             footer.Add(status);
-            footer.Add(ActionButton("重载", () => TryRun(ReloadTemplate), "reload-template",
-                "放弃草稿，重新读取已保存的模板"));
+            footer.Add(ActionButton("重载模板", () => TryRun(ReloadTemplate), "reload-template",
+                "放弃布局草稿，重新读取已保存的模板"));
 
             var save = ActionButton("保存模板", SaveTemplate, "save-template", variant: ZeButtonVariant.Primary);
             save.AddToClassList("cfg-primary");
@@ -632,7 +735,7 @@ namespace ZeroEngine.Inspector
         private VisualElement ValuesFooter(bool writable)
         {
             var footer = PaneFooter();
-            footer.Add(ActionButton("重载", () => TryRun(() => SelectSample(session.Index)), "reload-values",
+            footer.Add(ActionButton("重载数值", () => TryRun(() => SelectSample(session.Index)), "reload-values",
                 "放弃数值草稿，重新读取配置资产"));
             var save = ActionButton("审查本次草稿", ReviewValues, "draft-review", "核对这次修改的原值和草稿值", ZeButtonVariant.Primary);
             save.AddToClassList("cfg-primary");

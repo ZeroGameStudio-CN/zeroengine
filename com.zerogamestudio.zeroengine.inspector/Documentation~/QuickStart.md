@@ -1,4 +1,4 @@
-# ZeroEngine Inspector · 0.11.0-preview.5
+# ZeroEngine Inspector · 0.12.0-preview.1
 
 ## 审阅灯光强度 · Review a light setting
 
@@ -27,8 +27,8 @@ Use a disposable or backed-up evaluation project. Install the dependencies below
 before this package. If a sample is already present, preserve your edits before
 reimporting it. The Unity version above is the manifest minimum.
 
-- editor-ui 1.8.0-preview.1
-- preview 0.4.0-preview.1
+- editor-ui 2.0.0-preview.1
+- preview 0.4.0-preview.2
 
 ## 边界和恢复 · Limits and recovery
 

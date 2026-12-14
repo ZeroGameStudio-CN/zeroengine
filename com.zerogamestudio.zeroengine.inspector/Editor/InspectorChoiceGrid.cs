@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using ZeroEngine.EditorUI.Toolkit;
 
 namespace ZeroEngine.Inspector
 {
@@ -50,6 +51,37 @@ namespace ZeroEngine.Inspector
         /// <summary>Returns the pressed option, or -1. The host owns adding the item and its Undo transaction.</summary>
         public static int DrawAddButtons(IReadOnlyList<GUIContent> options, string controlGroup, string filter, int maxRows = 4)
             => Draw(options, -1, controlGroup, filter, Mathf.Max(1, maxRows), true);
+
+        /// <summary>
+        /// Draws a single compact IMGUI action trigger that opens the pure UI Toolkit
+        /// <see cref="ZeTypePickerPopup"/> (fuzzy search, Chinese aliases, categories and keyboard nav).
+        /// Ideal for Odin/custom editors replacing hand-rolled IMGUI component add lists.
+        /// </summary>
+        public static bool DrawTypePickerButton(
+            string label,
+            IReadOnlyList<ZePickerOption> options,
+            Action<ZePickerOption> onSelected,
+            string placeholder = "搜索类型、中文别名或缩写…",
+            float popupWidth = 340f,
+            float popupHeight = 380f)
+        {
+            if (options == null) throw new ArgumentNullException(nameof(options));
+            var rect = EditorGUILayout.GetControlRect(false, 26f);
+            bool enabled = GUI.enabled && options.Count > 0;
+            using (new EditorGUI.DisabledScope(!enabled))
+            {
+                bool clicked = Cell(rect, new GUIContent(string.IsNullOrEmpty(label) ? "添加组件…" : label),
+                    "ze-picker-" + (label ?? string.Empty), current: false, adding: true);
+                if (clicked)
+                {
+                    var screenRect = new Rect(GUIUtility.GUIToScreenPoint(rect.position), rect.size);
+                    ZeTypePickerPopup.OpenDropdown(screenRect, options, onSelected, placeholder, popupWidth, popupHeight);
+                    GUIUtility.ExitGUI();
+                    return true;
+                }
+            }
+            return false;
+        }
 
         private static int Draw(IReadOnlyList<GUIContent> options, int selected, string controlGroup, string filter, int rowLimit, bool adding)
         {

@@ -432,6 +432,17 @@ namespace ZeroEngine.Inspector.Tests
                 Assert.That(workbench.rootVisualElement.ClassListContains(ZeTheme.RootClass), Is.True);
                 Assert.That(workbench.rootVisualElement.Q("value-search"), Is.Not.Null);
                 Assert.That(workbench.rootVisualElement.Q("layout-search"), Is.Not.Null);
+                Assert.That(workbench.rootVisualElement.Q<Button>("reload-template")?.text, Is.EqualTo("重载模板"));
+                Assert.That(workbench.rootVisualElement.Q<Button>("reload-values")?.text, Is.EqualTo("重载数值"));
+
+                // Verify shortcut modifier precision (I2): Ctrl+Shift+S / Ctrl+Alt+F must NOT match primary shortcuts
+                using (var shiftS = KeyDownEvent.GetPooled('\0', KeyCode.S, EventModifiers.Control | EventModifiers.Shift))
+                    Assert.That(ConfigFormWindow.IsPrimaryShortcut(shiftS), Is.False);
+                using (var altF = KeyDownEvent.GetPooled('\0', KeyCode.F, EventModifiers.Control | EventModifiers.Alt))
+                    Assert.That(ConfigFormWindow.IsPrimaryShortcut(altF), Is.False);
+                using (var primaryS = KeyDownEvent.GetPooled('\0', KeyCode.S,
+                    Application.platform == RuntimePlatform.OSXEditor ? EventModifiers.Command : EventModifiers.Control))
+                    Assert.That(ConfigFormWindow.IsPrimaryShortcut(primaryS), Is.True);
 
                 string captureDir = Environment.GetEnvironmentVariable("ZE_INSPECTOR_CAPTURE_DIR");
                 if (!string.IsNullOrWhiteSpace(captureDir) && SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
