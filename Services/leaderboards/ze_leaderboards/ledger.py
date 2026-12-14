@@ -22,11 +22,19 @@ CREATE TABLE IF NOT EXISTS limits (
     bucket TEXT NOT NULL, period INTEGER NOT NULL, count INTEGER NOT NULL,
     PRIMARY KEY(bucket, period));
 CREATE INDEX IF NOT EXISTS runs_history_expiry ON runs(expires, id);
+CREATE INDEX IF NOT EXISTS runs_state_reason_id ON runs(state, reason, id);
+CREATE INDEX IF NOT EXISTS limits_period ON limits(period);
 CREATE TABLE IF NOT EXISTS history_cursor (
     name TEXT PRIMARY KEY, expires DOUBLE PRECISION NOT NULL, run_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history_pending (
     run_id TEXT PRIMARY KEY, due DOUBLE PRECISION NOT NULL);
 CREATE INDEX IF NOT EXISTS history_pending_due ON history_pending(due, run_id);
+CREATE TABLE IF NOT EXISTS run_lifecycle (
+    run_id TEXT PRIMARY KEY,
+    terminal_at DOUBLE PRECISION,
+    dispatch_claimed_at DOUBLE PRECISION,
+    ready_at DOUBLE PRECISION);
+CREATE INDEX IF NOT EXISTS run_lifecycle_terminal ON run_lifecycle(terminal_at, run_id);
 """
 
 
@@ -34,17 +42,47 @@ class LedgerUnavailable(Exception):
     """A retryable database failure, including a commit with no acknowledgement."""
 
 
+class LedgerBootstrapError(RuntimeError):
+    """Startup safety guard failure (e.g., missing required production ledger)."""
+
+
 class SQLiteLedger:
     shared = False
 
-    def __init__(self, path):
+    def __init__(self, path, *, require_existing: bool = False):
         self.path = path
+        self.require_existing = bool(require_existing)
+
+    def verify_existing(self):
+        """Fail closed when an existing production database is absent or empty."""
+        from pathlib import Path
+        target = Path(self.path)
+        if not target.is_file() or target.stat().st_size == 0:
+            raise LedgerBootstrapError("Required leaderboard ledger database is missing or empty")
+        try:
+            with contextlib.closing(sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+                db.execute("PRAGMA query_only=ON")
+                tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if not {"runs", "events"}.issubset(tables):
+                    raise LedgerBootstrapError("Required leaderboard ledger tables are missing")
+        except LedgerBootstrapError:
+            raise
+        except sqlite3.Error as error:
+            raise LedgerBootstrapError(f"Required leaderboard ledger verification failed: {type(error).__name__}") from None
 
     def initialize(self, recover_interrupted):
+        if self.require_existing:
+            self.verify_existing()
         with self.transaction() as db:
             db.executescript("PRAGMA journal_mode=WAL;" + SCHEMA)
             if recover_interrupted:
                 db.execute("UPDATE runs SET state='unknown', reason='interrupted_write' WHERE state='writing'")
+
+    def check_ready(self) -> dict:
+        with self.snapshot() as db:
+            db.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
+            mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+        return {"backend": "sqlite", "journalMode": str(mode)}
 
     @contextlib.contextmanager
     def _connection(self, *, read_only=False, timeout=5):
@@ -133,3 +171,8 @@ class PostgresLedger:
 
     def snapshot(self):
         return self.transaction()
+
+    def check_ready(self) -> dict:
+        with self.snapshot() as db:
+            db.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
+        return {"backend": "postgres"}

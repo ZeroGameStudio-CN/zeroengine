@@ -12,26 +12,34 @@ import time
 
 from .common import (Rejected, AuthenticationRejected, ProviderUnavailable, WriteNotSent,
                      canonical, digest, text, integer, fields)
-from .ledger import SQLiteLedger
+from .ledger import LedgerUnavailable, SQLiteLedger
 from .maintenance import prune_history
+from .metrics import LeaderboardMetrics
 
 NATIVE_ROOM_FLOW_VERSION = 2
+DEFAULT_STALE_WRITE_SECONDS = 120.0
+LOCAL_COMMIT_RETRY_DELAYS = (0.05, 0.15, 0.30)
 
 class RunService:
     provider_unavailable_code = "provider_unavailable"
     write_not_sent_reason = "publisher_request_not_sent"
 
     def __init__(self, db_path, signing_key, config, publisher, clock=time.time,
-                 *, recover_interrupted=True, ledger=None, authenticator=None):
+                 *, recover_interrupted=True, ledger=None, authenticator=None,
+                 metrics=None, require_existing_db=False, stale_write_seconds=DEFAULT_STALE_WRITE_SECONDS,
+                 sleep=time.sleep):
         if len(signing_key) < 32:
             raise ValueError("Run signing key must have at least 256 bits")
         self.db_path, self._key, self.publisher, self.clock = db_path, signing_key, publisher, clock
         self.authenticator = authenticator
+        self.metrics = metrics if metrics is not None else LeaderboardMetrics()
+        self.stale_write_seconds = float(stale_write_seconds)
+        self._sleep = sleep
         self.policies = self.validate_policies(config)
         self.enabled = config.get("enabled") is True
         self.auto_compatible = config.get("autoCompatible") is True
         self._next_history_prune = 0
-        self.ledger = ledger if ledger is not None else SQLiteLedger(db_path)
+        self.ledger = ledger if ledger is not None else SQLiteLedger(db_path, require_existing=require_existing_db)
         self.ledger.initialize(recover_interrupted)
 
     @staticmethod
@@ -68,7 +76,7 @@ class RunService:
         now = int(self.clock())
         bucket, period = digest(identity), now // seconds * seconds
         with self._db("limit:" + bucket) as db:
-            db.execute("DELETE FROM limits WHERE period < ?", (now - 86400,))
+            # Expired limit rows are cleaned out-of-band by maintenance.prune_limits.
             row = db.execute("SELECT count FROM limits WHERE bucket=? AND period=?", (bucket, period)).fetchone()
             if row and row[0] >= limit:
                 raise Rejected("rate_limited", 429)
@@ -133,35 +141,18 @@ class RunService:
         if check_policy.get("testAccounts") and not public_test and steam_id not in check_policy["testAccounts"]:
             raise Rejected("canary_account_required", 403)
         self.rate_limit("account-start:" + steam_id, 30, 60)
-        # A lost start response may be retried after the weekly boundary. Return
-        # the same frozen run; time/seed admission below applies only to new runs.
-        with self._db("start:" + steam_id) as db:
-            existing = db.execute("SELECT * FROM runs WHERE steam_id=? AND client_id=?", (steam_id, client_id)).fetchone()
-            if existing:
-                if existing["start_hash"] != start_hash:
-                    raise Rejected("idempotency_conflict", 409)
-                return self._result(existing, include_token=True)
-        cycle_policy = policy if policy else template_pair[0]
-        if cycle_policy.get("seeds") and seed not in cycle_policy["seeds"]:
-            raise Rejected("seed_unavailable", 403)
-        if now < cycle_policy.get("startsAt", 0) or now >= cycle_policy.get("endsAt", math.inf):
-            raise Rejected("cycle_unavailable", 403)
-        if not policy:
-            template, target_board = template_pair
-            try:
-                created = self.publisher.find_or_create_board(target_board, template["mode"])
-            except ProviderUnavailable:
-                raise Rejected(self.provider_unavailable_code, 503) from None
-            policy = dict(template, board=board_name, targetBoard=target_board, boardId=int(created["id"]),
-                          builds=[body["build"]], rules=[body["rules"]], content=[body["content"]])
-            self.policies[board_name] = policy
         ticket_hash = hashlib.sha256(ticket.lower().encode()).hexdigest()
-        with self._db("start:" + steam_id) as db:
+
+        def _check_existing_and_insert(db, active_policy):
             existing = db.execute("SELECT * FROM runs WHERE steam_id=? AND client_id=?", (steam_id, client_id)).fetchone()
             if existing:
                 if existing["start_hash"] != start_hash:
                     raise Rejected("idempotency_conflict", 409)
                 return self._result(existing, include_token=True)
+            if active_policy.get("seeds") and seed not in active_policy["seeds"]:
+                raise Rejected("seed_unavailable", 403)
+            if now < active_policy.get("startsAt", 0) or now >= active_policy.get("endsAt", math.inf):
+                raise Rejected("cycle_unavailable", 403)
             if db.execute("SELECT 1 FROM runs WHERE ticket_hash=?", (ticket_hash,)).fetchone():
                 raise Rejected("ticket_reused", 409)
             # Another start must not cancel an earlier offline finish waiting for delivery.
@@ -170,11 +161,11 @@ class RunService:
             started = now
             if "startedAt" in body:
                 claimed_start = integer(body["startedAt"], 1)
-                started = min(now, max(now - policy["maxAgeSeconds"], claimed_start))
-            policy = self._freeze_policy(policy, room_flow)
-            expires = now + policy["maxAgeSeconds"]
+                started = min(now, max(now - active_policy["maxAgeSeconds"], claimed_start))
+            frozen = self._freeze_policy(active_policy, room_flow)
+            expires = now + frozen["maxAgeSeconds"]
             db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-                run_id, steam_id, client_id, start_hash, ticket_hash, canonical(policy), started, expires,
+                run_id, steam_id, client_id, start_hash, ticket_hash, canonical(frozen), started, expires,
                 "active", 0, nonce, 0, "", 0, 0, None, None,
             ))
             row = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -184,6 +175,33 @@ class RunService:
                 "receivedAt": now, "receipt": self._result(row),
             })))
             return self._result(row, True)
+
+        if policy is not None:
+            # Hot path: single DB transaction for idempotent retry or new run registration.
+            with self._db("start:" + steam_id) as db:
+                return _check_existing_and_insert(db, policy)
+
+        # Auto-provisioning path: verify idempotency & cycle gates before calling external find_or_create_board.
+        with self._db("start:" + steam_id) as db:
+            existing = db.execute("SELECT * FROM runs WHERE steam_id=? AND client_id=?", (steam_id, client_id)).fetchone()
+            if existing:
+                if existing["start_hash"] != start_hash:
+                    raise Rejected("idempotency_conflict", 409)
+                return self._result(existing, include_token=True)
+        template, target_board = template_pair
+        if template.get("seeds") and seed not in template["seeds"]:
+            raise Rejected("seed_unavailable", 403)
+        if now < template.get("startsAt", 0) or now >= template.get("endsAt", math.inf):
+            raise Rejected("cycle_unavailable", 403)
+        try:
+            created = self.publisher.find_or_create_board(target_board, template["mode"])
+        except ProviderUnavailable:
+            raise Rejected(self.provider_unavailable_code, 503) from None
+        policy = dict(template, board=board_name, targetBoard=target_board, boardId=int(created["id"]),
+                      builds=[body["build"]], rules=[body["rules"]], content=[body["content"]])
+        self.policies[board_name] = policy
+        with self._db("start:" + steam_id) as db:
+            return _check_existing_and_insert(db, policy)
 
     def _authorized(self, db, run_id: str, token: str):
         if not re.fullmatch(r"[0-9a-f]{32}", run_id) or not re.fullmatch(r"[0-9a-f]{64}", token or ""):
@@ -196,19 +214,46 @@ class RunService:
         row = self._recover_stale_write(db, row)
         return row
 
+    @staticmethod
+    def _upsert_lifecycle(db, run_id: str, *, terminal_at=None, dispatch_claimed_at=None, ready_at=None):
+        db.execute(
+            """INSERT INTO run_lifecycle(run_id, terminal_at, dispatch_claimed_at, ready_at)
+               VALUES(?, ?, ?, ?)
+               ON CONFLICT(run_id) DO UPDATE SET
+                 terminal_at = COALESCE(excluded.terminal_at, run_lifecycle.terminal_at),
+                 dispatch_claimed_at = COALESCE(excluded.dispatch_claimed_at, run_lifecycle.dispatch_claimed_at),
+                 ready_at = COALESCE(excluded.ready_at, run_lifecycle.ready_at)""",
+            (run_id, terminal_at, dispatch_claimed_at, ready_at),
+        )
+
     def _recover_stale_write(self, db, row):
-        if self.ledger.shared and row["state"] == "writing":
+        if row["state"] != "writing":
+            return row
+        lc = db.execute("SELECT dispatch_claimed_at FROM run_lifecycle WHERE run_id=?", (row["id"],)).fetchone()
+        claimed = lc[0] if lc and lc[0] is not None else None
+        if claimed is None and self.ledger.shared:
             reason = row["reason"] or ""
             try:
-                started = float(reason.removeprefix("dispatch_started:"))
+                claimed = float(reason.removeprefix("dispatch_started:"))
             except ValueError:
-                started = -math.inf
-            # Publisher calls are bounded. A much longer hold
-            # becomes unknown, never a lease that permits redispatch.
-            if self.clock() - started >= 120:
-                db.execute("UPDATE runs SET state='unknown',reason='interrupted_write' WHERE id=? AND state='writing' AND reason IS NOT DISTINCT FROM ?",
-                           (row["id"], row["reason"]))
-                row = db.execute("SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone()
+                claimed = -math.inf
+        if claimed is None:
+            return row
+        # Publisher calls are bounded. A much longer hold becomes unknown,
+        # never a lease that permits redispatch.
+        if self.clock() - claimed >= self.stale_write_seconds:
+            if self.ledger.shared:
+                db.execute(
+                    "UPDATE runs SET state='unknown',reason='interrupted_write' WHERE id=? AND state='writing' AND reason IS NOT DISTINCT FROM ?",
+                    (row["id"], row["reason"]),
+                )
+            else:
+                db.execute(
+                    "UPDATE runs SET state='unknown',reason='interrupted_write' WHERE id=? AND state='writing'",
+                    (row["id"],),
+                )
+            self.metrics.inc_publication("stale_writing_converged")
+            row = db.execute("SELECT * FROM runs WHERE id=?", (row["id"],)).fetchone()
         return row
 
     def status(self, run_id: str, token: str) -> dict:
@@ -311,6 +356,10 @@ class RunService:
         nonce = secrets.token_hex(16)
         db.execute("UPDATE runs SET state=?,sequence=?,nonce=?,room_index=?,room=?,cleared=?,battle_ms=?,score=?,policy=?,expires=? WHERE id=?",
                    (state, sequence, nonce, room_index, room, cleared, battle_ms, score, canonical(policy), expires, run_id))
+        if state in ("published", "revoked"):
+            self._upsert_lifecycle(db, run_id, terminal_at=now)
+        elif state == "ready":
+            self._upsert_lifecycle(db, run_id, ready_at=now)
         result = self._result(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
         db.execute("INSERT INTO events VALUES(?,?,?,?)", (run_id, sequence, event_hash, canonical({
             "request": body, "receivedAt": now, "receipt": result,
@@ -447,8 +496,11 @@ class RunService:
                     raise Rejected("run_not_in_review", 409)
                 state = "ready" if approve else "not_published"
                 db.execute("UPDATE runs SET state=?,reason=? WHERE id=?", (state, "operator_review", run_id))
+                now_ts = self.clock()
+                if state == "ready":
+                    self._upsert_lifecycle(db, run_id, ready_at=now_ts)
                 db.execute("INSERT INTO events VALUES(?,?,?,?)", (run_id, -1, digest(decision), canonical({
-                    "decision": decision, "receivedAt": self.clock(), "state": state})))
+                    "decision": decision, "receivedAt": now_ts, "state": state})))
             result = self._result(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
         # Review expiry never destroys a legitimate held result. Unknown/writing
         # remains terminal for retries; publish() only dispatches known ready.
@@ -462,8 +514,10 @@ class RunService:
             row = self._recover_stale_write(db, row)
             if row["state"] != "ready":
                 return self._result(row)
-            claim = "dispatch_started:" + str(self.clock()) if self.ledger.shared else None
+            claimed_at = self.clock()
+            claim = "dispatch_started:" + str(claimed_at) if self.ledger.shared else None
             db.execute("UPDATE runs SET state='writing',reason=? WHERE id=?", (claim, run_id))
+            self._upsert_lifecycle(db, run_id, dispatch_claimed_at=claimed_at)
             policy, steam_id, score = json.loads(row["policy"]), row["steam_id"], row["score"]
         try:
             self.publisher.set_score(policy, steam_id, score)
@@ -473,9 +527,106 @@ class RunService:
         except Exception:
             # No key, ticket, token, response body or exception URL is logged.
             state, reason = "unknown", "publisher_outcome_unconfirmed"
-        with self._db("run:" + run_id) as db:
-            db.execute("UPDATE runs SET state=?,reason=? WHERE id=? AND state='writing'", (state, reason, run_id))
-            return self._result(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
+        self.metrics.inc_publication(state if state != "ready" else "ready_unsent")
+        # Retry ONLY the final local ledger commit on transient SQLITE_BUSY;
+        # NEVER re-dispatch the external publisher call.
+        for attempt in range(len(LOCAL_COMMIT_RETRY_DELAYS) + 1):
+            try:
+                with self._db("run:" + run_id) as db:
+                    db.execute("UPDATE runs SET state=?,reason=? WHERE id=? AND state='writing'", (state, reason, run_id))
+                    if state == "published":
+                        self._upsert_lifecycle(db, run_id, terminal_at=self.clock())
+                    return self._result(db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
+            except LedgerUnavailable:
+                if attempt >= len(LOCAL_COMMIT_RETRY_DELAYS):
+                    self.metrics.inc_publication("local_commit_failed")
+                    raise
+                self.metrics.inc_publication("local_commit_retried")
+                self._sleep(LOCAL_COMMIT_RETRY_DELAYS[attempt])
+
+    def converge_stale_writes(self, *, limit: int = 32) -> int:
+        """Converge live writing claims that exceeded stale_write_seconds into unknown (never re-dispatch)."""
+        converged = 0
+        with self.ledger.snapshot() as db:
+            rows = db.execute("SELECT id FROM runs WHERE state='writing' ORDER BY id LIMIT ?", (int(limit),)).fetchall()
+        for item in rows:
+            with self._db("run:" + item[0]) as db:
+                row = db.execute("SELECT * FROM runs WHERE id=?", (item[0],)).fetchone()
+                if row and row["state"] == "writing":
+                    updated = self._recover_stale_write(db, row)
+                    if updated["state"] == "unknown":
+                        converged += 1
+        return converged
+
+    def retry_pending_publications(
+        self,
+        after_run_id: str = "",
+        *,
+        max_runs: int = 8,
+        budget_seconds: float = 10.0,
+        ready_grace_seconds: float = 15.0,
+        can_retry=None,
+    ) -> dict:
+        """Bounded fair sweep over known-unsent and orphaned-ready runs (never replays unknown/review)."""
+        if not self.enabled:
+            return {"processed": [], "lastRunId": after_run_id, "staleConverged": 0, "stoppedByBudget": False}
+        stale_converged = self.converge_stale_writes()
+        deadline = time.monotonic() + float(budget_seconds)
+        now = self.clock()
+        processed = []
+        cursor = after_run_id or ""
+        stopped_by_budget = False
+
+        with self.ledger.snapshot() as db:
+            # Query after cursor first, then wrap around for fair starvation-free rotation.
+            query = """
+                SELECT r.id, r.reason, r.started, r.policy, l.ready_at
+                FROM runs r
+                LEFT JOIN run_lifecycle l ON l.run_id = r.id
+                WHERE r.state = 'ready'
+                  AND (r.reason = ? OR r.reason IS NULL OR r.reason = '')
+                  AND r.id > ?
+                ORDER BY r.id LIMIT ?
+            """
+            rows = list(db.execute(query, (self.write_not_sent_reason, cursor, int(max_runs) * 2)).fetchall())
+            if len(rows) < int(max_runs) and cursor:
+                wrap_query = """
+                    SELECT r.id, r.reason, r.started, r.policy, l.ready_at
+                    FROM runs r
+                    LEFT JOIN run_lifecycle l ON l.run_id = r.id
+                    WHERE r.state = 'ready'
+                      AND (r.reason = ? OR r.reason IS NULL OR r.reason = '')
+                      AND r.id <= ?
+                    ORDER BY r.id LIMIT ?
+                """
+                rows.extend(db.execute(wrap_query, (self.write_not_sent_reason, cursor, int(max_runs) * 2)).fetchall())
+
+        for row in rows:
+            if len(processed) >= int(max_runs):
+                break
+            if time.monotonic() >= deadline:
+                stopped_by_budget = True
+                break
+            run_id, reason, started, policy_raw, ready_at = row[0], row[1], row[2], row[3], row[4]
+            # Orphaned ready rows (reason is None/'') wait ready_grace_seconds so an
+            # in-flight request that just committed ready is not raced unnecessarily.
+            if reason != self.write_not_sent_reason:
+                ref_ts = ready_at if ready_at is not None else started
+                if ref_ts is not None and (now - float(ref_ts)) < float(ready_grace_seconds):
+                    continue
+            if can_retry is not None and not can_retry(row):
+                continue
+            outcome = self.publish(run_id)
+            cursor = run_id
+            processed.append({"runId": run_id, "state": outcome["state"], "wasOrphan": reason != self.write_not_sent_reason})
+            if outcome["state"] == "published":
+                self.metrics.inc_publication("recovered_ready")
+        return {
+            "processed": processed,
+            "lastRunId": cursor,
+            "staleConverged": stale_converged,
+            "stoppedByBudget": stopped_by_budget,
+        }
 
     def prune_history(self):
         """Compatibility entrypoint; production invokes maintenance out of band."""

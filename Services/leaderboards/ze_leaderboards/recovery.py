@@ -183,3 +183,53 @@ def backup(layout, root, stamp, *, manifest_schema="zeroengine-leaderboard-recov
         for path in (temporary, archive):
             if path.is_file() and not path.is_symlink():
                 path.unlink()
+
+
+def run_recovery_drill(bundle_path, *, verify_fn=None) -> dict:
+    """Isolated offline cold-restore drill for any game recovery bundle.
+
+    Extracts into a private temporary directory, verifies every member hash,
+    opens the restored SQLite ledger read-only (`PRAGMA quick_check = ok`),
+    and invokes optional `verify_fn(extract_dir, manifest)` without ever
+    touching live ledgers or external publishers.
+    """
+    import tempfile
+    bundle = Path(bundle_path)
+    manifest = verify_bundle(bundle)
+    with tempfile.TemporaryDirectory(prefix="ze-lb-recovery-drill-") as tmp:
+        root = Path(tmp)
+        os.chmod(root, 0o700)
+        with gzip.open(bundle, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as archive:
+            for member in archive:
+                parts = PurePosixPath(member.name).parts
+                if not member.isfile() or not parts or ".." in parts or member.name.startswith("/"):
+                    raise ValueError("Invalid recovery archive member")
+                dest = root.joinpath(*parts)
+                dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with archive.extractfile(member) as src, dest.open("wb") as dst:
+                    while True:
+                        chunk = src.read(CHUNK)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                os.chmod(dest, 0o600)
+        db_file = root / "state" / "runs.sqlite3"
+        if not db_file.is_file():
+            raise ValueError("Restored ledger missing from recovery bundle")
+        with closing(sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            db.execute("PRAGMA query_only=ON")
+            qc = db.execute("PRAGMA quick_check").fetchone()[0]
+            if qc != "ok":
+                raise ValueError(f"Restored ledger quick_check failed: {qc}")
+            runs_count = int(db.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+            events_count = int(db.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+        extra = verify_fn(root, manifest) if verify_fn is not None else None
+        return {
+            "ok": True,
+            "schema": manifest.get("schema"),
+            "createdUtc": manifest.get("createdUtc"),
+            "quickCheck": qc,
+            "runsCount": runs_count,
+            "eventsCount": events_count,
+            "extra": extra,
+        }

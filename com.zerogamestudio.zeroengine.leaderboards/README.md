@@ -34,3 +34,10 @@ Games backed by a server-curated public catalog (`GET /v1/catalog/{production|te
 2. Create a `LeaderboardCatalogCache` backed by `LeaderboardCatalogFileStore` and `UnityWebRequestCatalogTransport` (from `ZeroEngine.Leaderboards.Unity`), passing explicit `"production"` or `"test"` (Steam games can map branches via `LeaderboardCatalogChannel.ResolveFromSteamBranch`).
 3. Use `ResolveReadSlot`/`ResolveReadBoard` for leaderboard reads (offline stale cache allowed) and `ResolveWritableSlot`/`ResolveWritableLogicalBoard` when starting a fresh run (fresh validated cache required; `NoDecision` is not write permission; `Denied("ranked_unavailable" | "board_unavailable")` stops new runs without disabling local trusted ownership). Freeze the resolved route per run and validate continuations with `LeaderboardCatalogValidator.IsValidFrozenRoute`.
 4. Static catalogs should manage stable seasonal/permanent slots and readonly archives; rolling cycle boards (such as auto-provisioned weekly boards) remain unmanaged unless backed by a cycle-clamped dynamic server provider.
+
+## Unattended Delivery, Evidence & Pagination (`ZeroEngine.Leaderboards.Delivery`)
+
+- **`LeaderboardDeliveryBatchScheduler`**: coalesces non-terminal progress events up to a bounded event count (default 4), byte cap (`16 KiB - 256 B`), or unscaled time window (default 8s) while dispatching starts, frozen inflight retries, and terminal `finish`/`revoke` events immediately. Includes an `Enabled` rollback flag.
+- **`LeaderboardRetryPolicy`**: classifies internal per-request deadline timeouts separately from outer lifecycle cancellation, applies jittered failure/auth-ticket backoff, and relaxes `writing`/`ready` status polling (`1s → 2s → 4s → 8s → 15s`).
+- **`LeaderboardCatalogEvidencePolicy`**: combines local build config with catalog `collectEvidence` (treating missing legacy catalogs as fallback and explicit `false` as remote kill-switch) and supports `AllProgress` vs `ClearOnly` sampling before gameplay reflection runs.
+- **`LeaderboardPageWindow`**: local page-window math (default 50 entries/page) so UI panels display 1,000+ entries without rebuilding giant rich-text meshes.
