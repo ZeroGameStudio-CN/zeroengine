@@ -1,13 +1,40 @@
 using System;
 using System.IO;
+using ZeroEngine.Persistence.Core;
 
 namespace ZeroEngine.Persistence
 {
     public static class SlotTransactionPaths
     {
+        public const int CurrentJournalSchemaVersion = 1;
+        public const int CurrentMarkerSchemaVersion = 1;
         public const string MissingDigest = "<missing>";
+        public const string RecoveryDirectoryName = "SaveRecovery";
+        public const string TransactionArtifactInfix = ".txn.";
+        public const string JournalSuffix = ".txn.journal.json";
+        public const string CandidateSuffix = ".candidate";
+        public const string RollbackSuffix = ".rollback";
+        public const string FailedPublishSuffix = ".failed-live";
+        public const string JournalTempInfix = ".tmp.";
+        public const string RollbackStagingInfix = ".rollback.staging.";
+        public const string PosixRollbackSlot0Token = "slot0";
+        public const string PosixRollbackSlot1Token = "slot1";
+        public const string PosixRetiredCandidateSuffix = ".retired-candidate.tmp";
 
         private static readonly char[] InvalidSlotIdCharacters = { '/', '\\', ':', '\0' };
+
+        public static StringComparer PathComparer => VerifiedFileIO.PathComparer;
+
+        public static string ToFileAccessPath(string path) => VerifiedFileIO.ToFileAccessPath(path);
+
+        public static bool IsSha256Hex(string value) => VerifiedFileIO.IsSha256Hex(value);
+
+        public static string NormalizeSha256(string value) => VerifiedFileIO.NormalizeSha256(value);
+
+        public static bool DigestEquals(string left, string right) => VerifiedFileIO.DigestEquals(left, right);
+
+        public static bool IsMissingDigest(string value) =>
+            StringComparer.Ordinal.Equals(value, MissingDigest);
 
         public static bool IsValidSlotId(string slotId)
         {
@@ -22,7 +49,7 @@ namespace ZeroEngine.Persistence
             if (string.IsNullOrEmpty(livePath))
                 throw new ArgumentException("Live path is required.", nameof(livePath));
 
-            return livePath + ".txn.journal.json";
+            return livePath + JournalSuffix;
         }
 
         public static string Candidate(string livePath, string transactionId)
@@ -30,7 +57,7 @@ namespace ZeroEngine.Persistence
             if (string.IsNullOrEmpty(livePath))
                 throw new ArgumentException("Live path is required.", nameof(livePath));
 
-            return livePath + ".txn." + SanitizeToken(transactionId, nameof(transactionId)) + ".candidate";
+            return livePath + TransactionArtifactInfix + SanitizeToken(transactionId, nameof(transactionId)) + CandidateSuffix;
         }
 
         public static string Rollback(string livePath, string transactionId)
@@ -38,15 +65,65 @@ namespace ZeroEngine.Persistence
             if (string.IsNullOrEmpty(livePath))
                 throw new ArgumentException("Live path is required.", nameof(livePath));
 
-            return livePath + ".txn." + SanitizeToken(transactionId, nameof(transactionId)) + ".rollback";
+            return livePath + TransactionArtifactInfix + SanitizeToken(transactionId, nameof(transactionId)) + RollbackSuffix;
         }
+
+        public static string PosixRollbackSlotToken(long sequence) =>
+            (sequence & 1L) == 0 ? PosixRollbackSlot0Token : PosixRollbackSlot1Token;
+
+        public static string PosixRetiredCandidate(string livePath)
+        {
+            if (string.IsNullOrEmpty(livePath))
+                throw new ArgumentException("Live path is required.", nameof(livePath));
+
+            return livePath + PosixRetiredCandidateSuffix;
+        }
+
+        public static bool IsBoundedPosixRollbackPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return false;
+
+            return path.EndsWith(TransactionArtifactInfix + PosixRollbackSlot0Token + RollbackSuffix, StringComparison.Ordinal) ||
+                   path.EndsWith(TransactionArtifactInfix + PosixRollbackSlot1Token + RollbackSuffix, StringComparison.Ordinal);
+        }
+
+        public static bool IsRollbackStaging(string livePath, string path)
+        {
+            if (string.IsNullOrEmpty(livePath) || string.IsNullOrEmpty(path))
+                return false;
+
+            string name = Path.GetFileName(path);
+            string prefix = Path.GetFileName(livePath) + TransactionArtifactInfix;
+            if (!name.StartsWith(prefix, StringComparison.Ordinal))
+                return false;
+
+            string tail = name.Substring(prefix.Length);
+            string matchedSlot;
+            if (tail.StartsWith(PosixRollbackSlot0Token + RollbackStagingInfix, StringComparison.Ordinal))
+                matchedSlot = PosixRollbackSlot0Token;
+            else if (tail.StartsWith(PosixRollbackSlot1Token + RollbackStagingInfix, StringComparison.Ordinal))
+                matchedSlot = PosixRollbackSlot1Token;
+            else
+                return false;
+
+            int guidOffset = matchedSlot.Length + RollbackStagingInfix.Length;
+            return tail.Length == guidOffset + 32 &&
+                   Guid.TryParseExact(tail.Substring(guidOffset), "N", out _);
+        }
+
+        public static string JournalTempPattern(string journalPath) =>
+            Path.GetFileName(journalPath) + JournalTempInfix + "*";
+
+        public static string RollbackStagingPattern(string livePath) =>
+            Path.GetFileName(livePath) + TransactionArtifactInfix + "*" + RollbackStagingInfix + "*";
 
         public static string FailedPublish(string livePath, string transactionId)
         {
             if (string.IsNullOrEmpty(livePath))
                 throw new ArgumentException("Live path is required.", nameof(livePath));
 
-            return livePath + ".txn." + SanitizeToken(transactionId, nameof(transactionId)) + ".failed-live";
+            return livePath + TransactionArtifactInfix + SanitizeToken(transactionId, nameof(transactionId)) + FailedPublishSuffix;
         }
 
         public static string ResolveSibling(string livePath, string fileName)

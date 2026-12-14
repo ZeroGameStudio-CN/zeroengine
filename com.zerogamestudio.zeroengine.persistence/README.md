@@ -3,7 +3,7 @@
 持久化系统包，包含后端无关的存档槽位编排、稳定参与者合同、原子文件提升和安全截图策略；旧 Save/Settings API 仍保留用于兼容。
 
 ## 版本
-- **整合候选版本**: 2.2.0（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
+- **整合候选版本**: 2.2.1（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
 - **依赖**: ZeroEngine.Core
 - **可选依赖**: Easy Save 3 (ES3) 由 `ZeroEngine.Persistence.ES3` 在 ES3 已启用时装配。`SaveManager` 继续通过 `ISaveProvider` 选择 ES3 或 JSON。
 
@@ -14,11 +14,11 @@
 - `ZeroEngine.Persistence.SaveSlotPipeline<TMetadata>` - 注入 gate、metadata/screenshot provider 和 slot backend 的编排管线
 - `ZeroEngine.Persistence.Core.AtomicSnapshotFile.Publish` 在已有目录原子替换单份快照，适合经常更新的跨进程观测。`AtomicSlotJournalFile.Publish` 为事务日志创建目录并强制落盘，两者共用同一替换与临时文件清理实现。日志调用方可以传入已有的原子移动和替换函数，沿用自己的文件锁重试策略。
 - `ZeroEngine.Persistence.AtomicFilePromotion` - 多文件临时文件提升、失败回滚和成功清理
-- `ZeroEngine.Persistence.SlotTransactionCoordinator` - 单槽单主档日志化事务写入、WriteThrough 落盘、写前陈旧并发检测与失败回滚
-- `ZeroEngine.Persistence.SlotTransactionRecovery` / `SlotTransactionRecoveryResolver` - 基于日志状态、流式 SHA-256 摘要与可读性校验的中断恢复决策及已完成证据归档
+- `ZeroEngine.Persistence.SlotTransactionCoordinator` - 单槽单主档日志化事务写入、WriteThrough 落盘、不可逆 `Committed` 提交点、版本化写保护门控、写前陈旧并发检测与安全失败补偿
+- `ZeroEngine.Persistence.SlotTransactionRecovery` / `SlotTransactionRecoveryResolver` / `SlotTransactionJournalValidator` - 前置日志结构与摘要校验、中断回滚意图恢复（`RollbackIntentSha256`）、大小写无关 SHA-256 摘要比对、对称的已完成事务证据校验及归档
 - 直接调用恢复判定器和从磁盘启动恢复都只接受 v1 事务日志。遇到其他日志版本时会进入只读保护，即使主档、候选或回滚副本的摘要吻合。
-- `ZeroEngine.Persistence.SlotTransactionJournalStore` / `FileSlotTransactionStorage` - `.txn.journal.json` 状态机原子持久化、流式 SHA-256 与跨平台替换存储适配器
-- `ZeroEngine.Persistence.SlotWriteProtectionGate` - 线程安全单槽只读保护门控，直接实现 `ISaveSlotOperationGate`（拦截 `Save`/`Delete`，放行 `Load` 恢复）
+- `ZeroEngine.Persistence.SlotTransactionJournalStore` / `SlotTransactionPaths` / `FileSlotTransactionStorage` - `.txn.journal.json` 状态机原子持久化、统一路径常量与 Windows 长路径访问边界（`\\?\`）、流式 SHA-256 与跨平台替换存储适配器
+- `ZeroEngine.Persistence.SlotWriteProtectionGate`（实现 `ISlotVersionedWriteProtection` 与 `ISaveSlotOperationGate`） - 线程安全单槽版本化只读保护门控，含硬只读防降级、无锁快照读取与可线性化发布临界区（拦截 `Save`/`Delete`，放行 `Load` 恢复）
 - `ZeroEngine.Persistence.ScreenshotFilePolicy` - 规范文件名、根目录、reparse/symlink 和 PNG/JPEG 尺寸/像素/长度校验
 - `SaveSlotManager` - 多槽位存档管理器
 - `ISaveable` - 可存档接口

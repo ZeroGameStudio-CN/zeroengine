@@ -16,15 +16,33 @@ namespace ZeroEngine.Persistence
             SlotRecoveryStage stage = SlotRecoveryStage.NoJournal;
             if (journal != null)
             {
-                stage = journal.JournalSchemaVersion == 1 && (int)journal.State >= 0
-                    ? (SlotRecoveryStage)(int)journal.State
-                    : SlotRecoveryStage.Invalid;
+                if (!SlotTransactionJournalValidator.IsValidForRecovery(
+                        journal,
+                        requireIdentityAndSequence: false,
+                        out string invalidJournalReason))
+                {
+                    return new SlotRecoveryDecision
+                    {
+                        Action = SlotRecoveryAction.ProtectReadOnly,
+                        Reason = invalidJournalReason
+                    };
+                }
+
+                stage = (SlotRecoveryStage)(int)journal.State;
             }
 
-            bool liveIsBase = journal != null && Same(evidence.LiveSha256, journal.BaseLiveSha256);
-            bool liveIsCandidate = journal != null && Same(evidence.LiveSha256, journal.CandidateSha256);
-            bool candidateValidated = journal != null && evidence.CandidateValid && Same(evidence.CandidateSha256, journal.CandidateSha256);
-            bool rollbackValidated = journal != null && evidence.RollbackValid && Same(evidence.RollbackSha256, journal.BaseLiveSha256);
+            bool liveIsBase = journal != null && SameDigest(evidence.LiveSha256, journal.BaseLiveSha256);
+            bool liveIsCandidate = journal != null && SameDigest(evidence.LiveSha256, journal.CandidateSha256);
+            bool candidateValidated = journal != null &&
+                evidence.CandidateValid &&
+                SameDigest(evidence.CandidateSha256, journal.CandidateSha256);
+            bool rollbackValidated = journal != null &&
+                evidence.RollbackValid &&
+                SameDigest(evidence.RollbackSha256, journal.BaseLiveSha256);
+            bool rollbackIntentConfirmed = journal != null &&
+                !string.IsNullOrEmpty(journal.RollbackIntentSha256) &&
+                !SlotTransactionPaths.IsMissingDigest(journal.BaseLiveSha256) &&
+                SameDigest(journal.RollbackIntentSha256, journal.BaseLiveSha256);
 
             SlotRecoveryOutcome outcome = SlotRecoveryPolicy.Resolve(
                 stage: stage,
@@ -34,13 +52,14 @@ namespace ZeroEngine.Persistence
                 liveIsCandidate: liveIsCandidate,
                 candidateValidated: candidateValidated,
                 rollbackValidated: rollbackValidated,
-                canRetireCompletedEvidence: () => MatchesCompletedTransaction(evidence.LiveTransactionMarker, journal, options)
-                    || SupersedesCompletedTransaction(evidence, options));
+                canRetireCompletedEvidence: () => MatchesCompletedTransaction(evidence, options)
+                    || SupersedesCompletedTransaction(evidence, options),
+                rollbackIntentConfirmed: rollbackIntentConfirmed);
             return new SlotRecoveryDecision { Action = (SlotRecoveryAction)(int)outcome.Action, Reason = outcome.Reason };
         }
 
-        private static bool Same(string left, string right) =>
-            !string.IsNullOrEmpty(left) && StringComparer.Ordinal.Equals(left, right);
+        private static bool SameDigest(string left, string right) =>
+            VerifiedFileIO.DigestEquals(left, right);
 
         private static bool MatchesSlotIdentity(
             SlotTransactionMarker marker,
@@ -55,24 +74,47 @@ namespace ZeroEngine.Persistence
             return journal.SlotIndex > 0 && marker.SlotIndex == journal.SlotIndex;
         }
 
-        private static bool MatchesCompletedTransaction(
-            SlotTransactionMarker marker,
-            SlotTransactionJournal journal,
+        private static bool HasValidCompletedEvidenceCommon(
+            SlotRecoveryEvidence evidence,
             SlotRecoveryOptions options)
         {
-            bool baseMatch =
-                marker != null &&
-                marker.MarkerSchemaVersion == 1 &&
-                journal.JournalSchemaVersion == 1 &&
+            SlotTransactionJournal journal = evidence.Journal;
+            SlotTransactionMarker marker = evidence.LiveTransactionMarker;
+            Func<int, bool> isSchemaSupported = options?.IsSchemaVersionSupported ?? DefaultSchemaSupported;
+
+            return marker != null &&
+                journal != null &&
+                marker.MarkerSchemaVersion == SlotTransactionPaths.CurrentMarkerSchemaVersion &&
+                journal.JournalSchemaVersion == SlotTransactionPaths.CurrentJournalSchemaVersion &&
                 MatchesSlotIdentity(marker, journal) &&
                 journal.SlotTransactionSequence > 0 &&
                 journal.TargetSaveSchemaVersion > 0 &&
-                !string.IsNullOrEmpty(journal.BaseLiveSha256) &&
-                !string.IsNullOrEmpty(journal.CandidateSha256) &&
+                marker.SaveSchemaVersion > 0 &&
+                isSchemaSupported(marker.SaveSchemaVersion) &&
+                VerifiedFileIO.IsSha256Hex(journal.CandidateSha256) &&
+                SlotTransactionJournalValidator.IsValidBaseDigest(journal.BaseLiveSha256) &&
+                SlotTransactionJournalValidator.IsValidBaseDigest(marker.BaseLiveSha256) &&
+                !evidence.HasUnjournaledArtifacts &&
+                (string.IsNullOrEmpty(evidence.CandidateSha256) ||
+                 SlotTransactionPaths.IsMissingDigest(evidence.CandidateSha256) ||
+                 (evidence.CandidateValid && SameDigest(evidence.CandidateSha256, journal.CandidateSha256))) &&
+                (string.IsNullOrEmpty(evidence.RollbackSha256) ||
+                 SlotTransactionPaths.IsMissingDigest(evidence.RollbackSha256) ||
+                 SameDigest(evidence.RollbackSha256, journal.BaseLiveSha256));
+        }
+
+        private static bool MatchesCompletedTransaction(
+            SlotRecoveryEvidence evidence,
+            SlotRecoveryOptions options)
+        {
+            SlotTransactionJournal journal = evidence.Journal;
+            SlotTransactionMarker marker = evidence.LiveTransactionMarker;
+            bool baseMatch =
+                HasValidCompletedEvidenceCommon(evidence, options) &&
                 marker.SlotTransactionSequence == journal.SlotTransactionSequence &&
                 marker.SaveSchemaVersion == journal.TargetSaveSchemaVersion &&
                 StringComparer.Ordinal.Equals(marker.TransactionId, journal.TransactionId) &&
-                StringComparer.Ordinal.Equals(marker.BaseLiveSha256, journal.BaseLiveSha256) &&
+                SameDigest(marker.BaseLiveSha256, journal.BaseLiveSha256) &&
                 SameOptional(marker.MetadataTag, journal.MetadataTag);
 
             if (!baseMatch)
@@ -88,29 +130,15 @@ namespace ZeroEngine.Persistence
         {
             SlotTransactionJournal journal = evidence.Journal;
             SlotTransactionMarker marker = evidence.LiveTransactionMarker;
-            Func<int, bool> isSchemaSupported = options?.IsSchemaVersionSupported ?? DefaultSchemaSupported;
 
             bool baseSupersedes =
-                marker != null &&
-                marker.MarkerSchemaVersion == 1 &&
-                journal.JournalSchemaVersion == 1 &&
-                MatchesSlotIdentity(marker, journal) &&
-                journal.SlotTransactionSequence > 0 &&
+                HasValidCompletedEvidenceCommon(evidence, options) &&
                 marker.SlotTransactionSequence > journal.SlotTransactionSequence &&
                 marker.SlotTransactionSequence < long.MaxValue &&
                 !string.IsNullOrEmpty(marker.TransactionId) &&
                 !StringComparer.Ordinal.Equals(marker.TransactionId, journal.TransactionId) &&
-                marker.SaveSchemaVersion == journal.TargetSaveSchemaVersion &&
-                isSchemaSupported(marker.SaveSchemaVersion) &&
-                IsSha256(marker.BaseLiveSha256) &&
-                IsSha256(journal.CandidateSha256) &&
-                (IsSha256(journal.BaseLiveSha256) ||
-                 StringComparer.Ordinal.Equals(journal.BaseLiveSha256, SlotTransactionPaths.MissingDigest)) &&
-                !evidence.HasUnjournaledArtifacts &&
-                (StringComparer.Ordinal.Equals(evidence.CandidateSha256, SlotTransactionPaths.MissingDigest) ||
-                 (evidence.CandidateValid && Same(evidence.CandidateSha256, journal.CandidateSha256))) &&
-                (StringComparer.Ordinal.Equals(evidence.RollbackSha256, SlotTransactionPaths.MissingDigest) ||
-                 Same(evidence.RollbackSha256, journal.BaseLiveSha256));
+                marker.SaveSchemaVersion >= journal.TargetSaveSchemaVersion &&
+                VerifiedFileIO.IsSha256Hex(marker.BaseLiveSha256);
 
             if (!baseSupersedes)
                 return false;
@@ -120,23 +148,6 @@ namespace ZeroEngine.Persistence
         }
 
         private static bool DefaultSchemaSupported(int schemaVersion) => schemaVersion > 0;
-
-        private static bool IsSha256(string value)
-        {
-            if (value == null || value.Length != 64)
-                return false;
-
-            foreach (char digit in value)
-            {
-                bool isHex = (digit >= '0' && digit <= '9') ||
-                             (digit >= 'a' && digit <= 'f') ||
-                             (digit >= 'A' && digit <= 'F');
-                if (!isHex)
-                    return false;
-            }
-
-            return true;
-        }
 
         private static bool SameOptional(string left, string right) =>
             string.IsNullOrEmpty(left)

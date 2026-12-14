@@ -109,15 +109,69 @@ namespace ZeroEngine.Persistence
         void Clear(string slotId);
     }
 
-    /// <summary>
-    /// Thread-safe, per-slot fail-closed protection map that also adapts directly to
-    /// <see cref="ISaveSlotOperationGate"/> (blocking Save/Delete while allowing Load recovery).
-    /// </summary>
-    public sealed class SlotWriteProtectionGate : ISlotWriteProtection, ISaveSlotOperationGate
+    public interface ISlotVersionedWriteProtection : ISlotWriteProtection
     {
-        private readonly object _sync = new object();
-        private readonly Dictionary<string, SlotWriteProtection> _protectedSlots =
-            new Dictionary<string, SlotWriteProtection>(StringComparer.Ordinal);
+        bool TryGetProtectionWithVersion(string slotId, out SlotWriteProtection protection, out long version);
+        bool ClearIfVersionMatches(string slotId, long expectedVersion);
+        bool TryExecutePublishTransition(
+            string slotId,
+            Func<bool, SlotWriteProtection, long, bool> authorizeUnderLock,
+            Action enterPublishing);
+        void SynchronizeCancellationWithPublish(string slotId);
+    }
+
+    /// <summary>
+    /// Thread-safe, per-slot fail-closed protection map with monotonic ABA versions,
+    /// hard read-only non-downgrade semantics, and linearizable publish transitions.
+    /// Adapts directly to <see cref="ISaveSlotOperationGate"/> (blocking Save/Delete while allowing Load recovery).
+    /// </summary>
+    public sealed class SlotWriteProtectionGate : ISlotVersionedWriteProtection, ISaveSlotOperationGate
+    {
+        private sealed class ProtectionSnapshot
+        {
+            public readonly bool IsProtected;
+            public readonly SlotWriteProtection Protection;
+            public readonly long Version;
+
+            public ProtectionSnapshot(bool isProtected, SlotWriteProtection protection, long version)
+            {
+                IsProtected = isProtected;
+                Protection = protection;
+                Version = version;
+            }
+        }
+
+        private sealed class SlotGuardState
+        {
+            public volatile ProtectionSnapshot Snapshot;
+
+            public SlotGuardState(long initialVersion)
+            {
+                Snapshot = new ProtectionSnapshot(false, default(SlotWriteProtection), initialVersion);
+            }
+        }
+
+        private readonly object _mapSync = new object();
+        private readonly Dictionary<string, SlotGuardState> _states =
+            new Dictionary<string, SlotGuardState>(StringComparer.Ordinal);
+        private long _nextVersion;
+
+        public static bool IsHardReadOnlyReason(SlotWriteBlockReason reason) =>
+            reason == SlotWriteBlockReason.ReadOnlyUnknownSchema ||
+            reason == SlotWriteBlockReason.ReadOnlyDeletionPending;
+
+        private SlotGuardState GetOrCreateState(string slotId)
+        {
+            lock (_mapSync)
+            {
+                if (!_states.TryGetValue(slotId, out SlotGuardState state))
+                {
+                    state = new SlotGuardState(System.Threading.Interlocked.Increment(ref _nextVersion));
+                    _states[slotId] = state;
+                }
+                return state;
+            }
+        }
 
         public void Protect(string slotId, SlotWriteBlockReason reason, string details)
         {
@@ -126,9 +180,26 @@ namespace ZeroEngine.Persistence
             if (reason == SlotWriteBlockReason.None)
                 throw new ArgumentOutOfRangeException(nameof(reason));
 
-            lock (_sync)
+            SlotGuardState state = GetOrCreateState(slotId);
+            lock (state)
             {
-                _protectedSlots[slotId] = new SlotWriteProtection(reason, details, DateTime.UtcNow);
+                ProtectionSnapshot current = state.Snapshot;
+                if (current.IsProtected &&
+                    ((IsHardReadOnlyReason(current.Protection.Reason) && !IsHardReadOnlyReason(reason)) ||
+                     (current.Protection.Reason == SlotWriteBlockReason.ReadOnlyIntegrityFailure &&
+                      reason == SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous)))
+                {
+                    state.Snapshot = new ProtectionSnapshot(
+                        true,
+                        current.Protection,
+                        System.Threading.Interlocked.Increment(ref _nextVersion));
+                    return;
+                }
+
+                state.Snapshot = new ProtectionSnapshot(
+                    true,
+                    new SlotWriteProtection(reason, details, DateTime.UtcNow),
+                    System.Threading.Interlocked.Increment(ref _nextVersion));
             }
         }
 
@@ -137,8 +208,7 @@ namespace ZeroEngine.Persistence
             if (string.IsNullOrWhiteSpace(slotId))
                 return false;
 
-            lock (_sync)
-                return !_protectedSlots.ContainsKey(slotId);
+            return !GetOrCreateState(slotId).Snapshot.IsProtected;
         }
 
         public bool TryGetProtection(string slotId, out SlotWriteProtection protection)
@@ -149,8 +219,69 @@ namespace ZeroEngine.Persistence
                 return false;
             }
 
-            lock (_sync)
-                return _protectedSlots.TryGetValue(slotId, out protection);
+            ProtectionSnapshot snapshot = GetOrCreateState(slotId).Snapshot;
+            if (snapshot.IsProtected)
+            {
+                protection = snapshot.Protection;
+                return true;
+            }
+            protection = default(SlotWriteProtection);
+            return false;
+        }
+
+        public bool TryGetProtectionWithVersion(string slotId, out SlotWriteProtection protection, out long version)
+        {
+            if (string.IsNullOrWhiteSpace(slotId))
+            {
+                protection = default(SlotWriteProtection);
+                version = 0L;
+                return false;
+            }
+
+            ProtectionSnapshot snapshot = GetOrCreateState(slotId).Snapshot;
+            version = snapshot.Version;
+            if (snapshot.IsProtected)
+            {
+                protection = snapshot.Protection;
+                return true;
+            }
+            protection = default(SlotWriteProtection);
+            return false;
+        }
+
+        public void SynchronizeCancellationWithPublish(string slotId)
+        {
+            if (string.IsNullOrWhiteSpace(slotId))
+                return;
+
+            SlotGuardState state = GetOrCreateState(slotId);
+            lock (state)
+            {
+                // Linearizes external cancellation strictly before or after TryExecutePublishTransition.
+            }
+        }
+
+        public bool TryExecutePublishTransition(
+            string slotId,
+            Func<bool, SlotWriteProtection, long, bool> authorizeUnderLock,
+            Action enterPublishing)
+        {
+            if (string.IsNullOrWhiteSpace(slotId))
+                throw new ArgumentException("Slot id cannot be empty.", nameof(slotId));
+            if (authorizeUnderLock == null)
+                throw new ArgumentNullException(nameof(authorizeUnderLock));
+            if (enterPublishing == null)
+                throw new ArgumentNullException(nameof(enterPublishing));
+
+            SlotGuardState state = GetOrCreateState(slotId);
+            lock (state)
+            {
+                ProtectionSnapshot current = state.Snapshot;
+                if (!authorizeUnderLock(current.IsProtected, current.Protection, current.Version))
+                    return false;
+                enterPublishing();
+                return true;
+            }
         }
 
         public void Clear(string slotId)
@@ -158,14 +289,55 @@ namespace ZeroEngine.Persistence
             if (string.IsNullOrWhiteSpace(slotId))
                 return;
 
-            lock (_sync)
-                _protectedSlots.Remove(slotId);
+            SlotGuardState state = GetOrCreateState(slotId);
+            lock (state)
+            {
+                state.Snapshot = new ProtectionSnapshot(
+                    false,
+                    default(SlotWriteProtection),
+                    System.Threading.Interlocked.Increment(ref _nextVersion));
+            }
+        }
+
+        public bool ClearIfVersionMatches(string slotId, long expectedVersion)
+        {
+            if (string.IsNullOrWhiteSpace(slotId))
+                return false;
+
+            SlotGuardState state = GetOrCreateState(slotId);
+            lock (state)
+            {
+                ProtectionSnapshot current = state.Snapshot;
+                if (!current.IsProtected || current.Version != expectedVersion)
+                    return false;
+                state.Snapshot = new ProtectionSnapshot(
+                    false,
+                    default(SlotWriteProtection),
+                    System.Threading.Interlocked.Increment(ref _nextVersion));
+                return true;
+            }
         }
 
         public void ClearAll()
         {
-            lock (_sync)
-                _protectedSlots.Clear();
+            SlotGuardState[] snapshot;
+            lock (_mapSync)
+            {
+                snapshot = new SlotGuardState[_states.Count];
+                _states.Values.CopyTo(snapshot, 0);
+                _states.Clear();
+            }
+
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                lock (snapshot[i])
+                {
+                    snapshot[i].Snapshot = new ProtectionSnapshot(
+                        false,
+                        default(SlotWriteProtection),
+                        System.Threading.Interlocked.Increment(ref _nextVersion));
+                }
+            }
         }
 
         public SaveSlotGateDecision Evaluate(string slotId, SaveSlotOperation operation)
@@ -199,6 +371,7 @@ namespace ZeroEngine.Persistence
         public string BaseLiveSha256;
         public string CandidateSha256;
         public string RollbackSha256;
+        public string RollbackIntentSha256;
         public int TargetSaveSchemaVersion;
         public string MetadataTag;
         public string LastDurableStep;

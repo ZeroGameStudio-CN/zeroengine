@@ -29,8 +29,14 @@ namespace ZeroEngine.Persistence
             string requestError = ValidateRequest(request);
             if (requestError != null)
                 return Failed(SlotTransactionStatus.Failed, requestError);
-            if (!request.AllowProtectedSlotWrite && !_writeProtection.IsWriteAllowed(request.SlotId))
-                return Failed(SlotTransactionStatus.ReadOnly, "The slot is protected read-only.");
+            if (!TryAuthorizeWriteGuard(
+                    request,
+                    out bool hadAuthorizedProtection,
+                    out long authorizedProtectionVersion,
+                    out string guardError))
+            {
+                return Failed(SlotTransactionStatus.ReadOnly, guardError);
+            }
             if (!_storage.Capabilities.TransactionWriterEnabled)
                 return Failed(SlotTransactionStatus.Deferred, _storage.Capabilities.DisabledReason);
 
@@ -40,7 +46,7 @@ namespace ZeroEngine.Persistence
 
             try
             {
-                return ExecuteLocked(request);
+                return ExecuteLocked(request, hadAuthorizedProtection, authorizedProtectionVersion);
             }
             finally
             {
@@ -48,8 +54,139 @@ namespace ZeroEngine.Persistence
             }
         }
 
-        private SlotTransactionResult ExecuteLocked(SlotTransactionRequest request)
+        private bool TryAuthorizeWriteGuard(
+            SlotTransactionRequest request,
+            out bool hadAuthorizedProtection,
+            out long authorizedProtectionVersion,
+            out string error)
         {
+            hadAuthorizedProtection = false;
+            authorizedProtectionVersion = 0L;
+            error = null;
+
+            bool isProtected;
+            SlotWriteProtection protection;
+            if (_writeProtection is ISlotVersionedWriteProtection versioned)
+            {
+                isProtected = versioned.TryGetProtectionWithVersion(
+                    request.SlotId,
+                    out protection,
+                    out authorizedProtectionVersion);
+            }
+            else
+            {
+                isProtected = _writeProtection.TryGetProtection(request.SlotId, out protection);
+            }
+
+            if (!isProtected)
+                return true;
+
+            if (SlotWriteProtectionGate.IsHardReadOnlyReason(protection.Reason))
+            {
+                error = $"The slot is hard-protected ({protection.Reason}): {protection.Details}";
+                return false;
+            }
+
+            if (!request.AllowProtectedSlotWrite)
+            {
+                error = "The slot is protected read-only.";
+                return false;
+            }
+
+            hadAuthorizedProtection = true;
+            return true;
+        }
+
+        private bool ValidateWriteGuardStillAuthorized(
+            SlotTransactionRequest request,
+            bool hadAuthorizedProtection,
+            long authorizedProtectionVersion,
+            out string error)
+        {
+            error = null;
+            if (_writeProtection is ISlotVersionedWriteProtection versioned)
+            {
+                bool isProtected = versioned.TryGetProtectionWithVersion(
+                    request.SlotId,
+                    out SlotWriteProtection current,
+                    out long currentVersion);
+                return ValidateVersionedGuardState(
+                    request,
+                    isProtected,
+                    current,
+                    currentVersion,
+                    hadAuthorizedProtection,
+                    authorizedProtectionVersion,
+                    out error);
+            }
+
+            if (_writeProtection.TryGetProtection(request.SlotId, out SlotWriteProtection unversioned))
+            {
+                if (SlotWriteProtectionGate.IsHardReadOnlyReason(unversioned.Reason))
+                {
+                    error = $"The slot became hard-protected ({unversioned.Reason}) before publish.";
+                    return false;
+                }
+                if (!request.AllowProtectedSlotWrite)
+                {
+                    error = $"The slot became protected ({unversioned.Reason}) before publish.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool ValidateVersionedGuardState(
+            SlotTransactionRequest request,
+            bool isProtected,
+            SlotWriteProtection current,
+            long currentVersion,
+            bool hadAuthorizedProtection,
+            long authorizedProtectionVersion,
+            out string error)
+        {
+            error = null;
+            if (currentVersion != authorizedProtectionVersion || isProtected != hadAuthorizedProtection)
+            {
+                error = isProtected
+                    ? $"Slot write protection changed ({current.Reason}) after transaction authorization."
+                    : "Slot write protection state changed (Protect->Clear ABA) after transaction authorization.";
+                return false;
+            }
+
+            if (!isProtected)
+                return true;
+
+            if (SlotWriteProtectionGate.IsHardReadOnlyReason(current.Reason))
+            {
+                error = $"The slot became hard-protected ({current.Reason}) before publish.";
+                return false;
+            }
+
+            if (!request.AllowProtectedSlotWrite)
+            {
+                error = $"The slot became protected ({current.Reason}) before publish.";
+                return false;
+            }
+
+            return true;
+        }
+
+        private SlotTransactionResult ExecuteLocked(
+            SlotTransactionRequest request,
+            bool hadAuthorizedProtection,
+            long authorizedProtectionVersion)
+        {
+            if (!ValidateWriteGuardStillAuthorized(
+                    request,
+                    hadAuthorizedProtection,
+                    authorizedProtectionVersion,
+                    out string lockedGuardError))
+            {
+                return Failed(SlotTransactionStatus.ReadOnly, lockedGuardError);
+            }
+
             var journalStore = new SlotTransactionJournalStore(request.LivePath, _storage);
             SlotTransactionJournal previous;
             try
@@ -67,7 +204,7 @@ namespace ZeroEngine.Persistence
 
             if (previous != null && !MatchesJournalSlot(previous, request.SlotId, request.LegacySlotIndex))
             {
-                string mismatchReason = "Existing transaction journal does not match target SlotId.";
+                const string mismatchReason = "Existing transaction journal does not match target SlotId.";
                 _writeProtection.Protect(
                     request.SlotId,
                     SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous,
@@ -75,7 +212,20 @@ namespace ZeroEngine.Persistence
                 return Failed(SlotTransactionStatus.ReadOnly, mismatchReason);
             }
 
-            if (previous == null && _storage.EnumerateTransactionArtifacts(request.LivePath).Count > 0)
+            IReadOnlyList<string> existingArtifacts;
+            try
+            {
+                existingArtifacts = _storage.EnumerateTransactionArtifacts(request.LivePath);
+            }
+            catch (Exception exception)
+            {
+                return Failed(
+                    SlotTransactionStatus.Failed,
+                    $"Transaction artifacts could not be enumerated: {exception.Message}",
+                    cause: exception);
+            }
+
+            if (previous == null && existingArtifacts.Count > 0)
             {
                 const string reason = "Transaction artifacts exist without a readable authoritative journal.";
                 _writeProtection.Protect(
@@ -85,7 +235,7 @@ namespace ZeroEngine.Persistence
                 return Failed(SlotTransactionStatus.ReadOnly, reason);
             }
 
-            if (previous != null && !IsTerminalState(previous.State))
+            if (previous != null && !SlotTransactionJournalValidator.IsTerminalState(previous.State))
             {
                 return Failed(
                     SlotTransactionStatus.Deferred,
@@ -106,13 +256,33 @@ namespace ZeroEngine.Persistence
                 return Failed(SlotTransactionStatus.ReadOnly, exception.Message, cause: exception);
             }
 
-            string transactionId = Guid.NewGuid().ToString("N");
-            long sequence = Math.Max(
+            long highestSequence = Math.Max(
                 Math.Max(request.MinimumTransactionSequence, previous?.SlotTransactionSequence ?? 0L),
-                liveSequence) + 1L;
+                liveSequence);
+            if (highestSequence < 0L || highestSequence == long.MaxValue)
+            {
+                return Failed(
+                    SlotTransactionStatus.Failed,
+                    $"Transaction sequence cannot advance safely from {highestSequence}.");
+            }
+
+            string baseSha;
+            try
+            {
+                baseSha = _storage.ComputeSha256(request.LivePath);
+            }
+            catch (Exception exception)
+            {
+                return Failed(
+                    SlotTransactionStatus.Failed,
+                    $"Canonical live slot digest could not be computed: {exception.Message}",
+                    cause: exception);
+            }
+
+            string transactionId = Guid.NewGuid().ToString("N");
+            long sequence = highestSequence + 1L;
             string candidatePath = SlotTransactionPaths.Candidate(request.LivePath, transactionId);
             string rollbackPath = SlotTransactionPaths.Rollback(request.LivePath, transactionId);
-            string baseSha = _storage.ComputeSha256(request.LivePath);
 
             var journal = new SlotTransactionJournal
             {
@@ -129,6 +299,8 @@ namespace ZeroEngine.Persistence
                 RollbackFileName = Path.GetFileName(rollbackPath)
             };
             bool publishingStarted = false;
+            bool replaceAttempted = false;
+            bool committedDurably = false;
 
             try
             {
@@ -169,18 +341,39 @@ namespace ZeroEngine.Persistence
                 journalStore.Write(journal);
 
                 string currentLiveSha = _storage.ComputeSha256(request.LivePath);
-                if (!StringComparer.Ordinal.Equals(currentLiveSha, baseSha))
+                if (!SlotTransactionPaths.DigestEquals(currentLiveSha, baseSha))
                     throw new IOException("Canonical live changed after candidate creation (stale writer conflict).");
 
-                journal.RollbackSha256 = baseSha;
-                journal.State = SlotTransactionState.Publishing;
-                journal.LastDurableStep = "Publishing";
-                journalStore.Write(journal);
-                publishingStarted = true;
+                EnterPublishingGuarded(
+                    request,
+                    journalStore,
+                    journal,
+                    baseSha,
+                    hadAuthorizedProtection,
+                    authorizedProtectionVersion,
+                    ref publishingStarted);
 
                 request.BeforePublish?.Invoke(journal.Copy());
 
-                _storage.ReplaceLiveWithBackup(candidatePath, request.LivePath, rollbackPath);
+                // Re-verify write protection and canonical live after BeforePublish so an external
+                // write or newly raised protection cannot be overwritten or deleted by compensation.
+                if (!ValidateWriteGuardStillAuthorized(
+                        request,
+                        hadAuthorizedProtection,
+                        authorizedProtectionVersion,
+                        out string postHookGuardError))
+                {
+                    throw new SlotProtectionBlockedException(postHookGuardError);
+                }
+
+                string preReplaceLiveSha = _storage.ComputeSha256(request.LivePath);
+                if (!SlotTransactionPaths.DigestEquals(preReplaceLiveSha, baseSha))
+                    throw new IOException("Canonical live changed before atomic replacement (stale writer conflict).");
+
+                string publishRollbackPath = SlotTransactionPaths.IsMissingDigest(baseSha) ? null : rollbackPath;
+                replaceAttempted = true;
+                _storage.ReplaceLiveWithBackup(candidatePath, request.LivePath, publishRollbackPath);
+
                 SlotStorageOperationResult livePersisted = _storage.PersistFile(request.LivePath);
                 if (!livePersisted.Success)
                 {
@@ -190,17 +383,15 @@ namespace ZeroEngine.Persistence
                 }
 
                 string publishedSha = _storage.ComputeSha256(request.LivePath);
-                if (!StringComparer.Ordinal.Equals(publishedSha, journal.CandidateSha256) ||
+                if (!SlotTransactionPaths.DigestEquals(publishedSha, journal.CandidateSha256) ||
                     !request.ValidateSlot(request.LivePath))
                 {
                     throw new InvalidDataException("Published live failed digest or content validation.");
                 }
 
-                bool hasRollback = !StringComparer.Ordinal.Equals(
-                    journal.RollbackSha256,
-                    SlotTransactionPaths.MissingDigest);
+                bool hasRollback = !SlotTransactionPaths.IsMissingDigest(journal.RollbackSha256);
                 if (hasRollback &&
-                    !StringComparer.Ordinal.Equals(
+                    !SlotTransactionPaths.DigestEquals(
                         _storage.ComputeSha256(rollbackPath),
                         journal.RollbackSha256))
                 {
@@ -212,13 +403,30 @@ namespace ZeroEngine.Persistence
                 journal.State = SlotTransactionState.Committed;
                 journal.LastDurableStep = "Committed";
                 journalStore.Write(journal);
+                committedDurably = true;
 
-                journal.State = SlotTransactionState.Cleaned;
-                journal.LastDurableStep = "Cleaned";
-                journalStore.Write(journal);
+                try
+                {
+                    var cleanedJournal = journal.Copy();
+                    cleanedJournal.State = SlotTransactionState.Cleaned;
+                    cleanedJournal.LastDurableStep = "Cleaned";
+                    journalStore.Write(cleanedJournal);
+                    journal = cleanedJournal;
+                }
+                catch
+                {
+                    // Live is durably committed; retain Committed journal for startup cleanup replay.
+                }
 
                 CleanupSupersededArtifacts(request.LivePath, rollbackPath, hasRollback);
-                _writeProtection.Clear(request.SlotId);
+
+                if (hadAuthorizedProtection)
+                {
+                    if (_writeProtection is ISlotVersionedWriteProtection versioned)
+                        versioned.ClearIfVersionMatches(request.SlotId, authorizedProtectionVersion);
+                    else
+                        _writeProtection.Clear(request.SlotId);
+                }
 
                 return new SlotTransactionResult
                 {
@@ -226,9 +434,51 @@ namespace ZeroEngine.Persistence
                     Journal = journal.Copy()
                 };
             }
+            catch (SlotProtectionBlockedException blocked)
+            {
+                TryTerminate(
+                    journalStore,
+                    journal,
+                    SlotTransactionState.Aborted,
+                    blocked.Message);
+                return Failed(SlotTransactionStatus.ReadOnly, blocked.Message, journal, blocked);
+            }
             catch (Exception exception)
             {
-                bool baseRestored = !publishingStarted || TryRestoreBase(
+                if (committedDurably)
+                {
+                    return new SlotTransactionResult
+                    {
+                        Status = SlotTransactionStatus.Committed,
+                        Journal = journal.Copy()
+                    };
+                }
+
+                if (!publishingStarted || !replaceAttempted)
+                {
+                    string liveNow = SafeComputeSha256(request.LivePath);
+                    if (SlotTransactionPaths.DigestEquals(liveNow, journal.BaseLiveSha256))
+                    {
+                        TryTerminate(journalStore, journal, SlotTransactionState.Aborted, exception.Message);
+                        return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
+                    }
+
+                    if (!publishingStarted)
+                    {
+                        TryTerminate(journalStore, journal, SlotTransactionState.Aborted, exception.Message);
+                        return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
+                    }
+
+                    // Publishing journal was written before replacement ran, and an external writer
+                    // replaced live. Do NOT delete or roll back foreign data; protect for arbitration.
+                    _writeProtection.Protect(
+                        request.SlotId,
+                        SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous,
+                        $"External live change detected during Publishing before replacement: {exception.Message}");
+                    return Failed(SlotTransactionStatus.ReadOnly, exception.Message, journal, exception);
+                }
+
+                bool baseRestored = TryRestoreBase(
                     request,
                     journal,
                     rollbackPath,
@@ -238,9 +488,7 @@ namespace ZeroEngine.Persistence
                     TryTerminate(
                         journalStore,
                         journal,
-                        publishingStarted
-                            ? SlotTransactionState.RolledBack
-                            : SlotTransactionState.Aborted,
+                        SlotTransactionState.RolledBack,
                         exception.Message);
                     return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
                 }
@@ -253,6 +501,73 @@ namespace ZeroEngine.Persistence
             }
         }
 
+        private void EnterPublishingGuarded(
+            SlotTransactionRequest request,
+            SlotTransactionJournalStore journalStore,
+            SlotTransactionJournal journal,
+            string baseSha,
+            bool hadAuthorizedProtection,
+            long authorizedProtectionVersion,
+            ref bool publishingStarted)
+        {
+            if (_writeProtection is ISlotVersionedWriteProtection versioned)
+            {
+                string guardError = null;
+                bool entered = false;
+                bool started = false;
+                entered = versioned.TryExecutePublishTransition(
+                    request.SlotId,
+                    (isProtected, currentProtection, currentVersion) =>
+                        ValidateVersionedGuardState(
+                            request,
+                            isProtected,
+                            currentProtection,
+                            currentVersion,
+                            hadAuthorizedProtection,
+                            authorizedProtectionVersion,
+                            out guardError),
+                    () =>
+                    {
+                        journal.RollbackSha256 = baseSha;
+                        journal.State = SlotTransactionState.Publishing;
+                        journal.LastDurableStep = "Publishing";
+                        journalStore.Write(journal);
+                        started = true;
+                    });
+                publishingStarted = started;
+                if (!entered)
+                    throw new SlotProtectionBlockedException(guardError ?? "Slot write protection blocked publish.");
+                return;
+            }
+
+            if (!ValidateWriteGuardStillAuthorized(
+                    request,
+                    hadAuthorizedProtection,
+                    authorizedProtectionVersion,
+                    out string fallbackGuardError))
+            {
+                throw new SlotProtectionBlockedException(fallbackGuardError);
+            }
+
+            journal.RollbackSha256 = baseSha;
+            journal.State = SlotTransactionState.Publishing;
+            journal.LastDurableStep = "Publishing";
+            journalStore.Write(journal);
+            publishingStarted = true;
+        }
+
+        private string SafeComputeSha256(string path)
+        {
+            try
+            {
+                return _storage.ComputeSha256(path);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private bool TryRestoreBase(
             SlotTransactionRequest request,
             SlotTransactionJournal journal,
@@ -261,27 +576,35 @@ namespace ZeroEngine.Persistence
         {
             try
             {
-                if (StringComparer.Ordinal.Equals(
-                        _storage.ComputeSha256(request.LivePath),
-                        journal.BaseLiveSha256))
-                {
+                string currentLiveSha = _storage.ComputeSha256(request.LivePath);
+                if (SlotTransactionPaths.DigestEquals(currentLiveSha, journal.BaseLiveSha256))
                     return true;
-                }
 
-                if (StringComparer.Ordinal.Equals(
-                        journal.BaseLiveSha256,
-                        SlotTransactionPaths.MissingDigest))
+                if (SlotTransactionPaths.IsMissingDigest(journal.BaseLiveSha256))
                 {
-                    if (_storage.FileExists(request.LivePath))
-                    {
-                        _storage.Quarantine(request.LivePath, "failed-publish-" + transactionId);
-                        _storage.DeleteFile(request.LivePath);
-                    }
+                    if (string.IsNullOrEmpty(journal.CandidateSha256))
+                        return false;
 
-                    return StringComparer.Ordinal.Equals(
-                        _storage.ComputeSha256(request.LivePath),
-                        SlotTransactionPaths.MissingDigest);
+                    // Only quarantine and remove live if it provably matches this transaction's candidate;
+                    // never delete a foreign file written by another actor.
+                    if (!SlotTransactionPaths.DigestEquals(currentLiveSha, journal.CandidateSha256))
+                        return false;
+
+                    _storage.Quarantine(request.LivePath, "failed-publish-" + transactionId);
+                    if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(request.LivePath), journal.CandidateSha256))
+                        return false;
+                    _storage.DeleteFile(request.LivePath);
+
+                    return SlotTransactionPaths.IsMissingDigest(_storage.ComputeSha256(request.LivePath));
                 }
+
+                // For existing slots, only overwrite live with rollback if live is missing, matches our
+                // candidate, or fails validation. Preserve valid third-party writes for arbitration.
+                bool liveIsMissing = SlotTransactionPaths.IsMissingDigest(currentLiveSha);
+                bool liveIsOurCandidate = SlotTransactionPaths.DigestEquals(currentLiveSha, journal.CandidateSha256);
+                bool liveIsCorrupt = !liveIsMissing && !SafeValidate(request.ValidateSlot, request.LivePath);
+                if (!liveIsMissing && !liveIsOurCandidate && !liveIsCorrupt)
+                    return false;
 
                 if (_storage.FileExists(request.LivePath))
                     _storage.Quarantine(request.LivePath, "failed-publish-" + transactionId);
@@ -297,6 +620,18 @@ namespace ZeroEngine.Persistence
             }
         }
 
+        private static bool SafeValidate(Func<string, bool> validateSlot, string path)
+        {
+            try
+            {
+                return validateSlot(path);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static void TryTerminate(
             SlotTransactionJournalStore store,
             SlotTransactionJournal journal,
@@ -305,9 +640,12 @@ namespace ZeroEngine.Persistence
         {
             try
             {
-                journal.State = terminalState;
-                journal.LastDurableStep = terminalState + ": " + error;
-                store.Write(journal);
+                var copy = journal.Copy();
+                copy.State = terminalState;
+                copy.LastDurableStep = terminalState + ": " + error;
+                store.Write(copy);
+                journal.State = copy.State;
+                journal.LastDurableStep = copy.LastDurableStep;
             }
             catch
             {
@@ -322,14 +660,15 @@ namespace ZeroEngine.Persistence
         {
             try
             {
+                StringComparer pathComparer = SlotTransactionPaths.PathComparer;
                 foreach (string artifact in _storage.EnumerateTransactionArtifacts(livePath))
                 {
-                    if (StringComparer.OrdinalIgnoreCase.Equals(artifact, currentRollback))
+                    if (pathComparer.Equals(artifact, currentRollback))
                         continue;
 
-                    if (artifact.EndsWith(".candidate", StringComparison.OrdinalIgnoreCase) ||
+                    if (artifact.EndsWith(SlotTransactionPaths.CandidateSuffix, StringComparison.OrdinalIgnoreCase) ||
                         (hasVerifiedCurrentRollback &&
-                         artifact.EndsWith(".rollback", StringComparison.OrdinalIgnoreCase)))
+                         artifact.EndsWith(SlotTransactionPaths.RollbackSuffix, StringComparison.OrdinalIgnoreCase)))
                     {
                         _storage.DeleteFile(artifact);
                     }
@@ -340,11 +679,6 @@ namespace ZeroEngine.Persistence
                 // Cleanup is best effort. The current journal and rollback remain authoritative.
             }
         }
-
-        private static bool IsTerminalState(SlotTransactionState state) =>
-            state == SlotTransactionState.Cleaned ||
-            state == SlotTransactionState.Aborted ||
-            state == SlotTransactionState.RolledBack;
 
         private static bool MatchesJournalSlot(
             SlotTransactionJournal journal,
@@ -399,5 +733,10 @@ namespace ZeroEngine.Persistence
                 Cause = cause,
                 Journal = journal?.Copy()
             };
+
+        private sealed class SlotProtectionBlockedException : Exception
+        {
+            public SlotProtectionBlockedException(string message) : base(message) { }
+        }
     }
 }

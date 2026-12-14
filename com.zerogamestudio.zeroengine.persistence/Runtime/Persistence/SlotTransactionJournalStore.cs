@@ -9,6 +9,7 @@ namespace ZeroEngine.Persistence
     public sealed class SlotTransactionJournalStore
     {
         private readonly string _journalPath;
+        private readonly string _livePath;
         private readonly ISlotTransactionStorage _storage;
 
         public SlotTransactionJournalStore(string livePath, ISlotTransactionStorage storage)
@@ -17,6 +18,7 @@ namespace ZeroEngine.Persistence
                 throw new ArgumentException("Live path is required.", nameof(livePath));
 
             _storage = storage ?? throw new ArgumentNullException(nameof(storage));
+            _livePath = livePath;
             _journalPath = SlotTransactionPaths.Journal(livePath);
         }
 
@@ -45,9 +47,10 @@ namespace ZeroEngine.Persistence
             }
 
             if (journal == null ||
-                journal.JournalSchemaVersion != 1 ||
+                journal.JournalSchemaVersion != SlotTransactionPaths.CurrentJournalSchemaVersion ||
                 string.IsNullOrEmpty(journal.TransactionId) ||
-                !HasSlotIdentity(journal))
+                journal.SlotTransactionSequence <= 0 ||
+                !SlotTransactionJournalValidator.HasSlotIdentity(journal))
             {
                 throw new InvalidDataException("Slot transaction journal is invalid.");
             }
@@ -58,12 +61,20 @@ namespace ZeroEngine.Persistence
         public void CleanupOrphanedTemps()
         {
             string directory = Path.GetDirectoryName(_journalPath) ?? string.Empty;
-            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            string accessDirectory = SlotTransactionPaths.ToFileAccessPath(directory);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(accessDirectory))
                 return;
 
-            string pattern = Path.GetFileName(_journalPath) + ".tmp.*";
-            foreach (string path in Directory.GetFiles(directory, pattern, SearchOption.TopDirectoryOnly))
+            string pattern = SlotTransactionPaths.JournalTempPattern(_journalPath);
+            foreach (string path in Directory.GetFiles(accessDirectory, pattern, SearchOption.TopDirectoryOnly))
                 _storage.DeleteFile(path);
+
+            string stagingPattern = SlotTransactionPaths.RollbackStagingPattern(_livePath);
+            foreach (string path in Directory.GetFiles(accessDirectory, stagingPattern, SearchOption.TopDirectoryOnly))
+            {
+                if (SlotTransactionPaths.IsRollbackStaging(_livePath, path))
+                    _storage.DeleteFile(path);
+            }
         }
 
         public void Write(SlotTransactionJournal journal)
@@ -71,7 +82,7 @@ namespace ZeroEngine.Persistence
             if (journal == null)
                 throw new ArgumentNullException(nameof(journal));
 
-            ValidateTransition(Read(), journal);
+            SlotTransactionJournalValidator.ValidateTransition(Read(), journal);
 
             byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(journal));
             AtomicSlotJournalFile.Publish(_journalPath, bytes);
@@ -92,63 +103,6 @@ namespace ZeroEngine.Persistence
         public void Delete()
         {
             _storage.DeleteFile(_journalPath);
-        }
-
-        private static void ValidateTransition(
-            SlotTransactionJournal current,
-            SlotTransactionJournal next)
-        {
-            if (next.JournalSchemaVersion != 1 ||
-                !HasSlotIdentity(next) ||
-                string.IsNullOrEmpty(next.TransactionId) ||
-                next.SlotTransactionSequence <= 0)
-            {
-                throw new InvalidDataException("Journal identity is incomplete.");
-            }
-
-            if (current == null)
-            {
-                if (next.State != SlotTransactionState.Prepared)
-                    throw new InvalidOperationException("A transaction must begin at Prepared.");
-                return;
-            }
-
-            if (!StringComparer.Ordinal.Equals(current.TransactionId, next.TransactionId))
-            {
-                if (current.State != SlotTransactionState.Cleaned &&
-                    current.State != SlotTransactionState.Aborted &&
-                    current.State != SlotTransactionState.RolledBack)
-                {
-                    throw new InvalidOperationException("A prior transaction is still active.");
-                }
-
-                if (next.State != SlotTransactionState.Prepared ||
-                    next.SlotTransactionSequence <= current.SlotTransactionSequence)
-                {
-                    throw new InvalidOperationException("A new transaction requires a higher sequence.");
-                }
-
-                return;
-            }
-
-            if (next.SlotTransactionSequence != current.SlotTransactionSequence)
-                throw new InvalidOperationException("A transaction sequence cannot change in place.");
-            if (next.State == current.State)
-                return;
-            if (next.State == SlotTransactionState.Aborted &&
-                (int)current.State < (int)SlotTransactionState.Committed)
-                return;
-            if (next.State == SlotTransactionState.RolledBack &&
-                (int)current.State >= (int)SlotTransactionState.Publishing &&
-                (int)current.State <= (int)SlotTransactionState.Cleaned)
-                return;
-            if ((int)next.State != (int)current.State + 1)
-                throw new InvalidOperationException($"Illegal journal transition: {current.State} -> {next.State}.");
-        }
-
-        private static bool HasSlotIdentity(SlotTransactionJournal journal)
-        {
-            return !string.IsNullOrWhiteSpace(journal.SlotId) || journal.SlotIndex > 0;
         }
     }
 }

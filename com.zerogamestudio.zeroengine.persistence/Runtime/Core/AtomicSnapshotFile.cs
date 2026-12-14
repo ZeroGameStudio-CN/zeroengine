@@ -18,20 +18,22 @@ namespace ZeroEngine.Persistence.Core
             Action<string, string> moveFile, Action<string, string, string, bool> replaceFile)
         {
             string temporary = path + ".tmp." + Guid.NewGuid().ToString("N");
+            string accessTarget = VerifiedFileIO.ToFileAccessPath(path);
+            string accessTemporary = VerifiedFileIO.ToFileAccessPath(temporary);
             try
             {
-                if (durable) VerifiedFileIO.WriteDurable(temporary, bytes, FileMode.CreateNew);
+                if (durable) VerifiedFileIO.WriteDurable(accessTemporary, bytes, FileMode.CreateNew);
                 else
                 {
-                    using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    using var stream = new FileStream(accessTemporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     stream.Write(bytes);
                 }
-                if (File.Exists(path)) replaceFile(temporary, path, null, ignoreMetadataErrors);
-                else moveFile(temporary, path);
+                if (File.Exists(accessTarget)) replaceFile(accessTemporary, accessTarget, null, ignoreMetadataErrors);
+                else moveFile(accessTemporary, accessTarget);
             }
             finally
             {
-                if (File.Exists(temporary)) File.Delete(temporary);
+                if (File.Exists(accessTemporary)) File.Delete(accessTemporary);
             }
         }
     }

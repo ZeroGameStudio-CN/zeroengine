@@ -775,6 +775,389 @@ namespace ZeroEngine.Persistence.Tests
             }
         }
 
+        [Test]
+        public void Recovery_ContradictoryRollbackDigestOrZeroSequence_ProtectsReadOnlyBeforeMutatingLive()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-bad-evidence.sav");
+            WriteDocument(livePath, "v1-base", null);
+            byte[] baseBytes = File.ReadAllBytes(livePath);
+            string baseSha = _storage.ComputeSha256(livePath);
+
+            string txId = "tx-bad-rb";
+            string candidatePath = SlotTransactionPaths.Candidate(livePath, txId);
+            WriteDocument(candidatePath, "v2-candidate", null);
+            string candidateSha = _storage.ComputeSha256(candidatePath);
+
+            var badRollbackJournal = new SlotTransactionJournal
+            {
+                JournalSchemaVersion = 1,
+                SlotId = "slot-bad-evidence",
+                TransactionId = txId,
+                SlotTransactionSequence = 3,
+                State = SlotTransactionState.Publishing,
+                BaseLiveSha256 = baseSha,
+                CandidateSha256 = candidateSha,
+                RollbackSha256 = new string('f', 64),
+                TargetSaveSchemaVersion = 1,
+                CandidateFileName = Path.GetFileName(candidatePath),
+                RollbackFileName = Path.GetFileName(SlotTransactionPaths.Rollback(livePath, txId))
+            };
+            File.WriteAllText(SlotTransactionPaths.Journal(livePath), JsonUtility.ToJson(badRollbackJournal), new UTF8Encoding(false));
+
+            SlotTransactionRecoveryResult mismatchResult = new SlotTransactionRecovery(_storage)
+                .Recover("slot-bad-evidence", livePath, ValidateDocument);
+            Assert.That(mismatchResult.Success, Is.False);
+            Assert.That(mismatchResult.IsReadOnly, Is.True);
+            Assert.That(mismatchResult.Decision.Action, Is.EqualTo(SlotRecoveryAction.ProtectReadOnly));
+            CollectionAssert.AreEqual(baseBytes, File.ReadAllBytes(livePath));
+
+            var zeroSeqJournal = badRollbackJournal.Copy();
+            zeroSeqJournal.RollbackSha256 = baseSha;
+            zeroSeqJournal.SlotTransactionSequence = 0;
+            File.WriteAllText(SlotTransactionPaths.Journal(livePath), JsonUtility.ToJson(zeroSeqJournal), new UTF8Encoding(false));
+
+            SlotTransactionRecoveryResult zeroSeqResult = new SlotTransactionRecovery(_storage)
+                .Recover("slot-bad-evidence", livePath, ValidateDocument);
+            Assert.That(zeroSeqResult.Success, Is.False);
+            Assert.That(zeroSeqResult.IsReadOnly, Is.True);
+            CollectionAssert.AreEqual(baseBytes, File.ReadAllBytes(livePath));
+        }
+
+        [Test]
+        public void Recovery_InterruptedRollbackAfterRestoringBase_FinalizesRolledBackWithoutLockout()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-interrupted-rb.sav");
+            WriteDocument(livePath, "v1-base", null);
+            byte[] baseBytes = File.ReadAllBytes(livePath);
+            string baseSha = _storage.ComputeSha256(livePath);
+
+            string txId = "tx-interrupted-rb";
+            string rollbackPath = SlotTransactionPaths.Rollback(livePath, txId);
+            File.Copy(livePath, rollbackPath);
+            string candidateSha = new string('b', 64);
+
+            var store = new SlotTransactionJournalStore(livePath, _storage);
+            WriteJournalUpToPublishing(
+                store,
+                "slot-rb",
+                txId,
+                2,
+                baseSha,
+                candidateSha,
+                baseSha,
+                SlotTransactionPaths.Candidate(livePath, txId),
+                rollbackPath);
+            SlotTransactionJournal committed = store.Read();
+            committed.State = SlotTransactionState.Committed;
+            committed.LastDurableStep = "Committed";
+            store.Write(committed);
+
+            // External overwrite with base bytes WITHOUT RollbackIntentSha256 must stay fail-closed.
+            SlotTransactionRecoveryResult withoutIntent = new SlotTransactionRecovery(_storage)
+                .Recover("slot-rb", livePath, ValidateDocument);
+            Assert.That(withoutIntent.IsReadOnly, Is.True);
+            Assert.That(withoutIntent.Decision.Action, Is.EqualTo(SlotRecoveryAction.ProtectReadOnly));
+
+            // Simulate crash AFTER RollbackIntentSha256 was persisted and base bytes restored,
+            // BEFORE RolledBack state was persisted.
+            committed.RollbackIntentSha256 = baseSha;
+            committed.LastDurableStep = "StartupRollbackIntent";
+            store.Write(committed);
+
+            var gate = new SlotWriteProtectionGate();
+            gate.Protect("slot-rb", SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous, "prior-interrupted");
+            SlotTransactionRecoveryResult resumed = new SlotTransactionRecovery(_storage, gate)
+                .Recover("slot-rb", livePath, ValidateDocument);
+            Assert.That(resumed.Success, Is.True, resumed.Error);
+            Assert.That(resumed.Decision.Action, Is.EqualTo(SlotRecoveryAction.RestoreRollback));
+            Assert.That(store.Read().State, Is.EqualTo(SlotTransactionState.RolledBack));
+            Assert.That(gate.IsWriteAllowed("slot-rb"), Is.True);
+            CollectionAssert.AreEqual(baseBytes, File.ReadAllBytes(livePath));
+
+            SlotTransactionRecoveryResult reopen = new SlotTransactionRecovery(_storage, gate)
+                .Recover("slot-rb", livePath, ValidateDocument);
+            Assert.That(reopen.Success, Is.True, reopen.Error);
+            Assert.That(reopen.Decision.Action, Is.EqualTo(SlotRecoveryAction.AcceptLive));
+        }
+
+        [Test]
+        public void RecoveryResolver_MatchesCompletedChecksSchemaAndUnjournaledArtifacts_AndAllowsForwardSchemaSupersede()
+        {
+            string baseSha = new string('1', 64);
+            string candSha = new string('2', 64);
+            string liveSha = new string('3', 64);
+            var cleanedJournal = new SlotTransactionJournal
+            {
+                JournalSchemaVersion = 1,
+                SlotId = "slot-sym",
+                TransactionId = "tx-10",
+                SlotTransactionSequence = 10,
+                State = SlotTransactionState.Cleaned,
+                BaseLiveSha256 = baseSha,
+                CandidateSha256 = candSha,
+                TargetSaveSchemaVersion = 4
+            };
+            var sameMarker = new SlotTransactionMarker
+            {
+                MarkerSchemaVersion = 1,
+                SlotId = "slot-sym",
+                TransactionId = "tx-10",
+                SlotTransactionSequence = 10,
+                BaseLiveSha256 = baseSha,
+                SaveSchemaVersion = 4
+            };
+
+            // Same-tx marker with unjournaled artifacts must fail closed.
+            SlotRecoveryDecision withUnjournaled = SlotTransactionRecoveryResolver.Resolve(new SlotRecoveryEvidence
+            {
+                Journal = cleanedJournal,
+                HasUnjournaledArtifacts = true,
+                LiveSha256 = liveSha,
+                LiveValid = true,
+                LiveTransactionMarker = sameMarker
+            });
+            Assert.That(withUnjournaled.Action, Is.EqualTo(SlotRecoveryAction.ProtectReadOnly));
+
+            // Same-tx marker with unsupported schema must fail closed.
+            SlotRecoveryDecision unsupportedSame = SlotTransactionRecoveryResolver.Resolve(
+                new SlotRecoveryEvidence
+                {
+                    Journal = cleanedJournal,
+                    LiveSha256 = liveSha,
+                    LiveValid = true,
+                    LiveTransactionMarker = sameMarker
+                },
+                new SlotRecoveryOptions { IsSchemaVersionSupported = v => v == 5 });
+            Assert.That(unsupportedSame.Action, Is.EqualTo(SlotRecoveryAction.ProtectReadOnly));
+
+            // Forward schema upgrade (v4 Cleaned journal superseded by supported v5 marker) retires cleanly.
+            var upgradedMarker = new SlotTransactionMarker
+            {
+                MarkerSchemaVersion = 1,
+                SlotId = "slot-sym",
+                TransactionId = "tx-11",
+                SlotTransactionSequence = 11,
+                BaseLiveSha256 = candSha,
+                SaveSchemaVersion = 5
+            };
+            SlotRecoveryDecision forwardUpgraded = SlotTransactionRecoveryResolver.Resolve(
+                new SlotRecoveryEvidence
+                {
+                    Journal = cleanedJournal,
+                    LiveSha256 = liveSha,
+                    LiveValid = true,
+                    LiveTransactionMarker = upgradedMarker
+                },
+                new SlotRecoveryOptions { IsSchemaVersionSupported = v => v >= 1 && v <= 5 });
+            Assert.That(forwardUpgraded.Action, Is.EqualTo(SlotRecoveryAction.RetireCompletedEvidence));
+        }
+
+        [Test]
+        public void RecoveryResolver_MatchesUpperCaseSha256Digests()
+        {
+            string lowerBase = new string('a', 64);
+            string upperBase = new string('A', 64);
+            string lowerCand = new string('b', 64);
+            string upperCand = new string('B', 64);
+
+            SlotRecoveryDecision decision = SlotTransactionRecoveryResolver.Resolve(new SlotRecoveryEvidence
+            {
+                Journal = new SlotTransactionJournal
+                {
+                    JournalSchemaVersion = 1,
+                    SlotId = "slot-case",
+                    TransactionId = "tx-case",
+                    SlotTransactionSequence = 1,
+                    State = SlotTransactionState.Publishing,
+                    BaseLiveSha256 = upperBase,
+                    CandidateSha256 = upperCand,
+                    RollbackSha256 = lowerBase,
+                    TargetSaveSchemaVersion = 1
+                },
+                LiveSha256 = lowerCand,
+                LiveValid = true
+            });
+            Assert.That(decision.Action, Is.EqualTo(SlotRecoveryAction.FinalizePublishedLive));
+        }
+
+        [Test]
+        public void JournalStore_RejectsAbortedToRolledBackAndInPlaceEvidenceMutation()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-immut.sav");
+            var store = new SlotTransactionJournalStore(livePath, _storage);
+            var tx = new SlotTransactionJournal
+            {
+                SlotId = "slot-immut",
+                TransactionId = "tx-immut",
+                SlotTransactionSequence = 1,
+                State = SlotTransactionState.Prepared,
+                BaseLiveSha256 = new string('a', 64),
+                TargetSaveSchemaVersion = 2
+            };
+            store.Write(tx);
+
+            var mutatedBase = tx.Copy();
+            mutatedBase.BaseLiveSha256 = new string('9', 64);
+            Assert.Throws<InvalidOperationException>(() => store.Write(mutatedBase));
+
+            tx.State = SlotTransactionState.Aborted;
+            store.Write(tx);
+
+            var illegalRollback = tx.Copy();
+            illegalRollback.State = SlotTransactionState.RolledBack;
+            Assert.Throws<InvalidOperationException>(() => store.Write(illegalRollback));
+        }
+
+        [Test]
+        public void Coordinator_PostCommitCleanedFailure_DoesNotRollbackCommittedLive()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-post-commit.sav");
+            var failingStorage = new FailCleanedWriteStorage(_storage);
+            var coordinator = new SlotTransactionCoordinator(failingStorage);
+
+            SlotTransactionResult result = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-post-commit",
+                LivePath = livePath,
+                WriteCandidate = (path, marker) => WriteDocument(path, "must-stay-committed", marker),
+                ValidateSlot = ValidateDocument
+            });
+
+            Assert.That(failingStorage.InjectedFailure, Is.True);
+            Assert.That(result.Success, Is.True, result.Error);
+            Assert.That(result.Status, Is.EqualTo(SlotTransactionStatus.Committed));
+            Assert.That(result.Journal.State, Is.EqualTo(SlotTransactionState.Committed));
+            Assert.That(File.Exists(livePath), Is.True);
+            Assert.That(ReadDocument(livePath).Payload, Is.EqualTo("must-stay-committed"));
+            Assert.That(new SlotTransactionJournalStore(livePath, _storage).Read().State, Is.EqualTo(SlotTransactionState.Committed));
+        }
+
+        [Test]
+        public void Coordinator_BeforePublishExternalLiveOrHardProtection_NeverDeletesForeignLiveOrClearsNewProtection()
+        {
+            // Case 1: Missing base, external actor writes live during BeforePublish.
+            string livePath = Path.Combine(_temporaryRoot, "slot-foreign.sav");
+            var gate = new SlotWriteProtectionGate();
+            var coordinator = new SlotTransactionCoordinator(_storage, gate);
+            byte[] foreignBytes = null;
+
+            SlotTransactionResult foreignResult = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-foreign",
+                LivePath = livePath,
+                WriteCandidate = (path, marker) => WriteDocument(path, "our-candidate", marker),
+                ValidateSlot = ValidateDocument,
+                BeforePublish = _ =>
+                {
+                    WriteDocument(livePath, "foreign-writer-v1", null);
+                    foreignBytes = File.ReadAllBytes(livePath);
+                }
+            });
+
+            Assert.That(foreignResult.Success, Is.False);
+            Assert.That(foreignResult.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            CollectionAssert.AreEqual(foreignBytes, File.ReadAllBytes(livePath));
+
+            // Case 2: Hard protection raised during AfterPrepared blocks publish and is NOT cleared.
+            string protectedLive = Path.Combine(_temporaryRoot, "slot-hard-prot.sav");
+            var hardGate = new SlotWriteProtectionGate();
+            var hardCoord = new SlotTransactionCoordinator(_storage, hardGate);
+
+            SlotTransactionResult blockedResult = hardCoord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-hard-prot",
+                LivePath = protectedLive,
+                AllowProtectedSlotWrite = true,
+                WriteCandidate = (path, marker) => WriteDocument(path, "should-not-publish", marker),
+                ValidateSlot = ValidateDocument,
+                AfterPrepared = _ => hardGate.Protect(
+                    "slot-hard-prot",
+                    SlotWriteBlockReason.ReadOnlyUnknownSchema,
+                    "future-schema-detected")
+            });
+
+            Assert.That(blockedResult.Success, Is.False);
+            Assert.That(blockedResult.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(File.Exists(protectedLive), Is.False);
+            Assert.That(hardGate.TryGetProtection("slot-hard-prot", out SlotWriteProtection active), Is.True);
+            Assert.That(active.Reason, Is.EqualTo(SlotWriteBlockReason.ReadOnlyUnknownSchema));
+        }
+
+        [Test]
+        public void Coordinator_MaxSequenceOverflow_ReturnsFailedWithoutWrapping()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-overflow.sav");
+            var coordinator = new SlotTransactionCoordinator(_storage);
+            SlotTransactionResult result = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-overflow",
+                LivePath = livePath,
+                MinimumTransactionSequence = long.MaxValue,
+                WriteCandidate = (path, marker) => WriteDocument(path, "never", marker),
+                ValidateSlot = ValidateDocument
+            });
+
+            Assert.That(result.Success, Is.False);
+            Assert.That(result.Status, Is.EqualTo(SlotTransactionStatus.Failed));
+        }
+
+        [Test]
+        public void Recovery_NoJournal_DoesNotClearUnrelatedIntegrityProtection()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-keep-guard.sav");
+            WriteDocument(livePath, "valid-base", null);
+            var gate = new SlotWriteProtectionGate();
+            gate.Protect("slot-keep-guard", SlotWriteBlockReason.ReadOnlyIntegrityFailure, "unrelated-integrity-guard");
+
+            SlotTransactionRecoveryResult recovered = new SlotTransactionRecovery(_storage, gate)
+                .Recover("slot-keep-guard", livePath, ValidateDocument);
+            Assert.That(recovered.Success, Is.True);
+            Assert.That(gate.TryGetProtection("slot-keep-guard", out SlotWriteProtection remaining), Is.True);
+            Assert.That(remaining.Reason, Is.EqualTo(SlotWriteBlockReason.ReadOnlyIntegrityFailure));
+        }
+
+        private sealed class FailCleanedWriteStorage : ISlotTransactionStorage
+        {
+            private readonly ISlotTransactionStorage _inner;
+            public bool InjectedFailure { get; private set; }
+
+            public FailCleanedWriteStorage(ISlotTransactionStorage inner)
+            {
+                _inner = inner;
+            }
+
+            public SlotStorageCapabilities Capabilities => _inner.Capabilities;
+            public void CreateCandidateFromLive(string livePath, string candidatePath) => _inner.CreateCandidateFromLive(livePath, candidatePath);
+            public SlotStorageOperationResult PersistFile(string path) => _inner.PersistFile(path);
+            public SlotStorageOperationResult PersistDirectoryIfSupported(string directoryPath) => _inner.PersistDirectoryIfSupported(directoryPath);
+            public string CreateVerifiedRollback(string livePath, string rollbackPath) => _inner.CreateVerifiedRollback(livePath, rollbackPath);
+            public void ReplaceLiveWithBackup(string candidatePath, string livePath, string rollbackPath) => _inner.ReplaceLiveWithBackup(candidatePath, livePath, rollbackPath);
+            public bool RestoreVerifiedRollback(string rollbackPath, string livePath, string expectedSha256) => _inner.RestoreVerifiedRollback(rollbackPath, livePath, expectedSha256);
+            public string ComputeSha256(string path) => _inner.ComputeSha256(path);
+            public string Quarantine(string path, string reason) => _inner.Quarantine(path, reason);
+            public IReadOnlyList<string> EnumerateTransactionArtifacts(string livePath) => _inner.EnumerateTransactionArtifacts(livePath);
+            public bool FileExists(string path) => _inner.FileExists(path);
+            public void DeleteFile(string path) => _inner.DeleteFile(path);
+
+            public Stream OpenReadback(string path)
+            {
+                if (!InjectedFailure &&
+                    path != null &&
+                    path.EndsWith(SlotTransactionPaths.JournalSuffix, StringComparison.OrdinalIgnoreCase) &&
+                    _inner.FileExists(path))
+                {
+                    string json = File.ReadAllText(SlotTransactionPaths.ToFileAccessPath(path), Encoding.UTF8);
+                    var journal = JsonUtility.FromJson<SlotTransactionJournal>(json);
+                    if (journal != null && journal.State == SlotTransactionState.Committed)
+                    {
+                        InjectedFailure = true;
+                        throw new IOException("Injected post-commit Cleaned journal read fault.");
+                    }
+                }
+                return _inner.OpenReadback(path);
+            }
+        }
+
         private static void WriteJournalUpToPublishing(
             SlotTransactionJournalStore store,
             string slotId,
@@ -845,6 +1228,18 @@ namespace ZeroEngine.Persistence.Tests
             {
                 return null;
             }
+        }
+
+        [Test]
+        public void SlotTransactionPaths_PosixBoundedHelpers_ReturnExpectedTokensAndPaths()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "Slot_1.es3");
+            Assert.That(SlotTransactionPaths.PosixRollbackSlotToken(2), Is.EqualTo("slot0"));
+            Assert.That(SlotTransactionPaths.PosixRollbackSlotToken(3), Is.EqualTo("slot1"));
+            Assert.That(SlotTransactionPaths.IsBoundedPosixRollbackPath(SlotTransactionPaths.Rollback(livePath, "slot0")), Is.True);
+            Assert.That(SlotTransactionPaths.IsBoundedPosixRollbackPath(SlotTransactionPaths.Rollback(livePath, "slot1")), Is.True);
+            Assert.That(SlotTransactionPaths.IsBoundedPosixRollbackPath(SlotTransactionPaths.Rollback(livePath, "tx-1")), Is.False);
+            Assert.That(SlotTransactionPaths.PosixRetiredCandidate(livePath), Is.EqualTo(livePath + ".retired-candidate.tmp"));
         }
 
         private static SlotTransactionMarker ReadLiveMarker(string path)
