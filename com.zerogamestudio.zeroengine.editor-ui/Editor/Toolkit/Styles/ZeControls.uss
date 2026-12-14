@@ -1,0 +1,898 @@
+/* ============================================================================
+ * ZeroEngine Editor UI 2.0 — Commercial-Grade Controls (WCAG AA + Focus Rings)
+ * ========================================================================== */
+
+/* --- Buttons --- */
+.ze-root .ze-btn {
+    min-height: var(--ze-btn-height);
+    padding: 4px 11px;
+    margin: 0 3px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: var(--ze-border-strong);
+    background-color: var(--ze-bg-surface);
+    color: var(--ze-text-primary);
+    font-size: var(--ze-font-md);
+    -unity-text-align: middle-center;
+    transition-property: background-color, border-color;
+    transition-duration: 0.1s;
+}
+
+.ze-root .ze-btn:hover {
+    background-color: var(--ze-bg-hover);
+    border-color: var(--ze-accent-text);
+}
+
+.ze-root .ze-btn:active {
+    background-color: var(--ze-bg-active);
+}
+
+.ze-root .ze-btn:focus {
+    border-color: var(--ze-focus-ring);
+    border-width: 2px;
+    padding: 3px 10px;
+}
+
+.ze-root .ze-btn:disabled {
+    opacity: 0.45;
+}
+
+.ze-root .ze-btn--primary {
+    background-color: var(--ze-accent);
+    border-color: var(--ze-accent);
+    color: var(--ze-text-on-accent);
+    -unity-font-style: bold;
+}
+
+.ze-root .ze-btn--primary:hover {
+    background-color: var(--ze-accent-hover);
+    border-color: var(--ze-accent-hover);
+}
+
+.ze-root .ze-btn--primary:active {
+    background-color: var(--ze-accent-pressed);
+}
+
+.ze-root .ze-btn--primary:focus {
+    border-color: var(--ze-focus-ring);
+    border-width: 2px;
+    padding: 3px 10px;
+}
+
+.ze-root .ze-btn--tonal {
+    background-color: var(--ze-accent-soft);
+    border-color: var(--ze-accent);
+    color: var(--ze-accent-text);
+    -unity-font-style: bold;
+}
+
+.ze-root .ze-btn--tonal:hover {
+    background-color: var(--ze-accent);
+    color: var(--ze-text-on-accent);
+}
+
+.ze-root .ze-btn--danger {
+    background-color: var(--ze-danger-soft);
+    border-color: var(--ze-danger);
+    color: var(--ze-danger);
+    -unity-font-style: bold;
+}
+
+.ze-root .ze-btn--danger:hover {
+    background-color: var(--ze-danger);
+    color: var(--ze-text-on-accent);
+}
+
+.ze-root .ze-btn--ghost {
+    background-color: transparent;
+    border-color: transparent;
+    color: var(--ze-text-secondary);
+}
+
+.ze-root .ze-btn--ghost:hover {
+    background-color: var(--ze-bg-hover);
+    border-color: transparent;
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-btn--sm {
+    min-height: 22px;
+    padding: 2px 8px;
+    font-size: var(--ze-font-sm);
+    border-radius: var(--ze-radius-sm);
+}
+
+.ze-root .ze-btn--sm:focus {
+    padding: 1px 7px;
+}
+
+/* --- Badges & Filter Chips --- */
+.ze-root .ze-badge {
+    padding: 2px 7px;
+    border-radius: var(--ze-radius-pill);
+    font-size: var(--ze-font-xs);
+    -unity-font-style: bold;
+    background-color: var(--ze-bg-inset);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    color: var(--ze-text-secondary);
+    flex-shrink: 0;
+}
+
+.ze-root .ze-badge--accent {
+    background-color: var(--ze-accent-soft);
+    border-color: transparent;
+    color: var(--ze-accent-text);
+}
+
+.ze-root .ze-badge--info {
+    background-color: var(--ze-info-soft);
+    border-color: transparent;
+    color: var(--ze-info);
+}
+
+.ze-root .ze-badge--success {
+    background-color: var(--ze-success-soft);
+    border-color: transparent;
+    color: var(--ze-success);
+}
+
+.ze-root .ze-badge--warning {
+    background-color: var(--ze-warning-soft);
+    border-color: transparent;
+    color: var(--ze-warning);
+}
+
+.ze-root .ze-badge--danger {
+    background-color: var(--ze-danger-soft);
+    border-color: transparent;
+    color: var(--ze-danger);
+}
+
+.ze-root .ze-chip {
+    min-height: 22px;
+    padding: 2px 9px;
+    margin: 2px 4px 2px 0;
+    border-radius: var(--ze-radius-pill);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    background-color: var(--ze-bg-surface);
+    color: var(--ze-text-secondary);
+    font-size: var(--ze-font-sm);
+    transition-property: background-color, border-color, color;
+    transition-duration: 0.1s;
+}
+
+.ze-root .ze-chip:hover {
+    background-color: var(--ze-bg-hover);
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-chip:focus {
+    border-color: var(--ze-focus-ring);
+}
+
+.ze-root .ze-chip--active {
+    background-color: var(--ze-accent-soft);
+    border-color: var(--ze-accent);
+    color: var(--ze-accent-text);
+    -unity-font-style: bold;
+}
+
+/* --- Search Bar --- */
+.ze-root .ze-search {
+    flex-direction: column;
+    flex-grow: 1;
+    min-width: 0;
+}
+
+.ze-root .ze-search__bar {
+    flex-direction: row;
+    align-items: center;
+    min-height: var(--ze-row-height);
+    padding: 2px 6px 2px 8px;
+    background-color: var(--ze-bg-inset);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    border-radius: 5px;
+    transition-property: border-color;
+    transition-duration: 0.1s;
+}
+
+.ze-root .ze-search__bar--focused {
+    border-color: var(--ze-focus-ring);
+}
+
+.ze-root .ze-search__icon {
+    width: 14px;
+    height: 14px;
+    margin-right: 6px;
+    flex-shrink: 0;
+    color: var(--ze-text-muted);
+}
+
+.ze-root .ze-search__input {
+    flex-grow: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.ze-root .ze-search__input .unity-text-field__input,
+.ze-root .ze-search__input .unity-base-text-field__input {
+    background-color: transparent;
+    border-width: 0;
+    padding: 2px 0;
+    margin: 0;
+    color: var(--ze-text-primary);
+    font-size: var(--ze-font-md);
+}
+
+.ze-root .ze-search__placeholder {
+    position: absolute;
+    left: 28px;
+    top: 0;
+    bottom: 0;
+    -unity-text-align: middle-left;
+    color: var(--ze-text-muted);
+    font-size: var(--ze-font-md);
+}
+
+.ze-root .ze-search__count {
+    margin-left: 6px;
+    font-size: var(--ze-font-xs);
+    color: var(--ze-text-muted);
+    flex-shrink: 0;
+}
+
+.ze-root .ze-search__clear {
+    width: 20px;
+    height: 20px;
+    margin: 0 0 0 4px;
+    padding: 0;
+    border-width: 0;
+    border-radius: var(--ze-radius-sm);
+    background-color: transparent;
+    color: var(--ze-text-secondary);
+    align-items: center;
+    justify-content: center;
+}
+
+.ze-root .ze-search__clear:hover {
+    background-color: var(--ze-bg-hover);
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-search__chips {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+
+/* --- Field Row Base (Container-scoped stacking via .ze-field--stacked) --- */
+.ze-root .ze-field {
+    flex-direction: row;
+    align-items: center;
+    min-height: var(--ze-row-height);
+    margin-bottom: 6px;
+    min-width: 0;
+}
+
+.ze-root .ze-field__label {
+    width: 118px;
+    min-width: 76px;
+    flex-shrink: 0;
+    margin-right: 10px;
+    font-size: var(--ze-font-md);
+    color: var(--ze-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ze-root .ze-field__control {
+    flex-grow: 1;
+    min-width: 0;
+    flex-direction: row;
+    align-items: center;
+}
+
+.ze-root .ze-field.ze-field--stacked {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.ze-root .ze-field.ze-field--stacked > .ze-field__label {
+    width: auto;
+    margin-right: 0;
+    margin-bottom: 4px;
+}
+
+/* --- Segmented Control --- */
+.ze-root .ze-segmented {
+    flex-direction: row;
+    align-items: center;
+    flex-grow: 1;
+    min-width: 0;
+    padding: 2px;
+    background-color: var(--ze-bg-inset);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    border-radius: var(--ze-radius-md);
+}
+
+.ze-root .ze-segmented__item {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+    min-height: 22px;
+    margin: 0 1px;
+    padding: 2px 8px;
+    border-width: 1px;
+    border-color: transparent;
+    border-radius: var(--ze-radius-sm);
+    background-color: transparent;
+    color: var(--ze-text-secondary);
+    font-size: var(--ze-font-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition-property: background-color, color, border-color;
+    transition-duration: 0.1s;
+}
+
+.ze-root .ze-segmented__item:hover {
+    background-color: var(--ze-bg-hover);
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-segmented__item:focus {
+    border-color: var(--ze-focus-ring);
+}
+
+.ze-root .ze-segmented__item--active {
+    background-color: var(--ze-accent);
+    color: var(--ze-text-on-accent);
+    -unity-font-style: bold;
+}
+
+.ze-root .ze-segmented__item--active:hover {
+    background-color: var(--ze-accent-hover);
+    color: var(--ze-text-on-accent);
+}
+
+.ze-root .ze-segmented__dropdown {
+    flex-grow: 1;
+    min-width: 0;
+    margin: 0;
+}
+
+/* --- Meter Slider & Range Slider --- */
+.ze-root .ze-slider-track {
+    flex-grow: 1;
+    min-width: 56px;
+    height: 22px;
+    margin-right: 8px;
+    justify-content: center;
+    border-width: 1px;
+    border-color: transparent;
+    border-radius: var(--ze-radius-sm);
+}
+
+.ze-root .ze-slider-track:focus {
+    border-color: var(--ze-focus-ring);
+}
+
+.ze-root .ze-slider-numeric {
+    width: 58px;
+    flex-shrink: 0;
+    margin: 0;
+}
+
+.ze-root .ze-slider-numeric .unity-base-text-field__input,
+.ze-root .ze-slider-numeric .unity-text-field__input {
+    min-height: 22px;
+    padding: 2px 5px;
+    background-color: var(--ze-bg-inset);
+    border-color: var(--ze-border-subtle);
+    border-radius: var(--ze-radius-sm);
+    color: var(--ze-text-primary);
+    -unity-text-align: middle-right;
+    font-size: var(--ze-font-sm);
+}
+
+.ze-root .ze-slider-sep {
+    margin: 0 4px;
+    color: var(--ze-text-muted);
+    flex-shrink: 0;
+}
+
+.ze-root .ze-slider-unit {
+    margin-left: 5px;
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-muted);
+    flex-shrink: 0;
+}
+
+/* --- 2D Coordinate Pad --- */
+.ze-root .ze-pad2d {
+    flex-direction: column;
+    padding: 9px 10px;
+    background-color: var(--ze-bg-inset);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    border-radius: var(--ze-radius-md);
+    margin-bottom: 8px;
+    min-width: 0;
+}
+
+.ze-root .ze-pad2d__header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+}
+
+.ze-root .ze-pad2d__title {
+    font-size: var(--ze-font-md);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    margin-right: 8px;
+}
+
+.ze-root .ze-pad2d__coords {
+    flex-direction: row;
+    align-items: center;
+}
+
+.ze-root .ze-pad2d__axis-label {
+    font-size: var(--ze-font-xs);
+    -unity-font-style: bold;
+    color: var(--ze-text-muted);
+    margin: 0 4px 0 6px;
+}
+
+.ze-root .ze-pad2d__canvas {
+    height: 152px;
+    background-color: var(--ze-bg-base);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    border-radius: 5px;
+    overflow: hidden;
+}
+
+.ze-root .ze-pad2d__canvas:focus {
+    border-color: var(--ze-focus-ring);
+    border-width: 2px;
+}
+
+.ze-root .ze-pad2d__footer {
+    flex-direction: row;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    margin-top: 6px;
+    font-size: var(--ze-font-xs);
+    color: var(--ze-text-muted);
+}
+
+/* --- Diff Comparison Card (Container-scoped stacking via .ze-diff--stacked) --- */
+.ze-root .ze-diff {
+    background-color: var(--ze-bg-surface);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    border-radius: var(--ze-radius-lg);
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.ze-root .ze-diff__header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.ze-root .ze-diff__meta {
+    flex-grow: 1;
+    min-width: 0;
+    flex-direction: column;
+}
+
+.ze-root .ze-diff__title-row {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.ze-root .ze-diff__field {
+    font-size: var(--ze-font-md);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    margin-right: 6px;
+}
+
+.ze-root .ze-diff__context {
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-muted);
+    margin-top: 2px;
+    white-space: normal;
+}
+
+.ze-root .ze-diff__values {
+    flex-direction: row;
+    align-items: stretch;
+}
+
+.ze-root .ze-diff__cell {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background-color: var(--ze-bg-inset);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+}
+
+.ze-root .ze-diff__cell--proposed {
+    margin-left: 8px;
+    background-color: var(--ze-accent-soft);
+    border-color: var(--ze-accent);
+    border-left-width: 3px;
+}
+
+.ze-root .ze-diff__cell-label {
+    font-size: var(--ze-font-xs);
+    -unity-font-style: bold;
+    color: var(--ze-text-muted);
+    margin-bottom: 3px;
+}
+
+.ze-root .ze-diff__cell--proposed .ze-diff__cell-label {
+    color: var(--ze-accent-text);
+}
+
+.ze-root .ze-diff__cell-value {
+    font-size: var(--ze-font-lg);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    white-space: normal;
+}
+
+.ze-root .ze-diff__cell-value--text {
+    font-size: var(--ze-font-md);
+    -unity-font-style: normal;
+    color: var(--ze-text-primary);
+    white-space: normal;
+}
+
+.ze-root .ze-diff__cell--proposed .ze-diff__cell-value {
+    color: var(--ze-accent-text);
+}
+
+.ze-root .ze-diff__cell--proposed .ze-diff__cell-value--text {
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-diff__long-field {
+    margin-top: 4px;
+    max-height: 110px;
+}
+
+.ze-root .ze-diff.ze-diff--stacked .ze-diff__values {
+    flex-direction: column;
+}
+
+.ze-root .ze-diff.ze-diff--stacked .ze-diff__cell {
+    flex-basis: auto;
+}
+
+.ze-root .ze-diff.ze-diff--stacked .ze-diff__cell--proposed {
+    margin-left: 0;
+    margin-top: 6px;
+}
+
+/* --- Virtual Table --- */
+.ze-root .ze-table {
+    flex-grow: 1;
+    min-height: 120px;
+    background-color: var(--ze-bg-surface);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    border-radius: var(--ze-radius-md);
+    overflow: hidden;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.ze-root .ze-table__header {
+    flex-direction: row;
+    align-items: center;
+    height: 28px;
+    flex-shrink: 0;
+    background-color: var(--ze-bg-chrome);
+    border-bottom-width: 1px;
+    border-bottom-color: var(--ze-border-subtle);
+    padding: 0 6px;
+}
+
+.ze-root .ze-table__col-btn {
+    flex-direction: row;
+    align-items: center;
+    height: 24px;
+    padding: 0 6px;
+    margin: 0;
+    border-width: 1px;
+    border-color: transparent;
+    border-radius: var(--ze-radius-sm);
+    background-color: transparent;
+    color: var(--ze-text-secondary);
+    font-size: var(--ze-font-sm);
+    -unity-font-style: bold;
+    -unity-text-align: middle-left;
+    overflow: hidden;
+}
+
+.ze-root .ze-table__col-btn:hover {
+    background-color: var(--ze-bg-hover);
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-table__col-btn:focus {
+    border-color: var(--ze-focus-ring);
+}
+
+.ze-root .ze-table__col-btn--sorted {
+    color: var(--ze-accent-text);
+}
+
+.ze-root .ze-table__list {
+    flex-grow: 1;
+    min-height: 0;
+}
+
+.ze-root .ze-table__row {
+    flex-direction: row;
+    align-items: center;
+    height: 100%;
+    padding: 0 6px;
+    border-bottom-width: 1px;
+    border-bottom-color: rgba(128, 128, 128, 0.09);
+}
+
+.ze-root .ze-table__row--alt {
+    background-color: var(--ze-bg-row-alt);
+}
+
+.ze-root .ze-table__cell {
+    padding: 0 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--ze-font-md);
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-table__cell--right {
+    -unity-text-align: middle-right;
+}
+
+.ze-root .ze-table__cell--muted {
+    color: var(--ze-text-secondary);
+}
+
+/* --- Type Picker Popup --- */
+.ze-root .ze-picker {
+    flex-grow: 1;
+    flex-direction: column;
+    background-color: var(--ze-bg-surface);
+    border-width: 1px;
+    border-color: var(--ze-border-strong);
+    border-radius: var(--ze-radius-md);
+    overflow: hidden;
+}
+
+.ze-root .ze-picker__top {
+    padding: 8px 8px 6px 8px;
+    background-color: var(--ze-bg-chrome);
+    border-bottom-width: 1px;
+    border-bottom-color: var(--ze-border-subtle);
+}
+
+.ze-root .ze-picker__list {
+    flex-grow: 1;
+    min-height: 0;
+    padding: 4px;
+}
+
+.ze-root .ze-picker__row {
+    flex-direction: row;
+    align-items: center;
+    padding: 5px 8px;
+    border-radius: 5px;
+    height: 100%;
+}
+
+.ze-root .ze-picker__row:hover {
+    background-color: var(--ze-bg-hover);
+}
+
+.ze-root .ze-picker__row--selected {
+    background-color: var(--ze-accent-soft);
+}
+
+.ze-root .ze-picker__copy {
+    flex-grow: 1;
+    min-width: 0;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.ze-root .ze-picker__primary {
+    font-size: var(--ze-font-md);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ze-root .ze-picker__secondary {
+    font-size: var(--ze-font-xs);
+    color: var(--ze-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ze-root .ze-picker__footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 10px;
+    background-color: var(--ze-bg-chrome);
+    border-top-width: 1px;
+    border-top-color: var(--ze-border-subtle);
+    font-size: var(--ze-font-xs);
+    color: var(--ze-text-muted);
+}
+
+/* --- Notice Banner (Zero horizontal overflow at narrow widths) --- */
+.ze-root .ze-banner {
+    flex-direction: row;
+    align-items: flex-start;
+    padding: 9px 11px;
+    margin-bottom: 8px;
+    border-radius: var(--ze-radius-md);
+    border-width: 1px;
+    border-left-width: 3px;
+    border-color: var(--ze-border-subtle);
+    background-color: var(--ze-bg-surface);
+    min-width: 0;
+}
+
+.ze-root .ze-banner--info {
+    border-left-color: var(--ze-info);
+    background-color: var(--ze-info-soft);
+    border-color: transparent;
+    border-left-width: 3px;
+}
+
+.ze-root .ze-banner--success {
+    border-left-color: var(--ze-success);
+    background-color: var(--ze-success-soft);
+    border-color: transparent;
+    border-left-width: 3px;
+}
+
+.ze-root .ze-banner--warning {
+    border-left-color: var(--ze-warning);
+    background-color: var(--ze-warning-soft);
+    border-color: transparent;
+    border-left-width: 3px;
+}
+
+.ze-root .ze-banner--danger {
+    border-left-color: var(--ze-danger);
+    background-color: var(--ze-danger-soft);
+    border-color: transparent;
+    border-left-width: 3px;
+}
+
+.ze-root .ze-banner__icon {
+    width: 16px;
+    height: 16px;
+    margin-right: 8px;
+    margin-top: 1px;
+    flex-shrink: 0;
+}
+
+.ze-root .ze-banner--info .ze-banner__icon { color: var(--ze-info); }
+.ze-root .ze-banner--success .ze-banner__icon { color: var(--ze-success); }
+.ze-root .ze-banner--warning .ze-banner__icon { color: var(--ze-warning); }
+.ze-root .ze-banner--danger .ze-banner__icon { color: var(--ze-danger); }
+
+.ze-root .ze-banner__body {
+    flex-grow: 1;
+    min-width: 0;
+    flex-direction: column;
+}
+
+.ze-root .ze-banner__title {
+    font-size: var(--ze-font-md);
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    white-space: normal;
+}
+
+.ze-root .ze-banner__message {
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-secondary);
+    margin-top: 2px;
+    white-space: normal;
+}
+
+.ze-root .ze-banner__actions {
+    flex-direction: row;
+    align-items: center;
+    margin-left: 8px;
+    flex-shrink: 0;
+}
+
+.ze-root .ze-banner.ze-banner--stacked {
+    flex-wrap: wrap;
+}
+
+.ze-root .ze-banner.ze-banner--stacked .ze-banner__actions {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-left: 24px;
+    margin-top: 6px;
+    justify-content: flex-start;
+}
+
+/* --- Empty State --- */
+.ze-root .ze-empty {
+    align-items: center;
+    justify-content: center;
+    padding: 26px 18px;
+    border-radius: var(--ze-radius-lg);
+    border-width: 1px;
+    border-color: var(--ze-border-subtle);
+    background-color: var(--ze-bg-surface);
+    min-width: 0;
+}
+
+.ze-root .ze-empty__icon-wrap {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background-color: var(--ze-accent-soft);
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 10px;
+    color: var(--ze-accent-text);
+}
+
+.ze-root .ze-empty__title {
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: var(--ze-text-primary);
+    -unity-text-align: middle-center;
+}
+
+.ze-root .ze-empty__message {
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-secondary);
+    -unity-text-align: middle-center;
+    white-space: normal;
+    max-width: 340px;
+    margin-top: 4px;
+}
+
+.ze-root .ze-empty__action {
+    margin-top: 12px;
+}
