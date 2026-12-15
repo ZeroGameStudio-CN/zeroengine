@@ -34,7 +34,7 @@ namespace ZeroEngine.Inspector
         {
             InspectorTone.Amber => ConfigFormPalette.WindowInk,
             InspectorTone.Cyan => ConfigFormPalette.AudioInk,
-            InspectorTone.Violet => EditorGUIUtility.isProSkin ? new Color32(184,159,238,255) : new Color32(111,74,163,255),
+            InspectorTone.Violet => EditorGUIUtility.isProSkin ? new Color32(172, 160, 190, 255) : new Color32(108, 92, 134, 255),
             _ => ConfigFormPalette.Accent
         };
     }

@@ -1,5 +1,6 @@
 /* ============================================================================
- * ZeroEngine Editor UI 2.0 — Design Tokens (Dark & Light, WCAG AA Calibrated)
+ * ZeroEngine Editor UI 2.0 — Precision Studio · Morandi Design Tokens
+ * Dark & Light WCAG AA calibrated (>= 4.5:1 text, >= 3.0:1 UI control bounds).
  * Scope: strictly local to .ze-root so Unity built-in windows stay untouched.
  * Single-source parity with ZeTheme.GetPalette(isDark) for Painter2D controls.
  * ========================================================================== */
@@ -12,69 +13,69 @@
     --ze-space-lg: 16px;
 
     --ze-radius-sm: 4px;
-    --ze-radius-md: 6px;
-    --ze-radius-lg: 8px;
+    --ze-radius-md: 4px;
+    --ze-radius-lg: 6px;
     --ze-radius-pill: 999px;
 
     --ze-font-xs: 10px;
     --ze-font-sm: 11px;
     --ze-font-md: 12px;
-    --ze-font-lg: 14px;
+    --ze-font-lg: 13px;
     --ze-font-title: 15px;
 
     --ze-row-height: 28px;
     --ze-btn-height: 26px;
 
-    /* Elevation hierarchy (Dark default) */
-    --ze-bg-base: rgb(36, 38, 42);
-    --ze-bg-chrome: rgb(44, 46, 52);
-    --ze-bg-surface: rgb(48, 50, 56);
-    --ze-bg-hover: rgb(58, 62, 70);
-    --ze-bg-active: rgb(68, 72, 82);
-    --ze-bg-inset: rgb(28, 30, 34);
-    --ze-bg-row-alt: rgba(255, 255, 255, 0.028);
+    /* Morandi Mineral Elevation Hierarchy (Dark default) */
+    --ze-bg-base: rgb(25, 26, 29);          /* #191A1D Smoked Charcoal */
+    --ze-bg-chrome: rgb(32, 34, 38);        /* #202226 Mineral Slate */
+    --ze-bg-surface: rgb(38, 40, 45);       /* #26282D Muted Pewter */
+    --ze-bg-hover: rgb(47, 50, 57);         /* #2F3239 Mist Slate */
+    --ze-bg-active: rgb(56, 60, 69);        /* #383C45 Active Pewter */
+    --ze-bg-inset: rgb(20, 21, 24);         /* #141518 Deep Ink Well */
+    --ze-bg-row-alt: rgba(255, 255, 255, 0.022);
 
-    /* Borders */
-    --ze-border-frame: rgb(24, 25, 29);
-    --ze-border-subtle: rgb(72, 76, 86);
-    --ze-border-strong: rgb(104, 110, 124);
+    /* Borders (Whisper stone hairlines + accessible control boundaries) */
+    --ze-border-frame: rgb(18, 19, 22);     /* #121316 */
+    --ze-border-subtle: rgb(53, 56, 64);    /* #353840 Hairline Divider */
+    --ze-border-strong: rgb(110, 116, 128); /* #6E7480 Control Border */
 
-    /* Typography colors (all >= 4.5:1 against --ze-bg-surface) */
-    --ze-text-primary: rgb(238, 240, 245);
-    --ze-text-secondary: rgb(192, 198, 210);
-    --ze-text-muted: rgb(156, 163, 176);
+    /* Typography Colors (Warm Alabaster ink, all >= 5.2:1 against --ze-bg-surface) */
+    --ze-text-primary: rgb(234, 232, 227);   /* #EAE8E3 Warm Alabaster */
+    --ze-text-secondary: rgb(182, 180, 174); /* #B6B4AE Soft Ash */
+    --ze-text-muted: rgb(152, 154, 159);     /* #989A9F Stone Mist */
     --ze-text-on-accent: rgb(255, 255, 255);
 
-    /* Brand Accent & Focus Ring (WCAG AA >= 4.5:1 for white-on-accent & hover) */
-    --ze-accent: rgb(38, 98, 206);
-    --ze-accent-hover: rgb(48, 112, 224);
-    --ze-accent-pressed: rgb(30, 82, 178);
-    --ze-accent-soft: rgb(38, 56, 86);
-    --ze-accent-text: rgb(146, 196, 255);
-    --ze-focus-ring: rgb(134, 202, 255);
+    /* Restrained Morandi Slate-Blue Accent (WCAG AA >= 4.78:1 white-on-accent) */
+    --ze-accent: rgb(73, 104, 131);          /* #496883 Morandi Slate-Blue */
+    --ze-accent-hover: rgb(84, 118, 148);    /* #547694 */
+    --ze-accent-pressed: rgb(61, 88, 112);   /* #3D5870 */
+    --ze-accent-soft: rgb(42, 52, 62);       /* #2A343E Dusty Steel Fog */
+    --ze-accent-text: rgb(162, 188, 211);    /* #A2BCD3 Morandi Mist-Blue */
+    --ze-focus-ring: rgb(162, 188, 211);     /* #A2BCD3 */
 
-    /* Semantic Statuses (opaque tinted badge surfaces + high-contrast AA text >= 4.5:1) */
-    --ze-info: rgb(118, 192, 255);
-    --ze-info-soft: rgb(34, 54, 76);
-    --ze-success: rgb(106, 224, 166);
-    --ze-success-soft: rgb(34, 62, 50);
-    --ze-warning: rgb(250, 198, 92);
-    --ze-warning-soft: rgb(68, 56, 32);
-    --ze-danger: rgb(255, 146, 146);
-    --ze-danger-soft: rgb(74, 38, 42);
+    /* Semantic Morandi Micro-Accents (Low-saturation, AA >= 6.1:1 on soft) */
+    --ze-info: rgb(155, 183, 208);           /* #9BB7D0 Fog Blue */
+    --ze-info-soft: rgb(35, 47, 58);         /* #232F3A */
+    --ze-success: rgb(148, 190, 179);        /* #94BEB3 Morandi Sage */
+    --ze-success-soft: rgb(33, 50, 46);      /* #21322E */
+    --ze-warning: rgb(212, 182, 138);        /* #D4B68A Morandi Oat Sand */
+    --ze-warning-soft: rgb(52, 46, 36);      /* #342E24 */
+    --ze-danger: rgb(214, 156, 156);         /* #D69C9C Morandi Dusty Rose */
+    --ze-danger-soft: rgb(56, 38, 40);       /* #382628 */
 
-    /* Section Category Accents */
-    --ze-cat-general: rgb(126, 134, 148);
-    --ze-cat-timing: rgb(100, 182, 250);
-    --ze-cat-motion: rgb(174, 140, 248);
-    --ze-cat-media: rgb(240, 132, 174);
-    --ze-cat-resource: rgb(88, 208, 150);
-    --ze-cat-combat: rgb(244, 152, 86);
+    /* Section Category Micro-Accents (Restrained Morandi palette) */
+    --ze-cat-general: rgb(143, 147, 156);
+    --ze-cat-timing: rgb(140, 169, 196);
+    --ze-cat-motion: rgb(172, 160, 190);
+    --ze-cat-media: rgb(196, 154, 166);
+    --ze-cat-resource: rgb(139, 179, 167);
+    --ze-cat-combat: rgb(200, 162, 130);
 
     /* Track & Thumb (exact parity with ZeTheme.GetPalette(true)) */
-    --ze-track-bg: rgb(76, 80, 92);
-    --ze-thumb-bg: rgb(242, 245, 252);
-    --ze-thumb-border: rgb(24, 26, 32);
+    --ze-track-bg: rgb(62, 66, 74);
+    --ze-thumb-bg: rgb(234, 232, 227);
+    --ze-thumb-border: rgb(24, 25, 29);
 
     color: var(--ze-text-primary);
     background-color: var(--ze-bg-base);
@@ -82,56 +83,56 @@
 }
 
 .ze-root.ze-light {
-    /* Elevation hierarchy (Light skin) */
-    --ze-bg-base: rgb(228, 231, 236);
-    --ze-bg-chrome: rgb(238, 240, 244);
-    --ze-bg-surface: rgb(248, 249, 251);
-    --ze-bg-hover: rgb(230, 235, 244);
-    --ze-bg-active: rgb(216, 224, 238);
-    --ze-bg-inset: rgb(255, 255, 255);
-    --ze-bg-row-alt: rgba(0, 0, 0, 0.028);
+    /* Morandi Oat & Porcelain Elevation Hierarchy (Light skin) */
+    --ze-bg-base: rgb(234, 231, 224);        /* #EAE7E0 Warm Oat Mist */
+    --ze-bg-chrome: rgb(226, 223, 215);      /* #E2DFD7 Soft Linen */
+    --ze-bg-surface: rgb(245, 243, 238);     /* #F5F3EE Porcelain Parchment */
+    --ze-bg-hover: rgb(230, 227, 219);       /* #E6E3DB */
+    --ze-bg-active: rgb(220, 216, 206);      /* #DCD8CE */
+    --ze-bg-inset: rgb(250, 249, 245);       /* #FAF9F5 Chalk Well */
+    --ze-bg-row-alt: rgba(0, 0, 0, 0.022);
 
     /* Borders */
-    --ze-border-frame: rgb(174, 180, 192);
-    --ze-border-subtle: rgb(192, 198, 208);
-    --ze-border-strong: rgb(146, 154, 168);
+    --ze-border-frame: rgb(190, 185, 175);
+    --ze-border-subtle: rgb(206, 201, 191);  /* #CEC9BF Putty Hairline */
+    --ze-border-strong: rgb(138, 135, 127);  /* #8A877F */
 
-    /* Typography colors (all >= 4.5:1 against --ze-bg-surface) */
-    --ze-text-primary: rgb(22, 26, 34);
-    --ze-text-secondary: rgb(70, 78, 92);
-    --ze-text-muted: rgb(94, 102, 116);
+    /* Typography Colors (all >= 5.5:1 against --ze-bg-surface) */
+    --ze-text-primary: rgb(35, 37, 40);      /* #232528 Charcoal Ink */
+    --ze-text-secondary: rgb(80, 83, 89);    /* #505359 Warm Slate */
+    --ze-text-muted: rgb(94, 97, 104);       /* #5E6168 Muted Ash */
     --ze-text-on-accent: rgb(255, 255, 255);
 
-    /* Brand Accent & Focus Ring (Light AA >= 5.5:1) */
-    --ze-accent: rgb(30, 92, 204);
-    --ze-accent-hover: rgb(22, 74, 174);
-    --ze-accent-pressed: rgb(16, 58, 144);
-    --ze-accent-soft: rgb(220, 232, 252);
-    --ze-accent-text: rgb(18, 72, 172);
-    --ze-focus-ring: rgb(14, 62, 160);
+    /* Restrained Morandi Slate-Blue Accent (Light AA >= 6.0:1) */
+    --ze-accent: rgb(70, 102, 130);          /* #466682 */
+    --ze-accent-hover: rgb(58, 87, 112);     /* #3A5770 */
+    --ze-accent-pressed: rgb(48, 73, 95);    /* #30495F */
+    --ze-accent-soft: rgb(220, 228, 235);    /* #DCE4EB Pale Fog Wash */
+    --ze-accent-text: rgb(53, 83, 109);      /* #35536D */
+    --ze-focus-ring: rgb(53, 83, 109);
 
-    /* Semantic Statuses (Light AA >= 4.8:1 on soft tint) */
-    --ze-info: rgb(16, 86, 162);
-    --ze-info-soft: rgb(224, 238, 252);
-    --ze-success: rgb(14, 108, 60);
-    --ze-success-soft: rgb(220, 244, 230);
-    --ze-warning: rgb(138, 78, 4);
-    --ze-warning-soft: rgb(252, 238, 212);
-    --ze-danger: rgb(172, 28, 28);
-    --ze-danger-soft: rgb(252, 224, 224);
+    /* Semantic Morandi Statuses (Light AA >= 5.3:1 on soft tint) */
+    --ze-info: rgb(55, 89, 117);             /* #375975 */
+    --ze-info-soft: rgb(220, 229, 237);      /* #DCE5ED */
+    --ze-success: rgb(51, 99, 87);           /* #336357 Deep Sage */
+    --ze-success-soft: rgb(219, 233, 229);   /* #DBE9E5 */
+    --ze-warning: rgb(120, 87, 42);          /* #78572A Deep Ochre */
+    --ze-warning-soft: rgb(239, 230, 216);   /* #EFE6D8 */
+    --ze-danger: rgb(138, 69, 69);           /* #8A4545 Deep Rose */
+    --ze-danger-soft: rgb(239, 224, 224);    /* #EFE0E0 */
 
-    /* Section Category Accents */
-    --ze-cat-general: rgb(104, 112, 128);
-    --ze-cat-timing: rgb(22, 102, 186);
-    --ze-cat-motion: rgb(116, 70, 202);
-    --ze-cat-media: rgb(180, 50, 108);
-    --ze-cat-resource: rgb(16, 124, 72);
-    --ze-cat-combat: rgb(188, 86, 20);
+    /* Section Category Micro-Accents */
+    --ze-cat-general: rgb(118, 120, 126);
+    --ze-cat-timing: rgb(70, 102, 130);
+    --ze-cat-motion: rgb(108, 92, 134);
+    --ze-cat-media: rgb(146, 86, 104);
+    --ze-cat-resource: rgb(55, 104, 92);
+    --ze-cat-combat: rgb(148, 98, 62);
 
     /* Track & Thumb (exact parity with ZeTheme.GetPalette(false)) */
-    --ze-track-bg: rgb(174, 180, 194);
-    --ze-thumb-bg: rgb(255, 255, 255);
-    --ze-thumb-border: rgb(112, 120, 136);
+    --ze-track-bg: rgb(186, 181, 171);
+    --ze-thumb-bg: rgb(250, 249, 245);
+    --ze-thumb-border: rgb(120, 117, 110);
 }
 
 /* Shared text utility classes */

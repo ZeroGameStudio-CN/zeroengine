@@ -1,5 +1,11 @@
 # ZeroEngine Inspector · Change log
 
+## 0.12.0-preview.2 · Local evaluation
+
+按 Precision Studio · 克制莫兰迪配色全面改版 Inspector 工作台与组件选择器（依赖 `ZeroEngine Editor UI 2.0.0-preview.3`）：解除 616px/596px 窄栏瓶颈实现全宽 1px 细线分组排版、底线模式切换标签、3 列常用参数区，修复折叠箭头与布尔开关布局异常，并将 `ZeTypePickerPopup` 升级为去重两行、几何图标与底部上下文说明条的命令面板样式。
+
+Redesigned the Inspector Workbench and polymorphic component picker with the Precision Studio · Morandi Dark/Light visual language (requires `ZeroEngine Editor UI 2.0.0-preview.3`): removed narrow center bottlenecks for full-width 1px hairline sections, underline mode tabs, 3-column pinned strips, fixed foldout/switch layout quirks, and upgraded `ZeTypePickerPopup` into a deduplicated command palette with Painter2D geometric glyphs and bottom context bar.
+
 ## 0.12.0-preview.1 · Local evaluation
 
 全面迁移至 ZeroEngine Editor UI 2.0 UI Toolkit 设计系统（`ZeTokens` / `ZeWindowShell` / `ZeSectionCard` / `ZeDiffCard` / `ZeNoticeBanner` / `ZeEmptyState`），移除硬编码双套色板并统一 Dark/Light 主题与 `Vector2` 复合输入排版；新增 `Ctrl+F` / `Ctrl+S` / `Esc` 工作台快捷键、`InspectorChoiceGrid.DrawTypePickerButton`（直连 `ZeTypePickerPopup` 模糊搜索浮层）及 `Assets/` 零 UPM 依赖动态样式表回退加载。
