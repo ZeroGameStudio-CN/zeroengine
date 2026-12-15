@@ -32,6 +32,7 @@ namespace ZeroEngine.PlayerSettings
 
         public IDisplayService DisplayService => _ownedDisplayService;
         public DisplaySettingsApplier DisplayApplier => _displayApplier;
+        public InputSettingsApplier InputApplier { get; private set; }
 
         protected virtual IDisplayService CreateDisplayService(DisplayPolicy policy) =>
             new DisplayService(policy);
@@ -87,7 +88,10 @@ namespace ZeroEngine.PlayerSettings
                 appliers.Add(new NoOpApplier(StandardSettingIds.Locale));
 
             if (config != null && config.InputActions != null)
-                appliers.Add(new InputSettingsApplier(config.InputActions, ApplyInputPreferences));
+            {
+                InputApplier = new InputSettingsApplier(config.InputActions, ApplyInputPreferences);
+                appliers.Add(InputApplier);
+            }
             else
                 appliers.Add(new NoOpApplier(
                     StandardSettingIds.PointerSensitivity, StandardSettingIds.GamepadSensitivity,
@@ -116,6 +120,8 @@ namespace ZeroEngine.PlayerSettings
 
         protected override void OnBeforeUnregisterService(ISettingsService service)
         {
+            InputApplier?.Bindings.Dispose();
+            InputApplier = null;
             if (_ownedDisplayService != null)
             {
                 ServiceRegistry.Unregister(_ownedDisplayService);

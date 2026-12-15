@@ -1,0 +1,19 @@
+{
+  "name": "ZeroEngine.Input.Tests.Runtime",
+  "rootNamespace": "ZeroEngine.InputSystem.Tests",
+  "references": [
+    "ZeroEngine.Input",
+    "Unity.InputSystem",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner",
+    "Unity.InputSystem.TestFramework"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ]
+}

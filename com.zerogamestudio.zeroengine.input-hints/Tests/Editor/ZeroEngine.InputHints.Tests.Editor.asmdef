@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.InputHints.Tests.Editor",
+  "rootNamespace": "ZeroEngine.InputHints.Tests",
+  "references": [
+    "ZeroEngine.InputHints",
+    "ZeroEngine.Input",
+    "Unity.InputSystem",
+    "UnityEngine.UI",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ]
+}

@@ -197,6 +197,8 @@ namespace ZeroEngine.PlayerSettings
 
         public void NotifyMetadataChanged() => MetadataChanged?.Invoke();
 
+        internal bool OwnsApplier(ISettingApplier owner) => _appliers.Contains(owner);
+
         internal bool TryGetDefinition(SettingId id, out SettingDefinition definition) => _catalog.TryGet(id, out definition);
 
         internal async Task<SettingOperationResult> PreviewAsync(
@@ -381,6 +383,17 @@ namespace ZeroEngine.PlayerSettings
         public bool IsOpen { get; private set; } = true;
         public SettingsSnapshot Working => new(_working);
         public bool IsDirty => _working.Any(x => !_service.Committed.TryGet(x.Key, out var committed) || !committed.Equals(x.Value));
+
+        // Only for a preview already applied by the same owner in this transaction.
+        // Re-entering all appliers here would overwrite the edit before capture has finished.
+        internal bool StageAppliedPreview(ISettingApplier owner, SettingId id, SettingValue value)
+        {
+            if (!IsOpen || !_service.OwnsApplier(owner) || !owner.SettingIds.Contains(id) ||
+                !_service.TryGetDefinition(id, out var definition) || !definition.IsAvailable ||
+                definition.ApplyPolicy != SettingApplyPolicy.Preview || !definition.IsValid(value)) return false;
+            _working[id] = value;
+            return true;
+        }
 
         public async Task<SettingOperationResult> SetAsync(
             SettingId id,

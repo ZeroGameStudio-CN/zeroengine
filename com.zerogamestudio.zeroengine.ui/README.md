@@ -3,8 +3,8 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本**: 2.7.0
-- **依赖**: ZeroEngine.Core, TextMeshPro
+- **当前版本** 2.8.0
+- **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
 session generation 清理、按生命周期管理的 Addressables handle cache、modal mask owner/排序
@@ -65,6 +65,43 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 - `UIManager` - UI 管理器 (7 层级系统、窗口栈、遮罩和资源生命周期)
 - `UIViewBase` - 视图基类
 - 面板栈、遮罩、动画
+
+### 共用焦点与滚动
+
+2.8 版本把面板焦点、延迟恢复和滚动交给同一个 `UIFocusScope`。
+`UIViewBase` 在打开、暂停、恢复、关闭时自动管理它。使用 `UIManager` 的项目
+将移动传给 `TryHandleMoveInput`，将手动滚动距离传给 `TryHandleScrollInput`，
+将指针模式传给 `UsePointer`。同一输入只分发一次。
+
+自有面板栈只需在基类接入一次。每个玩家绑定自己的 EventSystem，
+普通 ScrollRect 不需要逐项挂组件。
+
+```csharp
+var focus = UIFocusScope.For(panelRoot);
+focus.Configure(playerEventSystem, wrap: false);
+focus.DefaultSelection = firstButton;
+focus.UsePointer(pointerMode);
+focus.Resume();
+focus.Restore();
+// 移动入口先调用 focus.HandleMove(axisEvent)。已消费时不要再发给 uGUI。
+// 弹窗盖住本页时调用 focus.Suspend()，回来时调用 Resume() 和 Restore()。
+```
+
+- 只转发当前活动面板的意图。嵌套的独立面板各有自己的范围。
+  显式连线、输入框、滑块和滚动条交给原控件。特殊规则可用 `Preferred` 和 `Include`。
+  自行转发移动的按钮可通过 `Include` 明确接纳 `Navigation.Mode.None`，显式连线仍由控件处理。
+- 在真实鼠标点击或触屏操作时调用 `UsePointer(true)`，选中高亮可监听
+  `NavigationVisibilityChanged`。方向操作会恢复导航模式。拖动、滚轮和滚动条
+  按下会撤销旧跟随。手动滚动用 `TryScroll(delta)`，单位为视口本地坐标，
+  向右、向上为正。多个无焦点区域需要指定目标并调用 `ScrollFocus.ScrollBy`。
+- 对象池在列表根或内容上实现一次 `IVirtualFocusList`。提供稳定且唯一的数据键、
+  列数、可选性、键和实例到索引的映射。无可用项返回 -1 或 null。
+  `RequestItem` 应幂等并返回是否已接受请求。`GetItem` 只能返回已绑定该索引的控件。
+  列表可在绑定完毕后立即调用 `RefreshSelection()`，默认每帧检查。
+  最新移动覆盖旧请求，等待超过 5 秒或失去归属就丢弃。异步页面也可在加载前记录
+  `Revision`，完成时用 `Restore(revision)` 避免抢走后续选择。
+- `HoldNavigation()` 返回可释放的临时占用，用于改键等操作。释放后保留外层暂停状态。
+  缓存页面换玩家或切换数据集时用 `ClearMemory()`。
 
 ### uGUI 方向导航
 

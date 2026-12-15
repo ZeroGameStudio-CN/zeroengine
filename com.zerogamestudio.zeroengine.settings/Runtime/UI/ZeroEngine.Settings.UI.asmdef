@@ -4,7 +4,10 @@
   "references": [
     "ZeroEngine.Display",
     "ZeroEngine.PlayerSettings",
-    "UnityEngine.UI"
+    "UnityEngine.UI",
+    "ZeroEngine.UI",
+    "ZeroEngine.Input",
+    "Unity.InputSystem"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],

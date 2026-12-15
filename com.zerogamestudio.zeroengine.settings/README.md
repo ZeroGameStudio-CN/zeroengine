@@ -2,6 +2,36 @@
 
 Transactional, versioned player settings suite for full-ZeroEngine games (Unity 6000.6+).
 
+## Rebinding in 1.2
+
+The UI assembly uses ZeroEngine UI 2.8 and ZeroEngine Input 2.2 from the same tested release.
+One `ScrollFocus` owns each scroll view. Existing `SettingsUiSelectionScroller` callers
+keep their entry point. A scoped page automatically follows the owning player's selection.
+
+Use `StandardSettingsBootstrap.InputApplier` when the bootstrap owns the asset.
+With a per-player runtime asset, register `InputSettingsApplier.FromPlayer(player)` in the
+settings service instead. The applier, hint presenters and the page must share the same
+binding service. Use one open settings session per page.
+
+```csharp
+var session = settings.OpenSession();
+var policy = inputApplier.CreateRebindOptions(session);
+policy.CanEdit = (action, binding) => editableIds.Contains(binding.id);
+var controller = SettingsRebindRowController.Bind(
+    row, inputApplier.Bindings, actionId, bindingId, policy);
+controller.Result += ShowLocalizedResult;
+```
+
+For existing buttons with custom labels or icons, use `BindButton` and keep rendering in the host.
+The controller owns the row listeners, capture and temporary navigation hold.
+For `ConfirmationRequired`, present the project's modal and return through
+`controller.ConfirmSwap()` or `controller.Cancel()`. Close the capture or modal
+before saving the page. A successful change updates the working snapshot. Await
+`session.CommitAsync(token)` and check its result before reporting durable success.
+A failed store restores committed bindings and leaves the working session open for retry.
+Use `session.CancelAsync(token)` to discard pending edits. Call `Unbind()` on reuse.
+Existing games can supply their own atomic `TrySave` callback instead of a settings session.
+
 ## What's New in 1.1.0
 
 - **Integrated `com.zerogamestudio.zeroengine.display`**: `DisplaySettingsApplier` and `UnityDisplaySettingsDriver` now route through `ZeroEngine.Display.IDisplayService`, guaranteeing zero redundant `Screen.SetResolution` calls on VSync/FPS/Quality changes, DPI-aware windowed work-area clamping, exact refresh-rate ratio comparison, and mobile platform capability gating.
@@ -12,5 +42,5 @@ Transactional, versioned player settings suite for full-ZeroEngine games (Unity 
 
 ## Package Boundaries
 
-- `com.zerogamestudio.zeroengine.settings` (`ZeroEngine.PlayerSettings` assembly) is the full-suite ZE settings package integrating `core`, `display`, `persistence`, `audio`, `input`, and `localization`.
+- `com.zerogamestudio.zeroengine.settings` (`ZeroEngine.PlayerSettings` assembly) is the full-suite ZE settings package integrating `core`, `display`, `persistence`, `audio`, `input`, `ui`, and `localization`.
 - Consumers that only need multi-platform display or desktop wallpaper without the full settings suite should install `com.zerogamestudio.zeroengine.display` (and optionally `com.zerogamestudio.zeroengine.wallpaper`) directly.

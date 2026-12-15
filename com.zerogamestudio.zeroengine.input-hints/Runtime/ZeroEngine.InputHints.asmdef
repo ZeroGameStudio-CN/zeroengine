@@ -1,0 +1,11 @@
+{
+  "name": "ZeroEngine.InputHints",
+  "rootNamespace": "ZeroEngine.InputHints",
+  "references": [
+    "Unity.InputSystem",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
+    "ZeroEngine.Input"
+  ],
+  "autoReferenced": true
+}

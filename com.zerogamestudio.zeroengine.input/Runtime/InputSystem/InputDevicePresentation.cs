@@ -1,5 +1,7 @@
 using System;
+using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 using UnityEngine.InputSystem.DualShock;
 using UnityEngine.InputSystem.Switch;
 using UnityEngine.InputSystem.XInput;
@@ -43,9 +45,42 @@ namespace ZeroEngine.InputSystem
 
         public event Action<InputDevicePresentation> Changed;
 
+        public InputDevice Device { get; private set; }
+        public Predicate<InputDevice> AcceptDevice { get; set; }
+        public GamepadGlyphStyle GlyphOverride { get; private set; }
+
+        public void SetGlyphStyle(GamepadGlyphStyle style)
+        {
+            if (GlyphOverride == style) return;
+            GlyphOverride = style;
+            if (Device is Gamepad or Joystick) RecordIntent(Device);
+        }
+
+        /// <summary>Forward performed controls from the owning player. Releases, pointer motion and stick drift are passive.</summary>
+        public bool TryRecordIntent(InputControl control, float magnitude, float stickThreshold = .5f)
+        {
+            if (control == null || float.IsNaN(magnitude) || float.IsInfinity(magnitude) ||
+                control.noisy || !IsDeliberatePointerIntent(control) || AcceptDevice?.Invoke(control.device) == false)
+                return false;
+            float threshold = control is ButtonControl button ? button.pressPointOrDefault :
+                control.device is Gamepad or Joystick ? Mathf.Max(.01f, stickThreshold) : .001f;
+            if (Mathf.Abs(magnitude) < threshold) return false;
+            RecordIntent(control.device);
+            return ReferenceEquals(Device, control.device);
+        }
+
+        /// <summary>Keep the chosen presentation on removal until the host supplies a fallback or new intent.</summary>
+        public void DeviceRemoved(InputDevice device, InputDevice fallback = null)
+        {
+            if (!ReferenceEquals(Device, device)) return;
+            Device = null;
+            if (fallback != null && fallback != device && AcceptDevice?.Invoke(fallback) != false) RecordIntent(fallback);
+            else Changed?.Invoke(Current);
+        }
+
         public void RecordIntent(InputDevice device)
         {
-            if (device == null)
+            if (device == null || AcceptDevice?.Invoke(device) == false)
             {
                 return;
             }
@@ -53,13 +88,17 @@ namespace ZeroEngine.InputSystem
             InputDevicePresentation next;
             if (device is Gamepad gamepad)
             {
-                next = new InputDevicePresentation(InputDeviceFamily.Gamepad, DetectGlyphStyle(gamepad));
+                next = new InputDevicePresentation(InputDeviceFamily.Gamepad, GlyphOverride == GamepadGlyphStyle.Auto ? DetectGlyphStyle(gamepad) : GlyphOverride);
+            }
+            else if (device is Joystick)
+            {
+                next = new InputDevicePresentation(InputDeviceFamily.Gamepad, GlyphOverride);
             }
             else if (device is Touchscreen)
             {
                 next = new InputDevicePresentation(InputDeviceFamily.Touch, GamepadGlyphStyle.Auto);
             }
-            else if (device is Keyboard || device is Mouse)
+            else if (device is Keyboard or Mouse or Pen)
             {
                 next = new InputDevicePresentation(InputDeviceFamily.KeyboardMouse, GamepadGlyphStyle.Auto);
             }
@@ -68,8 +107,9 @@ namespace ZeroEngine.InputSystem
                 return;
             }
 
-            if (!next.Equals(Current))
+            if (!next.Equals(Current) || !ReferenceEquals(Device, device))
             {
+                Device = device;
                 Current = next;
                 Changed?.Invoke(Current);
             }

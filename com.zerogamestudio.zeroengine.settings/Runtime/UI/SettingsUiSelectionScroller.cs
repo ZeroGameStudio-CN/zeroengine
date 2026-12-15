@@ -1,74 +1,48 @@
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using ZeroEngine.UI;
 
 namespace ZeroEngine.PlayerSettings.UI
 {
+    // Compatibility entry for shells created by earlier versions. ScrollFocus is the only position writer.
     [DisallowMultipleComponent]
     public sealed class SettingsUiSelectionScroller : MonoBehaviour
     {
         private ScrollRect _scrollRect;
         private GameObject _lastSelection;
+        private ScrollFocus _follow;
 
         public void Initialize(ScrollRect scrollRect)
         {
             _scrollRect = scrollRect;
             _lastSelection = null;
+            _follow = null;
         }
 
         public void EnsureVisible(RectTransform target)
         {
-            if (_scrollRect == null
-                || _scrollRect.content == null
-                || _scrollRect.viewport == null
-                || target == null
-                || !target.IsChildOf(_scrollRect.content))
-            {
-                return;
-            }
-
+            if (!_scrollRect || !_scrollRect.content || !target || !target.IsChildOf(_scrollRect.content)) return;
             Canvas.ForceUpdateCanvases();
-            Bounds targetBounds = RectTransformUtility.CalculateRelativeRectTransformBounds(
-                _scrollRect.viewport,
-                target);
-            Rect viewportRect = _scrollRect.viewport.rect;
-            float offset = 0f;
-            if (targetBounds.min.y < viewportRect.yMin)
-            {
-                offset = viewportRect.yMin - targetBounds.min.y;
-            }
-            else if (targetBounds.max.y > viewportRect.yMax)
-            {
-                offset = viewportRect.yMax - targetBounds.max.y;
-            }
-
-            if (Mathf.Approximately(offset, 0f))
-            {
-                return;
-            }
-
-            _scrollRect.StopMovement();
-            Vector2 position = _scrollRect.content.anchoredPosition;
-            position.y += offset;
-            _scrollRect.content.anchoredPosition = position;
-            _scrollRect.verticalNormalizedPosition = Mathf.Clamp01(
-                _scrollRect.verticalNormalizedPosition);
-            Canvas.ForceUpdateCanvases();
+            if (!_follow && !_scrollRect.TryGetComponent(out _follow))
+                _follow = _scrollRect.gameObject.AddComponent<ScrollFocus>();
+            _follow.Reveal(target, true);
+            _lastSelection = target.gameObject;
         }
 
         private void LateUpdate()
         {
-            GameObject selection = EventSystem.current?.currentSelectedGameObject;
-            if (selection == null || selection == _lastSelection)
-            {
-                return;
-            }
-
+            // In a scoped panel the scope observes the player's EventSystem and respects pointer takeover.
+            if (!_scrollRect || _scrollRect.GetComponentInParent<UIFocusScope>()) return;
+            var selection = EventSystem.current?.currentSelectedGameObject;
+            if (_lastSelection == selection) return;
             _lastSelection = selection;
-            if (selection.transform is RectTransform rect)
-            {
-                EnsureVisible(rect);
-            }
+            if (selection && selection.transform is RectTransform rect) EnsureVisible(rect);
+        }
+
+        private void OnDisable()
+        {
+            _lastSelection = null;
         }
     }
 }
