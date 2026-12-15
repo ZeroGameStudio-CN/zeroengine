@@ -1,7 +1,9 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using UnityEngine.Rendering;
 using UnityEngine;
 
 namespace ZeroEngine.Render
@@ -21,22 +23,135 @@ namespace ZeroEngine.Render
         private const float LowerWeight = -.00001f;
         private const float UpperWeightSum = 1.00001f;
 
+        // Take a value snapshot on Unity's thread. Only the copied arrays and numbers
+        // are used by the worker, including for rotated, trimmed and tight sprites.
+        private readonly struct Layout
+        {
+            public readonly Vector2[] vertices, uvs;
+            public readonly ushort[] indices;
+            public readonly int width, height, textureWidth, textureHeight, x, y, w, h;
+            public readonly Vector2 pivot;
+            public readonly float ppu;
+
+            public Layout(Sprite sprite)
+            {
+                vertices = sprite.vertices;
+                uvs = sprite.uv;
+                indices = sprite.triangles;
+                var rect = sprite.rect;
+                width = Mathf.CeilToInt(rect.width);
+                height = Mathf.CeilToInt(rect.height);
+                ppu = sprite.pixelsPerUnit;
+                pivot = -sprite.pivot / ppu;
+                textureWidth = sprite.texture.width;
+                textureHeight = sprite.texture.height;
+                float minX = 1, minY = 1, maxX = 0, maxY = 0;
+                foreach (var uv in uvs)
+                {
+                    minX = Mathf.Min(minX, uv.x); minY = Mathf.Min(minY, uv.y);
+                    maxX = Mathf.Max(maxX, uv.x); maxY = Mathf.Max(maxY, uv.y);
+                }
+                x = Mathf.Clamp(Mathf.FloorToInt(minX * textureWidth), 0, textureWidth - 1);
+                y = Mathf.Clamp(Mathf.FloorToInt(minY * textureHeight), 0, textureHeight - 1);
+                w = Mathf.Clamp(Mathf.CeilToInt(maxX * textureWidth) - x, 1, textureWidth - x);
+                h = Mathf.Clamp(Mathf.CeilToInt(maxY * textureHeight) - y, 1, textureHeight - y);
+            }
+
+            public void CopyCrop(Texture texture, RenderTexture target) =>
+                Graphics.Blit(texture, target,
+                    new Vector2(w / (float)textureWidth, h / (float)textureHeight),
+                    new Vector2(x / (float)textureWidth, y / (float)textureHeight));
+        }
+
+        /// <summary>
+        /// Start on the Unity thread. Returns no samples on unsupported GPU readback,
+        /// an empty sprite or a crop over the budget. Never falls back to ReadPixels.
+        /// Do not synchronously wait for this task on the Unity thread.
+        /// </summary>
+        public static Task<BodyVisualSample[]> ReadSpriteAsync(Sprite sprite, CancellationToken token = default,
+            int maxPixels = 512 * 512)
+        {
+            if (maxPixels <= 0) throw new ArgumentOutOfRangeException(nameof(maxPixels));
+            if (token.IsCancellationRequested) return Task.FromCanceled<BodyVisualSample[]>(token);
+            if (!sprite || !sprite.texture) return Task.FromResult(Array.Empty<BodyVisualSample>());
+            var layout = new Layout(sprite);
+            if (layout.uvs.Length == 0 || (long)layout.w * layout.h > maxPixels)
+                return Task.FromResult(Array.Empty<BodyVisualSample>());
+
+            var texture = sprite.texture;
+            if (texture.isReadable)
+            {
+                var pixels = texture.GetPixels(layout.x, layout.y, layout.w, layout.h);
+                return Task.Run(() => Sample(layout, value => value, pixels, null), token);
+            }
+
+            if (!SystemInfo.supportsAsyncGPUReadback)
+                return Task.FromResult(Array.Empty<BodyVisualSample>());
+            var ready = new TaskCompletionSource<Color32[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var previous = RenderTexture.active;
+            var target = RenderTexture.GetTemporary(layout.w, layout.h, 0, RenderTextureFormat.ARGB32);
+            bool dispatched = false;
+            try
+            {
+                layout.CopyCrop(texture, target);
+                AsyncGPUReadback.Request(target, 0, TextureFormat.RGBA32, request =>
+                {
+                    Color32[] copy = null;
+                    try
+                    {
+                        if (token.IsCancellationRequested) { ready.TrySetCanceled(); return; }
+                        if (!request.hasError)
+                        {
+                            var data = request.GetData<Color32>();
+                            if (data.Length == layout.w * layout.h)
+                            {
+                                copy = ArrayPool<Color32>.Shared.Rent(data.Length);
+                                Unity.Collections.NativeArray<Color32>.Copy(data, copy, data.Length);
+                            }
+                        }
+                        ready.TrySetResult(copy);
+                    }
+                    catch (Exception error)
+                    {
+                        if (copy != null) ArrayPool<Color32>.Shared.Return(copy);
+                        ready.TrySetException(error);
+                    }
+                    finally { RenderTexture.ReleaseTemporary(target); }
+                });
+                dispatched = true;
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                if (!dispatched) RenderTexture.ReleaseTemporary(target);
+            }
+
+            return DecodeAsync(layout, ready.Task, token);
+        }
+
+        private static async Task<BodyVisualSample[]> DecodeAsync(Layout layout, Task<Color32[]> result, CancellationToken token)
+        {
+            Color32[] pixels = await result.ConfigureAwait(false);
+            if (pixels == null) return Array.Empty<BodyVisualSample>();
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                return Sample(layout, value => value, null, pixels);
+            }
+            finally { ArrayPool<Color32>.Shared.Return(pixels); }
+        }
+
+
+
         public static BodyVisualSample[] ReadSprite(Sprite sprite) => ReadSprite(sprite, value => value);
 
         public static T[] ReadSprite<T>(Sprite sprite, Func<BodyVisualSample, T> convert)
         {
             if (!sprite || !sprite.texture) return Array.Empty<T>();
             var texture = sprite.texture;
-            var vertices = sprite.vertices;
-            var uvs = sprite.uv;
-            var indices = sprite.triangles;
-            int textureWidth = texture.width, textureHeight = texture.height;
-
-            // Read only this packed sprite's UV bounds, never its entire atlas.
-            int cropX = Mathf.Clamp(Mathf.FloorToInt(uvs.Min(uv => uv.x) * textureWidth), 0, textureWidth - 1);
-            int cropY = Mathf.Clamp(Mathf.FloorToInt(uvs.Min(uv => uv.y) * textureHeight), 0, textureHeight - 1);
-            int cropWidth = Mathf.Clamp(Mathf.CeilToInt(uvs.Max(uv => uv.x) * textureWidth) - cropX, 1, textureWidth - cropX);
-            int cropHeight = Mathf.Clamp(Mathf.CeilToInt(uvs.Max(uv => uv.y) * textureHeight) - cropY, 1, textureHeight - cropY);
+            var layout = new Layout(sprite);
+            if (layout.uvs.Length == 0) return Array.Empty<T>();
+            int cropX = layout.x, cropY = layout.y, cropWidth = layout.w, cropHeight = layout.h;
             var previous = RenderTexture.active;
             RenderTexture temporary = null;
             Texture2D readable = null;
@@ -54,16 +169,13 @@ namespace ZeroEngine.Render
                     {
                         hideFlags = HideFlags.HideAndDontSave
                     };
-                    Graphics.Blit(texture, temporary,
-                        new Vector2(cropWidth / (float)textureWidth, cropHeight / (float)textureHeight),
-                        new Vector2(cropX / (float)textureWidth, cropY / (float)textureHeight));
+                    layout.CopyCrop(texture, temporary);
                     RenderTexture.active = temporary;
                     readable.ReadPixels(new Rect(0, 0, cropWidth, cropHeight), 0, 0);
                     readable.Apply(false, false);
                     pixels = readable.GetPixels();
                 }
-                return Sample(sprite, convert, vertices, uvs, indices, pixels,
-                    textureWidth, textureHeight, cropX, cropY, cropWidth, cropHeight);
+                return Sample(layout, convert, pixels, null);
             }
             finally
             {
@@ -77,18 +189,17 @@ namespace ZeroEngine.Render
             }
         }
 
-        private static T[] Sample<T>(Sprite sprite, Func<BodyVisualSample, T> convert,
-            Vector2[] vertices, Vector2[] uvs, ushort[] indices, Color[] pixels,
-            int textureWidth, int textureHeight, int cropX, int cropY, int cropWidth, int cropHeight)
+        private static T[] Sample<T>(Layout layout, Func<BodyVisualSample, T> convert, Color[] pixels, Color32[] packed)
         {
-            int width = Mathf.CeilToInt(sprite.rect.width);
-            int height = Mathf.CeilToInt(sprite.rect.height);
+            int width = layout.width, height = layout.height;
+            int cropX = layout.x, cropY = layout.y, cropWidth = layout.w, cropHeight = layout.h;
+            int textureWidth = layout.textureWidth, textureHeight = layout.textureHeight;
             int stride = 1;
             while (Mathf.CeilToInt(width / (float)stride) * Mathf.CeilToInt(height / (float)stride) > CellLimit)
                 stride++;
 
-            float ppu = sprite.pixelsPerUnit;
-            var pivot = -sprite.pivot / ppu;
+            float ppu = layout.ppu;
+            var pivot = layout.pivot;
             var xs = SampleCenters(width, stride, ppu, pivot.x);
             var ys = SampleCenters(height, stride, ppu, pivot.y);
             int cellCount = xs.Length * ys.Length;
@@ -98,7 +209,7 @@ namespace ZeroEngine.Render
             {
                 covered = ArrayPool<bool>.Shared.Rent(cellCount);
                 Array.Clear(covered, 0, cellCount);
-                RasterizeUvs(vertices, uvs, indices, xs, ys, coordinates, covered);
+                RasterizeUvs(layout.vertices, layout.uvs, layout.indices, xs, ys, coordinates, covered);
 
                 var samples = new List<T>();
                 for (int row = 0; row < ys.Length; row++)
@@ -112,7 +223,8 @@ namespace ZeroEngine.Render
                         Vector2 uv = coordinates[cell];
                         int tx = Mathf.Clamp(Mathf.FloorToInt(uv.x * textureWidth) - cropX, 0, cropWidth - 1);
                         int ty = Mathf.Clamp(Mathf.FloorToInt(uv.y * textureHeight) - cropY, 0, cropHeight - 1);
-                        Color color = pixels[ty * cropWidth + tx];
+                        int pixel = ty * cropWidth + tx;
+                        Color color = pixels != null ? pixels[pixel] : (Color)packed[pixel];
                         if (color.a < .15f) continue;
 
                         int x = col * stride;

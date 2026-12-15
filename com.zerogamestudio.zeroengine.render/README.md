@@ -153,6 +153,53 @@ UVs. It preserves row-major output and the original triangle order where
 triangles overlap. The generic overload converts each retained sample in that
 same order.
 
+## Sprite formation and dispersal in 0.12.0
+
+Use `BodyVisualSampler.ReadSpriteAsync` on Unity's main thread for a single
+sprite. It snapshots geometry before dispatching the raster work. Readable
+textures use a cropped CPU copy. Non-readable textures use an asynchronous
+GPU readback with no synchronous fallback. Unsupported readback, an empty
+sprite or a crop exceeding the pixel budget returns an empty array. Cancelled
+requests do not publish samples. Await the task without blocking Unity's thread.
+The existing synchronous overloads retain their conversion and ordering rules.
+
+For a sequence of poses, use `BodyVisualSampleCache`. Request the anticipated
+frames, prioritize the displayed one with `Request(sprite, true)`, and call
+`Pump(Time.frameCount)` once per game frame. The default allows three outstanding
+reads and one fresh dispatch per frame. It keeps up to 256 ready sprites and
+262144 samples with LRU eviction (`TryGetValue` and `Request(sprite, true)`
+refresh recency) and skips destroyed queued sprites without burning the frame's
+dispatch slot. The cache owns the arrays it publishes. Treat them as read-only.
+Leave the native view visible while a contour is missing or empty. Clear the
+cache when replacing its assets and dispose it when its session ends.
+
+`BloodFormation` owns a session's particles, materials and meshes. The caller
+supplies a shader, flow and mist textures, a palette mapping if needed, poses
+and elapsed time in seconds. The shader uses `_Mode` values 0 for cells, 2 for
+beads and 3 for filaments, plus `_NoiseTex`, `_CloudTex`, `_Clock`,
+`_LiquidSurface` and `_ZTest`. The caller retains ownership of these assets.
+
+1. During loading, call `AdvanceWarmup()` on successive frames until it
+   returns true. It exercises the display and overlapping particle paths with
+   a hidden placeholder. It needs no equipped sprite. Keep that scene alive
+   through the steps and dispose the session if loading is cancelled.
+2. Use `CreateCache()` per independently animated layer. Read the renderer into
+   a reusable `BloodFormation.Pose` and check `BloodFormation.Supports(pose)`.
+   Use `BloodFormation.Outline.Measure(samples)` for the starting shape.
+3. Pass the pose, ordered samples, seed, origin and profile to `Gather`.
+   Call the returned arrival's `Draw` with normalized progress and elapsed time.
+   The profile controls arrival, colour return, film opacity and peeling.
+   Dispose the arrival at handoff and restore any caller-owned visibility.
+4. Use `GatherDrops` for standalone droplet-only gather without a coating
+   surface (such as compact projectiles), and `Disperse` for independent
+   outward tails. Drive dispersal tails with `Draw(now - Started)` and dispose
+   them at `Duration`. Clear the layer cache on a rebind. Disposing the session
+   releases its outstanding effects, parked displays and batches.
+
+The package has no automatic startup, input bindings, equipment rules or
+project-specific palette state. See `Tests/Editor/BloodFormationTests.cs` for
+lifecycle, pooling and GPU sampling checks.
+
 ## Portable footstep fragment math
 
 `Runtime/Shaders/SurfaceFootstepMath.glslinc` implements `zero.render.surface_footstep.v1`,

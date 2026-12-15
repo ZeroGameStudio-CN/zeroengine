@@ -830,6 +830,27 @@
       "responsibleChat": "01a2697d-1216-74e0-beb7-1b454068929a",
       "revision": "com.zerogamestudio.analytics@2.6.0",
       "releaseEvidence": "ZE Registry 2.6.0，源码 fe83a8f00905ddece19330c7af95e4183207bbe3，Unity 签名有效，SHA-256 2cc178d861097a942a6e92b79a681262fef5182802f5a8682bd1b82c0153fc39，https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-fe83a8f0-98ab4cb68770"
+    },
+    {
+      "id": "ze.render.blood-formation",
+      "title": "精灵轮廓异步采样与凝血表现",
+      "stage": "Ready",
+      "targetReleaseId": "",
+      "availability": "TestOnly",
+      "responsibleChat": "01a26f5c-fb94-72f1-bd98-c96441b324d5",
+      "chatUrl": "",
+      "nextAction": "发布签名包后，在 POB 验证正式加载、默认开启和切房清理。",
+      "entrance": "ZeroEngine.Render.BloodFormation 与 BodyVisualSampleCache。由调用方管理时钟、资源、渲染显隐和预热。",
+      "resourcePath": "com.zerogamestudio.zeroengine.render/Runtime/Blood/BloodFormation.cs",
+      "revision": "2026-12-14，分步空手预热，异步读取轮廓与 LRU 缓存，独立 GatherDrops/Disperse 模式隔离，复用粒子与薄膜渲染资源。",
+      "candidatePackageVersion": "0.12.0",
+      "releaseEvidence": "",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.render/Tests/Editor/BloodFormationTests.cs",
+        "com.zerogamestudio.zeroengine.render/Tests/Runtime/BloodFormationPlayModeTests.cs",
+        "com.zerogamestudio.zeroengine.render/Tests/Editor/BodyVisualSamplerTests.cs"
+      ],
+      "verificationScope": "Render 通过 95 项编辑器测试与 2 项 PlayMode 测试，覆盖四象限汇聚、向外消散、预热、缓存、褪膜与取消清理。POB 临时接入验证了 6 把武器和 24 次攻击。"
     }
   ]
 }
