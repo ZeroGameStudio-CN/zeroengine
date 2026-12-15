@@ -1,58 +1,49 @@
-# ZeroEngine Inspector · 0.12.0-preview.1
+# ZeroEngine Inspector — 5-Minute Quick Start / 5 分钟快速上手
 
-## 审阅灯光强度 · Review a light setting
+## 1. Install & Preflight / 安装与自检
 
-导入 Studio Light。打开 Tools → ZeroEngine → Inspector → 启用共享 Inspector。选中 Studio Light.asset，通过本包的编排入口拖动字段，查看右侧布局。切换到调参工作台，在副本里把强度从 0.72 调到 0.9。先放弃一次，确认原值保持不变，再按需保存并用 Unity Undo 回查。
+- **Unity floor**: `2022.3 LTS` (`2022.3.62f3` compile-verified) and Unity `6000.x` (`6000.3` / `6000.6` / `6000.7` runtime-verified).
+- **No external requirements**: Works without Odin Inspector, URP/HDRP, TextMeshPro, or cloud accounts.
+- Install either the 3 UPM packages (`editor-ui 2.0.0-preview.1`, `preview 0.4.0-preview.2`, `inspector 0.12.0-preview.1`) or drop the standalone commercial bundle into `Assets/ZeroEngine/Inspector/`.
+- Open **Tools → ZeroEngine → Inspector → 开始使用** (read-only start window) and click **启用共享 Inspector** to enable the session.
 
-Import Studio Light, enable the shared Inspector and select Studio Light.asset. Drag a field in the type layout. In the tuning workbench edit the copy, discard once and compare with the original. Save only the reviewed value, then verify Undo. Component layout previews are read-only. Edit instance values in the actual Inspector.
+---
 
-## 不装 Pipeline，试一次从起草到撤销
+## 2. Walkthrough A — Hero Ability Lab (Zero-Odin RPG Config Sample)
 
-1. 从 Package Manager 导入 Studio Light。打开 Tools → ZeroEngine → Inspector → 开始使用。
-2. 核对包版本和会话状态，启用共享 Inspector。在 Project 中选中 Studio Light.asset。
-3. 在 Inspector → Studio Light 下，依次选择「登记选中灯光的强度」和「试填一份强度草稿」。
-4. 查看原值和草稿，先放弃一次。重新试填，确认后回读，再用 Unity Undo 撤销。若需持久恢复，请保存撤销结果。
-5. 开着草稿时改动原配置。来源变化时应停止写入。放弃后按当前值重新起草。
-6. 选择「移除本次登记」，退出前处理其他未保存草稿，关闭共享 Inspector。
+Import **Hero Ability Lab** from Package Manager Samples (or open `Assets/ZeroEngine/Inspector/Samples/HeroAbilityLab` in the standalone bundle):
 
-在窄窗口里切换调参和编排。可用宽度达到 680 像素时可用并排视图。
-原生字段和自定义绘制器继续使用各自的编辑逻辑。编辑组件实例请使用实际 Inspector。
+1. Select `Crimson Slash.asset` and `Glacial Nova.asset` together in the Project window.
+2. Right-click and choose **Assets → 调参工作台** (or open `Tools → ZeroEngine → Inspector → Hero Ability Lab → Open Selected Ability Workbench`).
+3. Switch between `Crimson Slash` and `Glacial Nova` in the top sample switcher to compare values under the shared pre-authored layout (`Core Identity`, `Combat & Spatial Tuning`, `Cooldown & Resource Economy`, `Presentation & Steps`).
+4. Adjust **Base Damage** (Meter Slider), **Effective Reach** (Dual Range Slider), and **Knockback Impulse** (2D Vector Pad — supports arrow keys + `Shift` fine step + `Esc`).
+5. Press `Ctrl+S` (or open **Tools → ZeroEngine → Inspector → 打开改动清单**) to review the exact before/after Diff, revert one field, confirm write, and test Unity `Ctrl+Z` undo.
+6. With `Crimson Slash.asset` selected, run **Tools → ZeroEngine → Inspector → Hero Ability Lab → Add Polymorphic Step (Type Picker)** to add native `[SerializeReference]` steps via `ZeTypePickerPopup` fuzzy search (supports English & Chinese keywords + `↑↓ / Enter / Esc`).
+7. Run **Draft Safe Damage Proposal** to rehearse the opt-in review proposal workflow (`Discard` once, then `Accept` and `Ctrl+Z`).
 
-## 首次使用 · Installation
+---
 
-三包试点的最低声明版本为 Unity 2022.3.62f3。其他 ZE 模块仍按各自清单验收。请先在可恢复的试用工程安装依赖，然后安装本包。
-导入示例前检查是否已有同名内容，保留手动修改的副本。
+## 3. Walkthrough B — Studio Light (Component & Proposal Rehearsal)
 
-Use a disposable or backed-up evaluation project. Install the dependencies below
-before this package. If a sample is already present, preserve your edits before
-reimporting it. The Unity version above is the manifest minimum.
+Import **Studio Light** from Package Manager Samples (or open `Samples/StudioLight`):
 
-- editor-ui 2.0.0-preview.1
-- preview 0.4.0-preview.2
+1. Select `Studio Light.asset` and choose **Tools → ZeroEngine → Inspector → Studio Light → 登记选中灯光的强度**.
+2. Choose **试填一份强度草稿**. Inspect the proposal diff (0.72 ↔ 0.85), click **放弃** once, then draft again and click **应用改动**.
+3. Verify the saved asset value, press `Ctrl+Z` to test full Undo, and choose **移除本次登记** when finished.
+4. Select `Studio Light Rig.prefab` to inspect a per-script `MonoBehaviour` layout with a live 2D aim pad and Scene Gizmo.
 
-## 边界和恢复 · Limits and recovery
+---
 
-使用 Editor UI 与 Preview。项目未安装 Odin 时使用原生序列化绘制。安装 Odin 后需另测条件字段、回调、集合和对象引用。Agent 查询与草稿依赖可选 Pipeline 连接器。
+## 4. Author Your Own Script Layout / 编排自有脚本
 
-If the source file changes, resolve the field and create a new proposal. The sample exposes only registered fields. The optional command cannot save. Disable the shared Inspector to return to the standard view. Back up any authored layouts before removing the package.
+1. Select any `ScriptableObject`, Prefab, or scene `MonoBehaviour` and choose **Assets → 编排共享表单** (or **CONTEXT → MonoBehaviour → 编排类型布局**).
+2. Drag fields into semantic groups, enable **短字段并排** (pair short numeric/toggle fields), pick section icons and widget types (`Meter`, `Range`, `Segmented`, `2D Pad`), and click **保存模板**.
+3. Layouts are saved under `Assets/ZeroEngine/Development/InspectorLayouts` by script GUID + local file ID. Keep `.meta` files committed.
 
-## 写入中断时
+---
 
-如果工作台暂停写入，磁盘和编辑器的内容可能不同。请勿通过其他窗口覆盖该配置。先另存仍需保留的编辑。展开“查看文件和原因”，核对磁盘文件、版本管理记录和提示中的原始副本。复制详情会包含本机路径。解除占用，确认要保留的版本后，正常重启 Unity 并核对目标数值。仅重新导入可能仍返回缓存的旧值。当前会话里对该文件的 ZE 保存会被拦截，其他文件仍可独立工作。恢复副本可能在隐藏的临时文件中，目录不可访问时也可能无法建立副本。
+## 5. Safety & Recovery / 安全护栏与恢复
 
-保留项目的 manifest.json、packages-lock.json、旧包和配置资产（含 .meta）。在隔离工程升级试用版时先保留自行修改过的示例目录。需要回退时保留新增内容，再一并恢复旧包、清单和原始资产。
-
-If recovery is uncertain, protect other edits and compare disk, version history
-and the recovery copy. Restart Unity normally and verify the saved value. An
-in-session reimport can return stale values. This restriction covers ZE writes
-to the affected asset only. Other tools and the default Inspector are independent.
-
-## 本地评估 · Internal evaluation
-
-详见包内 README.md。先确认保存路径和项目依赖，退出示例后按依赖逆序移除试用包。
-示例和项目定义的资源需单独检查。试用绝不自动升级正式工程。
-
-See README.md for the API and optional integrations. Remove trial packages
-in reverse dependency order after checking project references. Imported samples
-and user-created assets have a separate lifecycle. No account or model service
-is needed for the core workflow.
+- **Stale Disk Guard**: Editing an asset externally while a draft is open blocks the stale write; discard and re-draft from the fresh value.
+- **Interrupted Write Recovery**: If a write fails mid-operation, further ZE writes to that asset pause automatically and point to the byte-verified recovery copy. Verify disk vs VCS before restarting Unity.
+- **Instant Opt-Out**: Turn off **启用共享 Inspector** at any time to restore the standard Unity / Odin Inspector without altering your assets.

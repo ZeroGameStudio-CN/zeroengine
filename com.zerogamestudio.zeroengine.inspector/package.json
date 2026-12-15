@@ -26,6 +26,11 @@
       "displayName": "Studio Light",
       "description": "A lighting profile and a prefab rig with a two-axis aim pad, per-script layouts and editable controls.",
       "path": "Samples~/StudioLight"
+    },
+    {
+      "displayName": "Hero Ability Lab",
+      "description": "Zero-Odin RPG ability profiles and a MonoBehaviour caster showcasing range sliders, 2D knockback pads, multi-asset switching, safe draft review and polymorphic [SerializeReference] steps.",
+      "path": "Samples~/HeroAbilityLab"
     }
   ]
 }

@@ -1,0 +1,13 @@
+{
+  "name": "ZeroEngine.Inspector.HeroAbilityLab.Editor",
+  "rootNamespace": "ZeroEngine.Inspector.Samples.HeroAbilityLab.Editor",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "references": [
+    "ZeroEngine.Inspector.HeroAbilityLab",
+    "ZeroEngine.Inspector.Editor",
+    "ZeroEngine.EditorUI.Editor"
+  ],
+  "autoReferenced": false
+}

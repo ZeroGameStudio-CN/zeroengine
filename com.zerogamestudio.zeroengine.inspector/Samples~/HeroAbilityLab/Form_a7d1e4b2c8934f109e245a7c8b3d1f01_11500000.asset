@@ -1,0 +1,217 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 202be3d2fa5758e45971cb1bfde598e1, type: 3}
+  m_Name: Form_a7d1e4b2c8934f109e245a7c8b3d1f01_11500000
+  m_EditorClassIdentifier: ZeroEngine.Inspector.Editor::ZeroEngine.Inspector.ConfigFormLayout
+  version: 1
+  targetScript: {fileID: 11500000, guid: a7d1e4b2c8934f109e245a7c8b3d1f01, type: 3}
+  assetKind: Hero Ability
+  coverTone: 3
+  groups:
+  - label: Core Identity
+    role: 1
+    pairShortFields: 1
+    fields:
+    - path: displayName
+      signature: String:string
+      label: Ability Name
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: abilityId
+      signature: String:string
+      label: Ability ID
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: element
+      signature: Enum:Enum
+      label: Element
+      pinned: 1
+      display:
+        widget: 3
+        tone: 3
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: castStyle
+      signature: Enum:Enum
+      label: Cast Style
+      pinned: 1
+      display:
+        widget: 3
+        tone: 2
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: description
+      signature: String:string
+      label: Designer Notes
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+  - label: Combat & Spatial Tuning
+    role: 4
+    pairShortFields: 1
+    fields:
+    - path: baseDamage
+      signature: Float:float
+      label: Base Damage
+      pinned: 1
+      display:
+        widget: 1
+        tone: 3
+        minimum: 0
+        maximum: 300
+        unit: "dmg"
+    - path: critChance
+      signature: Float:float
+      label: Crit Chance
+      pinned: 0
+      display:
+        widget: 1
+        tone: 2
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: effectiveRange
+      signature: Vector2:Vector2
+      label: Effective Reach
+      pinned: 0
+      display:
+        widget: 2
+        tone: 1
+        minimum: 0
+        maximum: 12
+        unit: "m"
+    - path: knockbackVector
+      signature: Vector2:Vector2
+      label: Knockback Impulse
+      pinned: 0
+      display:
+        widget: 4
+        tone: 3
+        minimum: -5
+        maximum: 5
+        minimumY: -2
+        maximumY: 3
+        unit: "m/s"
+  - label: Cooldown & Resource Economy
+    role: 2
+    pairShortFields: 1
+    fields:
+    - path: cooldownSeconds
+      signature: Float:float
+      label: Cooldown
+      pinned: 1
+      display:
+        widget: 1
+        tone: 1
+        minimum: 0
+        maximum: 20
+        unit: "s"
+    - path: manaCost
+      signature: Integer:int
+      label: Mana Cost
+      pinned: 0
+      display:
+        widget: 0
+        tone: 1
+        minimum: 0
+        maximum: 100
+        unit: "mp"
+    - path: charges
+      signature: Integer:int
+      label: Charges
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 1
+        maximum: 5
+        unit: ""
+    - path: canCrit
+      signature: Boolean:bool
+      label: Can Crit
+      pinned: 0
+      display:
+        widget: 3
+        tone: 2
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: interruptible
+      signature: Boolean:bool
+      label: Interruptible
+      pinned: 0
+      display:
+        widget: 3
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+  - label: Presentation & Steps
+    role: 6
+    pairShortFields: 0
+    fields:
+    - path: damageFalloff
+      signature: AnimationCurve:AnimationCurve
+      label: Distance Falloff
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: accentColor
+      signature: Color:Color
+      label: Accent Color
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: impactAudio
+      signature: ObjectReference:PPtr<$AudioClip>
+      label: Impact SFX
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""
+    - path: steps
+      signature: Generic:vector
+      label: Execution Steps
+      pinned: 0
+      display:
+        widget: 0
+        tone: 0
+        minimum: 0
+        maximum: 1
+        unit: ""

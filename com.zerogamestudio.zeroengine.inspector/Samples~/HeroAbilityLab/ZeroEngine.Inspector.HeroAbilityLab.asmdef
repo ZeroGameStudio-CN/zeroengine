@@ -1,0 +1,14 @@
+{
+  "name": "ZeroEngine.Inspector.HeroAbilityLab",
+  "rootNamespace": "ZeroEngine.Inspector.Samples.HeroAbilityLab",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
