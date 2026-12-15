@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 
 [CmdletBinding()]
 param(
@@ -199,7 +199,14 @@ $allowedMenuPaths = @(
     'ZGS/工作台',
     'Assets/Export to Mod JSON',
     'GameObject/Light/角色边缘点光',
-    'GameObject/Light/角色边缘聚光'
+    'GameObject/Light/角色边缘聚光',
+    'Tools/ZeroEngine/Editor UI/Design System Gallery',
+    'Tools/ZeroEngine/Inspector/开始使用',
+    'Tools/ZeroEngine/Inspector/打开改动清单',
+    'Tools/ZeroEngine/Inspector/审阅 Agent 草稿',
+    'Assets/编排共享表单',
+    'Assets/调参工作台',
+    'CONTEXT/MonoBehaviour/编排类型布局'
 )
 foreach ($menuPath in $menuPaths) {
     Assert-Condition ($allowedMenuPaths -contains $menuPath) "First-party top-level menu is not consolidated: $menuPath"
@@ -208,7 +215,7 @@ Assert-Condition (@($menuPaths | Where-Object { $_ -eq 'ZGS/工作台' }).Count 
 
 $editorUiPackage = Get-Content -LiteralPath (Join-Path $RootPath 'com.zerogamestudio.zeroengine.editor-ui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # The Dashboard dependency above is its published minimum, independent of the source package.
-Assert-Condition ($editorUiPackage.version -eq '1.6.0') 'editor-ui package version must be 1.6.0.'
+Assert-Condition ($editorUiPackage.version -eq '2.0.0-preview.1') 'editor-ui package version must be 2.0.0-preview.1.'
 
 if (-not [string]::IsNullOrWhiteSpace($ProjectManifest)) {
     $manifest = Get-Content -LiteralPath $ProjectManifest -Raw -Encoding UTF8 | ConvertFrom-Json
