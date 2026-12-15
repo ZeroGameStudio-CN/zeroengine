@@ -725,17 +725,34 @@ export default {
           "packageJsonReformatted": false,
           "omittedGitIgnore": [],
           "signingOrganizationId": "16767998560366",
+          "dependencies": {},
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e0eae020-7f1b109e8c0f/"
+        },
+        "2.0.0-preview.1": {
+          "asset": "com.zerogamestudio.zeroengine.editor-ui-2.0.0-preview.1.tgz",
+          "bytes": 78828,
+          "sha256": "ee4b10cac4f9c3c4d5ff19cdef04faa22f6116a495a2ee2a5858e7b8487fc338",
+          "sha512": "sha512-IievPhNQxfSy97OC+6RLS2jwvYAcknLdJAOgYefLfP6dqk/PYUlvq61Vt6Njl90gYlb5dg5adEkhsjnw8AAQTQ==",
+          "sourceCommit": "f1423817d4bc0c6974bcda0aef07031bb61912bf",
+          "sourceTree": "e3069a0b54c2471a43a00cf1b430e25e54fc2bb4",
+          "matchedSourceFiles": 90,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
           "dependencies": {}
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e0eae020-7f1b109e8c0f/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f1423817-adeb8c903387/",
       "metadataAsset": "com.zerogamestudio.zeroengine.editor-ui-registry.json",
       "tags": {
-        "latest": "1.6.0"
+        "latest": "1.6.0",
+        "preview": "2.0.0-preview.1"
       },
       "summary": {
         "displayName": "ZeroEngine Editor UI",
-        "description": "Shared Editor-only visual language for ZeroEngine tools.",
+        "description": "Unified UI Toolkit Design System and backward-compatible Editor visual primitives for ZeroEngine authoring tools.",
         "unity": "6000.6"
       }
     },
@@ -3143,13 +3160,32 @@ export default {
           "signingOrganizationId": "16767998560366",
           "dependencies": {
             "com.zerogamestudio.zeroengine.editor-ui": "1.5.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-65d08c82-9b7c6b6f63f9/"
+        },
+        "0.4.0-preview.2": {
+          "asset": "com.zerogamestudio.zeroengine.preview-0.4.0-preview.2.tgz",
+          "bytes": 42765,
+          "sha256": "5319af8a6521e67604bfa324c6cb6d13925b7ffe26bd2c16046cb9a9213b2222",
+          "sha512": "sha512-D4YCVkcljlZfZtPegtzxKdXLseSMIePPdj7eXP0B11Lknpow5wTx+euYculDh6DQQYI9/jZc09LfWXQm0c2IlA==",
+          "sourceCommit": "f1423817d4bc0c6974bcda0aef07031bb61912bf",
+          "sourceTree": "80aefb9b3b1919a2acffd28da2cdf51a39f87b6c",
+          "matchedSourceFiles": 57,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.1"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-65d08c82-9b7c6b6f63f9/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f1423817-adeb8c903387/",
       "metadataAsset": "com.zerogamestudio.zeroengine.preview-registry.json",
       "tags": {
-        "latest": "0.2.2"
+        "latest": "0.2.2",
+        "preview": "0.4.0-preview.2"
       },
       "summary": {
         "displayName": "ZeroEngine Preview",
@@ -4840,7 +4876,43 @@ export default {
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
+    },
+    "com.zerogamestudio.zeroengine.inspector": {
+      "versions": {
+        "0.12.0-preview.1": {
+          "asset": "com.zerogamestudio.zeroengine.inspector-0.12.0-preview.1.tgz",
+          "bytes": 162186,
+          "sha256": "62be7a80d352f80c3382fc3cead335fb2ce2a98e5187c368dfbb7be68fc6eda1",
+          "sha512": "sha512-yknRlcaGSO+jQIjInbKGWINhbk4DxBT/wNpx9tEPwaF7pV1bSQ5zFR5bTqFPwGvoEcAWtiWY+vBDDajhCSfqtQ==",
+          "sourceCommit": "f1423817d4bc0c6974bcda0aef07031bb61912bf",
+          "sourceTree": "4cb270b5000b0c8530453d2987d907c0dfdd3490",
+          "matchedSourceFiles": 173,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.1",
+            "com.zerogamestudio.zeroengine.preview": "0.4.0-preview.2",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.uielements": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f1423817-adeb8c903387/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.inspector-registry.json",
+      "tags": {
+        "preview": "0.12.0-preview.1"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Inspector",
+        "description": "Type-based Inspector layouts, editable field widgets and reviewed configuration drafts for Unity Editor.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-15T06:50:46Z"
+  "updatedAt": "2026-12-15T07:03:12Z"
 };
