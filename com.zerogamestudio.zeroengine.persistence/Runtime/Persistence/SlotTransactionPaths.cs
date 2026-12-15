@@ -44,6 +44,31 @@ namespace ZeroEngine.Persistence
                    slotId != "..";
         }
 
+        /// <summary>
+        /// Validates that a persisted transaction identifier is non-empty, contains no whitespace
+        /// or path separators, and requires no lossy filename sanitization.
+        /// </summary>
+        public static bool IsValidTransactionId(string transactionId)
+        {
+            if (string.IsNullOrWhiteSpace(transactionId) ||
+                transactionId == "." ||
+                transactionId == ".." ||
+                transactionId.IndexOfAny(InvalidSlotIdCharacters) >= 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < transactionId.Length; i++)
+            {
+                if (char.IsWhiteSpace(transactionId[i]))
+                    return false;
+            }
+
+            return StringComparer.Ordinal.Equals(
+                SanitizeToken(transactionId, nameof(transactionId)),
+                transactionId);
+        }
+
         public static string Journal(string livePath)
         {
             if (string.IsNullOrEmpty(livePath))
@@ -124,6 +149,48 @@ namespace ZeroEngine.Persistence
                 throw new ArgumentException("Live path is required.", nameof(livePath));
 
             return livePath + TransactionArtifactInfix + SanitizeToken(transactionId, nameof(transactionId)) + FailedPublishSuffix;
+        }
+
+        public static bool IsValidRollbackFileName(string livePath, string fileName)
+        {
+            if (string.IsNullOrEmpty(livePath) || string.IsNullOrEmpty(fileName))
+                return false;
+            if (!StringComparer.Ordinal.Equals(Path.GetFileName(fileName), fileName))
+                return false;
+            string prefix = Path.GetFileName(livePath) + TransactionArtifactInfix;
+            if (!fileName.StartsWith(prefix, StringComparison.Ordinal) ||
+                !fileName.EndsWith(RollbackSuffix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            int tokenLength = fileName.Length - prefix.Length - RollbackSuffix.Length;
+            return tokenLength > 0 && fileName.IndexOfAny(InvalidSlotIdCharacters) < 0;
+        }
+
+        public static bool IsValidCandidateFileName(string livePath, string fileName) =>
+            IsValidCandidateFileName(livePath, fileName, expectedTransactionId: null);
+
+        public static bool IsValidCandidateFileName(string livePath, string fileName, string expectedTransactionId)
+        {
+            if (string.IsNullOrEmpty(livePath) || string.IsNullOrEmpty(fileName))
+                return false;
+            if (!StringComparer.Ordinal.Equals(Path.GetFileName(fileName), fileName))
+                return false;
+            if (expectedTransactionId != null)
+            {
+                if (!IsValidTransactionId(expectedTransactionId))
+                    return false;
+                string expected = Path.GetFileName(Candidate(livePath, expectedTransactionId));
+                return StringComparer.Ordinal.Equals(fileName, expected);
+            }
+            string prefix = Path.GetFileName(livePath) + TransactionArtifactInfix;
+            if (!fileName.StartsWith(prefix, StringComparison.Ordinal) ||
+                !fileName.EndsWith(CandidateSuffix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            int tokenLength = fileName.Length - prefix.Length - CandidateSuffix.Length;
+            return tokenLength > 0 && fileName.IndexOfAny(InvalidSlotIdCharacters) < 0;
         }
 
         public static string ResolveSibling(string livePath, string fileName)

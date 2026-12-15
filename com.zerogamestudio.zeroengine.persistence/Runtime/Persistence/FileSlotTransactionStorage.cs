@@ -2,36 +2,41 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
 using ZeroEngine.Persistence.Core;
 
 namespace ZeroEngine.Persistence
 {
-    public sealed class FileSlotTransactionStorage : ISlotTransactionStorage
+    public sealed class FileSlotTransactionStorage : IExtendedSlotTransactionStorage
     {
         public const string MissingDigest = SlotTransactionPaths.MissingDigest;
 
-        private readonly bool _isWindows;
+        private readonly bool _forcePosixPolicyForTests;
 
         public FileSlotTransactionStorage(
             bool? supportsAtomicReplaceOverride = null,
             bool? transactionWriterEnabledOverride = null)
+            : this(supportsAtomicReplaceOverride, transactionWriterEnabledOverride, forcePosixPolicyForTests: false)
         {
-            _isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
-            bool platformSupported = true;
-#else
-            bool platformSupported = _isWindows ||
-                                     RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ||
-                                     RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
-#endif
-            bool supportsAtomicReplace = supportsAtomicReplaceOverride ?? platformSupported;
+        }
+
+        public FileSlotTransactionStorage(
+            bool? supportsAtomicReplaceOverride,
+            bool? transactionWriterEnabledOverride,
+            bool forcePosixPolicyForTests)
+        {
+            _forcePosixPolicyForTests = forcePosixPolicyForTests;
+            AtomicFileCapabilities coreCaps = AtomicFileOps.GetCapabilities(supportsAtomicReplaceOverride);
+            bool supportsAtomicReplace = coreCaps.SupportsAtomicDirectoryEntryPublish;
             bool enabled = supportsAtomicReplace && (transactionWriterEnabledOverride ?? true);
             Capabilities = new SlotStorageCapabilities
             {
                 SupportsAtomicReplace = supportsAtomicReplace,
                 SupportsFileDurabilityBarrier = true,
-                SupportsDirectoryDurabilityBarrier = false,
+                SupportsDirectoryDurabilityBarrier = coreCaps.SupportsDirectoryDurabilityBarrier,
+                SupportsSingleHandleVerifyAndPersist = coreCaps.SupportsSingleHandleVerifyAndPersist,
+                SupportsExclusiveHandleBoundDeleteAndRename =
+                    coreCaps.SupportsExclusiveHandleBoundDeleteAndRename && !forcePosixPolicyForTests,
                 TransactionWriterEnabled = enabled,
                 DisabledReason = enabled
                     ? string.Empty
@@ -86,31 +91,90 @@ namespace ZeroEngine.Persistence
 
         public SlotStorageOperationResult PersistDirectoryIfSupported(string directoryPath)
         {
-            return new SlotStorageOperationResult(
-                SlotStorageOperationStatus.Unsupported,
-                "The managed slot writer does not expose a portable directory durability barrier.");
+            DirectoryBarrierStatus status = AtomicFileOps.PersistDirectoryIfSupported(
+                directoryPath,
+                out string error,
+                out Exception cause);
+            switch (status)
+            {
+                case DirectoryBarrierStatus.Supported:
+                    return new SlotStorageOperationResult(SlotStorageOperationStatus.Supported);
+                case DirectoryBarrierStatus.Unsupported:
+                    return new SlotStorageOperationResult(SlotStorageOperationStatus.Unsupported, error);
+                default:
+                    return new SlotStorageOperationResult(SlotStorageOperationStatus.Failed, error, cause);
+            }
         }
 
         public string CreateVerifiedRollback(string livePath, string rollbackPath)
         {
-            if (!FileExists(livePath))
+            string liveDigest = ComputeSha256(livePath);
+            if (SlotTransactionPaths.IsMissingDigest(liveDigest))
                 return MissingDigest;
 
             EnsureParent(rollbackPath);
-            File.Copy(
-                SlotTransactionPaths.ToFileAccessPath(livePath),
-                SlotTransactionPaths.ToFileAccessPath(rollbackPath),
-                overwrite: true);
-            SlotStorageOperationResult persisted = PersistFile(rollbackPath);
-            if (!persisted.Success)
-                throw new IOException($"Rollback durability barrier failed: {persisted.Error}", persisted.Cause);
+            string staging = rollbackPath + ".staging." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.Copy(
+                    SlotTransactionPaths.ToFileAccessPath(livePath),
+                    SlotTransactionPaths.ToFileAccessPath(staging),
+                    overwrite: false);
+                SlotStorageOperationResult persisted = PersistFile(staging);
+                if (!persisted.Success)
+                    throw new IOException($"Rollback durability barrier failed: {persisted.Error}", persisted.Cause);
 
-            string liveDigest = ComputeSha256(livePath);
-            string rollbackDigest = ComputeSha256(rollbackPath);
-            if (!SlotTransactionPaths.DigestEquals(liveDigest, rollbackDigest))
-                throw new IOException("Rollback digest does not match the live slot.");
+                string stagingDigest = ComputeSha256(staging);
+                if (!SlotTransactionPaths.DigestEquals(liveDigest, stagingDigest))
+                    throw new IOException("Rollback digest does not match the live slot.");
 
-            return rollbackDigest;
+                if (FileExists(rollbackPath))
+                {
+                    AtomicReplaceOutcome rbReplace = AtomicFileOps.TryReplaceExisting(
+                        staging,
+                        rollbackPath,
+                        ignoreMetadataErrors: true,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests);
+                    if (rbReplace.DestinationReplaced)
+                        staging = null;
+                    if (!rbReplace.Succeeded)
+                    {
+                        if (rbReplace.Cause != null)
+                            ExceptionDispatchInfo.Capture(rbReplace.Cause).Throw();
+                        throw new IOException(rbReplace.Error ?? "Rollback replace failed.");
+                    }
+                }
+                else
+                {
+                    AtomicCreateOutcome rbCreate = AtomicFileOps.TryCreateOnly(
+                        staging,
+                        rollbackPath,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests);
+                    if (rbCreate.DestinationCreated)
+                        staging = null;
+                    if (!rbCreate.Succeeded)
+                    {
+                        if (rbCreate.Cause != null)
+                            ExceptionDispatchInfo.Capture(rbCreate.Cause).Throw();
+                        throw new IOException(rbCreate.Error ?? "Rollback create failed.");
+                    }
+                }
+                string publishedDigest = ComputeSha256(rollbackPath);
+                if (!SlotTransactionPaths.DigestEquals(liveDigest, publishedDigest))
+                    throw new IOException("Published rollback digest does not match the live slot.");
+
+                return publishedDigest;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(staging))
+                {
+                    try { DeleteFile(staging); }
+                    catch { }
+                }
+            }
         }
 
         public void ReplaceLiveWithBackup(string candidatePath, string livePath, string rollbackPath)
@@ -119,43 +183,162 @@ namespace ZeroEngine.Persistence
                 throw new PlatformNotSupportedException(Capabilities.DisabledReason);
 
             EnsureParent(livePath);
-            string accessCandidate = SlotTransactionPaths.ToFileAccessPath(candidatePath);
             string accessLive = SlotTransactionPaths.ToFileAccessPath(livePath);
             if (File.Exists(accessLive))
             {
-                if (!string.IsNullOrEmpty(rollbackPath))
+                if (string.IsNullOrEmpty(rollbackPath))
                 {
-                    string accessRollback = SlotTransactionPaths.ToFileAccessPath(rollbackPath);
-                    if (File.Exists(accessRollback))
-                        File.Delete(accessRollback);
+                    PublishCandidate(candidatePath, livePath, null, SlotPublishMode.ReplaceExisting);
                 }
-                ReplaceExistingFile(candidatePath, livePath, rollbackPath);
+                else
+                {
+                    PublishCandidate(candidatePath, livePath, rollbackPath, SlotPublishMode.ReplaceWithBoundedBackup);
+                }
             }
             else
             {
-                File.Move(accessCandidate, accessLive);
+                PublishCandidate(candidatePath, livePath, null, SlotPublishMode.CreateOnly);
+            }
+        }
+
+        public void PublishCandidate(
+            string candidatePath,
+            string livePath,
+            string rollbackPath,
+            SlotPublishMode mode,
+            string expectedExistingRollbackSha256 = null,
+            string expectedLiveSha256 = null)
+        {
+            if (!Capabilities.SupportsAtomicReplace)
+                throw new PlatformNotSupportedException(Capabilities.DisabledReason);
+
+            EnsureParent(livePath);
+            string effectiveExpectedLiveSha = !string.IsNullOrEmpty(expectedLiveSha256) &&
+                                              !SlotTransactionPaths.IsMissingDigest(expectedLiveSha256)
+                ? expectedLiveSha256
+                : null;
+            switch (mode)
+            {
+                case SlotPublishMode.CreateOnly:
+                    AtomicFileOps.CreateOnly(
+                        candidatePath,
+                        livePath,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests);
+                    return;
+
+                case SlotPublishMode.ReplaceExisting:
+                    AtomicReplaceOutcome replaceOutcome = AtomicFileOps.TryReplaceExisting(
+                        candidatePath,
+                        livePath,
+                        ignoreMetadataErrors: true,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests,
+                        expectedDestinationSha256: effectiveExpectedLiveSha,
+                        allowPosixRenameFallback: false);
+                    if (!replaceOutcome.Succeeded)
+                    {
+                        if (replaceOutcome.Cause != null)
+                            ExceptionDispatchInfo.Capture(replaceOutcome.Cause).Throw();
+                        throw new IOException(replaceOutcome.Error ?? "Atomic candidate replace failed.");
+                    }
+                    return;
+
+                case SlotPublishMode.ReplaceWithBoundedBackup:
+                    if (string.IsNullOrEmpty(rollbackPath))
+                        throw new ArgumentException("Rollback path is required for ReplaceWithBoundedBackup.", nameof(rollbackPath));
+                    bool expectAbsentBackup = SlotTransactionPaths.IsMissingDigest(expectedExistingRollbackSha256);
+                    AtomicReplaceOutcome outcome = AtomicFileOps.ReplaceWithOptionalBackup(
+                        candidatePath,
+                        livePath,
+                        backup: rollbackPath,
+                        allowReplaceBackup: !expectAbsentBackup,
+                        expectedExistingBackupSha256: expectAbsentBackup ? null : expectedExistingRollbackSha256,
+                        ignoreMetadataErrors: true,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests,
+                        expectedDestinationSha256: effectiveExpectedLiveSha);
+                    if (!outcome.Succeeded)
+                    {
+                        if (outcome.Cause != null)
+                            ExceptionDispatchInfo.Capture(outcome.Cause).Throw();
+                        throw new IOException(outcome.Error ?? "Atomic candidate publish failed.");
+                    }
+                    return;
+
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown SlotPublishMode.");
             }
         }
 
         public bool RestoreVerifiedRollback(string rollbackPath, string livePath, string expectedSha256) =>
-            RestoreVerifiedRollback(rollbackPath, livePath, expectedSha256, PersistFile);
+            RestoreVerifiedRollbackInternal(
+                rollbackPath,
+                livePath,
+                expectedSha256,
+                expectedLiveSha256: null,
+                allowMissingLive: true,
+                persistFile: PersistFile);
+
+        public bool RestoreVerifiedRollback(
+            string rollbackPath,
+            string livePath,
+            string expectedRollbackSha256,
+            string expectedLiveSha256,
+            bool allowMissingLive = false) =>
+            RestoreVerifiedRollbackInternal(
+                rollbackPath,
+                livePath,
+                expectedRollbackSha256,
+                expectedLiveSha256,
+                allowMissingLive,
+                PersistFile);
 
         internal bool RestoreVerifiedRollback(
             string rollbackPath,
             string livePath,
             string expectedSha256,
+            Func<string, SlotStorageOperationResult> persistFile) =>
+            RestoreVerifiedRollbackInternal(
+                rollbackPath,
+                livePath,
+                expectedSha256,
+                expectedLiveSha256: null,
+                allowMissingLive: true,
+                persistFile: persistFile);
+
+        private bool RestoreVerifiedRollbackInternal(
+            string rollbackPath,
+            string livePath,
+            string expectedRollbackSha256,
+            string expectedLiveSha256,
+            bool allowMissingLive,
             Func<string, SlotStorageOperationResult> persistFile)
         {
             if (persistFile == null)
                 throw new ArgumentNullException(nameof(persistFile));
             if (string.IsNullOrEmpty(rollbackPath) ||
                 string.IsNullOrEmpty(livePath) ||
-                string.IsNullOrEmpty(expectedSha256) ||
-                !FileExists(rollbackPath) ||
-                !SlotTransactionPaths.DigestEquals(ComputeSha256(rollbackPath), expectedSha256))
+                string.IsNullOrEmpty(expectedRollbackSha256))
             {
                 return false;
             }
+
+            if (TryVerifyAndPersistFile(rollbackPath, expectedRollbackSha256, out _) != VerifiedFileMutationStatus.Succeeded)
+                return false;
+
+            string currentLiveSha;
+            try
+            {
+                currentLiveSha = ComputeSha256(livePath);
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (!IsAllowedRestoreTargetLive(currentLiveSha, expectedLiveSha256, allowMissingLive))
+                return false;
 
             string restoreCandidate = livePath + ".restore." + Guid.NewGuid().ToString("N");
             try
@@ -168,24 +351,50 @@ namespace ZeroEngine.Persistence
                 SlotStorageOperationResult persisted = persistFile(restoreCandidate);
                 if (!persisted.Success)
                     return false;
+                if (TryVerifyAndPersistFile(restoreCandidate, expectedRollbackSha256, out _) != VerifiedFileMutationStatus.Succeeded)
+                    return false;
 
-                if (FileExists(livePath))
+                string liveBeforeSwapSha = ComputeSha256(livePath);
+                if (!IsAllowedRestoreTargetLive(liveBeforeSwapSha, expectedLiveSha256, allowMissingLive))
+                    return false;
+
+                if (!SlotTransactionPaths.IsMissingDigest(liveBeforeSwapSha))
                 {
                     string failedLive = livePath + ".failed." + Guid.NewGuid().ToString("N");
-                    ReplaceExistingFile(restoreCandidate, livePath, failedLive);
+                    AtomicReplaceOutcome outcome = AtomicFileOps.ReplaceWithOptionalBackup(
+                        restoreCandidate,
+                        livePath,
+                        backup: failedLive,
+                        allowReplaceBackup: false,
+                        expectedExistingBackupSha256: null,
+                        ignoreMetadataErrors: true,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests,
+                        expectedDestinationSha256: liveBeforeSwapSha);
+                    if (outcome.DestinationReplaced)
+                        restoreCandidate = null;
+                    if (!outcome.Succeeded)
+                        return false;
                 }
                 else
                 {
-                    File.Move(
-                        SlotTransactionPaths.ToFileAccessPath(restoreCandidate),
-                        SlotTransactionPaths.ToFileAccessPath(livePath));
+                    AtomicCreateOutcome createOutcome = AtomicFileOps.TryCreateOnly(
+                        restoreCandidate,
+                        livePath,
+                        persistDirectory: true,
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests);
+                    if (createOutcome.DestinationCreated)
+                        restoreCandidate = null;
+                    if (!createOutcome.Succeeded)
+                        return false;
                 }
 
+                restoreCandidate = null;
                 persisted = persistFile(livePath);
                 if (!persisted.Success)
                     return false;
 
-                return SlotTransactionPaths.DigestEquals(ComputeSha256(livePath), expectedSha256);
+                return SlotTransactionPaths.DigestEquals(ComputeSha256(livePath), expectedRollbackSha256);
             }
             catch
             {
@@ -193,29 +402,66 @@ namespace ZeroEngine.Persistence
             }
             finally
             {
-                DeleteFile(restoreCandidate);
+                if (!string.IsNullOrEmpty(restoreCandidate))
+                {
+                    try { DeleteFile(restoreCandidate); }
+                    catch { }
+                }
             }
         }
 
-        public string ComputeSha256(string path)
+        private static bool IsAllowedRestoreTargetLive(
+            string currentLiveSha,
+            string expectedLiveSha256,
+            bool allowMissingLive)
         {
-            if (string.IsNullOrEmpty(path))
-                return MissingDigest;
+            if (SlotTransactionPaths.IsMissingDigest(currentLiveSha))
+                return allowMissingLive;
 
-            string accessPath = SlotTransactionPaths.ToFileAccessPath(path);
-            if (!File.Exists(accessPath))
-                return MissingDigest;
+            if (string.IsNullOrEmpty(expectedLiveSha256))
+                return true;
 
-            using (FileStream stream = File.Open(accessPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                return VerifiedFileIO.ComputeSha256(stream);
+            return SlotTransactionPaths.DigestEquals(currentLiveSha, expectedLiveSha256);
         }
+
+        public VerifiedFileMutationStatus TryVerifyAndPersistFile(
+            string path,
+            string expectedSha256,
+            out Exception transientCause) =>
+            HandleBoundFileOps.TryVerifyAndPersistFileHandleBound(path, expectedSha256, out transientCause);
+
+        public VerifiedFileMutationStatus TryDeleteVerifiedFile(
+            string path,
+            string expectedSha256,
+            out Exception transientCause) =>
+            HandleBoundFileOps.TryAtomicallyDeleteVerifiedFile(
+                path,
+                expectedSha256,
+                Capabilities.SupportsExclusiveHandleBoundDeleteAndRename,
+                out transientCause);
+
+        public VerifiedFileMutationStatus TryRetireVerifiedCandidateBoundedPosix(
+            string sourcePath,
+            string expectedSha256,
+            string retiredPath,
+            out Exception transientCause) =>
+            HandleBoundFileOps.TryRetireVerifiedCandidateBoundedPosix(
+                sourcePath,
+                expectedSha256,
+                retiredPath,
+                Capabilities.SupportsExclusiveHandleBoundDeleteAndRename,
+                out transientCause);
+
+        public string ComputeSha256(string path) =>
+            VerifiedFileIO.ComputeSha256OfFile(path, MissingDigest);
 
         public Stream OpenReadback(string path) =>
             File.Open(SlotTransactionPaths.ToFileAccessPath(path), FileMode.Open, FileAccess.Read, FileShare.Read);
 
         public string Quarantine(string path, string reason)
         {
-            if (!FileExists(path))
+            string sourceDigest = ComputeSha256(path);
+            if (SlotTransactionPaths.IsMissingDigest(sourceDigest))
                 return null;
 
             string safeReason = string.IsNullOrWhiteSpace(reason)
@@ -231,8 +477,12 @@ namespace ZeroEngine.Persistence
             SlotStorageOperationResult persisted = PersistFile(quarantine);
             if (!persisted.Success)
                 throw new IOException($"Quarantine durability barrier failed: {persisted.Error}", persisted.Cause);
-            if (!SlotTransactionPaths.DigestEquals(ComputeSha256(path), ComputeSha256(quarantine)))
+            if (!SlotTransactionPaths.DigestEquals(sourceDigest, ComputeSha256(quarantine)))
                 throw new IOException("Quarantine digest verification failed.");
+
+            SlotStorageOperationResult dirPersisted = PersistDirectoryIfSupported(Path.GetDirectoryName(quarantine));
+            if (dirPersisted.Status == SlotStorageOperationStatus.Failed)
+                throw new IOException($"Quarantine directory barrier failed: {dirPersisted.Error}", dirPersisted.Cause);
 
             return quarantine;
         }
@@ -248,7 +498,18 @@ namespace ZeroEngine.Persistence
                 return Array.Empty<string>();
 
             string fileName = Path.GetFileName(livePath);
-            return Directory.GetFiles(accessDirectory, fileName + SlotTransactionPaths.TransactionArtifactInfix + "*", SearchOption.TopDirectoryOnly)
+            var txnFiles = Directory.GetFiles(
+                accessDirectory,
+                fileName + SlotTransactionPaths.TransactionArtifactInfix + "*",
+                SearchOption.TopDirectoryOnly);
+            var conflictFiles = Directory.GetFiles(
+                accessDirectory,
+                fileName + AtomicFileOps.ExchangeConflictInfix + "*",
+                SearchOption.TopDirectoryOnly);
+            return txnFiles
+                .Concat(conflictFiles)
+                .Select(VerifiedFileIO.StripExtendedPathPrefix)
+                .Distinct(SlotTransactionPaths.PathComparer)
                 .OrderBy(path => path, StringComparer.Ordinal)
                 .ToArray();
         }
@@ -262,24 +523,18 @@ namespace ZeroEngine.Persistence
                 return;
             string accessPath = SlotTransactionPaths.ToFileAccessPath(path);
             if (File.Exists(accessPath))
-                File.Delete(accessPath);
-        }
-
-        private void ReplaceExistingFile(string source, string destination, string backup)
-        {
-            string accessSource = SlotTransactionPaths.ToFileAccessPath(source);
-            string accessDestination = SlotTransactionPaths.ToFileAccessPath(destination);
-            string accessBackup = string.IsNullOrEmpty(backup) ? null : SlotTransactionPaths.ToFileAccessPath(backup);
-            if (_isWindows)
             {
-                File.Replace(accessSource, accessDestination, accessBackup, ignoreMetadataErrors: true);
-                return;
+                VerifiedFileIO.ExecuteWindowsTransientRetry(
+                    () => File.Delete(accessPath),
+                    canSafelyRetry: () => File.Exists(accessPath));
+                SlotStorageOperationResult dirPersisted = PersistDirectoryIfSupported(Path.GetDirectoryName(path));
+                if (dirPersisted.Status == SlotStorageOperationStatus.Failed)
+                {
+                    throw new IOException(
+                        $"Directory durability barrier failed after deleting '{path}': {dirPersisted.Error}",
+                        dirPersisted.Cause);
+                }
             }
-
-            // On POSIX platforms, persist the verified rollback copy before atomic single-file replace.
-            if (!string.IsNullOrEmpty(backup))
-                CreateVerifiedRollback(destination, backup);
-            File.Replace(accessSource, accessDestination, null, ignoreMetadataErrors: true);
         }
 
         private static void EnsureParent(string path)

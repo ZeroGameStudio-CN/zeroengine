@@ -3,6 +3,7 @@
     "rootNamespace": "ZeroEngine.Persistence.Tests",
     "references": [
         "ZeroEngine.Persistence",
+        "ZeroEngine.Persistence.Core",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

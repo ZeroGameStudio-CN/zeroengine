@@ -46,13 +46,15 @@ namespace ZeroEngine.Persistence.Core
             bool rollbackValidated, Func<bool> canRetireCompletedEvidence,
             bool rollbackIntentConfirmed = false)
         {
+            if (stage == SlotRecoveryStage.NoJournal && !liveValid)
+                return new(SlotRecoveryInstruction.ProtectReadOnly, "The canonical slot is unreadable even though no transaction is pending.");
+
+            if (hasUnjournaledArtifacts)
+                return new(SlotRecoveryInstruction.ProtectReadOnly, "Transaction evidence is ambiguous or digest validation failed. Unexpected unjournaled or exchange-conflict transaction artifacts exist; preserving evidence for arbitration.");
+
             switch (stage)
             {
                 case SlotRecoveryStage.NoJournal:
-                    if (!liveValid)
-                        return new(SlotRecoveryInstruction.ProtectReadOnly, "The canonical slot is unreadable even though no transaction is pending.");
-                    if (hasUnjournaledArtifacts)
-                        return new(SlotRecoveryInstruction.ProtectReadOnly, "Transaction artifacts exist without a readable journal.");
                     return new(SlotRecoveryInstruction.AcceptLive, "No transaction is pending.");
 
                 case SlotRecoveryStage.Prepared:
@@ -67,6 +69,8 @@ namespace ZeroEngine.Persistence.Core
                         return new(SlotRecoveryInstruction.FinalizePublishedLive, "The candidate is already the validated canonical live.");
                     if (rollbackIntentConfirmed && liveIsBase && liveValid)
                         return new(SlotRecoveryInstruction.RestoreRollback, "An interrupted rollback already restored the verified base live; finalize RolledBack.");
+                    if (rollbackIntentConfirmed && rollbackValidated && (liveIsCandidate || !liveValid))
+                        return new(SlotRecoveryInstruction.RestoreRollback, "A durable rollback intent was recorded before base restoration completed; continue RestoreRollback.");
                     if (liveIsBase && liveValid && candidateValidated && !rollbackIntentConfirmed)
                         return new(SlotRecoveryInstruction.RetryCandidatePublish, "Live is unchanged and the validated candidate is available.");
                     if ((!liveValid || liveIsBase) && rollbackValidated)
@@ -75,10 +79,14 @@ namespace ZeroEngine.Persistence.Core
 
                 case SlotRecoveryStage.Committed:
                 case SlotRecoveryStage.Cleaned:
+                    if (stage == SlotRecoveryStage.Cleaned && hasUnjournaledArtifacts)
+                        return new(SlotRecoveryInstruction.ProtectReadOnly, "Completed transaction has unexpected unjournaled artifacts.");
                     if (liveIsCandidate && liveValid && !rollbackIntentConfirmed)
                         return new(SlotRecoveryInstruction.FinalizePublishedLive, "Committed live matches the journal candidate digest.");
                     if (rollbackIntentConfirmed && liveIsBase && liveValid)
                         return new(SlotRecoveryInstruction.RestoreRollback, "An interrupted rollback already restored the verified base live; finalize RolledBack.");
+                    if (rollbackIntentConfirmed && rollbackValidated && (liveIsCandidate || !liveValid))
+                        return new(SlotRecoveryInstruction.RestoreRollback, "A durable rollback intent was recorded before base restoration completed; continue RestoreRollback.");
                     if (stage == SlotRecoveryStage.Cleaned && liveValid && !rollbackIntentConfirmed && canRetireCompletedEvidence())
                         return new(SlotRecoveryInstruction.RetireCompletedEvidence, "The readable canonical live retains or supersedes a completed transaction; archive obsolete evidence without rewriting live.");
                     if (!liveValid && rollbackValidated)

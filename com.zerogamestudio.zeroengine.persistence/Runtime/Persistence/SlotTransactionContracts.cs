@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using ZeroEngine.Persistence.Core;
 
 namespace ZeroEngine.Persistence
 {
@@ -66,11 +67,20 @@ namespace ZeroEngine.Persistence
         public bool Success => Status == SlotStorageOperationStatus.Supported;
     }
 
+    public enum SlotPublishMode
+    {
+        CreateOnly = 0,
+        ReplaceExisting = 1,
+        ReplaceWithBoundedBackup = 2
+    }
+
     public sealed class SlotStorageCapabilities
     {
         public bool SupportsAtomicReplace;
         public bool SupportsFileDurabilityBarrier;
         public bool SupportsDirectoryDurabilityBarrier;
+        public bool SupportsSingleHandleVerifyAndPersist;
+        public bool SupportsExclusiveHandleBoundDeleteAndRename;
         public bool TransactionWriterEnabled;
         public string DisabledReason;
     }
@@ -377,6 +387,11 @@ namespace ZeroEngine.Persistence
         public string LastDurableStep;
         public string CandidateFileName;
         public string RollbackFileName;
+        public string ExpectedRotatedRollbackSha256;
+        public string RetainedRollbackFileName;
+        public string RetainedRollbackSha256;
+        public string SupersededRollbackFileName;
+        public string SupersededRollbackSha256;
 
         public SlotTransactionJournal Copy() => (SlotTransactionJournal)MemberwiseClone();
     }
@@ -471,5 +486,43 @@ namespace ZeroEngine.Persistence
         IReadOnlyList<string> EnumerateTransactionArtifacts(string livePath);
         bool FileExists(string path);
         void DeleteFile(string path);
+    }
+
+    /// <summary>
+    /// Optional extended storage contract providing explicit publish semantics, live-guarded
+    /// rollback restoration, single-handle verify+persist, and bounded POSIX candidate retirement.
+    /// </summary>
+    public interface IExtendedSlotTransactionStorage : ISlotTransactionStorage
+    {
+        void PublishCandidate(
+            string candidatePath,
+            string livePath,
+            string rollbackPath,
+            SlotPublishMode mode,
+            string expectedExistingRollbackSha256 = null,
+            string expectedLiveSha256 = null);
+
+        bool RestoreVerifiedRollback(
+            string rollbackPath,
+            string livePath,
+            string expectedRollbackSha256,
+            string expectedLiveSha256,
+            bool allowMissingLive = false);
+
+        VerifiedFileMutationStatus TryVerifyAndPersistFile(
+            string path,
+            string expectedSha256,
+            out Exception transientCause);
+
+        VerifiedFileMutationStatus TryDeleteVerifiedFile(
+            string path,
+            string expectedSha256,
+            out Exception transientCause);
+
+        VerifiedFileMutationStatus TryRetireVerifiedCandidateBoundedPosix(
+            string sourcePath,
+            string expectedSha256,
+            string retiredPath,
+            out Exception transientCause);
     }
 }

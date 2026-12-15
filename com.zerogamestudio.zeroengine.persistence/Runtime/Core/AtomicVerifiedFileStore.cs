@@ -93,6 +93,21 @@ namespace ZeroEngine.Persistence.Core
                 using var writer = new FileStream(VerifiedFileIO.ToFileAccessPath(_writerLockPath), FileMode.OpenOrCreate,
                     FileAccess.ReadWrite, FileShare.None);
 
+                if (HandleBoundFileOps.IsDirectoryOrReparsePoint(CurrentPath, out Exception currentProbeCause))
+                {
+                    return new VerifiedFileResult<TPayload>(
+                        VerifiedFileStatus.IoFailure,
+                        CurrentPath,
+                        cause: currentProbeCause ?? new IOException($"Current path is a directory or reparse point: '{CurrentPath}'."));
+                }
+                if (HandleBoundFileOps.IsDirectoryOrReparsePoint(PreviousPath, out Exception previousProbeCause))
+                {
+                    return new VerifiedFileResult<TPayload>(
+                        VerifiedFileStatus.IoFailure,
+                        PreviousPath,
+                        cause: previousProbeCause ?? new IOException($"Previous path is a directory or reparse point: '{PreviousPath}'."));
+                }
+
                 VerifiedFileResult<TPayload> current = ReadFile(CurrentPath);
                 VerifiedFileResult<TPayload> baseline = ReadBaseline(current);
                 if (baseline.Status == VerifiedFileStatus.UnsupportedSchema || baseline.Status == VerifiedFileStatus.IoFailure)
@@ -104,28 +119,57 @@ namespace ZeroEngine.Persistence.Core
 
                 using var expected = new MemoryStream(bytes, writable: false);
                 string expectedSha256 = VerifiedFileIO.ComputeSha256(expected);
+                string writePendingPath = PendingPath + "." + Guid.NewGuid().ToString("N");
                 try
                 {
-                    VerifiedFileIO.WriteDurable(PendingPath, bytes, FileMode.Create);
-                    VerifiedFileResult<TPayload> pending = ReadFile(PendingPath);
+                    VerifiedFileIO.WriteDurable(writePendingPath, bytes, FileMode.CreateNew);
+                    VerifiedFileResult<TPayload> pending = ReadFile(writePendingPath);
                     if (pending.Status != VerifiedFileStatus.Valid)
                         return pending;
                     if (!VerifiedFileIO.DigestEquals(pending.Sha256, expectedSha256))
-                        return new VerifiedFileResult<TPayload>(VerifiedFileStatus.Corrupt, PendingPath);
+                        return new VerifiedFileResult<TPayload>(VerifiedFileStatus.Corrupt, writePendingPath);
 
                     switch (chooseWrite?.Invoke(baseline, pending) ?? VerifiedFileWriteDecision.Publish)
                     {
                         case VerifiedFileWriteDecision.Publish:
                             if (current.Status == VerifiedFileStatus.Missing)
-                                File.Move(
-                                    VerifiedFileIO.ToFileAccessPath(PendingPath),
-                                    VerifiedFileIO.ToFileAccessPath(CurrentPath));
+                            {
+                                AtomicCreateOutcome createOutcome = AtomicFileOps.TryCreateOnly(
+                                    writePendingPath,
+                                    CurrentPath,
+                                    persistDirectory: true);
+                                if (createOutcome.DestinationCreated)
+                                    writePendingPath = null;
+                                if (!createOutcome.Succeeded)
+                                {
+                                    return new VerifiedFileResult<TPayload>(
+                                        VerifiedFileStatus.IoFailure,
+                                        CurrentPath,
+                                        cause: createOutcome.Cause ?? new IOException(createOutcome.Error));
+                                }
+                            }
                             else
-                                File.Replace(
-                                    VerifiedFileIO.ToFileAccessPath(PendingPath),
-                                    VerifiedFileIO.ToFileAccessPath(CurrentPath),
-                                    current.Succeeded ? VerifiedFileIO.ToFileAccessPath(PreviousPath) : null,
-                                    ignoreMetadataErrors: true);
+                            {
+                                string backupTarget = current.Succeeded ? PreviousPath : null;
+                                AtomicReplaceOutcome outcome = AtomicFileOps.ReplaceWithOptionalBackup(
+                                    writePendingPath,
+                                    CurrentPath,
+                                    backup: backupTarget,
+                                    allowReplaceBackup: true,
+                                    expectedExistingBackupSha256: null,
+                                    ignoreMetadataErrors: true,
+                                    persistDirectory: true);
+                                if (outcome.DestinationReplaced)
+                                    writePendingPath = null;
+                                if (!outcome.Succeeded)
+                                {
+                                    return new VerifiedFileResult<TPayload>(
+                                        VerifiedFileStatus.IoFailure,
+                                        CurrentPath,
+                                        cause: outcome.Cause ?? new IOException(outcome.Error));
+                                }
+                            }
+                            RemoveLegacyPending();
                             return new VerifiedFileResult<TPayload>(VerifiedFileStatus.Valid, CurrentPath,
                                 pending.Payload, pending.Sha256);
                         case VerifiedFileWriteDecision.KeepCurrent when current.Succeeded:
@@ -136,7 +180,7 @@ namespace ZeroEngine.Persistence.Core
                 }
                 finally
                 {
-                    RemovePending();
+                    RemoveOwnedPending(writePendingPath);
                 }
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
@@ -188,15 +232,37 @@ namespace ZeroEngine.Persistence.Core
             }
         }
 
-        private void RemovePending()
+        private static void RemoveOwnedPending(string pendingPath)
         {
+            if (string.IsNullOrEmpty(pendingPath))
+                return;
+
             try
             {
-                File.Delete(VerifiedFileIO.ToFileAccessPath(PendingPath));
+                string accessPath = VerifiedFileIO.ToFileAccessPath(pendingPath);
+                if (File.Exists(accessPath))
+                    File.Delete(accessPath);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
-                // Readers ignore pending writes. A later writer may replace this abandoned candidate.
+                // Readers ignore pending writes; cleanup failure must not mask write outcome.
+            }
+        }
+
+        private void RemoveLegacyPending()
+        {
+            try
+            {
+                if (HandleBoundFileOps.IsDirectoryOrReparsePoint(PendingPath, out _))
+                    return;
+
+                string accessPath = VerifiedFileIO.ToFileAccessPath(PendingPath);
+                if (File.Exists(accessPath))
+                    File.Delete(accessPath);
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                // Best-effort cleanup of abandoned legacy fixed pending file while holding writer lock.
             }
         }
     }

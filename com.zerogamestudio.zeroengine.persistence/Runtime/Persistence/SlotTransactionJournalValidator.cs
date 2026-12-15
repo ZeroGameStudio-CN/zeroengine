@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using ZeroEngine.Persistence.Core;
 
@@ -51,9 +52,9 @@ namespace ZeroEngine.Persistence
 
             if (requireIdentityAndSequence || !string.IsNullOrEmpty(journal.TransactionId))
             {
-                if (string.IsNullOrEmpty(journal.TransactionId))
+                if (!SlotTransactionPaths.IsValidTransactionId(journal.TransactionId))
                 {
-                    reason = "Transaction journal is missing TransactionId.";
+                    reason = "Transaction journal TransactionId is missing or invalid.";
                     return false;
                 }
 
@@ -121,6 +122,82 @@ namespace ZeroEngine.Persistence
                 }
             }
 
+            if (!string.IsNullOrEmpty(journal.ExpectedRotatedRollbackSha256) &&
+                !IsValidBaseDigest(journal.ExpectedRotatedRollbackSha256))
+            {
+                reason = "Transaction journal ExpectedRotatedRollbackSha256 is malformed.";
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(journal.RetainedRollbackFileName) != !string.IsNullOrEmpty(journal.RetainedRollbackSha256))
+            {
+                reason = "Transaction journal RetainedRollbackFileName and RetainedRollbackSha256 must be paired.";
+                return false;
+            }
+            if (!string.IsNullOrEmpty(journal.RetainedRollbackSha256) &&
+                !VerifiedFileIO.IsSha256Hex(journal.RetainedRollbackSha256))
+            {
+                reason = "Transaction journal RetainedRollbackSha256 is malformed.";
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(journal.SupersededRollbackFileName) != !string.IsNullOrEmpty(journal.SupersededRollbackSha256))
+            {
+                reason = "Transaction journal SupersededRollbackFileName and SupersededRollbackSha256 must be paired.";
+                return false;
+            }
+            if (!string.IsNullOrEmpty(journal.SupersededRollbackSha256) &&
+                !VerifiedFileIO.IsSha256Hex(journal.SupersededRollbackSha256))
+            {
+                reason = "Transaction journal SupersededRollbackSha256 is malformed.";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Validates that every artifact file name referenced by a journal belongs strictly
+        /// to its expected slot role (candidate vs rollback) and never aliases live or journal.
+        /// </summary>
+        public static bool ValidateArtifactFileRoles(
+            string livePath,
+            SlotTransactionJournal journal,
+            out string reason)
+        {
+            reason = null;
+            if (journal == null)
+                return true;
+
+            if (!string.IsNullOrEmpty(journal.CandidateFileName) &&
+                (!SlotTransactionPaths.IsValidTransactionId(journal.TransactionId) ||
+                 !SlotTransactionPaths.IsValidCandidateFileName(livePath, journal.CandidateFileName, journal.TransactionId)))
+            {
+                reason = $"Journal CandidateFileName '{journal.CandidateFileName}' does not match TransactionId '{journal.TransactionId}' candidate role.";
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(journal.RollbackFileName) &&
+                !SlotTransactionPaths.IsValidRollbackFileName(livePath, journal.RollbackFileName))
+            {
+                reason = $"Journal RollbackFileName '{journal.RollbackFileName}' does not match slot rollback role.";
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(journal.RetainedRollbackFileName) &&
+                !SlotTransactionPaths.IsValidRollbackFileName(livePath, journal.RetainedRollbackFileName))
+            {
+                reason = $"Journal RetainedRollbackFileName '{journal.RetainedRollbackFileName}' does not match slot rollback role.";
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(journal.SupersededRollbackFileName) &&
+                !SlotTransactionPaths.IsValidRollbackFileName(livePath, journal.SupersededRollbackFileName))
+            {
+                reason = $"Journal SupersededRollbackFileName '{journal.SupersededRollbackFileName}' does not match slot rollback role.";
+                return false;
+            }
+
             return true;
         }
 
@@ -137,7 +214,7 @@ namespace ZeroEngine.Persistence
 
             if (next.JournalSchemaVersion != SlotTransactionPaths.CurrentJournalSchemaVersion ||
                 !HasSlotIdentity(next) ||
-                string.IsNullOrEmpty(next.TransactionId) ||
+                !SlotTransactionPaths.IsValidTransactionId(next.TransactionId) ||
                 next.SlotTransactionSequence <= 0)
             {
                 throw new InvalidDataException("Journal identity is incomplete.");
@@ -235,13 +312,129 @@ namespace ZeroEngine.Persistence
             }
         }
 
+        public static bool MatchesSlotIdentity(
+            SlotTransactionJournal journal,
+            string slotId,
+            int legacySlotIndex = 0)
+        {
+            if (journal == null)
+                return false;
+
+            if (!string.IsNullOrEmpty(journal.SlotId))
+                return StringComparer.Ordinal.Equals(journal.SlotId, slotId);
+
+            if (legacySlotIndex > 0 && journal.SlotIndex == legacySlotIndex)
+                return true;
+
+            return journal.SlotIndex > 0 &&
+                   int.TryParse(slotId, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) &&
+                   parsed == journal.SlotIndex;
+        }
+
+        /// <summary>
+        /// Returns true ONLY when <paramref name="temp"/> is provably a superseded historical
+        /// snapshot (or byte-identical duplicate) of the exact same transaction and sequence as
+        /// <paramref name="authoritative"/>, passing full structural validation, slot identity,
+        /// immutable evidence consistency, rollback-intent monotonicity, and legal state-graph reachability.
+        /// </summary>
+        public static bool IsValidSameTransactionHistoryTemp(
+            SlotTransactionJournal temp,
+            SlotTransactionJournal authoritative,
+            bool isByteIdenticalToAuthoritative)
+        {
+            if (temp == null || authoritative == null)
+                return false;
+
+            if (!IsValidForRecovery(temp, requireIdentityAndSequence: true, out _))
+                return false;
+            if (!IsValidForRecovery(authoritative, requireIdentityAndSequence: true, out _))
+                return false;
+            if (temp.State >= SlotTransactionState.CandidateWritten &&
+                temp.State <= SlotTransactionState.Cleaned &&
+                !VerifiedFileIO.IsSha256Hex(temp.CandidateSha256))
+            {
+                return false;
+            }
+            if (!SameSlotIdentity(temp, authoritative))
+                return false;
+            if (!StringComparer.Ordinal.Equals(temp.TransactionId, authoritative.TransactionId))
+                return false;
+            if (temp.SlotTransactionSequence != authoritative.SlotTransactionSequence)
+                return false;
+
+            try
+            {
+                ValidateImmutableEvidence(temp, authoritative);
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(temp.RollbackIntentSha256) &&
+                string.IsNullOrEmpty(authoritative.RollbackIntentSha256))
+            {
+                return false;
+            }
+
+            if (temp.State == authoritative.State)
+                return isByteIdenticalToAuthoritative;
+
+            return IsReachablePredecessorState(temp.State, authoritative.State);
+        }
+
+        private static bool IsReachablePredecessorState(SlotTransactionState earlier, SlotTransactionState later)
+        {
+            if (earlier == later || earlier == SlotTransactionState.None || later == SlotTransactionState.None)
+                return false;
+
+            // BFS over the 8-state transition graph defined by IsLegalStateTransition.
+            const int maxState = (int)SlotTransactionState.RolledBack;
+            bool[] visited = new bool[maxState + 1];
+            var queue = new System.Collections.Generic.Queue<SlotTransactionState>();
+            queue.Enqueue(earlier);
+            visited[(int)earlier] = true;
+
+            while (queue.Count > 0)
+            {
+                SlotTransactionState current = queue.Dequeue();
+                for (int nextInt = (int)SlotTransactionState.Prepared; nextInt <= maxState; nextInt++)
+                {
+                    var next = (SlotTransactionState)nextInt;
+                    if (!visited[nextInt] && IsLegalStateTransition(current, next))
+                    {
+                        if (next == later)
+                            return true;
+                        visited[nextInt] = true;
+                        queue.Enqueue(next);
+                    }
+                }
+            }
+
+            return false;
+        }
+
         private static bool SameSlotIdentity(SlotTransactionJournal current, SlotTransactionJournal next)
         {
-            if (!string.IsNullOrEmpty(current.SlotId) || !string.IsNullOrEmpty(next.SlotId))
+            if (!string.IsNullOrEmpty(current.SlotId) && !string.IsNullOrEmpty(next.SlotId))
                 return StringComparer.Ordinal.Equals(current.SlotId, next.SlotId) &&
                        current.SlotIndex == next.SlotIndex;
 
-            return current.SlotIndex == next.SlotIndex;
+            // Allow verified legacy v1 upgrade where current had only SlotIndex > 0 and next introduces matching SlotId.
+            if (string.IsNullOrEmpty(current.SlotId) && !string.IsNullOrEmpty(next.SlotId))
+            {
+                if (current.SlotIndex <= 0)
+                    return false;
+                if (next.SlotIndex > 0)
+                    return next.SlotIndex == current.SlotIndex &&
+                           MatchesSlotIdentity(current, next.SlotId, next.SlotIndex);
+                return MatchesSlotIdentity(current, next.SlotId, 0);
+            }
+
+            if (!string.IsNullOrEmpty(current.SlotId) && string.IsNullOrEmpty(next.SlotId))
+                return false;
+
+            return current.SlotIndex > 0 && current.SlotIndex == next.SlotIndex;
         }
 
         private static void ValidateImmutableEvidence(SlotTransactionJournal current, SlotTransactionJournal next)
@@ -260,6 +453,16 @@ namespace ZeroEngine.Persistence
                 throw new InvalidOperationException("CandidateFileName cannot change once recorded.");
             if (!SameOnceSetOrdinal(current.RollbackFileName, next.RollbackFileName))
                 throw new InvalidOperationException("RollbackFileName cannot change once recorded.");
+            if (!SameOnceSetDigest(current.ExpectedRotatedRollbackSha256, next.ExpectedRotatedRollbackSha256))
+                throw new InvalidOperationException("ExpectedRotatedRollbackSha256 cannot change once recorded.");
+            if (!SameOnceSetOrdinal(current.RetainedRollbackFileName, next.RetainedRollbackFileName))
+                throw new InvalidOperationException("RetainedRollbackFileName cannot change once recorded.");
+            if (!SameOnceSetDigest(current.RetainedRollbackSha256, next.RetainedRollbackSha256))
+                throw new InvalidOperationException("RetainedRollbackSha256 cannot change once recorded.");
+            if (!SameOnceSetOrdinal(current.SupersededRollbackFileName, next.SupersededRollbackFileName))
+                throw new InvalidOperationException("SupersededRollbackFileName cannot change once recorded.");
+            if (!SameOnceSetDigest(current.SupersededRollbackSha256, next.SupersededRollbackSha256))
+                throw new InvalidOperationException("SupersededRollbackSha256 cannot change once recorded.");
             if (!SameOptionalOrdinal(current.MetadataTag, next.MetadataTag))
                 throw new InvalidOperationException("MetadataTag cannot change within a transaction.");
         }
@@ -269,6 +472,11 @@ namespace ZeroEngine.Persistence
             return SameOptionalDigest(current.CandidateSha256, next.CandidateSha256) &&
                    SameOptionalDigest(current.RollbackSha256, next.RollbackSha256) &&
                    SameOptionalDigest(current.RollbackIntentSha256, next.RollbackIntentSha256) &&
+                   SameOptionalDigest(current.ExpectedRotatedRollbackSha256, next.ExpectedRotatedRollbackSha256) &&
+                   SameOptionalOrdinal(current.RetainedRollbackFileName, next.RetainedRollbackFileName) &&
+                   SameOptionalDigest(current.RetainedRollbackSha256, next.RetainedRollbackSha256) &&
+                   SameOptionalOrdinal(current.SupersededRollbackFileName, next.SupersededRollbackFileName) &&
+                   SameOptionalDigest(current.SupersededRollbackSha256, next.SupersededRollbackSha256) &&
                    SameOptionalOrdinal(current.CandidateFileName, next.CandidateFileName) &&
                    SameOptionalOrdinal(current.RollbackFileName, next.RollbackFileName) &&
                    SameOptionalOrdinal(current.LastDurableStep, next.LastDurableStep);

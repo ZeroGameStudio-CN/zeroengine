@@ -18,6 +18,7 @@ namespace ZeroEngine.Persistence.Core.Tests
             byte[] publishing = Encoding.UTF8.GetBytes("publishing");
             int moves = 0;
             int replacements = 0;
+            string lastReplaceSource = null;
 
             void Move(string source, string destination)
             {
@@ -31,6 +32,7 @@ namespace ZeroEngine.Persistence.Core.Tests
             void Replace(string source, string destination, string backup, bool ignoreMetadataErrors)
             {
                 replacements++;
+                lastReplaceSource = source;
                 Assert.That(destination, Is.EqualTo(path));
                 Assert.That(backup, Is.Null);
                 Assert.That(ignoreMetadataErrors, Is.True);
@@ -52,7 +54,20 @@ namespace ZeroEngine.Persistence.Core.Tests
                 Assert.That(replacements, Is.EqualTo(1));
                 CollectionAssert.AreEqual(failReplacement ? prepared : publishing, File.ReadAllBytes(path));
                 Assert.That(File.ReadAllText(other), Is.EqualTo("other writer"));
-                CollectionAssert.AreEquivalent(new[] {path, other}, Directory.GetFiles(root));
+                if (!failReplacement || HandleBoundFileOps.IsWindowsPlatform)
+                {
+                    CollectionAssert.AreEquivalent(new[] {path, other}, Directory.GetFiles(root));
+                }
+                else
+                {
+                    // On POSIX, delegated failure before move preserves our exact unmoved temp intact
+                    // without path-based unlink and without misclassifying it as an exchange conflict.
+                    Assert.That(lastReplaceSource, Is.Not.Null);
+                    Assert.That(File.Exists(lastReplaceSource), Is.True);
+                    CollectionAssert.AreEqual(publishing, File.ReadAllBytes(lastReplaceSource));
+                    Assert.That(Directory.GetFiles(root, "*" + AtomicFileOps.ExchangeConflictInfix + "*"), Is.Empty);
+                    CollectionAssert.AreEquivalent(new[] { path, other, lastReplaceSource }, Directory.GetFiles(root));
+                }
             }
             finally
             {

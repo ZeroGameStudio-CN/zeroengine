@@ -160,7 +160,16 @@ namespace ZeroEngine.Persistence.Tests
             Assert.That(File.ReadAllText(second.FinalPath), Is.EqualTo("old-meta"));
             Assert.That(File.ReadAllText(second.BackupPath), Is.EqualTo("old-meta-backup"));
             Assert.That(File.Exists(first.TempPath), Is.False);
-            Assert.That(File.Exists(second.TempPath), Is.False);
+            if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows))
+            {
+                Assert.That(File.Exists(second.TempPath), Is.False);
+            }
+            else
+            {
+                // On POSIX, unpromoted temp is preserved intact rather than performing path-based unlink.
+                Assert.That(File.Exists(second.TempPath), Is.True);
+                Assert.That(File.ReadAllText(second.TempPath), Is.EqualTo("new-meta"));
+            }
         }
 
         [Test]

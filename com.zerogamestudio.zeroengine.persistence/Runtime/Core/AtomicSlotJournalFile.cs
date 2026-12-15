@@ -7,7 +7,21 @@ namespace ZeroEngine.Persistence.Core
     public static class AtomicSlotJournalFile
     {
         public static void Publish(string path, ReadOnlySpan<byte> journalBytes)
-            => Publish(path, journalBytes, File.Move, File.Replace);
+        {
+            if (string.IsNullOrEmpty(path))
+                throw new ArgumentException("A journal path is required.", nameof(path));
+
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(VerifiedFileIO.ToFileAccessPath(directory));
+
+            AtomicSnapshotFile.ReplaceWithAtomicOps(
+                path,
+                journalBytes,
+                durable: true,
+                ignoreMetadataErrors: true,
+                persistDirectory: true);
+        }
 
         /// <summary>Uses the caller's atomic move and replacement operations on the fully flushed staging file.</summary>
         public static void Publish(
