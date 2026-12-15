@@ -3,7 +3,8 @@
     "rootNamespace": "ZeroEngine",
     "references": [
         "ZeroEngine.Core",
-        "ZeroEngine.Data"
+        "ZeroEngine.Data",
+        "ZeroEngine.Combat.MultiPart"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

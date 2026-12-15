@@ -3,7 +3,7 @@
 战斗系统框架包。
 
 ## 版本
-- **整合候选版本**: 2.1.0（尚未发布）
+- **当前版本**: 2.3.0
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
@@ -32,6 +32,11 @@
 ### Spawner (生成器)
 - `SpawnerBase` - 生成器基类
 - `WaveSpawner` - 波次生成器
+
+### MultiPart (多部件配置与编排)
+- `ZeroEngine.Combat.MultiPart`（纯 C# 无引擎依赖内核）：`PartRosterRuntime`（部件槽位、分组存活/破坏计数、出生代次单次破坏事件账本、确定性洗牌与中断规则求值）、`ChoreographyRunner`（扁平多轨时钟编排、齐射/错峰/扫射弹幕、取消与完成状态机）、`IChoreographyHost`、`CombatCue`（与特效/表现解耦的事件契约）。
+- `ZeroEngine.Combat`（Unity 原生配置资产，零 Odin/DOTween 依赖）：`MultiPartRosterConfig`、`PartChoreographyAsset`。
+- `ZeroEngine.Combat.Editor`：`MultiPartConfigValidator`（静态 Slot/Group/时序/条件校验）。
 
 ## 快速使用
 

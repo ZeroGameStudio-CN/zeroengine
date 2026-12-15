@@ -1,0 +1,19 @@
+{
+  "name": "ZeroEngine.Combat.Editor",
+  "rootNamespace": "ZeroEngine.Combat.Editor",
+  "references": [
+    "ZeroEngine.Combat",
+    "ZeroEngine.Combat.MultiPart"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
