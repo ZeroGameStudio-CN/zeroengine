@@ -1487,13 +1487,32 @@ export default {
           "dependencies": {
             "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "0.6.4": {
+          "asset": "com.zerogamestudio.zeroengine.formula-0.6.4.tgz",
+          "bytes": 81357,
+          "sha256": "1faa469eb94d9fad3ff75fc335d94e72e062026e0d834b3a83f4cdd896b1519c",
+          "sha512": "sha512-VDHyIz7YEfq2OpwZU3HjWmSUCgbQTlyDACu+qOtoO6OK0+vG281JnPhT8tjkMmdmtNZT5gswdyBwVguTldAoxQ==",
+          "sourceCommit": "f524a33a6623703bf42fa66e44fb7736cc3e011d",
+          "sourceTree": "1af67aae901024564ee75c75e9d92242a4a67ca8",
+          "matchedSourceFiles": 146,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f524a33a-8c346e37ea6c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.formula-registry.json",
       "tags": {
-        "latest": "0.6.1",
+        "latest": "0.6.4",
         "preview": "0.6.3-ze-core.240.1"
       },
       "summary": {
@@ -1771,13 +1790,32 @@ export default {
           "dependencies": {
             "com.zerogamestudio.zeroengine.formula": "0.6.3-ze-core.240.1",
             "com.unity.ext.nunit": "2.1.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "2.5.1": {
+          "asset": "com.zerogamestudio.zeroengine.data-2.5.1.tgz",
+          "bytes": 64353,
+          "sha256": "14e7d9da5b7ba6ad3aaaef53f2102cbe4714d8be413f6442fbef20cc5baa91e1",
+          "sha512": "sha512-1Bv7CLoe5VLp5CcQFF6ZXs/S6VP8TXzSVvD+UPcT1rERyIGHxN60bOnpZ3oU8R3Ppc8kuuZFT0wx705Gd8XLsg==",
+          "sourceCommit": "f524a33a6623703bf42fa66e44fb7736cc3e011d",
+          "sourceTree": "dd363d6504102035f30182fb59d2e58917885e68",
+          "matchedSourceFiles": 85,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.formula": "0.6.4",
+            "com.unity.ext.nunit": "2.1.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f524a33a-8c346e37ea6c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.data-registry.json",
       "tags": {
-        "latest": "2.5.0",
+        "latest": "2.5.1",
         "preview": "2.5.1-ze-core.240.1"
       },
       "summary": {
@@ -4170,18 +4208,41 @@ export default {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.animation": "1.0.0",
             "com.unity.modules.particlesystem": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "2.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.combat-2.3.0.tgz",
+          "bytes": 126903,
+          "sha256": "4a92d253e81aea0b9f88b750783047105af89ec23bcb197093832109842f148c",
+          "sha512": "sha512-t9QFDjMZ1iVSyasrW0OFKJyxjC/N1Px7L6Rzyeps2s+Wc68CVaddgQWYbUu/cf2onHIWP9g98NV4WWzkRq7cBw==",
+          "sourceCommit": "f524a33a6623703bf42fa66e44fb7736cc3e011d",
+          "sourceTree": "22acf02f9122023defd2984a2eee9c09c0d37b08",
+          "matchedSourceFiles": 186,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.5.1",
+            "com.zerogamestudio.zeroengine.data": "2.5.1",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f524a33a-8c346e37ea6c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.combat-registry.json",
       "tags": {
-        "latest": "2.2.0",
+        "latest": "2.3.0",
         "preview": "2.2.1-ze-core.240.1"
       },
       "summary": {
         "displayName": "ZeroEngine Combat",
-        "description": "Combat framework for ZeroEngine. Includes Combat Core (CombatManager, team relations), Damage System (types, calculators), Targeting (selectors, filters, range), Health System, AbilitySystem (TCE pattern), Projectile, and Spawner.",
+        "description": "Combat framework for ZeroEngine. Includes Combat Core (CombatManager, team relations), Damage System (types, calculators), Targeting (selectors, filters, range), Health System, AbilitySystem (TCE pattern), Projectile, Spawner, and MultiPart (roster, choreography, combat cues).",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -5232,5 +5293,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-15T14:01:34Z"
+  "updatedAt": "2026-12-15T14:47:11Z"
 };
