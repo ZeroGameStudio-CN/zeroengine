@@ -866,7 +866,7 @@
       "candidatePackageVersions": {
         "audio": "2.3.1",
         "display": "1.0.1",
-        "input": "2.2.0",
+        "input": "2.2.1",
         "input-hints": "0.3.0",
         "localization": "2.1.1",
         "ui": "2.8.0",
@@ -880,10 +880,11 @@
         "com.zerogamestudio.zeroengine.settings/Tests/Runtime/RebindPageLifecycleTests.cs",
         "2026-12-15 Unity 6000.6.9f1，独立 DevHost，292 项编辑模式及 6 项运行模式用例通过。",
         "2026-12-15 POB 独立副本，运行回执 d66bf959f66f4d809cc95ae51d625795，游戏会话退出并恢复，1080p 录像 SHA-256 6331fb4d8566077e0d2dc900318aab687052951ccc5a540f95574ab404a345f8。",
-        "2026-12-15，347 项 Unity 测试、34 项包工具测试和 24 项发布工具测试。七份签名归档经 Unity 验证为 Valid，并通过 ZE Registry 的正式发布读回。"
+        "2026-12-15，347 项 Unity 测试、34 项包工具测试和 24 项发布工具测试。七份签名归档经 Unity 验证为 Valid，并通过 ZE Registry 的正式发布读回。",
+        "2026-12-15，Input 2.2.1 新增可选的方向按键交换、上下文组合键过滤与单键捕获，69 项相关 Unity 测试通过。签名归档经 Unity 验证为 Valid，正式目录可用。"
       ],
       "verificationScope": "POB /main cs:20314 的独立录制副本临时接入，Unity 6000.7.0f1 Windows PlayMode。NPC 图鉴 32 次移动、433 张卡牌零预取虚拟列表 22 次移动、两次确认弹窗返回、交换键位与隔离存档重新加载、手柄及键盘提示切换。采用模拟设备和 uGUI 事件，主区尚未采用。",
-      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-6cba1027-718a920b9fe9"
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-6cba1027-718a920b9fe9 · Input 2.2.1 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-eca40c11-6e5cc53168ee"
     }
   ]
 }
