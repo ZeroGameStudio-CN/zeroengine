@@ -2,7 +2,8 @@
   "name": "ZeroEngine.Leaderboards.Unity",
   "rootNamespace": "ZeroEngine.Leaderboards.Unity",
   "references": [
-    "ZeroEngine.Leaderboards"
+    "ZeroEngine.Leaderboards",
+    "ZeroEngine.PlayerRouting"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],

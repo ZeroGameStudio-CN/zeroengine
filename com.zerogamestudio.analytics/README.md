@@ -2,8 +2,10 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 2.6.0
+**版本**: 2.7.0
 **Unity**: 6000.6+
+
+2.7.0 接入 `com.zerogamestudio.player-routing@0.1.0`，支持在 `ZGSAnalyticsConfig` 中配置可选双线入口（`zgsDirectOrigin` / `zgsEdgeOrigin`），保持逻辑 `zgsServerUrl` 与 COS v2 预签名上传地址不变，在事件上报、反馈/v2 预签提交与回执查询路径提供地区初选、60 秒单调冷却与有界单次切线。
 
 2.6.0 新增可选的事件字段声明、对局上下文、启动节点与帧耗时统计。由项目显式调用，升级后原有事件照常上报。
 

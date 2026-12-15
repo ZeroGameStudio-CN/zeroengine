@@ -50,6 +50,7 @@ namespace ZGS.Analytics
             IsAutomationIsolated = false;
             started = false;
             eventPropertyProvider = null;
+            AnalyticsConfig.RouteSelector = null;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -76,6 +77,10 @@ namespace ZGS.Analytics
                 AnalyticsConfig.ServerUrl = config.zgsServerUrl;
                 AnalyticsConfig.Secret = config.zgsSecret;
                 AnalyticsConfig.UploadSecret = config.zgsUploadSecret;
+                AnalyticsConfig.ConfigureDualEntryRouting(
+                    config.zgsDirectOrigin,
+                    config.zgsEdgeOrigin,
+                    config.zgsServerUrl);
                 var zgsProvider = new ZGSServerProvider(config.zgsServerUrl, config.zgsSecret, config.appId);
                 AnalyticsService.AddProvider(zgsProvider);
                 SessionManager.Instance.StartSession(zgsProvider);

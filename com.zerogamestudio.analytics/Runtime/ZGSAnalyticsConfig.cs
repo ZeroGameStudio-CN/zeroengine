@@ -23,6 +23,12 @@ namespace ZGS.Analytics
 
         [Tooltip("Optional feedback upload secret. Falls back to the event secret when empty.")]
         public string zgsUploadSecret = "";
+
+        [Header("Dual-Entry Player Routing (Optional)")]
+        [Tooltip("China direct HTTPS origin (e.g. https://game-direct.zerogamestudio.com)")]
+        public string zgsDirectOrigin = "";
+        [Tooltip("Global Cloudflare Tunnel HTTPS origin (e.g. https://game-edge.zerogamestudio.com)")]
+        public string zgsEdgeOrigin = "";
     }
 }
 

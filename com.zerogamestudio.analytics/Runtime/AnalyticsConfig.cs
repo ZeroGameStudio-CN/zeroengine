@@ -1,3 +1,6 @@
+using System;
+using ZeroEngine.PlayerRouting;
+
 namespace ZGS.Analytics
 {
     /// <summary>SDK 全局配置</summary>
@@ -10,6 +13,51 @@ namespace ZGS.Analytics
 
         /// <summary>服务器 URL（事件 + 上传）</summary>
         public static string ServerUrl { get; set; }
+
+        /// <summary>可选双线选路器（保持逻辑 ServerUrl 与 COS 签名 URL 不变）</summary>
+        public static PlayerRouteSelector RouteSelector { get; set; }
+
+        /// <summary>配置双线玩家入口选路（任一入口为空或非法时安全跳过）</summary>
+        public static bool ConfigureDualEntryRouting(
+            string directOrigin,
+            string edgeOrigin,
+            string logicalServerUrl = null,
+            Func<string> regionIsoCodeProvider = null)
+        {
+            if (string.IsNullOrWhiteSpace(directOrigin) || string.IsNullOrWhiteSpace(edgeOrigin))
+            {
+                RouteSelector = null;
+                return false;
+            }
+
+            try
+            {
+                string[] allowed = null;
+                string logical = string.IsNullOrWhiteSpace(logicalServerUrl) ? ServerUrl : logicalServerUrl;
+                if (!string.IsNullOrWhiteSpace(logical) &&
+                    Uri.TryCreate(logical.Trim(), UriKind.Absolute, out Uri parsed) &&
+                    string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                    parsed.IsDefaultPort &&
+                    string.IsNullOrEmpty(parsed.UserInfo))
+                {
+                    allowed = new[] { "https://" + parsed.IdnHost.ToLowerInvariant() };
+                }
+
+                var endpoints = new PlayerRouteEndpoints(directOrigin, edgeOrigin, allowed);
+                var options = new PlayerRouteSelectorOptions(endpoints)
+                {
+                    RegionIsoCodeProvider = regionIsoCodeProvider
+                };
+                RouteSelector = new PlayerRouteSelector(options);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                AnalyticsLog.LogWarning($"[ZGS.Analytics] Dual-entry routing disabled: {exception.Message}");
+                RouteSelector = null;
+                return false;
+            }
+        }
 
         /// <summary>应用/游戏标识（用于事件与反馈上传路由）</summary>
         public static string AppId { get; set; }

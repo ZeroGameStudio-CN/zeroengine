@@ -383,5 +383,51 @@ namespace ZeroEngine.PlayerRouting.Tests
             Assert.AreEqual(1, probeCount);
             Assert.AreEqual(results.Length - 1, backupCount);
         }
+
+        [Test]
+        public void HttpOutcomeClassifier_SeparatesEdgeChallengesAnd52xFromOrigin5xxAndLimits()
+        {
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.EdgeChallenge,
+                PlayerRouteHttpOutcomeClassifier.Classify(
+                    true, false, false, 403, "text/html; charset=UTF-8",
+                    "<!DOCTYPE html><title>Just a moment...</title>", "challenge").Kind);
+
+            PlayerRouteOutcome cf522 = PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 522);
+            Assert.AreEqual(PlayerRouteOutcomeKind.EdgeFault, cf522.Kind);
+            Assert.IsTrue(cf522.ConfirmedUnsent);
+
+            PlayerRouteOutcome cf524 = PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 524);
+            Assert.AreEqual(PlayerRouteOutcomeKind.EdgeFault, cf524.Kind);
+            Assert.IsFalse(cf524.ConfirmedUnsent);
+
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.OriginOrUnknown5xx,
+                PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 502).Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.OriginOrUnknown5xx,
+                PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 500).Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.RateLimited429,
+                PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 429).Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.PayloadTooLarge413,
+                PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 413).Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.Timeout,
+                PlayerRouteHttpOutcomeClassifier.Classify(true, false, false, 408).Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.BusinessRejection,
+                PlayerRouteHttpOutcomeClassifier.Classify(
+                    true, false, false, 403, "application/json", "{\"error\":\"unsupported_build\"}",
+                    hasVerifiedOriginMarker: true, hasKnownOriginCode: true).Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.EdgeFault,
+                PlayerRouteHttpOutcomeClassifier.Classify(
+                    true, false, false, 404, "text/html", "<html>404 Not Found</html>").Kind);
+            Assert.AreEqual(
+                PlayerRouteOutcomeKind.Cancelled,
+                PlayerRouteHttpOutcomeClassifier.Classify(true, false, true, 0).Kind);
+        }
     }
 }

@@ -3,6 +3,7 @@
   "rootNamespace": "ZGS.Analytics.Tests.Editor",
   "references": [
     "ZGS.Analytics",
+    "ZeroEngine.PlayerRouting",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

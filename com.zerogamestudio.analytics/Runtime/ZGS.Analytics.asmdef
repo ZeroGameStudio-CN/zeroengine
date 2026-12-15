@@ -1,7 +1,9 @@
 {
     "name": "ZGS.Analytics",
     "rootNamespace": "ZGS.Analytics",
-    "references": [],
+    "references": [
+        "ZeroEngine.PlayerRouting"
+    ],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

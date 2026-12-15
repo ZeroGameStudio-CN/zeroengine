@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -6,6 +7,7 @@ using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Networking;
 using ZeroEngine.Leaderboards.Catalog;
+using ZeroEngine.PlayerRouting;
 
 namespace ZeroEngine.Leaderboards.Unity
 {
@@ -33,13 +35,15 @@ namespace ZeroEngine.Leaderboards.Unity
         private readonly int timeoutSeconds;
         private readonly int maxResponseBytes;
         private readonly CancellationToken transportLifetime;
+        private readonly PlayerRouteSelector routeSelector;
         private int disposed;
 
         public UnityWebRequestCatalogTransport(
             string endpoint,
             int timeoutSeconds = DefaultTimeoutSeconds,
             int maxResponseBytes = LeaderboardCatalogValidator.MaxCatalogBytes,
-            CancellationToken transportLifetime = default)
+            CancellationToken transportLifetime = default,
+            PlayerRouteSelector routeSelector = null)
         {
             this.endpoint = LeaderboardCatalogValidator.NormalizeHttpsEndpoint(endpoint);
             if (string.IsNullOrEmpty(this.endpoint))
@@ -51,6 +55,7 @@ namespace ZeroEngine.Leaderboards.Unity
             this.timeoutSeconds = timeoutSeconds;
             this.maxResponseBytes = maxResponseBytes;
             this.transportLifetime = transportLifetime;
+            this.routeSelector = routeSelector;
         }
 
         public void Dispose()
@@ -58,31 +63,111 @@ namespace ZeroEngine.Leaderboards.Unity
             Interlocked.Exchange(ref disposed, 1);
         }
 
-        public Task<LeaderboardCatalogFetchResult> FetchCatalogAsync(
+        public async Task<LeaderboardCatalogFetchResult> FetchCatalogAsync(
             string channel,
             string etag,
             CancellationToken cancellationToken = default)
         {
             if (!LeaderboardCatalogChannel.IsValid(channel))
-                return Task.FromResult(LeaderboardCatalogFetchResult.Failed("invalid_channel"));
+                return LeaderboardCatalogFetchResult.Failed("invalid_channel");
             if (Volatile.Read(ref disposed) != 0 || UnityCatalogMainThreadDispatcher.IsShuttingDown)
-                return Task.FromResult(LeaderboardCatalogFetchResult.Failed("transport_disposed"));
+                return LeaderboardCatalogFetchResult.Failed("transport_disposed");
             if (cancellationToken.IsCancellationRequested || transportLifetime.IsCancellationRequested)
-                return Task.FromCanceled<LeaderboardCatalogFetchResult>(
-                    cancellationToken.IsCancellationRequested ? cancellationToken : transportLifetime);
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                transportLifetime.ThrowIfCancellationRequested();
+            }
 
-            var fetch = new MainThreadCatalogFetch(this, channel, etag, cancellationToken);
-            fetch.Start();
-            return fetch.Task;
+            if (routeSelector == null)
+            {
+                var single = new MainThreadCatalogFetch(this, channel, etag, cancellationToken, null, timeoutSeconds);
+                single.Start();
+                var singleAttempt = await single.Task.ConfigureAwait(false);
+                return singleAttempt.Result;
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            TimeSpan totalBudget = TimeSpan.FromSeconds(timeoutSeconds);
+            PlayerRouteSelection selection = routeSelector.Select(
+                "leaderboards",
+                "catalog",
+                PlayerRouteReplayPolicy.ReadOnlyIdempotent);
+
+            for (int i = 0; i < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; i++)
+            {
+                TimeSpan remaining = totalBudget - stopwatch.Elapsed;
+                int attemptTimeout = Math.Max(1, (int)Math.Ceiling(Math.Max(1d, remaining.TotalSeconds)));
+                string resolvedUrl = ResolveCatalogUrl(channel, selection);
+
+                MainThreadCatalogFetch.FetchAttempt attemptResult;
+                try
+                {
+                    var fetch = new MainThreadCatalogFetch(this, channel, etag, cancellationToken, resolvedUrl, attemptTimeout);
+                    fetch.Start();
+                    attemptResult = await fetch.Task.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    routeSelector.Report(selection, PlayerRouteOutcome.Cancelled());
+                    throw;
+                }
+
+                if (attemptResult.Result.Status == LeaderboardCatalogFetchStatus.Updated ||
+                    attemptResult.Result.Status == LeaderboardCatalogFetchStatus.NotModified)
+                {
+                    routeSelector.Report(selection, attemptResult.Outcome);
+                    return attemptResult.Result;
+                }
+
+                TimeSpan afterAttemptBudget = totalBudget - stopwatch.Elapsed;
+                if (routeSelector.TryFailover(selection, attemptResult.Outcome, afterAttemptBudget, out PlayerRouteSelection nextSelection))
+                {
+                    selection = nextSelection;
+                    continue;
+                }
+
+                return attemptResult.Result;
+            }
+
+            return LeaderboardCatalogFetchResult.Failed("route_attempts_exhausted");
         }
 
-        internal UnityWebRequest CreateCatalogRequest(string channel, string etag)
+        internal string ResolveCatalogUrl(string channel, PlayerRouteSelection selection)
+        {
+            string logicalUrl = endpoint + "/v1/catalog/" + channel;
+            if (routeSelector != null && selection.IsValid && Uri.TryCreate(logicalUrl, UriKind.Absolute, out Uri uri) &&
+                routeSelector.TryRewriteUri(uri, selection, out Uri rewritten))
+            {
+                return rewritten.AbsoluteUri;
+            }
+
+            return logicalUrl;
+        }
+
+        internal UnityWebRequest CreateCatalogRequest(
+            string channel,
+            string etag,
+            string resolvedUrlOverride = null,
+            int? timeoutSecondsOverride = null)
         {
             if (!LeaderboardCatalogChannel.IsValid(channel))
                 throw new ArgumentException("Catalog channel must be 'production' or 'test'.", nameof(channel));
-            var request = new UnityWebRequest(endpoint + "/v1/catalog/" + channel, UnityWebRequest.kHttpVerbGET);
+            string targetUrl = resolvedUrlOverride;
+            if (string.IsNullOrEmpty(targetUrl))
+            {
+                if (routeSelector != null)
+                {
+                    var previewSelection = routeSelector.Select("leaderboards", "catalog", PlayerRouteReplayPolicy.ReadOnlyIdempotent);
+                    targetUrl = ResolveCatalogUrl(channel, previewSelection);
+                }
+                else
+                {
+                    targetUrl = endpoint + "/v1/catalog/" + channel;
+                }
+            }
+            var request = new UnityWebRequest(targetUrl, UnityWebRequest.kHttpVerbGET);
             request.downloadHandler = new BoundedUtf8DownloadHandler(maxResponseBytes);
-            request.timeout = timeoutSeconds;
+            request.timeout = timeoutSecondsOverride ?? timeoutSeconds;
             request.redirectLimit = 0;
             request.SetRequestHeader("Accept", "application/json");
             if (LeaderboardCatalogValidator.IsValidSingleEntityTag(etag))
@@ -92,11 +177,25 @@ namespace ZeroEngine.Leaderboards.Unity
 
         private sealed class MainThreadCatalogFetch
         {
+            internal readonly struct FetchAttempt
+            {
+                public LeaderboardCatalogFetchResult Result { get; }
+                public PlayerRouteOutcome Outcome { get; }
+
+                public FetchAttempt(LeaderboardCatalogFetchResult result, PlayerRouteOutcome outcome)
+                {
+                    Result = result;
+                    Outcome = outcome;
+                }
+            }
+
             private readonly UnityWebRequestCatalogTransport owner;
             private readonly string channel;
             private readonly string etag;
             private readonly CancellationToken callerToken;
-            private readonly TaskCompletionSource<LeaderboardCatalogFetchResult> tcs =
+            private readonly string resolvedUrl;
+            private readonly int attemptTimeoutSeconds;
+            private readonly TaskCompletionSource<FetchAttempt> tcs =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             private UnityWebRequest request;
@@ -110,18 +209,22 @@ namespace ZeroEngine.Leaderboards.Unity
             private int teardownRequested;
             private int completed;
 
-            public Task<LeaderboardCatalogFetchResult> Task => tcs.Task;
+            public Task<FetchAttempt> Task => tcs.Task;
 
             public MainThreadCatalogFetch(
                 UnityWebRequestCatalogTransport owner,
                 string channel,
                 string etag,
-                CancellationToken callerToken)
+                CancellationToken callerToken,
+                string resolvedUrl,
+                int attemptTimeoutSeconds)
             {
                 this.owner = owner;
                 this.channel = channel;
                 this.etag = etag;
                 this.callerToken = callerToken;
+                this.resolvedUrl = resolvedUrl;
+                this.attemptTimeoutSeconds = attemptTimeoutSeconds;
             }
 
             public void Start()
@@ -129,7 +232,9 @@ namespace ZeroEngine.Leaderboards.Unity
                 if (!UnityCatalogMainThreadDispatcher.TryPostToMainThread(StartOnMainThread))
                 {
                     if (Interlocked.Exchange(ref completed, 1) == 0)
-                        tcs.TrySetResult(LeaderboardCatalogFetchResult.Failed("main_thread_unavailable"));
+                        tcs.TrySetResult(new FetchAttempt(
+                            LeaderboardCatalogFetchResult.Failed("main_thread_unavailable"),
+                            PlayerRouteOutcome.Cancelled()));
                 }
             }
 
@@ -140,31 +245,34 @@ namespace ZeroEngine.Leaderboards.Unity
 
                 if (Volatile.Read(ref owner.disposed) != 0 || UnityCatalogMainThreadDispatcher.IsShuttingDown)
                 {
-                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("transport_disposed"), cancelled: false);
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("transport_disposed"), PlayerRouteOutcome.Cancelled(), cancelled: false);
                     return;
                 }
                 if (callerToken.IsCancellationRequested || owner.transportLifetime.IsCancellationRequested)
                 {
-                    CompleteOnMainThread(null, cancelled: true);
+                    CompleteOnMainThread(null, PlayerRouteOutcome.Cancelled(), cancelled: true);
                     return;
                 }
 
                 teardownCallback = HandleTeardownOnMainThread;
                 if (!UnityCatalogMainThreadDispatcher.RegisterTeardown(teardownCallback))
                 {
-                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("transport_disposed"), cancelled: false);
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("transport_disposed"), PlayerRouteOutcome.Cancelled(), cancelled: false);
                     return;
                 }
 
                 try
                 {
-                    request = owner.CreateCatalogRequest(channel, etag);
+                    request = owner.CreateCatalogRequest(channel, etag, resolvedUrl, attemptTimeoutSeconds);
                     handler = (BoundedUtf8DownloadHandler)request.downloadHandler;
                     operation = request.SendWebRequest();
                 }
                 catch (Exception)
                 {
-                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("request_start_failed"), cancelled: false);
+                    CompleteOnMainThread(
+                        LeaderboardCatalogFetchResult.Failed("request_start_failed"),
+                        PlayerRouteOutcome.TransportError(confirmedUnsent: true),
+                        cancelled: false);
                     return;
                 }
 
@@ -206,7 +314,7 @@ namespace ZeroEngine.Leaderboards.Unity
                 if (Volatile.Read(ref completed) != 0) return;
                 Interlocked.Exchange(ref cancelRequested, 1);
                 try { request?.Abort(); } catch (Exception) { }
-                CompleteOnMainThread(null, cancelled: true);
+                CompleteOnMainThread(null, PlayerRouteOutcome.Cancelled(), cancelled: true);
             }
 
             private void HandleTeardownOnMainThread()
@@ -214,7 +322,7 @@ namespace ZeroEngine.Leaderboards.Unity
                 if (Volatile.Read(ref completed) != 0) return;
                 Interlocked.Exchange(ref teardownRequested, 1);
                 try { request?.Abort(); } catch (Exception) { }
-                CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("lifecycle_teardown"), cancelled: false);
+                CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("lifecycle_teardown"), PlayerRouteOutcome.Cancelled(), cancelled: false);
             }
 
             private void HandleOperationCompletedOnMainThread(AsyncOperation _)
@@ -222,53 +330,84 @@ namespace ZeroEngine.Leaderboards.Unity
                 if (Volatile.Read(ref completed) != 0) return;
                 if (Volatile.Read(ref cancelRequested) != 0)
                 {
-                    CompleteOnMainThread(null, cancelled: true);
+                    CompleteOnMainThread(null, PlayerRouteOutcome.Cancelled(), cancelled: true);
                     return;
                 }
                 if (Volatile.Read(ref teardownRequested) != 0)
                 {
-                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("lifecycle_teardown"), cancelled: false);
+                    CompleteOnMainThread(LeaderboardCatalogFetchResult.Failed("lifecycle_teardown"), PlayerRouteOutcome.Cancelled(), cancelled: false);
                     return;
                 }
-                var result = BuildResultOnMainThread();
-                CompleteOnMainThread(result, cancelled: false);
+                var attempt = BuildResultOnMainThread();
+                CompleteOnMainThread(attempt.Result, attempt.Outcome, cancelled: false);
             }
 
-            private LeaderboardCatalogFetchResult BuildResultOnMainThread()
+            private FetchAttempt BuildResultOnMainThread()
             {
                 if (request == null || handler == null)
-                    return LeaderboardCatalogFetchResult.Failed("request_missing");
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("request_missing"), PlayerRouteOutcome.Cancelled());
 
                 int status = (int)request.responseCode;
+                string contentType = request.GetResponseHeader("Content-Type");
+                string cfMitigated = request.GetResponseHeader("cf-mitigated");
+                string originHeader = request.GetResponseHeader("X-ZGS-Leaderboard-Origin");
+                bool hasOriginMarker = string.Equals(originHeader?.Trim(), "v1", StringComparison.Ordinal);
+                bool timedOut = request.error?.IndexOf("timed out", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    request.error?.IndexOf("timeout", StringComparison.OrdinalIgnoreCase) >= 0;
+                handler.TryDecodeUtf8Strict(out string bodyPreview);
+
                 if (handler.ExceededLimit)
-                    return LeaderboardCatalogFetchResult.Failed("body_too_large", status);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("body_too_large", status), PlayerRouteOutcome.PayloadTooLarge413());
                 if (status == 304)
                 {
                     string respETag = request.GetResponseHeader("ETag");
-                    return LeaderboardCatalogFetchResult.NotModified(
-                        LeaderboardCatalogValidator.IsValidSingleEntityTag(respETag) ? respETag : null,
-                        304);
+                    return new FetchAttempt(
+                        LeaderboardCatalogFetchResult.NotModified(
+                            LeaderboardCatalogValidator.IsValidSingleEntityTag(respETag) ? respETag : null,
+                            304),
+                        PlayerRouteOutcome.Succeeded(304));
                 }
                 if (status == 429)
-                    return LeaderboardCatalogFetchResult.Failed("rate_limited", 429);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("rate_limited", 429), PlayerRouteOutcome.RateLimited429());
                 if (status >= 300 && status < 400)
-                    return LeaderboardCatalogFetchResult.Failed("redirect_rejected", status);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("redirect_rejected", status), PlayerRouteOutcome.EdgeFault(status, confirmedUnsent: true));
                 if (status >= 400)
-                    return LeaderboardCatalogFetchResult.Failed("http_" + status, status);
+                {
+                    var outcome = PlayerRouteHttpOutcomeClassifier.Classify(
+                        transportFailed: true,
+                        timedOut: timedOut,
+                        cancelled: false,
+                        httpStatusCode: status,
+                        contentType: contentType,
+                        responseBody: bodyPreview,
+                        cfMitigatedHeader: cfMitigated,
+                        hasVerifiedOriginMarker: hasOriginMarker,
+                        hasKnownOriginCode: false,
+                        confirmedUnsent: false);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("http_" + status, status), outcome);
+                }
                 if (request.result != UnityWebRequest.Result.Success)
-                    return LeaderboardCatalogFetchResult.Failed("network_error", status);
+                {
+                    var outcome = PlayerRouteHttpOutcomeClassifier.Classify(
+                        transportFailed: true,
+                        timedOut: timedOut,
+                        cancelled: false,
+                        httpStatusCode: 0,
+                        confirmedUnsent: !timedOut);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("network_error", status), outcome);
+                }
                 if (status != 200)
-                    return LeaderboardCatalogFetchResult.Failed("unexpected_status_" + status, status);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("unexpected_status_" + status, status), PlayerRouteOutcome.OriginOrUnknown5xx(status));
 
                 if (!handler.TryDecodeUtf8Strict(out string body))
-                    return LeaderboardCatalogFetchResult.Failed("invalid_utf8", status);
+                    return new FetchAttempt(LeaderboardCatalogFetchResult.Failed("invalid_utf8", status), PlayerRouteOutcome.OriginOrUnknown5xx(status));
 
                 string etagHeader = request.GetResponseHeader("ETag");
                 string safeETag = LeaderboardCatalogValidator.IsValidSingleEntityTag(etagHeader) ? etagHeader : null;
-                return LeaderboardCatalogFetchResult.UpdatedRawJson(body, safeETag, 200);
+                return new FetchAttempt(LeaderboardCatalogFetchResult.UpdatedRawJson(body, safeETag, 200), PlayerRouteOutcome.Succeeded(200));
             }
 
-            private void CompleteOnMainThread(LeaderboardCatalogFetchResult result, bool cancelled)
+            private void CompleteOnMainThread(LeaderboardCatalogFetchResult result, PlayerRouteOutcome outcome, bool cancelled)
             {
                 if (Interlocked.Exchange(ref completed, 1) != 0)
                     return;
@@ -304,7 +443,7 @@ namespace ZeroEngine.Leaderboards.Unity
                 }
                 else
                 {
-                    tcs.TrySetResult(result ?? LeaderboardCatalogFetchResult.Failed("unknown_failure"));
+                    tcs.TrySetResult(new FetchAttempt(result ?? LeaderboardCatalogFetchResult.Failed("unknown_failure"), outcome));
                 }
             }
         }

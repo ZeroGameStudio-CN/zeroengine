@@ -34,6 +34,7 @@ Games backed by a server-curated public catalog (`GET /v1/catalog/{production|te
 2. Create a `LeaderboardCatalogCache` backed by `LeaderboardCatalogFileStore` and `UnityWebRequestCatalogTransport` (from `ZeroEngine.Leaderboards.Unity`), passing explicit `"production"` or `"test"` (Steam games can map branches via `LeaderboardCatalogChannel.ResolveFromSteamBranch`).
 3. Use `ResolveReadSlot`/`ResolveReadBoard` for leaderboard reads (offline stale cache allowed) and `ResolveWritableSlot`/`ResolveWritableLogicalBoard` when starting a fresh run (fresh validated cache required; `NoDecision` is not write permission; `Denied("ranked_unavailable" | "board_unavailable")` stops new runs without disabling local trusted ownership). Freeze the resolved route per run and validate continuations with `LeaderboardCatalogValidator.IsValidFrozenRoute`.
 4. Static catalogs should manage stable seasonal/permanent slots and readonly archives; rolling cycle boards (such as auto-provisioned weekly boards) remain unmanaged unless backed by a cycle-clamped dynamic server provider.
+5. `ZeroEngine.Leaderboards.Unity` depends on `com.zerogamestudio.player-routing@0.1.0`; pass an optional `PlayerRouteSelector` to `UnityWebRequestCatalogTransport` to enable region-preferred dual-entry routing and bounded single failover within the shared catalog timeout while preserving logical `endpoint` identity.
 
 ## Unattended Delivery, Evidence & Pagination (`ZeroEngine.Leaderboards.Delivery`)
 

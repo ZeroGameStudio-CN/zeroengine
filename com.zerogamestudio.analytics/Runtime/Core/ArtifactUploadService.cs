@@ -1,9 +1,11 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
+using ZeroEngine.PlayerRouting;
 
 namespace ZGS.Analytics
 {
@@ -206,17 +208,46 @@ namespace ZGS.Analytics
             UnityWebRequest.Result presignResult = UnityWebRequest.Result.ConnectionError;
             string presignError = string.Empty;
 
-            using (var req = CreateAuthenticatedJsonPost(baseUrl + routePrefix + "/upload/v2/presign", presignJson, domain, ArtifactTransportPolicy.PresignTimeoutSeconds))
+            string logicalPresignUrl = baseUrl + routePrefix + "/upload/v2/presign";
+            var presignTimer = Stopwatch.StartNew();
+            TimeSpan presignBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.PresignTimeoutSeconds);
+            string presignUrl = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                logicalPresignUrl,
+                "upload_presign",
+                PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                out PlayerRouteSelection presignSelection);
+
+            for (int routeAttempt = 0; routeAttempt < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; routeAttempt++)
             {
-                yield return req.SendWebRequest();
-                presignResult = req.result;
-                presignStatus = req.responseCode;
-                presignError = req.error ?? string.Empty;
-                string bodyText = req.downloadHandler?.text ?? string.Empty;
-                if (!string.IsNullOrWhiteSpace(bodyText))
+                int timeoutSec = Math.Max(2, (int)Math.Ceiling(Math.Max(2d, (presignBudget - presignTimer.Elapsed).TotalSeconds)));
+                presign = null;
+                using (var req = CreateAuthenticatedJsonPost(presignUrl, presignJson, domain, timeoutSec))
                 {
-                    try { presign = JsonUtility.FromJson<ArtifactPresignResponse>(bodyText); }
-                    catch (ArgumentException) { presign = null; }
+                    yield return req.SendWebRequest();
+                    presignResult = req.result;
+                    presignStatus = req.responseCode;
+                    presignError = req.error ?? string.Empty;
+                    string bodyText = req.downloadHandler?.text ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(bodyText))
+                    {
+                        try { presign = JsonUtility.FromJson<ArtifactPresignResponse>(bodyText); }
+                        catch (ArgumentException) { presign = null; }
+                    }
+
+                    if (presignResult == UnityWebRequest.Result.Success)
+                    {
+                        AnalyticsRouteAdapter.ReportOutcome(presignSelection, PlayerRouteOutcome.Succeeded((int)presignStatus));
+                        break;
+                    }
+
+                    PlayerRouteOutcome outcome = AnalyticsRouteAdapter.ClassifyRequest(req);
+                    if (AnalyticsRouteAdapter.TryFailover(presignSelection, outcome, presignBudget - presignTimer.Elapsed, out PlayerRouteSelection backupSelection))
+                    {
+                        presignSelection = backupSelection;
+                        presignUrl = AnalyticsRouteAdapter.RewriteForSelection(logicalPresignUrl, presignSelection);
+                        continue;
+                    }
+                    break;
                 }
             }
 
@@ -390,59 +421,81 @@ namespace ZGS.Analytics
                 version = string.IsNullOrEmpty(item.version) ? "unknown" : item.version
             });
 
-            using (var req = CreateAuthenticatedJsonPost(commitUrl, json, domain, ArtifactTransportPolicy.CommitTimeoutSeconds))
-            {
-                yield return req.SendWebRequest();
-                string bodyText = req.downloadHandler?.text ?? string.Empty;
-                ArtifactReceiptResponse parsed = null;
-                if (!string.IsNullOrWhiteSpace(bodyText))
-                {
-                    try { parsed = JsonUtility.FromJson<ArtifactReceiptResponse>(bodyText); }
-                    catch (ArgumentException) { parsed = null; }
-                }
+            var commitTimer = Stopwatch.StartNew();
+            TimeSpan commitBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.CommitTimeoutSeconds);
+            string resolvedCommitUrl = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                commitUrl,
+                "upload_commit",
+                PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                out PlayerRouteSelection commitSelection);
 
-                if (req.result == UnityWebRequest.Result.Success && parsed != null)
+            for (int routeAttempt = 0; routeAttempt < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; routeAttempt++)
+            {
+                int timeoutSec = Math.Max(2, (int)Math.Ceiling(Math.Max(2d, (commitBudget - commitTimer.Elapsed).TotalSeconds)));
+                using (var req = CreateAuthenticatedJsonPost(resolvedCommitUrl, json, domain, timeoutSec))
                 {
-                    if (string.Equals(parsed.status, "ok", StringComparison.OrdinalIgnoreCase) &&
-                        parsed.submission_id == item.submissionId &&
-                        string.Equals(parsed.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase) &&
-                        !string.IsNullOrEmpty(parsed.receipt_id))
+                    yield return req.SendWebRequest();
+                    string bodyText = req.downloadHandler?.text ?? string.Empty;
+                    ArtifactReceiptResponse parsed = null;
+                    if (!string.IsNullOrWhiteSpace(bodyText))
                     {
-                        onComplete?.Invoke(new AttemptOutcome(
-                            true,
-                            partialAttachments: parsed.partial,
-                            parentLinkToken: parsed.parent_link_token,
-                            parentLinkExpiresAtUtc: parsed.parent_link_expires_at));
+                        try { parsed = JsonUtility.FromJson<ArtifactReceiptResponse>(bodyText); }
+                        catch (ArgumentException) { parsed = null; }
+                    }
+
+                    if (req.result == UnityWebRequest.Result.Success && parsed != null)
+                    {
+                        AnalyticsRouteAdapter.ReportOutcome(commitSelection, PlayerRouteOutcome.Succeeded((int)req.responseCode));
+                        if (string.Equals(parsed.status, "ok", StringComparison.OrdinalIgnoreCase) &&
+                            parsed.submission_id == item.submissionId &&
+                            string.Equals(parsed.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrEmpty(parsed.receipt_id))
+                        {
+                            onComplete?.Invoke(new AttemptOutcome(
+                                true,
+                                partialAttachments: parsed.partial,
+                                parentLinkToken: parsed.parent_link_token,
+                                parentLinkExpiresAtUtc: parsed.parent_link_expires_at));
+                            yield break;
+                        }
+                        onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "commit_receipt_unverified", httpStatusCode: req.responseCode));
                         yield break;
                     }
-                    onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "commit_receipt_unverified", httpStatusCode: req.responseCode));
-                    yield break;
-                }
 
-                string detail = parsed?.detail ?? string.Empty;
-                if (req.responseCode == 409 && ArtifactTransportPolicy.IsCommit409RetryableMissingStaging(detail))
-                {
-                    // Preserve queue & re-presign from Step 1!
-                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F409", reason: "staging_object_missing", httpStatusCode: 409));
-                    yield break;
-                }
-                if (req.responseCode == 409 && ArtifactTransportPolicy.IsCommit409TerminalConflict(detail))
-                {
-                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: "F409", reason: "submission_content_conflict", httpStatusCode: 409));
-                    yield break;
-                }
-                if (req.responseCode == 401 && string.Equals(detail, "commit_token_expired", StringComparison.OrdinalIgnoreCase))
-                {
-                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F401", reason: "commit_token_expired", httpStatusCode: 401));
-                    yield break;
-                }
+                    PlayerRouteOutcome routeOutcome = AnalyticsRouteAdapter.ClassifyRequest(req);
+                    if (AnalyticsRouteAdapter.TryFailover(commitSelection, routeOutcome, commitBudget - commitTimer.Elapsed, out PlayerRouteSelection backupSelection))
+                    {
+                        commitSelection = backupSelection;
+                        resolvedCommitUrl = AnalyticsRouteAdapter.RewriteForSelection(commitUrl, commitSelection);
+                        continue;
+                    }
 
-                string code = FeedbackFailureCodes.FromTransport(req.result, req.responseCode, req.error);
-                onComplete?.Invoke(new AttemptOutcome(
-                    false,
-                    failureCode: code,
-                    reason: !string.IsNullOrEmpty(detail) ? detail : FeedbackFailureCodes.TransportReason(req.result, req.responseCode, req.error),
-                    httpStatusCode: req.responseCode));
+                    string detail = parsed?.detail ?? string.Empty;
+                    if (req.responseCode == 409 && ArtifactTransportPolicy.IsCommit409RetryableMissingStaging(detail))
+                    {
+                        // Preserve queue & re-presign from Step 1!
+                        onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F409", reason: "staging_object_missing", httpStatusCode: 409));
+                        yield break;
+                    }
+                    if (req.responseCode == 409 && ArtifactTransportPolicy.IsCommit409TerminalConflict(detail))
+                    {
+                        onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: "F409", reason: "submission_content_conflict", httpStatusCode: 409));
+                        yield break;
+                    }
+                    if (req.responseCode == 401 && string.Equals(detail, "commit_token_expired", StringComparison.OrdinalIgnoreCase))
+                    {
+                        onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F401", reason: "commit_token_expired", httpStatusCode: 401));
+                        yield break;
+                    }
+
+                    string code = FeedbackFailureCodes.FromTransport(req.result, req.responseCode, req.error);
+                    onComplete?.Invoke(new AttemptOutcome(
+                        false,
+                        failureCode: code,
+                        reason: !string.IsNullOrEmpty(detail) ? detail : FeedbackFailureCodes.TransportReason(req.result, req.responseCode, req.error),
+                        httpStatusCode: req.responseCode));
+                    yield break;
+                }
             }
         }
 
@@ -454,23 +507,44 @@ namespace ZGS.Analytics
             string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
                 ? "canary"
                 : "prod";
-            using (var req = UnityWebRequest.Get(receiptUrl))
+            var receiptTimer = Stopwatch.StartNew();
+            TimeSpan receiptBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.ReceiptTimeoutSeconds);
+            string resolvedReceiptUrl = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                receiptUrl,
+                "upload_receipt",
+                PlayerRouteReplayPolicy.ReadOnlyIdempotent,
+                out PlayerRouteSelection receiptSelection);
+
+            for (int routeAttempt = 0; routeAttempt < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; routeAttempt++)
             {
-                req.redirectLimit = 0;
-                req.timeout = ArtifactTransportPolicy.ReceiptTimeoutSeconds;
-                SetDomainSecretHeader(req, domain);
-                req.SetRequestHeader("X-Feedback-Project", item.project ?? string.Empty);
-                req.SetRequestHeader("X-Artifact-Category", item.category ?? ArtifactCategories.Feedback);
-                req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId ?? string.Empty);
-                req.SetRequestHeader("X-Feedback-Content-Sha256", item.fileSha256 ?? string.Empty);
-                yield return req.SendWebRequest();
-                if (req.result != UnityWebRequest.Result.Success)
+                int timeoutSec = Math.Max(2, (int)Math.Ceiling(Math.Max(2d, (receiptBudget - receiptTimer.Elapsed).TotalSeconds)));
+                using (var req = UnityWebRequest.Get(resolvedReceiptUrl))
                 {
-                    onComplete?.Invoke(new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "receipt_query_failed"));
+                    req.redirectLimit = 0;
+                    req.timeout = timeoutSec;
+                    SetDomainSecretHeader(req, domain);
+                    req.SetRequestHeader("X-Feedback-Project", item.project ?? string.Empty);
+                    req.SetRequestHeader("X-Artifact-Category", item.category ?? ArtifactCategories.Feedback);
+                    req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId ?? string.Empty);
+                    req.SetRequestHeader("X-Feedback-Content-Sha256", item.fileSha256 ?? string.Empty);
+                    yield return req.SendWebRequest();
+                    if (req.result != UnityWebRequest.Result.Success)
+                    {
+                        PlayerRouteOutcome outcome = AnalyticsRouteAdapter.ClassifyRequest(req);
+                        if (AnalyticsRouteAdapter.TryFailover(receiptSelection, outcome, receiptBudget - receiptTimer.Elapsed, out PlayerRouteSelection backupSelection))
+                        {
+                            receiptSelection = backupSelection;
+                            resolvedReceiptUrl = AnalyticsRouteAdapter.RewriteForSelection(receiptUrl, receiptSelection);
+                            continue;
+                        }
+                        onComplete?.Invoke(new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "receipt_query_failed"));
+                        yield break;
+                    }
+                    AnalyticsRouteAdapter.ReportOutcome(receiptSelection, PlayerRouteOutcome.Succeeded((int)req.responseCode));
+                    long nowUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    onComplete?.Invoke(ArtifactTransportPolicy.ParseV2ReceiptResponse(req.downloadHandler?.text, item, nowUtc));
                     yield break;
                 }
-                long nowUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                onComplete?.Invoke(ArtifactTransportPolicy.ParseV2ReceiptResponse(req.downloadHandler?.text, item, nowUtc));
             }
         }
 
@@ -529,68 +603,96 @@ namespace ZGS.Analytics
                 form.AddField("submission_id", item.submissionId);
             form.AddBinaryData("file", fileBytes, Path.GetFileName(item.payloadPath), "application/zip");
 
-            using (var req = UnityWebRequest.Post(uploadUrl, form))
+            PlayerRouteReplayPolicy legacyReplay = item.isLegacyNoId
+                ? PlayerRouteReplayPolicy.NonIdempotentOrUnknown
+                : PlayerRouteReplayPolicy.WriteWithSharedIdempotency;
+            var legacyTimer = Stopwatch.StartNew();
+            TimeSpan legacyBudget = TimeSpan.FromSeconds(budgetSeconds);
+            string resolvedUploadUrl = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                uploadUrl,
+                "upload_legacy",
+                legacyReplay,
+                out PlayerRouteSelection legacySelection);
+
+            for (int routeAttempt = 0; routeAttempt < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; routeAttempt++)
             {
-                req.redirectLimit = 0;
-                req.timeout = budgetSeconds;
-                SetDomainSecretHeader(req, domain);
-                if (!string.IsNullOrEmpty(item.idempotencyKey))
-                    req.SetRequestHeader("Idempotency-Key", item.idempotencyKey);
-                if (!string.IsNullOrEmpty(item.submissionId))
-                    req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId);
-
-                UnityWebRequestAsyncOperation op = req.SendWebRequest();
-                float started = Time.realtimeSinceStartup;
-                float lastProgAt = started;
-                float lastProg = -1f;
-                bool stalled = false;
-                while (!op.isDone)
+                int attemptTimeout = Math.Max(5, (int)Math.Ceiling(Math.Max(5d, (legacyBudget - legacyTimer.Elapsed).TotalSeconds)));
+                using (var req = UnityWebRequest.Post(resolvedUploadUrl, form))
                 {
-                    float nowRt = Time.realtimeSinceStartup;
-                    if (req.uploadProgress > lastProg + 0.0001f)
-                    {
-                        lastProg = req.uploadProgress;
-                        lastProgAt = nowRt;
-                    }
-                    if (nowRt - lastProgAt >= ArtifactTransportPolicy.StallTimeoutSeconds || nowRt - started >= budgetSeconds)
-                    {
-                        stalled = true;
-                        req.Abort();
-                        break;
-                    }
-                    yield return null;
-                }
+                    req.redirectLimit = 0;
+                    req.timeout = attemptTimeout;
+                    SetDomainSecretHeader(req, domain);
+                    if (!string.IsNullOrEmpty(item.idempotencyKey))
+                        req.SetRequestHeader("Idempotency-Key", item.idempotencyKey);
+                    if (!string.IsNullOrEmpty(item.submissionId))
+                        req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId);
 
-                if (!stalled && req.result == UnityWebRequest.Result.Success)
-                {
-                    ArtifactReceiptResponse ack = null;
-                    try { ack = JsonUtility.FromJson<ArtifactReceiptResponse>(req.downloadHandler?.text ?? string.Empty); }
-                    catch (ArgumentException) { ack = null; }
-                    if (ack != null && string.Equals(ack.status, "ok", StringComparison.OrdinalIgnoreCase) &&
-                        (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url)))
+                    UnityWebRequestAsyncOperation op = req.SendWebRequest();
+                    float started = Time.realtimeSinceStartup;
+                    float lastProgAt = started;
+                    float lastProg = -1f;
+                    bool stalled = false;
+                    while (!op.isDone)
                     {
-                        onComplete?.Invoke(new AttemptOutcome(true, partialAttachments: ack.partial));
+                        float nowRt = Time.realtimeSinceStartup;
+                        if (req.uploadProgress > lastProg + 0.0001f)
+                        {
+                            lastProg = req.uploadProgress;
+                            lastProgAt = nowRt;
+                        }
+                        if (nowRt - lastProgAt >= ArtifactTransportPolicy.StallTimeoutSeconds || nowRt - started >= attemptTimeout)
+                        {
+                            stalled = true;
+                            req.Abort();
+                            break;
+                        }
+                        yield return null;
+                    }
+
+                    if (!stalled && req.result == UnityWebRequest.Result.Success)
+                    {
+                        AnalyticsRouteAdapter.ReportOutcome(legacySelection, PlayerRouteOutcome.Succeeded((int)req.responseCode));
+                        ArtifactReceiptResponse ack = null;
+                        try { ack = JsonUtility.FromJson<ArtifactReceiptResponse>(req.downloadHandler?.text ?? string.Empty); }
+                        catch (ArgumentException) { ack = null; }
+                        if (ack != null && string.Equals(ack.status, "ok", StringComparison.OrdinalIgnoreCase) &&
+                            (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url)))
+                        {
+                            onComplete?.Invoke(new AttemptOutcome(true, partialAttachments: ack.partial));
+                            yield break;
+                        }
+                        onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_ack_unverified", httpStatusCode: req.responseCode));
                         yield break;
                     }
-                    onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_ack_unverified", httpStatusCode: req.responseCode));
+
+                    PlayerRouteOutcome routeOutcome = AnalyticsRouteAdapter.ClassifyRequest(
+                        req,
+                        timedOut: stalled,
+                        confirmedUnsent: lastProg <= 0f && req.responseCode == 0 && !stalled);
+                    if (AnalyticsRouteAdapter.TryFailover(legacySelection, routeOutcome, legacyBudget - legacyTimer.Elapsed, out PlayerRouteSelection backupSelection))
+                    {
+                        legacySelection = backupSelection;
+                        resolvedUploadUrl = AnalyticsRouteAdapter.RewriteForSelection(uploadUrl, legacySelection);
+                        continue;
+                    }
+
+                    if (item.isLegacyNoId)
+                    {
+                        item.legacyUncertainRetries++;
+                        if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
+                        {
+                            onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable"));
+                            yield break;
+                        }
+                    }
+                    string code = stalled ? FeedbackFailureCodes.Timeout : FeedbackFailureCodes.FromTransport(req.result, req.responseCode, req.error);
+                    onComplete?.Invoke(new AttemptOutcome(
+                        false,
+                        failureCode: code,
+                        reason: stalled ? "legacy_post_stall_timeout" : FeedbackFailureCodes.TransportReason(req.result, req.responseCode, req.error),
+                        httpStatusCode: req.responseCode));
                     yield break;
                 }
-
-                if (item.isLegacyNoId)
-                {
-                    item.legacyUncertainRetries++;
-                    if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
-                    {
-                        onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable"));
-                        yield break;
-                    }
-                }
-                string code = stalled ? FeedbackFailureCodes.Timeout : FeedbackFailureCodes.FromTransport(req.result, req.responseCode, req.error);
-                onComplete?.Invoke(new AttemptOutcome(
-                    false,
-                    failureCode: code,
-                    reason: stalled ? "legacy_post_stall_timeout" : FeedbackFailureCodes.TransportReason(req.result, req.responseCode, req.error),
-                    httpStatusCode: req.responseCode));
             }
         }
 

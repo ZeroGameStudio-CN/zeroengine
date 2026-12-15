@@ -7,6 +7,7 @@ using NUnit.Framework;
 using UnityEngine.Networking;
 using ZeroEngine.Leaderboards.Catalog;
 using ZeroEngine.Leaderboards.Unity;
+using ZeroEngine.PlayerRouting;
 
 namespace ZeroEngine.Leaderboards.Tests.Unity
 {
@@ -89,6 +90,42 @@ namespace ZeroEngine.Leaderboards.Tests.Unity
             var afterDispose = await transport.FetchCatalogAsync("production", null);
             Assert.That(afterDispose.Status, Is.EqualTo(LeaderboardCatalogFetchStatus.Failed));
             Assert.That(afterDispose.Reason, Is.EqualTo("transport_disposed"));
+        }
+
+        [Test]
+        public void CreateCatalogRequest_WithPlayerRouteSelector_RewritesAllowlistedLogicalOriginByRegion()
+        {
+            var endpoints = new PlayerRouteEndpoints(
+                "https://game-direct.zerogamestudio.com",
+                "https://game-edge.zerogamestudio.com",
+                new[] { "https://zerogamestudio.com" });
+
+            var cnSelector = new PlayerRouteSelector(new PlayerRouteSelectorOptions(endpoints)
+            {
+                RegionIsoCodeProvider = () => "CN"
+            });
+            using (var cnTransport = new UnityWebRequestCatalogTransport("https://zerogamestudio.com/api/pob-leaderboards", routeSelector: cnSelector))
+            using (var cnReq = cnTransport.CreateCatalogRequest("production", "\"r1\""))
+            {
+                Assert.That(cnReq.url, Is.EqualTo("https://game-direct.zerogamestudio.com/api/pob-leaderboards/v1/catalog/production"));
+            }
+
+            var jpSelector = new PlayerRouteSelector(new PlayerRouteSelectorOptions(endpoints)
+            {
+                RegionIsoCodeProvider = () => "JP"
+            });
+            using (var jpTransport = new UnityWebRequestCatalogTransport("https://zerogamestudio.com/api/pob-leaderboards", routeSelector: jpSelector))
+            using (var jpReq = jpTransport.CreateCatalogRequest("test", null))
+            {
+                Assert.That(jpReq.url, Is.EqualTo("https://game-edge.zerogamestudio.com/api/pob-leaderboards/v1/catalog/test"));
+            }
+
+            // Unlisted endpoint stays untouched (fail-closed).
+            using (var unlisted = new UnityWebRequestCatalogTransport("https://fixture.invalid/api/lb", routeSelector: jpSelector))
+            using (var req = unlisted.CreateCatalogRequest("production", null))
+            {
+                Assert.That(req.url, Is.EqualTo("https://fixture.invalid/api/lb/v1/catalog/production"));
+            }
         }
     }
 }

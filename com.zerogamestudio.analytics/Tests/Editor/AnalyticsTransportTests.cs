@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
+using ZeroEngine.PlayerRouting;
 
 namespace ZGS.Analytics.Tests.Editor
 {
@@ -24,6 +25,7 @@ namespace ZGS.Analytics.Tests.Editor
         [TearDown]
         public void TearDown()
         {
+            AnalyticsConfig.RouteSelector = null;
             AnalyticsService.ResetForTests();
             PlayerPrefs.DeleteKey(QueueKey);
             PlayerPrefs.Save();
@@ -65,6 +67,59 @@ namespace ZGS.Analytics.Tests.Editor
             var reloaded = new OfflineQueue(10, QueueKey);
             Assert.AreEqual(json, reloaded.GetPendingJsonSnapshot()[0]);
             Assert.IsTrue(reloaded.GetDurabilitySnapshot()[0]);
+        }
+
+        [Test]
+        public void DualEntryRouting_RewritesAllowlistedAnalyticsUrlsAndNeverTouchesCosPresignedUrls()
+        {
+            Assert.IsTrue(AnalyticsConfig.ConfigureDualEntryRouting(
+                "https://game-direct.zerogamestudio.com",
+                "https://game-edge.zerogamestudio.com",
+                "https://upload.zerogamestudio.com",
+                regionIsoCodeProvider: () => "CN"));
+
+            string directEvents = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                "https://upload.zerogamestudio.com/events",
+                "events",
+                PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                out PlayerRouteSelection sel);
+            Assert.AreEqual("https://game-direct.zerogamestudio.com/events", directEvents);
+            Assert.IsTrue(sel.IsValid);
+            Assert.AreEqual(PlayerRouteLane.Direct, sel.Lane);
+
+            // Failover switches single retry to Edge lane.
+            Assert.IsTrue(AnalyticsRouteAdapter.TryFailover(
+                sel,
+                PlayerRouteOutcome.TransportError(confirmedUnsent: true),
+                TimeSpan.FromSeconds(5),
+                out PlayerRouteSelection backup));
+            Assert.AreEqual(PlayerRouteLane.Edge, backup.Lane);
+            Assert.AreEqual(
+                "https://game-edge.zerogamestudio.com/events",
+                AnalyticsRouteAdapter.RewriteForSelection("https://upload.zerogamestudio.com/events", backup));
+
+            // COS presigned PUT URL must NEVER be rewritten.
+            const string cosUrl = "https://zgs-analytics-uploads-1310396031.cos.ap-shanghai.myqcloud.com/staging/prod/abc.zip?q-sign-algorithm=sha1";
+            string resolvedCos = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                cosUrl,
+                "cos_put",
+                PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                out PlayerRouteSelection cosSel);
+            Assert.AreEqual(cosUrl, resolvedCos);
+            Assert.IsFalse(cosSel.IsValid);
+
+            // Overseas region defaults to Edge.
+            Assert.IsTrue(AnalyticsConfig.ConfigureDualEntryRouting(
+                "https://game-direct.zerogamestudio.com",
+                "https://game-edge.zerogamestudio.com",
+                "https://upload.zerogamestudio.com",
+                regionIsoCodeProvider: () => "US"));
+            string edgePresign = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                "https://upload.zerogamestudio.com/upload/v2/presign",
+                "upload_presign",
+                PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                out _);
+            Assert.AreEqual("https://game-edge.zerogamestudio.com/upload/v2/presign", edgePresign);
         }
 
         [Test]

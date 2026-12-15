@@ -3,6 +3,7 @@
   "references": [
     "ZeroEngine.Leaderboards",
     "ZeroEngine.Leaderboards.Unity",
+    "ZeroEngine.PlayerRouting",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],
