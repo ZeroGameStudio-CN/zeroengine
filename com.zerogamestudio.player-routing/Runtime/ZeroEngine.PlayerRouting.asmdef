@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.PlayerRouting",
+  "rootNamespace": "ZeroEngine.PlayerRouting",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}

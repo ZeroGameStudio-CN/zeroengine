@@ -1,0 +1,23 @@
+{
+  "name": "com.zerogamestudio.player-routing",
+  "version": "0.1.0",
+  "displayName": "ZeroEngine Player Routing",
+  "description": "Zero-dependency dual-entry (direct + edge) player service route selection, monotonic cooldown, and bounded single-failover contract.",
+  "unity": "6000.6",
+  "dependencies": {},
+  "keywords": [
+    "zeroengine",
+    "networking",
+    "routing",
+    "failover"
+  ],
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.player-routing"
+  }
+}
