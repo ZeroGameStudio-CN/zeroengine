@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.8.0
+- **当前版本** 2.9.0
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -213,6 +213,33 @@ kills.SetContent(killsIcon, "击杀数", "2.15B");
 ```
 
 将短标签放在图标右侧，将数值放在下一行。需要其他布局的项目通过共享预制体布置这两个文本槽位。
+
+### 屏外指引与定向威胁提示（Offscreen）
+
+`ZeroEngine.UI.Offscreen` 提供项目无关、0 运行时 `Instantiate` 的屏外标记与贴边威胁提示叠加层，统一承载房间门/路点/空闲目标指引与屏外攻击威胁预警：
+
+- **2 套开箱高质感预设（`OffscreenMarkerPreset`）**：`SciFiTactical`（放大版双翼燕尾箭头 + 无框大尺寸房间/目标图标与柔和暗影托底 + 科幻扫光贴边告警红弧）、`CleanMinimal`（同套利落双翼箭头 + 无框大图标 + 纯净平滑光晕）；默认遵循「非攻击素白、仅攻击亮唯一告警红」的零负担配色，同时通过 `OffscreenMarkerTheme` / `OffscreenMarkerThemeAsset` 开放可选图标底托（`ShowIconFrame`）、全量颜色与自定义 `Sprite` 换皮槽。
+- **主题与皮肤覆盖**：通过 `OffscreenMarkerTheme.CreatePreset(...)` 或 `OffscreenMarkerThemeAsset`（`ZeroEngine/UI/Offscreen Marker Theme`）选择预设并按需覆盖配色、阻尼、入屏渐隐、距离缩放、Shader 参数及美术自定义箭头/托盘 `Sprite`。
+- **纯数学投影与防打架**：`OffscreenMarkerProjector` 按画布像素宽高比精确求交并支持横版 `ReferenceRay` 参考高度投影与水平死区吸附（避免高留白横版镜头把同层敌人拖到底角向下指）；`OffscreenMarkerOverlay` 统一跨类避让（告警优先、门退让）并支持宿主注入 HUD 避让矩形、`TargetId` 原地升级、连续相位脉冲、近邻光晕防爆白收敛与独立/全局 UI 隐藏抑制。
+
+```csharp
+using ZeroEngine.UI.Offscreen;
+
+OffscreenMarkerOverlay.SetDefaultPreset(OffscreenMarkerPreset.SciFiTactical);
+OffscreenMarkerOverlay.SetSuppressedPredicate(() => IsAnyModalPanelOpen());
+
+var overlay = OffscreenMarkerOverlay.EnsureInstance();
+overlay.BeginFrame();
+overlay.Submit(new OffscreenMarkerRequest(
+    targetId: enemyId,
+    worldPosition: enemyWorldPos,
+    kind: OffscreenMarkerKind.AlertUnparryable,
+    priority: 320,
+    alpha: 1f,
+    pulseAge: alertAge,
+    urgency: windupProgress));
+overlay.EndFrameAndRender(mainCamera);
+```
 
 ## 快速使用
 
