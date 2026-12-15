@@ -199,6 +199,8 @@ namespace ZeroEngine.EditorUI.Toolkit
 
             var top = new VisualElement();
             top.AddToClassList("ze-picker__top");
+            top.style.flexGrow = 0f;
+            top.style.flexShrink = 0f;
 
             _searchBar = new ZeSearchBar(_placeholder);
             _searchBar.QueryChanged += q =>
@@ -249,6 +251,10 @@ namespace ZeroEngine.EditorUI.Toolkit
                 bindItem = BindRow
             };
             _listView.AddToClassList("ze-picker__list");
+            _listView.style.flexGrow = 1f;
+            _listView.style.flexShrink = 1f;
+            _listView.style.flexBasis = 0f;
+            _listView.style.minHeight = 0f;
             _listView.itemsChosen += chosen =>
             {
                 foreach (var obj in chosen)
@@ -264,6 +270,8 @@ namespace ZeroEngine.EditorUI.Toolkit
 
             var footer = new VisualElement();
             footer.AddToClassList("ze-picker__footer");
+            footer.style.flexGrow = 0f;
+            footer.style.flexShrink = 0f;
             _footerCount = new Label { enableRichText = false };
             footer.Add(_footerCount);
             footer.Add(new Label("↑↓ 选择 · Enter 确认 · Esc 关闭") { enableRichText = false });
