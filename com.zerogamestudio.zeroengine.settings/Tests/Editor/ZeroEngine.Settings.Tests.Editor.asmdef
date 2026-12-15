@@ -8,7 +8,10 @@
     "ZeroEngine.Settings.UI",
     "UnityEngine.UI",
     "UnityEngine.TestRunner",
-    "UnityEditor.TestRunner"
+    "UnityEditor.TestRunner",
+    "ZeroEngine.UI",
+    "ZeroEngine.Input",
+    "Unity.InputSystem"
   ],
   "includePlatforms": [
     "Editor"

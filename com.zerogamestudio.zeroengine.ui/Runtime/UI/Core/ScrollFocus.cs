@@ -17,13 +17,19 @@ namespace ZeroEngine.UI
         private float elapsed;
         private bool moving;
         private bool trackSelection;
+        private EventSystem trackedEvents;
+        private ScrollFocusHandle horizontalHandle, verticalHandle;
+        [System.ThreadStatic] private static Vector3[] viewCorners;
 
         public Vector2 Padding { get => padding; set => padding = value; }
         public float Duration { get => duration; set => duration = Mathf.Max(0f, value); }
         public RectTransform Target => target;
 
         /// <summary>Reveal through nested lists up to and including scope. No effect on unrelated scroll views.</summary>
-        public static void RevealSelection(Selectable selection, Transform scope, bool immediate = false)
+        public static void RevealSelection(Selectable selection, Transform scope, bool immediate = false) =>
+            RevealSelection(selection, scope, immediate, EventSystem.current);
+
+        public static void RevealSelection(Selectable selection, Transform scope, bool immediate, EventSystem events)
         {
             if (!selection || !scope || !selection.transform.IsChildOf(scope) ||
                 selection.transform is not RectTransform rect) return;
@@ -33,18 +39,24 @@ namespace ZeroEngine.UI
                     !scroll.content || !rect.IsChildOf(scroll.content)) continue;
                 if (!p.TryGetComponent<ScrollFocus>(out var follow))
                     follow = p.gameObject.AddComponent<ScrollFocus>();
-                follow.Reveal(rect, immediate);
+                follow.Reveal(rect, immediate, events);
             }
         }
 
-        public void Reveal(RectTransform item, bool immediate = false)
+        public void Reveal(RectTransform item, bool immediate = false) =>
+            Reveal(item, immediate, EventSystem.current);
+
+        public void Reveal(RectTransform item, bool immediate, EventSystem events)
         {
             if (!isActiveAndEnabled) return;
             if (!view) view = GetComponent<ScrollRect>();
             Cancel();
             if (!IsValid(item)) return;
             target = item;
-            trackSelection = EventSystem.current && EventSystem.current.currentSelectedGameObject == item.gameObject;
+            trackedEvents = events;
+            trackSelection = events && events.currentSelectedGameObject == item.gameObject;
+            BindHandle(ref horizontalHandle, view.horizontalScrollbar);
+            BindHandle(ref verticalHandle, view.verticalScrollbar);
             view.StopMovement();
             if (immediate) Advance(0f, true);
         }
@@ -53,11 +65,72 @@ namespace ZeroEngine.UI
         {
             moving = false;
             target = null;
+            trackedEvents = null;
+            trackSelection = false;
         }
 
-        public void OnBeginDrag(PointerEventData eventData) => Cancel();
-        public void OnScroll(PointerEventData eventData) => Cancel();
-        private void OnDisable() => Cancel();
+        private void BindHandle(ref ScrollFocusHandle handle, Scrollbar bar)
+        {
+            if (handle && bar && handle.gameObject == bar.gameObject && handle.Owner == this) return;
+            if (handle && handle.Owner == this) handle.Owner = null;
+            handle = null;
+            if (!bar) return;
+            if (!bar.TryGetComponent(out handle)) handle = bar.gameObject.AddComponent<ScrollFocusHandle>();
+            handle.Owner = this;
+        }
+
+        public void OnBeginDrag(PointerEventData eventData) => TakeOver();
+        public void OnScroll(PointerEventData eventData) => TakeOver();
+
+        private void OnDisable()
+        {
+            Cancel();
+            BindHandle(ref horizontalHandle, null);
+            BindHandle(ref verticalHandle, null);
+        }
+
+        /// <summary>Yield the current chain to a pointer, scrollbar or analog input, until another reveal.</summary>
+        public void TakeOver()
+        {
+            Cancel();
+            var owner = GetComponentInParent<UIFocusScope>();
+            if (owner) owner.ManualScroll(GetComponent<ScrollRect>());
+            if (owner && transform == owner.transform) return;
+            for (var p = transform.parent; p; p = p.parent)
+            {
+                if (p.TryGetComponent<ScrollFocus>(out var follow)) follow.Cancel();
+                if (owner && p == owner.transform) break;
+            }
+        }
+
+        /// <summary>Distance in viewport units, positive right/up. Map the player's input and time in the host.</summary>
+        public static bool ScrollBy(ScrollRect scroll, Vector2 distance)
+        {
+            if (!scroll || !scroll.isActiveAndEnabled || !scroll.content ||
+                distance.sqrMagnitude < .000001f) return false;
+            var viewport = scroll.viewport ? scroll.viewport : (RectTransform)scroll.transform;
+            var bounds = BoundsIn(scroll.content, viewport, viewCorners ??= new Vector3[4]);
+            float width = bounds.size.x - viewport.rect.width;
+            float height = bounds.size.y - viewport.rect.height;
+            bool x = scroll.horizontal && width > .01f && !Mathf.Approximately(distance.x, 0);
+            bool y = scroll.vertical && height > .01f && !Mathf.Approximately(distance.y, 0);
+            if (!x && !y) return false;
+            if (!scroll.TryGetComponent<ScrollFocus>(out var follow))
+                follow = scroll.gameObject.AddComponent<ScrollFocus>();
+            follow.TakeOver();
+            scroll.StopMovement();
+            var before = scroll.normalizedPosition;
+            if (x) scroll.horizontalNormalizedPosition = Mathf.Clamp01(before.x + distance.x / width);
+            if (y) scroll.verticalNormalizedPosition = Mathf.Clamp01(before.y + distance.y / height);
+            return scroll.normalizedPosition != before;
+        }
+
+        public static bool OverlapsViewport(ScrollRect scroll, RectTransform item)
+        {
+            if (!scroll || !scroll.content || !item || !item.IsChildOf(scroll.content)) return false;
+            var viewport = scroll.viewport ? scroll.viewport : (RectTransform)scroll.transform;
+            return viewport.rect.Overlaps(BoundsIn(item, viewport, viewCorners ??= new Vector3[4]));
+        }
 
         private bool IsValid(RectTransform item) =>
             view && view.isActiveAndEnabled && view.content && item && item.gameObject.activeInHierarchy &&
@@ -65,13 +138,19 @@ namespace ZeroEngine.UI
 
         private void LateUpdate()
         {
-            if (target) Advance(Time.unscaledDeltaTime, false);
+            if (!target) { if (!ReferenceEquals(target, null)) Cancel(); return; }
+            if (view)
+            {
+                BindHandle(ref horizontalHandle, view.horizontalScrollbar);
+                BindHandle(ref verticalHandle, view.verticalScrollbar);
+            }
+            Advance(Time.unscaledDeltaTime, false);
         }
 
         private void Advance(float dt, bool immediate)
         {
-            if (!IsValid(target) || (trackSelection && (!EventSystem.current ||
-                EventSystem.current.currentSelectedGameObject != target.gameObject)))
+            if (!IsValid(target) || (trackSelection && (!trackedEvents ||
+                trackedEvents.currentSelectedGameObject != target.gameObject)))
             {
                 Cancel();
                 return;
@@ -203,7 +282,9 @@ namespace ZeroEngine.UI
             return Mathf.Clamp(0f, min + inset - start, max - inset - end);
         }
 
-        private Rect BoundsIn(RectTransform rect, Transform space)
+        private Rect BoundsIn(RectTransform rect, Transform space) => BoundsIn(rect, space, corners);
+
+        private static Rect BoundsIn(RectTransform rect, Transform space, Vector3[] corners)
         {
             rect.GetWorldCorners(corners);
             var mat = space.worldToLocalMatrix;

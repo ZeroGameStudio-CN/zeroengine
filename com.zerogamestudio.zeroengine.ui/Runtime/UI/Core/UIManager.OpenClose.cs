@@ -156,6 +156,8 @@ namespace ZeroEngine.UI
                     RequestPause(true);
                 }
 
+                if (_topView && _topView != view) _topView.Focus.Remember();
+                view.Focus.UsePointer(pointerInput);
                 await view.InternalOpenAsync(args);
                 if (view == null
                     || !view.IsVisible
@@ -171,6 +173,7 @@ namespace ZeroEngine.UI
                 }
 
                 _topView = view;
+                view.Focus.UsePointer(pointerInput);
                 OnViewOpened?.Invoke(viewName);
                 LogInfo($"Opened: {viewName}");
                 return view;

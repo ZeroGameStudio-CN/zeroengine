@@ -89,6 +89,17 @@ their owning packages. Editor Tools also declares Test Framework for its public
 test-runner tasks. Test-only prerequisites in a fixture must not substitute for
 production package dependencies.
 
+## One player, one input asset and one focus owner
+
+Use UI 2.8, Input 2.2, Settings 1.2 and Input Hints 0.3 together when adopting
+the shared rebind page. Keep a single binding owner per runtime player. See [the integration and migration checklist](ui-focus-and-bindings.md).
+
+UI can run independently of Input. Input Hints requires Input. The Settings UI
+uses both UI and Input. Install their sibling dependencies from the same cohort.
+To migrate an embedded Input Hints copy, verify its asset GUIDs and references,
+then switch the package source in a single reversible change. Check actual UPM
+resolution before testing. Never install two copies of the same assembly.
+
 ## Social package dependencies
 
 Social's gift definitions and runtime assembly require Economy as well as Core and

@@ -223,10 +223,40 @@ namespace ZeroEngine.PlayerSettings
         private readonly InputBindingService _bindings;
         private readonly Action<SettingsSnapshot> _applyPreferences;
 
+        public InputBindingService Bindings => _bindings;
+
         public InputSettingsApplier(InputActionAsset asset, Action<SettingsSnapshot> applyPreferences = null)
+            : this(new InputBindingService(asset), applyPreferences) { }
+
+        private InputSettingsApplier(InputBindingService bindings, Action<SettingsSnapshot> applyPreferences)
         {
-            _bindings = new InputBindingService(asset);
+            _bindings = bindings ?? throw new ArgumentNullException(nameof(bindings));
             _applyPreferences = applyPreferences;
+        }
+
+        public static InputSettingsApplier FromPlayer(PlayerInputSession player, Action<SettingsSnapshot> applyPreferences = null)
+        {
+            if (player == null) throw new ArgumentNullException(nameof(player));
+            return new InputSettingsApplier(player.Bindings, snapshot =>
+            {
+                if (snapshot.TryGet(StandardSettingIds.GlyphStyle, out var style) &&
+                    Enum.TryParse<GamepadGlyphStyle>(style.AsString(), true, out var glyph))
+                    player.Devices.SetGlyphStyle(glyph);
+                applyPreferences?.Invoke(snapshot);
+            });
+        }
+
+        /// <summary>Stage a successful preview in this page's open session. The page still owns CommitAsync and CancelAsync.</summary>
+        public InputRebindOptions CreateRebindOptions(SettingsSession session)
+        {
+            if (session == null) throw new ArgumentNullException(nameof(session));
+            return new InputRebindOptions
+            {
+                RequireSwapConfirmation = true,
+                TrySave = changed => changed.All(action => action.actionMap?.asset == Bindings.Actions)
+                                     && session.StageAppliedPreview(this, StandardSettingIds.BindingOverrides,
+                                         SettingValue.String(Bindings.SaveOverrides()))
+            };
         }
 
         public IReadOnlyCollection<SettingId> SettingIds => Ids;

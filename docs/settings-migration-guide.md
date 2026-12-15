@@ -20,6 +20,14 @@ keys/files unchanged so an older build can still start.
 | Stick deadzone/invert Y | `input.gamepadDeadzone`, `input.invertY` |
 | Rebind data | `input.bindingOverrides` |
 
+## Runtime input ownership
+
+Use the [shared binding service](ui-focus-and-bindings.md) for a player's active
+asset. An open settings session can stage accepted rebinds through
+`InputSettingsApplier.CreateRebindOptions`. Commit or cancel that same session.
+Verify migration data with `TryLoadOverridesStrict` before changing saved files.
+A failed strict load leaves all active overrides intact.
+
 ## POB
 
 - Load every legacy per-action override into the same `InputActionAsset`, then

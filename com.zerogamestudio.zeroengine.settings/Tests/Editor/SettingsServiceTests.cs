@@ -5,6 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using ZeroEngine.InputSystem;
 
 namespace ZeroEngine.PlayerSettings.Tests
 {
@@ -192,6 +194,67 @@ namespace ZeroEngine.PlayerSettings.Tests
                     "quality", optionProvider: () => new[] { "Low", "High" })
             };
             return new SettingsService(new SettingsCatalog(definitions), store, new[] { applier });
+        }
+
+        [Test]
+        public async Task BindingPreviewAndSettingsSaveShareOneRuntimeAssetAndRevertTogether()
+        {
+            var asset = ScriptableObject.CreateInstance<InputActionAsset>();
+            var map = asset.AddActionMap("Player");
+            var jump = map.AddAction("Jump", InputActionType.Button, "<Keyboard>/q");
+            var dash = map.AddAction("Dash", InputActionType.Button, "<Keyboard>/e");
+            using var player = new PlayerInputSession(asset);
+            var input = InputSettingsApplier.FromPlayer(player);
+            var bindings = input.Bindings;
+            var id = StandardSettingIds.BindingOverrides;
+            var definition = new SettingDefinition(id, "controls", SettingValue.String(string.Empty),
+                SettingApplyPolicy.Preview, "settings.input.bindingOverrides", visible: false);
+            var store = new MemoryStore();
+            var service = new SettingsService(new SettingsCatalog(new[] { definition }), store, new[] { input });
+            var token = CancellationToken.None;
+            try
+            {
+                Assert.That((await service.InitializeAsync(token)).Success, Is.True);
+                var session = service.OpenSession();
+                var options = input.CreateRebindOptions(session);
+                int notifications = 0;
+                bindings.Changed += () => ++notifications;
+                Assert.That(bindings.TryRebind(jump.id, jump.bindings[0].id, "<Keyboard>/e", options).Status,
+                    Is.EqualTo(InputRebindStatus.ConfirmationRequired));
+                Assert.That(session.IsDirty, Is.False);
+                Assert.That(bindings.ConfirmSwap().Success, Is.True);
+                Assert.That(notifications, Is.EqualTo(1));
+                Assert.That(session.Working[id].AsString(), Is.EqualTo(bindings.SaveOverrides()));
+                Assert.That(session.IsDirty, Is.True);
+                await session.CancelAsync(token);
+                Assert.That(bindings.SaveOverrides(), Is.Empty);
+                Assert.That(notifications, Is.EqualTo(2));
+                Assert.That(bindings.TryRebind(jump.id, jump.bindings[0].id, "<Keyboard>/y", options).Success,
+                    Is.False, "closed sessions cannot accept edits");
+                Assert.That(bindings.SaveOverrides(), Is.Empty);
+
+                session = service.OpenSession();
+                options = input.CreateRebindOptions(session);
+                bindings.TryRebind(jump.id, jump.bindings[0].id, "<Keyboard>/e", options);
+                Assert.That(bindings.ConfirmSwap().Success, Is.True);
+                store.FailSave = true;
+                Assert.That((await session.CommitAsync(token)).Success, Is.False);
+                Assert.That(jump.bindings[0].effectivePath, Is.EqualTo("<Keyboard>/q"));
+                Assert.That(dash.bindings[0].effectivePath, Is.EqualTo("<Keyboard>/e"));
+                Assert.That(session.IsOpen, Is.True);
+                store.FailSave = false;
+                Assert.That((await session.CommitAsync(token)).Success, Is.True);
+                Assert.That(jump.bindings[0].effectivePath, Is.EqualTo("<Keyboard>/e"));
+                Assert.That(dash.bindings[0].effectivePath, Is.EqualTo("<Keyboard>/q"));
+                bindings.ResetAll();
+                var reload = new SettingsService(new SettingsCatalog(new[] { definition }), store, new[] { input });
+                Assert.That((await reload.InitializeAsync(token)).Success, Is.True);
+                Assert.That(bindings.SaveOverrides(), Is.EqualTo(service.Committed[id].AsString()));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
         }
 
         private sealed class MemoryStore : ISettingsStore

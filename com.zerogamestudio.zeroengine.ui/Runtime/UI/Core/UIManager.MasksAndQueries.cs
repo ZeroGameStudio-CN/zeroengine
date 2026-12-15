@@ -165,6 +165,27 @@ namespace ZeroEngine.UI
             return _layerStacks.TryGetValue(layer, out var stack) ? stack : Array.Empty<UIViewBase>();
         }
 
+        private bool pointerInput;
+
+        /// <summary>Forward the host's resolved pointer mode. Newly opened and resumed views inherit it.</summary>
+        public void UsePointer(bool pointer)
+        {
+            pointerInput = pointer;
+            if (_topView) _topView.Focus.UsePointer(pointer);
+        }
+
+        /// <summary>Single input entry. Return false for an unhandled move so the control can handle it natively.</summary>
+        public bool TryHandleMoveInput(UnityEngine.EventSystems.MoveDirection direction)
+        {
+            if (direction == UnityEngine.EventSystems.MoveDirection.None || !_topView ||
+                _topView.State != UIViewState.Opened || !_topView.Focus.Active) return false;
+            UsePointer(false);
+            return _topView.Focus.TryMove(direction);
+        }
+
+        public bool TryHandleScrollInput(Vector2 distance) =>
+            _topView && _topView.State == UIViewState.Opened && _topView.Focus.TryScroll(distance);
+
         public bool TryHandleCancelInput()
         {
             if (_topView == null)
@@ -173,6 +194,7 @@ namespace ZeroEngine.UI
             }
 
             var topView = _topView;
+            if (topView && topView.Focus.NavigationHeld) return true;
             var topViewConsumedInput = topView != null && topView.TryHandleCancelInput();
             var cancelInputDecision = UIManagerCancelInputPolicy.Resolve(
                 hasTopView: topView != null,

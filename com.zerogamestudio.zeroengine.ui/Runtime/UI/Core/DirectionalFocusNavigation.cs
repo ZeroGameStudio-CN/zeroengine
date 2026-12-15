@@ -12,12 +12,18 @@ namespace ZeroEngine.UI
         private readonly Transform root;
         private readonly Predicate<Selectable> include;
         private readonly bool wrapAround;
+        private readonly bool preferOverlappingRows;
         private readonly List<Selectable> selectables = new();
         private readonly Dictionary<ScrollRect, Selectable> scrollFocus = new();
         private readonly Vector3[] corners = new Vector3[4];
 
         public DirectionalFocusNavigation(Transform root, bool wrapAround = false, Predicate<Selectable> include = null)
+            : this(root, wrapAround, include, false) { }
+
+        public DirectionalFocusNavigation(Transform root, bool wrapAround, Predicate<Selectable> include,
+            bool preferOverlappingRows)
         {
+            this.preferOverlappingRows = preferOverlappingRows;
             this.root = root ? root : throw new ArgumentNullException(nameof(root));
             this.include = include;
             this.wrapAround = wrapAround;
@@ -57,6 +63,7 @@ namespace ZeroEngine.UI
             Rect origin = GetBounds(current, toLocal);
             var originScroll = FindScroll(current);
             var aligned = default(Candidate);
+            var spanning = default(Candidate);
             var diagonal = default(Candidate);
             var wrapped = default(Candidate);
             root.GetComponentsInChildren(false, selectables);
@@ -79,6 +86,11 @@ namespace ZeroEngine.UI
 
                     if (forward > .001f)
                     {
+                        // An adjacent wide row can straddle the source even when its centre falls outside the cone.
+                        if (preferOverlappingRows && !sameLine &&
+                            across <= (horizontal ? bounds.height : bounds.width) * .5f &&
+                            forward >= (horizontal ? origin.width + bounds.width : origin.height + bounds.height) * .5f - .01f)
+                            KeepNearest(ref spanning, candidate, true);
                         float distanceSquared = difference.sqrMagnitude;
                         if (sameLine && forward * forward >= .49f * distanceSquared)
                             KeepNearest(ref aligned, candidate, primaryFirst: horizontal);
@@ -98,7 +110,9 @@ namespace ZeroEngine.UI
                 selectables.Clear();
             }
 
-            var result = aligned.Target ? aligned.Target : diagonal.Target ? diagonal.Target : wrapped.Target;
+            var result = aligned.Target ? aligned.Target :
+                spanning.Target && (!diagonal.Target || spanning.Forward <= diagonal.Forward) ? spanning.Target :
+                diagonal.Target ? diagonal.Target : wrapped.Target;
             if (!result)
                 return null;
 

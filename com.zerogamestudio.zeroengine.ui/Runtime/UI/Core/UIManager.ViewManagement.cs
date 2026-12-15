@@ -574,10 +574,23 @@ namespace ZeroEngine.UI
         {
             if (_layerStacks.TryGetValue(layer, out var stack) && stack.Count > 0)
             {
-                stack.Peek()?.InternalResume();
+                var previous = stack.Peek();
+                if (previous)
+                {
+                    previous.Focus.UsePointer(pointerInput);
+                    previous.InternalResume();
+                }
             }
 
             UpdateTopView();
+            // Overlays on another layer may leave the underlying view opened rather than paused.
+            if (!_topView || _topView.State != UIViewState.Opened) return;
+            var focus = _topView.Focus;
+            focus.UsePointer(pointerInput);
+            var es = focus.Events;
+            if (!focus.NavigationVisible || focus.WaitingForItem || !es) return;
+            var current = es.currentSelectedGameObject;
+            if (!current || !current.activeInHierarchy) _topView.RestoreFocus();
         }
 
         #endregion

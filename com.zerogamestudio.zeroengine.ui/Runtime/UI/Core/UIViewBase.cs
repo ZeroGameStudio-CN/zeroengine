@@ -18,8 +18,10 @@ namespace ZeroEngine.UI
         private string _cachedViewName;
         private CancellationTokenSource _transitionCts = new();
         private CancellationToken _activeTransitionToken;
-        private GameObject _lastSelected;
-        private GameObject _pendingFocusTarget;
+        private UIFocusScope _focus;
+
+        /// <summary>The view and its host share one focus history and one scroll owner.</summary>
+        public UIFocusScope Focus => _focus ? _focus : _focus = UIFocusScope.For(transform);
         private bool _destroyed;
 
         public virtual string ViewName => _cachedViewName ??= GetType().Name;
@@ -38,6 +40,7 @@ namespace ZeroEngine.UI
             _destroyed = false;
             CanvasGroup = gameObject.GetOrAddComponent<CanvasGroup>();
             RectTransform = GetComponent<RectTransform>();
+            Focus.Suspend();
             SetVisible(false, true);
             State = UIViewState.Created;
         }
@@ -95,6 +98,7 @@ namespace ZeroEngine.UI
 
                 token.ThrowIfCancellationRequested();
                 State = UIViewState.Opened;
+                Focus.Resume();
                 OnOpen();
                 RestoreFocus();
                 args.OnOpened?.Invoke();
@@ -120,7 +124,7 @@ namespace ZeroEngine.UI
             args ??= new UICloseArgs();
             var token = BeginTransition();
             State = UIViewState.Closing;
-            SaveLastSelected();
+            Focus.Suspend();
             OnClose();
 
             try
@@ -159,7 +163,7 @@ namespace ZeroEngine.UI
                 return;
             }
 
-            SaveLastSelected();
+            Focus.Suspend();
             State = UIViewState.Paused;
             OnPause();
             if (CanvasGroup != null)
@@ -177,6 +181,7 @@ namespace ZeroEngine.UI
             }
 
             State = UIViewState.Opened;
+            Focus.Resume();
             OnResume();
             if (CanvasGroup != null)
             {
@@ -195,6 +200,7 @@ namespace ZeroEngine.UI
             }
 
             _destroyed = true;
+            if (_focus) _focus.Suspend();
             KillActiveAnimations();
             OnViewDestroy();
             State = UIViewState.None;
@@ -468,129 +474,22 @@ namespace ZeroEngine.UI
 
         public virtual void RestoreFocus()
         {
-            if (!gameObject.activeInHierarchy)
-            {
-                return;
-            }
-
-            if (CanSelect(_lastSelected))
-            {
-                SetSelected(_lastSelected);
-                return;
-            }
-
-            if (CanSelect(defaultSelected))
-            {
-                SetSelected(defaultSelected);
-                return;
-            }
-
-            foreach (var selectable in GetComponentsInChildren<UnityEngine.UI.Selectable>(true))
-            {
-                if (CanSelect(selectable))
-                {
-                    SetSelected(selectable.gameObject);
-                    return;
-                }
-            }
+            if (_destroyed || !gameObject.activeInHierarchy) return;
+            Focus.DefaultSelection = defaultSelected ? defaultSelected.GetComponent<UnityEngine.UI.Selectable>() : null;
+            Focus.Restore();
         }
 
-        public void SaveLastSelected()
-        {
-            var current = EventSystem.current?.currentSelectedGameObject;
-            if (current != null && current.transform.IsChildOf(transform))
-            {
-                _lastSelected = current;
-            }
-        }
+        public void SaveLastSelected() => Focus.Remember();
 
         protected void SetSelected(GameObject go)
         {
-            if (!CanSelect(go))
-            {
-                return;
-            }
-
-            var eventSystem = EventSystem.current;
-            if (eventSystem == null)
-            {
-                ScheduleFocusRetry(go);
-                return;
-            }
-
-            if (!eventSystem.alreadySelecting)
-            {
-                eventSystem.SetSelectedGameObject(go);
-            }
-
-            ScheduleFocusRetry(go);
+            if (!_destroyed && go && go.TryGetComponent<UnityEngine.UI.Selectable>(out var selectable))
+                Focus.Select(selectable, true);
         }
 
         protected void ClearSelected()
         {
-            if (EventSystem.current != null && !EventSystem.current.alreadySelecting)
-            {
-                EventSystem.current.SetSelectedGameObject(null);
-            }
-        }
-
-        private static bool CanSelect(GameObject go)
-        {
-            return go != null && go.activeInHierarchy && CanSelect(go.GetComponent<UnityEngine.UI.Selectable>());
-        }
-
-        private static bool CanSelect(UnityEngine.UI.Selectable selectable)
-        {
-            return selectable != null
-                && selectable.gameObject.activeInHierarchy
-                && selectable.IsInteractable();
-        }
-
-        private void ScheduleFocusRetry(GameObject target)
-        {
-            if (_pendingFocusTarget == target)
-            {
-                return;
-            }
-
-            _pendingFocusTarget = target;
-            _ = RestoreFocusNextFrameAsync(target);
-        }
-
-        private async Task RestoreFocusNextFrameAsync(GameObject target)
-        {
-            try
-            {
-                for (var attempt = 0; attempt < 3; attempt++)
-                {
-                    await Task.Yield();
-                    if (this == null || _pendingFocusTarget != target || !CanSelect(target))
-                    {
-                        return;
-                    }
-
-                    var eventSystem = EventSystem.current;
-                    if (eventSystem == null || eventSystem.alreadySelecting)
-                    {
-                        continue;
-                    }
-
-                    var current = eventSystem.currentSelectedGameObject;
-                    if (current == null || !CanSelect(current))
-                    {
-                        eventSystem.SetSelectedGameObject(target);
-                    }
-
-                    return;
-                }
-            }
-            finally
-            {
-                if (this != null && _pendingFocusTarget == target)
-                {
-                    _pendingFocusTarget = null;
-                }
-            }
+            if (_focus) _focus.ClearSelection();
         }
 
         #endregion

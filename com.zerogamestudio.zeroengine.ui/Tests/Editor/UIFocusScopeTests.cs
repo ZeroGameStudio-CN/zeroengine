@@ -1,0 +1,290 @@
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+namespace ZeroEngine.UI.Tests
+{
+    public sealed class UIFocusScopeTests
+    {
+        private RectTransform root;
+        private UIFocusScope scope;
+        private EventSystem events;
+
+        private static RectTransform Rect(string name, Transform parent, float x = 0, float y = 0, float width = 60, float height = 28)
+        {
+            var rect = (RectTransform)new GameObject(name, typeof(RectTransform)).transform;
+            rect.SetParent(parent, false);
+            rect.sizeDelta = new Vector2(width, height);
+            rect.anchoredPosition = new Vector2(x, y);
+            return rect;
+        }
+
+        private static Button Row(Transform parent, float y, float x = 0, float width = 60) =>
+            Rect("row", parent, x, y, width).gameObject.AddComponent<Button>();
+
+        [SetUp]
+        public void SetUp()
+        {
+            root = Rect("host", null);
+            events = new GameObject("player events").AddComponent<EventSystem>();
+            scope = UIFocusScope.For(root);
+            scope.Configure(events, true);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Object.DestroyImmediate(root.gameObject);
+            Object.DestroyImmediate(events.gameObject);
+        }
+
+        [Test]
+        public void ParentCannotEnterChildOrClearItsSelection()
+        {
+            var first = Row(root, 60);
+            var child = UIFocusScope.For(Rect("child", root));
+            child.Configure(events);
+            var popup = Row(child.transform, 20);
+            var last = Row(root, -40);
+            Assert.That(scope.Select(first), Is.True);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(last.gameObject));
+            scope.Suspend();
+            Assert.That(child.Select(popup), Is.True);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.False);
+            scope.ClearSelection();
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(popup.gameObject));
+            child.Suspend();
+            scope.Resume();
+            scope.Restore();
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(last.gameObject));
+        }
+
+        [Test]
+        public void InvalidTargetUsesDefaultThenFirstAndEmptyScopeKeepsNoDeadSelection()
+        {
+            var first = Row(root, 80);
+            var original = Row(root, 20);
+            var fallback = Row(root, -40);
+            scope.DefaultSelection = fallback;
+            scope.Select(original);
+            int before = scope.Revision;
+            scope.Suspend();
+            original.interactable = false;
+            scope.Resume();
+            Assert.That(scope.Restore(before), Is.False);
+            Assert.That(scope.Restore(), Is.True);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(fallback.gameObject));
+            fallback.gameObject.SetActive(false);
+            Assert.That(scope.Restore(), Is.True);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(first.gameObject));
+            first.interactable = false;
+            Assert.That(scope.Restore(), Is.False);
+            Assert.That(events.currentSelectedGameObject, Is.Null);
+        }
+
+        [Test]
+        public void NavigationNoneRequiresAnExplicitHostOptInForSourceAndDestination()
+        {
+            var first = Row(root, 80);
+            var skip = Row(root, 50);
+            var last = Row(root, 20);
+            first.navigation = skip.navigation = last.navigation = new Navigation { mode = Navigation.Mode.None };
+            events.SetSelectedGameObject(first.gameObject);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.False);
+            scope.Include = candidate => candidate == first || candidate == last;
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(last.gameObject));
+            last.navigation = new Navigation { mode = Navigation.Mode.Explicit };
+            Assert.That(scope.TryMove(MoveDirection.Up), Is.False);
+        }
+
+        [Test]
+        public void NarrowIconEntersOverlappingWideRowButExplicitLinksStayNative()
+        {
+            var first = Row(root, 75, -150, 24);
+            var wide = Row(root, 20, 0, 360);
+            scope.Select(first);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(wide.gameObject));
+            wide.navigation = new Navigation { mode = Navigation.Mode.Explicit };
+            Assert.That(scope.TryMove(MoveDirection.Up), Is.False);
+        }
+
+        [TestCase(9, 13, 5, MoveDirection.Down, 12)]
+        [TestCase(12, 13, 5, MoveDirection.Up, 7)]
+        [TestCase(12, 13, 5, MoveDirection.Down, -1)]
+        [TestCase(4, 13, 5, MoveDirection.Right, -1)]
+        [TestCase(5, 13, 5, MoveDirection.Left, -1)]
+        [TestCase(-1, 13, 5, MoveDirection.Left, -1)]
+        [TestCase(1, 13, 0, MoveDirection.Up, -1)]
+        public void NeighborUsesDataBoundaries(int index, int count, int columns, MoveDirection direction, int expected)
+        {
+            Assert.That(VirtualFocusGrid.Neighbor(index, count, columns, direction), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void LateMaterializationUsesLatestKeyAndDoesNotStealAfterDismissal()
+        {
+            var grid = root.gameObject.AddComponent<DeferredGridForTests>();
+            grid.First = Row(root, 90);
+            grid.Recycled = Row(root, 30);
+            scope.Select(grid.First);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(grid.Requested, Is.EqualTo(2));
+            grid.Bound = 1;
+            scope.RefreshSelection();
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(grid.First.gameObject));
+            grid.Bound = 2;
+            scope.RefreshSelection();
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(grid.Recycled.gameObject));
+            scope.Suspend();
+            grid.Keys.Reverse();
+            grid.Bound = -1;
+            scope.Resume();
+            scope.Restore();
+            Assert.That(grid.Requested, Is.EqualTo(1), "same key at its new index");
+            scope.Suspend();
+            events.SetSelectedGameObject(null);
+            grid.Bound = 1;
+            scope.RefreshSelection();
+            Assert.That(events.currentSelectedGameObject, Is.Null);
+        }
+
+        [Test]
+        public void HoldingCaptureNeverReopensSuspendedPanelOrConsumesNativeControls()
+        {
+            var first = Row(root, 10);
+            var bar = Rect("bar", root).gameObject.AddComponent<Scrollbar>();
+            scope.Select(first);
+            var outer = scope.HoldNavigation();
+            using (scope.HoldNavigation())
+            {
+                outer.Dispose();
+                Assert.That(scope.Active, Is.False);
+                scope.Suspend();
+            }
+            Assert.That(scope.Active, Is.False);
+            scope.Resume();
+            Assert.That(scope.Active, Is.True);
+            events.SetSelectedGameObject(bar.gameObject);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.False);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(bar.gameObject));
+        }
+
+        [Test]
+        public void SynchronousListRefreshAndNestedVisibilityDoNotDoubleDispatch()
+        {
+            var grid = root.gameObject.AddComponent<DeferredGridForTests>();
+            grid.First = Row(root, 80);
+            grid.Recycled = Row(root, 0);
+            grid.Bound = 1;
+            grid.BoundCallback = scope.RefreshSelection;
+            scope.Select(grid.First);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(grid.Recycled.gameObject));
+            Assert.That(scope.WaitingForItem, Is.False);
+            var visible = new List<bool>();
+            scope.NavigationVisibilityChanged += visible.Add;
+            using (scope.HoldNavigation())
+            {
+                scope.Suspend();
+                scope.Resume();
+            }
+            scope.UsePointer();
+            scope.UsePointer();
+            scope.UsePointer(false);
+            Assert.That(visible, Is.EqualTo(new[] { false, true, false, true }));
+        }
+
+        [Test]
+        public void RepeatedMovementAtEndPreservesOutstandingRequestAndKeyAcrossReuse()
+        {
+            var grid = root.gameObject.AddComponent<DeferredGridForTests>();
+            grid.First = Row(root, 80);
+            grid.Recycled = Row(root, 0);
+            scope.Select(grid.First);
+            for (int i = 0; i < 5; ++i) Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(grid.Requested, Is.EqualTo(3));
+            grid.Bound = 3;
+            scope.RefreshSelection();
+            grid.Bound = 2;
+            scope.Suspend();
+            scope.Resume();
+            scope.Restore();
+            Assert.That(grid.Requested, Is.EqualTo(3));
+            grid.Keys.RemoveAt(3);
+            scope.RefreshSelection();
+            scope.RefreshSelection();
+            Assert.That(grid.Requested, Is.EqualTo(2));
+            Assert.That(scope.WaitingForItem, Is.False);
+        }
+
+        [Test]
+        public void ReadOnlyPanelScrollRespectsScopeAndRejectsAmbiguousTargets()
+        {
+            ScrollRect AddList(Transform parent)
+            {
+                var v = Rect("panel", parent, 0, 0, 160, 100).gameObject.AddComponent<ScrollRect>();
+                v.viewport = (RectTransform)v.transform;
+                v.content = Rect("content", v.transform, 0, -100, 160, 300);
+                return v;
+            }
+
+            var view = AddList(root);
+            var modal = UIFocusScope.For(Rect("popup", root));
+            var child = AddList(modal.transform);
+            var before = child.content.anchoredPosition;
+            Assert.That(scope.TryScroll(Vector2.down * 40), Is.True);
+            Assert.That(view.content.anchoredPosition.y, Is.EqualTo(-60f).Within(.01f));
+            Assert.That(child.content.anchoredPosition, Is.EqualTo(before));
+            AddList(root);
+            Assert.That(scope.TryScroll(Vector2.down * 40), Is.False);
+            scope.Suspend();
+            Assert.That(scope.TryScroll(Vector2.down * 40), Is.False);
+        }
+
+        [Test]
+        public void ManualScrollAndScrollbarYieldAndTheNextMoveReentersVisibleRows()
+        {
+            var view = Rect("viewport", root, 0, 0, 180, 120).gameObject.AddComponent<ScrollRect>();
+            view.viewport = (RectTransform)view.transform;
+            view.horizontal = false;
+            view.content = Rect("content", view.transform, 0, -180, 180, 480);
+            var first = Row(view.content, 220);
+            var last = Row(view.content, -220);
+            var bar = Rect("bar", view.transform).gameObject.AddComponent<Scrollbar>();
+            view.verticalScrollbar = bar;
+            scope.Select(first, true);
+            var follow = view.GetComponent<ScrollFocus>();
+            Assert.That(follow, Is.Not.Null);
+            bar.GetComponent<ScrollFocusHandle>().OnPointerDown(new PointerEventData(events));
+            Assert.That(follow.Target, Is.Null);
+            scope.Select(first);
+            Assert.That(ScrollFocus.ScrollBy(view, Vector2.down * 800), Is.True);
+            Assert.That(follow.Target, Is.Null);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(first.gameObject));
+            scope.TryMove(MoveDirection.Down);
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(last.gameObject));
+        }
+    }
+
+    public sealed class DeferredGridForTests : MonoBehaviour, IVirtualFocusList
+    {
+        public readonly List<string> Keys = new() { "A", "B", "C", "D" };
+        public int Count => Keys.Count;
+        public int Columns => 1;
+        public int Requested = -1, Bound = -1;
+        public Button First, Recycled;
+        public bool IsFocusable(int index) => index >= 0 && index < Count;
+        public string KeyAt(int index) => Keys[index];
+        public int IndexOfKey(string key) => Keys.IndexOf(key);
+        public int IndexOf(Selectable item) => item == First ? 0 : item == Recycled ? Bound : -1;
+        public System.Action BoundCallback;
+        public bool RequestItem(int index) { Requested = index; BoundCallback?.Invoke(); return true; }
+        public Selectable GetItem(int index) => index == 0 ? First : index == Bound ? Recycled : null;
+    }
+}

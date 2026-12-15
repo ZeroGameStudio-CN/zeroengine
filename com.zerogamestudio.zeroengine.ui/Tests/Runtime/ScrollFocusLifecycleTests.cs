@@ -71,6 +71,51 @@ namespace ZeroEngine.UI.Tests
             yield return null;
         }
 
+        [UnityTest]
+        public IEnumerator AutoFollowSurvivesPointerPauseAndAsyncRowReplacement()
+        {
+            var root = Rect("scope", null, 220, 140);
+            var events = new GameObject("events", typeof(EventSystem)).GetComponent<EventSystem>();
+            try
+            {
+                var scope = UIFocusScope.For(root);
+                scope.Configure(events);
+                Assert.That(scope.Restore(), Is.False);
+                yield return null;
+                var scroll = root.gameObject.AddComponent<ScrollRect>();
+                scroll.viewport = root;
+                scroll.content = Rect("content", root, 220, 520);
+                var first = Rect("first", scroll.content, 120, 25).gameObject.AddComponent<Button>();
+                var next = Rect("next", scroll.content, 120, 25).gameObject.AddComponent<Button>();
+                yield return null;
+                Assert.That(events.currentSelectedGameObject, Is.SameAs(first.gameObject));
+                Assert.That(root.GetComponent<ScrollFocus>().Target, Is.SameAs(first.transform));
+                scope.UsePointer();
+                Assert.That(root.GetComponent<ScrollFocus>().Target, Is.Null);
+                events.SetSelectedGameObject(null);
+                yield return null;
+                Assert.That(events.currentSelectedGameObject, Is.Null);
+                scope.UsePointer(false);
+                scope.Restore();
+                first.interactable = false;
+                yield return null;
+                Assert.That(events.currentSelectedGameObject, Is.SameAs(next.gameObject));
+                scope.Suspend();
+                events.SetSelectedGameObject(null);
+                yield return null;
+                Assert.That(events.currentSelectedGameObject, Is.Null);
+                scope.Resume();
+                Assert.That(scope.Restore(), Is.True);
+                Assert.That(events.currentSelectedGameObject, Is.SameAs(next.gameObject));
+            }
+            finally
+            {
+                Object.Destroy(root.gameObject);
+                Object.Destroy(events.gameObject);
+            }
+            yield return null;
+        }
+
         private static void AssertVisible(RectTransform row)
         {
             var corners = new Vector3[4];

@@ -830,6 +830,35 @@
       "responsibleChat": "01a2697d-1216-74e0-beb7-1b454068929a",
       "revision": "com.zerogamestudio.analytics@2.6.0",
       "releaseEvidence": "ZE Registry 2.6.0，源码 fe83a8f00905ddece19330c7af95e4183207bbe3，Unity 签名有效，SHA-256 2cc178d861097a942a6e92b79a681262fef5182802f5a8682bd1b82c0153fc39，https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-fe83a8f0-98ab4cb68770"
+    },
+    {
+      "id": "ze.ui.focus-and-bindings",
+      "title": "面板焦点、滚动、设备提示与改键",
+      "stage": "Previewable",
+      "targetReleaseId": "",
+      "availability": "DevelopmentOnly",
+      "responsibleChat": "01a26e03-4a0d-7f21-879e-95bce795a152",
+      "chatUrl": "codex://threads/01a26e03-4a0d-7f21-879e-95bce795a152",
+      "entrance": "按 docs/ui-focus-and-bindings.md 在 ZE DevHost 验证 UI、Input、Input Hints、Settings 同批预览包。",
+      "resourcePath": "com.zerogamestudio.zeroengine.ui/Runtime/UI/Core/UIFocusScope.cs",
+      "revision": "面板作用域与虚拟列表、手动滚动接管、玩家输入会话、按键图标和改键事务",
+      "candidatePackageVersions": {
+        "ui": "2.8.0",
+        "input": "2.2.0",
+        "settings": "1.2.0",
+        "input-hints": "0.3.0"
+      },
+      "nextAction": "签名核验后在消费项目升级，复核与既有输入映射、存档及页面规则的兼容性。",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.ui/Tests/Editor/UIFocusScopeTests.cs",
+        "com.zerogamestudio.zeroengine.input/Tests/Runtime/PlayerInputSessionTests.cs",
+        "com.zerogamestudio.zeroengine.input-hints/Tests/Editor/InputHintPresenterTests.cs",
+        "com.zerogamestudio.zeroengine.settings/Tests/Runtime/RebindPageLifecycleTests.cs",
+        "2026-12-15 Unity 6000.6.9f1，独立 DevHost，292 项编辑模式及 6 项运行模式用例通过。",
+        "2026-12-15 POB 独立副本，运行回执 d66bf959f66f4d809cc95ae51d625795，游戏会话退出并恢复，1080p 录像 SHA-256 6331fb4d8566077e0d2dc900318aab687052951ccc5a540f95574ab404a345f8。"
+      ],
+      "verificationScope": "POB /main cs:20314 的独立录制副本临时接入，Unity 6000.7.0f1 Windows PlayMode。NPC 图鉴 32 次移动、433 张卡牌零预取虚拟列表 22 次移动、两次确认弹窗返回、交换键位与隔离存档重新加载、手柄及键盘提示切换。采用模拟设备和 uGUI 事件，主区尚未采用。",
+      "releaseEvidence": ""
     }
   ]
 }

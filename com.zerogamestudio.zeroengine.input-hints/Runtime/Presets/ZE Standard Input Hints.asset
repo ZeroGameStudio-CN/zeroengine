@@ -1,0 +1,693 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 357ca04693624d57b5eb196cd560948f, type: 3}
+  m_Name: ZE Standard Input Hints
+  m_EditorClassIdentifier: 
+  keycap: {fileID: 23589579946163460, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  font: {fileID: 11400000, guid: 35300132ffcf5f2dbff33f0da884c6f7, type: 2}
+  darkInk: {r: 0.1176, g: 0.1059, b: 0.0941, a: 1}
+  lightInk: {r: 0.9255, g: 0.8941, b: 0.8392, a: 1}
+  labelArea: {x: 0.64, y: 0.67}
+  useOnlyThemeGlyphs: 1
+  glyphs:
+  - controlId: Gamepad/buttonEast
+    variant: nintendo
+    sprite: {fileID: 18642186224153175, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonEast
+    variant: playstation
+    sprite: {fileID: 70246517085048608, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonEast
+    variant: steamdeck
+    sprite: {fileID: 24924009234626254, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonEast
+    variant: xbox
+    sprite: {fileID: 51282859584724059, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonNorth
+    variant: nintendo
+    sprite: {fileID: 53017740367609830, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonNorth
+    variant: playstation
+    sprite: {fileID: 15704247206498643, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonNorth
+    variant: steamdeck
+    sprite: {fileID: 14753102823951852, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonNorth
+    variant: xbox
+    sprite: {fileID: 40507351511215113, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonSouth
+    variant: nintendo
+    sprite: {fileID: 36406248573015027, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonSouth
+    variant: playstation
+    sprite: {fileID: 26579149569033490, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonSouth
+    variant: steamdeck
+    sprite: {fileID: 3127528174233207, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonSouth
+    variant: xbox
+    sprite: {fileID: 1712337981590201, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonWest
+    variant: nintendo
+    sprite: {fileID: 59051234672259398, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonWest
+    variant: playstation
+    sprite: {fileID: 65906331116976026, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonWest
+    variant: steamdeck
+    sprite: {fileID: 24840849014826166, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/buttonWest
+    variant: xbox
+    sprite: {fileID: 11984684505514065, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad
+    variant: nintendo
+    sprite: {fileID: 50039322358174875, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad
+    variant: playstation
+    sprite: {fileID: 67590049107050247, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad
+    variant: steamdeck
+    sprite: {fileID: 9753285537931541, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad
+    variant: xbox
+    sprite: {fileID: 24381081796828886, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/down
+    variant: nintendo
+    sprite: {fileID: 505359955475469, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/down
+    variant: playstation
+    sprite: {fileID: 14987133149586392, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/down
+    variant: steamdeck
+    sprite: {fileID: 40718175537621825, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/down
+    variant: xbox
+    sprite: {fileID: 27179447302110214, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/left
+    variant: nintendo
+    sprite: {fileID: 36691397062494485, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/left
+    variant: playstation
+    sprite: {fileID: 16361121989415955, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/left
+    variant: steamdeck
+    sprite: {fileID: 30210483464971910, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/left
+    variant: xbox
+    sprite: {fileID: 12314759905693117, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/right
+    variant: nintendo
+    sprite: {fileID: 16126211561516222, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/right
+    variant: playstation
+    sprite: {fileID: 52747345880588557, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/right
+    variant: steamdeck
+    sprite: {fileID: 22005775299445088, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/right
+    variant: xbox
+    sprite: {fileID: 10608891193119461, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/up
+    variant: nintendo
+    sprite: {fileID: 47818484179518996, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/up
+    variant: playstation
+    sprite: {fileID: 19084176387584430, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/up
+    variant: steamdeck
+    sprite: {fileID: 15413651119070486, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/dpad/up
+    variant: xbox
+    sprite: {fileID: 45234206631037970, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftShoulder
+    variant: nintendo
+    sprite: {fileID: 31026493416045138, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftShoulder
+    variant: playstation
+    sprite: {fileID: 40651976958530085, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftShoulder
+    variant: steamdeck
+    sprite: {fileID: 42964564982868407, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftShoulder
+    variant: xbox
+    sprite: {fileID: 40835251557202370, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick
+    variant: nintendo
+    sprite: {fileID: 21674899184754051, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick
+    variant: playstation
+    sprite: {fileID: 6217226684628367, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick
+    variant: steamdeck
+    sprite: {fileID: 45356189237888790, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick
+    variant: xbox
+    sprite: {fileID: 62208154093677641, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/down
+    variant: nintendo
+    sprite: {fileID: 67021364484498219, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/down
+    variant: playstation
+    sprite: {fileID: 67968556472345443, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/down
+    variant: steamdeck
+    sprite: {fileID: 42878055834359427, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/down
+    variant: xbox
+    sprite: {fileID: 16791656900715452, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/left
+    variant: nintendo
+    sprite: {fileID: 33285410367997493, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/left
+    variant: playstation
+    sprite: {fileID: 39900594050077239, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/left
+    variant: steamdeck
+    sprite: {fileID: 61768795555437308, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/left
+    variant: xbox
+    sprite: {fileID: 10897130790071509, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/right
+    variant: nintendo
+    sprite: {fileID: 5961974247813112, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/right
+    variant: playstation
+    sprite: {fileID: 51299253310119160, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/right
+    variant: steamdeck
+    sprite: {fileID: 69148965482099751, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/right
+    variant: xbox
+    sprite: {fileID: 65620308974976064, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/up
+    variant: nintendo
+    sprite: {fileID: 9319475641726407, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/up
+    variant: playstation
+    sprite: {fileID: 1841025597237746, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/up
+    variant: steamdeck
+    sprite: {fileID: 3667904437544531, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/up
+    variant: xbox
+    sprite: {fileID: 43038397443388012, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/x
+    variant: nintendo
+    sprite: {fileID: 36030570419355932, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/x
+    variant: playstation
+    sprite: {fileID: 15755239131325891, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/x
+    variant: steamdeck
+    sprite: {fileID: 23499478403010602, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/x
+    variant: xbox
+    sprite: {fileID: 64060723405710771, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/y
+    variant: nintendo
+    sprite: {fileID: 18989297846793046, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/y
+    variant: playstation
+    sprite: {fileID: 32389147966523916, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/y
+    variant: steamdeck
+    sprite: {fileID: 37631685239783949, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStick/y
+    variant: xbox
+    sprite: {fileID: 17576564905833364, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStickPress
+    variant: nintendo
+    sprite: {fileID: 406859244263048, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStickPress
+    variant: playstation
+    sprite: {fileID: 14698922805376777, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStickPress
+    variant: steamdeck
+    sprite: {fileID: 29205547872554817, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftStickPress
+    variant: xbox
+    sprite: {fileID: 65354855604092377, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTrigger
+    variant: nintendo
+    sprite: {fileID: 8413465581920356, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTrigger
+    variant: playstation
+    sprite: {fileID: 13048122224816821, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTrigger
+    variant: steamdeck
+    sprite: {fileID: 16699670461293162, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTrigger
+    variant: xbox
+    sprite: {fileID: 18249257595250288, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTriggerButton
+    variant: nintendo
+    sprite: {fileID: 8413465581920356, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTriggerButton
+    variant: playstation
+    sprite: {fileID: 13048122224816821, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTriggerButton
+    variant: steamdeck
+    sprite: {fileID: 16699670461293162, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/leftTriggerButton
+    variant: xbox
+    sprite: {fileID: 18249257595250288, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightShoulder
+    variant: nintendo
+    sprite: {fileID: 68023873378793078, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightShoulder
+    variant: playstation
+    sprite: {fileID: 37155132865385128, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightShoulder
+    variant: steamdeck
+    sprite: {fileID: 24838361650545097, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightShoulder
+    variant: xbox
+    sprite: {fileID: 37657106226824737, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick
+    variant: nintendo
+    sprite: {fileID: 1953104074188279, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick
+    variant: playstation
+    sprite: {fileID: 47303248497199967, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick
+    variant: steamdeck
+    sprite: {fileID: 60081299694910260, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick
+    variant: xbox
+    sprite: {fileID: 10638910793149609, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/down
+    variant: nintendo
+    sprite: {fileID: 5025122208319781, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/down
+    variant: playstation
+    sprite: {fileID: 28096643611037487, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/down
+    variant: steamdeck
+    sprite: {fileID: 56353858163502062, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/down
+    variant: xbox
+    sprite: {fileID: 50936803741564562, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/left
+    variant: nintendo
+    sprite: {fileID: 33834058099189680, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/left
+    variant: playstation
+    sprite: {fileID: 38578005100450675, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/left
+    variant: steamdeck
+    sprite: {fileID: 70604167101753704, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/left
+    variant: xbox
+    sprite: {fileID: 46682950727975519, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/right
+    variant: nintendo
+    sprite: {fileID: 44850514039687203, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/right
+    variant: playstation
+    sprite: {fileID: 9108975401650083, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/right
+    variant: steamdeck
+    sprite: {fileID: 54494458373868824, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/right
+    variant: xbox
+    sprite: {fileID: 18910556691899863, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/up
+    variant: nintendo
+    sprite: {fileID: 35714370837221534, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/up
+    variant: playstation
+    sprite: {fileID: 15276786719225900, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/up
+    variant: steamdeck
+    sprite: {fileID: 10830295187322922, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/up
+    variant: xbox
+    sprite: {fileID: 30893851371945041, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/x
+    variant: nintendo
+    sprite: {fileID: 49031696493863947, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/x
+    variant: playstation
+    sprite: {fileID: 68025532287681646, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/x
+    variant: steamdeck
+    sprite: {fileID: 20346866531785547, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/x
+    variant: xbox
+    sprite: {fileID: 36456308899636728, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/y
+    variant: nintendo
+    sprite: {fileID: 29559223644905888, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/y
+    variant: playstation
+    sprite: {fileID: 16523089343544408, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/y
+    variant: steamdeck
+    sprite: {fileID: 40874920337069862, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStick/y
+    variant: xbox
+    sprite: {fileID: 66749436156991892, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStickPress
+    variant: nintendo
+    sprite: {fileID: 40880720337484587, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStickPress
+    variant: playstation
+    sprite: {fileID: 13933582989153682, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStickPress
+    variant: steamdeck
+    sprite: {fileID: 63057672652816688, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightStickPress
+    variant: xbox
+    sprite: {fileID: 48359418418596933, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTrigger
+    variant: nintendo
+    sprite: {fileID: 68924291098875886, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTrigger
+    variant: playstation
+    sprite: {fileID: 67958674509165175, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTrigger
+    variant: steamdeck
+    sprite: {fileID: 70838593382900317, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTrigger
+    variant: xbox
+    sprite: {fileID: 65310935347266961, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTriggerButton
+    variant: nintendo
+    sprite: {fileID: 68924291098875886, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTriggerButton
+    variant: playstation
+    sprite: {fileID: 67958674509165175, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTriggerButton
+    variant: steamdeck
+    sprite: {fileID: 70838593382900317, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/rightTriggerButton
+    variant: xbox
+    sprite: {fileID: 65310935347266961, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/select
+    variant: nintendo
+    sprite: {fileID: 27739389023112857, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/select
+    variant: playstation
+    sprite: {fileID: 6960950335023749, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/select
+    variant: steamdeck
+    sprite: {fileID: 65721953447143463, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/select
+    variant: xbox
+    sprite: {fileID: 9718224729722896, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/start
+    variant: nintendo
+    sprite: {fileID: 47534959731584940, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/start
+    variant: playstation
+    sprite: {fileID: 27990417804760642, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/start
+    variant: steamdeck
+    sprite: {fileID: 50055492742052447, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/start
+    variant: xbox
+    sprite: {fileID: 44573168051150471, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/systemButton
+    variant: nintendo
+    sprite: {fileID: 8464493371428603, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/systemButton
+    variant: steamdeck
+    sprite: {fileID: 20906308138026913, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/systemButton
+    variant: xbox
+    sprite: {fileID: 23637002366854264, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Gamepad/touchpadButton
+    variant: playstation
+    sprite: {fileID: 11664722032614913, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/0
+    variant: 
+    sprite: {fileID: 7957922497167649, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/1
+    variant: 
+    sprite: {fileID: 9019924430038904, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/2
+    variant: 
+    sprite: {fileID: 59415501947356209, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/3
+    variant: 
+    sprite: {fileID: 58467115378294802, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/4
+    variant: 
+    sprite: {fileID: 8370467672699168, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/5
+    variant: 
+    sprite: {fileID: 16591647130059253, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/6
+    variant: 
+    sprite: {fileID: 45133480575460647, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/7
+    variant: 
+    sprite: {fileID: 36351970857117367, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/8
+    variant: 
+    sprite: {fileID: 26102305283283168, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/9
+    variant: 
+    sprite: {fileID: 27451974664594840, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/a
+    variant: 
+    sprite: {fileID: 7614152279421771, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/b
+    variant: 
+    sprite: {fileID: 46417475096930963, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/backquote
+    variant: 
+    sprite: {fileID: 32964132842005967, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/backslash
+    variant: 
+    sprite: {fileID: 28358748081189514, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/backspace
+    variant: 
+    sprite: {fileID: 43506593151828092, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/c
+    variant: 
+    sprite: {fileID: 4363193455284430, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/capsLock
+    variant: 
+    sprite: {fileID: 21390941371735941, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/comma
+    variant: 
+    sprite: {fileID: 302310049351425, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/d
+    variant: 
+    sprite: {fileID: 58753244371012080, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/delete
+    variant: 
+    sprite: {fileID: 68391329220808672, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/downArrow
+    variant: 
+    sprite: {fileID: 6255428991724283, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/e
+    variant: 
+    sprite: {fileID: 65010369002495961, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/end
+    variant: 
+    sprite: {fileID: 31375618215194802, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/enter
+    variant: 
+    sprite: {fileID: 38850650165792015, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/equals
+    variant: 
+    sprite: {fileID: 7365697156932321, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/escape
+    variant: 
+    sprite: {fileID: 63988979228968816, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f
+    variant: 
+    sprite: {fileID: 1027574550516779, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f1
+    variant: 
+    sprite: {fileID: 51204364691315628, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f10
+    variant: 
+    sprite: {fileID: 27474927908420518, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f11
+    variant: 
+    sprite: {fileID: 10909897028524316, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f12
+    variant: 
+    sprite: {fileID: 44394820565417338, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f2
+    variant: 
+    sprite: {fileID: 17304565653439668, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f3
+    variant: 
+    sprite: {fileID: 56916932750857504, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f4
+    variant: 
+    sprite: {fileID: 53869939769623013, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f5
+    variant: 
+    sprite: {fileID: 27918152174674965, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f6
+    variant: 
+    sprite: {fileID: 21637325334926516, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f7
+    variant: 
+    sprite: {fileID: 30089134710239480, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f8
+    variant: 
+    sprite: {fileID: 42199193586120005, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/f9
+    variant: 
+    sprite: {fileID: 29172400881608753, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/g
+    variant: 
+    sprite: {fileID: 49502020072485645, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/h
+    variant: 
+    sprite: {fileID: 44217336766709791, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/home
+    variant: 
+    sprite: {fileID: 27011417787875962, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/i
+    variant: 
+    sprite: {fileID: 71082085838555038, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/insert
+    variant: 
+    sprite: {fileID: 16295604496111760, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/j
+    variant: 
+    sprite: {fileID: 29210658727117831, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/k
+    variant: 
+    sprite: {fileID: 27743290019092559, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/l
+    variant: 
+    sprite: {fileID: 4345142947117338, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/leftArrow
+    variant: 
+    sprite: {fileID: 51548094430524936, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/leftBracket
+    variant: 
+    sprite: {fileID: 62930713366531616, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/m
+    variant: 
+    sprite: {fileID: 3875589891941428, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/minus
+    variant: 
+    sprite: {fileID: 60112198903303657, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/n
+    variant: 
+    sprite: {fileID: 57748405496249436, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/numLock
+    variant: 
+    sprite: {fileID: 6006432616831768, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/numpadEnter
+    variant: 
+    sprite: {fileID: 60989951991030676, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/numpadPlus
+    variant: 
+    sprite: {fileID: 52503569653285044, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/o
+    variant: 
+    sprite: {fileID: 11682587501884644, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/p
+    variant: 
+    sprite: {fileID: 143288438543028, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/pageDown
+    variant: 
+    sprite: {fileID: 2582551839229530, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/pageUp
+    variant: 
+    sprite: {fileID: 47628526791478575, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/pause
+    variant: 
+    sprite: {fileID: 17288351617615056, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/period
+    variant: 
+    sprite: {fileID: 17209379171433710, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/printScreen
+    variant: 
+    sprite: {fileID: 43274161002850556, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/q
+    variant: 
+    sprite: {fileID: 10538502695587752, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/quote
+    variant: 
+    sprite: {fileID: 41807601351431401, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/r
+    variant: 
+    sprite: {fileID: 71275313617048461, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/rightArrow
+    variant: 
+    sprite: {fileID: 61517940099817223, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/rightBracket
+    variant: 
+    sprite: {fileID: 25934003481097148, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/s
+    variant: 
+    sprite: {fileID: 1289799832712545, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/scrollLock
+    variant: 
+    sprite: {fileID: 34921483401032487, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/semicolon
+    variant: 
+    sprite: {fileID: 7724507898659401, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/slash
+    variant: 
+    sprite: {fileID: 58626660613087398, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/space
+    variant: 
+    sprite: {fileID: 58535964565474907, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/t
+    variant: 
+    sprite: {fileID: 13244188681636151, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/tab
+    variant: 
+    sprite: {fileID: 39146789191842602, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/u
+    variant: 
+    sprite: {fileID: 67768838859921352, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/upArrow
+    variant: 
+    sprite: {fileID: 69243918988964776, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/v
+    variant: 
+    sprite: {fileID: 56931117100763532, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/w
+    variant: 
+    sprite: {fileID: 41712956452020345, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/x
+    variant: 
+    sprite: {fileID: 7283199860507980, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/y
+    variant: 
+    sprite: {fileID: 57603986854825325, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Keyboard/z
+    variant: 
+    sprite: {fileID: 48360702021436211, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/backButton
+    variant: 
+    sprite: {fileID: 22991454630196769, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/forwardButton
+    variant: 
+    sprite: {fileID: 65282447675803153, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/leftButton
+    variant: 
+    sprite: {fileID: 18963470608283975, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/middleButton
+    variant: 
+    sprite: {fileID: 20553139944052221, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/position
+    variant: 
+    sprite: {fileID: 2182884582382887, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/rightButton
+    variant: 
+    sprite: {fileID: 19198973888147515, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
+  - controlId: Mouse/scroll
+    variant: 
+    sprite: {fileID: 20553139944052221, guid: 7530c42cbb385677b7f4be9376b8a6a4, type: 3}
