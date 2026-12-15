@@ -643,6 +643,120 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             }
         }
 
+        [UnityTest]
+        public IEnumerator DefaultForm_InputsCreateLiveCaretAndDoNotSelectAllOnRefocus()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Caret EventSystem", typeof(EventSystem)) : null;
+            EventSystem system = EventSystem.current;
+            GameObject previousSelection = system != null ? system.currentSelectedGameObject : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            try
+            {
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BackdropMode = FeedbackBackdropMode.Dim,
+                    LanguageCodeResolver = () => "zh-CN"
+                });
+                FeedbackPanel.Open();
+                yield return null;
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+
+                DefaultFeedbackPanelView view = Object.FindAnyObjectByType<DefaultFeedbackPanelView>();
+                Assert.IsNotNull(view);
+
+                TMPro.TMP_InputField[] inputs = view.GetComponentsInChildren<TMPro.TMP_InputField>(true);
+                TMPro.TMP_InputField description = inputs.FirstOrDefault(f => f != null && f.name == "Description");
+                TMPro.TMP_InputField contact = inputs.FirstOrDefault(f => f != null && f.name == "Contact");
+                Assert.IsNotNull(description);
+                Assert.IsNotNull(contact);
+
+                FieldInfo cachedRendererField = typeof(TMPro.TMP_InputField)
+                    .GetField("m_CachedInputRenderer", BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo meshField = typeof(TMPro.TMP_InputField)
+                    .GetField("m_Mesh", BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.IsNotNull(cachedRendererField);
+                Assert.IsNotNull(meshField);
+
+                foreach (TMPro.TMP_InputField field in new[] { description, contact })
+                {
+                    Assert.IsFalse(field.onFocusSelectAll, $"{field.name} must not select all text on refocus.");
+                    Assert.IsFalse(field.restoreOriginalTextOnEscape, $"{field.name} must not revert text on Escape.");
+                    Assert.IsNotNull(field.GetComponentInChildren<TMPro.TMP_SelectionCaret>(true),
+                        $"{field.name} must create TMP_SelectionCaret on initial open.");
+                    Assert.IsNotNull(cachedRendererField.GetValue(field),
+                        $"{field.name} must bind m_CachedInputRenderer on initial open.");
+                }
+
+                // Initial empty focus must already build visible caret geometry before any text is typed or tab toggled.
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+                yield return null;
+                var emptyCaretMesh = meshField.GetValue(description) as Mesh;
+                Assert.IsNotNull(emptyCaretMesh, "Focused empty Description input must build its caret mesh.");
+                Assert.Greater(emptyCaretMesh.vertexCount, 0, "Focused empty Description caret mesh must contain visible vertices.");
+
+                // Focusing Description with text must also render caret geometry.
+                description.text = "已有反馈内容";
+                description.Select();
+                description.ActivateInputField();
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+                yield return null;
+
+                var caretMesh = meshField.GetValue(description) as Mesh;
+                Assert.IsNotNull(caretMesh, "Focused Description input must build its caret mesh.");
+                Assert.Greater(caretMesh.vertexCount, 0, "Focused Description caret mesh must contain visible vertices.");
+
+                // Simulate a prior range selection, blur to Contact, then refocus Description:
+                // text must remain intact and must not be select-all.
+                description.selectionStringAnchorPosition = 0;
+                description.selectionStringFocusPosition = description.text.Length;
+                system.SetSelectedGameObject(contact.gameObject);
+                yield return null;
+
+                Assert.AreEqual(description.selectionStringAnchorPosition, description.selectionStringFocusPosition,
+                    "Deselecting Description must collapse any stale range selection.");
+
+                var pointer = new PointerEventData(system)
+                {
+                    button = PointerEventData.InputButton.Left,
+                    position = RectTransformUtility.WorldToScreenPoint(
+                        null,
+                        description.textViewport.TransformPoint(description.textViewport.rect.center))
+                };
+                ExecuteEvents.Execute(description.gameObject, pointer, ExecuteEvents.pointerDownHandler);
+                ExecuteEvents.Execute(description.gameObject, pointer, ExecuteEvents.pointerClickHandler);
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+
+                Assert.AreEqual("已有反馈内容", description.text);
+                Assert.AreEqual(description.selectionStringAnchorPosition, description.selectionStringFocusPosition,
+                    "Re-clicking Description must place the caret without selecting all text.");
+
+                // Re-focusing via programmatic Select/ActivateInputField must also avoid select-all.
+                system.SetSelectedGameObject(contact.gameObject);
+                yield return null;
+                description.Select();
+                description.ActivateInputField();
+                yield return null;
+
+                Assert.AreEqual("已有反馈内容", description.text);
+                Assert.AreEqual(description.selectionStringAnchorPosition, description.selectionStringFocusPosition,
+                    "Programmatically refocusing Description must not select all text.");
+            }
+            finally
+            {
+                FeedbackPanel.Close();
+                if (system != null) system.SetSelectedGameObject(previousSelection);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
         private static IEnumerator CompleteSyntheticUpload(Action<bool> completed, bool succeeded = true)
         {
             completed(succeeded);

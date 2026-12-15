@@ -980,6 +980,9 @@ namespace ZeroEngine.Feedback
             float preferredHeight)
         {
             RectTransform root = CreateRect(name, parent);
+            // Keep inactive until textViewport/textComponent are wired so TMP_InputField.OnEnable()
+            // creates its Caret (TMP_SelectionCaret / CanvasRenderer) and registers text dirty callbacks.
+            root.gameObject.SetActive(false);
             var background = root.gameObject.AddComponent<Image>();
             background.sprite = FeedbackVisualResources.RoundedFill4;
             background.type = Image.Type.Sliced;
@@ -1021,7 +1024,10 @@ namespace ZeroEngine.Feedback
             input.richText = false;
             input.caretColor = _theme.TextColor;
             input.customCaretColor = true;
-            input.selectionColor = new Color(_theme.TextColor.r, _theme.TextColor.g, _theme.TextColor.b, 0.18f);
+            input.caretWidth = 2;
+            input.onFocusSelectAll = false;
+            input.restoreOriginalTextOnEscape = false;
+            input.selectionColor = new Color(_theme.TextColor.r, _theme.TextColor.g, _theme.TextColor.b, 0.24f);
             input.lineType = multiline
                 ? TMP_InputField.LineType.MultiLineNewline
                 : TMP_InputField.LineType.SingleLine;
@@ -1031,6 +1037,8 @@ namespace ZeroEngine.Feedback
                 input.onSelect.AddListener(_ => focusRing.SetFocused(true));
                 input.onDeselect.AddListener(_ => focusRing.SetFocused(false));
             }
+            input.onDeselect.AddListener(_ => CollapseSelection(input));
+            root.gameObject.SetActive(true);
             return input;
         }
 
@@ -1046,13 +1054,29 @@ namespace ZeroEngine.Feedback
             img.raycastTarget = false;
         }
 
+        private static void CollapseSelection(TMP_InputField input)
+        {
+            if (input == null)
+                return;
+            if (input.selectionStringAnchorPosition != input.selectionStringFocusPosition)
+                input.stringPosition = input.stringPosition;
+        }
+
         private void BindEvents()
         {
             if (_descriptionInput != null)
             {
                 _descriptionInput.characterLimit = _configuration.DescriptionLimit;
+                _descriptionInput.onFocusSelectAll = false;
+                _descriptionInput.restoreOriginalTextOnEscape = false;
                 _descriptionInput.onValueChanged.RemoveListener(HandleDescriptionChanged);
                 _descriptionInput.onValueChanged.AddListener(HandleDescriptionChanged);
+            }
+
+            if (_contactInput != null)
+            {
+                _contactInput.onFocusSelectAll = false;
+                _contactInput.restoreOriginalTextOnEscape = false;
             }
 
             if (_cancelButton != null)
