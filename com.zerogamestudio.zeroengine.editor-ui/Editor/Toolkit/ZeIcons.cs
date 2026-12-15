@@ -21,7 +21,11 @@ namespace ZeroEngine.EditorUI.Toolkit
         Undo,
         Layers,
         Sparkles,
-        Filter
+        Filter,
+        ShapeDiamond,
+        ShapeTriangle,
+        ShapeCircle,
+        ShapeSquare
     }
 
     /// <summary>
@@ -241,6 +245,42 @@ namespace ZeroEngine.EditorUI.Toolkit
                     p.LineTo(Pt(14, 18.5f));
                     p.LineTo(Pt(10, 20.5f));
                     p.LineTo(Pt(10, 12.5f));
+                    p.ClosePath();
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.ShapeDiamond:
+                    p.lineWidth = 1.85f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(12, 4.2f));
+                    p.LineTo(Pt(19.8f, 12));
+                    p.LineTo(Pt(12, 19.8f));
+                    p.LineTo(Pt(4.2f, 12));
+                    p.ClosePath();
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.ShapeTriangle:
+                    p.lineWidth = 1.85f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(12, 4.5f));
+                    p.LineTo(Pt(19.8f, 18.6f));
+                    p.LineTo(Pt(4.2f, 18.6f));
+                    p.ClosePath();
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.ShapeCircle:
+                    Circle(12, 12, 7.2f, false, 1.85f);
+                    break;
+
+                case ZeIconType.ShapeSquare:
+                    p.lineWidth = 1.85f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(5.5f, 5.5f));
+                    p.LineTo(Pt(18.5f, 5.5f));
+                    p.LineTo(Pt(18.5f, 18.5f));
+                    p.LineTo(Pt(5.5f, 18.5f));
                     p.ClosePath();
                     p.Stroke();
                     break;

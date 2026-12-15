@@ -179,6 +179,7 @@ namespace ZeroEngine.Inspector
                     break;
                 case InspectorWidget.Switch:
                 {
+                    row.AddToClassList("cfg-control--switch");
                     var toggle = new Toggle { name = "value" };
                     toggle.RegisterValueChangedCallback(evt => Write(evt.newValue));
                     controls.Add(toggle);
@@ -194,7 +195,8 @@ namespace ZeroEngine.Inspector
             Show(initial, true);
             row.TrackPropertyValue(initial, p => { if (!writing) Show(p, false); });
             row.RegisterCallback<FocusOutEvent>(_ => row.schedule.Execute(() => ReadBack(false)));
-            ZeTheme.AttachContainerScope(row, 272f, "cfg-compact-control");
+            if (Display.widget != InspectorWidget.Switch)
+                ZeTheme.AttachContainerScope(row, 272f, "cfg-compact-control");
             return row;
         }
 

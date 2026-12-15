@@ -7,9 +7,9 @@
     min-height: var(--ze-btn-height);
     padding: 4px 11px;
     margin: 0 3px;
-    border-radius: 5px;
+    border-radius: var(--ze-radius-sm);
     border-width: 1px;
-    border-color: var(--ze-border-strong);
+    border-color: var(--ze-border-subtle);
     background-color: var(--ze-bg-surface);
     color: var(--ze-text-primary);
     font-size: var(--ze-font-md);
@@ -20,7 +20,7 @@
 
 .ze-root .ze-btn:hover {
     background-color: var(--ze-bg-hover);
-    border-color: var(--ze-accent-text);
+    border-color: var(--ze-border-strong);
 }
 
 .ze-root .ze-btn:active {
@@ -29,12 +29,11 @@
 
 .ze-root .ze-btn:focus {
     border-color: var(--ze-focus-ring);
-    border-width: 2px;
-    padding: 3px 10px;
+    border-width: 1px;
 }
 
 .ze-root .ze-btn:disabled {
-    opacity: 0.62;
+    opacity: 0.48;
 }
 
 .ze-root .ze-btn--primary {
@@ -55,8 +54,7 @@
 
 .ze-root .ze-btn--primary:focus {
     border-color: var(--ze-focus-ring);
-    border-width: 2px;
-    padding: 3px 10px;
+    border-width: 1px;
 }
 
 .ze-root .ze-btn--tonal {
@@ -106,10 +104,10 @@
     padding: 1px 7px;
 }
 
-/* --- Badges & Filter Chips --- */
+/* --- Badges & Filter Chips (Restrained Precision Studio 4px geometry) --- */
 .ze-root .ze-badge {
-    padding: 2px 7px;
-    border-radius: var(--ze-radius-pill);
+    padding: 2px 6px;
+    border-radius: var(--ze-radius-sm);
     font-size: var(--ze-font-xs);
     -unity-font-style: bold;
     background-color: var(--ze-bg-inset);
@@ -151,12 +149,12 @@
 
 .ze-root .ze-chip {
     min-height: 22px;
-    padding: 2px 9px;
+    padding: 2px 8px;
     margin: 2px 4px 2px 0;
-    border-radius: var(--ze-radius-pill);
+    border-radius: var(--ze-radius-sm);
     border-width: 1px;
     border-color: var(--ze-border-subtle);
-    background-color: var(--ze-bg-surface);
+    background-color: transparent;
     color: var(--ze-text-secondary);
     font-size: var(--ze-font-sm);
     transition-property: background-color, border-color, color;
@@ -686,7 +684,7 @@
     color: var(--ze-text-secondary);
 }
 
-/* --- Type Picker Popup --- */
+/* --- Type Picker Popup (Precision Studio Morandi Command Palette) --- */
 .ze-root .ze-picker {
     flex-grow: 1;
     flex-shrink: 1;
@@ -695,15 +693,15 @@
     height: 100%;
     background-color: var(--ze-bg-surface);
     border-width: 1px;
-    border-color: var(--ze-border-strong);
-    border-radius: var(--ze-radius-md);
+    border-color: var(--ze-border-subtle);
+    border-radius: var(--ze-radius-lg);
     overflow: hidden;
 }
 
 .ze-root .ze-picker__top {
     flex-grow: 0;
     flex-shrink: 0;
-    padding: 8px 8px 6px 8px;
+    padding: 10px 12px 0 12px;
     background-color: var(--ze-bg-chrome);
     border-bottom-width: 1px;
     border-bottom-color: var(--ze-border-subtle);
@@ -712,6 +710,53 @@
 .ze-root .ze-picker__top .ze-search {
     flex-grow: 0;
     flex-shrink: 0;
+    margin-bottom: 6px;
+}
+
+.ze-root .ze-picker__top .ze-search__bar {
+    min-height: 32px;
+    padding: 2px 8px 2px 10px;
+    border-radius: var(--ze-radius-sm);
+}
+
+.ze-root .ze-picker__tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    flex-grow: 0;
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.ze-root .ze-picker__tab {
+    height: 28px;
+    padding: 0 2px 4px 2px;
+    margin: 0 14px 0 0;
+    background-color: transparent;
+    border-width: 0;
+    border-bottom-width: 2px;
+    border-bottom-color: transparent;
+    border-radius: 0;
+    color: var(--ze-text-muted);
+    font-size: var(--ze-font-sm);
+    -unity-text-align: middle-center;
+    transition-property: color, border-bottom-color;
+    transition-duration: 0.1s;
+}
+
+.ze-root .ze-picker__tab:hover {
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-picker__tab--active {
+    color: var(--ze-text-primary);
+    -unity-font-style: bold;
+    border-bottom-color: var(--ze-accent-text);
+}
+
+.ze-root .ze-picker__tab--active:hover {
+    color: var(--ze-text-primary);
+    border-bottom-color: var(--ze-accent-text);
 }
 
 .ze-root .ze-picker__list {
@@ -720,24 +765,54 @@
     flex-basis: 0;
     min-height: 0;
     overflow: hidden;
-    padding: 4px;
+    padding: 4px 0;
+    background-color: var(--ze-bg-surface);
+}
+
+.ze-root .ze-picker__list .unity-collection-view__item {
+    background-color: transparent;
+}
+
+.ze-root .ze-picker__list .unity-collection-view__item:hover,
+.ze-root .ze-picker__list .unity-collection-view__item--selected {
+    background-color: transparent;
 }
 
 .ze-root .ze-picker__row {
     flex-direction: row;
     align-items: center;
-    padding: 5px 8px;
-    border-radius: 5px;
+    padding: 4px 12px 4px 9px;
+    border-left-width: 3px;
+    border-left-color: transparent;
+    border-radius: 0;
     height: 100%;
+    transition-property: background-color;
+    transition-duration: 0.08s;
 }
 
 .ze-root .ze-picker__row:hover {
     background-color: var(--ze-bg-hover);
 }
 
-.ze-root .ze-picker__row--selected {
+.ze-root .ze-picker__row--selected,
+.ze-root .ze-picker__row--selected:hover {
     background-color: var(--ze-accent-soft);
+    border-left-color: var(--ze-accent-text);
 }
+
+.ze-root .ze-picker__glyph {
+    width: 12px;
+    height: 12px;
+    margin-right: 10px;
+    flex-shrink: 0;
+    color: var(--ze-text-muted);
+}
+
+.ze-root .ze-picker__glyph--accent { color: var(--ze-accent-text); }
+.ze-root .ze-picker__glyph--info { color: var(--ze-info); }
+.ze-root .ze-picker__glyph--success { color: var(--ze-success); }
+.ze-root .ze-picker__glyph--warning { color: var(--ze-warning); }
+.ze-root .ze-picker__glyph--danger { color: var(--ze-danger); }
 
 .ze-root .ze-picker__copy {
     flex-grow: 1;
@@ -756,26 +831,95 @@
 }
 
 .ze-root .ze-picker__secondary {
-    font-size: var(--ze-font-xs);
+    font-size: var(--ze-font-sm);
     color: var(--ze-text-muted);
+    margin-top: 1px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.ze-root .ze-picker__category {
+    margin-left: 10px;
+    min-width: 58px;
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-muted);
+    -unity-text-align: middle-right;
+    flex-shrink: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ze-root .ze-picker__detail {
+    flex-grow: 0;
+    flex-shrink: 0;
+    min-height: 44px;
+    max-height: 60px;
+    padding: 8px 12px;
+    justify-content: center;
+    background-color: var(--ze-bg-inset);
+    border-top-width: 1px;
+    border-top-color: var(--ze-border-subtle);
+}
+
+.ze-root .ze-picker__detail-text {
+    font-size: var(--ze-font-sm);
+    color: var(--ze-text-secondary);
+    white-space: normal;
+    overflow: hidden;
+}
+
 .ze-root .ze-picker__footer {
     flex-direction: row;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     flex-grow: 0;
     flex-shrink: 0;
     min-height: 24px;
-    padding: 5px 10px;
+    padding: 4px 12px;
     background-color: var(--ze-bg-chrome);
     border-top-width: 1px;
     border-top-color: var(--ze-border-subtle);
+}
+
+.ze-root .ze-picker__hint {
     font-size: var(--ze-font-xs);
     color: var(--ze-text-muted);
+}
+
+/* --- Subtle Slim Scrollbars inside .ze-root (2022.3 LTS + Unity 6 safe) --- */
+.ze-root .unity-scroller--vertical {
+    width: 10px;
+}
+
+.ze-root .unity-scroller--vertical .unity-scroller__low-button,
+.ze-root .unity-scroller--vertical .unity-scroller__high-button {
+    display: none;
+    height: 0;
+}
+
+.ze-root .unity-scroller--vertical .unity-scroller__slider {
+    margin: 2px 0;
+    min-width: 10px;
+    width: 10px;
+}
+
+.ze-root .unity-scroller--vertical .unity-base-slider__tracker {
+    background-color: transparent;
+    border-width: 0;
+}
+
+.ze-root .unity-scroller--vertical .unity-base-slider__dragger {
+    left: 2px;
+    width: 6px;
+    border-radius: 3px;
+    background-color: var(--ze-border-subtle);
+    border-width: 0;
+}
+
+.ze-root .unity-scroller--vertical .unity-base-slider__dragger:hover {
+    background-color: var(--ze-border-strong);
 }
 
 /* --- Notice Banner (Zero horizontal overflow at narrow widths) --- */

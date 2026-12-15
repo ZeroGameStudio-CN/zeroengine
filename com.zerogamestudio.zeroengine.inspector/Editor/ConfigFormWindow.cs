@@ -549,6 +549,7 @@ namespace ZeroEngine.Inspector
 
             var columns = new VisualElement();
             columns.AddToClassList("cfg-columns");
+            columns.EnableInClassList("cfg-columns--open", DisplayedView != FormView.Split);
             root.Add(columns);
             if (DisplayedView != FormView.Values)
                 columns.Add(BuildLayoutPane(resolution, DisplayedView == FormView.Layout));
@@ -608,6 +609,10 @@ namespace ZeroEngine.Inspector
                     title.AddToClassList("cfg-asset-title");
                     document.Add(title);
                 }
+
+                var typeTag = new Label(current.GetType().Name) { tooltip = current.GetType().FullName };
+                typeTag.AddToClassList("cfg-asset-type");
+                document.Add(typeTag);
             }
 
             var tabs = new Toolbar();
@@ -618,22 +623,30 @@ namespace ZeroEngine.Inspector
             toolbar.Add(tabs);
 
             tabs.tooltip = "窄窗口显示单栏，宽度达到 680 像素后可并排编排和预览。";
-            var valueStatus = new Label { name = "value-draft-status" };
-            valueStatus.AddToClassList("cfg-value-status");
             if (session.IsComponent)
             {
                 var context = new Label("组件类型布局") { tooltip = "布局保存到脚本类型。实例数值在 Inspector 中编辑。" };
                 context.AddToClassList("cfg-layout-status");
                 toolbar.Add(context);
+                toolbar.Add(ActionButton("在 Inspector 中查看", () => Selection.activeObject =
+                    session.Current is MonoBehaviour component ? component.gameObject : session.Current,
+                    "open-native-inspector"));
                 return toolbar;
+            }
+            if (DisplayedView == FormView.Layout)
+            {
+                var valueStatus = new Label { name = "value-draft-status" };
+                valueStatus.AddToClassList("cfg-value-status");
+                valueStatus.TrackSerializedObjectValue(values, _ => UpdateDraftStatus());
+                toolbar.Add(valueStatus);
             }
             Button review = ConfigFormChangeReview.CanCompare(assets)
                 ? ActionButton("批量对照", () => ConfigFormChangeWindow.Open(assets), "review-samples")
                 : null;
-            valueStatus.TrackSerializedObjectValue(values, _ => UpdateDraftStatus());
-            toolbar.Add(valueStatus);
-
             if (review != null) toolbar.Add(review);
+            toolbar.Add(ActionButton("在 Inspector 中查看", () => Selection.activeObject =
+                session.Current is MonoBehaviour component ? component.gameObject : session.Current,
+                "open-native-inspector"));
             return toolbar;
         }
 
@@ -679,9 +692,9 @@ namespace ZeroEngine.Inspector
             var status = root.Q<Label>("value-draft-status");
             if (status != null)
             {
-                status.text = count != 0 ? $"{count} 项待审" : lastSave ?? "";
+                status.text = count != 0 ? $"• {count} 项已修改" : lastSave ?? "无未保存改动";
                 status.EnableInClassList("cfg-dirty", count != 0);
-                status.style.display = status.text.Length != 0 ? DisplayStyle.Flex : DisplayStyle.None;
+                status.style.display = DisplayStyle.Flex;
             }
             var button = root.Q<Button>("draft-review");
             if (button != null) button.SetEnabled(count != 0 && SamplesAvailable && CanWrite(Resolve()));
@@ -735,6 +748,12 @@ namespace ZeroEngine.Inspector
         private VisualElement ValuesFooter(bool writable)
         {
             var footer = PaneFooter();
+            var valueStatus = new Label { name = "value-draft-status" };
+            valueStatus.AddToClassList("cfg-value-status");
+            valueStatus.AddToClassList("cfg-footer-status");
+            valueStatus.TrackSerializedObjectValue(values, _ => UpdateDraftStatus());
+            footer.Add(valueStatus);
+
             footer.Add(ActionButton("重载数值", () => TryRun(() => SelectSample(session.Index)), "reload-values",
                 "放弃数值草稿，重新读取配置资产"));
             var save = ActionButton("审查本次草稿", ReviewValues, "draft-review", "核对这次修改的原值和草稿值", ZeButtonVariant.Primary);
@@ -757,11 +776,13 @@ namespace ZeroEngine.Inspector
             var pane = new VisualElement();
             pane.AddToClassList("cfg-pane");
             pane.AddToClassList("cfg-values");
+            pane.EnableInClassList("cfg-pane--open", fullWidth);
 
-            var header = PaneHeader(fullWidth ? "配置字段" : "数值预览");
-            header.Add(ActionButton("在 Inspector 中查看", () => Selection.activeObject =
-                session.Current is MonoBehaviour component ? component.gameObject : session.Current));
-            pane.Add(header);
+            if (!fullWidth)
+            {
+                var header = PaneHeader("数值预览");
+                pane.Add(header);
+            }
 
             var searchBar = new VisualElement();
             searchBar.AddToClassList("cfg-value-filters");

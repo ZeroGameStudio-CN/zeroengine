@@ -168,26 +168,26 @@ namespace ZeroEngine.EditorUI.Toolkit
         private static Color32 C(byte r, byte g, byte b, byte a = 255) => new(r, g, b, a);
 
         private static readonly ZeThemePalette DarkPalette = new(
-            @base: C(36, 38, 42), surface: C(48, 50, 56), inset: C(28, 30, 34),
-            textPrimary: C(238, 240, 245), textSecondary: C(192, 198, 210), textMuted: C(156, 163, 176), textOnAccent: C(255, 255, 255),
-            accent: C(38, 98, 206), accentHover: C(48, 112, 224), accentSoft: C(38, 56, 86), accentText: C(146, 196, 255), focusRing: C(134, 202, 255),
-            info: C(118, 192, 255), infoSoft: C(34, 54, 76),
-            success: C(106, 224, 166), successSoft: C(34, 62, 50),
-            warning: C(250, 198, 92), warningSoft: C(68, 56, 32),
-            danger: C(255, 146, 146), dangerSoft: C(74, 38, 42),
-            track: C(76, 80, 92), thumbFill: C(242, 245, 252), thumbBorder: C(24, 26, 32),
-            gridLine: new Color(1f, 1f, 1f, 0.08f), axisLine: new Color(1f, 1f, 1f, 0.26f));
+            @base: C(25, 26, 29), surface: C(38, 40, 45), inset: C(20, 21, 24),
+            textPrimary: C(234, 232, 227), textSecondary: C(182, 180, 174), textMuted: C(152, 154, 159), textOnAccent: C(255, 255, 255),
+            accent: C(73, 104, 131), accentHover: C(84, 118, 148), accentSoft: C(42, 52, 62), accentText: C(162, 188, 211), focusRing: C(162, 188, 211),
+            info: C(155, 183, 208), infoSoft: C(35, 47, 58),
+            success: C(148, 190, 179), successSoft: C(33, 50, 46),
+            warning: C(212, 182, 138), warningSoft: C(52, 46, 36),
+            danger: C(214, 156, 156), dangerSoft: C(56, 38, 40),
+            track: C(62, 66, 74), thumbFill: C(234, 232, 227), thumbBorder: C(24, 25, 29),
+            gridLine: new Color(1f, 1f, 1f, 0.06f), axisLine: new Color(1f, 1f, 1f, 0.22f));
 
         private static readonly ZeThemePalette LightPalette = new(
-            @base: C(228, 231, 236), surface: C(248, 249, 251), inset: C(255, 255, 255),
-            textPrimary: C(22, 26, 34), textSecondary: C(70, 78, 92), textMuted: C(94, 102, 116), textOnAccent: C(255, 255, 255),
-            accent: C(30, 92, 204), accentHover: C(22, 74, 174), accentSoft: C(220, 232, 252), accentText: C(18, 72, 172), focusRing: C(14, 62, 160),
-            info: C(16, 86, 162), infoSoft: C(224, 238, 252),
-            success: C(14, 108, 60), successSoft: C(220, 244, 230),
-            warning: C(138, 78, 4), warningSoft: C(252, 238, 212),
-            danger: C(172, 28, 28), dangerSoft: C(252, 224, 224),
-            track: C(174, 180, 194), thumbFill: C(255, 255, 255), thumbBorder: C(112, 120, 136),
-            gridLine: new Color(0f, 0f, 0f, 0.09f), axisLine: new Color(0f, 0f, 0f, 0.25f));
+            @base: C(234, 231, 224), surface: C(245, 243, 238), inset: C(250, 249, 245),
+            textPrimary: C(35, 37, 40), textSecondary: C(80, 83, 89), textMuted: C(94, 97, 104), textOnAccent: C(255, 255, 255),
+            accent: C(70, 102, 130), accentHover: C(58, 87, 112), accentSoft: C(220, 228, 235), accentText: C(53, 83, 109), focusRing: C(53, 83, 109),
+            info: C(55, 89, 117), infoSoft: C(220, 229, 237),
+            success: C(51, 99, 87), successSoft: C(219, 233, 229),
+            warning: C(120, 87, 42), warningSoft: C(239, 230, 216),
+            danger: C(138, 69, 69), dangerSoft: C(239, 224, 224),
+            track: C(186, 181, 171), thumbFill: C(250, 249, 245), thumbBorder: C(120, 117, 110),
+            gridLine: new Color(0f, 0f, 0f, 0.07f), axisLine: new Color(0f, 0f, 0f, 0.22f));
 
         /// <summary>Returns the exact WCAG AA calibrated palette for Dark or Light skin.</summary>
         public static ZeThemePalette GetPalette(bool isDark) => isDark ? DarkPalette : LightPalette;

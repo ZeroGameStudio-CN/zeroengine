@@ -23,7 +23,7 @@ namespace ZeroEngine.Inspector
         internal static Color SectionRule => Pal.Track;
         internal static Color Divider => Pal.AxisLine;
         internal static Color PreviewTile => EditorGUIUtility.isProSkin
-            ? new Color32(72, 76, 86, 255) : new Color32(220, 225, 234, 255);
+            ? new Color32(20, 21, 24, 255) : new Color32(234, 231, 224, 255);
         internal static Color PreviewEdge => Pal.Track;
         internal static Color SummaryBody => Pal.Surface;
         internal static Color SummaryDetail => Pal.AccentSoft;

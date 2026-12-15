@@ -27,13 +27,6 @@ namespace ZeroEngine.Inspector
                 var group = groups[index];
                 if (group?.fields == null || group.fields.Count == 0) continue;
                 var section = ValueSection(GroupName(group), $"value-group-{index}", writable);
-                var foldout = section.Q<Toggle>();
-                if (foldout != null && group.role != InspectorSectionRole.General)
-                {
-                    foldout.style.borderLeftWidth = 3;
-                    foldout.style.borderLeftColor = InspectorSection.Tint(group.role);
-                    foldout.style.paddingLeft = 5;
-                }
                 VisualElement pending = null;
                 string previousLabel = null;
                 ShortFieldKind previousKind = ShortFieldKind.FullRow;
@@ -95,9 +88,15 @@ namespace ZeroEngine.Inspector
 
             if (cells.childCount != 0)
             {
+                var headerRow = new VisualElement();
+                headerRow.AddToClassList("cfg-common-header");
                 var heading = new Label("常用参数");
                 heading.AddToClassList("cfg-common-title");
-                common.Add(heading);
+                var pinTag = new Label("PINNED");
+                pinTag.AddToClassList("cfg-common-pin-tag");
+                headerRow.Add(heading);
+                headerRow.Add(pinTag);
+                common.Add(headerRow);
                 common.Add(cells);
                 parent.Insert(first, common);
             }

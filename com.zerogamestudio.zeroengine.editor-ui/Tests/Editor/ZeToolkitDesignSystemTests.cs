@@ -561,20 +561,27 @@ namespace ZeroEngine.EditorUI.Tests.Editor
             for (int i = 0; i < 120; i++)
             {
                 string cat = (i % 3) switch { 0 => "Trigger", 1 => "Condition", _ => "Effect" };
-                options.Add(new ZePickerOption($"opt-{i}", $"Option {i}", $"Desc {i}", cat, $"kw{i}"));
+                ZeTone tone = (i % 3) switch { 0 => ZeTone.Info, 1 => ZeTone.Warning, _ => ZeTone.Success };
+                options.Add(new ZePickerOption($"opt-{i}", $"Option {i}", $"OptionClass{i}", cat, $"kw{i}", tone, description: $"Detailed context description {i}"));
             }
 
-            var popup = ZeTypePickerPopup.OpenDropdown(new Rect(100, 100, 420, 24), options, _ => { }, "Search...", 420f, 440f);
+            var popup = ZeTypePickerPopup.OpenDropdown(new Rect(100, 100, 440, 24), options, _ => { }, "Search...", 440f, 460f);
             try
             {
                 var top = popup.rootVisualElement.Q(className: "ze-picker__top");
+                var tabs = popup.rootVisualElement.Q(className: "ze-picker__tabs");
                 var list = popup.rootVisualElement.Q<ListView>(className: "ze-picker__list");
+                var detail = popup.rootVisualElement.Q(className: "ze-picker__detail");
                 var footer = popup.rootVisualElement.Q(className: "ze-picker__footer");
 
                 Assert.That(top, Is.Not.Null);
+                Assert.That(tabs, Is.Not.Null);
                 Assert.That(list, Is.Not.Null);
+                Assert.That(detail, Is.Not.Null);
                 Assert.That(footer, Is.Not.Null);
                 Assert.That(top.style.flexShrink.value, Is.EqualTo(0f));
+                Assert.That(tabs.style.flexShrink.value, Is.EqualTo(0f));
+                Assert.That(detail.style.flexShrink.value, Is.EqualTo(0f));
                 Assert.That(footer.style.flexShrink.value, Is.EqualTo(0f));
                 Assert.That(list.style.flexGrow.value, Is.EqualTo(1f));
                 Assert.That(list.style.flexBasis.value.value, Is.EqualTo(0f));
@@ -583,6 +590,28 @@ namespace ZeroEngine.EditorUI.Tests.Editor
             {
                 popup.Close();
             }
+        }
+
+        [Test]
+        public void TypePickerCopy_DeduplicatesIdenticalTitlesAndSplitsLegacyDescription()
+        {
+            var dup = new ZePickerOption("id1", "Sealed Demon Blade", "Sealed Demon Blade", "资源与机制");
+            ZeTypePickerPopup.ResolveCopy(dup, out string p1, out string s1, out string d1);
+            Assert.That(p1, Is.EqualTo("Sealed Demon Blade"));
+            Assert.That(s1, Is.EqualTo(string.Empty));
+            Assert.That(d1, Is.EqualTo("Sealed Demon Blade · 资源与机制"));
+
+            var legacy = new ZePickerOption("id2", "Break 事件", "BreakTrigger · 破韧时触发", "Trigger");
+            ZeTypePickerPopup.ResolveCopy(legacy, out string p2, out string s2, out string d2);
+            Assert.That(p2, Is.EqualTo("Break 事件"));
+            Assert.That(s2, Is.EqualTo("BreakTrigger"));
+            Assert.That(d2, Is.EqualTo("BreakTrigger · 破韧时触发"));
+
+            var structured = new ZePickerOption("id3", "Buff 条件", "BuffCondition", "Condition", description: "检查目标是否拥有指定 Buff");
+            ZeTypePickerPopup.ResolveCopy(structured, out string p3, out string s3, out string d3);
+            Assert.That(p3, Is.EqualTo("Buff 条件"));
+            Assert.That(s3, Is.EqualTo("BuffCondition"));
+            Assert.That(d3, Is.EqualTo("BuffCondition · 检查目标是否拥有指定 Buff"));
         }
 
         private static void AssertContrast(Color foreground, Color background, float minimum, string label)

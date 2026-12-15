@@ -10,13 +10,14 @@ namespace ZeroEngine.EditorUI.Toolkit
     /// <summary>
     /// Item descriptor for <see cref="ZeTypePickerPopup"/>.
     /// Designed for polymorphic component/type pickers (e.g. Ability Triggers/Effects, Weapon Components)
-    /// with localized display aliases, category tags, and fuzzy keywords.
+    /// with localized display aliases, class subtitles, full context descriptions, category tags, and fuzzy keywords.
     /// </summary>
     public sealed class ZePickerOption
     {
         public string Id { get; }
         public string DisplayName { get; }
         public string SecondaryText { get; }
+        public string Description { get; }
         public string Category { get; }
         public string Keywords { get; }
         public ZeTone CategoryTone { get; }
@@ -29,11 +30,13 @@ namespace ZeroEngine.EditorUI.Toolkit
             string category = null,
             string keywords = null,
             ZeTone categoryTone = ZeTone.Neutral,
-            object payload = null)
+            object payload = null,
+            string description = null)
         {
             Id = id ?? displayName ?? string.Empty;
             DisplayName = string.IsNullOrEmpty(displayName) ? Id : displayName;
             SecondaryText = secondaryText ?? string.Empty;
+            Description = description ?? string.Empty;
             Category = category ?? string.Empty;
             Keywords = keywords ?? string.Empty;
             CategoryTone = categoryTone;
@@ -42,8 +45,8 @@ namespace ZeroEngine.EditorUI.Toolkit
     }
 
     /// <summary>
-    /// Pure UI Toolkit fuzzy-searchable command/type picker dropdown with category tabs,
-    /// virtualized list, and full keyboard navigation (↑↓, Enter, Esc).
+    /// Pure UI Toolkit fuzzy-searchable command/type picker dropdown with underline category tabs,
+    /// minimalist geometric type glyphs, virtualized list, context description strip, and keyboard navigation.
     /// </summary>
     public sealed class ZeTypePickerPopup : EditorWindow
     {
@@ -51,24 +54,27 @@ namespace ZeroEngine.EditorUI.Toolkit
 
         private List<ZePickerOption> _allOptions = new();
         private readonly List<ZePickerOption> _filtered = new();
+        private readonly List<string> _tabKeys = new();
+        private readonly Dictionary<string, Button> _tabButtons = new(StringComparer.Ordinal);
         private Action<ZePickerOption> _onSelected;
-        private string _placeholder = "搜索类型、中文别名或缩写…";
+        private string _placeholder = "搜索组件、类名或缩写…";
         private string _activeCategory = AllCategory;
         private string _query = string.Empty;
         private int _highlightedIndex = -1;
 
         private ZeSearchBar _searchBar;
         private ListView _listView;
-        private Label _footerCount;
+        private VisualElement _detailBar;
+        private Label _detailLabel;
 
         /// <summary>Opens the picker dropdown anchored directly beneath a UI Toolkit element.</summary>
         public static ZeTypePickerPopup OpenBelow(
             VisualElement anchor,
             IReadOnlyList<ZePickerOption> options,
             Action<ZePickerOption> onSelected,
-            string placeholder = "搜索类型、中文别名或缩写…",
-            float width = 340f,
-            float height = 380f)
+            string placeholder = "搜索组件、类名或缩写…",
+            float width = 440f,
+            float height = 460f)
         {
             Rect screenRect = anchor != null
                 ? new Rect(GUIUtility.GUIToScreenPoint(anchor.worldBound.position), anchor.worldBound.size)
@@ -81,16 +87,16 @@ namespace ZeroEngine.EditorUI.Toolkit
             Rect screenActivatorRect,
             IReadOnlyList<ZePickerOption> options,
             Action<ZePickerOption> onSelected,
-            string placeholder = "搜索类型、中文别名或缩写…",
-            float width = 340f,
-            float height = 380f)
+            string placeholder = "搜索组件、类名或缩写…",
+            float width = 440f,
+            float height = 460f)
         {
             var window = CreateInstance<ZeTypePickerPopup>();
             window._allOptions = options != null ? new List<ZePickerOption>(options) : new List<ZePickerOption>();
             window._onSelected = onSelected;
             window._placeholder = string.IsNullOrEmpty(placeholder) ? "搜索…" : placeholder;
             window.BuildContent();
-            window.ShowAsDropDown(screenActivatorRect, new Vector2(Mathf.Max(260f, width), Mathf.Max(220f, height)));
+            window.ShowAsDropDown(screenActivatorRect, new Vector2(Mathf.Max(300f, width), Mathf.Max(260f, height)));
             return window;
         }
 
@@ -156,12 +162,84 @@ namespace ZeroEngine.EditorUI.Toolkit
             return output;
         }
 
+        /// <summary>
+        /// Splits an option into non-redundant primary title, secondary class name, and context detail text.
+        /// Eliminates duplicate names (e.g., identical primary and secondary) and separates legacy "Name · Description" strings.
+        /// </summary>
+        public static void ResolveCopy(ZePickerOption opt, out string primary, out string subtitle, out string detail)
+        {
+            if (opt == null)
+            {
+                primary = string.Empty;
+                subtitle = string.Empty;
+                detail = string.Empty;
+                return;
+            }
+
+            primary = (opt.DisplayName ?? string.Empty).Trim();
+            string rawSecondary = (opt.SecondaryText ?? string.Empty).Trim();
+            string rawDesc = (opt.Description ?? string.Empty).Trim();
+
+            if (!string.IsNullOrEmpty(rawDesc))
+            {
+                subtitle = rawSecondary;
+                detail = rawDesc;
+            }
+            else
+            {
+                int sep = rawSecondary.IndexOf(" · ", StringComparison.Ordinal);
+                if (sep >= 0)
+                {
+                    subtitle = rawSecondary.Substring(0, sep).Trim();
+                    detail = rawSecondary.Substring(sep + 3).Trim();
+                }
+                else
+                {
+                    subtitle = rawSecondary;
+                    detail = string.Empty;
+                }
+            }
+
+            // Never show redundant identical subtitle beneath the primary title (ignoring case & spaces).
+            if (!string.IsNullOrEmpty(subtitle) && NormalizeForCompare(primary) == NormalizeForCompare(subtitle))
+                subtitle = string.Empty;
+
+            if (!string.IsNullOrEmpty(detail))
+            {
+                string anchor = !string.IsNullOrEmpty(subtitle) ? subtitle : primary;
+                if (!string.IsNullOrEmpty(anchor) && !detail.StartsWith(anchor, StringComparison.OrdinalIgnoreCase))
+                    detail = $"{anchor} · {detail}";
+            }
+            else
+            {
+                string anchor = !string.IsNullOrEmpty(subtitle) ? subtitle : primary;
+                detail = !string.IsNullOrEmpty(opt.Category) && !string.IsNullOrEmpty(anchor)
+                    ? $"{anchor} · {opt.Category}"
+                    : anchor;
+            }
+        }
+
+        private static string NormalizeForCompare(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            var chars = new char[text.Length];
+            int count = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (!char.IsWhiteSpace(c) && c != '_' && c != '-')
+                    chars[count++] = char.ToLowerInvariant(c);
+            }
+            return new string(chars, 0, count);
+        }
+
         private static int ScoreTerm(ZePickerOption opt, string term)
         {
             int best = 0;
             best = Math.Max(best, ScoreText(opt.DisplayName, term, 120));
-            best = Math.Max(best, ScoreText(opt.SecondaryText, term, 90));
-            best = Math.Max(best, ScoreText(opt.Keywords, term, 80));
+            best = Math.Max(best, ScoreText(opt.SecondaryText, term, 95));
+            best = Math.Max(best, ScoreText(opt.Keywords, term, 85));
+            best = Math.Max(best, ScoreText(opt.Description, term, 75));
             best = Math.Max(best, ScoreText(opt.Category, term, 60));
             best = Math.Max(best, ScoreText(opt.Id, term, 70));
             return best;
@@ -194,6 +272,9 @@ namespace ZeroEngine.EditorUI.Toolkit
             root.Clear();
             ZeTheme.Attach(root);
 
+            _tabKeys.Clear();
+            _tabButtons.Clear();
+
             var picker = new VisualElement();
             picker.AddToClassList("ze-picker");
 
@@ -208,6 +289,7 @@ namespace ZeroEngine.EditorUI.Toolkit
                 _query = q;
                 ApplyFilter();
             };
+            top.Add(_searchBar);
 
             var categories = _allOptions
                 .Select(o => o?.Category)
@@ -217,34 +299,25 @@ namespace ZeroEngine.EditorUI.Toolkit
 
             if (categories.Count > 1)
             {
-                _searchBar.AddFilterChip(AllCategory, "全部", initialActive: true);
-                foreach (var cat in categories)
-                    _searchBar.AddFilterChip(cat, cat, initialActive: false);
+                var tabs = new VisualElement();
+                tabs.AddToClassList("ze-picker__tabs");
+                tabs.style.flexGrow = 0f;
+                tabs.style.flexShrink = 0f;
 
-                _searchBar.FilterChipToggled += (key, active) =>
-                {
-                    if (!active && _activeCategory == key)
-                    {
-                        _searchBar.SetFilterChipActive(key, true, notify: false);
-                        return;
-                    }
-                    if (!active) return;
+                AddCategoryTab(tabs, AllCategory, "全部");
+                for (int i = 0; i < categories.Count; i++)
+                    AddCategoryTab(tabs, categories[i], categories[i]);
 
-                    _activeCategory = key;
-                    _searchBar.SetFilterChipActive(AllCategory, key == AllCategory, notify: false);
-                    foreach (var cat in categories)
-                        _searchBar.SetFilterChipActive(cat, key == cat, notify: false);
-                    ApplyFilter();
-                };
+                UpdateTabStates();
+                top.Add(tabs);
             }
 
-            top.Add(_searchBar);
             picker.Add(top);
 
             _listView = new ListView
             {
                 itemsSource = _filtered,
-                fixedItemHeight = 42f,
+                fixedItemHeight = 44f,
                 virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
                 selectionType = SelectionType.Single,
                 makeItem = MakeRow,
@@ -268,13 +341,27 @@ namespace ZeroEngine.EditorUI.Toolkit
             };
             picker.Add(_listView);
 
+            _detailBar = new VisualElement();
+            _detailBar.AddToClassList("ze-picker__detail");
+            _detailBar.style.flexGrow = 0f;
+            _detailBar.style.flexShrink = 0f;
+            _detailLabel = new Label { name = "picker-detail", enableRichText = false };
+            _detailLabel.AddToClassList("ze-picker__detail-text");
+            _detailBar.Add(_detailLabel);
+            picker.Add(_detailBar);
+
             var footer = new VisualElement();
             footer.AddToClassList("ze-picker__footer");
             footer.style.flexGrow = 0f;
             footer.style.flexShrink = 0f;
-            _footerCount = new Label { enableRichText = false };
-            footer.Add(_footerCount);
-            footer.Add(new Label("↑↓ 选择 · Enter 确认 · Esc 关闭") { enableRichText = false });
+            var hint = new Label(_tabKeys.Count > 1
+                ? "↑↓ 选择   ·   Tab 切换分类   ·   Enter 确认   ·   Esc 关闭"
+                : "↑↓ 选择   ·   Enter 确认   ·   Esc 关闭")
+            {
+                enableRichText = false
+            };
+            hint.AddToClassList("ze-picker__hint");
+            footer.Add(hint);
             picker.Add(footer);
 
             root.Add(picker);
@@ -285,10 +372,42 @@ namespace ZeroEngine.EditorUI.Toolkit
             root.schedule.Execute(() => _searchBar.FocusInput());
         }
 
+        private void AddCategoryTab(VisualElement container, string key, string label)
+        {
+            _tabKeys.Add(key);
+            var btn = new Button(() => SelectCategory(key))
+            {
+                text = label,
+                enableRichText = false,
+                focusable = false
+            };
+            btn.AddToClassList("ze-picker__tab");
+            _tabButtons[key] = btn;
+            container.Add(btn);
+        }
+
+        private void SelectCategory(string key)
+        {
+            if (string.Equals(_activeCategory, key, StringComparison.Ordinal)) return;
+            _activeCategory = key;
+            UpdateTabStates();
+            ApplyFilter();
+        }
+
+        private void UpdateTabStates()
+        {
+            foreach (var kv in _tabButtons)
+                kv.Value.EnableInClassList("ze-picker__tab--active", string.Equals(kv.Key, _activeCategory, StringComparison.Ordinal));
+        }
+
         private VisualElement MakeRow()
         {
             var row = new VisualElement();
             row.AddToClassList("ze-picker__row");
+
+            var glyph = new ZeIcon(ZeIconType.ShapeSquare, 12f) { name = "glyph" };
+            glyph.AddToClassList("ze-picker__glyph");
+            row.Add(glyph);
 
             var copy = new VisualElement();
             copy.AddToClassList("ze-picker__copy");
@@ -303,12 +422,11 @@ namespace ZeroEngine.EditorUI.Toolkit
 
             row.Add(copy);
 
-            var badge = ZeTheme.CreateBadge(string.Empty, ZeTone.Neutral);
-            badge.name = "category";
-            badge.style.marginLeft = 8;
-            row.Add(badge);
+            var category = new Label { name = "category", enableRichText = false };
+            category.AddToClassList("ze-picker__category");
+            row.Add(category);
 
-            row.RegisterCallback<ClickEvent>(evt =>
+            row.RegisterCallback<ClickEvent>(_ =>
             {
                 if (row.userData is ZePickerOption opt)
                     CommitSelection(opt);
@@ -324,18 +442,35 @@ namespace ZeroEngine.EditorUI.Toolkit
             row.userData = opt;
             row.EnableInClassList("ze-picker__row--selected", index == _highlightedIndex);
 
+            ResolveCopy(opt, out string primaryText, out string subtitleText, out _);
+
+            var glyph = row.Q<ZeIcon>("glyph");
+            if (glyph != null)
+            {
+                glyph.Icon = ResolveGlyphType(opt.CategoryTone);
+                ZeTheme.ApplyToneModifier(glyph, "ze-picker__glyph", opt.CategoryTone);
+            }
+
             var primary = row.Q<Label>("primary");
             var secondary = row.Q<Label>("secondary");
-            var badge = row.Q<Label>("category");
+            var category = row.Q<Label>("category");
 
-            primary.text = opt.DisplayName;
-            secondary.text = opt.SecondaryText;
-            secondary.style.display = string.IsNullOrEmpty(opt.SecondaryText) ? DisplayStyle.None : DisplayStyle.Flex;
+            primary.text = primaryText;
+            secondary.text = subtitleText;
+            secondary.style.display = string.IsNullOrEmpty(subtitleText) ? DisplayStyle.None : DisplayStyle.Flex;
 
-            badge.text = opt.Category;
-            ZeTheme.ApplyToneModifier(badge, "ze-badge", opt.CategoryTone);
-            badge.style.display = string.IsNullOrEmpty(opt.Category) ? DisplayStyle.None : DisplayStyle.Flex;
+            category.text = opt.Category;
+            category.style.display = string.IsNullOrEmpty(opt.Category) ? DisplayStyle.None : DisplayStyle.Flex;
         }
+
+        private static ZeIconType ResolveGlyphType(ZeTone tone) => tone switch
+        {
+            ZeTone.Info => ZeIconType.ShapeDiamond,
+            ZeTone.Warning => ZeIconType.ShapeTriangle,
+            ZeTone.Success => ZeIconType.ShapeCircle,
+            ZeTone.Danger => ZeIconType.ShapeDiamond,
+            _ => ZeIconType.ShapeSquare
+        };
 
         private void ApplyFilter()
         {
@@ -345,7 +480,20 @@ namespace ZeroEngine.EditorUI.Toolkit
             _listView.Rebuild();
             if (_highlightedIndex >= 0) _listView.ScrollToItem(_highlightedIndex);
             _searchBar.SetMatchCount(_filtered.Count, _allOptions.Count);
-            _footerCount.text = $"{_filtered.Count} 项可选";
+            UpdateContextDetail();
+        }
+
+        private void UpdateContextDetail()
+        {
+            if (_detailLabel == null) return;
+            if (_highlightedIndex < 0 || _highlightedIndex >= _filtered.Count)
+            {
+                _detailLabel.text = "没有匹配的组件项，可尝试更换关键词或切换分类。";
+                return;
+            }
+
+            ResolveCopy(_filtered[_highlightedIndex], out _, out _, out string detail);
+            _detailLabel.text = detail;
         }
 
         private void OnRootKeyDown(KeyDownEvent evt)
@@ -364,6 +512,16 @@ namespace ZeroEngine.EditorUI.Toolkit
                     MoveHighlight(-1);
                     evt.StopPropagation();
                     break;
+                case KeyCode.Tab:
+                    if (_tabKeys.Count > 1)
+                    {
+                        int cur = _tabKeys.IndexOf(_activeCategory);
+                        int step = evt.shiftKey ? -1 : 1;
+                        int next = (cur < 0 ? 0 : (cur + step + _tabKeys.Count) % _tabKeys.Count);
+                        SelectCategory(_tabKeys[next]);
+                        evt.StopPropagation();
+                    }
+                    break;
                 case KeyCode.Return:
                 case KeyCode.KeypadEnter:
                     if (_highlightedIndex >= 0 && _highlightedIndex < _filtered.Count)
@@ -381,6 +539,7 @@ namespace ZeroEngine.EditorUI.Toolkit
             _highlightedIndex = (_highlightedIndex + delta + _filtered.Count) % _filtered.Count;
             _listView.RefreshItems();
             _listView.ScrollToItem(_highlightedIndex);
+            UpdateContextDetail();
         }
 
         private void CommitSelection(ZePickerOption option)
