@@ -63,6 +63,96 @@ namespace ZeroEngine.InputSystem.Tests
             Assert.That(changes, Is.EqualTo(2));
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void DirectionAndButtonCanOptIntoAnExchangeInEitherDirection(bool partFirst)
+        {
+            var move = map.AddAction("Move");
+            move.AddCompositeBinding("2DVector(mode=1)").With("Up", "<Keyboard>/w", groups: "Keys");
+            var partId = move.bindings[1].id;
+            var options = new InputRebindOptions { RequireSwapConfirmation = true };
+            InputRebindResult Request() => partFirst
+                ? service.TryRebind(move.id, partId, Space, options)
+                : service.TryRebind(jump.id, Jump, "<Keyboard>/w", options);
+            Assert.That(Request().Status, Is.EqualTo(InputRebindStatus.ConflictRejected));
+            options.AllowDirectionalButtonSwap = true;
+            Assert.That(Request().Status, Is.EqualTo(InputRebindStatus.ConfirmationRequired));
+            options.CanEdit = (a, _) => a != (partFirst ? jump : move);
+            Assert.That(service.ConfirmSwap().Success, Is.False);
+            Assert.That(changes, Is.Zero);
+            options.CanEdit = null;
+            Assert.That(Request().Status, Is.EqualTo(InputRebindStatus.ConfirmationRequired));
+            Assert.That(service.ConfirmSwap().Success, Is.True);
+            Assert.That(move.bindings[1].effectivePath, Is.EqualTo(Space));
+            Assert.That(jump.bindings[0].effectivePath, Is.EqualTo("<Keyboard>/w"));
+            Assert.That(changes, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void ContextualChordsArePreservedOnBothLegsOnlyWhenFiltered()
+        {
+            var chord = map.AddAction("Alternate", InputActionType.Button);
+            chord.AddCompositeBinding("OneModifier").With("Modifier", Space, groups:"Keys").With("Binding", E, groups:"Keys");
+            var policy = new InputRebindOptions { AllowDirectionalButtonSwap = true };
+            Assert.That(service.TryRebind(jump.id, Jump, E, policy).Success, Is.False);
+            policy.IsConflictCandidate = (a, b) => a != chord;
+            Assert.That(service.TryRebind(jump.id, Jump, E, policy).Success, Is.True);
+            Assert.That(chord.bindings[1].effectivePath, Is.EqualTo(Space));
+            Assert.That(chord.bindings[2].effectivePath, Is.EqualTo(E));
+            Assert.That(dash.bindings[0].effectivePath, Is.EqualTo(Space));
+            Assert.That(jump.bindings[0].effectivePath, Is.EqualTo(E));
+            Assert.That(changes, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void DirectionWaitsForRepressAfterTwoUnrelatedControls()
+        {
+            var pad = NativeInput.AddDevice<Gamepad>();
+            try
+            {
+                var move = map.AddAction("Move");
+                move.AddCompositeBinding("2DVector").With("Right","<Gamepad>/dpad/right",groups:"Pad");
+                var results = new List<InputRebindResult>();
+                var options = new InputRebindOptions { AcceptDevice = d => d == pad, DirectionButtonsOnly = true,
+                    RequireSingleButton = true };
+                service.BeginCapture(move.id, move.bindings[1].id, options, results.Add);
+                NativeInput.QueueStateEvent(pad, new GamepadState { leftStick=Vector2.right }.WithButton(GamepadButton.South));
+                NativeInput.Update();
+                Assert.That(results, Is.Empty);
+                NativeInput.QueueStateEvent(pad, new GamepadState());
+                NativeInput.Update();
+                NativeInput.QueueStateEvent(pad, new GamepadState { leftStick=Vector2.right });
+                NativeInput.Update();
+                Assert.That(results.Count, Is.EqualTo(1));
+                Assert.That(results[0].Success, Is.True);
+                Assert.That(move.bindings[1].effectivePath, Is.EqualTo("<Gamepad>/leftStick/right").IgnoreCase);
+            }
+            finally { service.CancelCapture(); NativeInput.RemoveDevice(pad); }
+        }
+
+        [Test]
+        public void SimultaneousButtonsRequireASeparateDeliberatePressWhenRequested()
+        {
+            var keys = NativeInput.AddDevice<Keyboard>();
+            try
+            {
+                var options = new InputRebindOptions { AcceptDevice = d => d == keys, RequireSingleButton = true };
+                var results = new List<InputRebindResult>();
+                service.BeginCapture(jump.id, Jump, options, results.Add);
+                NativeInput.QueueStateEvent(keys, new KeyboardState(Key.Y, Key.G));
+                NativeInput.Update();
+                Assert.That(results, Is.Empty);
+                NativeInput.QueueStateEvent(keys, new KeyboardState());
+                NativeInput.Update();
+                NativeInput.QueueStateEvent(keys, new KeyboardState(Key.G));
+                NativeInput.Update();
+                Assert.That(results.Count, Is.EqualTo(1));
+                Assert.That(results[0].Success, Is.True);
+                Assert.That(jump.bindings[0].effectivePath, Is.EqualTo("<Keyboard>/g").IgnoreCase);
+            }
+            finally { service.CancelCapture(); NativeInput.RemoveDevice(keys); }
+        }
+
         [Test]
         public void MultipleConflictsRejectBeforeEditingAnything()
         {

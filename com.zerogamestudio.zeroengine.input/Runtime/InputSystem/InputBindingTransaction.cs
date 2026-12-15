@@ -9,6 +9,12 @@ namespace ZeroEngine.InputSystem
     {
         public InputBindingConflictPolicy ConflictPolicy { get; set; } = InputBindingConflictPolicy.Swap;
         public Func<InputAction, InputBinding, bool> CanEdit { get; set; }
+        /// <summary>Optional collision filter, applied to both legs of a swap. Exclude only contextual bindings.</summary>
+        public Func<InputAction, InputBinding, bool> IsConflictCandidate { get; set; }
+        /// <summary>Allow a button action and a button-valued 2DVector part to exchange controls.</summary>
+        public bool AllowDirectionalButtonSwap { get; set; }
+        /// <summary>Wait for a single eligible button rather than choosing between simultaneous presses.</summary>
+        public bool RequireSingleButton { get; set; }
         public Func<IReadOnlyList<InputAction>, bool> TrySave { get; set; }
         public Predicate<InputDevice> AcceptDevice { get; set; }
         public IReadOnlyList<string> CancelPaths { get; set; } = new[] { "<Keyboard>/escape", "<Gamepad>/start" };
@@ -97,10 +103,11 @@ namespace ZeroEngine.InputSystem
                     {
                         var binding = candidate.bindings[j];
                         if (binding.id == bindingId || binding.isComposite ||
-                            !GroupsOverlap(binding.groups, target.groups) || !Matches(binding.effectivePath, path, control))
+                            !GroupsOverlap(binding.groups, target.groups) || !Matches(binding.effectivePath, path, control) ||
+                            options?.IsConflictCandidate?.Invoke(candidate, binding) == false)
                             continue;
                         if (policy != InputBindingConflictPolicy.Swap || otherAction != null ||
-                            !CanSwap(target, binding) || string.IsNullOrEmpty(target.effectivePath) ||
+                            !CanExchange(action, index, candidate, j, options) || string.IsNullOrEmpty(target.effectivePath) ||
                             options?.CanEdit?.Invoke(candidate, binding) == false)
                             return Result(InputRebindStatus.ConflictRejected, binding.id);
                         otherAction = candidate;
@@ -124,7 +131,8 @@ namespace ZeroEngine.InputSystem
                     foreach (var binding in candidate.bindings)
                         if (!binding.isComposite && binding.id != bindingId && binding.id != conflictId &&
                             GroupsOverlap(binding.groups, other.groups) &&
-                            Matches(binding.effectivePath, target.effectivePath, null))
+                            Matches(binding.effectivePath, target.effectivePath, null) &&
+                            options?.IsConflictCandidate?.Invoke(candidate, binding) != false)
                             return Result(InputRebindStatus.ConflictRejected, binding.id);
                 }
                 if (confirmed == null && options?.RequireSwapConfirmation == true)
@@ -140,6 +148,25 @@ namespace ZeroEngine.InputSystem
             }
             return Result(Commit(edits, options?.TrySave) ? InputRebindStatus.Applied :
                 InputRebindStatus.PersistenceFailed, conflictId);
+        }
+
+        private static bool CanExchange(InputAction action, int index, InputAction other, int otherIndex,
+            InputRebindOptions options)
+        {
+            var first = action.bindings[index];
+            var second = other.bindings[otherIndex];
+            if (CanSwap(first, second)) return true;
+            if (options?.AllowDirectionalButtonSwap != true || first.isComposite || second.isComposite ||
+                first.isPartOfComposite == second.isPartOfComposite) return false;
+            var partAction = first.isPartOfComposite ? action : other;
+            var button = first.isPartOfComposite ? other : action;
+            if (button.type != InputActionType.Button) return false;
+            int header = first.isPartOfComposite ? index : otherIndex;
+            while (header >= 0 && partAction.bindings[header].isPartOfComposite) --header;
+            if (header < 0 || !partAction.bindings[header].isComposite) return false;
+            var path = partAction.bindings[header].effectivePath;
+            return string.Equals(path, "2DVector", StringComparison.OrdinalIgnoreCase) ||
+                   path?.StartsWith("2DVector(", StringComparison.OrdinalIgnoreCase) == true;
         }
 
         private static bool AllowedPath(string path, InputControl control, InputRebindOptions options)

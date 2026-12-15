@@ -140,9 +140,18 @@ namespace ZeroEngine.InputSystem
                 for (int i = op.candidates.Count - 1; i >= 0; --i)
                 {
                     var control = op.candidates[i];
-                    if (!Accept(control.device) || !MatchesCapturePath(options, control) || options.DirectionButtonsOnly &&
+                    // Keyboard.anyKey and modifier aliases can describe the same physical press.
+                    if (options.RequireSingleButton && control.device is Keyboard keys &&
+                        (control == keys.anyKey || control.synthetic) ||
+                        !Accept(control.device) || !MatchesCapturePath(options, control) || options.DirectionButtonsOnly &&
                         control.parent is StickControl stick && stickValues.TryGetValue(stick, out var sample) &&
                         !IsDominantDirection(stick, control, sample)) op.RemoveCandidate(control);
+                }
+                if (options.RequireSingleButton && op.candidates.Count > 1)
+                {
+                    for (int i = op.candidates.Count - 1; i >= 0; --i)
+                        op.RemoveCandidate(op.candidates[i]);
+                    return;
                 }
                 if (op.candidates.Count > 0) op.Complete();
             }

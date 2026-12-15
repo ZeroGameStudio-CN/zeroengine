@@ -38,6 +38,13 @@ bindings.BeginCapture(actionId, bindingId, policy, showResult);
   `ResolveHint` 按实际组、备用槽和组合键部件解析有效路径。
   旧的按名称存档继续走项目的读取器，切换格式前验证 GUID 映射并保存备份。
 
+### 2.2.1 可选冲突规则
+
+- 需要让普通按钮与 2DVector 方向部件交换时设置 `AllowDirectionalButtonSwap`。默认沿用同类绑定交换。
+- 用 `IsConflictCandidate` 排除有修饰键的组合操作，正反两个交换方向都遵循此条件。
+  受保护的独立按键仍应用 `CanEdit` 禁止交换，不能将其排除在冲突检测外。
+- `RequireSingleButton` 用于需要明确单次按下的捕获。多个合格候选同时出现时等待用户重新按键。
+
 ## 2.1 additions
 
 - `InputBindingService` resolves actions and bindings by GUID, supports
@@ -51,7 +58,7 @@ bindings.BeginCapture(actionId, bindingId, policy, showResult);
 输入管理包。
 
 ## 版本
-- **当前版本** 2.2.0
+- **当前版本** 2.2.1
 - **依赖** ZeroEngine.Core、Unity Input System、JSON Serialize
 
 ## 包含模块
