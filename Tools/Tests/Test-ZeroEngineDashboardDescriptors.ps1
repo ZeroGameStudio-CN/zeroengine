@@ -215,7 +215,7 @@ Assert-Condition (@($menuPaths | Where-Object { $_ -eq 'ZGS/工作台' }).Count 
 
 $editorUiPackage = Get-Content -LiteralPath (Join-Path $RootPath 'com.zerogamestudio.zeroengine.editor-ui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # The Dashboard dependency above is its published minimum, independent of the source package.
-Assert-Condition ($editorUiPackage.version -eq '2.0.0-preview.2') 'editor-ui package version must be 2.0.0-preview.2.'
+Assert-Condition ($editorUiPackage.version -eq '2.0.0-preview.3') 'editor-ui package version must be 2.0.0-preview.3.'
 
 if (-not [string]::IsNullOrWhiteSpace($ProjectManifest)) {
     $manifest = Get-Content -LiteralPath $ProjectManifest -Raw -Encoding UTF8 | ConvertFrom-Json
