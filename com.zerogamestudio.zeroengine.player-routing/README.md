@@ -1,4 +1,4 @@
-# ZeroEngine Player Routing (`com.zerogamestudio.player-routing`)
+# ZeroEngine Player Routing (`com.zerogamestudio.zeroengine.player-routing`)
 
 Zero-dependency pure C# (`noEngineReferences: true`) dual-entry route selection contract for ZeroEngine player services (leaderboards, analytics, feedback/crash ingestion).
 

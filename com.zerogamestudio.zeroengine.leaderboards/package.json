@@ -6,7 +6,7 @@
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
-    "com.zerogamestudio.player-routing": "0.1.0",
+    "com.zerogamestudio.zeroengine.player-routing": "0.1.0",
     "com.unity.modules.unitywebrequest": "1.0.0"
   },
   "keywords": [

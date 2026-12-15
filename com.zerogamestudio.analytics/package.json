@@ -5,7 +5,7 @@
   "description": "ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台",
   "unity": "6000.6",
   "dependencies": {
-    "com.zerogamestudio.player-routing": "0.1.0",
+    "com.zerogamestudio.zeroengine.player-routing": "0.1.0",
     "com.zerogamestudio.zeroengine.editor-ui": "1.5.0",
     "com.unity.modules.imageconversion": "1.0.0",
     "com.unity.modules.unitywebrequest": "1.0.0",
