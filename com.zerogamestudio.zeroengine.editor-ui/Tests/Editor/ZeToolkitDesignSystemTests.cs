@@ -554,6 +554,37 @@ namespace ZeroEngine.EditorUI.Tests.Editor
             }
         }
 
+        [Test]
+        public void TypePickerPopup_FlexStylesPreventListViewFromCrushingHeaderOrFooter()
+        {
+            var options = new System.Collections.Generic.List<ZePickerOption>();
+            for (int i = 0; i < 120; i++)
+            {
+                string cat = (i % 3) switch { 0 => "Trigger", 1 => "Condition", _ => "Effect" };
+                options.Add(new ZePickerOption($"opt-{i}", $"Option {i}", $"Desc {i}", cat, $"kw{i}"));
+            }
+
+            var popup = ZeTypePickerPopup.OpenDropdown(new Rect(100, 100, 420, 24), options, _ => { }, "Search...", 420f, 440f);
+            try
+            {
+                var top = popup.rootVisualElement.Q(className: "ze-picker__top");
+                var list = popup.rootVisualElement.Q<ListView>(className: "ze-picker__list");
+                var footer = popup.rootVisualElement.Q(className: "ze-picker__footer");
+
+                Assert.That(top, Is.Not.Null);
+                Assert.That(list, Is.Not.Null);
+                Assert.That(footer, Is.Not.Null);
+                Assert.That(top.style.flexShrink.value, Is.EqualTo(0f));
+                Assert.That(footer.style.flexShrink.value, Is.EqualTo(0f));
+                Assert.That(list.style.flexGrow.value, Is.EqualTo(1f));
+                Assert.That(list.style.flexBasis.value.value, Is.EqualTo(0f));
+            }
+            finally
+            {
+                popup.Close();
+            }
+        }
+
         private static void AssertContrast(Color foreground, Color background, float minimum, string label)
         {
             float l1 = RelativeLuminance(foreground);
