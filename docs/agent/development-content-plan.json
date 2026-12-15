@@ -855,31 +855,35 @@
     {
       "id": "ze.ui.focus-and-bindings",
       "title": "面板焦点、滚动、设备提示与改键",
-      "stage": "Previewable",
+      "stage": "Ready",
       "targetReleaseId": "",
-      "availability": "DevelopmentOnly",
+      "availability": "Released",
       "responsibleChat": "01a26e03-4a0d-7f21-879e-95bce795a152",
       "chatUrl": "codex://threads/01a26e03-4a0d-7f21-879e-95bce795a152",
       "entrance": "按 docs/ui-focus-and-bindings.md 在 ZE DevHost 验证 UI、Input、Input Hints、Settings 同批预览包。",
       "resourcePath": "com.zerogamestudio.zeroengine.ui/Runtime/UI/Core/UIFocusScope.cs",
       "revision": "面板作用域与虚拟列表、手动滚动接管、玩家输入会话、按键图标和改键事务",
       "candidatePackageVersions": {
-        "ui": "2.8.0",
+        "audio": "2.3.1",
+        "display": "1.0.1",
         "input": "2.2.0",
-        "settings": "1.2.0",
-        "input-hints": "0.3.0"
+        "input-hints": "0.3.0",
+        "localization": "2.1.1",
+        "ui": "2.8.0",
+        "settings": "1.2.0"
       },
-      "nextAction": "签名核验后在消费项目升级，复核与既有输入映射、存档及页面规则的兼容性。",
+      "nextAction": "POB 由项目维护者升级签名归档并复测，不与 ZE 包发布混记。",
       "verificationEvidence": [
         "com.zerogamestudio.zeroengine.ui/Tests/Editor/UIFocusScopeTests.cs",
         "com.zerogamestudio.zeroengine.input/Tests/Runtime/PlayerInputSessionTests.cs",
         "com.zerogamestudio.zeroengine.input-hints/Tests/Editor/InputHintPresenterTests.cs",
         "com.zerogamestudio.zeroengine.settings/Tests/Runtime/RebindPageLifecycleTests.cs",
         "2026-12-15 Unity 6000.6.9f1，独立 DevHost，292 项编辑模式及 6 项运行模式用例通过。",
-        "2026-12-15 POB 独立副本，运行回执 d66bf959f66f4d809cc95ae51d625795，游戏会话退出并恢复，1080p 录像 SHA-256 6331fb4d8566077e0d2dc900318aab687052951ccc5a540f95574ab404a345f8。"
+        "2026-12-15 POB 独立副本，运行回执 d66bf959f66f4d809cc95ae51d625795，游戏会话退出并恢复，1080p 录像 SHA-256 6331fb4d8566077e0d2dc900318aab687052951ccc5a540f95574ab404a345f8。",
+        "2026-12-15，347 项 Unity 测试、34 项包工具测试和 24 项发布工具测试。七份签名归档经 Unity 验证为 Valid，并通过 ZE Registry 的正式发布读回。"
       ],
       "verificationScope": "POB /main cs:20314 的独立录制副本临时接入，Unity 6000.7.0f1 Windows PlayMode。NPC 图鉴 32 次移动、433 张卡牌零预取虚拟列表 22 次移动、两次确认弹窗返回、交换键位与隔离存档重新加载、手柄及键盘提示切换。采用模拟设备和 uGUI 事件，主区尚未采用。",
-      "releaseEvidence": ""
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-6cba1027-718a920b9fe9"
     }
   ]
 }
