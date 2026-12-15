@@ -24,26 +24,35 @@ namespace ZeroEngine.Timing.Tests
             var token = new object();
             float observed = 1f;
 
+            Assert.That(state.IsRecovering, Is.False);
             state.Set(token, 0f, value => observed = value);
+            Assert.That(state.IsRecovering, Is.False);
             state.Clear(token, recoveryDuration: 1f, onChanged: value => observed = value);
+            Assert.That(state.IsRecovering, Is.True);
 
             state.Tick(0.5f);
             Assert.That(state.Scale, Is.EqualTo(0.5f).Within(0.0001f));
             Assert.That(observed, Is.EqualTo(0.5f).Within(0.0001f));
+            Assert.That(state.IsRecovering, Is.True);
 
             state.Tick(0.5f);
             Assert.That(state.Scale, Is.EqualTo(1f).Within(0.0001f));
+            Assert.That(state.IsRecovering, Is.False);
         }
 
         [Test]
         public void Reset_ClearsModifiersAndScale()
         {
             var state = new TimeScaleModifierState();
-            state.Set(new object(), 0.2f, null);
+            var token = new object();
+            state.Set(token, 0.2f, null);
+            state.Clear(token, recoveryDuration: 1f, onChanged: null);
+            Assert.That(state.IsRecovering, Is.True);
 
             state.Reset();
 
             Assert.That(state.Scale, Is.EqualTo(1f).Within(0.0001f));
+            Assert.That(state.IsRecovering, Is.False);
         }
     }
 }

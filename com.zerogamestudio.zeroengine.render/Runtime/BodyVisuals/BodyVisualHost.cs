@@ -109,11 +109,44 @@ namespace ZeroEngine.Render
         internal BodyVisibleBounds OwnedVisibleBounds => visibleBounds;
         private bool IsAlive => !disposed && origin && origin.gameObject.activeInHierarchy;
         private bool clearing;
+        private int advanceDepth;
+        private bool renderPendingWhileAdvancing;
         private bool statusVisualsEnabled;
         private readonly List<Lease> active = new();
         private readonly Dictionary<BodyVisualKind, Group> groups = new();
+        private readonly Dictionary<(bool includeWeapons, bool isBodyMask), BodyVisual.SharedSilhouette> sharedSilhouettes = new(4);
+        private IRenderPoseSource sharedSourceBodyOnly;
+        private IRenderPoseSource sharedSourceWithWeapons;
+        private readonly RenderPoseSnapshot sharedSnapshotBodyOnly = new();
+        private readonly RenderPoseSnapshot sharedSnapshotWithWeapons = new();
         public int ActiveCount => active.Count;
         public int RenderedCount => groups.Count;
+
+        private BodyVisual.SharedSilhouette ResolveSharedSilhouette(BodyVisualSettings settings, Shader shader)
+        {
+            if ((int)settings.Kind < (int)BodyVisualKind.Frozen) return null;
+            bool isBodyMask = shader != resources.Body;
+            var key = (settings.IncludeWeapons, isBodyMask);
+            if (!sharedSilhouettes.TryGetValue(key, out var shared))
+            {
+                shared = new BodyVisual.SharedSilhouette();
+                sharedSilhouettes[key] = shared;
+            }
+            return shared;
+        }
+
+        private void BeginSharedSilhouettesFrame()
+        {
+            foreach (var shared in sharedSilhouettes.Values)
+                shared.BeginFrame();
+        }
+
+        private void DisposeSharedSilhouettes()
+        {
+            foreach (var shared in sharedSilhouettes.Values)
+                shared.Dispose();
+            sharedSilhouettes.Clear();
+        }
 
         private sealed class Group
         {
@@ -215,22 +248,48 @@ namespace ZeroEngine.Render
         public void Advance()
         {
             if (!IsAlive || !body()) { Clear(); return; }
-            for (int i = active.Count - 1; i >= 0; i--)
+            advanceDepth++;
+            bool threw = true;
+            try
             {
-                if (i >= active.Count) continue;
-                var lease = active[i];
-                float elapsed = Mathf.Max(0f, lease.Clock() - lease.StartedAt);
-                bool singlePulseEnded = lease.Settings.Kind == BodyVisualKind.ShadowPulse && !lease.Settings.Repeat && elapsed >= lease.Settings.PulseDuration;
-                if (singlePulseEnded || lease.Duration > 0f && elapsed >= lease.Duration) lease.Dispose();
+                for (int i = active.Count - 1; i >= 0; i--)
+                {
+                    if (i >= active.Count) continue;
+                    var lease = active[i];
+                    float elapsed = Mathf.Max(0f, lease.Clock() - lease.StartedAt);
+                    bool singlePulseEnded = lease.Settings.Kind == BodyVisualKind.ShadowPulse && !lease.Settings.Repeat && elapsed >= lease.Settings.PulseDuration;
+                    if (singlePulseEnded || lease.Duration > 0f && elapsed >= lease.Duration) lease.Dispose();
+                }
+                threw = false;
             }
-            Render();
+            finally
+            {
+                advanceDepth--;
+                if (advanceDepth == 0)
+                {
+                    bool pending = renderPendingWhileAdvancing;
+                    renderPendingWhileAdvancing = false;
+                    if (!threw)
+                    {
+                        Render();
+                    }
+                    else if (pending && !clearing && IsAlive)
+                    {
+                        try { Render(); } catch { /* Preserve original exception from lease.Clock/Dispose. */ }
+                    }
+                }
+            }
         }
 
         private void Remove(Lease lease)
         {
             if (!active.Remove(lease)) return;
             if (!clearing && !Refresh(lease.Settings.Kind)) ClearKind(lease.Settings.Kind);
-            if (!clearing) Render();
+            if (!clearing)
+            {
+                if (advanceDepth > 0) renderPendingWhileAdvancing = true;
+                else Render();
+            }
         }
 
         private bool Refresh(BodyVisualKind kind, bool restartPulse = false)
@@ -275,7 +334,9 @@ namespace ZeroEngine.Render
             float start = now - elapsed;
             if (group == null || restartPulse || group.Shader != selected.Shader || !SameAppearance(group.Settings, merged))
             {
-                var visual = new BodyVisual(origin, sourceFactory(merged.IncludeWeapons), selected.Shader, merged, resources: resources);
+                var sharedSilhouette = ResolveSharedSilhouette(merged, selected.Shader);
+                var visual = new BodyVisual(origin, sourceFactory(merged.IncludeWeapons), selected.Shader, merged,
+                    merged.AppearanceTemplate, resources, sharedSilhouette);
                 visual.SetDepthOffset(depthOffset);
                 if (!visual.Update(elapsed, body()))
                 {
@@ -322,8 +383,11 @@ namespace ZeroEngine.Render
 
         private void Render()
         {
-            if (!IsAlive || !body()) { Clear(); return; }
+            if (!IsAlive) { Clear(); return; }
+            var hostBody = body();
+            if (!hostBody) { Clear(); return; }
             boundsCache.BeginPass();
+            BeginSharedSilhouettesFrame();
             if (statusVisualsEnabled != statusEffectsVisible)
             {
                 statusVisualsEnabled = statusEffectsVisible;
@@ -340,11 +404,43 @@ namespace ZeroEngine.Render
                 }
             }
             int speckGroups = 0;
+            bool needsBodyOnlyPose = false;
+            bool needsWeaponsPose = false;
             foreach (var pair in groups)
             {
-                AdvancePresence(pair.Value);
-                if (pair.Value.Settings.HasSmallParticles) speckGroups++;
+                var g = pair.Value;
+                AdvancePresence(g);
+                if (g.Settings.HasSmallParticles) speckGroups++;
+                if (g.Settings.Kind != BodyVisualKind.ShadowPulse)
+                {
+                    if (g.Settings.IncludeWeapons) needsWeaponsPose = true;
+                    else needsBodyOnlyPose = true;
+                }
             }
+
+            var frameCtx = BodyVisual.EntityFrameContext.Capture(origin, hostBody, boundsCache.Enabled ? boundsCache : null);
+            bool bodyOnlyCaptured = false;
+            bool weaponsCaptured = false;
+            if (frameCtx.BodyVisible)
+            {
+                if (needsBodyOnlyPose)
+                {
+                    foreach (var g in groups.Values)
+                        if (g.Settings.Kind != BodyVisualKind.ShadowPulse && !g.Settings.IncludeWeapons)
+                            g.Visual.UnbindBorrowedMeshes();
+                    sharedSourceBodyOnly ??= sourceFactory(false);
+                    bodyOnlyCaptured = sharedSourceBodyOnly != null && sharedSourceBodyOnly.TryCapture(sharedSnapshotBodyOnly, origin);
+                }
+                if (needsWeaponsPose)
+                {
+                    foreach (var g in groups.Values)
+                        if (g.Settings.Kind != BodyVisualKind.ShadowPulse && g.Settings.IncludeWeapons)
+                            g.Visual.UnbindBorrowedMeshes();
+                    sharedSourceWithWeapons ??= sourceFactory(true);
+                    weaponsCaptured = sharedSourceWithWeapons != null && sharedSourceWithWeapons.TryCapture(sharedSnapshotWithWeapons, origin);
+                }
+            }
+
             // Frost and solid ice share the coat; spatial accents keep their identity at any stack count.
             float ice = groups.TryGetValue(BodyVisualKind.FrozenSolid, out var solid) ? Mathf.SmoothStep(0f, 1f, solid.Presence) : 0f;
             bool hasIce = groups.ContainsKey(BodyVisualKind.Frozen) || solid != null;
@@ -365,8 +461,14 @@ namespace ZeroEngine.Render
                 group.Visual.SetComposition(opacity,
                     groups.Count > 1 && !pulse ? SurfaceOrder(kind) * 4 : 0,
                     speckGroups > 0 ? SmallParticleBudget / speckGroups : SmallParticleBudget);
-                if (!group.Visual.Update(Mathf.Max(0f, group.Clock() - group.StartedAt), body(),
-                    boundsCache.Enabled ? boundsCache : null)) ClearKind(kind);
+                RenderPoseSnapshot sharedSnap = null;
+                bool sharedOk = true;
+                if (!pulse)
+                {
+                    sharedSnap = group.Settings.IncludeWeapons ? sharedSnapshotWithWeapons : sharedSnapshotBodyOnly;
+                    sharedOk = group.Settings.IncludeWeapons ? weaponsCaptured : bodyOnlyCaptured;
+                }
+                if (!group.Visual.Update(Mathf.Max(0f, group.Clock() - group.StartedAt), in frameCtx, sharedSnap, sharedOk)) ClearKind(kind);
                 else if (group.Retiring && group.Presence <= 0f && !group.Visual.HasSmallParticles)
                 {
                     groups.Remove(kind);
@@ -389,11 +491,15 @@ namespace ZeroEngine.Render
             if (needed && resources.MaskReduction && resources.MaskReduction.isSupported)
             {
                 visibleBounds ??= new BodyVisibleBounds(origin, resources.MaskReduction);
-                visibleBounds.Advance();
+                visibleBounds.BeginDirectPass();
+                foreach (var group in groups.Values)
+                    visibleBounds.ApplyToVisual(group.Visual);
+                visibleBounds.EndDirectPass();
             }
             else if (visibleBounds != null && visibleBounds.HasTextures)
             {
-                visibleBounds.Advance();
+                visibleBounds.BeginDirectPass();
+                visibleBounds.EndDirectPass();
             }
         }
 
@@ -575,7 +681,13 @@ namespace ZeroEngine.Render
                 bleedWorldDrops?.Clear();
                 lastBleedClock = -1f;
             }
-            finally { clearing = false; }
+            finally
+            {
+                clearing = false;
+                DisposeSharedSilhouettes();
+                sharedSnapshotBodyOnly.Clear();
+                sharedSnapshotWithWeapons.Clear();
+            }
         }
 
         private static bool IncludesStatus(BodyVisualKind kind) => kind == BodyVisualKind.Frozen ||
@@ -586,6 +698,11 @@ namespace ZeroEngine.Render
         {
             if (disposed) return;
             Clear();
+            DisposeSharedSilhouettes();
+            sharedSnapshotBodyOnly.Dispose();
+            sharedSnapshotWithWeapons.Dispose();
+            sharedSourceBodyOnly = null;
+            sharedSourceWithWeapons = null;
             visibleBounds?.Dispose();
             visibleBounds = null;
             bleedWorldDrops?.Dispose();

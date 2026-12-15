@@ -18,12 +18,14 @@ namespace ZeroEngine.Render
         private uint pass;
         private bool disposed;
 
-        private sealed class Layout
+        internal sealed class Layout
         {
             public readonly RenderTexture Mask;
             public readonly RenderTexture Extent;
             public uint Seen;
+            public uint RenderedPass;
             public bool Rendered;
+            public bool QueuedForCurrentFrame;
 
             public Layout(RenderTexture mask)
             {
@@ -67,6 +69,58 @@ namespace ZeroEngine.Render
 
         public static bool UsesVisibleBounds(Material material) => material && material.HasProperty(Extent);
 
+        internal void BeginDirectPass()
+        {
+            if (disposed || !origin) return;
+            ++pass;
+        }
+
+        internal void ApplyToVisual(BodyVisual visual)
+        {
+            if (disposed || !origin || visual == null) return;
+            var mask = visual.SilhouetteTexture;
+            if (!mask || !mask.IsCreated()) return;
+            bool dirty = visual.SilhouetteDirtyThisFrame;
+            ApplyToMaterial(visual.SurfaceMaterial, mask, dirty);
+            ApplyToMaterial(visual.AtmosphereMaterial, mask, dirty);
+        }
+
+        private void ApplyToMaterial(Material material, RenderTexture mask, bool maskDirty)
+        {
+            if (!UsesVisibleBounds(material)) return;
+            var layout = ForMask(mask);
+            if (layout.Seen != pass || (maskDirty && layout.RenderedPass != pass && !layout.QueuedForCurrentFrame))
+            {
+                layout.Seen = pass;
+                bool hasValidExtent = layout.Rendered && layout.Extent && layout.Extent.IsCreated();
+                if (BodyVisualBatchRenderer.IsMaskQueued(mask))
+                {
+                    if (IsSupported && layout.Extent && (layout.Extent.IsCreated() || layout.Extent.Create()))
+                    {
+                        BodyVisualBatchRenderer.EnqueueBoundsReduce(mask, layout.Extent, reducer, layout, pass);
+                    }
+                    else
+                    {
+                        layout.QueuedForCurrentFrame = false;
+                        layout.Rendered = false;
+                    }
+                }
+                else if (maskDirty || !hasValidExtent)
+                {
+                    layout.QueuedForCurrentFrame = false;
+                    layout.Rendered = Render(mask, layout.Extent, reducer);
+                    if (layout.Rendered) layout.RenderedPass = pass;
+                }
+            }
+            material.SetTexture(Extent, (layout.Rendered || layout.QueuedForCurrentFrame) ? layout.Extent : Texture2D.blackTexture);
+        }
+
+        internal void EndDirectPass()
+        {
+            if (disposed || !origin) return;
+            PruneUnseenLayouts();
+        }
+
         public void Advance()
         {
             if (disposed || !origin) return;
@@ -84,11 +138,33 @@ namespace ZeroEngine.Render
                 if (layout.Seen != pass)
                 {
                     layout.Seen = pass;
-                    layout.Rendered = Render(mask, layout.Extent, reducer);
+                    if (BodyVisualBatchRenderer.IsMaskQueued(mask))
+                    {
+                        if (IsSupported && layout.Extent && (layout.Extent.IsCreated() || layout.Extent.Create()))
+                        {
+                            BodyVisualBatchRenderer.EnqueueBoundsReduce(mask, layout.Extent, reducer, layout, pass);
+                        }
+                        else
+                        {
+                            layout.QueuedForCurrentFrame = false;
+                            layout.Rendered = false;
+                        }
+                    }
+                    else
+                    {
+                        layout.QueuedForCurrentFrame = false;
+                        layout.Rendered = Render(mask, layout.Extent, reducer);
+                        if (layout.Rendered) layout.RenderedPass = pass;
+                    }
                 }
-                material.SetTexture(Extent, layout.Rendered ? layout.Extent : Texture2D.blackTexture);
+                material.SetTexture(Extent, (layout.Rendered || layout.QueuedForCurrentFrame) ? layout.Extent : Texture2D.blackTexture);
             }
 
+            PruneUnseenLayouts();
+        }
+
+        private void PruneUnseenLayouts()
+        {
             for (int i = layouts.Count - 1; i >= 0; --i)
             {
                 if (layouts[i].Seen == pass) continue;
@@ -154,6 +230,7 @@ namespace ZeroEngine.Render
         private static void DestroyTexture(RenderTexture texture)
         {
             if (!texture) return;
+            BodyVisualBatchRenderer.Invalidate(texture);
             texture.Release();
             BodyVisual.DestroyOwned(texture);
         }

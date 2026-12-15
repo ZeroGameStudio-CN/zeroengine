@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -16,6 +17,114 @@ namespace ZeroEngine.Render
         private static readonly int WorldToBody = Shader.PropertyToID("_BodyWorldToLocal");
         private static readonly int Presence = Shader.PropertyToID("_BodyPresence");
         private static readonly int Retiring = Shader.PropertyToID("_BodyRetiring");
+        private static readonly int ModeId = Shader.PropertyToID("_Mode");
+        private static readonly int TintId = Shader.PropertyToID("_Tint");
+        private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
+        private static readonly int PatternScaleId = Shader.PropertyToID("_PatternScale");
+        private static readonly int MotionSpeedId = Shader.PropertyToID("_MotionSpeed");
+        private static readonly int BodyMaskId = Shader.PropertyToID("_BodyMask");
+        private static readonly int BodyLayerId = Shader.PropertyToID("_BodyLayer");
+        private static readonly int BodySurfaceId = Shader.PropertyToID("_BodySurface");
+        private static readonly int BodySourceTexelSizeId = Shader.PropertyToID("_BodySourceTexelSize");
+        private static readonly int BodySourceUVRectId = Shader.PropertyToID("_BodySourceUVRect");
+        private static readonly int EffectPaddingId = Shader.PropertyToID("_EffectPadding");
+        private static readonly int WorldDropsActiveId = Shader.PropertyToID("_WorldDropsActive");
+        private static readonly int UseLocalizedFireId = Shader.PropertyToID("_UseLocalizedFire");
+        private static readonly int UseParticlesId = Shader.PropertyToID("_UseParticles");
+        private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+        private static readonly int FlipId = Shader.PropertyToID("_Flip");
+        private static readonly int RendererColorId = Shader.PropertyToID("_RendererColor");
+
+        private readonly struct SpriteGeometryEntry
+        {
+            public readonly Vector4 UvRect;
+            public readonly Mesh Mesh;
+
+            public SpriteGeometryEntry(Vector4 uvRect, Mesh mesh)
+            {
+                UvRect = uvRect;
+                Mesh = mesh;
+            }
+        }
+
+        private sealed class SpriteReferenceComparer : IEqualityComparer<Sprite>
+        {
+            public static readonly SpriteReferenceComparer Instance = new();
+            public bool Equals(Sprite x, Sprite y) => ReferenceEquals(x, y);
+            public int GetHashCode(Sprite obj) => obj is null ? 0 : RuntimeHelpers.GetHashCode(obj);
+        }
+
+        private static readonly Dictionary<Sprite, SpriteGeometryEntry> SpriteGeometryCache =
+            new(128, SpriteReferenceComparer.Instance);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetSpriteGeometryCache()
+        {
+            foreach (var entry in SpriteGeometryCache.Values)
+                DestroyOwned(entry.Mesh);
+            SpriteGeometryCache.Clear();
+        }
+
+        internal sealed class SharedSilhouette : IDisposable
+        {
+            public readonly RenderTexture Texture;
+            public readonly CommandBuffer Commands;
+            public bool RenderedThisFrame;
+            public bool DirtyThisFrame;
+            public bool HasValidRender;
+            public ulong LastSignature;
+            public int LastRenderFrame;
+            public int PendingToken;
+            public ulong PendingSignature;
+            public int PendingFrame;
+            private bool disposed;
+
+            public SharedSilhouette()
+            {
+                Texture = new RenderTexture(256, 256, 0, RenderTextureFormat.ARGB32)
+                {
+                    name = "BodyVisualSilhouette",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                Texture.Create();
+                Commands = new CommandBuffer { name = "BodyVisualSilhouette" };
+            }
+
+            public void BeginFrame()
+            {
+                RenderedThisFrame = false;
+                DirtyThisFrame = false;
+            }
+
+            public void CommitDeferredRender(int token, ulong signature, int frame)
+            {
+                if (PendingToken != token) return;
+                PendingToken = 0;
+                HasValidRender = true;
+                LastSignature = signature;
+                LastRenderFrame = frame;
+            }
+
+            public void CancelDeferredRender(int token)
+            {
+                if (PendingToken != token) return;
+                PendingToken = 0;
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                PendingToken = 0;
+                BodyVisualBatchRenderer.Invalidate(Texture);
+                Commands?.Dispose();
+                if (Texture) Texture.Release();
+                DestroyOwned(Texture);
+            }
+        }
+
         private readonly Transform origin;
         private readonly IRenderPoseSource source;
         private readonly BodyVisualSettings settings;
@@ -24,9 +133,121 @@ namespace ZeroEngine.Render
         private readonly Material material;
         private readonly RenderPoseSnapshot snapshot = new();
         private readonly RenderPoseRenderer view;
+        private readonly SharedSilhouette sharedSilhouette;
         private readonly RenderTexture silhouette;
         private readonly CommandBuffer maskCommands;
-        private readonly List<Renderer> maskRenderers = new();
+        private readonly bool ownsSilhouette;
+        private readonly bool hasPresenceProperty;
+        private readonly bool hasRetiringProperty;
+        private readonly bool hasBodySurfaceProperty;
+        private readonly bool cachedSurfaceLook;
+        private readonly bool hasBodySourceTexelSizeProperty;
+        private readonly bool hasBodySourceUVRectProperty;
+        private readonly bool hasEffectPaddingProperty;
+        private readonly Vector4 cachedEffectPadding;
+        private readonly bool atmHasPresenceProperty;
+        private readonly bool atmHasRetiringProperty;
+
+        internal readonly struct EntityFrameContext
+        {
+            public readonly Renderer Body;
+            public readonly bool BodyVisible;
+            public readonly int BodyLayer;
+            public readonly int BodySortingLayerId;
+            public readonly int BodySortingOrder;
+            public readonly bool PlaneAlignedWithOrigin;
+            public readonly Matrix4x4 WorldToPlane;
+            public readonly Matrix4x4 PlaneToWorld;
+            public readonly Quaternion PlaneWorldRot;
+            public readonly Vector3 PlaneRight;
+            public readonly Vector3 PlaneUp;
+            public readonly Vector3 PlaneForward;
+            public readonly Vector3 Size;
+            public readonly Vector3 PivotInPlane;
+            public readonly Vector3 PulsePivot;
+            public readonly Vector4 Bounds;
+
+            private EntityFrameContext(
+                Renderer body, bool bodyVisible, int bodyLayer, int bodySortingLayerId, int bodySortingOrder,
+                bool planeAlignedWithOrigin, Matrix4x4 worldToPlane, Matrix4x4 planeToWorld, Quaternion planeWorldRot,
+                Vector3 planeRight, Vector3 planeUp, Vector3 planeForward,
+                Vector3 size, Vector3 pivotInPlane, Vector3 pulsePivot, Vector4 bounds)
+            {
+                Body = body;
+                BodyVisible = bodyVisible;
+                BodyLayer = bodyLayer;
+                BodySortingLayerId = bodySortingLayerId;
+                BodySortingOrder = bodySortingOrder;
+                PlaneAlignedWithOrigin = planeAlignedWithOrigin;
+                WorldToPlane = worldToPlane;
+                PlaneToWorld = planeToWorld;
+                PlaneWorldRot = planeWorldRot;
+                PlaneRight = planeRight;
+                PlaneUp = planeUp;
+                PlaneForward = planeForward;
+                Size = size;
+                PivotInPlane = pivotInPlane;
+                PulsePivot = pulsePivot;
+                Bounds = bounds;
+            }
+
+            public static EntityFrameContext Capture(Transform origin, Renderer body, BodyVisualBoundsCache boundsCache)
+            {
+                bool visible = body && body.enabled && body.gameObject.activeInHierarchy;
+                if (!visible)
+                    return new EntityFrameContext(body, false, 0, 0, 0, true, Matrix4x4.identity, Matrix4x4.identity,
+                        Quaternion.identity, Vector3.right, Vector3.up, Vector3.forward, Vector3.one, Vector3.zero, Vector3.zero, Vector4.zero);
+
+                var bodyTr = body.transform;
+                Vector3 bodyForward = bodyTr.forward;
+                Vector3 bodyUp = bodyTr.up;
+                Vector3 originForward = origin.forward;
+                bool planeAligned = Mathf.Abs(Vector3.Dot(originForward.normalized, bodyForward.normalized)) > 0.9999f;
+                Matrix4x4 worldToPlane, planeToWorld;
+                Quaternion planeWorldRot;
+                Vector3 planeRight, planeUp, planeForward;
+                if (planeAligned)
+                {
+                    worldToPlane = origin.worldToLocalMatrix;
+                    planeToWorld = origin.localToWorldMatrix;
+                    planeWorldRot = origin.rotation;
+                    planeForward = originForward.sqrMagnitude > 1e-6f ? originForward.normalized : Vector3.forward;
+                    planeUp = origin.up.sqrMagnitude > 1e-6f ? origin.up.normalized : Vector3.up;
+                    planeRight = Vector3.Cross(planeUp, planeForward);
+                    planeRight = planeRight.sqrMagnitude > 1e-6f ? planeRight.normalized : Vector3.right;
+                }
+                else
+                {
+                    planeForward = bodyForward.sqrMagnitude > 1e-6f ? bodyForward.normalized : Vector3.forward;
+                    planeUp = bodyUp.sqrMagnitude > 1e-6f ? bodyUp.normalized : Vector3.up;
+                    planeRight = Vector3.Cross(planeUp, planeForward);
+                    if (planeRight.sqrMagnitude <= 1e-6f) planeRight = Vector3.right;
+                    else planeRight.Normalize();
+                    planeUp = Vector3.Cross(planeForward, planeRight).normalized;
+                    planeWorldRot = Quaternion.LookRotation(planeForward, planeUp);
+                    planeToWorld = Matrix4x4.TRS(origin.position, planeWorldRot, Vector3.one);
+                    worldToPlane = planeToWorld.inverse;
+                }
+
+                Vector3 worldCenter = boundsCache != null ? boundsCache.GetCenter(body) : body.bounds.center;
+                Vector3 pulsePivot = origin.InverseTransformPoint(worldCenter);
+                var localBounds = body.localBounds;
+                var toPlane = worldToPlane * body.localToWorldMatrix;
+                var x = toPlane.MultiplyVector(Vector3.right * localBounds.extents.x);
+                var y = toPlane.MultiplyVector(Vector3.up * localBounds.extents.y);
+                var z = toPlane.MultiplyVector(Vector3.forward * localBounds.extents.z);
+                var size = new Vector3(
+                    Mathf.Max((Mathf.Abs(x.x) + Mathf.Abs(y.x) + Mathf.Abs(z.x)) * 2f, 0.001f),
+                    Mathf.Max((Mathf.Abs(x.y) + Mathf.Abs(y.y) + Mathf.Abs(z.y)) * 2f, 0.001f), 1f);
+                Vector3 pivotInPlane = planeAligned ? pulsePivot : worldToPlane.MultiplyPoint3x4(worldCenter);
+                var bounds = new Vector4(pivotInPlane.x, pivotInPlane.y, 1f / size.x, 1f / size.y);
+
+                return new EntityFrameContext(
+                    body, true, body.gameObject.layer, body.sortingLayerID, body.sortingOrder,
+                    planeAligned, worldToPlane, planeToWorld, planeWorldRot,
+                    planeRight, planeUp, planeForward, size, pivotInPlane, pulsePivot, bounds);
+            }
+        }
         private readonly GameObject atmosphere;
         private readonly Mesh atmosphereMesh;
         private readonly MeshRenderer atmosphereRenderer;
@@ -46,15 +267,43 @@ namespace ZeroEngine.Render
         private float depthOffset;
         private Vector3 lastPlaneRight = Vector3.right;
         private Vector3 lastPlaneForward = Vector3.forward;
+        private bool hasAppliedPalette;
+        private VisualPalette appliedPalette;
+        private bool ownSilhouetteHasValidRender;
+        private ulong ownSilhouetteSignature;
+        private int ownSilhouetteRenderFrame;
+        private int ownPendingToken;
+        private ulong ownPendingSignature;
+        private int ownPendingFrame;
+
+        internal void CommitDeferredRender(int token, ulong signature, int frame)
+        {
+            if (ownPendingToken != token) return;
+            ownPendingToken = 0;
+            ownSilhouetteHasValidRender = true;
+            ownSilhouetteSignature = signature;
+            ownSilhouetteRenderFrame = frame;
+        }
+
+        internal void CancelDeferredRender(int token)
+        {
+            if (ownPendingToken != token) return;
+            ownPendingToken = 0;
+        }
+        private bool ownSilhouetteDirtyThisFrame;
         public bool HasSmallParticles => specks != null && specks.HasParticles;
         internal Material SurfaceMaterial => material;
         internal Material AtmosphereMaterial => atmosphereMaterial;
         internal Renderer AtmosphereRenderer => atmosphereRenderer;
+        internal RenderTexture SilhouetteTexture => silhouette;
+        internal bool SilhouetteDirtyThisFrame => sharedSilhouette != null ? sharedSilhouette.DirtyThisFrame : ownSilhouetteDirtyThisFrame;
+        internal void UnbindBorrowedMeshes() => view?.UnbindBorrowedMeshes();
         internal Vector3 PresentationRight => lastPlaneRight;
         internal Vector3 PresentationForward => lastPlaneForward;
         private readonly List<Vector2> sourceUvs = new();
         private readonly List<int> sourceIndices = new();
         private readonly MaterialPropertyBlock sourceTextureProperties = new();
+        private readonly MaterialPropertyBlock maskDrawProperties = new();
 
         public BodyVisual(Transform origin, IRenderPoseSource source, Shader shader, BodyVisualSettings settings, BodyVisualResources resources = default)
             : this(origin, source, settings != null && settings.AppearanceTemplate ? settings.AppearanceTemplate.shader : shader,
@@ -63,6 +312,10 @@ namespace ZeroEngine.Render
         /// <summary>Optional authored look for explicit previews/callers; the template is cloned and never changed.</summary>
         public BodyVisual(Transform origin, IRenderPoseSource source, Shader shader, BodyVisualSettings settings,
             Material appearanceTemplate, BodyVisualResources resources = default)
+            : this(origin, source, shader, settings, appearanceTemplate, resources, null) { }
+
+        internal BodyVisual(Transform origin, IRenderPoseSource source, Shader shader, BodyVisualSettings settings,
+            Material appearanceTemplate, BodyVisualResources resources, SharedSilhouette sharedSilhouette)
         {
             if (!origin) throw new ArgumentNullException(nameof(origin));
             if (source == null) throw new ArgumentNullException(nameof(source));
@@ -73,14 +326,39 @@ namespace ZeroEngine.Render
             this.origin = origin;
             this.source = source;
             this.settings = settings.Copy();
+            this.sharedSilhouette = sharedSilhouette;
             material = appearanceTemplate ? new Material(appearanceTemplate) : new Material(shader);
             material.name = "BodyVisualRuntime";
             material.hideFlags = HideFlags.HideAndDontSave;
-            material.SetFloat("_Mode", (int)settings.Kind);
-            material.SetColor("_Tint", settings.Color);
-            material.SetFloat("_Intensity", settings.Intensity);
-            material.SetFloat("_PatternScale", settings.PatternScale);
-            material.SetFloat("_MotionSpeed", settings.MotionSpeed);
+            material.SetFloat(ModeId, (int)settings.Kind);
+            material.SetColor(TintId, settings.Color);
+            material.SetFloat(IntensityId, settings.Intensity);
+            material.SetFloat(PatternScaleId, settings.PatternScale);
+            material.SetFloat(MotionSpeedId, settings.MotionSpeed);
+            hasPresenceProperty = material.HasProperty(Presence);
+            hasRetiringProperty = material.HasProperty(Retiring);
+            hasBodySurfaceProperty = material.HasProperty(BodySurfaceId);
+            cachedSurfaceLook = hasBodySurfaceProperty && material.GetFloat(BodySurfaceId) > 0.5f;
+            hasBodySourceTexelSizeProperty = material.HasProperty(BodySourceTexelSizeId);
+            hasBodySourceUVRectProperty = material.HasProperty(BodySourceUVRectId);
+            hasEffectPaddingProperty = material.HasProperty(EffectPaddingId);
+            var pad = hasEffectPaddingProperty ? material.GetVector(EffectPaddingId) : new Vector4(3, 10, 3, 0);
+            if (cachedSurfaceLook)
+            {
+                var required = settings.Kind switch
+                {
+                    BodyVisualKind.Burning => new Vector4(4, 9, 2, 0),
+                    BodyVisualKind.Poisoned => new Vector4(11, 6, 6, 0),
+                    BodyVisualKind.Electrified => new Vector4(3, 3, 2, 0),
+                    BodyVisualKind.Bleeding => new Vector4(2, 1, 3, 0),
+                    BodyVisualKind.Weakened => new Vector4(2, 24, 1, 0),
+                    BodyVisualKind.Resonating => new Vector4(24, 1, 8, 0),
+                    BodyVisualKind.FrozenSolid => new Vector4(3, 3, 3, 0),
+                    _ => Vector4.zero
+                };
+                pad = Vector4.Max(pad, required);
+            }
+            cachedEffectPadding = new Vector4(Mathf.Clamp(pad.x, 0, 32), Mathf.Clamp(pad.y, 0, 48), Mathf.Clamp(pad.z, 0, 32), 0);
             root = new GameObject("BodyVisual_" + settings.Kind) { hideFlags = HideFlags.DontSave };
             root.transform.SetParent(origin, false);
             style = root.AddComponent<SpriteRenderer>();
@@ -90,16 +368,28 @@ namespace ZeroEngine.Render
             if ((int)settings.Kind >= (int)BodyVisualKind.Frozen)
             {
                 // Union the actual posed layers on the GPU; no texture readability/import changes.
-                silhouette = new RenderTexture(256, 256, 0, RenderTextureFormat.ARGB32)
+                if (sharedSilhouette != null)
                 {
-                    name = "BodyVisualSilhouette", hideFlags = HideFlags.HideAndDontSave,
-                    filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
-                };
-                silhouette.Create();
-                material.SetTexture("_BodyMask", silhouette);
-                maskCommands = new CommandBuffer { name = "BodyVisualSilhouette" };
+                    silhouette = sharedSilhouette.Texture;
+                    maskCommands = sharedSilhouette.Commands;
+                    ownsSilhouette = false;
+                }
+                else
+                {
+                    silhouette = new RenderTexture(256, 256, 0, RenderTextureFormat.ARGB32)
+                    {
+                        name = "BodyVisualSilhouette", hideFlags = HideFlags.HideAndDontSave,
+                        filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+                    };
+                    silhouette.Create();
+                    maskCommands = new CommandBuffer { name = "BodyVisualSilhouette" };
+                    ownsSilhouette = true;
+                }
+                material.SetTexture(BodyMaskId, silhouette);
                 atmosphereMaterial = new Material(material) { name = "BodyVisualAtmosphere", hideFlags = HideFlags.HideAndDontSave };
-                atmosphereMaterial.SetFloat("_BodyLayer", 1f);
+                atmosphereMaterial.SetFloat(BodyLayerId, 1f);
+                atmHasPresenceProperty = atmosphereMaterial.HasProperty(Presence);
+                atmHasRetiringProperty = atmosphereMaterial.HasProperty(Retiring);
                 atmosphere = new GameObject("BodyVisualAtmosphere") { hideFlags = HideFlags.DontSave };
                 atmosphere.transform.SetParent(origin, false);
                 atmosphereMesh = new Mesh { name = "BodyVisualAtmosphere", hideFlags = HideFlags.HideAndDontSave };
@@ -119,26 +409,30 @@ namespace ZeroEngine.Render
                 atmosphereRenderer.receiveShadows = false;
                 atmosphereRenderer.enabled = false;
                 if (settings.HasSmallParticles &&
-                    !(settings.Kind == BodyVisualKind.Bleeding && material.HasProperty("_WorldDropsActive")) &&
+                    !(settings.Kind == BodyVisualKind.Bleeding && material.HasProperty(WorldDropsActiveId)) &&
                     SystemInfo.supportsAsyncGPUReadback)
                 {
                     var specksShader = resources.Specks;
                     if (specksShader && specksShader.isSupported) specks = new BodyStatusSpecks(origin, specksShader, settings);
                 }
-                if (settings.Kind == BodyVisualKind.Burning && material.HasProperty("_UseLocalizedFire") &&
-                    material.GetFloat("_UseLocalizedFire") > 0.5f)
+                if (settings.Kind == BodyVisualKind.Burning && material.HasProperty(UseLocalizedFireId) &&
+                    material.GetFloat(UseLocalizedFireId) > 0.5f)
                     localizedFire = new BodyStatusFire(origin, material);
-                else if (settings.Kind == BodyVisualKind.Burning && material.HasProperty("_UseParticles") &&
-                    material.GetFloat("_UseParticles") > 0.5f)
+                else if (settings.Kind == BodyVisualKind.Burning && material.HasProperty(UseParticlesId) &&
+                    material.GetFloat(UseParticlesId) > 0.5f)
                 {
                     if (SystemInfo.supportsAsyncGPUReadback) particles = new BodyStatusParticles(origin, material);
-                    else atmosphereMaterial.SetFloat("_UseParticles", 0f); // Keep a visible GPU-only fallback.
+                    else atmosphereMaterial.SetFloat(UseParticlesId, 0f); // Keep a visible GPU-only fallback.
                 }
             }
         }
 
         public void SetPalette(VisualPalette palette)
         {
+            if (hasAppliedPalette && appliedPalette.Monochrome == palette.Monochrome && appliedPalette.Ink == palette.Ink)
+                return;
+            hasAppliedPalette = true;
+            appliedPalette = palette;
             palette.Apply(material); palette.Apply(atmosphereMaterial);
             specks?.SetPalette(palette); particles?.SetPalette(palette); localizedFire?.SetPalette(palette);
         }
@@ -163,10 +457,19 @@ namespace ZeroEngine.Render
             retiring = isRetiring;
         }
 
-        private void ApplyPresence(Material target)
+        private void ApplyPresence(Material target, bool hasPres, bool hasRet)
         {
-            if (target.HasProperty(Presence)) target.SetFloat(Presence, presence);
-            if (target.HasProperty(Retiring)) target.SetFloat(Retiring, retiring ? 1f : 0f);
+            if (hasPres) target.SetFloat(Presence, presence);
+            if (hasRet) target.SetFloat(Retiring, retiring ? 1f : 0f);
+        }
+
+        private void HidePresentation()
+        {
+            view.Hide();
+            if (atmosphereRenderer && atmosphereRenderer.enabled) atmosphereRenderer.enabled = false;
+            particles?.Hide();
+            localizedFire?.Hide();
+            specks?.Hide();
         }
 
         /// <returns>False when the source is gone/unsupported or a single pulse has ended.</returns>
@@ -177,70 +480,79 @@ namespace ZeroEngine.Render
         {
             if (disposed) return false;
             if (!origin || !body || !BodyVisualSettings.InRange(elapsed, 0f, float.MaxValue)) return false;
+            var frameCtx = EntityFrameContext.Capture(origin, body, boundsCache);
+            return Update(elapsed, in frameCtx, null, true);
+        }
+
+        internal bool Update(float elapsed, in EntityFrameContext frameCtx, RenderPoseSnapshot externalSnapshot, bool externalCaptureSucceeded)
+        {
+            if (disposed) return false;
+            var body = frameCtx.Body;
+            if (!origin || !body || !BodyVisualSettings.InRange(elapsed, 0f, float.MaxValue)) return false;
+            ownSilhouetteDirtyThisFrame = false;
             bool pulse = settings.Kind == BodyVisualKind.ShadowPulse;
             if (pulse && !settings.Repeat && elapsed >= settings.PulseDuration) return false;
             var sample = pulse ? settings.EvaluatePulse(elapsed) : new BodyPulseSample(true, 1f, 1f);
-            view.Hide(); // Unbind every borrowed mesh before the reusable snapshot can change.
-            if (atmosphereRenderer) atmosphereRenderer.enabled = false;
-            particles?.Hide();
-            localizedFire?.Hide();
-            specks?.Hide();
-            if (!sample.Visible || !body.enabled || !body.gameObject.activeInHierarchy)
+            if (!sample.Visible || !frameCtx.BodyVisible)
             {
+                HidePresentation();
                 if (retiring) specks?.Clear();
-                snapshot.Clear();
+                if (externalSnapshot == null || pulse) snapshot.Clear();
                 capturedCycle = -1f;
                 return true;
             }
 
-            float cycle = pulse && settings.Repeat ? Mathf.Floor(elapsed / settings.PulseInterval) : 0f;
-            if (!pulse || capturedCycle != cycle || snapshot.Layers.Count == 0)
+            RenderPoseSnapshot activeSnapshot;
+            if (externalSnapshot != null && !pulse)
             {
-                if (!source.TryCapture(snapshot, origin)) return false;
-                capturedCycle = cycle;
-                pulsePivot = origin.InverseTransformPoint(boundsCache != null ? boundsCache.GetCenter(body) : body.bounds.center);
+                if (!externalCaptureSucceeded)
+                {
+                    HidePresentation();
+                    return false;
+                }
+                activeSnapshot = externalSnapshot;
+                pulsePivot = frameCtx.PulsePivot;
             }
-            if (snapshot.Layers.Count == 0)
+            else
             {
+                float cycle = pulse && settings.Repeat ? Mathf.Floor(elapsed / settings.PulseInterval) : 0f;
+                if (!pulse || capturedCycle != cycle || snapshot.Layers.Count == 0)
+                {
+                    // Unbind only MeshFilter borrowed meshes before TryCapture clears/destroys owned meshes.
+                    view.UnbindBorrowedMeshes();
+                    if (!source.TryCapture(snapshot, origin))
+                    {
+                        HidePresentation();
+                        return false;
+                    }
+                    capturedCycle = cycle;
+                    pulsePivot = frameCtx.PulsePivot;
+                }
+                activeSnapshot = snapshot;
+            }
+
+            if (activeSnapshot.Layers.Count == 0)
+            {
+                HidePresentation();
                 specks?.Clear();
                 capturedCycle = -1f;
                 return true;
             }
-            root.layer = body.gameObject.layer;
-            style.gameObject.layer = body.gameObject.layer;
-            style.sortingLayerID = body.sortingLayerID;
-            style.sortingOrder = body.sortingOrder + (pulse ? -1 : 1 + compositionOrder);
-            bool surfaceLook = material.HasProperty("_BodySurface") && material.GetFloat("_BodySurface") > 0.5f;
-            float scale = pulse ? sample.Scale : settings.Kind == BodyVisualKind.Glow && !surfaceLook ? 1.035f : 1f;
-            // Align silhouette & atmosphere to body's facing plane so rotated HD-2D billboards never collapse.
-            Vector3 bodyForward = body.transform.forward;
-            Vector3 bodyUp = body.transform.up;
-            bool planeAlignedWithOrigin = Mathf.Abs(Vector3.Dot(origin.forward.normalized, bodyForward.normalized)) > 0.9999f;
-            Matrix4x4 worldToPlane, planeToWorld;
-            Quaternion planeWorldRot;
-            Vector3 planeRight, planeUp, planeForward;
-            if (planeAlignedWithOrigin)
-            {
-                worldToPlane = origin.worldToLocalMatrix;
-                planeToWorld = origin.localToWorldMatrix;
-                planeWorldRot = origin.rotation;
-                planeForward = origin.forward.sqrMagnitude > 1e-6f ? origin.forward.normalized : Vector3.forward;
-                planeUp = origin.up.sqrMagnitude > 1e-6f ? origin.up.normalized : Vector3.up;
-                planeRight = Vector3.Cross(planeUp, planeForward);
-                planeRight = planeRight.sqrMagnitude > 1e-6f ? planeRight.normalized : Vector3.right;
-            }
-            else
-            {
-                planeForward = bodyForward.sqrMagnitude > 1e-6f ? bodyForward.normalized : Vector3.forward;
-                planeUp = bodyUp.sqrMagnitude > 1e-6f ? bodyUp.normalized : Vector3.up;
-                planeRight = Vector3.Cross(planeUp, planeForward);
-                if (planeRight.sqrMagnitude <= 1e-6f) planeRight = Vector3.right;
-                else planeRight.Normalize();
-                planeUp = Vector3.Cross(planeForward, planeRight).normalized;
-                planeWorldRot = Quaternion.LookRotation(planeForward, planeUp);
-                planeToWorld = Matrix4x4.TRS(origin.position, planeWorldRot, Vector3.one);
-                worldToPlane = planeToWorld.inverse;
-            }
+
+            int bodyLayer = frameCtx.BodyLayer;
+            if (root.layer != bodyLayer) root.layer = bodyLayer;
+            if (style.gameObject.layer != bodyLayer) style.gameObject.layer = bodyLayer;
+            if (style.sortingLayerID != frameCtx.BodySortingLayerId) style.sortingLayerID = frameCtx.BodySortingLayerId;
+            int desiredStyleOrder = frameCtx.BodySortingOrder + (pulse ? -1 : 1 + compositionOrder);
+            if (style.sortingOrder != desiredStyleOrder) style.sortingOrder = desiredStyleOrder;
+            float scale = pulse ? sample.Scale : settings.Kind == BodyVisualKind.Glow && !cachedSurfaceLook ? 1.035f : 1f;
+            bool planeAlignedWithOrigin = frameCtx.PlaneAlignedWithOrigin;
+            Matrix4x4 worldToPlane = frameCtx.WorldToPlane;
+            Matrix4x4 planeToWorld = frameCtx.PlaneToWorld;
+            Quaternion planeWorldRot = frameCtx.PlaneWorldRot;
+            Vector3 planeRight = frameCtx.PlaneRight;
+            Vector3 planeUp = frameCtx.PlaneUp;
+            Vector3 planeForward = frameCtx.PlaneForward;
             lastPlaneRight = planeRight;
             lastPlaneForward = planeForward;
 
@@ -251,85 +563,69 @@ namespace ZeroEngine.Render
                 styleDepthLocal = origin.InverseTransformVector(planeForward * zShift);
             }
             // Expand the visual around the body centre, never the feet, Core or collider.
-            root.transform.localPosition = pulsePivot * (1f - scale) + styleDepthLocal;
-            root.transform.localScale = Vector3.one * scale;
+            Vector3 desiredRootPos = pulsePivot * (1f - scale) + styleDepthLocal;
+            Vector3 desiredRootScale = Vector3.one * scale;
+            if (root.transform.localPosition != desiredRootPos) root.transform.localPosition = desiredRootPos;
+            if (root.transform.localScale != desiredRootScale) root.transform.localScale = desiredRootScale;
             material.SetFloat(Clock, elapsed);
-            float fallbackPresence = presence < 0f || material.HasProperty(Presence) ? 1f : Mathf.SmoothStep(0f, 1f, presence);
+            float fallbackPresence = presence < 0f || hasPresenceProperty ? 1f : Mathf.SmoothStep(0f, 1f, presence);
             material.SetFloat(Opacity, sample.Opacity * compositionOpacity * fallbackPresence);
-            ApplyPresence(material);
-            // Transform extents as axis contributions, not an AABB diagonal (which cancels under rotation).
-            var localBounds = body.localBounds;
-            var toPlane = worldToPlane * body.localToWorldMatrix;
-            var x = toPlane.MultiplyVector(Vector3.right * localBounds.extents.x);
-            var y = toPlane.MultiplyVector(Vector3.up * localBounds.extents.y);
-            var z = toPlane.MultiplyVector(Vector3.forward * localBounds.extents.z);
-            var size = new Vector3(Mathf.Max((Mathf.Abs(x.x) + Mathf.Abs(y.x) + Mathf.Abs(z.x)) * 2f, 0.001f),
-                Mathf.Max((Mathf.Abs(x.y) + Mathf.Abs(y.y) + Mathf.Abs(z.y)) * 2f, 0.001f), 1f);
-            Vector3 pivotInPlane = planeAlignedWithOrigin
-                ? pulsePivot
-                : worldToPlane.MultiplyPoint3x4(boundsCache != null ? boundsCache.GetCenter(body) : body.bounds.center);
-            var bounds = new Vector4(pivotInPlane.x, pivotInPlane.y, 1f / size.x, 1f / size.y);
+            ApplyPresence(material, hasPresenceProperty, hasRetiringProperty);
+            var size = frameCtx.Size;
+            Vector3 pivotInPlane = (pulse && planeAlignedWithOrigin) ? pulsePivot : frameCtx.PivotInPlane;
+            var bounds = (pulse && planeAlignedWithOrigin)
+                ? new Vector4(pivotInPlane.x, pivotInPlane.y, size.x, size.y)
+                : frameCtx.Bounds;
             material.SetVector(BodyBounds, bounds);
             material.SetMatrix(WorldToBody, worldToPlane);
-            view.Apply(snapshot);
+            view.Apply(activeSnapshot);
             // Every authored surface, including glow/pulse, needs the current sprite frame's private UV mapping.
-            if (atmosphereRenderer || material.HasProperty("_BodySourceTexelSize"))
-                UpdateSourceMappingAndSilhouette();
+            if (atmosphereRenderer || hasBodySourceTexelSizeProperty)
+                UpdateSourceMappingAndSilhouette(bounds, worldToPlane);
             if (atmosphereRenderer)
             {
-                if (sourcePixelSize <= 0f) sourcePixelSize = MeasureSourcePixelSize(size.y);
+                if (sourcePixelSize <= 0f) sourcePixelSize = MeasureSourcePixelSize(activeSnapshot, size.y);
                 material.SetFloat(PixelSize, sourcePixelSize);
                 atmosphereMaterial.SetFloat(PixelSize, sourcePixelSize);
                 // Reserve the actual pixel envelope even for very small/wide actors.
-                var padding = material.HasProperty("_EffectPadding") ? material.GetVector("_EffectPadding") : new Vector4(3, 10, 3, 0);
-                if (surfaceLook)
-                {
-                    var required = settings.Kind switch
-                    {
-                        BodyVisualKind.Burning => new Vector4(4, 9, 2, 0),
-                        BodyVisualKind.Poisoned => new Vector4(11, 6, 6, 0),
-                        BodyVisualKind.Electrified => new Vector4(3, 3, 2, 0),
-                        BodyVisualKind.Bleeding => new Vector4(2, 1, 3, 0),
-                        BodyVisualKind.Weakened => new Vector4(2, 24, 1, 0),
-                        BodyVisualKind.Resonating => new Vector4(24, 1, 8, 0),
-                        BodyVisualKind.FrozenSolid => new Vector4(3, 3, 3, 0),
-                        _ => Vector4.zero
-                    };
-                    padding = Vector4.Max(padding, required);
-                }
-                padding = new Vector4(Mathf.Clamp(padding.x, 0, 32), Mathf.Clamp(padding.y, 0, 48), Mathf.Clamp(padding.z, 0, 32), 0);
+                var padding = cachedEffectPadding;
                 float atmW = size.x + padding.x * 2f * sourcePixelSize;
                 float atmH = size.y + (padding.y + padding.z) * sourcePixelSize;
                 float atmYOffset = (padding.y - padding.z) * 0.5f * sourcePixelSize;
                 float atmDepthShift = depthOffset > 0f ? -(depthOffset * 1.35f + compositionOrder * 0.0005f) : 0f;
                 if (planeAlignedWithOrigin)
                 {
-                    atmosphere.transform.localRotation = Quaternion.identity;
-                    atmosphere.transform.localPosition = pulsePivot + Vector3.up * atmYOffset +
+                    var atmTr = atmosphere.transform;
+                    if (atmTr.localRotation != Quaternion.identity) atmTr.localRotation = Quaternion.identity;
+                    var desiredAtmPos = pulsePivot + Vector3.up * atmYOffset +
                         (atmDepthShift != 0f ? origin.InverseTransformVector(planeForward * atmDepthShift) : Vector3.zero);
-                    atmosphere.transform.localScale = new Vector3(atmW, atmH, 1f);
+                    var desiredAtmScale = new Vector3(atmW, atmH, 1f);
+                    if (atmTr.localPosition != desiredAtmPos) atmTr.localPosition = desiredAtmPos;
+                    if (atmTr.localScale != desiredAtmScale) atmTr.localScale = desiredAtmScale;
                 }
                 else
                 {
                     Vector3 worldPos = planeToWorld.MultiplyPoint3x4(
                         new Vector3(pivotInPlane.x, pivotInPlane.y + atmYOffset, pivotInPlane.z + atmDepthShift));
-                    atmosphere.transform.position = worldPos;
-                    atmosphere.transform.rotation = planeWorldRot;
+                    var atmTr = atmosphere.transform;
+                    atmTr.position = worldPos;
+                    atmTr.rotation = planeWorldRot;
                     Vector3 parentLossy = origin.lossyScale;
-                    atmosphere.transform.localScale = new Vector3(
+                    atmTr.localScale = new Vector3(
                         atmW / Mathf.Max(Mathf.Abs(parentLossy.x), 1e-5f),
                         atmH / Mathf.Max(Mathf.Abs(parentLossy.y), 1e-5f),
                         1f / Mathf.Max(Mathf.Abs(parentLossy.z), 1e-5f));
                 }
-                atmosphere.layer = body.gameObject.layer;
-                atmosphereRenderer.sortingLayerID = body.sortingLayerID;
-                atmosphereRenderer.sortingOrder = body.sortingOrder + 2 + compositionOrder;
+                if (atmosphere.layer != bodyLayer) atmosphere.layer = bodyLayer;
+                if (atmosphereRenderer.sortingLayerID != frameCtx.BodySortingLayerId) atmosphereRenderer.sortingLayerID = frameCtx.BodySortingLayerId;
+                int desiredAtmOrder = frameCtx.BodySortingOrder + 2 + compositionOrder;
+                if (atmosphereRenderer.sortingOrder != desiredAtmOrder) atmosphereRenderer.sortingOrder = desiredAtmOrder;
                 atmosphereMaterial.SetFloat(Clock, elapsed);
                 atmosphereMaterial.SetFloat(Opacity, sample.Opacity * accentOpacity * fallbackPresence);
-                ApplyPresence(atmosphereMaterial);
+                ApplyPresence(atmosphereMaterial, atmHasPresenceProperty, atmHasRetiringProperty);
                 atmosphereMaterial.SetVector(BodyBounds, bounds);
                 atmosphereMaterial.SetMatrix(WorldToBody, worldToPlane);
-                atmosphereRenderer.enabled = true;
+                if (!atmosphereRenderer.enabled) atmosphereRenderer.enabled = true;
                 particles?.Update(elapsed, body, bounds, sourcePixelSize, silhouette);
                 localizedFire?.Update(elapsed, body, bounds, sourcePixelSize);
                 if (specks != null)
@@ -340,7 +636,7 @@ namespace ZeroEngine.Render
                     specks.Update(elapsed, body, bounds, sourcePixelSize, silhouette, accentOpacity, compositionOrder, particleBudget,
                         !retiring, presence < 0f ? 1f : presence);
                 }
-                if (particles != null) atmosphereMaterial.SetFloat("_UseParticles", particles.NeedsFallback ? 0f : 1f);
+                if (particles != null) atmosphereMaterial.SetFloat(UseParticlesId, particles.NeedsFallback ? 0f : 1f);
             }
             return true;
         }
@@ -350,10 +646,10 @@ namespace ZeroEngine.Render
 
         // A texel keeps its size while the pose bounds change; the shader grid is local to the entity.
         // UV edge lengths also cover Spine without introducing a Spine/Runtime dependency here.
-        private float MeasureSourcePixelSize(float fallbackHeight)
+        private float MeasureSourcePixelSize(RenderPoseSnapshot activeSnapshot, float fallbackHeight)
         {
             var samples = new List<float>();
-            foreach (var layer in snapshot.Layers)
+            foreach (var layer in activeSnapshot.Layers)
             {
                 if (layer.Sprite)
                 {
@@ -388,71 +684,383 @@ namespace ZeroEngine.Render
             return samples[samples.Count / 2];
         }
 
-        private void UpdateSourceMappingAndSilhouette()
+        private static SpriteGeometryEntry GetOrBuildSpriteGeometry(Sprite spriteData)
         {
-            maskRenderers.Clear();
-            root.GetComponentsInChildren(false, maskRenderers);
-            if (maskCommands != null)
+            if (SpriteGeometryCache.TryGetValue(spriteData, out var cached))
             {
-                maskCommands.Clear();
-                maskCommands.SetRenderTarget(silhouette);
-                maskCommands.ClearRenderTarget(false, true, Color.clear);
+                if (cached.Mesh) return cached;
+                SpriteGeometryCache.Remove(spriteData);
             }
-            foreach (var renderer in maskRenderers)
+
+            if (SpriteGeometryCache.Count > 512)
+                ResetSpriteGeometryCache();
+
+            var uv = spriteData.uv;
+            var min = Vector2.one;
+            var max = Vector2.zero;
+            for (int i = 0; i < uv.Length; i++)
             {
-                if (!renderer.enabled) continue;
-                var filter = renderer.GetComponent<MeshFilter>();
-                int count = filter && filter.sharedMesh ? filter.sharedMesh.subMeshCount : 1;
-                for (int i = 0; i < count; i++)
+                min = Vector2.Min(min, uv[i]);
+                max = Vector2.Max(max, uv[i]);
+            }
+            var rect = new Vector4(min.x, min.y, max.x - min.x, max.y - min.y);
+
+            Mesh mesh = null;
+            var verts2D = spriteData.vertices;
+            var tris16 = spriteData.triangles;
+            if (verts2D != null && verts2D.Length >= 3 && uv.Length == verts2D.Length && tris16 != null && tris16.Length >= 3)
+            {
+                var verts3D = new Vector3[verts2D.Length];
+                var colors32 = new Color32[verts2D.Length];
+                var white = new Color32(255, 255, 255, 255);
+                for (int i = 0; i < verts2D.Length; i++)
                 {
-                    if (material.HasProperty("_BodySourceTexelSize"))
+                    verts3D[i] = new Vector3(verts2D[i].x, verts2D[i].y, 0f);
+                    colors32[i] = white;
+                }
+                var tris32 = new int[tris16.Length];
+                for (int i = 0; i < tris16.Length; i++)
+                    tris32[i] = tris16[i];
+
+                mesh = new Mesh
+                {
+                    name = "BodyVisualSpriteMaskMesh",
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                mesh.SetVertices(verts3D);
+                mesh.SetUVs(0, uv);
+                mesh.SetColors(colors32);
+                mesh.SetTriangles(tris32, 0, true);
+            }
+
+            var entry = new SpriteGeometryEntry(rect, mesh);
+            SpriteGeometryCache[spriteData] = entry;
+            return entry;
+        }
+
+        private static ulong MixHash(ulong hash, int value)
+        {
+            unchecked
+            {
+                hash ^= (uint)value;
+                return hash * 1099511628211UL;
+            }
+        }
+
+        private static ulong MixFloat(ulong hash, float value) =>
+            MixHash(hash, BitConverter.SingleToInt32Bits(value));
+
+        private void UpdateSourceMappingAndSilhouette(Vector4 bounds, Matrix4x4 worldToPlane)
+        {
+            bool shouldRenderSilhouette = maskCommands != null && (sharedSilhouette == null || !sharedSilhouette.RenderedThisFrame);
+            if (!shouldRenderSilhouette && !hasBodySourceTexelSizeProperty)
+                return;
+
+            int viewCount = view.ActiveViewCount;
+            bool canReuseSilhouette = shouldRenderSilhouette && silhouette && silhouette.IsCreated();
+            ulong poseSignature = 14695981039346656037UL;
+            if (canReuseSilhouette)
+            {
+                poseSignature = MixFloat(poseSignature, bounds.x);
+                poseSignature = MixFloat(poseSignature, bounds.y);
+                poseSignature = MixFloat(poseSignature, bounds.z);
+                poseSignature = MixFloat(poseSignature, bounds.w);
+                poseSignature = MixHash(poseSignature, viewCount);
+            }
+
+            for (int r = 0; r < viewCount; r++)
+            {
+                var layerView = view.GetView(r);
+                if (layerView == null || !layerView.Active || !layerView.Renderer || !layerView.Renderer.enabled)
+                    continue;
+
+                var renderer = layerView.Renderer;
+                var spriteRenderer = layerView.SpriteRenderer;
+                if (spriteRenderer != null)
+                {
+                    var spriteData = spriteRenderer.sprite;
+                    if (!spriteData) continue;
+
+                    if (hasBodySourceTexelSizeProperty && !ReferenceEquals(layerView.LastMappedSprite, spriteData))
                     {
-                        sourceTextureProperties.Clear();
-                        bool sprite = renderer is SpriteRenderer;
-                        if (sprite) renderer.GetPropertyBlock(sourceTextureProperties);
-                        else renderer.GetPropertyBlock(sourceTextureProperties, i);
-                        var texture = sprite ? ((SpriteRenderer)renderer).sprite.texture : sourceTextureProperties.GetTexture("_MainTex");
+                        var texture = spriteData.texture;
                         if (texture)
                         {
-                            sourceTextureProperties.SetVector("_BodySourceTexelSize", new Vector4(1f / texture.width, 1f / texture.height, texture.width, texture.height));
-                            if (material.HasProperty("_BodySourceUVRect"))
+                            sourceTextureProperties.Clear();
+                            renderer.GetPropertyBlock(sourceTextureProperties);
+                            sourceTextureProperties.SetVector(BodySourceTexelSizeId,
+                                new Vector4(1f / texture.width, 1f / texture.height, texture.width, texture.height));
+                            if (hasBodySourceUVRectProperty)
                             {
-                                var rect = new Vector4(0, 0, 1, 1);
-                                if (sprite)
-                                {
-                                    var spriteData = ((SpriteRenderer)renderer).sprite;
-                                    // UV extrema also support tightly packed sprite geometry without textureRect exceptions.
-                                    var uv = spriteData.uv;
-                                    var min = Vector2.one; var max = Vector2.zero;
-                                    foreach (var point in uv) { min = Vector2.Min(min, point); max = Vector2.Max(max, point); }
-                                    rect = new Vector4(min.x, min.y, max.x - min.x, max.y - min.y);
-                                }
-                                else if (filter && filter.sharedMesh)
-                                {
-                                    filter.sharedMesh.GetUVs(0, sourceUvs);
-                                    filter.sharedMesh.GetTriangles(sourceIndices, i);
-                                    var min = new Vector2(float.MaxValue, float.MaxValue);
-                                    var max = new Vector2(float.MinValue, float.MinValue);
-                                    foreach (int index in sourceIndices)
-                                        if (index >= 0 && index < sourceUvs.Count)
-                                        { min = Vector2.Min(min, sourceUvs[index]); max = Vector2.Max(max, sourceUvs[index]); }
-                                    if (max.x > min.x && max.y > min.y)
-                                        rect = new Vector4(min.x, min.y, max.x - min.x, max.y - min.y);
-                                }
-                                sourceTextureProperties.SetVector("_BodySourceUVRect", rect);
+                                var geom = GetOrBuildSpriteGeometry(spriteData);
+                                sourceTextureProperties.SetVector(BodySourceUVRectId, geom.UvRect);
                             }
-                            if (sprite) renderer.SetPropertyBlock(sourceTextureProperties);
-                            else renderer.SetPropertyBlock(sourceTextureProperties, i);
+                            renderer.SetPropertyBlock(sourceTextureProperties);
+                            layerView.LastMappedSprite = spriteData;
                         }
                     }
-                    maskCommands?.DrawRenderer(renderer, material, i, 1);
+
+                    if (canReuseSilhouette)
+                    {
+                        if (spriteRenderer.drawMode != SpriteDrawMode.Simple)
+                        {
+                            // Non-simple draw modes (Sliced/Tiled) depend on tileMode/adaptiveModeThreshold and use DrawRenderer.
+                            canReuseSilhouette = false;
+                        }
+                        else
+                        {
+                            poseSignature = MixHash(poseSignature, RuntimeHelpers.GetHashCode(spriteData));
+                            poseSignature = MixHash(poseSignature, (spriteRenderer.flipX ? 1 : 0) | (spriteRenderer.flipY ? 2 : 0));
+                            poseSignature = MixFloat(poseSignature, spriteRenderer.color.a);
+                            // Combine worldToPlane * localToWorld so world translation does not bust the silhouette cache.
+                            var rel = worldToPlane * renderer.localToWorldMatrix;
+                            poseSignature = MixFloat(poseSignature, rel.m00);
+                            poseSignature = MixFloat(poseSignature, rel.m01);
+                            poseSignature = MixFloat(poseSignature, rel.m03);
+                            poseSignature = MixFloat(poseSignature, rel.m10);
+                            poseSignature = MixFloat(poseSignature, rel.m11);
+                            poseSignature = MixFloat(poseSignature, rel.m13);
+                        }
+                    }
+                }
+                else
+                {
+                    // Spine/MeshRenderer layers may mutate vertices in place; always redraw silhouette.
+                    canReuseSilhouette = false;
+                    var filter = layerView.Filter;
+                    int count = filter && filter.sharedMesh ? filter.sharedMesh.subMeshCount : 1;
+                    if (hasBodySourceTexelSizeProperty)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            sourceTextureProperties.Clear();
+                            renderer.GetPropertyBlock(sourceTextureProperties, i);
+                            var texture = sourceTextureProperties.GetTexture(MainTexId);
+                            if (texture)
+                            {
+                                sourceTextureProperties.SetVector(BodySourceTexelSizeId,
+                                    new Vector4(1f / texture.width, 1f / texture.height, texture.width, texture.height));
+                                if (hasBodySourceUVRectProperty)
+                                {
+                                    var rect = new Vector4(0, 0, 1, 1);
+                                    if (filter && filter.sharedMesh)
+                                    {
+                                        filter.sharedMesh.GetUVs(0, sourceUvs);
+                                        filter.sharedMesh.GetTriangles(sourceIndices, i);
+                                        var min = new Vector2(float.MaxValue, float.MaxValue);
+                                        var max = new Vector2(float.MinValue, float.MinValue);
+                                        for (int k = 0; k < sourceIndices.Count; k++)
+                                        {
+                                            int index = sourceIndices[k];
+                                            if (index >= 0 && index < sourceUvs.Count)
+                                            {
+                                                min = Vector2.Min(min, sourceUvs[index]);
+                                                max = Vector2.Max(max, sourceUvs[index]);
+                                            }
+                                        }
+                                        if (max.x > min.x && max.y > min.y)
+                                            rect = new Vector4(min.x, min.y, max.x - min.x, max.y - min.y);
+                                    }
+                                    sourceTextureProperties.SetVector(BodySourceUVRectId, rect);
+                                }
+                                renderer.SetPropertyBlock(sourceTextureProperties, i);
+                            }
+                        }
+                    }
                 }
             }
-            if (maskCommands == null) return;
+
+            if (!shouldRenderSilhouette) return;
+
+            int currentFrame = Time.frameCount;
+            bool alreadyHasValidRender = sharedSilhouette != null ? sharedSilhouette.HasValidRender : ownSilhouetteHasValidRender;
+            if (canReuseSilhouette)
+            {
+                if (sharedSilhouette != null)
+                {
+                    bool committedMatch = sharedSilhouette.PendingToken == 0 &&
+                        sharedSilhouette.HasValidRender &&
+                        sharedSilhouette.LastSignature == poseSignature &&
+                        (currentFrame - sharedSilhouette.LastRenderFrame) < 30;
+                    bool pendingMatch = sharedSilhouette.PendingToken != 0 &&
+                        sharedSilhouette.PendingFrame == currentFrame &&
+                        sharedSilhouette.PendingSignature == poseSignature;
+                    if (committedMatch || pendingMatch)
+                    {
+                        sharedSilhouette.RenderedThisFrame = true;
+                        sharedSilhouette.DirtyThisFrame = pendingMatch;
+                        return;
+                    }
+                }
+                else
+                {
+                    bool committedMatch = ownPendingToken == 0 &&
+                        ownSilhouetteHasValidRender &&
+                        ownSilhouetteSignature == poseSignature &&
+                        (currentFrame - ownSilhouetteRenderFrame) < 30;
+                    bool pendingMatch = ownPendingToken != 0 &&
+                        ownPendingFrame == currentFrame &&
+                        ownPendingSignature == poseSignature;
+                    if (committedMatch || pendingMatch)
+                    {
+                        ownSilhouetteDirtyThisFrame = pendingMatch;
+                        return;
+                    }
+                }
+            }
+
+            // Defer steady-state Simple-sprite silhouette draws to the single per-frame SRP beginCameraRendering batch
+            // to eliminate mid-LateUpdate ParticleSystem.EndUpdateAll / BoundingVolumes sync stalls.
+            if (canReuseSilhouette && alreadyHasValidRender && BodyVisualBatchRenderer.IsDeferredBatchAvailable)
+            {
+                bool allSimpleMeshReady = true;
+                for (int r = 0; r < viewCount; r++)
+                {
+                    var layerView = view.GetView(r);
+                    if (layerView == null || !layerView.Active || !layerView.Renderer || !layerView.Renderer.enabled)
+                        continue;
+                    var sr = layerView.SpriteRenderer;
+                    if (sr == null || !sr.sprite || sr.drawMode != SpriteDrawMode.Simple || !sr.sprite.texture)
+                    {
+                        allSimpleMeshReady = false;
+                        break;
+                    }
+                    var geom = GetOrBuildSpriteGeometry(sr.sprite);
+                    if (!geom.Mesh)
+                    {
+                        allSimpleMeshReady = false;
+                        break;
+                    }
+                }
+
+                if (allSimpleMeshReady)
+                {
+                    int passIndex = BodyVisualBatchRenderer.BeginSilhouette(
+                        silhouette,
+                        sharedSilhouette,
+                        sharedSilhouette == null ? this : null,
+                        poseSignature,
+                        currentFrame,
+                        out int passToken);
+                    for (int r = 0; r < viewCount; r++)
+                    {
+                        var layerView = view.GetView(r);
+                        if (layerView == null || !layerView.Active || !layerView.Renderer || !layerView.Renderer.enabled)
+                            continue;
+                        var sr = layerView.SpriteRenderer;
+                        var spriteData = sr.sprite;
+                        var geom = GetOrBuildSpriteGeometry(spriteData);
+                        BodyVisualBatchRenderer.AddSpriteMaskDraw(new BodyVisualBatchRenderer.SpriteMaskDrawOp(
+                            geom.Mesh,
+                            layerView.Renderer.localToWorldMatrix,
+                            material,
+                            spriteData.texture,
+                            new Vector4(sr.flipX ? -1f : 1f, sr.flipY ? -1f : 1f, 1f, 1f),
+                            sr.color));
+                    }
+                    BodyVisualBatchRenderer.EndSilhouette(passIndex);
+
+                    if (sharedSilhouette != null)
+                    {
+                        sharedSilhouette.RenderedThisFrame = true;
+                        sharedSilhouette.DirtyThisFrame = true;
+                        sharedSilhouette.PendingToken = passToken;
+                        sharedSilhouette.PendingSignature = poseSignature;
+                        sharedSilhouette.PendingFrame = currentFrame;
+                    }
+                    else
+                    {
+                        ownSilhouetteDirtyThisFrame = true;
+                        ownPendingToken = passToken;
+                        ownPendingSignature = poseSignature;
+                        ownPendingFrame = currentFrame;
+                    }
+                    return;
+                }
+            }
+
+            // Cancel any older deferred pass targeting this RT before synchronous draw.
+            BodyVisualBatchRenderer.Invalidate(silhouette);
+
+            maskCommands.Clear();
+            maskCommands.SetRenderTarget(silhouette);
+            maskCommands.ClearRenderTarget(false, true, Color.clear);
+
+            for (int r = 0; r < viewCount; r++)
+            {
+                var layerView = view.GetView(r);
+                if (layerView == null || !layerView.Active || !layerView.Renderer || !layerView.Renderer.enabled)
+                    continue;
+
+                var renderer = layerView.Renderer;
+                var spriteRenderer = layerView.SpriteRenderer;
+                if (spriteRenderer != null)
+                {
+                    var spriteData = spriteRenderer.sprite;
+                    if (!spriteData) continue;
+
+                    if (spriteRenderer.drawMode == SpriteDrawMode.Simple)
+                    {
+                        var geom = GetOrBuildSpriteGeometry(spriteData);
+                        if (geom.Mesh && spriteData.texture)
+                        {
+                            maskDrawProperties.Clear();
+                            maskDrawProperties.SetTexture(MainTexId, spriteData.texture);
+                            maskDrawProperties.SetVector(FlipId, new Vector4(
+                                spriteRenderer.flipX ? -1f : 1f,
+                                spriteRenderer.flipY ? -1f : 1f,
+                                1f, 1f));
+                            maskDrawProperties.SetColor(RendererColorId, spriteRenderer.color);
+                            // DrawMesh avoids scene-node SyncJobs (ParticleSystem.EndUpdateAll / BoundingVolumes) triggered by DrawRenderer.
+                            maskCommands.DrawMesh(geom.Mesh, renderer.localToWorldMatrix, material, 0, 1, maskDrawProperties);
+                            continue;
+                        }
+                    }
+                    maskCommands.DrawRenderer(renderer, material, 0, 1);
+                }
+                else
+                {
+                    var filter = layerView.Filter;
+                    var mesh = filter ? filter.sharedMesh : null;
+                    int count = mesh ? mesh.subMeshCount : 1;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (mesh)
+                        {
+                            maskDrawProperties.Clear();
+                            renderer.GetPropertyBlock(maskDrawProperties, i);
+                            if (maskDrawProperties.isEmpty && renderer.HasPropertyBlock())
+                                renderer.GetPropertyBlock(maskDrawProperties);
+                            maskCommands.DrawMesh(mesh, renderer.localToWorldMatrix, material, i, 1, maskDrawProperties);
+                        }
+                        else
+                        {
+                            maskCommands.DrawRenderer(renderer, material, i, 1);
+                        }
+                    }
+                }
+            }
+
             // This runs before normal camera rendering and must not retain a caller's render target.
             var previous = RenderTexture.active;
             try { Graphics.ExecuteCommandBuffer(maskCommands); }
             finally { RenderTexture.active = previous; }
+
+            if (sharedSilhouette != null)
+            {
+                sharedSilhouette.RenderedThisFrame = true;
+                sharedSilhouette.DirtyThisFrame = true;
+                sharedSilhouette.HasValidRender = canReuseSilhouette;
+                sharedSilhouette.LastSignature = poseSignature;
+                sharedSilhouette.LastRenderFrame = currentFrame;
+            }
+            else
+            {
+                ownSilhouetteDirtyThisFrame = true;
+                ownSilhouetteHasValidRender = canReuseSilhouette;
+                ownSilhouetteSignature = poseSignature;
+                ownSilhouetteRenderFrame = currentFrame;
+            }
         }
 
         public void Dispose()
@@ -469,12 +1077,17 @@ namespace ZeroEngine.Render
             particles?.Dispose();
             localizedFire?.Dispose();
             specks?.Dispose();
-            maskCommands?.Dispose();
-            if (silhouette) silhouette.Release();
+            if (ownsSilhouette)
+            {
+                ownPendingToken = 0;
+                BodyVisualBatchRenderer.Invalidate(silhouette);
+                maskCommands?.Dispose();
+                if (silhouette) silhouette.Release();
+                DestroyOwned(silhouette);
+            }
             DestroyOwned(atmosphere);
             DestroyOwned(atmosphereMesh);
             DestroyOwned(atmosphereMaterial);
-            DestroyOwned(silhouette);
             DestroyOwned(root);
             DestroyOwned(material);
         }

@@ -28,6 +28,8 @@ namespace ZeroEngine.Render
         private readonly List<Color> colors = new(Capacity * 4);
         private readonly List<int> indices = new(Capacity * 6);
         private AsyncGPUReadbackRequest maskRequest;
+        private readonly Action<AsyncGPUReadbackRequest> onMaskReadback;
+        private int pendingMaskWidth, pendingMaskHeight;
         private bool pendingMask, disposed;
         private float lastClock = -1f, lastMaskClock = -1f, nextBirth;
         private int serial, bloodSite;
@@ -80,6 +82,32 @@ namespace ZeroEngine.Render
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
             renderer.enabled = false;
+            onMaskReadback = HandleMaskReadback;
+        }
+
+        private void HandleMaskReadback(AsyncGPUReadbackRequest request)
+        {
+            pendingMask = false;
+            if (disposed || request.hasError) return;
+            int width = pendingMaskWidth, height = pendingMaskHeight;
+            var data = request.GetData<Color32>();
+            anchors.Clear();
+            fallbackAnchors.Clear();
+            for (int y = 1; y < 16; y++)
+                for (int x = 1; x < 16; x++)
+                {
+                    int px = x * width / 16, py = y * height / 16;
+                    if (data[py * width + px].a < 160) continue;
+                    var point = new Vector2((px + 0.5f) / width, (py + 0.5f) / height);
+                    if (blood && (point.y < BloodMinimumHeight || point.y > BloodMaximumHeight)) continue;
+                    fallbackAnchors.Add(point);
+                    int stepX = Mathf.Max(1, width / 32), stepY = Mathf.Max(1, height / 32);
+                    // Emit from the posed edge, rather than covering the face and torso.
+                    if (data[py * width + px - stepX].a < 160 || data[py * width + px + stepX].a < 160 ||
+                        data[(py - stepY) * width + px].a < 160 || data[(py + stepY) * width + px].a < 160)
+                        anchors.Add(point);
+                }
+            if (anchors.Count == 0) anchors.AddRange(fallbackAnchors);
         }
 
         public void Hide() { if (renderer) renderer.enabled = false; }
@@ -120,30 +148,8 @@ namespace ZeroEngine.Render
             if (emitting && !pendingMask && (lastMaskClock < 0f || clock - lastMaskClock >= 0.25f))
             {
                 pendingMask = true; lastMaskClock = clock;
-                int width = mask.width, height = mask.height;
-                maskRequest = AsyncGPUReadback.Request(mask, 0, TextureFormat.RGBA32, request =>
-                {
-                    pendingMask = false;
-                    if (disposed || request.hasError) return;
-                    var data = request.GetData<Color32>();
-                    anchors.Clear();
-                    fallbackAnchors.Clear();
-                    for (int y = 1; y < 16; y++)
-                        for (int x = 1; x < 16; x++)
-                        {
-                            int px = x * width / 16, py = y * height / 16;
-                            if (data[py * width + px].a < 160) continue;
-                            var point = new Vector2((px + 0.5f) / width, (py + 0.5f) / height);
-                            if (blood && (point.y < BloodMinimumHeight || point.y > BloodMaximumHeight)) continue;
-                            fallbackAnchors.Add(point);
-                            int stepX = Mathf.Max(1, width / 32), stepY = Mathf.Max(1, height / 32);
-                            // Emit from the posed edge, rather than covering the face and torso.
-                            if (data[py * width + px - stepX].a < 160 || data[py * width + px + stepX].a < 160 ||
-                                data[(py - stepY) * width + px].a < 160 || data[(py + stepY) * width + px].a < 160)
-                                anchors.Add(point);
-                        }
-                    if (anchors.Count == 0) anchors.AddRange(fallbackAnchors);
-                });
+                pendingMaskWidth = mask.width; pendingMaskHeight = mask.height;
+                maskRequest = AsyncGPUReadback.Request(mask, 0, TextureFormat.RGBA32, onMaskReadback);
             }
             float worldPixel = BodyVisual.EmissionPixelSize(pixelSize) * Mathf.Max(0.00001f,
                 (toWorld.MultiplyVector(Vector3.right).magnitude + toWorld.MultiplyVector(Vector3.up).magnitude) * 0.5f);

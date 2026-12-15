@@ -6,7 +6,7 @@ namespace ZeroEngine.Timing
 {
     public class TimeScaleModifierState
     {
-        private readonly Dictionary<object, float> _modifiers = new();
+        private Dictionary<object, float> _modifiers;
         private bool _isRecovering;
         private float _recoveryStart;
         private float _recoveryTarget;
@@ -15,12 +15,13 @@ namespace ZeroEngine.Timing
         private Action<float> _recoveryOnChanged;
 
         public float Scale { get; private set; } = 1f;
+        public bool IsRecovering => _isRecovering;
 
         public void Set(object token, float speed, Action<float> onChanged)
         {
             if (token == null) return;
 
-            _modifiers[token] = TimeScaleMath.Clamp(speed);
+            (_modifiers ??= new Dictionary<object, float>())[token] = TimeScaleMath.Clamp(speed);
             Apply(GetTargetScale(), 0f, onChanged);
         }
 
@@ -28,7 +29,7 @@ namespace ZeroEngine.Timing
         {
             if (token == null) return;
 
-            _modifiers.Remove(token);
+            _modifiers?.Remove(token);
             Apply(GetTargetScale(), recoveryDuration, onChanged);
         }
 
@@ -55,7 +56,7 @@ namespace ZeroEngine.Timing
 
         public void Reset(Action<float> onChanged = null)
         {
-            _modifiers.Clear();
+            _modifiers?.Clear();
             _isRecovering = false;
             _recoveryOnChanged = null;
             SetScale(1f, onChanged);
@@ -97,7 +98,7 @@ namespace ZeroEngine.Timing
 
         private float GetTargetScale()
         {
-            if (_modifiers.Count == 0) return 1f;
+            if (_modifiers == null || _modifiers.Count == 0) return 1f;
 
             float target = float.PositiveInfinity;
             foreach (float value in _modifiers.Values)

@@ -259,3 +259,14 @@ For a resolved hit that already has an authored contact anchor, add `RetainedPro
 ## Caller-clocked two-layer nano-hex barrier
 
 `NanoHexBarrierVisual` renders a self-contained two-layer depth-sorted shield around any target `Renderer` (`sortingOrder - 1` back quad and `sortingOrder + 3` front quad) using caller-supplied `centerProvider`, `sizeProvider` and `clockProvider` delegates. Call `NanoHexBarrierVisual.Show(...)` to activate, `TriggerHit(direction)` to pulse directional impact cells at the current caller clock, and `Hide()` (or disable/destroy the host) to deactivate and clean up owned quads. Supply an explicit `Shader` or let the component resolve `Resources.Load<Shader>("ZeroEngine/BodyVisuals/NanoHexBarrier")` provided by `ZeroEngine.Render.Urp`. The component has no gameplay, buff, pooling, URP or third-party dependencies.
+
+## Dynamic runtime batching in 0.13.0
+
+`ZeroEngine.Render.Batching` provides reusable per-frame CPU-merged mesh and ribbon batchers plus a shared `BodyVisualBatchRenderer` for high-frequency combat visuals without altering shader look, sorting order, or lifecycle semantics:
+
+- `DynamicMeshBatch`: merges dynamic meshes (such as pooled floating damage text or quad/submesh emitters) grouped by `(material, layer, sortingLayerID, sortingOrder)`. Supports automatic `IndexFormat.UInt32` when vertex counts exceed 65,535 (when hardware supports 32-bit index buffers), transactional `BeginGroup()`/`EndGroup(bool commit)` atomic rollback so multi-pass/multi-submesh callers can cleanly fall back to native renderers if any submission is rejected, idle bucket pruning, and `RegisterSubmitter` lifecycle revival across `DisposeAll()` and scene unloads.
+- `DynamicRibbonBatch`: merges camera-facing dynamic polylines (`SubmitPolyline`, `SubmitLinearPolyline`) with consistent UV orientation, cumulative 3D arc-length interpolation, per-segment sorting keys, and zero-allocation scratch buffers.
+- `BodyVisualBatchRenderer`: batches `BodyVisualHost` / `BodyStatusSpecks` overlays sharing a material and sorting state while preserving native per-host visuals and bounds.
+
+Focused verification: `ZeroEngine.Render.Tests.Editor.DynamicBatchingTests`.
+
