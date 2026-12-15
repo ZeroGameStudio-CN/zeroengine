@@ -28,6 +28,60 @@ namespace ZeroEngine.GameFeel
             return (float)Math.Sin(phase) * FlashRemaining(progress);
         }
 
+        /// <summary>Holds full 1.0 peak for <paramref name="holdSeconds"/> then decays cubically to 0 at <paramref name="duration"/>.</summary>
+        public static float SolidFlashWeight(float elapsed, float holdSeconds, float duration)
+        {
+            if (!(duration > 0f) || !float.IsFinite(elapsed) || !float.IsFinite(duration))
+                return 0f;
+            float clampedElapsed = Math.Max(0f, elapsed);
+            if (clampedElapsed >= duration) return 0f;
+            float clampedHold = float.IsFinite(holdSeconds) ? Math.Clamp(holdSeconds, 0f, duration) : 0f;
+            if (clampedElapsed <= clampedHold) return 1f;
+            float decaySpan = duration - clampedHold;
+            return decaySpan > 0f ? FlashRemaining((clampedElapsed - clampedHold) / decaySpan) : 0f;
+        }
+
+        /// <summary>Smooth monotonic tanh soft saturation bounded strictly inside (-limit, +limit).</summary>
+        public static float SoftCompress(float value, float limit)
+        {
+            if (!(limit > 0f) || !float.IsFinite(limit) || !float.IsFinite(value)) return 0f;
+            if (value == 0f) return 0f;
+            return limit * (float)Math.Tanh(value / limit);
+        }
+
+        /// <summary>Direction-preserving radial soft saturation bounded inside <paramref name="maxMagnitude"/>.</summary>
+        public static void SoftCompressVector(float x, float y, float z, float maxMagnitude,
+            out float outX, out float outY, out float outZ)
+        {
+            if (!(maxMagnitude > 0f) || !float.IsFinite(maxMagnitude) ||
+                !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+            {
+                outX = outY = outZ = 0f;
+                return;
+            }
+            float sqr = x * x + y * y + z * z;
+            if (!(sqr > 1e-12f))
+            {
+                outX = x;
+                outY = y;
+                outZ = z;
+                return;
+            }
+            float mag = (float)Math.Sqrt(sqr);
+            float scale = SoftCompress(mag, maxMagnitude) / mag;
+            outX = x * scale;
+            outY = y * scale;
+            outZ = z * scale;
+        }
+
+        /// <summary>Active-envelope dominance weight so fresh hits are not buried by decaying stronger tails.</summary>
+        public static float DominanceWeight(float envelope, float power)
+        {
+            if (!(envelope > 0f) || !float.IsFinite(envelope)) return 0f;
+            float clampedPower = float.IsFinite(power) ? Math.Max(0f, power) : 1f;
+            return (float)Math.Pow(envelope, clampedPower);
+        }
+
         private static float Smooth(float progress) => progress * progress * (3f - 2f * progress);
     }
 }

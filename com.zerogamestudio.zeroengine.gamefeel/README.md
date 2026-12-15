@@ -283,7 +283,11 @@ new beat; group/session ownership remains unchanged.
 
 ## Unity impact playback
 
-Reference `ZeroEngine.GameFeel.Unity` to play the same response through Unity renderers and cameras. `ImpactEnvelopes` exposes normalized direction, color and screen-shake curves from `ZeroEngine.GameFeel`; these accept the caller's measured impact progress and do not fix the game's clock, damage rules or palette.
+Reference `ZeroEngine.GameFeel.Unity` to play the same response through Unity renderers and cameras. `ImpactEnvelopes` exposes normalized direction, color, screen-shake, peak-hold solid flash (`SolidFlashWeight`), smooth `tanh` soft-saturation (`SoftCompress` / `SoftCompressVector`) and active-envelope dominance (`DominanceWeight`) curves from `ZeroEngine.GameFeel`; these accept the caller's measured impact progress and do not fix the game's clock, damage rules or palette.
+
+Use `FeedbackFlashFatigue<TKey>` for bounded, per-target anti-strobe attenuation on sustained high-frequency impacts: the first hit and first strict priority upgrade keep full `1.0` gain, repeated hits within the recovery window (including bursts spaced slightly beyond individual flash duration or alternating lower/higher priorities) attenuate smoothly toward `MinGain`, and `Clear(key)` resets pooled targets.
+
+Use `SolidHitFlashChannel` (`ZeroEngine.GameFeel.Unity`) to drive dedicated solid-silhouette flash color/amount `MaterialPropertyBlock` properties across synchronized renderers with peak-hold + cubic decay, priority replacement, honest material property checks, bounded hit-stop hold, pause freezing, optional external overlap attenuation (`IsOverlapActive`), and built-in `FeedbackFlashFatigue<Renderer>`.
 
 Use `ImpactTransformOffset` for temporary motion of an actor's visual child. Evaluate `DirectionalRecoil`, scale the observed impact direction, and release the offset when the visual binding ends. It leaves the pose of a rebound or reparented view with its new owner. `RendererFlashPulse` takes the color property IDs a material supports. Call `Begin`, include the active renderers, track the returned generation through `Sample` and release with `Clear`. The pulse restores the prior colors of its channels and leaves unrelated properties in the current property block.
 
