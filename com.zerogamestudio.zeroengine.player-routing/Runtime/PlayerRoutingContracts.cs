@@ -9,6 +9,19 @@ namespace ZeroEngine.PlayerRouting
         Edge = 1
     }
 
+    public enum PlayerRouteMode
+    {
+        Routed = 0,
+        ExactSignedUrl = 1
+    }
+
+    public enum PlayerRouteRegionMode
+    {
+        Auto = 0,
+        ForceDirect = 1,
+        ForceEdge = 2
+    }
+
     public enum PlayerRouteReplayPolicy
     {
         ReadOnlyIdempotent = 0,
@@ -78,6 +91,8 @@ namespace ZeroEngine.PlayerRouting
         {
             return lane == PlayerRouteLane.Direct ? DirectOrigin : EdgeOrigin;
         }
+
+        public IReadOnlyCollection<string> AllowedLogicalHosts => _allowedLogicalHosts;
 
         public bool IsAllowedLogicalUri(Uri requestUri)
         {
@@ -202,12 +217,117 @@ namespace ZeroEngine.PlayerRouting
         public TimeSpan CooldownDuration { get; set; } = DefaultCooldownDuration;
         public TimeSpan MinimumFailoverBudget { get; set; } = DefaultMinimumFailoverBudget;
         public TimeSpan ProbeLeaseTimeout { get; set; } = DefaultProbeLeaseTimeout;
+        public PlayerRouteRegionMode RegionMode { get; set; } = PlayerRouteRegionMode.Auto;
         public Func<string> RegionIsoCodeProvider { get; set; }
+        public Func<string> LanguageTagProvider { get; set; }
+        public Func<TimeSpan?> UtcOffsetProvider { get; set; }
         public Func<TimeSpan> MonotonicClock { get; set; }
 
         public PlayerRouteSelectorOptions(PlayerRouteEndpoints endpoints)
         {
             Endpoints = endpoints ?? throw new ArgumentNullException(nameof(endpoints));
+        }
+    }
+
+    public static class PlayerRouteEnvironment
+    {
+        public const string DefaultEnvironment = "production";
+
+        public static string Normalize(string environment)
+        {
+            if (string.IsNullOrWhiteSpace(environment))
+            {
+                return DefaultEnvironment;
+            }
+
+            string trimmed = environment.Trim().ToLowerInvariant();
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                bool valid = (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.'
+                    || c == '_'
+                    || c == '-';
+                if (!valid)
+                {
+                    throw new ArgumentException($"Invalid player-routing environment '{environment}'.", nameof(environment));
+                }
+            }
+
+            return trimmed;
+        }
+
+        public static string BuildServiceKey(string environment, string service)
+        {
+            if (string.IsNullOrWhiteSpace(service))
+            {
+                throw new ArgumentException("Service name cannot be null or whitespace.", nameof(service));
+            }
+
+            string normalizedEnv = Normalize(environment);
+            string trimmedService = service.Trim();
+            if (trimmedService.IndexOf(':') >= 0)
+            {
+                return trimmedService;
+            }
+
+            return normalizedEnv + ":" + trimmedService;
+        }
+    }
+
+    public static class PlayerRouteBudgetPolicy
+    {
+        /// <summary>
+        /// Computes the integer timeout (in seconds) for a physical HTTP attempt within a monotonic
+        /// total budget. On attempt 1 of a failover-capable request, reserves a second-hop slice so a
+        /// blackholed primary lane cannot starve the backup lane.
+        /// </summary>
+        public static int ComputeAttemptTimeoutSeconds(
+            TimeSpan remainingBudget,
+            int attemptNumber,
+            bool canFailover,
+            TimeSpan minimumFailoverBudget,
+            int minAttemptSeconds = 1,
+            int maxAttemptSeconds = 300)
+        {
+            int effectiveMin = Math.Max(1, minAttemptSeconds);
+            int effectiveMax = Math.Max(effectiveMin, maxAttemptSeconds);
+            double remainingSeconds = remainingBudget.TotalSeconds;
+            if (remainingSeconds <= 0d)
+            {
+                return effectiveMin;
+            }
+
+            if (attemptNumber <= 1 && canFailover)
+            {
+                double minReserveSeconds = Math.Max(1d, minimumFailoverBudget.TotalSeconds);
+                if (remainingSeconds >= effectiveMin + minReserveSeconds)
+                {
+                    double targetFirstHop = Math.Floor(remainingSeconds * 0.6d);
+                    double maxFirstHop = Math.Floor(remainingSeconds - minReserveSeconds);
+                    double chosen = Math.Min(targetFirstHop, maxFirstHop);
+                    if (chosen < effectiveMin)
+                    {
+                        chosen = effectiveMin;
+                    }
+
+                    return ClampInt((int)chosen, effectiveMin, effectiveMax);
+                }
+            }
+
+            int fullRemaining = (int)Math.Ceiling(remainingSeconds);
+            return ClampInt(fullRemaining, effectiveMin, effectiveMax);
+        }
+
+        private static int ClampInt(int value, int min, int max)
+        {
+            if (value < min)
+            {
+                return min;
+            }
+
+            return value > max ? max : value;
         }
     }
 

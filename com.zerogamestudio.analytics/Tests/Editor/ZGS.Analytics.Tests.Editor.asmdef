@@ -4,6 +4,7 @@
   "references": [
     "ZGS.Analytics",
     "ZeroEngine.PlayerRouting",
+    "ZeroEngine.PlayerRouting.Unity",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

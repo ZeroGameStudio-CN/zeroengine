@@ -4,6 +4,7 @@
     "ZeroEngine.Leaderboards",
     "ZeroEngine.Leaderboards.Unity",
     "ZeroEngine.PlayerRouting",
+    "ZeroEngine.PlayerRouting.Unity",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

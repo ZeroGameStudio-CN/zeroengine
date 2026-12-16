@@ -1,0 +1,4 @@
+<linker>
+  <assembly fullname="ZeroEngine.PlayerRouting" preserve="all" />
+  <assembly fullname="ZeroEngine.PlayerRouting.Unity" preserve="all" />
+</linker>

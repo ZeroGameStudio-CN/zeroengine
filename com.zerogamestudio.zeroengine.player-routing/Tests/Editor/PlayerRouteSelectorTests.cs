@@ -429,5 +429,131 @@ namespace ZeroEngine.PlayerRouting.Tests
                 PlayerRouteOutcomeKind.Cancelled,
                 PlayerRouteHttpOutcomeClassifier.Classify(true, false, true, 0).Kind);
         }
+
+        [Test]
+        public void RegionHeuristic_RespectsExplicitOverridesReliableIsoAndSimplifiedChineseUtc8WeakHint()
+        {
+            // Explicit overrides always win regardless of OS region/language.
+            Assert.AreEqual(
+                PlayerRouteLane.Direct,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.ForceDirect,
+                    () => "US",
+                    () => "en-US",
+                    () => TimeSpan.FromHours(-8)));
+            Assert.AreEqual(
+                PlayerRouteLane.Edge,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.ForceEdge,
+                    () => "CN",
+                    () => "zh-Hans",
+                    () => TimeSpan.FromHours(8)));
+
+            // Reliable ISO region always beats weak hints (e.g. zh-Hans player in SG/TW/US stays Edge).
+            Assert.AreEqual(
+                PlayerRouteLane.Direct,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "CN",
+                    () => "en-US",
+                    () => TimeSpan.Zero));
+            Assert.AreEqual(
+                PlayerRouteLane.Edge,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "SG",
+                    () => "zh-Hans",
+                    () => TimeSpan.FromHours(8)));
+            Assert.AreEqual(
+                PlayerRouteLane.Edge,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "TW",
+                    () => "zh-Hant",
+                    () => TimeSpan.FromHours(8)));
+
+            // Unreliable/invariant ISO ("IV", "", null, "001", throwing) falls back to Simplified Chinese + UTC+8.
+            Assert.AreEqual(
+                PlayerRouteLane.Direct,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "IV",
+                    () => "zh-Hans-CN",
+                    () => TimeSpan.FromHours(8)));
+            Assert.AreEqual(
+                PlayerRouteLane.Direct,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => throw new InvalidOperationException("il2cpp invariant"),
+                    () => "ChineseSimplified",
+                    () => TimeSpan.FromHours(8)));
+
+            // Traditional Chinese or non-UTC+8 or English under "IV" defaults to Edge.
+            Assert.AreEqual(
+                PlayerRouteLane.Edge,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "IV",
+                    () => "zh-Hant",
+                    () => TimeSpan.FromHours(8)));
+            Assert.AreEqual(
+                PlayerRouteLane.Edge,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "IV",
+                    () => "zh-Hans",
+                    () => TimeSpan.FromHours(9)));
+            Assert.AreEqual(
+                PlayerRouteLane.Edge,
+                PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    PlayerRouteRegionMode.Auto,
+                    () => "IV",
+                    () => "en-US",
+                    () => TimeSpan.FromHours(8)));
+        }
+
+        [Test]
+        public void EnvironmentServiceKeys_IsolateEnvironmentsAndRejectInvalidNames()
+        {
+            Assert.AreEqual("production:events", PlayerRouteEnvironment.BuildServiceKey(null, "events"));
+            Assert.AreEqual("canary:upload_control", PlayerRouteEnvironment.BuildServiceKey("Canary", "upload_control"));
+            Assert.AreEqual("staging:leaderboard_runs", PlayerRouteEnvironment.BuildServiceKey("staging", "staging:leaderboard_runs"));
+            Assert.Throws<ArgumentException>(() => PlayerRouteEnvironment.Normalize("prod/evil"));
+            Assert.Throws<ArgumentException>(() => PlayerRouteEnvironment.BuildServiceKey("production", " "));
+        }
+
+        [Test]
+        public void BudgetPolicy_ReservesSecondHopSliceOnAttempt1WhenFailoverIsAllowed()
+        {
+            TimeSpan minFailover = TimeSpan.FromMilliseconds(500);
+
+            // 6s catalog budget: attempt 1 gets 3s, leaving 3s for attempt 2.
+            Assert.AreEqual(
+                3,
+                PlayerRouteBudgetPolicy.ComputeAttemptTimeoutSeconds(
+                    TimeSpan.FromSeconds(6), attemptNumber: 1, canFailover: true, minFailover));
+            Assert.AreEqual(
+                3,
+                PlayerRouteBudgetPolicy.ComputeAttemptTimeoutSeconds(
+                    TimeSpan.FromSeconds(3), attemptNumber: 2, canFailover: false, minFailover));
+
+            // 15s run/events budget: attempt 1 gets 9s, leaving 6s for attempt 2.
+            Assert.AreEqual(
+                9,
+                PlayerRouteBudgetPolicy.ComputeAttemptTimeoutSeconds(
+                    TimeSpan.FromSeconds(15), attemptNumber: 1, canFailover: true, minFailover));
+
+            // When failover is disabled (ExactSignedUrl / DeferFailoverToNextRetry), attempt 1 gets full budget.
+            Assert.AreEqual(
+                15,
+                PlayerRouteBudgetPolicy.ComputeAttemptTimeoutSeconds(
+                    TimeSpan.FromSeconds(15), attemptNumber: 1, canFailover: false, minFailover));
+
+            // Tiny 1s remaining budget clamps to minAttemptSeconds.
+            Assert.AreEqual(
+                1,
+                PlayerRouteBudgetPolicy.ComputeAttemptTimeoutSeconds(
+                    TimeSpan.FromSeconds(1), attemptNumber: 1, canFailover: true, minFailover));
+        }
     }
 }

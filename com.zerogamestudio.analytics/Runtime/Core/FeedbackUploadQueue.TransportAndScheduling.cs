@@ -1,13 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
 using ZeroEngine.PlayerRouting;
+using ZeroEngine.PlayerRouting.Unity;
 
 namespace ZGS.Analytics
 {
@@ -54,117 +54,88 @@ namespace ZGS.Analytics
             PlayerRouteReplayPolicy replayPolicy = (!string.IsNullOrEmpty(submissionId) && !string.IsNullOrEmpty(idempotencyKey))
                 ? PlayerRouteReplayPolicy.WriteWithSharedIdempotency
                 : PlayerRouteReplayPolicy.NonIdempotentOrUnknown;
-            var routeTimer = Stopwatch.StartNew();
             TimeSpan totalBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(fileData?.Length ?? 0L));
-            string resolvedUploadUrl = AnalyticsRouteAdapter.SelectAndResolveUrl(
-                uploadUrl,
-                "feedback_upload",
-                replayPolicy,
-                out PlayerRouteSelection routeSelection);
-
-            for (int routeAttempt = 0; routeAttempt < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; routeAttempt++)
+            var spec = new PlayerRouteHttpRequestSpec
             {
-                UnityWebRequest request = null;
-                UnityWebRequestAsyncOperation operation = null;
-                try
+                Mode = PlayerRouteMode.Routed,
+                Service = AnalyticsRouteAdapter.UploadLegacyServiceName,
+                Operation = "feedback_upload",
+                LogicalUrl = uploadUrl,
+                ReplayPolicy = replayPolicy,
+                TotalBudget = totalBudget,
+                MinAttemptTimeoutSeconds = 5,
+                MaxAttemptTimeoutSeconds = 300,
+                RequestFactory = ctx =>
                 {
-                    request = CreateUploadRequest(
-                        resolvedUploadUrl,
+                    UnityWebRequest req = CreateUploadRequest(
+                        ctx.ResolvedUrl,
                         version,
                         timestamp,
                         fileName,
                         fileData,
                         submissionId,
                         idempotencyKey);
-                    int attemptTimeout = Math.Max(5, (int)Math.Ceiling(Math.Max(5d, (totalBudget - routeTimer.Elapsed).TotalSeconds)));
-                    request.timeout = attemptTimeout;
-                    operation = request.SendWebRequest();
+                    req.timeout = ctx.AttemptTimeoutSeconds;
+                    return req;
                 }
-                catch (Exception exception)
-                {
-                    request?.Dispose();
-                    if (AnalyticsRouteAdapter.TryFailover(
-                        routeSelection,
-                        PlayerRouteOutcome.TransportError(confirmedUnsent: true),
-                        totalBudget - routeTimer.Elapsed,
-                        out PlayerRouteSelection backupSelection))
-                    {
-                        routeSelection = backupSelection;
-                        resolvedUploadUrl = AnalyticsRouteAdapter.RewriteForSelection(uploadUrl, routeSelection);
-                        continue;
-                    }
-                    ReportUploadFailure(
-                        submissionId,
-                        FeedbackFailureCodes.Connection,
-                        exception.GetType().Name,
-                        attempt: attempt);
-                }
-                if (operation == null)
-                {
-                    onComplete?.Invoke(new FeedbackUploadAttempt(
-                        false,
-                        FeedbackFailureCodes.Connection,
-                        reason: "request_creation_failed"));
-                    yield break;
-                }
+            };
 
-                using (request)
-                {
-                    yield return operation;
-                    bool success = request.result == UnityWebRequest.Result.Success;
-                    bool partial = false;
-                    if (success && !string.IsNullOrEmpty(submissionId) && !TryReadUploadAcknowledgement(
-                            request.downloadHandler.text,
-                            new PendingUpload { submissionId = submissionId, fileSha256 = fileSha256, project = project },
-                            out partial))
-                    {
-                        AnalyticsRouteAdapter.ReportOutcome(routeSelection, PlayerRouteOutcome.Succeeded((int)request.responseCode));
-                        ReportUploadFailure(submissionId, FeedbackFailureCodes.ResponseProcessing,
-                            "receipt_unverified", httpStatusCode: request.responseCode, attempt: attempt);
-                        onComplete?.Invoke(new FeedbackUploadAttempt(false,
-                            FeedbackFailureCodes.ResponseProcessing, reason: "receipt_unverified"));
-                        yield break;
-                    }
-                    if (!success)
-                    {
-                        PlayerRouteOutcome routeOutcome = AnalyticsRouteAdapter.ClassifyRequest(request);
-                        if (AnalyticsRouteAdapter.TryFailover(routeSelection, routeOutcome, totalBudget - routeTimer.Elapsed, out PlayerRouteSelection backupSelection))
-                        {
-                            routeSelection = backupSelection;
-                            resolvedUploadUrl = AnalyticsRouteAdapter.RewriteForSelection(uploadUrl, routeSelection);
-                            continue;
-                        }
-                        string failureCode = FeedbackFailureCodes.FromTransport(request.result, request.responseCode, request.error);
-                        string requestId = request.GetResponseHeader("X-Request-ID") ?? request.GetResponseHeader("CF-RAY");
-                        string reason = FeedbackFailureCodes.TransportReason(request.result, request.responseCode, request.error);
-                        ReportUploadFailure(
-                            submissionId,
-                            failureCode,
-                            reason,
-                            request.responseCode,
-                            requestId,
-                            attempt,
-                            request.result,
-                            FeedbackFailureCodes.TransportCurlErrorCode(request.error));
-                        onComplete?.Invoke(new FeedbackUploadAttempt(
-                            false,
-                            failureCode,
-                            request.responseCode,
-                            requestId,
-                            reason));
-                        yield break;
-                    }
-                    else
-                    {
-                        AnalyticsRouteAdapter.ReportOutcome(routeSelection, PlayerRouteOutcome.Succeeded((int)request.responseCode));
-                        string requestId = FeedbackFailureCodes.SafeDiagnosticId(request.GetResponseHeader("X-Request-ID") ?? request.GetResponseHeader("CF-RAY"));
-                        UnityEngine.Debug.Log($"[FeedbackUpload] confirmed submission={FeedbackFailureCodes.SafeDiagnosticId(submissionId)} http={request.responseCode} request={requestId}");
-                        onComplete?.Invoke(new FeedbackUploadAttempt(true, httpStatusCode: request.responseCode,
-                            requestId: requestId, partialAttachments: partial));
-                        yield break;
-                    }
-                }
+            var responseTask = AnalyticsRouteAdapter.StartHttpTask(spec);
+            while (!responseTask.IsCompleted)
+                yield return null;
+            PlayerRouteHttpResponse response = AnalyticsRouteAdapter.ReadCompletedHttpTask(responseTask, uploadUrl);
+
+            if (response == null || response.RequestCreationFailed)
+            {
+                string excName = string.IsNullOrEmpty(response?.RequestCreationExceptionType)
+                    ? "request_creation_failed"
+                    : response.RequestCreationExceptionType;
+                ReportUploadFailure(submissionId, FeedbackFailureCodes.Connection, excName, attempt: attempt);
+                onComplete?.Invoke(new FeedbackUploadAttempt(false, FeedbackFailureCodes.Connection, reason: "request_creation_failed"));
+                yield break;
             }
+
+            bool success = response.IsTransportSuccess;
+            bool partial = false;
+            if (success && !string.IsNullOrEmpty(submissionId) && !TryReadUploadAcknowledgement(
+                    response.BodyText,
+                    new PendingUpload { submissionId = submissionId, fileSha256 = fileSha256, project = project },
+                    out partial))
+            {
+                ReportUploadFailure(submissionId, FeedbackFailureCodes.ResponseProcessing,
+                    "receipt_unverified", httpStatusCode: response.HttpStatusCode, attempt: attempt);
+                onComplete?.Invoke(new FeedbackUploadAttempt(false,
+                    FeedbackFailureCodes.ResponseProcessing, reason: "receipt_unverified"));
+                yield break;
+            }
+
+            if (!success)
+            {
+                string failureCode = FeedbackFailureCodes.FromTransport(response.WebRequestResult, response.HttpStatusCode, response.Error);
+                string requestId = response.GetHeader("X-Request-ID") ?? response.GetHeader("CF-RAY");
+                string reason = FeedbackFailureCodes.TransportReason(response.WebRequestResult, response.HttpStatusCode, response.Error);
+                ReportUploadFailure(
+                    submissionId,
+                    failureCode,
+                    reason,
+                    response.HttpStatusCode,
+                    requestId,
+                    attempt,
+                    response.WebRequestResult,
+                    FeedbackFailureCodes.TransportCurlErrorCode(response.Error));
+                onComplete?.Invoke(new FeedbackUploadAttempt(
+                    false,
+                    failureCode,
+                    response.HttpStatusCode,
+                    requestId,
+                    reason));
+                yield break;
+            }
+
+            string okRequestId = FeedbackFailureCodes.SafeDiagnosticId(response.GetHeader("X-Request-ID") ?? response.GetHeader("CF-RAY"));
+            UnityEngine.Debug.Log($"[FeedbackUpload] confirmed submission={FeedbackFailureCodes.SafeDiagnosticId(submissionId)} http={response.HttpStatusCode} request={okRequestId}");
+            onComplete?.Invoke(new FeedbackUploadAttempt(true, httpStatusCode: response.HttpStatusCode,
+                requestId: okRequestId, partialAttachments: partial));
         }
 
         private static UnityWebRequest CreateUploadRequest(

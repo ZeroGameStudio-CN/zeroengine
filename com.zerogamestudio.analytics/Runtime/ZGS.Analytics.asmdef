@@ -2,7 +2,8 @@
     "name": "ZGS.Analytics",
     "rootNamespace": "ZGS.Analytics",
     "references": [
-        "ZeroEngine.PlayerRouting"
+        "ZeroEngine.PlayerRouting",
+        "ZeroEngine.PlayerRouting.Unity"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
 using ZeroEngine.PlayerRouting;
+using ZeroEngine.PlayerRouting.Unity;
 
 namespace ZGS.Analytics.Tests.Editor
 {
@@ -26,6 +27,7 @@ namespace ZGS.Analytics.Tests.Editor
         public void TearDown()
         {
             AnalyticsConfig.RouteSelector = null;
+            PlayerRoutingHub.ResetForTests();
             AnalyticsService.ResetForTests();
             PlayerPrefs.DeleteKey(QueueKey);
             PlayerPrefs.Save();
@@ -120,6 +122,42 @@ namespace ZGS.Analytics.Tests.Editor
                 PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
                 out _);
             Assert.AreEqual("https://game-edge.zerogamestudio.com/upload/v2/presign", edgePresign);
+        }
+
+        [Test]
+        public void AnalyticsConfig_InheritsSingleProcessWidePlayerRoutingHubAndRespectsAssetPriority()
+        {
+            var config = ScriptableObject.CreateInstance<ZeroEnginePlayerRoutingConfig>();
+            try
+            {
+                config.enabled = true;
+                config.environment = "production";
+                config.directOrigin = "https://game-direct.zerogamestudio.com";
+                config.edgeOrigin = "https://game-edge.zerogamestudio.com";
+                config.allowedLogicalOrigins = new[] { "https://zerogamestudio.com", "https://upload.zerogamestudio.com" };
+                config.regionMode = PlayerRouteRegionMode.ForceDirect;
+
+                Assert.IsTrue(PlayerRoutingHub.TryApplyConfigAsset(config, out string error), error);
+                AnalyticsConfig.RouteSelector = null;
+
+                // Analytics inherits the exact process-wide hub selector without per-game origin config.
+                Assert.AreSame(PlayerRoutingHub.GetSelector(), AnalyticsConfig.RouteSelector);
+                string directEvents = AnalyticsRouteAdapter.SelectAndResolveUrl(
+                    "https://upload.zerogamestudio.com/events",
+                    "events",
+                    PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                    out PlayerRouteSelection sel);
+                Assert.AreEqual("https://game-direct.zerogamestudio.com/events", directEvents);
+                Assert.AreEqual("production:analytics", sel.Service);
+
+                // Calling legacy ConfigureDualEntryRouting with empty origins keeps Hub active.
+                Assert.IsFalse(AnalyticsConfig.ConfigureDualEntryRouting("", "", "https://upload.zerogamestudio.com"));
+                Assert.AreSame(PlayerRoutingHub.GetSelector(), AnalyticsConfig.RouteSelector);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(config);
+            }
         }
 
         [Test]

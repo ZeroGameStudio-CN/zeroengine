@@ -1,5 +1,6 @@
 using System;
 using ZeroEngine.PlayerRouting;
+using ZeroEngine.PlayerRouting.Unity;
 
 namespace ZGS.Analytics
 {
@@ -7,6 +8,7 @@ namespace ZGS.Analytics
     public static class AnalyticsConfig
     {
         private static string _uploadSecret;
+        private static PlayerRouteSelector _routeSelectorOverride;
 
         /// <summary>是否启用 Debug 日志</summary>
         public static bool DebugMode { get; set; } = true;
@@ -14,10 +16,19 @@ namespace ZGS.Analytics
         /// <summary>服务器 URL（事件 + 上传）</summary>
         public static string ServerUrl { get; set; }
 
-        /// <summary>可选双线选路器（保持逻辑 ServerUrl 与 COS 签名 URL 不变）</summary>
-        public static PlayerRouteSelector RouteSelector { get; set; }
+        internal static PlayerRouteSelector RouteSelectorOverride => _routeSelectorOverride;
 
-        /// <summary>配置双线玩家入口选路（任一入口为空或非法时安全跳过）</summary>
+        /// <summary>
+        /// 双线选路器：默认复用进程级 PlayerRoutingHub（来自 Resources/ZeroEnginePlayerRoutingConfig.asset），
+        /// 也支持测试或旧项目通过显式赋值覆盖（保持逻辑 ServerUrl 与 COS 签名 URL 不变）。
+        /// </summary>
+        public static PlayerRouteSelector RouteSelector
+        {
+            get => _routeSelectorOverride ?? PlayerRoutingHub.GetSelector();
+            set => _routeSelectorOverride = value;
+        }
+
+        /// <summary>配置双线玩家入口选路（任一入口为空或非法时安全跳过；优先服从 ZeroEnginePlayerRoutingConfig）</summary>
         public static bool ConfigureDualEntryRouting(
             string directOrigin,
             string edgeOrigin,
@@ -26,7 +37,7 @@ namespace ZGS.Analytics
         {
             if (string.IsNullOrWhiteSpace(directOrigin) || string.IsNullOrWhiteSpace(edgeOrigin))
             {
-                RouteSelector = null;
+                _routeSelectorOverride = null;
                 return false;
             }
 
@@ -43,18 +54,32 @@ namespace ZGS.Analytics
                     allowed = new[] { "https://" + parsed.IdnHost.ToLowerInvariant() };
                 }
 
+                // When no explicit test region provider is supplied, register into the single
+                // process-wide PlayerRoutingHub so ZeroEnginePlayerRoutingConfig stays authoritative
+                // and legacy conflicts are surfaced instead of spawning a second selector.
+                if (regionIsoCodeProvider == null)
+                {
+                    _routeSelectorOverride = null;
+                    return PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                        directOrigin,
+                        edgeOrigin,
+                        allowed,
+                        regionIsoCodeProvider: null,
+                        sourceName: "ZGSAnalyticsConfig");
+                }
+
                 var endpoints = new PlayerRouteEndpoints(directOrigin, edgeOrigin, allowed);
                 var options = new PlayerRouteSelectorOptions(endpoints)
                 {
                     RegionIsoCodeProvider = regionIsoCodeProvider
                 };
-                RouteSelector = new PlayerRouteSelector(options);
+                _routeSelectorOverride = new PlayerRouteSelector(options);
                 return true;
             }
             catch (Exception exception)
             {
                 AnalyticsLog.LogWarning($"[ZGS.Analytics] Dual-entry routing disabled: {exception.Message}");
-                RouteSelector = null;
+                _routeSelectorOverride = null;
                 return false;
             }
         }

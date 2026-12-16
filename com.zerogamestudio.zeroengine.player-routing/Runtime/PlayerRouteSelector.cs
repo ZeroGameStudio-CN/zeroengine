@@ -35,6 +35,7 @@ namespace ZeroEngine.PlayerRouting
         public PlayerRouteEndpoints Endpoints => _endpoints;
         public PlayerRouteLane PreferredLane => _preferredLane;
         public PlayerRouteLane BackupLane => AlternateLane(_preferredLane);
+        public TimeSpan MinimumFailoverBudget => _minimumFailoverBudget;
 
         public long NetworkGeneration
         {
@@ -91,7 +92,15 @@ namespace ZeroEngine.PlayerRouting
             _minimumFailoverBudget = options.MinimumFailoverBudget;
             _probeLeaseTimeout = options.ProbeLeaseTimeout;
             _monotonicClock = options.MonotonicClock ?? DefaultMonotonicClock;
-            _preferredLane = ResolveInitialPreferredLane(options.RegionIsoCodeProvider);
+            _preferredLane = (options.RegionMode != PlayerRouteRegionMode.Auto
+                || options.LanguageTagProvider != null
+                || options.UtcOffsetProvider != null)
+                ? PlayerRouteRegionHeuristic.ResolvePreferredLane(
+                    options.RegionMode,
+                    options.RegionIsoCodeProvider,
+                    options.LanguageTagProvider,
+                    options.UtcOffsetProvider)
+                : ResolveInitialPreferredLane(options.RegionIsoCodeProvider);
         }
 
         public static PlayerRouteLane ResolveInitialPreferredLane(Func<string> regionIsoCodeProvider = null)

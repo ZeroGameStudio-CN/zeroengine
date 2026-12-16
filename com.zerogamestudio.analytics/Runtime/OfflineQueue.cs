@@ -1,12 +1,12 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
 using ZeroEngine.PlayerRouting;
+using ZeroEngine.PlayerRouting.Unity;
 
 namespace ZGS.Analytics
 {
@@ -185,78 +185,62 @@ namespace ZGS.Analytics
                 string body = $"{{\"secret\":\"{secret}\",\"body\":{item.Json}}}";
                 byte[] bodyRaw = Encoding.UTF8.GetBytes(body);
 
-                var budgetTimer = Stopwatch.StartNew();
-                TimeSpan roundBudget = TimeSpan.FromSeconds(15);
-                string attemptUrl = AnalyticsRouteAdapter.SelectAndResolveUrl(
-                    serverUrl,
-                    "events",
-                    PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
-                    out PlayerRouteSelection routeSelection);
-
-                bool itemCompleted = false;
-                bool shouldBreakLoop = false;
-
-                for (int routeAttempt = 0; routeAttempt < PlayerRouteSelector.MaxPhysicalAttemptsPerRound; routeAttempt++)
+                // Proven safe by server-side atomic event_id deduplication (buffer_events_atomic)
+                // across both direct and edge ingress sharing the same Shanghai receiver origin.
+                var spec = new PlayerRouteHttpRequestSpec
                 {
-                    TimeSpan remaining = roundBudget - budgetTimer.Elapsed;
-                    int requestTimeout = Math.Max(2, Math.Min(10, (int)Math.Ceiling(Math.Max(2d, remaining.TotalSeconds))));
-
-                    using (var request = new UnityWebRequest(attemptUrl, "POST"))
+                    Mode = PlayerRouteMode.Routed,
+                    Service = AnalyticsRouteAdapter.EventsServiceName,
+                    Operation = "events",
+                    LogicalUrl = serverUrl,
+                    ReplayPolicy = PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
+                    TotalBudget = TimeSpan.FromSeconds(15),
+                    MinAttemptTimeoutSeconds = 2,
+                    MaxAttemptTimeoutSeconds = 10,
+                    RequestFactory = ctx =>
                     {
-                        request.uploadHandler = new UploadHandlerRaw(bodyRaw);
-                        request.downloadHandler = new DownloadHandlerBuffer();
-                        request.SetRequestHeader("Content-Type", "application/json");
-                        request.timeout = requestTimeout;
-
-                        yield return request.SendWebRequest();
-
-                        if (request.result == UnityWebRequest.Result.Success)
-                        {
-                            AnalyticsRouteAdapter.ReportOutcome(routeSelection, PlayerRouteOutcome.Succeeded((int)request.responseCode));
-                            _failures = 0;
-                            _notBefore = 0;
-                            lock (_memoryQueue)
-                            {
-                                int sentIndex = _memoryQueue.IndexOf(item);
-                                if (sentIndex >= 0)
-                                    _memoryQueue.RemoveAt(sentIndex);
-                                SaveToStorageLocked();
-                            }
-                            itemCompleted = true;
-                            break;
-                        }
-
-                        PlayerRouteOutcome outcome = AnalyticsRouteAdapter.ClassifyRequest(request);
-                        bool htmlError = AnalyticsRouteAdapter.IsHtmlResponse(request);
-                        if (!htmlError && IsPermanentEventFailure(request.responseCode) && TryQuarantine(item, request.responseCode))
-                        {
-                            AnalyticsRouteAdapter.ReportOutcome(routeSelection, outcome);
-                            _failures = 0;
-                            _notBefore = 0;
-                            AnalyticsLog.LogWarning($"[ZGS.Analytics] Rejected event quarantined (HTTP {request.responseCode}); delivery continues.");
-                            itemCompleted = true;
-                            break;
-                        }
-
-                        TimeSpan remainingAfter = roundBudget - budgetTimer.Elapsed;
-                        if (AnalyticsRouteAdapter.TryFailover(routeSelection, outcome, remainingAfter, out PlayerRouteSelection backupSelection))
-                        {
-                            routeSelection = backupSelection;
-                            attemptUrl = AnalyticsRouteAdapter.RewriteForSelection(serverUrl, routeSelection);
-                            continue;
-                        }
-
-                        // Server bodies may contain credentials or submitted player data.
-                        _failures = Math.Min(_failures + 1, 10);
-                        _notBefore = Time.realtimeSinceStartupAsDouble + Math.Min(300, Math.Pow(2, _failures));
-                        AnalyticsLog.LogWarning($"[ZGS.Analytics] Event retained after upload failure (HTTP {request.responseCode}).");
-                        shouldBreakLoop = true;
-                        break;
+                        var req = new UnityWebRequest(ctx.ResolvedUrl, "POST");
+                        req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                        req.SetRequestHeader("Content-Type", "application/json");
+                        req.timeout = ctx.AttemptTimeoutSeconds;
+                        return req;
                     }
+                };
+
+                var responseTask = AnalyticsRouteAdapter.StartHttpTask(spec);
+                while (!responseTask.IsCompleted)
+                    yield return null;
+                PlayerRouteHttpResponse response = AnalyticsRouteAdapter.ReadCompletedHttpTask(responseTask, serverUrl);
+
+                if (response != null && response.IsTransportSuccess)
+                {
+                    _failures = 0;
+                    _notBefore = 0;
+                    lock (_memoryQueue)
+                    {
+                        int sentIndex = _memoryQueue.IndexOf(item);
+                        if (sentIndex >= 0)
+                            _memoryQueue.RemoveAt(sentIndex);
+                        SaveToStorageLocked();
+                    }
+                    continue;
                 }
 
-                if (shouldBreakLoop || !itemCompleted)
-                    break;
+                long statusCode = response?.HttpStatusCode ?? 0;
+                bool htmlError = AnalyticsRouteAdapter.IsHtmlResponse(response);
+                if (!htmlError && IsPermanentEventFailure(statusCode) && TryQuarantine(item, statusCode))
+                {
+                    _failures = 0;
+                    _notBefore = 0;
+                    AnalyticsLog.LogWarning($"[ZGS.Analytics] Rejected event quarantined (HTTP {statusCode}); delivery continues.");
+                    continue;
+                }
+
+                // Server bodies may contain credentials or submitted player data.
+                _failures = Math.Min(_failures + 1, 10);
+                _notBefore = Time.realtimeSinceStartupAsDouble + Math.Min(300, Math.Pow(2, _failures));
+                AnalyticsLog.LogWarning($"[ZGS.Analytics] Event retained after upload failure (HTTP {statusCode}).");
+                break;
             }
             
             }

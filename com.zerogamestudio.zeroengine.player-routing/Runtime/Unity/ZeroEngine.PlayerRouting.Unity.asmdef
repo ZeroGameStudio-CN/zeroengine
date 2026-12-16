@@ -1,0 +1,16 @@
+{
+  "name": "ZeroEngine.PlayerRouting.Unity",
+  "rootNamespace": "ZeroEngine.PlayerRouting.Unity",
+  "references": [
+    "ZeroEngine.PlayerRouting"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
