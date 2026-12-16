@@ -1,0 +1,4 @@
+<linker>
+  <assembly fullname="ZeroEngine.Leaderboards" preserve="all" />
+  <assembly fullname="ZeroEngine.Leaderboards.Unity" preserve="all" />
+</linker>

@@ -70,6 +70,7 @@ namespace ZGS.Analytics
             public int retryCount;
             public long fileSize;
             public string fileSha256;
+            public string contentMd5Base64;
             public bool blocked;
             public long blockedUntil;
             public string lastFailureCode;
@@ -84,6 +85,14 @@ namespace ZGS.Analytics
             public long updatedAt;
             public long nextAttemptAt;
             public int attemptCount;
+            // COS Upload v2 durable attempt checkpoint (cross-restart recovery)
+            public string activeAttemptId;
+            public string activeCommitToken;
+            public string activeBootSessionId;
+            public long activeCommitExpiresAtUtc;
+            public long activePutExpiresAtUtc;
+            public string parentLinkToken;
+            public long parentLinkExpiresAtUtc;
 
             internal PendingUpload Copy() => (PendingUpload)MemberwiseClone();
         }
@@ -194,7 +203,7 @@ namespace ZGS.Analytics
                  _recentSubmissions.Exists(p => p.submissionId == submissionId)))
                 return false; // Existing submissions use RetrySubmission, never another queue item.
 
-            if (!TryComputeFileFingerprint(zipPath, out long fileSize, out string fileSha256, out string fingerprintFailure))
+            if (!TryComputeFileFingerprint(zipPath, out long fileSize, out string fileSha256, out string contentMd5Base64, out string fingerprintFailure))
             {
                 AnalyticsLog.LogWarning($"[FeedbackQueue] 入队失败，文件校验失败: {SafeLogValue(fingerprintFailure)}");
                 return false;
@@ -218,6 +227,7 @@ namespace ZGS.Analytics
                 retryCount = 0,
                 fileSize = fileSize,
                 fileSha256 = fileSha256,
+                contentMd5Base64 = contentMd5Base64,
                 blocked = false,
                 blockedUntil = 0,
                 lastFailureCode = string.Empty,
@@ -290,15 +300,20 @@ namespace ZGS.Analytics
                         CompleteReceived(pending, pending.partialAttachments);
                         continue;
                     }
-                    if (string.IsNullOrEmpty(pending.fileSha256) && File.Exists(pending.zipPath) &&
-                        TryComputeFileFingerprint(pending.zipPath, out long upgradedSize, out string upgradedHash, out _))
+                    if ((string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64)) &&
+                        File.Exists(pending.zipPath) &&
+                        TryComputeFileFingerprint(pending.zipPath, out long upgradedSize, out string upgradedHash, out string upgradedMd5, out _))
                     {
-                        pending.fileSize = upgradedSize;
-                        pending.fileSha256 = upgradedHash;
+                        if (pending.fileSize <= 0) pending.fileSize = upgradedSize;
+                        if (string.IsNullOrEmpty(pending.fileSha256)) pending.fileSha256 = upgradedHash;
+                        if (string.IsNullOrEmpty(pending.contentMd5Base64)) pending.contentMd5Base64 = upgradedMd5;
                         pending.project = ProjectIdentity(pending);
                     }
                     if ((pending.retryCount > 0 || pending.uncertainDelivery) &&
-                        _tryUploadOverride == null && _tryUploadDetailedOverride == null)
+                        _tryUploadOverride == null && _tryUploadDetailedOverride == null &&
+                        !(ShouldUseDirectUploadV2(pending) &&
+                          !string.IsNullOrEmpty(pending.activeCommitToken) &&
+                          !string.Equals(pending.activeBootSessionId, ArtifactUploadService.CurrentBootSessionId, StringComparison.Ordinal)))
                     {
                         bool received = false;
                         bool partial = false;

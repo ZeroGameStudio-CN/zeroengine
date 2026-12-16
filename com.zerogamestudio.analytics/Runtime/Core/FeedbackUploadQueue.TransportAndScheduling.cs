@@ -39,10 +39,29 @@ namespace ZGS.Analytics
             string fileName = Path.GetFileName(zipPath);
             string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
 
-            byte[] fileData;
+            long sourceFileBytes;
+            MultipartUploadFileBuilder.PreparedMultipartFile prepared;
             try
             {
-                fileData = File.ReadAllBytes(zipPath);
+                var info = new FileInfo(zipPath);
+                if (!info.Exists || info.Length <= 0)
+                    throw new FileNotFoundException("Feedback archive missing or empty.", zipPath);
+                sourceFileBytes = info.Length;
+
+                var fields = new List<KeyValuePair<string, string>>(3)
+                {
+                    new KeyValuePair<string, string>("version", version ?? string.Empty),
+                    new KeyValuePair<string, string>("timestamp", timestamp)
+                };
+                if (!string.IsNullOrEmpty(submissionId))
+                    fields.Add(new KeyValuePair<string, string>("submission_id", submissionId));
+
+                prepared = MultipartUploadFileBuilder.CreateFromFile(
+                    zipPath,
+                    "file",
+                    fileName,
+                    "application/zip",
+                    fields);
             }
             catch (Exception e)
             {
@@ -51,39 +70,47 @@ namespace ZGS.Analytics
                 yield break;
             }
 
-            PlayerRouteReplayPolicy replayPolicy = (!string.IsNullOrEmpty(submissionId) && !string.IsNullOrEmpty(idempotencyKey))
-                ? PlayerRouteReplayPolicy.WriteWithSharedIdempotency
-                : PlayerRouteReplayPolicy.NonIdempotentOrUnknown;
-            TimeSpan totalBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(fileData?.Length ?? 0L));
-            var spec = new PlayerRouteHttpRequestSpec
+            PlayerRouteHttpResponse response = null;
+            try
             {
-                Mode = PlayerRouteMode.Routed,
-                Service = AnalyticsRouteAdapter.UploadLegacyServiceName,
-                Operation = "feedback_upload",
-                LogicalUrl = uploadUrl,
-                ReplayPolicy = replayPolicy,
-                TotalBudget = totalBudget,
-                MinAttemptTimeoutSeconds = 5,
-                MaxAttemptTimeoutSeconds = 300,
-                RequestFactory = ctx =>
+                PlayerRouteReplayPolicy replayPolicy = (!string.IsNullOrEmpty(submissionId) && !string.IsNullOrEmpty(idempotencyKey))
+                    ? PlayerRouteReplayPolicy.WriteWithSharedIdempotency
+                    : PlayerRouteReplayPolicy.NonIdempotentOrUnknown;
+                TimeSpan totalBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(sourceFileBytes));
+                var spec = new PlayerRouteHttpRequestSpec
                 {
-                    UnityWebRequest req = CreateUploadRequest(
-                        ctx.ResolvedUrl,
-                        version,
-                        timestamp,
-                        fileName,
-                        fileData,
-                        submissionId,
-                        idempotencyKey);
-                    req.timeout = ctx.AttemptTimeoutSeconds;
-                    return req;
-                }
-            };
+                    Mode = PlayerRouteMode.Routed,
+                    Service = AnalyticsRouteAdapter.UploadLegacyServiceName,
+                    Operation = "feedback_upload",
+                    LogicalUrl = uploadUrl,
+                    ReplayPolicy = replayPolicy,
+                    TotalBudget = totalBudget,
+                    StallTimeout = TimeSpan.FromSeconds(ArtifactTransportPolicy.StallTimeoutSeconds),
+                    MinAttemptTimeoutSeconds = 5,
+                    MaxAttemptTimeoutSeconds = 300,
+                    RequestFactory = ctx =>
+                    {
+                        UnityWebRequest req = CreateStreamingUploadRequest(
+                            ctx.ResolvedUrl,
+                            prepared,
+                            submissionId,
+                            idempotencyKey,
+                            ctx.AttemptTimeoutSeconds);
+                        return req;
+                    }
+                };
 
-            var responseTask = AnalyticsRouteAdapter.StartHttpTask(spec);
-            while (!responseTask.IsCompleted)
-                yield return null;
-            PlayerRouteHttpResponse response = AnalyticsRouteAdapter.ReadCompletedHttpTask(responseTask, uploadUrl);
+                var responseTask = AnalyticsRouteAdapter.StartHttpTask(spec);
+                while (!responseTask.IsCompleted)
+                    yield return null;
+                response = AnalyticsRouteAdapter.ReadCompletedHttpTask(responseTask, uploadUrl);
+            }
+            finally
+            {
+                // Delete ONLY the disposable multipart temp file AFTER UnityWebRequest.Dispose().
+                // Original zipPath is preserved until server receipt confirmation.
+                prepared.Dispose();
+            }
 
             if (response == null || response.RequestCreationFailed)
             {
@@ -138,6 +165,26 @@ namespace ZGS.Analytics
                 requestId: okRequestId, partialAttachments: partial));
         }
 
+        private static UnityWebRequest CreateStreamingUploadRequest(
+            string uploadUrl,
+            MultipartUploadFileBuilder.PreparedMultipartFile prepared,
+            string submissionId,
+            string idempotencyKey,
+            int timeoutSeconds)
+        {
+            var request = new UnityWebRequest(uploadUrl, UnityWebRequest.kHttpVerbPOST);
+            var uploadHandler = new UploadHandlerFile(prepared.TempFilePath);
+            uploadHandler.contentType = prepared.ContentTypeHeader;
+            request.uploadHandler = uploadHandler;
+            request.redirectLimit = 0;
+            request.timeout = Math.Max(5, timeoutSeconds);
+            request.SetRequestHeader("Content-Type", prepared.ContentTypeHeader);
+            ApplyLegacyUploadHeaders(request, submissionId, idempotencyKey);
+            return request;
+        }
+
+        // Kept for backwards compatibility with header/omitted-form-secret unit tests.
+        // Runtime uploads use CreateStreamingUploadRequest + MultipartUploadFileBuilder + UploadHandlerFile.
         private static UnityWebRequest CreateUploadRequest(
             string uploadUrl,
             string version,
@@ -156,6 +203,16 @@ namespace ZGS.Analytics
 
             UnityWebRequest request = UnityWebRequest.Post(uploadUrl, form);
             request.redirectLimit = 0;
+            ApplyLegacyUploadHeaders(request, submissionId, idempotencyKey);
+            request.timeout = ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(fileData?.Length ?? 0L);
+            return request;
+        }
+
+        private static void ApplyLegacyUploadHeaders(
+            UnityWebRequest request,
+            string submissionId,
+            string idempotencyKey)
+        {
             request.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
             if (!string.IsNullOrEmpty(idempotencyKey))
             {
@@ -163,8 +220,139 @@ namespace ZGS.Analytics
                 if (!string.IsNullOrEmpty(submissionId))
                     request.SetRequestHeader(SubmissionIdHeaderName, submissionId);
             }
-            request.timeout = ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(fileData?.Length ?? 0L);
-            return request;
+        }
+
+        internal static bool ShouldUseDirectUploadV2(PendingUpload pending)
+        {
+            return AnalyticsConfig.EnableDirectUploadV2
+                && !string.IsNullOrWhiteSpace(AnalyticsConfig.ExpectedCosBucketAppId)
+                && pending != null
+                && !string.IsNullOrEmpty(pending.submissionId);
+        }
+
+        private static IEnumerator DoUploadV2(PendingUpload pending, Action<FeedbackUploadAttempt> onComplete)
+        {
+            int attempt = pending.retryCount + 1;
+            if (!AnalyticsConfig.IsUploadConfigured)
+            {
+                const string code = FeedbackFailureCodes.NotConfigured;
+                ReportUploadFailure(pending.submissionId, code, "not_configured", attempt: attempt);
+                onComplete?.Invoke(new FeedbackUploadAttempt(false, code, reason: "not_configured"));
+                yield break;
+            }
+
+            if ((string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64) || pending.fileSize <= 0) &&
+                !TryComputeFileFingerprint(pending.zipPath, out pending.fileSize, out pending.fileSha256, out pending.contentMd5Base64, out string fpReason))
+            {
+                ReportUploadFailure(pending.submissionId, FeedbackFailureCodes.FileRead, fpReason, attempt: attempt);
+                onComplete?.Invoke(new FeedbackUploadAttempt(false, FeedbackFailureCodes.FileRead, reason: fpReason));
+                yield break;
+            }
+
+            var v2Item = new ArtifactUploadItem
+            {
+                submissionId = pending.submissionId,
+                idempotencyKey = pending.idempotencyKey,
+                category = ArtifactCategories.Feedback,
+                project = ProjectIdentity(pending),
+                payloadPath = pending.zipPath,
+                version = pending.version,
+                userName = pending.userName,
+                fileSize = pending.fileSize,
+                fileSha256 = pending.fileSha256,
+                contentMd5Base64 = pending.contentMd5Base64,
+                contentType = "application/zip",
+                createdAtUtc = pending.createdAt,
+                updatedAtUtc = pending.updatedAt,
+                lastAttemptAt = pending.lastAttemptAt,
+                activeAttemptId = pending.activeAttemptId ?? string.Empty,
+                activeCommitToken = pending.activeCommitToken ?? string.Empty,
+                activeBootSessionId = pending.activeBootSessionId ?? string.Empty,
+                activeCommitExpiresAtUtc = pending.activeCommitExpiresAtUtc,
+                activePutExpiresAtUtc = pending.activePutExpiresAtUtc,
+                parentLinkToken = pending.parentLinkToken ?? string.Empty,
+                parentLinkExpiresAtUtc = pending.parentLinkExpiresAtUtc
+            };
+
+            bool PersistCheckpoint(ArtifactUploadItem updated)
+            {
+                string prevAttempt = pending.activeAttemptId;
+                string prevToken = pending.activeCommitToken;
+                string prevBoot = pending.activeBootSessionId;
+                long prevCommitExp = pending.activeCommitExpiresAtUtc;
+                long prevPutExp = pending.activePutExpiresAtUtc;
+                string prevParentToken = pending.parentLinkToken;
+                long prevParentExp = pending.parentLinkExpiresAtUtc;
+
+                pending.activeAttemptId = updated.activeAttemptId ?? string.Empty;
+                pending.activeCommitToken = updated.activeCommitToken ?? string.Empty;
+                pending.activeBootSessionId = updated.activeBootSessionId ?? string.Empty;
+                pending.activeCommitExpiresAtUtc = updated.activeCommitExpiresAtUtc;
+                pending.activePutExpiresAtUtc = updated.activePutExpiresAtUtc;
+                pending.parentLinkToken = updated.parentLinkToken ?? string.Empty;
+                pending.parentLinkExpiresAtUtc = updated.parentLinkExpiresAtUtc;
+
+                if (_pendingUploads == null || !_pendingUploads.Contains(pending))
+                    return true;
+
+                if (!TryPersistQueue(_pendingUploads))
+                {
+                    pending.activeAttemptId = prevAttempt;
+                    pending.activeCommitToken = prevToken;
+                    pending.activeBootSessionId = prevBoot;
+                    pending.activeCommitExpiresAtUtc = prevCommitExp;
+                    pending.activePutExpiresAtUtc = prevPutExp;
+                    pending.parentLinkToken = prevParentToken;
+                    pending.parentLinkExpiresAtUtc = prevParentExp;
+                    return false;
+                }
+                return true;
+            }
+
+            ArtifactUploadService.AttemptOutcome outcome = default;
+            yield return ArtifactUploadService.ExecuteUploadAttempt(v2Item, PersistCheckpoint, result => outcome = result);
+
+            if (outcome.Succeeded)
+            {
+                pending.parentLinkToken = outcome.ParentLinkToken ?? string.Empty;
+                pending.parentLinkExpiresAtUtc = outcome.ParentLinkExpiresAtUtc;
+                string okRequestId = FeedbackFailureCodes.SafeDiagnosticId(outcome.RequestId);
+                UnityEngine.Debug.Log($"[FeedbackUpload] confirmed_v2 submission={FeedbackFailureCodes.SafeDiagnosticId(pending.submissionId)} http={outcome.HttpStatusCode} request={okRequestId}");
+                onComplete?.Invoke(new FeedbackUploadAttempt(
+                    true,
+                    httpStatusCode: outcome.HttpStatusCode,
+                    requestId: okRequestId,
+                    partialAttachments: outcome.PartialAttachments));
+                yield break;
+            }
+
+            string failureCode = string.IsNullOrEmpty(outcome.FailureCode)
+                ? FeedbackFailureCodes.Unknown
+                : outcome.FailureCode;
+            string reason = string.IsNullOrEmpty(outcome.Reason) ? "v2_upload_failed" : outcome.Reason;
+            ReportUploadFailure(
+                pending.submissionId,
+                failureCode,
+                reason,
+                outcome.HttpStatusCode,
+                outcome.RequestId,
+                attempt);
+
+            bool? retryableOverride = outcome.TerminalFailure
+                ? (bool?)false
+                : outcome.ShouldRetryFromPresign
+                    ? (bool?)true
+                    : null;
+
+            onComplete?.Invoke(new FeedbackUploadAttempt(
+                false,
+                failureCode,
+                outcome.HttpStatusCode,
+                outcome.RequestId,
+                reason,
+                partialAttachments: false,
+                retryableOverride: retryableOverride,
+                terminalFailure: outcome.TerminalFailure));
         }
 
         /// <summary>
@@ -186,6 +374,12 @@ namespace ZGS.Analytics
                     success,
                     success ? null : FeedbackFailureCodes.Unknown,
                     reason: success ? null : "test_or_legacy_override"));
+                yield break;
+            }
+
+            if (ShouldUseDirectUploadV2(pending))
+            {
+                yield return DoUploadV2(pending, onComplete);
                 yield break;
             }
 
@@ -403,11 +597,13 @@ namespace ZGS.Analytics
             candidateItem.blockedUntil = attempt.Retryable
                 ? 0
                 : candidateItem.lastAttemptAt + NonRetryableRecheckDelaySeconds;
-            // A later rejection cannot disprove an earlier lost acknowledgement.
-            bool rejected = !candidateItem.uncertainDelivery &&
-                ((attempt.HttpStatusCode >= 400 && attempt.HttpStatusCode <= 499 &&
-                  attempt.HttpStatusCode != 409 && !attempt.Retryable) ||
-                 attempt.FailureCode == FeedbackFailureCodes.FileRead);
+            // A later rejection cannot disprove an earlier lost acknowledgement,
+            // except when v2 server proves an authoritative terminal conflict (e.g. 409 submission_content_conflict).
+            bool rejected = attempt.TerminalFailure ||
+                (!candidateItem.uncertainDelivery &&
+                 ((attempt.HttpStatusCode >= 400 && attempt.HttpStatusCode <= 499 &&
+                   attempt.HttpStatusCode != 409 && !attempt.Retryable) ||
+                  attempt.FailureCode == FeedbackFailureCodes.FileRead));
             candidateItem.uncertainDelivery |= attempt.Retryable;
             candidateItem.nextAttemptAt = rejected ? 0 : (attempt.Retryable
                 ? candidateItem.lastAttemptAt + (long)GetBackgroundRetryDelaySeconds(Math.Max(0, candidateItem.retryCount - 1))

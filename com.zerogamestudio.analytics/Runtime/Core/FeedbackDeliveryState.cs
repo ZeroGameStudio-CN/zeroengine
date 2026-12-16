@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Networking;
+using ZeroEngine.PlayerRouting;
+using ZeroEngine.PlayerRouting.Unity;
 
 namespace ZGS.Analytics
 {
@@ -255,42 +257,72 @@ namespace ZGS.Analytics
 
         private static IEnumerator QueryReceipt(PendingUpload pending, Action<bool, bool> completed)
         {
-            if (!AnalyticsConfig.RequireFeedbackReceipt || !AnalyticsConfig.IsUploadConfigured || string.IsNullOrEmpty(pending.submissionId) ||
-                string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(ProjectIdentity(pending)))
+            bool useV2 = ShouldUseDirectUploadV2(pending);
+            if ((!useV2 && !AnalyticsConfig.RequireFeedbackReceipt) ||
+                !AnalyticsConfig.IsUploadConfigured ||
+                string.IsNullOrEmpty(pending.submissionId) ||
+                string.IsNullOrEmpty(pending.fileSha256) ||
+                string.IsNullOrEmpty(ProjectIdentity(pending)))
             {
                 completed(false, false);
                 yield break;
             }
-            UnityWebRequest request = null;
-            UnityWebRequestAsyncOperation operation = null;
-            try
+
+            if (useV2)
             {
-                request = UnityWebRequest.Get(AnalyticsConfig.ServerUrl.TrimEnd('/') + "/upload/receipt");
-                request.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
-                request.SetRequestHeader(SubmissionIdHeaderName, pending.submissionId);
-                request.SetRequestHeader("X-Feedback-Project", ProjectIdentity(pending));
-                request.SetRequestHeader("X-Feedback-Content-Sha256", pending.fileSha256);
-                request.timeout = 10;
-                operation = request.SendWebRequest();
-            }
-            catch (Exception)
-            {
-                request?.Dispose();
-                request = null;
-            }
-            if (operation == null)
-            {
-                completed(false, false);
+                string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
+                    ? "canary"
+                    : "prod";
+                string receiptUrl = AnalyticsConfig.ServerUrl.TrimEnd('/') + (domain == "canary" ? "/canary" : string.Empty) + "/upload/v2/receipt";
+                var probe = new ArtifactUploadItem
+                {
+                    project = ProjectIdentity(pending),
+                    category = ArtifactCategories.Feedback,
+                    submissionId = pending.submissionId,
+                    fileSha256 = pending.fileSha256,
+                    lastAttemptAt = pending.lastAttemptAt,
+                    activeCommitExpiresAtUtc = pending.activeCommitExpiresAtUtc
+                };
+                ReceiptLookupResult lookup = default;
+                yield return ArtifactUploadService.QueryReceiptV2(receiptUrl, probe, r => lookup = r);
+                completed(lookup.State == ReceiptLookupState.Confirmed, lookup.PartialAttachments);
                 yield break;
             }
-            using (request)
+
+            string legacyReceiptUrl = AnalyticsConfig.ServerUrl.TrimEnd('/') + "/upload/receipt";
+            string project = ProjectIdentity(pending);
+            var spec = new PlayerRouteHttpRequestSpec
             {
-                yield return operation;
-                bool partial = false;
-                bool received = request.result == UnityWebRequest.Result.Success &&
-                    TryReadReceipt(request.downloadHandler.text, pending, out partial);
-                completed(received, partial);
-            }
+                Mode = PlayerRouteMode.Routed,
+                Service = AnalyticsRouteAdapter.UploadControlServiceName,
+                Operation = "upload_receipt_legacy",
+                LogicalUrl = legacyReceiptUrl,
+                ReplayPolicy = PlayerRouteReplayPolicy.ReadOnlyIdempotent,
+                TotalBudget = TimeSpan.FromSeconds(10),
+                MinAttemptTimeoutSeconds = 2,
+                MaxAttemptTimeoutSeconds = 10,
+                RequestFactory = ctx =>
+                {
+                    var req = UnityWebRequest.Get(ctx.ResolvedUrl);
+                    req.redirectLimit = 0;
+                    req.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
+                    req.SetRequestHeader(SubmissionIdHeaderName, pending.submissionId);
+                    req.SetRequestHeader("X-Feedback-Project", project);
+                    req.SetRequestHeader("X-Feedback-Content-Sha256", pending.fileSha256);
+                    req.timeout = ctx.AttemptTimeoutSeconds;
+                    return req;
+                }
+            };
+
+            var task = AnalyticsRouteAdapter.StartHttpTask(spec);
+            while (!task.IsCompleted)
+                yield return null;
+            PlayerRouteHttpResponse response = AnalyticsRouteAdapter.ReadCompletedHttpTask(task, legacyReceiptUrl);
+
+            bool partial = false;
+            bool received = response != null && response.IsTransportSuccess &&
+                TryReadReceipt(response.BodyText, pending, out partial);
+            completed(received, partial);
         }
     }
 }

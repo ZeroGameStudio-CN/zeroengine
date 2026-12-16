@@ -29,6 +29,16 @@ namespace ZGS.Analytics
         public string zgsDirectOrigin = "";
         [Tooltip("Global Cloudflare Tunnel HTTPS origin (e.g. https://game-edge.zerogamestudio.com)")]
         public string zgsEdgeOrigin = "";
+
+        [Header("COS Direct Upload v2 (Optional)")]
+        [Tooltip("Enable v2 direct-to-COS upload engine with controlled <= 15 MiB v1 fallback")]
+        public bool enableDirectUploadV2 = true;
+        [Tooltip("Exact COS <bucket>-<appid> expected for presigned PUT validation (empty keeps legacy /upload)")]
+        public string expectedCosBucketAppId = "";
+        [Tooltip("Target upload domain: prod (default) or canary")]
+        public string artifactUploadDomain = "prod";
+        [Tooltip("Optional canary-only upload secret (never sent to production domain)")]
+        public string canaryUploadSecret = "";
     }
 }
 

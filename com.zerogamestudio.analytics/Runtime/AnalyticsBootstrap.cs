@@ -77,6 +77,13 @@ namespace ZGS.Analytics
                 AnalyticsConfig.ServerUrl = config.zgsServerUrl;
                 AnalyticsConfig.Secret = config.zgsSecret;
                 AnalyticsConfig.UploadSecret = config.zgsUploadSecret;
+                AnalyticsConfig.EnableDirectUploadV2 = config.enableDirectUploadV2;
+                if (!string.IsNullOrWhiteSpace(config.expectedCosBucketAppId))
+                    AnalyticsConfig.ExpectedCosBucketAppId = config.expectedCosBucketAppId.Trim();
+                if (!string.IsNullOrWhiteSpace(config.artifactUploadDomain))
+                    AnalyticsConfig.ArtifactUploadDomain = config.artifactUploadDomain.Trim();
+                if (!string.IsNullOrWhiteSpace(config.canaryUploadSecret))
+                    AnalyticsConfig.CanaryUploadSecret = config.canaryUploadSecret;
                 AnalyticsConfig.ConfigureDualEntryRouting(
                     config.zgsDirectOrigin,
                     config.zgsEdgeOrigin,

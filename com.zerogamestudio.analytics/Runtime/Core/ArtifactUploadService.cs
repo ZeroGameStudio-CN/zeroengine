@@ -24,6 +24,10 @@ namespace ZGS.Analytics
     {
         public static readonly string CurrentBootSessionId = Guid.NewGuid().ToString("N");
 
+        // Strictly test-only validator hook for loopback HttpListener/TcpListener integration tests.
+        // Always null in production builds so TryValidatePresignedPutTarget enforces strict COS HTTPS host/path/headers.
+        internal static Func<string, ArtifactUploadItem, bool> _testPutTargetValidatorOverride;
+
         /// <summary>
         /// Best-effort enqueues decoupled crash_dump artifacts AFTER parent feedback
         /// has already been durably accepted. Failure never impacts parent feedback.
@@ -69,6 +73,7 @@ namespace ZGS.Analytics
             public string FailureCode { get; }
             public string Reason { get; }
             public long HttpStatusCode { get; }
+            public string RequestId { get; }
             public bool PartialAttachments { get; }
             public string ParentLinkToken { get; }
             public long ParentLinkExpiresAtUtc { get; }
@@ -82,7 +87,8 @@ namespace ZGS.Analytics
                 long httpStatusCode = 0,
                 bool partialAttachments = false,
                 string parentLinkToken = null,
-                long parentLinkExpiresAtUtc = 0)
+                long parentLinkExpiresAtUtc = 0,
+                string requestId = null)
             {
                 Succeeded = succeeded;
                 TerminalFailure = terminalFailure;
@@ -90,6 +96,7 @@ namespace ZGS.Analytics
                 FailureCode = string.IsNullOrEmpty(failureCode) ? string.Empty : FeedbackFailureCodes.Normalize(failureCode);
                 Reason = FeedbackFailureCodes.SafeDiagnosticId(reason);
                 HttpStatusCode = httpStatusCode;
+                RequestId = FeedbackFailureCodes.SafeDiagnosticId(requestId);
                 PartialAttachments = partialAttachments;
                 ParentLinkToken = parentLinkToken ?? string.Empty;
                 ParentLinkExpiresAtUtc = parentLinkExpiresAtUtc;
@@ -120,6 +127,17 @@ namespace ZGS.Analytics
         public static IEnumerator ExecuteUploadAttempt(
             ArtifactQueueStore store,
             ArtifactUploadItem item,
+            Action<AttemptOutcome> onComplete)
+        {
+            return ExecuteUploadAttempt(
+                item,
+                store == null ? (Func<ArtifactUploadItem, bool>)null : updated => store.TryUpdateItem(updated),
+                onComplete);
+        }
+
+        internal static IEnumerator ExecuteUploadAttempt(
+            ArtifactUploadItem item,
+            Func<ArtifactUploadItem, bool> persistItem,
             Action<AttemptOutcome> onComplete)
         {
             if (item == null || !AnalyticsConfig.IsUploadConfigured)
@@ -193,7 +211,7 @@ namespace ZGS.Analytics
                     yield break;
                 }
                 // 401 commit_token_expired or 409 staging_object_missing -> clear stale ticket & proceed to Step 1
-                ClearActiveTicket(store, item);
+                ClearActiveTicket(persistItem, item);
             }
 
             // Step 1: Presign (15s) — state machine owns retries (DeferFailoverToNextRetry).
@@ -251,14 +269,15 @@ namespace ZGS.Analytics
                     !string.IsNullOrEmpty(item.parentSubmissionId))
                 {
                     bool refreshed = false;
-                    yield return TryRefreshParentLinkToken(baseUrl + routePrefix + "/upload/v2/receipt", store, item, ok => refreshed = ok);
+                    yield return TryRefreshParentLinkToken(baseUrl + routePrefix + "/upload/v2/receipt", persistItem, item, ok => refreshed = ok);
                     onComplete?.Invoke(new AttemptOutcome(
                         false,
                         terminalFailure: false,
                         shouldRetryFromPresign: refreshed,
                         failureCode: "F403",
                         reason: refreshed ? "parent_link_refreshed" : "parent_link_refresh_deferred",
-                        httpStatusCode: 403));
+                        httpStatusCode: 403,
+                        requestId: presignResponse?.GetHeader("X-Request-ID") ?? presignResponse?.GetHeader("CF-RAY")));
                     yield break;
                 }
 
@@ -276,7 +295,8 @@ namespace ZGS.Analytics
                     terminalFailure: terminal,
                     failureCode: code,
                     reason: !string.IsNullOrEmpty(detail) ? detail : FeedbackFailureCodes.TransportReason(presignResult, presignStatus, presignError),
-                    httpStatusCode: presignStatus));
+                    httpStatusCode: presignStatus,
+                    requestId: presignResponse?.GetHeader("X-Request-ID") ?? presignResponse?.GetHeader("CF-RAY")));
                 yield break;
             }
 
@@ -302,7 +322,10 @@ namespace ZGS.Analytics
             }
 
             // Strictly validate COS host, canonical staging path, and signed headers BEFORE sending any bytes!
-            if (!ArtifactTransportPolicy.TryValidatePresignedPutTarget(
+            string validationRejection = "test_presigned_url_rejected";
+            bool targetValid = _testPutTargetValidatorOverride != null
+                ? _testPutTargetValidatorOverride(presign.put_url, item)
+                : ArtifactTransportPolicy.TryValidatePresignedPutTarget(
                     presign.put_url,
                     AnalyticsConfig.ExpectedCosBucketAppId,
                     domain,
@@ -313,7 +336,8 @@ namespace ZGS.Analytics
                     item.fileSize,
                     item.contentMd5Base64,
                     string.IsNullOrEmpty(item.contentType) ? "application/octet-stream" : item.contentType,
-                    out string validationRejection))
+                    out validationRejection);
+            if (!targetValid)
             {
                 onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: validationRejection));
                 yield break;
@@ -325,9 +349,9 @@ namespace ZGS.Analytics
             item.activeBootSessionId = CurrentBootSessionId;
             item.activePutExpiresAtUtc = presign.put_expires_at;
             item.activeCommitExpiresAtUtc = presign.commit_expires_at;
-            if (store != null && !store.TryUpdateItem(item))
+            if (persistItem != null && !persistItem(item))
             {
-                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.FileRead, reason: "ticket_persist_failed"));
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.QueuePersistence, reason: "ticket_persist_failed"));
                 yield break;
             }
 
@@ -382,7 +406,7 @@ namespace ZGS.Analytics
             AttemptOutcome commitOutcome = default;
             yield return ExecuteCommitStep(baseUrl + routePrefix + "/upload/v2/commit", item, r => commitOutcome = r);
             if (commitOutcome.ShouldRetryFromPresign)
-                ClearActiveTicket(store, item);
+                ClearActiveTicket(persistItem, item);
             onComplete?.Invoke(commitOutcome);
         }
 
@@ -429,6 +453,7 @@ namespace ZGS.Analytics
             }
 
             long statusCode = response?.HttpStatusCode ?? 0;
+            string reqId = response?.GetHeader("X-Request-ID") ?? response?.GetHeader("CF-RAY");
             UnityWebRequest.Result result = response?.WebRequestResult ?? UnityWebRequest.Result.ConnectionError;
             string error = response?.Error ?? string.Empty;
 
@@ -441,29 +466,31 @@ namespace ZGS.Analytics
                 {
                     onComplete?.Invoke(new AttemptOutcome(
                         true,
+                        httpStatusCode: statusCode,
                         partialAttachments: parsed.partial,
                         parentLinkToken: parsed.parent_link_token,
-                        parentLinkExpiresAtUtc: parsed.parent_link_expires_at));
+                        parentLinkExpiresAtUtc: parsed.parent_link_expires_at,
+                        requestId: reqId));
                     yield break;
                 }
-                onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "commit_receipt_unverified", httpStatusCode: statusCode));
+                onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "commit_receipt_unverified", httpStatusCode: statusCode, requestId: reqId));
                 yield break;
             }
 
             string detail = parsed?.detail ?? string.Empty;
             if (statusCode == 409 && ArtifactTransportPolicy.IsCommit409RetryableMissingStaging(detail))
             {
-                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F409", reason: "staging_object_missing", httpStatusCode: 409));
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F409", reason: "staging_object_missing", httpStatusCode: 409, requestId: reqId));
                 yield break;
             }
             if (statusCode == 409 && ArtifactTransportPolicy.IsCommit409TerminalConflict(detail))
             {
-                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: "F409", reason: "submission_content_conflict", httpStatusCode: 409));
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: "F409", reason: "submission_content_conflict", httpStatusCode: 409, requestId: reqId));
                 yield break;
             }
             if (statusCode == 401 && string.Equals(detail, "commit_token_expired", StringComparison.OrdinalIgnoreCase))
             {
-                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F401", reason: "commit_token_expired", httpStatusCode: 401));
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, shouldRetryFromPresign: true, failureCode: "F401", reason: "commit_token_expired", httpStatusCode: 401, requestId: reqId));
                 yield break;
             }
 
@@ -472,7 +499,8 @@ namespace ZGS.Analytics
                 false,
                 failureCode: code,
                 reason: !string.IsNullOrEmpty(detail) ? detail : FeedbackFailureCodes.TransportReason(result, statusCode, error),
-                httpStatusCode: statusCode));
+                httpStatusCode: statusCode,
+                requestId: reqId));
         }
 
         public static IEnumerator QueryReceiptV2(
@@ -527,7 +555,7 @@ namespace ZGS.Analytics
 
         private static IEnumerator TryRefreshParentLinkToken(
             string receiptUrl,
-            ArtifactQueueStore store,
+            Func<ArtifactUploadItem, bool> persistItem,
             ArtifactUploadItem childItem,
             Action<bool> onComplete)
         {
@@ -544,7 +572,7 @@ namespace ZGS.Analytics
             {
                 childItem.parentLinkToken = result.ParentLinkToken;
                 childItem.parentLinkExpiresAtUtc = result.ParentLinkExpiresAtUtc;
-                store?.TryUpdateItem(childItem);
+                persistItem?.Invoke(childItem);
                 onComplete?.Invoke(true);
                 yield break;
             }
@@ -563,10 +591,27 @@ namespace ZGS.Analytics
             string envOverride = domain == "canary" ? "canary" : null;
             string uploadUrl = baseUrl + (domain == "canary" ? "/canary/upload" : "/upload");
 
-            byte[] fileBytes;
+            string version = string.IsNullOrEmpty(item.version) ? "unknown" : item.version;
+            string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string fileName = Path.GetFileName(item.payloadPath);
+
+            var fields = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>>(3)
+            {
+                new System.Collections.Generic.KeyValuePair<string, string>("version", version),
+                new System.Collections.Generic.KeyValuePair<string, string>("timestamp", timestamp)
+            };
+            if (!string.IsNullOrEmpty(item.submissionId))
+                fields.Add(new System.Collections.Generic.KeyValuePair<string, string>("submission_id", item.submissionId));
+
+            MultipartUploadFileBuilder.PreparedMultipartFile prepared;
             try
             {
-                fileBytes = File.ReadAllBytes(item.payloadPath);
+                prepared = MultipartUploadFileBuilder.CreateFromFile(
+                    item.payloadPath,
+                    "file",
+                    fileName,
+                    string.IsNullOrEmpty(item.contentType) ? "application/zip" : item.contentType,
+                    fields);
             }
             catch (Exception exc)
             {
@@ -574,64 +619,73 @@ namespace ZGS.Analytics
                 yield break;
             }
 
-            string version = string.IsNullOrEmpty(item.version) ? "unknown" : item.version;
-            string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            string fileName = Path.GetFileName(item.payloadPath);
-
-            PlayerRouteReplayPolicy legacyReplay = item.isLegacyNoId
-                ? PlayerRouteReplayPolicy.NonIdempotentOrUnknown
-                : PlayerRouteReplayPolicy.WriteWithSharedIdempotency;
-
-            var legacySpec = new PlayerRouteHttpRequestSpec
+            PlayerRouteHttpResponse response = null;
+            try
             {
-                Mode = PlayerRouteMode.Routed,
-                Service = AnalyticsRouteAdapter.UploadLegacyServiceName,
-                Operation = "upload_legacy",
-                EnvironmentOverride = envOverride,
-                LogicalUrl = uploadUrl,
-                ReplayPolicy = legacyReplay,
-                TotalBudget = TimeSpan.FromSeconds(budgetSeconds),
-                StallTimeout = TimeSpan.FromSeconds(ArtifactTransportPolicy.StallTimeoutSeconds),
-                MinAttemptTimeoutSeconds = 5,
-                MaxAttemptTimeoutSeconds = budgetSeconds,
-                RequestFactory = ctx =>
+                PlayerRouteReplayPolicy legacyReplay = item.isLegacyNoId
+                    ? PlayerRouteReplayPolicy.NonIdempotentOrUnknown
+                    : PlayerRouteReplayPolicy.WriteWithSharedIdempotency;
+
+                var legacySpec = new PlayerRouteHttpRequestSpec
                 {
-                    var form = new WWWForm();
-                    form.AddField("version", version);
-                    form.AddField("timestamp", timestamp);
-                    if (!string.IsNullOrEmpty(item.submissionId))
-                        form.AddField("submission_id", item.submissionId);
-                    form.AddBinaryData("file", fileBytes, fileName, "application/zip");
+                    Mode = PlayerRouteMode.Routed,
+                    Service = AnalyticsRouteAdapter.UploadLegacyServiceName,
+                    Operation = "upload_legacy",
+                    EnvironmentOverride = envOverride,
+                    LogicalUrl = uploadUrl,
+                    ReplayPolicy = legacyReplay,
+                    TotalBudget = TimeSpan.FromSeconds(budgetSeconds),
+                    StallTimeout = TimeSpan.FromSeconds(ArtifactTransportPolicy.StallTimeoutSeconds),
+                    MinAttemptTimeoutSeconds = 5,
+                    MaxAttemptTimeoutSeconds = budgetSeconds,
+                    RequestFactory = ctx =>
+                    {
+                        var req = new UnityWebRequest(ctx.ResolvedUrl, UnityWebRequest.kHttpVerbPOST);
+                        var uploadHandler = new UploadHandlerFile(prepared.TempFilePath);
+                        uploadHandler.contentType = prepared.ContentTypeHeader;
+                        req.uploadHandler = uploadHandler;
+                        req.redirectLimit = 0;
+                        req.timeout = ctx.AttemptTimeoutSeconds;
+                        req.SetRequestHeader("Content-Type", prepared.ContentTypeHeader);
+                        SetDomainSecretHeader(req, domain);
+                        if (!string.IsNullOrEmpty(item.idempotencyKey))
+                            req.SetRequestHeader("Idempotency-Key", item.idempotencyKey);
+                        if (!string.IsNullOrEmpty(item.submissionId))
+                            req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId);
+                        return req;
+                    }
+                };
 
-                    var req = UnityWebRequest.Post(ctx.ResolvedUrl, form);
-                    req.redirectLimit = 0;
-                    req.timeout = ctx.AttemptTimeoutSeconds;
-                    SetDomainSecretHeader(req, domain);
-                    if (!string.IsNullOrEmpty(item.idempotencyKey))
-                        req.SetRequestHeader("Idempotency-Key", item.idempotencyKey);
-                    if (!string.IsNullOrEmpty(item.submissionId))
-                        req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId);
-                    return req;
-                }
-            };
+                var legacyTask = AnalyticsRouteAdapter.StartHttpTask(legacySpec);
+                while (!legacyTask.IsCompleted)
+                    yield return null;
+                response = AnalyticsRouteAdapter.ReadCompletedHttpTask(legacyTask, uploadUrl);
+            }
+            finally
+            {
+                // Delete ONLY the disposable multipart wrapper strictly AFTER UnityWebRequest.Dispose().
+                // Source item.payloadPath is NEVER touched here.
+                prepared.Dispose();
+            }
 
-            var legacyTask = AnalyticsRouteAdapter.StartHttpTask(legacySpec);
-            while (!legacyTask.IsCompleted)
-                yield return null;
-            PlayerRouteHttpResponse response = AnalyticsRouteAdapter.ReadCompletedHttpTask(legacyTask, uploadUrl);
-
+            string reqId = response?.GetHeader("X-Request-ID") ?? response?.GetHeader("CF-RAY");
             if (response != null && response.IsTransportSuccess)
             {
                 ArtifactReceiptResponse ack = null;
                 try { ack = JsonUtility.FromJson<ArtifactReceiptResponse>(response.BodyText ?? string.Empty); }
                 catch (ArgumentException) { ack = null; }
-                if (ack != null && string.Equals(ack.status, "ok", StringComparison.OrdinalIgnoreCase) &&
-                    (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url)))
+                bool validAck = ack != null && string.Equals(ack.status, "ok", StringComparison.OrdinalIgnoreCase) &&
+                    (ack.receipt_version == 1
+                        ? ((string.IsNullOrEmpty(item.submissionId) || ack.submission_id == item.submissionId) &&
+                           (string.IsNullOrEmpty(item.fileSha256) || string.Equals(ack.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase)) &&
+                           !string.IsNullOrEmpty(ack.receipt_id))
+                        : (!AnalyticsConfig.RequireFeedbackReceipt && (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url))));
+                if (validAck)
                 {
-                    onComplete?.Invoke(new AttemptOutcome(true, partialAttachments: ack.partial));
+                    onComplete?.Invoke(new AttemptOutcome(true, httpStatusCode: response.HttpStatusCode, partialAttachments: ack.partial, requestId: reqId));
                     yield break;
                 }
-                onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_ack_unverified", httpStatusCode: response.HttpStatusCode));
+                onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_ack_unverified", httpStatusCode: response.HttpStatusCode, requestId: reqId));
                 yield break;
             }
 
@@ -640,7 +694,7 @@ namespace ZGS.Analytics
                 item.legacyUncertainRetries++;
                 if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
                 {
-                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable"));
+                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable", requestId: reqId));
                     yield break;
                 }
             }
@@ -654,7 +708,8 @@ namespace ZGS.Analytics
                 false,
                 failureCode: code,
                 reason: stalled ? "legacy_post_stall_timeout" : FeedbackFailureCodes.TransportReason(res, statusCode, err),
-                httpStatusCode: statusCode));
+                httpStatusCode: statusCode,
+                requestId: reqId));
         }
 
         private static UnityWebRequest CreateAuthenticatedJsonPost(string url, string jsonBody, string domain, int timeoutSeconds)
@@ -677,14 +732,14 @@ namespace ZGS.Analytics
                 req.SetRequestHeader("X-Upload-Secret", AnalyticsConfig.UploadSecret ?? string.Empty);
         }
 
-        private static void ClearActiveTicket(ArtifactQueueStore store, ArtifactUploadItem item)
+        private static void ClearActiveTicket(Func<ArtifactUploadItem, bool> persistItem, ArtifactUploadItem item)
         {
             item.activeAttemptId = string.Empty;
             item.activeCommitToken = string.Empty;
             item.activeBootSessionId = string.Empty;
             item.activeCommitExpiresAtUtc = 0;
             item.activePutExpiresAtUtc = 0;
-            store?.TryUpdateItem(item);
+            persistItem?.Invoke(item);
         }
     }
 }

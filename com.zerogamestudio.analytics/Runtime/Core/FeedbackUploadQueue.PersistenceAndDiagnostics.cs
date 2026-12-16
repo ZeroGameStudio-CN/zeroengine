@@ -39,14 +39,26 @@ namespace ZGS.Analytics
             out string fileSha256,
             out string reason)
         {
+            return TryComputeFileFingerprint(path, out fileSize, out fileSha256, out _, out reason);
+        }
+
+        private static bool TryComputeFileFingerprint(
+            string path,
+            out long fileSize,
+            out string fileSha256,
+            out string contentMd5Base64,
+            out string reason)
+        {
             fileSize = 0;
             fileSha256 = string.Empty;
+            contentMd5Base64 = string.Empty;
             reason = string.Empty;
 
             try
             {
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var sha = SHA256.Create())
+                using (var md5 = MD5.Create())
                 {
                     fileSize = stream.Length;
                     if (fileSize <= 0)
@@ -55,7 +67,18 @@ namespace ZGS.Analytics
                         return false;
                     }
 
-                    fileSha256 = ToLowerHex(sha.ComputeHash(stream));
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        sha.TransformBlock(buffer, 0, read, null, 0);
+                        md5.TransformBlock(buffer, 0, read, null, 0);
+                    }
+                    sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                    md5.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+
+                    fileSha256 = ToLowerHex(sha.Hash);
+                    contentMd5Base64 = Convert.ToBase64String(md5.Hash);
                 }
 
                 return true;

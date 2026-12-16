@@ -113,6 +113,7 @@ namespace ZGS.Analytics
         public string Reason { get; }
         public bool Retryable { get; }
         public bool PartialAttachments { get; }
+        public bool TerminalFailure { get; }
 
         public FeedbackUploadAttempt(
             bool succeeded,
@@ -120,14 +121,18 @@ namespace ZGS.Analytics
             long httpStatusCode = 0,
             string requestId = null,
             string reason = null,
-            bool partialAttachments = false)
+            bool partialAttachments = false,
+            bool? retryableOverride = null,
+            bool terminalFailure = false)
         {
             Succeeded = succeeded;
             FailureCode = FeedbackFailureCodes.Normalize(failureCode);
             HttpStatusCode = httpStatusCode;
             RequestId = FeedbackFailureCodes.SafeDiagnosticId(requestId);
             Reason = FeedbackFailureCodes.SafeDiagnosticId(reason);
-            Retryable = !succeeded && FeedbackFailureCodes.IsRetryable(FailureCode, httpStatusCode);
+            TerminalFailure = !succeeded && terminalFailure;
+            Retryable = !succeeded && !TerminalFailure &&
+                (retryableOverride ?? FeedbackFailureCodes.IsRetryable(FailureCode, httpStatusCode));
             PartialAttachments = partialAttachments;
         }
     }
