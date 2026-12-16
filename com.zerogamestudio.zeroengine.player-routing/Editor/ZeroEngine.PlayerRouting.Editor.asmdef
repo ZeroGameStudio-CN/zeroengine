@@ -1,0 +1,19 @@
+{
+  "name": "ZeroEngine.PlayerRouting.Editor",
+  "rootNamespace": "ZeroEngine.PlayerRouting.Editor",
+  "references": [
+    "ZeroEngine.PlayerRouting",
+    "ZeroEngine.PlayerRouting.Unity"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
