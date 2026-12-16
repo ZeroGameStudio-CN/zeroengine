@@ -116,6 +116,7 @@ namespace ZeroEngine.Feedback
             switch (code)
             {
                 case FeedbackFailureCodes.Certificate: id = FeedbackDetailTextId.Connection; break;
+                case FeedbackFailureCodes.PackageCreation:
                 case FeedbackFailureCodes.QueuePersistence: id = FeedbackDetailTextId.Storage; break;
                 case FeedbackFailureCodes.FileRead: id = FeedbackDetailTextId.File; break;
                 case FeedbackFailureCodes.QueueFull: id = FeedbackDetailTextId.QueueFull; break;
@@ -522,8 +523,7 @@ namespace ZeroEngine.Feedback
         private RectTransform panel;
         private RectTransform content;
         private FeedbackSubmissionResult? localFailure;
-        private readonly Dictionary<string, Button> retryButtons = new();
-        private readonly Dictionary<string, Button> copyButtons = new();
+        private readonly FeedbackHistoryListController historyList = new();
         private Button closeButton;
         private ScrollRect scroll;
         private Action close;
@@ -680,31 +680,17 @@ namespace ZeroEngine.Feedback
 
         private void ApplySafeArea()
         {
-            if (safeArea == null || Screen.width <= 0 || Screen.height <= 0)
-                return;
-
-            lastSafeArea = Screen.safeArea;
-            safeArea.anchorMin = new Vector2(lastSafeArea.xMin / Screen.width, lastSafeArea.yMin / Screen.height);
-            safeArea.anchorMax = new Vector2(lastSafeArea.xMax / Screen.width, lastSafeArea.yMax / Screen.height);
-            safeArea.offsetMin = safeArea.offsetMax = Vector2.zero;
-
-            var parentRect = safeArea.parent as RectTransform;
-            Vector2 available = safeArea.rect.size;
-            if (available.x <= 1f || available.y <= 1f)
-            {
-                available = parentRect != null && parentRect.rect.width > 1f
-                    ? new Vector2(parentRect.rect.width * (lastSafeArea.width / Screen.width),
-                                  parentRect.rect.height * (lastSafeArea.height / Screen.height))
-                    : new Vector2(1920f * (lastSafeArea.width / Screen.width), 1080f * (lastSafeArea.height / Screen.height));
-            }
-            lastParentSize = available;
-
-            if (panel != null && available.x > 64f && available.y > 64f)
-            {
-                panel.sizeDelta = new Vector2(
-                    Mathf.Min(DefaultWidth, available.x - 32f),
-                    Mathf.Min(DefaultHeight, available.y - 32f));
-            }
+            FeedbackPanelLayoutUtilities.ApplyResponsiveSafeArea(
+                this,
+                safeArea,
+                panel,
+                shadowRect: null,
+                DefaultWidth,
+                DefaultHeight,
+                ref lastSafeArea,
+                ref lastParentSize,
+                out _,
+                out _);
         }
 
         private void AddDivider(RectTransform parentPanel, float yOffset, bool isTopAnchored)
@@ -723,17 +709,11 @@ namespace ZeroEngine.Feedback
 
         private void Update()
         {
-            if (lastSafeArea != Screen.safeArea ||
-                (safeArea != null && safeArea.rect.width > 1f && Vector2.SqrMagnitude(safeArea.rect.size - lastParentSize) > 4f))
-            {
+            FeedbackShortcutInput.TrackImeComposition();
+            if (FeedbackPanelLayoutUtilities.NeedsSafeAreaRefresh(safeArea, lastSafeArea, lastParentSize))
                 ApplySafeArea();
-            }
 
-            foreach (Button button in retryButtons.Values)
-            {
-                if (button != null)
-                    button.interactable = !FeedbackUploadQueue.IsProcessing;
-            }
+            historyList.UpdateRetryInteractable();
 
             if (FeedbackShortcutInput.TryConsumeEscape())
                 close?.Invoke();
@@ -741,66 +721,17 @@ namespace ZeroEngine.Feedback
 
         public void Refresh()
         {
-            if (content == null)
-                return;
-
-            GameObject selected = eventSystem != null ? eventSystem.currentSelectedGameObject : null;
-            string selectedId = null;
-            bool selectedRetry = false;
-            foreach (var entry in copyButtons)
-            {
-                if (entry.Value != null && entry.Value.gameObject == selected)
-                    selectedId = entry.Key;
-            }
-            foreach (var entry in retryButtons)
-            {
-                if (entry.Value != null && entry.Value.gameObject == selected)
-                {
-                    selectedId = entry.Key;
-                    selectedRetry = true;
-                }
-            }
-
-            bool hasExistingRows = content.childCount > 0;
-            float scrollPosition = hasExistingRows && scroll != null ? scroll.verticalNormalizedPosition : 1f;
-            retryButtons.Clear();
-            copyButtons.Clear();
-
-            for (int i = content.childCount - 1; i >= 0; i--)
-            {
-                GameObject child = content.GetChild(i).gameObject;
-                child.SetActive(false);
-                if (Application.isPlaying)
-                    Destroy(child);
-                else
-                    DestroyImmediate(child);
-            }
-
-            FeedbackHistoryCardBuilder.Populate(
+            historyList.Refresh(
                 this,
                 content,
+                scroll,
+                eventSystem,
                 configuration,
                 theme,
                 Language,
                 localFailure,
-                copyButtons,
-                retryButtons,
-                Refresh);
-
-            Canvas.ForceUpdateCanvases();
-            LayoutRebuilder.ForceRebuildLayoutImmediate(content);
-            if (scroll != null)
-                scroll.verticalNormalizedPosition = scrollPosition;
-
-            if (selectedId != null && eventSystem != null)
-            {
-                Button target = null;
-                if (selectedRetry)
-                    retryButtons.TryGetValue(selectedId, out target);
-                if (target == null || !target.IsInteractable())
-                    copyButtons.TryGetValue(selectedId, out target);
-                eventSystem.SetSelectedGameObject(target != null ? target.gameObject : closeButton.gameObject);
-            }
+                Refresh,
+                closeButton != null ? closeButton.gameObject : null);
         }
 
         private static RectTransform Rect(string name, RectTransform parent)

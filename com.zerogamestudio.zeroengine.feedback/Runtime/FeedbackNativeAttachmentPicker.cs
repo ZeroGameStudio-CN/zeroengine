@@ -38,6 +38,10 @@ namespace ZeroEngine.Feedback
         private static bool _linuxToolProbed;
         private static string _cachedZenityPath;
         private static string _cachedKdialogPath;
+        private static readonly object LinuxProcessLock = new();
+        private static Process _activeLinuxProcess;
+        private static int _linuxPickGeneration;
+        private const int LinuxDialogTimeoutMs = 10 * 60 * 1000;
 #endif
 
 #if UNITY_IOS && !UNITY_EDITOR
@@ -45,12 +49,49 @@ namespace ZeroEngine.Feedback
         private static bool _iosAvailable;
 #endif
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRuntimeState()
+        {
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+            lock (PendingLock)
+            {
+                _nextRequestId = 0;
+#if UNITY_ANDROID
+                AndroidPending.Clear();
+#endif
+#if UNITY_IOS
+                IosPending.Clear();
+#endif
+            }
+#endif
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+            CancelActiveLinuxPick();
+#endif
+        }
+
+        internal static void CancelActivePendingPicks()
+        {
+#if UNITY_STANDALONE_LINUX && !UNITY_EDITOR
+            CancelActiveLinuxPick();
+#endif
+        }
+
+        private static string ResolveDialogTitle()
+        {
+            string language = FeedbackPanel.CurrentConfiguration?.LanguageCodeResolver?.Invoke()
+                              ?? System.Globalization.CultureInfo.CurrentUICulture.Name;
+            string title = FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.AddImage, language);
+            return string.IsNullOrWhiteSpace(title) ? "Select Image" : title;
+        }
+
         private FeedbackNativeAttachmentPicker()
         {
         }
 
         internal static bool IsAvailableOnCurrentPlatform()
         {
+            if (Application.isBatchMode)
+                return false;
 #if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX
             return !IsSteamDeckOrBigPicture();
 #elif UNITY_STANDALONE_LINUX
@@ -85,7 +126,7 @@ namespace ZeroEngine.Feedback
             {
 #if UNITY_EDITOR
                 string path = UnityEditor.EditorUtility.OpenFilePanelWithFilters(
-                    "Select Image",
+                    ResolveDialogTitle(),
                     string.Empty,
                     new[] { "Image", "png,jpg,jpeg" });
                 completed(FilterExistingPaths(new[] { path }, remainingSlots));
@@ -116,6 +157,24 @@ namespace ZeroEngine.Feedback
             string dir = FeedbackScreenshotService.CaptureDirectory;
             Directory.CreateDirectory(dir);
             return dir;
+        }
+
+        /// <summary>
+        /// Parses a single-file UTF-16 buffer stopping strictly at the first NUL terminator,
+        /// avoiding misinterpreting any trailing bytes as multi-select segments.
+        /// </summary>
+        internal static string[] ParseSingleSelectBuffer(char[] buffer)
+        {
+            if (buffer == null || buffer.Length == 0)
+                return Array.Empty<string>();
+
+            int end = Array.IndexOf(buffer, '\0');
+            int len = end >= 0 ? end : buffer.Length;
+            if (len <= 0)
+                return Array.Empty<string>();
+
+            string single = new string(buffer, 0, len);
+            return string.IsNullOrWhiteSpace(single) ? Array.Empty<string>() : new[] { single };
         }
 
         /// <summary>
@@ -298,14 +357,18 @@ namespace ZeroEngine.Feedback
             IntPtr titlePtr = IntPtr.Zero;
             try
             {
+                var zeroBuffer = new char[PathCapacity];
                 pathPtr = Marshal.AllocHGlobal(PathCapacity * sizeof(char));
-                Marshal.WriteInt16(pathPtr, 0);
+                // Zero-initialize the entire unmanaged buffer so single-select responses (which only write
+                // one trailing NUL) cannot expose stale heap bytes to the double-NUL multi-select parser.
+                Marshal.Copy(zeroBuffer, 0, pathPtr, PathCapacity);
                 // Pointer-only interop struct for IL2CPP safety; double null terminator required by Win32.
                 filterPtr = Marshal.StringToHGlobalUni("Image (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0\0");
-                titlePtr = Marshal.StringToHGlobalUni("Select Image");
+                titlePtr = Marshal.StringToHGlobalUni(ResolveDialogTitle());
 
+                bool multiSelect = remainingSlots > 1;
                 uint flags = OfnExplorer | OfnFileMustExist | OfnPathMustExist | OfnNoChangeDir;
-                if (remainingSlots > 1)
+                if (multiSelect)
                     flags |= OfnAllowMultiSelect;
 
                 var dialog = new OpenFileName
@@ -322,6 +385,12 @@ namespace ZeroEngine.Feedback
 
                 if (GetOpenFileNameW(ref dialog) != 0)
                 {
+                    if (!multiSelect)
+                    {
+                        string single = Marshal.PtrToStringUni(pathPtr);
+                        return string.IsNullOrWhiteSpace(single) ? Array.Empty<string>() : new[] { single };
+                    }
+
                     var buffer = new char[PathCapacity];
                     Marshal.Copy(pathPtr, buffer, 0, PathCapacity);
                     return ParseExplorerMultiSelectBuffer(buffer, remainingSlots);
@@ -385,7 +454,7 @@ namespace ZeroEngine.Feedback
             IntPtr resultPtr = IntPtr.Zero;
             try
             {
-                resultPtr = ZEFeedbackMac_OpenImagePanel(remainingSlots, EncodeNullTerminatedUtf8("Select Image"));
+                resultPtr = ZEFeedbackMac_OpenImagePanel(remainingSlots, EncodeNullTerminatedUtf8(ResolveDialogTitle()));
                 string joined = DecodeNullTerminatedUtf8(resultPtr);
                 return ParseDelimitedPaths(joined, PathRecordSeparator, remainingSlots);
             }
@@ -416,6 +485,33 @@ namespace ZeroEngine.Feedback
             return !string.IsNullOrWhiteSpace(_cachedZenityPath) || !string.IsNullOrWhiteSpace(_cachedKdialogPath);
         }
 
+        private static void CancelActiveLinuxPick()
+        {
+            Process toKill;
+            lock (LinuxProcessLock)
+            {
+                _linuxPickGeneration++;
+                toKill = _activeLinuxProcess;
+                _activeLinuxProcess = null;
+            }
+            TryKillProcess(toKill);
+        }
+
+        private static void TryKillProcess(Process process)
+        {
+            if (process == null)
+                return;
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill();
+            }
+            catch
+            {
+                // Best-effort process cleanup.
+            }
+        }
+
         private static void OpenLinuxFilePanelAsync(int remainingSlots, Action<string[]> completed)
         {
             if (!HasLinuxDialogTool() ||
@@ -426,9 +522,20 @@ namespace ZeroEngine.Feedback
             }
 
             FeedbackMainThreadDispatcher.EnsureInitialized();
+            int generation;
+            Process previousProcess;
+            lock (LinuxProcessLock)
+            {
+                generation = ++_linuxPickGeneration;
+                previousProcess = _activeLinuxProcess;
+                _activeLinuxProcess = null;
+            }
+            TryKillProcess(previousProcess);
+
             var worker = new Thread(() =>
             {
                 string[] results = Array.Empty<string>();
+                Process startedProcess = null;
                 try
                 {
                     var psi = new ProcessStartInfo
@@ -442,21 +549,60 @@ namespace ZeroEngine.Feedback
                         StandardOutputEncoding = Encoding.UTF8
                     };
                     using Process process = Process.Start(psi);
+                    startedProcess = process;
                     if (process != null)
                     {
-                        // Drain stderr asynchronously so noisy GTK/Qt theme warnings cannot deadlock the pipe buffer.
-                        process.ErrorDataReceived += (_, _) => { };
-                        process.BeginErrorReadLine();
-                        string stdout = process.StandardOutput.ReadToEnd();
-                        process.WaitForExit();
-                        if (process.ExitCode == 0)
-                            results = FilterExistingPaths(ParseDelimitedPaths(stdout, separator, remainingSlots), remainingSlots);
+                        bool stale = false;
+                        lock (LinuxProcessLock)
+                        {
+                            if (generation != _linuxPickGeneration)
+                                stale = true;
+                            else
+                                _activeLinuxProcess = process;
+                        }
+                        if (stale)
+                        {
+                            TryKillProcess(process);
+                        }
+                        else
+                        {
+                            // Drain stderr asynchronously so noisy GTK/Qt theme warnings cannot deadlock the pipe buffer.
+                            process.ErrorDataReceived += (_, _) => { };
+                            process.BeginErrorReadLine();
+                            var stdoutBuilder = new StringBuilder();
+                            process.OutputDataReceived += (_, e) =>
+                            {
+                                if (e.Data != null)
+                                    stdoutBuilder.AppendLine(e.Data);
+                            };
+                            process.BeginOutputReadLine();
+
+                            if (process.WaitForExit(LinuxDialogTimeoutMs))
+                            {
+                                // Parameterless WaitForExit flushes async output handlers cleanly.
+                                process.WaitForExit();
+                                if (process.ExitCode == 0)
+                                    results = FilterExistingPaths(ParseDelimitedPaths(stdoutBuilder.ToString(), separator, remainingSlots), remainingSlots);
+                            }
+                            else
+                            {
+                                TryKillProcess(process);
+                            }
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
                     string message = $"[ZeroEngine.Feedback] Linux file picker failed: {ex.GetType().Name}: {ex.Message}";
                     FeedbackMainThreadDispatcher.Enqueue(() => Debug.LogWarning(message));
+                }
+                finally
+                {
+                    lock (LinuxProcessLock)
+                    {
+                        if (ReferenceEquals(_activeLinuxProcess, startedProcess))
+                            _activeLinuxProcess = null;
+                    }
                 }
 
                 FeedbackMainThreadDispatcher.Enqueue(() => completed(results));
@@ -659,6 +805,15 @@ namespace ZeroEngine.Feedback
     {
         private static readonly ConcurrentQueue<Action> Queue = new();
         private static FeedbackMainThreadDispatcher _instance;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRuntimeState()
+        {
+            while (Queue.TryDequeue(out _))
+            {
+            }
+            _instance = null;
+        }
 
         internal static void EnsureInitialized()
         {

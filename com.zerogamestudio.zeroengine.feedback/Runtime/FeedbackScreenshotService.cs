@@ -18,7 +18,153 @@ namespace ZeroEngine.Feedback
         private const int DefaultMaxCaptureDimension = 1920;
         private const int DefaultJpgQuality = 82;
         internal const long MaxPreviewFileBytes = 20L * 1024L * 1024L;
+        internal const int MaxDecodeDimension = 12000;
+        internal const long MaxDecodePixels = 64L * 1024L * 1024L;
         private static readonly TimeSpan DefaultRetention = TimeSpan.FromHours(24);
+        private static readonly object ActiveManagedFilesLock = new();
+        private static readonly Dictionary<string, int> ActiveManagedFiles = new(StringComparer.OrdinalIgnoreCase);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRuntimeState()
+        {
+            lock (ActiveManagedFilesLock)
+                ActiveManagedFiles.Clear();
+        }
+
+        internal static void RegisterActiveManagedFile(string path)
+        {
+            string normalized = NormalizePathOrNull(path);
+            if (string.IsNullOrEmpty(normalized))
+                return;
+
+            lock (ActiveManagedFilesLock)
+            {
+                ActiveManagedFiles.TryGetValue(normalized, out int count);
+                ActiveManagedFiles[normalized] = count + 1;
+            }
+        }
+
+        internal static void UnregisterActiveManagedFile(string path)
+        {
+            string normalized = NormalizePathOrNull(path);
+            if (string.IsNullOrEmpty(normalized))
+                return;
+
+            lock (ActiveManagedFilesLock)
+            {
+                if (!ActiveManagedFiles.TryGetValue(normalized, out int count))
+                    return;
+                if (count <= 1)
+                    ActiveManagedFiles.Remove(normalized);
+                else
+                    ActiveManagedFiles[normalized] = count - 1;
+            }
+        }
+
+        private static bool IsActiveManagedFile(string path)
+        {
+            string normalized = NormalizePathOrNull(path);
+            if (string.IsNullOrEmpty(normalized))
+                return false;
+
+            lock (ActiveManagedFilesLock)
+                return ActiveManagedFiles.ContainsKey(normalized);
+        }
+
+        private static string NormalizePathOrNull(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return null;
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal static bool IsManagedCaptureFileName(string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+                return false;
+
+            return (fileName.StartsWith("shot_", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.StartsWith("pick_", StringComparison.OrdinalIgnoreCase)) &&
+                   (fileName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static bool TryReadImageDimensions(byte[] bytes, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            if (bytes == null || bytes.Length < 24)
+                return false;
+
+            // PNG signature + IHDR chunk
+            if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+                bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A &&
+                bytes[12] == (byte)'I' && bytes[13] == (byte)'H' && bytes[14] == (byte)'D' && bytes[15] == (byte)'R')
+            {
+                width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+                height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+                return width > 0 && height > 0;
+            }
+
+            // JPEG SOI + SOF0..SOF15 (excluding DHT/JPG/DAC)
+            if (bytes[0] == 0xFF && bytes[1] == 0xD8)
+            {
+                int i = 2;
+                while (i + 3 < bytes.Length)
+                {
+                    while (i < bytes.Length && bytes[i] != 0xFF)
+                        i++;
+                    while (i < bytes.Length && bytes[i] == 0xFF)
+                        i++;
+                    if (i >= bytes.Length)
+                        break;
+
+                    byte marker = bytes[i++];
+                    if (marker == 0xD9 || marker == 0xDA)
+                        break;
+                    if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+                        continue;
+
+                    if (i + 1 >= bytes.Length)
+                        break;
+                    int segLen = (bytes[i] << 8) | bytes[i + 1];
+                    if (segLen < 2 || i + segLen > bytes.Length)
+                        break;
+
+                    bool isSof = (marker >= 0xC0 && marker <= 0xCF) &&
+                                 marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+                    if (isSof && segLen >= 7 && i + 6 < bytes.Length)
+                    {
+                        height = (bytes[i + 3] << 8) | bytes[i + 4];
+                        width = (bytes[i + 5] << 8) | bytes[i + 6];
+                        return width > 0 && height > 0;
+                    }
+
+                    i += segLen;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool IsWithinDecodePixelBudget(byte[] bytes)
+        {
+            if (!TryReadImageDimensions(bytes, out int w, out int h))
+                return true;
+
+            if (w <= 0 || h <= 0 || w > MaxDecodeDimension || h > MaxDecodeDimension)
+                return false;
+
+            return (long)w * h <= MaxDecodePixels;
+        }
 
         public static string CaptureDirectory => Path.Combine(Application.temporaryCachePath, CaptureFolderName);
 
@@ -235,6 +381,8 @@ namespace ZeroEngine.Feedback
 
                 byteSize = info.Length;
                 byte[] bytes = File.ReadAllBytes(path);
+                if (!IsWithinDecodePixelBudget(bytes))
+                    return null;
                 loaded = new Texture2D(2, 2, TextureFormat.RGBA32, false)
                 {
                     hideFlags = HideFlags.HideAndDontSave,
@@ -347,10 +495,20 @@ namespace ZeroEngine.Feedback
             }
         }
 
-        public static int PruneOldCaptures(TimeSpan maxAge, string directoryOverride = null)
+        public static int PruneOldCaptures(TimeSpan maxAge)
+        {
+            return PruneOldCapturesInternal(maxAge, CaptureDirectory);
+        }
+
+        internal static int PruneOldCaptures(TimeSpan maxAge, string directoryOverride)
         {
             string dir = string.IsNullOrWhiteSpace(directoryOverride) ? CaptureDirectory : directoryOverride;
-            if (!Directory.Exists(dir))
+            return PruneOldCapturesInternal(maxAge, dir);
+        }
+
+        private static int PruneOldCapturesInternal(TimeSpan maxAge, string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
                 return 0;
 
             int removed = 0;
@@ -361,6 +519,10 @@ namespace ZeroEngine.Feedback
                 {
                     try
                     {
+                        if (!IsManagedCaptureFileName(Path.GetFileName(file)))
+                            continue;
+                        if (IsActiveManagedFile(file))
+                            continue;
                         if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
                         {
                             File.Delete(file);
@@ -431,6 +593,8 @@ namespace ZeroEngine.Feedback
                     return null;
 
                 byte[] bytes = File.ReadAllBytes(path);
+                if (!IsWithinDecodePixelBudget(bytes))
+                    return null;
                 loaded = new Texture2D(2, 2, TextureFormat.RGBA32, false)
                 {
                     hideFlags = HideFlags.HideAndDontSave
@@ -477,6 +641,7 @@ namespace ZeroEngine.Feedback
                 return null;
 
             Texture2D readableTemp = null;
+            Texture2D output = null;
             try
             {
                 Texture2D readable = source;
@@ -664,7 +829,7 @@ namespace ZeroEngine.Feedback
                     }
                 }
 
-                var output = new Texture2D(w, h, TextureFormat.RGBA32, false)
+                output = new Texture2D(w, h, TextureFormat.RGBA32, false)
                 {
                     hideFlags = HideFlags.HideAndDontSave,
                     filterMode = FilterMode.Bilinear,
@@ -672,7 +837,9 @@ namespace ZeroEngine.Feedback
                 };
                 output.SetPixels32(dst);
                 output.Apply(false, makeNoLongerReadable);
-                return output;
+                Texture2D transferred = output;
+                output = null;
+                return transferred;
             }
             catch
             {
@@ -680,6 +847,8 @@ namespace ZeroEngine.Feedback
             }
             finally
             {
+                if (output != null)
+                    DestroyTextureSafe(output);
                 if (readableTemp != null)
                     DestroyTextureSafe(readableTemp);
             }
@@ -693,11 +862,13 @@ namespace ZeroEngine.Feedback
             RenderTexture previous = RenderTexture.active;
             int midW = Mathf.Min(source.width, width * 2);
             int midH = Mathf.Min(source.height, height * 2);
-            RenderTexture mid = RenderTexture.GetTemporary(midW, midH, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-            RenderTexture finalRt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            RenderTexture mid = null;
+            RenderTexture finalRt = null;
             Texture2D result = null;
             try
             {
+                mid = RenderTexture.GetTemporary(midW, midH, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                finalRt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
                 Graphics.Blit(source, mid);
                 Graphics.Blit(mid, finalRt);
                 RenderTexture.active = finalRt;
@@ -713,18 +884,21 @@ namespace ZeroEngine.Feedback
                 if (result != null)
                     DestroyTextureSafe(result);
                 RenderTexture.active = previous;
-                RenderTexture.ReleaseTemporary(finalRt);
-                RenderTexture.ReleaseTemporary(mid);
+                if (finalRt != null)
+                    RenderTexture.ReleaseTemporary(finalRt);
+                if (mid != null)
+                    RenderTexture.ReleaseTemporary(mid);
             }
         }
 
         private static Texture2D ResizeTexture(Texture2D source, int width, int height)
         {
             RenderTexture previous = RenderTexture.active;
-            RenderTexture rt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            RenderTexture rt = null;
             Texture2D result = null;
             try
             {
+                rt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
                 Graphics.Blit(source, rt);
                 RenderTexture.active = rt;
                 result = new Texture2D(width, height, TextureFormat.RGBA32, false);
@@ -739,7 +913,8 @@ namespace ZeroEngine.Feedback
                 if (result != null)
                     DestroyTextureSafe(result);
                 RenderTexture.active = previous;
-                RenderTexture.ReleaseTemporary(rt);
+                if (rt != null)
+                    RenderTexture.ReleaseTemporary(rt);
             }
         }
 

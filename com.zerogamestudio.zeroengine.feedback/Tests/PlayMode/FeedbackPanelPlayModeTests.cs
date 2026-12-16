@@ -465,17 +465,19 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
                 Canvas.ForceUpdateCanvases();
 
                 Assert.AreEqual(1, view.AttachmentCount);
-                RawImage preview = view.GetComponentInChildren<RawImage>();
+                Transform thumbsRoot = view.transform.Find("SafeArea/Panel/FormScroll/Viewport/Content/Attachments/AttachmentThumbnails");
+                Assert.IsNotNull(thumbsRoot);
+                RawImage preview = thumbsRoot.GetComponentInChildren<RawImage>();
                 Assert.IsNotNull(preview);
                 Assert.IsNotNull(preview.texture);
 
-                Button removeButton = view.GetComponentsInChildren<Button>()
+                Button removeButton = thumbsRoot.GetComponentsInChildren<Button>()
                     .First(b => b.name == "RemoveButton");
                 removeButton.onClick.Invoke();
                 yield return null;
 
                 Assert.AreEqual(0, view.AttachmentCount);
-                Assert.IsNull(view.GetComponentInChildren<RawImage>());
+                Assert.IsNull(thumbsRoot.GetComponentInChildren<RawImage>());
             }
             finally
             {
@@ -751,6 +753,200 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             {
                 FeedbackPanel.Close();
                 if (system != null) system.SetSelectedGameObject(previousSelection);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        private sealed class DeferredAttachmentPicker : IFeedbackAttachmentPicker
+        {
+            public Action<string[]> PendingCallback { get; private set; }
+
+            public void PickAttachments(int remainingSlots, Action<string[]> completed)
+            {
+                PendingCallback = completed;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ExternalViewDestroy_DestroysOwnedCanvas_AndCloseSoundReopenIsolatesOnClosed()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Session EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            try
+            {
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BackdropMode = FeedbackBackdropMode.Dim
+                });
+                FeedbackPanelSession session = FeedbackPanel.OpenSession();
+                yield return null;
+                Assert.IsNotNull(session);
+                Assert.IsNotNull(session.View);
+                GameObject ownedCanvas = session.View.transform.parent.gameObject;
+                Assert.AreEqual("ZeroEngine Feedback Canvas", ownedCanvas.name);
+
+                // Externally destroying view must also destroy its DontDestroyOnLoad owned Canvas.
+                Object.Destroy(session.View.gameObject);
+                yield return null;
+                yield return null;
+                Assert.IsTrue(ownedCanvas == null, "External view destruction must destroy the owned overlay Canvas.");
+
+                // Re-opening inside OnInteractionSound(Close) must not trigger OnClosed on the newly opened session.
+                int secondClosed = 0;
+                bool reopened = false;
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BackdropMode = FeedbackBackdropMode.Dim,
+                    OnInteractionSound = ev =>
+                    {
+                        if (ev == FeedbackSoundEvent.Close && !reopened)
+                        {
+                            reopened = true;
+                            FeedbackPanel.Configure(new FeedbackUiConfiguration
+                            {
+                                AutoCaptureScreenshotOnOpen = false,
+                                BackdropMode = FeedbackBackdropMode.Dim,
+                                OnClosed = () => secondClosed++
+                            });
+                            FeedbackPanel.Open();
+                        }
+                    }
+                });
+                FeedbackPanel.Open();
+                yield return null;
+                FeedbackPanel.Close();
+                yield return null;
+
+                Assert.IsTrue(FeedbackPanel.IsOpen, "Re-opened panel inside close sound must stay open.");
+                Assert.AreEqual(0, secondClosed, "Outgoing Close must not invoke OnClosed for the newly opened session.");
+            }
+            finally
+            {
+                FeedbackPanel.Close(force: true);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AsyncAttachmentPick_BlocksSend_AndManagedPickedPhotoIsNotLabeledAsInGameScreenshot()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Pick EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            string managedPick = Path.Combine(FeedbackScreenshotService.CaptureDirectory, "pick_gallery_test.png");
+            try
+            {
+                Directory.CreateDirectory(FeedbackScreenshotService.CaptureDirectory);
+                var tex = new Texture2D(32, 32, TextureFormat.RGBA32, false);
+                tex.Apply();
+                File.WriteAllBytes(managedPick, tex.EncodeToPNG());
+                Object.Destroy(tex);
+
+                var picker = new DeferredAttachmentPicker();
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BackdropMode = FeedbackBackdropMode.Dim,
+                    AttachmentPicker = picker,
+                    LanguageCodeResolver = () => "zh-CN",
+                    DiagnosticNoticeResolver = _ => "测试诊断披露文案"
+                });
+                FeedbackPanelSession session = FeedbackPanel.OpenSession();
+                yield return null;
+
+                DefaultFeedbackPanelView view = session.View;
+                Assert.IsNotNull(view.DescriptionInput);
+                view.DescriptionInput.text = "包含异步选图";
+
+                // Footer diagnostic notice must be visible on form tab.
+                TMPro.TMP_Text notice = view.transform.Find("SafeArea/Panel/Footer/DiagnosticNotice")?.GetComponent<TMPro.TMP_Text>();
+                Assert.IsNotNull(notice);
+                Assert.IsTrue(notice.gameObject.activeInHierarchy);
+                Assert.AreEqual("测试诊断披露文案", notice.text);
+
+                Button sendBtn = view.transform.Find("SafeArea/Panel/Footer/Send").GetComponent<Button>();
+                Assert.IsTrue(sendBtn.interactable);
+
+                Button addBtn = view.GetComponentsInChildren<Button>(true).First(b => b.name == "AddAttachment");
+                addBtn.onClick.Invoke();
+                Assert.IsTrue(view.IsPicking);
+                Assert.IsFalse(sendBtn.interactable, "Send button must be disabled while async picker is open.");
+
+                picker.PendingCallback.Invoke(new[] { managedPick });
+                yield return null;
+                Assert.IsFalse(view.IsPicking);
+                Assert.IsTrue(sendBtn.interactable);
+                Assert.AreEqual(1, view.AttachmentCount);
+
+                Transform thumbsRoot = view.transform.Find("SafeArea/Panel/FormScroll/Viewport/Content/Attachments/AttachmentThumbnails");
+                string caption = thumbsRoot.GetComponentsInChildren<TMPro.TMP_Text>(true)
+                    .First(t => t.name == "Caption").text;
+                StringAssert.Contains("pick_gallery_test.png", caption);
+                StringAssert.DoesNotContain("当前游戏画面", caption, "Picked gallery photo must not be mislabeled as in-game screenshot.");
+            }
+            finally
+            {
+                FeedbackPanel.Close(force: true);
+                if (File.Exists(managedPick)) File.Delete(managedPick);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator EscapeOnSameFrameAfterHistoryTabSwitch_DoesNotClosePanel()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Esc EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            try
+            {
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BackdropMode = FeedbackBackdropMode.Dim
+                });
+                FeedbackPanelSession session = FeedbackPanel.OpenSession();
+                yield return null;
+
+                session.View.SwitchTab(true);
+                Assert.IsTrue(session.View.IsShowingHistoryTab);
+
+                // Simulate host EarlyUpdate switching History -> Form on the same frame Escape is pressed.
+                int escFrame = Time.frameCount;
+                FeedbackShortcutInput.RawEscapeOverrideForTests = () => Time.frameCount == escFrame;
+                session.View.SwitchTab(false);
+                session.View.SendMessage("Update");
+                Assert.IsTrue(FeedbackPanel.IsOpen, "Same-frame Escape after host tab switch must not close the panel.");
+
+                // Simulate host consuming Escape via FeedbackPanel.MarkEscapeConsumedThisFrame().
+                yield return null;
+                int hostConsumedFrame = Time.frameCount;
+                FeedbackShortcutInput.RawEscapeOverrideForTests = () => Time.frameCount == hostConsumedFrame;
+                FeedbackPanel.MarkEscapeConsumedThisFrame();
+                session.View.SendMessage("Update");
+                Assert.IsTrue(FeedbackPanel.IsOpen, "Host-marked Escape consumption must prevent panel close on the same frame.");
+
+                // An unconsumed Escape on a subsequent frame with no tab switch closes normally.
+                yield return null;
+                int closeFrame = Time.frameCount;
+                FeedbackShortcutInput.RawEscapeOverrideForTests = () => Time.frameCount == closeFrame;
+                session.View.SendMessage("Update");
+                yield return null;
+                Assert.IsFalse(FeedbackPanel.IsOpen, "Normal unconsumed Escape on form tab must still close the panel.");
+            }
+            finally
+            {
+                FeedbackShortcutInput.ResetRuntimeState();
+                FeedbackPanel.Close(force: true);
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
                 FeedbackPanel.Configure(previous);

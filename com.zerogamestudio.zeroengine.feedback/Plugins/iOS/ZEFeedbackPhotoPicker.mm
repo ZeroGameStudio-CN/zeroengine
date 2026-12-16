@@ -56,7 +56,10 @@ static UIViewController *FindTopViewController(void) {
     }
 
     UIViewController *controller = targetWindow.rootViewController;
-    while (controller.presentedViewController != nil && !controller.presentedViewController.isBeingDismissed) {
+    while (controller.presentedViewController != nil) {
+        if (controller.presentedViewController.isBeingDismissed) {
+            return nil;
+        }
         controller = controller.presentedViewController;
     }
     return controller;
@@ -126,15 +129,15 @@ static NSString *StagePickedFile(NSURL *sourceUrl, NSString *outputDir, long lon
 
     NSString *ext = sourceUrl.pathExtension.lowercaseString ?: @"";
     BOOL isPng = [ext isEqualToString:@"png"];
-    BOOL isJpeg = [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"];
 
     NSNumber *sizeNumber = nil;
     [sourceUrl getResourceValue:&sizeNumber forKey:NSURLFileSizeKey error:nil];
     long long sourceBytes = sizeNumber ? sizeNumber.longLongValue : 0;
 
-    if ((isPng || isJpeg) && sourceBytes > 0 && sourceBytes <= maxFileBytes && !NeedsOrientationNormalization(sourceUrl)) {
-        NSString *dstExt = isPng ? @"png" : @"jpg";
-        NSString *dstPath = BuildUniqueDestinationPath(outputDir, dstExt);
+    // Only direct-copy upright PNGs without EXIF orientation; always normalize JPEGs/HEICs via
+    // ImageIO + UIImageJPEGRepresentation to strip GPS/camera EXIF metadata and enforce pixel bounds.
+    if (isPng && sourceBytes > 0 && sourceBytes <= maxFileBytes && !NeedsOrientationNormalization(sourceUrl)) {
+        NSString *dstPath = BuildUniqueDestinationPath(outputDir, @"png");
         NSError *copyError = nil;
         if ([fm copyItemAtURL:sourceUrl toURL:[NSURL fileURLWithPath:dstPath] error:&copyError]) {
             return dstPath;
@@ -257,6 +260,13 @@ API_AVAILABLE(ios(14.0))
                 }
             }
         }
+        if (self.completedOnce) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            for (NSString *orphanPath in paths) {
+                [fm removeItemAtPath:orphanPath error:nil];
+            }
+            return;
+        }
         [self finishWithJoinedPaths:[paths componentsJoinedByString:@"\x1e"]];
     });
 }
@@ -302,7 +312,7 @@ void ZEFeedbackIos_OpenPhotoPicker(
                     }
 
                     UIViewController *presenter = FindTopViewController();
-                    if (!presenter) {
+                    if (!presenter || presenter.presentedViewController != nil) {
                         callback(requestId, "");
                         return;
                     }

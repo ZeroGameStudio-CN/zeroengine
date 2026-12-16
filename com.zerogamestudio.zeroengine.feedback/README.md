@@ -2,6 +2,13 @@
 
 Zero-dependency, cross-platform player feedback modal and receipt tracker built on top of the queue-first ZGS Analytics submission service.
 
+## Hardening & Session Ownership (2.1.4)
+
+- **Session ownership & decoupled submission runner**: `FeedbackPanel.OpenSession()`, `FeedbackPanel.ActiveSession`, `FeedbackPanel.ActiveView`, and `FeedbackPanel.CloseSession(session, force: true)` allow host UI stacks to tear down cleanly even while a submission is packaging, without leaving orphaned overlay canvases or locking `IsSubmitting`. External view destruction cleans up its owned canvas and isolates `OnClosed` from reentrant opens.
+- **Input, IME & Escape coordination**: `FeedbackShortcutInput` uses zero-allocation bound delegates (`Runtime/link.xml` preserved for IL2CPP), resets cleanly on `SubsystemRegistration`, suppresses Escape / Ctrl+Enter during IME composition (and exit frame), and coordinates with host cancel handlers via `FeedbackPanel.MarkEscapeConsumedThisFrame()` and `FeedbackUiConfiguration.HandleEscapeInput`.
+- **Native picker & media hardening**: Zero-initialized Win32 `GetOpenFileNameW` single-select buffer parsing, localized dialog titles, Linux picker timeout & cancellation, iOS `presentedViewController` guard & EXIF-stripped normalization, Android EXIF stripping & cancelled-copy cleanup, pre-decode PNG/JPEG pixel budget guard, managed-file-only pruning (`shot_*` / `pick_*`) skipping active drafts, and separate screenshot provenance vs temp-file ownership.
+- **Diagnostic disclosure & font alignment**: Renders a quiet footer diagnostic notice (`ShowDiagnosticNotice = true`, customizable via `DiagnosticNoticeResolver`), promotes unified CJK/ASCII fallback fonts automatically when `Theme.Font` is null, and splits `DefaultFeedbackPanelView` into cohesive partial files sharing safe-area and history-list controllers.
+
 ## Studio UI 2.0 (2.0.0)
 
 - **Zero external assets & zero visual clutter**: Swiss-utility minimal modal with 4px corners, 1px hairline dividers, and procedural SDF icons/borders generated at runtime — works identically across any Unity project with zero missing sprite references.

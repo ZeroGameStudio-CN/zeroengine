@@ -55,10 +55,15 @@ namespace ZeroEngine.Feedback
 
         internal static void ReleaseAll()
         {
-            for (int i = 0; i < OwnedAssets.Count; i++)
+            for (int i = OwnedAssets.Count - 1; i >= 0; i--)
             {
-                if (OwnedAssets[i] != null)
-                    UnityEngine.Object.DestroyImmediate(OwnedAssets[i]);
+                UnityEngine.Object asset = OwnedAssets[i];
+                if (asset == null)
+                    continue;
+                if (asset is TMP_FontAsset ownedFont)
+                    DestroyFontAssetComplete(ownedFont);
+                else
+                    UnityEngine.Object.DestroyImmediate(asset);
             }
             OwnedAssets.Clear();
             IconCache.Clear();
@@ -147,11 +152,43 @@ namespace ZeroEngine.Feedback
             if (probe == '\0')
                 return baseFont != null ? baseFont : GetOrCreateOsCjkFallbackFont(languageCode, 'A');
 
-            if (baseFont != null && baseFont.HasCharacter(probe, searchFallbacks: true, tryAddCharacter: true))
-                return baseFont;
+            if (baseFont != null)
+            {
+                if (baseFont.HasCharacter(probe, searchFallbacks: false, tryAddCharacter: true))
+                    return baseFont;
+
+                // Prefer a direct fallback font that covers both the target script and ASCII so empty
+                // TMP_InputField carets (\u200B) share identical ascender metrics with localized text.
+                TMP_FontAsset unifiedFallback = FindUnifiedFallbackFont(baseFont, probe);
+                if (unifiedFallback != null)
+                    return unifiedFallback;
+
+                if (baseFont.HasCharacter(probe, searchFallbacks: true, tryAddCharacter: true))
+                    return baseFont;
+            }
 
             TMP_FontAsset fallback = GetOrCreateOsCjkFallbackFont(languageCode, probe);
             return fallback != null ? fallback : baseFont;
+        }
+
+        private static TMP_FontAsset FindUnifiedFallbackFont(TMP_FontAsset baseFont, char probe)
+        {
+            if (baseFont == null || baseFont.fallbackFontAssetTable == null)
+                return null;
+
+            for (int i = 0; i < baseFont.fallbackFontAssetTable.Count; i++)
+            {
+                TMP_FontAsset candidate = baseFont.fallbackFontAssetTable[i];
+                if (candidate == null)
+                    continue;
+                if (candidate.HasCharacter(probe, searchFallbacks: false, tryAddCharacter: true) &&
+                    candidate.HasCharacter('A', searchFallbacks: false, tryAddCharacter: true))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
         }
 
         private static TMP_FontAsset TryGetDefaultTmpFont()
@@ -188,31 +225,36 @@ namespace ZeroEngine.Feedback
             return '\0';
         }
 
-        private static string GetLocaleCacheKey(string languageCode)
+        internal static string GetLocaleCacheKey(string languageCode)
         {
             if (string.IsNullOrWhiteSpace(languageCode))
             {
                 return Application.systemLanguage switch
                 {
+                    SystemLanguage.Chinese or SystemLanguage.ChineseSimplified or SystemLanguage.ChineseTraditional => "zh",
                     SystemLanguage.Japanese => "ja",
                     SystemLanguage.Korean => "ko",
                     SystemLanguage.Russian => "ru",
-                    _ => "zh"
+                    _ => "default"
                 };
             }
 
             string code = languageCode.Trim().ToLowerInvariant();
+            if (code.StartsWith("zh", StringComparison.Ordinal)) return "zh";
             if (code.StartsWith("ja", StringComparison.Ordinal)) return "ja";
             if (code.StartsWith("ko", StringComparison.Ordinal)) return "ko";
             if (code.StartsWith("ru", StringComparison.Ordinal)) return "ru";
-            return "zh";
+            return "default";
         }
 
         private static TMP_FontAsset GetOrCreateOsCjkFallbackFont(string languageCode, char probeChar)
         {
             string cacheKey = GetLocaleCacheKey(languageCode);
             if (OsFallbackCache.TryGetValue(cacheKey, out TMP_FontAsset cached) && cached != null)
-                return cached;
+            {
+                if (probeChar == '\0' || cached.HasCharacter(probeChar, searchFallbacks: false, tryAddCharacter: true))
+                    return cached;
+            }
             if (!OsFallbackAttempted.Add(cacheKey))
                 return null;
 
@@ -236,9 +278,7 @@ namespace ZeroEngine.Feedback
                         if (sdfFont != null &&
                             (probeChar == '\0' || sdfFont.HasCharacter(probeChar, searchFallbacks: false, tryAddCharacter: true)))
                         {
-                            sdfFont.hideFlags = HideFlags.HideAndDontSave;
-                            if (sdfFont.material != null)
-                                sdfFont.material.hideFlags = HideFlags.HideAndDontSave;
+                            MarkOwnedFontHideFlags(sdfFont);
                             OwnedAssets.Add(sdfFont);
                             OsFallbackCache[cacheKey] = sdfFont;
                             return sdfFont;
@@ -250,7 +290,7 @@ namespace ZeroEngine.Feedback
                     }
 
                     if (sdfFont != null)
-                        DestroyAsset(sdfFont);
+                        DestroyFontAssetComplete(sdfFont);
                 }
             }
             catch
@@ -265,15 +305,17 @@ namespace ZeroEngine.Feedback
                 {
                     "ja" => new[] { "Yu Gothic UI", "Yu Gothic", "Meiryo", "Hiragino Sans", "Noto Sans CJK JP", "Microsoft YaHei UI", "Arial Unicode MS" },
                     "ko" => new[] { "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "Microsoft YaHei UI", "Arial Unicode MS" },
+                    "ru" => new[] { "Segoe UI", "Arial", "Helvetica Neue", "Noto Sans", "Microsoft YaHei UI", "Arial Unicode MS" },
+                    "default" => new[] { "Segoe UI", "Arial", "Helvetica Neue", "San Francisco", "Roboto", "Noto Sans", "Microsoft YaHei UI" },
                     _ => new[] { "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "SimHei", "Arial Unicode MS" }
                 };
                 string[] installed = Font.GetOSInstalledFontNames();
                 if (installed == null || installed.Length == 0)
                     return null;
 
-                string match = null;
-                for (int i = 0; i < preferredNames.Length && match == null; i++)
+                for (int i = 0; i < preferredNames.Length; i++)
                 {
+                    string match = null;
                     for (int j = 0; j < installed.Length; j++)
                     {
                         if (string.Equals(installed[j], preferredNames[i], StringComparison.OrdinalIgnoreCase))
@@ -282,25 +324,31 @@ namespace ZeroEngine.Feedback
                             break;
                         }
                     }
+                    if (string.IsNullOrEmpty(match))
+                        continue;
+
+                    Font osFont = Font.CreateDynamicFontFromOSFont(match, 32);
+                    if (osFont == null)
+                        continue;
+                    osFont.hideFlags = HideFlags.HideAndDontSave;
+
+                    TMP_FontAsset tmpFont = TMP_FontAsset.CreateFontAsset(osFont);
+                    if (tmpFont != null &&
+                        (probeChar == '\0' || tmpFont.HasCharacter(probeChar, searchFallbacks: false, tryAddCharacter: true)))
+                    {
+                        MarkOwnedFontHideFlags(tmpFont);
+                        OwnedAssets.Add(osFont);
+                        OwnedAssets.Add(tmpFont);
+                        OsFallbackCache[cacheKey] = tmpFont;
+                        return tmpFont;
+                    }
+
+                    if (tmpFont != null)
+                        DestroyFontAssetComplete(tmpFont);
+                    DestroyAsset(osFont);
                 }
-                if (string.IsNullOrEmpty(match))
-                    return null;
 
-                Font osFont = Font.CreateDynamicFontFromOSFont(match, 32);
-                if (osFont == null)
-                    return null;
-                osFont.hideFlags = HideFlags.HideAndDontSave;
-                OwnedAssets.Add(osFont);
-
-                TMP_FontAsset tmpFont = TMP_FontAsset.CreateFontAsset(osFont);
-                if (tmpFont == null)
-                    return null;
-                tmpFont.hideFlags = HideFlags.HideAndDontSave;
-                if (tmpFont.material != null)
-                    tmpFont.material.hideFlags = HideFlags.HideAndDontSave;
-                OwnedAssets.Add(tmpFont);
-                OsFallbackCache[cacheKey] = tmpFont;
-                return tmpFont;
+                return null;
             }
             catch
             {
@@ -347,6 +395,44 @@ namespace ZeroEngine.Feedback
                     {
                         yield return p;
                     }
+                }
+            }
+        }
+
+        private static void MarkOwnedFontHideFlags(TMP_FontAsset font)
+        {
+            if (font == null)
+                return;
+            font.hideFlags = HideFlags.HideAndDontSave;
+            if (font.material != null)
+                font.material.hideFlags = HideFlags.HideAndDontSave;
+            if (font.atlasTextures != null)
+            {
+                for (int i = 0; i < font.atlasTextures.Length; i++)
+                {
+                    if (font.atlasTextures[i] != null)
+                        font.atlasTextures[i].hideFlags = HideFlags.HideAndDontSave;
+                }
+            }
+        }
+
+        private static void DestroyFontAssetComplete(TMP_FontAsset font)
+        {
+            if (font == null)
+                return;
+
+            Material mat = font.material;
+            Texture2D[] atlases = font.atlasTextures;
+            DestroyAsset(font);
+
+            if (mat != null)
+                DestroyAsset(mat);
+            if (atlases != null)
+            {
+                for (int i = 0; i < atlases.Length; i++)
+                {
+                    if (atlases[i] != null)
+                        DestroyAsset(atlases[i]);
                 }
             }
         }

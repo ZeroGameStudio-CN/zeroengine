@@ -472,16 +472,33 @@ namespace ZeroEngine.Feedback.Tests.Editor
             Directory.CreateDirectory(tempDir);
             try
             {
-                string oldFile = Path.Combine(tempDir, "old.jpg");
-                string freshFile = Path.Combine(tempDir, "fresh.jpg");
-                File.WriteAllText(oldFile, "old");
-                File.WriteAllText(freshFile, "fresh");
-                File.SetLastWriteTimeUtc(oldFile, DateTime.UtcNow.AddHours(-48));
+                string oldManaged = Path.Combine(tempDir, "shot_old.jpg");
+                string activeManaged = Path.Combine(tempDir, "pick_active.jpg");
+                string unmanagedFile = Path.Combine(tempDir, "player_notes.txt");
+                string freshManaged = Path.Combine(tempDir, "shot_fresh.jpg");
+                File.WriteAllText(oldManaged, "old");
+                File.WriteAllText(activeManaged, "active");
+                File.WriteAllText(unmanagedFile, "keep");
+                File.WriteAllText(freshManaged, "fresh");
+                DateTime expired = DateTime.UtcNow.AddHours(-48);
+                File.SetLastWriteTimeUtc(oldManaged, expired);
+                File.SetLastWriteTimeUtc(activeManaged, expired);
+                File.SetLastWriteTimeUtc(unmanagedFile, expired);
 
-                int pruned = FeedbackScreenshotService.PruneOldCaptures(TimeSpan.FromHours(24), tempDir);
-                Assert.AreEqual(1, pruned);
-                Assert.IsFalse(File.Exists(oldFile));
-                Assert.IsTrue(File.Exists(freshFile));
+                FeedbackScreenshotService.RegisterActiveManagedFile(activeManaged);
+                try
+                {
+                    int pruned = FeedbackScreenshotService.PruneOldCaptures(TimeSpan.FromHours(24), tempDir);
+                    Assert.AreEqual(1, pruned);
+                    Assert.IsFalse(File.Exists(oldManaged));
+                    Assert.IsTrue(File.Exists(activeManaged), "Active draft attachments must never be pruned.");
+                    Assert.IsTrue(File.Exists(unmanagedFile), "Non-managed files must never be pruned.");
+                    Assert.IsTrue(File.Exists(freshManaged));
+                }
+                finally
+                {
+                    FeedbackScreenshotService.UnregisterActiveManagedFile(activeManaged);
+                }
             }
             finally
             {
@@ -905,8 +922,9 @@ namespace ZeroEngine.Feedback.Tests.Editor
         [Test]
         public void IosPhotoPickerPlugin_EnablesObjcExceptionsAndGuardsTryCatch()
         {
-            const string pluginPath = "Packages/com.zerogamestudio.zeroengine.feedback/Plugins/iOS/ZEFeedbackPhotoPicker.mm";
-            string fullPluginPath = Path.GetFullPath(pluginPath);
+            var pkgInfo = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(FeedbackPanel).Assembly);
+            Assert.IsNotNull(pkgInfo, "Could not resolve ZeroEngine.Feedback PackageInfo.");
+            string fullPluginPath = Path.Combine(pkgInfo.resolvedPath, "Plugins", "iOS", "ZEFeedbackPhotoPicker.mm");
             string fullMetaPath = fullPluginPath + ".meta";
             Assert.That(File.Exists(fullPluginPath), Is.True, "Missing iOS photo picker plugin source.");
             Assert.That(File.Exists(fullMetaPath), Is.True, "Missing iOS photo picker plugin meta.");
@@ -917,6 +935,136 @@ namespace ZeroEngine.Feedback.Tests.Editor
 
             string sourceText = File.ReadAllText(fullPluginPath);
             StringAssert.Contains("#if __has_feature(objc_exceptions)", sourceText);
+            StringAssert.Contains("presenter.presentedViewController != nil", sourceText);
+        }
+
+        [Test]
+        public void NativeAttachmentPicker_SingleSelectStopsAtFirstNullDespiteDirtyTrailingBuffer()
+        {
+            char[] dirty = "C:\\Shots\\single.png\0GARBAGE_HEAP_BYTES\0\0".ToCharArray();
+            string[] single = FeedbackNativeAttachmentPicker.ParseSingleSelectBuffer(dirty);
+            Assert.AreEqual(new[] { "C:\\Shots\\single.png" }, single);
+        }
+
+        [Test]
+        public void ScreenshotService_RejectsOversizedPngAndJpegDimensionsBeforeDecode()
+        {
+            // Minimal 24-byte PNG header claiming 20000x10000 pixels (exceeds MaxDecodeDimension & MaxDecodePixels).
+            byte[] hugePng =
+            {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, (byte)'I', (byte)'H', (byte)'D', (byte)'R',
+                0x00, 0x00, 0x4E, 0x20, // 20000
+                0x00, 0x00, 0x27, 0x10  // 10000
+            };
+            Assert.IsTrue(FeedbackScreenshotService.TryReadImageDimensions(hugePng, out int w, out int h));
+            Assert.AreEqual(20000, w);
+            Assert.AreEqual(10000, h);
+            Assert.IsFalse(FeedbackScreenshotService.IsWithinDecodePixelBudget(hugePng));
+
+            byte[] okPng =
+            {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, (byte)'I', (byte)'H', (byte)'D', (byte)'R',
+                0x00, 0x00, 0x07, 0x80, // 1920
+                0x00, 0x00, 0x04, 0x38  // 1080
+            };
+            Assert.IsTrue(FeedbackScreenshotService.IsWithinDecodePixelBudget(okPng));
+        }
+
+        [Test]
+        public void ShortcutInput_BlocksEscapeAndQuickSubmitDuringImeComposition()
+        {
+            try
+            {
+                FeedbackShortcutInput.ResetRuntimeState();
+                FeedbackShortcutInput.ImeComposingOverrideForTests = () => true;
+                FeedbackShortcutInput.RawEscapeOverrideForTests = () => true;
+                FeedbackShortcutInput.RawQuickSubmitOverrideForTests = () => true;
+
+                Assert.IsFalse(FeedbackShortcutInput.TryConsumeEscape(), "Escape must be ignored while IME is composing.");
+                Assert.IsFalse(FeedbackShortcutInput.WasQuickSubmitPressed(), "QuickSubmit must be ignored while IME is composing.");
+
+                // Immediate exit frame (same frame after composition clears) remains blocked.
+                FeedbackShortcutInput.ImeComposingOverrideForTests = () => false;
+                Assert.IsFalse(FeedbackShortcutInput.TryConsumeEscape(), "Escape on IME exit frame must stay suppressed.");
+            }
+            finally
+            {
+                FeedbackShortcutInput.ResetRuntimeState();
+            }
+        }
+
+        [Test]
+        public void StatusCoordinator_CleansStoppedEntries_UsesLanguageResolver_AndIsolatesPresenterExceptions()
+        {
+            using (var queue = new IsolatedQueueScope())
+            {
+                var presenter = new RecordingPresenter();
+                FeedbackStatusCoordinator.Configure(new FeedbackUiConfiguration
+                {
+                    UseDeliveryStatus = false,
+                    ShowUploadFailureCodes = true,
+                    LanguageCodeResolver = () => "zh-CN",
+                    StatusPresenter = presenter
+                });
+                FeedbackStatusCoordinator.HandleLocalResult(new FeedbackSubmissionResult("fail-zh", false, FeedbackSubmissionFailure.InvalidRequest));
+                Assert.AreEqual(1, presenter.Count);
+                StringAssert.EndsWith("（F001）", presenter.Texts[0], "Chinese failure code must use full-width parentheses even in legacy mode.");
+
+                // Stopped state releases static tracking.
+                FeedbackStatusCoordinator.Configure(new FeedbackUiConfiguration
+                {
+                    UseDeliveryStatus = true,
+                    StatusPresenter = presenter
+                });
+                FeedbackStatusCoordinator.HandleLocalResult(new FeedbackSubmissionResult("stop-1", true, FeedbackSubmissionFailure.None));
+                Assert.AreEqual(1, FeedbackStatusCoordinator.TrackedSubmissionCount);
+                var stoppedPending = new FeedbackUploadQueue.PendingUpload
+                {
+                    submissionId = "stop-1",
+                    deliveryState = FeedbackDeliveryState.Stopped,
+                    lastFailureCode = "F201"
+                };
+                ConstructorInfo statusCtor = typeof(FeedbackSubmissionStatus).GetConstructor(
+                    BindingFlags.Instance | BindingFlags.NonPublic,
+                    null,
+                    new[] { typeof(FeedbackUploadQueue.PendingUpload) },
+                    null);
+                Assert.IsNotNull(statusCtor);
+                var stoppedStatus = (FeedbackSubmissionStatus)statusCtor.Invoke(new object[] { stoppedPending });
+                FeedbackStatusCoordinator.HandleDeliveryState(stoppedStatus);
+                Assert.AreEqual(0, FeedbackStatusCoordinator.TrackedSubmissionCount);
+
+                // Throwing presenter does not propagate or leave submission tracked.
+                FeedbackStatusCoordinator.Configure(new FeedbackUiConfiguration
+                {
+                    UseDeliveryStatus = true,
+                    StatusPresenter = new ThrowingPresenter()
+                });
+                FeedbackStatusCoordinator.HandleLocalResult(new FeedbackSubmissionResult("throw-1", true, FeedbackSubmissionFailure.None));
+                Assert.DoesNotThrow(() => FeedbackStatusCoordinator.HandleUploadSucceeded(new FeedbackUploadCompletion("throw-1")));
+                Assert.AreEqual(0, FeedbackStatusCoordinator.TrackedSubmissionCount);
+            }
+        }
+
+        [Test]
+        public void VisualResources_UsesDistinctDefaultLocaleCacheKey()
+        {
+            Assert.AreEqual("zh", FeedbackVisualResources.GetLocaleCacheKey("zh-CN"));
+            Assert.AreEqual("ja", FeedbackVisualResources.GetLocaleCacheKey("ja-JP"));
+            Assert.AreEqual("ko", FeedbackVisualResources.GetLocaleCacheKey("ko-KR"));
+            Assert.AreEqual("ru", FeedbackVisualResources.GetLocaleCacheKey("ru-RU"));
+            Assert.AreEqual("default", FeedbackVisualResources.GetLocaleCacheKey("en-US"));
+            Assert.AreEqual("default", FeedbackVisualResources.GetLocaleCacheKey("de-DE"));
+        }
+
+        [Test]
+        public void HistoryCardBuilder_MapsPackageCreationFailureToStorageInsteadOfServer()
+        {
+            string pkgHint = FeedbackHistoryCardBuilder.FailureHint(FeedbackFailureCodes.PackageCreation, "zh-CN");
+            string storageHint = FeedbackTextCatalog.ResolveDetail(FeedbackDetailTextId.Storage, "zh-CN");
+            Assert.AreEqual(storageHint, pkgHint);
         }
 
         private static void Exhaust(IEnumerator coroutine)

@@ -11,20 +11,21 @@ namespace ZeroEngine.Feedback
     public static class FeedbackPanel
     {
         private static FeedbackUiConfiguration _configuration = new FeedbackUiConfiguration();
-        private static DefaultFeedbackPanelView _view;
-        private static GameObject _ownedCanvas;
+        private static FeedbackPanelSession _activeSession;
         private static GameObject _detailsCanvas;
         private static FeedbackSubmissionHistoryView _details;
         private static CaptureHost _captureHost;
         private static bool _isCapturingBeforeOpen;
         private static bool _isOpening;
-        private static bool _isNotifiedOpen;
-        private static FeedbackUiConfiguration _activeOpenConfiguration;
         private static int _openGeneration;
 
         internal static FeedbackUiConfiguration CurrentConfiguration => _configuration;
 
-        public static bool IsOpen => _view != null && _view.gameObject.activeInHierarchy;
+        public static FeedbackPanelSession ActiveSession => _activeSession;
+
+        public static DefaultFeedbackPanelView ActiveView => _activeSession?.View;
+
+        public static bool IsOpen => _activeSession != null && _activeSession.IsOpen;
 
         internal static bool HasOpenDetails => _details != null && _details.gameObject.activeInHierarchy;
 
@@ -32,15 +33,12 @@ namespace ZeroEngine.Feedback
         private static void ResetRuntimeState()
         {
             _configuration = new FeedbackUiConfiguration();
-            _view = null;
-            _ownedCanvas = null;
+            _activeSession = null;
             _detailsCanvas = null;
             _details = null;
             _captureHost = null;
             _isCapturingBeforeOpen = false;
             _isOpening = false;
-            _isNotifiedOpen = false;
-            _activeOpenConfiguration = null;
             _openGeneration = 0;
         }
 
@@ -50,23 +48,29 @@ namespace ZeroEngine.Feedback
             FeedbackStatusCoordinator.Configure(_configuration);
         }
 
+        public static void MarkEscapeConsumedThisFrame()
+        {
+            FeedbackShortcutInput.MarkConsumedThisFrame();
+        }
+
         public static void Open()
         {
-            if (_isOpening)
-                return;
+            OpenSession();
+        }
 
-            if (_isCapturingBeforeOpen)
-                return;
+        public static FeedbackPanelSession OpenSession()
+        {
+            if (_isOpening || _isCapturingBeforeOpen)
+                return _activeSession;
 
-            if (_view != null)
+            if (_activeSession != null && _activeSession.View != null)
             {
-                _view.gameObject.SetActive(true);
-                _view.FocusDescription();
-                return;
+                ReactivateExistingSession(_activeSession, initialAttachmentPath: null, initialAttachmentOwned: false);
+                return _activeSession;
             }
 
             _openGeneration++;
-            OpenInternal(initialAttachmentPath: null, initialAttachmentOwned: false, skipAutoCapture: false);
+            return OpenInternal(initialAttachmentPath: null, initialAttachmentOwned: false, skipAutoCapture: false);
         }
 
         /// <summary>
@@ -78,10 +82,9 @@ namespace ZeroEngine.Feedback
             if (_isOpening)
                 return;
 
-            if (_view != null)
+            if (_activeSession != null && _activeSession.View != null)
             {
-                _view.gameObject.SetActive(true);
-                _view.FocusDescription();
+                ReactivateExistingSession(_activeSession, initialAttachmentPath: null, initialAttachmentOwned: false);
                 return;
             }
 
@@ -133,26 +136,44 @@ namespace ZeroEngine.Feedback
             OpenInternal(capturedPath, initialAttachmentOwned: !string.IsNullOrEmpty(capturedPath), skipAutoCapture: true);
         }
 
-        private static void OpenInternal(string initialAttachmentPath, bool initialAttachmentOwned, bool skipAutoCapture)
+        private static void ReactivateExistingSession(
+            FeedbackPanelSession session,
+            string initialAttachmentPath,
+            bool initialAttachmentOwned)
+        {
+            bool wasInactive = !session.View.gameObject.activeInHierarchy;
+            session.View.gameObject.SetActive(true);
+            if (!string.IsNullOrEmpty(initialAttachmentPath) &&
+                !session.View.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned, isInGameScreenshot: initialAttachmentOwned) &&
+                initialAttachmentOwned)
+            {
+                FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+            }
+            if (wasInactive)
+            {
+                session.Configuration = _configuration;
+                session.View.RebindConfiguration(_configuration);
+                SafeInvokeLifecycle(session.Configuration?.OnOpened, nameof(FeedbackUiConfiguration.OnOpened));
+            }
+            session.View.FocusDescription();
+        }
+
+        private static FeedbackPanelSession OpenInternal(
+            string initialAttachmentPath,
+            bool initialAttachmentOwned,
+            bool skipAutoCapture)
         {
             if (_isOpening)
             {
                 if (initialAttachmentOwned && !string.IsNullOrEmpty(initialAttachmentPath))
                     FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
-                return;
+                return _activeSession;
             }
 
-            if (_view != null)
+            if (_activeSession != null && _activeSession.View != null)
             {
-                _view.gameObject.SetActive(true);
-                if (!string.IsNullOrEmpty(initialAttachmentPath) &&
-                    !_view.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned) &&
-                    initialAttachmentOwned)
-                {
-                    FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
-                }
-                _view.FocusDescription();
-                return;
+                ReactivateExistingSession(_activeSession, initialAttachmentPath, initialAttachmentOwned);
+                return _activeSession;
             }
 
             _isOpening = true;
@@ -208,22 +229,25 @@ namespace ZeroEngine.Feedback
                 {
                     if (config.BackdropMode == FeedbackBackdropMode.BlurredScreen)
                         createdView.TryApplyBlurredBackdropFromFile(initialAttachmentPath);
-                    if (!createdView.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned) &&
+                    if (!createdView.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned, isInGameScreenshot: initialAttachmentOwned) &&
                         initialAttachmentOwned)
                     {
                         FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
                     }
                 }
 
-                _ownedCanvas = createdCanvas;
-                _view = createdView;
+                var session = new FeedbackPanelSession(createdView, createdCanvas, config)
+                {
+                    NotifiedOpen = true
+                };
+                createdView.BindSession(session);
+                _activeSession = session;
                 createdCanvas = null;
                 createdView = null;
 
-                _activeOpenConfiguration = config;
-                _isNotifiedOpen = true;
                 SafeInvokeSound(config, FeedbackSoundEvent.Open);
                 SafeInvokeLifecycle(config.OnOpened, nameof(config.OnOpened));
+                return session;
             }
             catch
             {
@@ -244,31 +268,46 @@ namespace ZeroEngine.Feedback
         public static FeedbackSubmissionHistoryView OpenSubmissionDetails(FeedbackSubmissionResult? localFailure = null)
         {
             CloseSubmissionDetails();
-            RectTransform parent = _configuration.Parent;
-            if (parent == null)
-            {
-                _detailsCanvas = new GameObject("Feedback Details Canvas", typeof(RectTransform),
-                    typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
-                if (Application.isPlaying)
-                    Object.DontDestroyOnLoad(_detailsCanvas);
-                var canvas = _detailsCanvas.GetComponent<Canvas>();
-                canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-                canvas.sortingOrder = 32001;
-                var scaler = _detailsCanvas.GetComponent<CanvasScaler>();
-                scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-                scaler.referenceResolution = new Vector2(1920f, 1080f);
-                scaler.matchWidthOrHeight = 0.5f;
-                parent = (RectTransform)_detailsCanvas.transform;
-            }
-
+            GameObject createdCanvas = null;
             FeedbackSubmissionHistoryView created = null;
-            created = FeedbackSubmissionHistoryView.Create(
-                parent,
-                _configuration,
-                localFailure,
-                () => CloseSubmissionDetails(created));
-            _details = created;
-            return _details;
+            try
+            {
+                RectTransform parent = _configuration.Parent;
+                if (parent == null)
+                {
+                    createdCanvas = new GameObject("Feedback Details Canvas", typeof(RectTransform),
+                        typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+                    if (Application.isPlaying)
+                        Object.DontDestroyOnLoad(createdCanvas);
+                    var canvas = createdCanvas.GetComponent<Canvas>();
+                    canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                    canvas.sortingOrder = 32001;
+                    var scaler = createdCanvas.GetComponent<CanvasScaler>();
+                    scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+                    scaler.referenceResolution = new Vector2(1920f, 1080f);
+                    scaler.matchWidthOrHeight = 0.5f;
+                    parent = (RectTransform)createdCanvas.transform;
+                }
+
+                created = FeedbackSubmissionHistoryView.Create(
+                    parent,
+                    _configuration,
+                    localFailure,
+                    () => CloseSubmissionDetails(created));
+
+                _detailsCanvas = createdCanvas;
+                _details = created;
+                createdCanvas = null;
+                return _details;
+            }
+            catch
+            {
+                if (created != null)
+                    DestroyObjectSafe(created.gameObject);
+                if (createdCanvas != null)
+                    DestroyObjectSafe(createdCanvas);
+                throw;
+            }
         }
 
         public static void CloseSubmissionDetails(FeedbackSubmissionHistoryView owner)
@@ -294,43 +333,92 @@ namespace ZeroEngine.Feedback
             _detailsCanvas = null;
         }
 
-        public static void Close()
+        public static void Close() => Close(force: false);
+
+        public static void Close(bool force)
         {
-            if (_view != null && _view.IsSubmitting)
+            CloseSessionInternal(_activeSession, force, playCloseSound: true);
+        }
+
+        public static void CloseSession(FeedbackPanelSession session, bool force = false)
+        {
+            if (session == null || _activeSession != session)
                 return;
 
-            _openGeneration++;
-            _isCapturingBeforeOpen = false;
-            DestroyCaptureHost();
-
-            bool hadView = _view != null;
-            FeedbackUiConfiguration soundConfig = _view != null ? _view.BoundConfiguration : _configuration;
-            DestroyView();
-            if (hadView)
-                SafeInvokeSound(soundConfig, FeedbackSoundEvent.Close);
-            NotifyClosedIfOpen();
+            CloseSessionInternal(session, force, playCloseSound: !force);
         }
 
         internal static void CloseAfterAccepted(DefaultFeedbackPanelView owner = null)
         {
-            if (owner != null && _view != owner)
+            if (_activeSession == null)
+                return;
+            if (owner != null && _activeSession.View != owner)
+                return;
+
+            CloseSessionInternal(_activeSession, force: true, playCloseSound: false);
+        }
+
+        internal static void NotifyViewDestroyed(DefaultFeedbackPanelView view)
+        {
+            if (view == null || _activeSession == null || _activeSession.View != view)
+                return;
+
+            // Detach session BEFORE destroying canvas or firing callbacks so reentrant opens are isolated.
+            FeedbackPanelSession session = _activeSession;
+            _activeSession = null;
+            session.Closed = true;
+            session.View = null;
+
+            GameObject canvas = session.OwnedCanvas;
+            session.OwnedCanvas = null;
+            if (canvas != null)
+                DestroyObjectSafe(canvas);
+
+            NotifySessionClosed(session);
+        }
+
+        private static void CloseSessionInternal(FeedbackPanelSession session, bool force, bool playCloseSound)
+        {
+            if (session != null && session.View != null && !force && session.View.IsSubmitting)
                 return;
 
             _openGeneration++;
             _isCapturingBeforeOpen = false;
             DestroyCaptureHost();
-            DestroyView();
-            NotifyClosedIfOpen();
-        }
 
-        internal static void NotifyViewDestroyed(DefaultFeedbackPanelView view)
-        {
-            if (view == null || _view != view)
+            if (session == null)
                 return;
 
-            _view = null;
-            _ownedCanvas = null;
-            NotifyClosedIfOpen();
+            // Detach session synchronously BEFORE invoking sound/close callbacks so a callback that
+            // immediately re-opens FeedbackPanel cannot be closed by this outgoing Close call.
+            if (_activeSession == session)
+                _activeSession = null;
+
+            bool hadView = session.View != null;
+            FeedbackUiConfiguration soundConfig = hadView ? session.View.BoundConfiguration : session.Configuration;
+            session.Closed = true;
+
+            DefaultFeedbackPanelView view = session.View;
+            GameObject canvas = session.OwnedCanvas;
+            session.View = null;
+            session.OwnedCanvas = null;
+
+            if (view != null)
+            {
+                view.ReleaseSelection();
+                view.gameObject.SetActive(false);
+                DestroyObjectSafe(view.gameObject);
+            }
+            if (canvas != null)
+            {
+                canvas.SetActive(false);
+                DestroyObjectSafe(canvas);
+            }
+
+            if (playCloseSound && hadView)
+                SafeInvokeSound(soundConfig, FeedbackSoundEvent.Close);
+
+            NotifySessionClosed(session);
         }
 
         internal static void SafeInvokeSound(FeedbackUiConfiguration configuration, FeedbackSoundEvent soundEvent)
@@ -348,14 +436,14 @@ namespace ZeroEngine.Feedback
             }
         }
 
-        private static void NotifyClosedIfOpen()
+        private static void NotifySessionClosed(FeedbackPanelSession session)
         {
-            if (!_isNotifiedOpen)
+            if (session == null || !session.NotifiedOpen)
                 return;
 
-            _isNotifiedOpen = false;
-            FeedbackUiConfiguration config = _activeOpenConfiguration;
-            _activeOpenConfiguration = null;
+            session.NotifiedOpen = false;
+            FeedbackUiConfiguration config = session.Configuration;
+            session.Configuration = null;
             SafeInvokeLifecycle(config?.OnClosed, nameof(FeedbackUiConfiguration.OnClosed));
         }
 
@@ -380,26 +468,6 @@ namespace ZeroEngine.Feedback
                 _captureHost.StopAllCoroutines();
                 DestroyObjectSafe(_captureHost.gameObject);
                 _captureHost = null;
-            }
-        }
-
-        private static void DestroyView()
-        {
-            DefaultFeedbackPanelView view = _view;
-            GameObject canvas = _ownedCanvas;
-            _view = null;
-            _ownedCanvas = null;
-
-            if (view != null)
-            {
-                view.ReleaseSelection();
-                view.gameObject.SetActive(false);
-                DestroyObjectSafe(view.gameObject);
-            }
-            if (canvas != null)
-            {
-                canvas.SetActive(false);
-                DestroyObjectSafe(canvas);
             }
         }
 

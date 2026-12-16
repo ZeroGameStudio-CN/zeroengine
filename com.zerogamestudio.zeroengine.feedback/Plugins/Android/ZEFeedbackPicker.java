@@ -249,7 +249,11 @@ public final class ZEFeedbackPicker {
                     } catch (Throwable ignored) {
                         joined = "";
                     }
-                    request.deliverOnce(joined);
+                    if (request.completed.get()) {
+                        deleteJoinedFiles(joined);
+                    } else {
+                        request.deliverOnce(joined);
+                    }
                     detachSelf();
                 }
             }, "ZEFeedbackPickerCopy");
@@ -405,13 +409,14 @@ public final class ZEFeedbackPicker {
         String rawMime = resolver.getType(uri);
         String mime = rawMime != null ? rawMime.toLowerCase(Locale.ROOT) : "";
         boolean isPng = "image/png".equals(mime);
-        boolean isJpeg = "image/jpeg".equals(mime) || "image/jpg".equals(mime);
         int orientation = readExifOrientation(resolver, uri);
         boolean upright = orientation == ExifInterface.ORIENTATION_UNDEFINED
                 || orientation == ExifInterface.ORIENTATION_NORMAL;
 
-        if ((isPng || isJpeg) && upright) {
-            File directTarget = createUniqueFile(outputDir, isPng ? "png" : "jpg");
+        // Only direct-copy upright PNGs; always re-encode JPEGs/WebP/HEIC through BitmapFactory
+        // to strip GPS/camera EXIF metadata and enforce pixel dimension bounds.
+        if (isPng && upright) {
+            File directTarget = createUniqueFile(outputDir, "png");
             if (copyBounded(resolver, uri, directTarget, maxFileBytes)) {
                 return directTarget.getAbsolutePath();
             }
@@ -424,6 +429,19 @@ public final class ZEFeedbackPicker {
         }
         deleteQuietly(normalizedTarget);
         return null;
+    }
+
+    private static void deleteJoinedFiles(String joined) {
+        if (joined == null || joined.isEmpty()) {
+            return;
+        }
+        String[] paths = joined.split(PATH_RECORD_SEPARATOR);
+        for (int i = 0; i < paths.length; i++) {
+            String path = paths[i];
+            if (path != null && !path.isEmpty()) {
+                deleteQuietly(new File(path));
+            }
+        }
     }
 
     private static int readExifOrientation(ContentResolver resolver, Uri uri) {

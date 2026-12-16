@@ -107,14 +107,40 @@ namespace ZeroEngine.Feedback
         public bool EnableNativeFilePicker = true;
         public bool AutoCaptureScreenshotOnOpen = true;
         public bool ShowCategorySelector;
+        public bool ShowDiagnosticNotice = true;
+        public bool HandleEscapeInput = true;
         [Range(200, 5000)] public int MaxDescriptionLength = 2000;
         public Func<string> LanguageCodeResolver;
+        public Func<string, string> DiagnosticNoticeResolver;
         public Action<FeedbackSoundEvent> OnInteractionSound;
         public Action OnOpened;
         public Action OnClosed;
 
         internal int AttachmentLimit => Mathf.Clamp(MaxAttachments, 1, 3);
         internal int DescriptionLimit => Mathf.Clamp(MaxDescriptionLength, 200, 5000);
+    }
+
+    public sealed class FeedbackPanelSession
+    {
+        internal FeedbackPanelSession(
+            DefaultFeedbackPanelView view,
+            GameObject ownedCanvas,
+            FeedbackUiConfiguration configuration)
+        {
+            View = view;
+            OwnedCanvas = ownedCanvas;
+            Configuration = configuration;
+        }
+
+        public DefaultFeedbackPanelView View { get; internal set; }
+        internal GameObject OwnedCanvas { get; set; }
+        internal FeedbackUiConfiguration Configuration { get; set; }
+        internal bool NotifiedOpen { get; set; }
+        internal bool Closed { get; set; }
+
+        public bool IsOpen => !Closed && View != null && View.gameObject.activeInHierarchy;
+
+        public void Close(bool force = false) => FeedbackPanel.CloseSession(this, force);
     }
 
     [CreateAssetMenu(fileName = "FeedbackUiTheme", menuName = "ZeroEngine/UI and Presentation/Feedback/Feedback UI Theme")]

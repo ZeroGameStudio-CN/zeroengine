@@ -4,6 +4,8 @@
   "references": [
     "ZeroEngine.Feedback",
     "ZGS.Analytics",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],
