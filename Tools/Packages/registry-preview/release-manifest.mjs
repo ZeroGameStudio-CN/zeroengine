@@ -5548,13 +5548,32 @@ export default {
           "dependencies": {
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.modules.unitywebrequest": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3bf31e3b-ddca37bcbb34/"
+        },
+        "0.3.1": {
+          "asset": "com.zerogamestudio.zeroengine.player-routing-0.3.1.tgz",
+          "bytes": 59951,
+          "sha256": "a328a5e13a0489a4c814edfd96b9c596d1b3e22be24b82b70aa9e468d2431c27",
+          "sha512": "sha512-bHqVVjZ584upE+1GScM9SCW8M00EFSOUNkySQPAXJihsI5F+eTt9aVRmuhtC6cS1BplXAP2vq+ZF+Lxevtz71A==",
+          "sourceCommit": "4d82e8dae09aa155776e70b0940726944d048feb",
+          "sourceTree": "fab85f074ab39c02e47c3bdb89fe4c28a9bf4a82",
+          "matchedSourceFiles": 61,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3bf31e3b-ddca37bcbb34/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-4d82e8da-e01d1106b01c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.player-routing-registry.json",
       "tags": {
-        "latest": "0.3.0"
+        "latest": "0.3.1"
       },
       "summary": {
         "displayName": "ZeroEngine Player Routing",
@@ -5563,5 +5582,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-16T12:11:34Z"
+  "updatedAt": "2026-12-16T12:59:22Z"
 };
