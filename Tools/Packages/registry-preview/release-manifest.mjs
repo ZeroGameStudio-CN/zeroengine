@@ -973,13 +973,35 @@ export default {
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.unitywebrequest": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7d4d1c22-a0312998e7ff/"
+        },
+        "2.9.0": {
+          "asset": "com.zerogamestudio.analytics-2.9.0.tgz",
+          "bytes": 165038,
+          "sha256": "73594f3e8ff7525b28b98b1dc7c9d2640ad981aaca608d960b1c19b94e4d57db",
+          "sha512": "sha512-X1WPa+3hQNegD8jkzq7ffz1wUF9oOHXTdDitz8htL+IO2wbr5AlHAAvtAJ5/ggYlgft18p5+uVJaemdarJYNtw==",
+          "sourceCommit": "85385a92ff6641919c82848b7b2e6b7a35f09d60",
+          "sourceTree": "a23eb9bc7033424b561730873cc4d6ae657380e0",
+          "matchedSourceFiles": 137,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.player-routing": "0.2.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7d4d1c22-a0312998e7ff/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-85385a92-80f8d83b3d1a/",
       "metadataAsset": "com.zerogamestudio.analytics-registry.json",
       "tags": {
-        "latest": "2.8.0",
+        "latest": "2.9.0",
         "preview": "2.3.4-ze-pob.create-menus.1"
       },
       "summary": {
@@ -4311,17 +4333,36 @@ export default {
           "dependencies": {
             "com.zerogamestudio.zeroengine.player-routing": "0.2.0",
             "com.unity.modules.unitywebrequest": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7d4d1c22-a0312998e7ff/"
+        },
+        "0.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.leaderboards-0.5.0.tgz",
+          "bytes": 79547,
+          "sha256": "1cc74d6fede0c9a4e8721151d76e495fcb5ef78ab488bd5038d5c6b880b36ac0",
+          "sha512": "sha512-zTqY1naw7ITsvCuYrIB9V+7Jos0uF/NDLC0qNyeJ40lt+F/iSBULZRwzURLLx2dP2kQw9P09164vVaw8n0aOog==",
+          "sourceCommit": "85385a92ff6641919c82848b7b2e6b7a35f09d60",
+          "sourceTree": "91b5e1b8126d2887ef47913f291490992e4ae527",
+          "matchedSourceFiles": 95,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.player-routing": "0.2.0",
+            "com.unity.modules.unitywebrequest": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7d4d1c22-a0312998e7ff/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-85385a92-80f8d83b3d1a/",
       "metadataAsset": "com.zerogamestudio.zeroengine.leaderboards-registry.json",
       "tags": {
-        "latest": "0.4.0"
+        "latest": "0.5.0"
       },
       "summary": {
         "displayName": "ZeroEngine Leaderboards",
-        "description": "Platform-neutral leaderboard queries, curated read-only public catalogs, and optional Unity/Steamworks.NET adapters.",
+        "description": "Platform-neutral leaderboard queries, curated read-only public catalogs, trusted run outbox delivery kernel, and optional Unity/Steamworks.NET adapters.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -5503,5 +5544,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-16T04:02:30Z"
+  "updatedAt": "2026-12-16T09:17:07Z"
 };
