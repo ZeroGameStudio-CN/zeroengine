@@ -24,6 +24,7 @@ bindings.BeginCapture(actionId, bindingId, policy, showResult);
 - `Devices` 记录有效输入，过滤鼠标位置和摇杆漂移。键盘和鼠标使用同一提示组，
   `PointerModeChanged` 区分两者。设备移除时尝试回到本玩家最近使用的可用设备。
   手柄图标由 `Devices.SetGlyphStyle` 控制。自有输入入口可直接调用 `RecordIntent`。
+  从 2.2.2 起，仅在 Unity 提供 Switch HID 驱动的平台自动识别该手柄。移动端仍可手动选择任天堂图标。
 - 捕获按动作和绑定 GUID 定位。每个服务只允许一个捕获或交换提议。
   用 `AcceptDevice` 进一步限制可用设备，按控制方案传 `ExpectedControlPath`、
   `CancelPaths` 和 `ExcludedPaths`。默认取消键为 Escape 和手柄 Start。
@@ -58,7 +59,7 @@ bindings.BeginCapture(actionId, bindingId, policy, showResult);
 输入管理包。
 
 ## 版本
-- **当前版本** 2.2.1
+- **当前版本** 2.2.2
 - **依赖** ZeroEngine.Core、Unity Input System、JSON Serialize
 
 ## 包含模块

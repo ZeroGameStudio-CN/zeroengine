@@ -3,7 +3,9 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
 using UnityEngine.InputSystem.DualShock;
+#if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX || UNITY_STANDALONE_LINUX || UNITY_WSA || PACKAGE_DOCS_GENERATION
 using UnityEngine.InputSystem.Switch;
+#endif
 using UnityEngine.InputSystem.XInput;
 
 namespace ZeroEngine.InputSystem
@@ -134,10 +136,13 @@ namespace ZeroEngine.InputSystem
                 return GamepadGlyphStyle.PlayStation;
             }
 
+            // Match the platforms that compile the Input System's Switch HID backend.
+#if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX || UNITY_STANDALONE_LINUX || UNITY_WSA || PACKAGE_DOCS_GENERATION
             if (gamepad is SwitchProControllerHID)
             {
                 return GamepadGlyphStyle.Nintendo;
             }
+#endif
 
             return gamepad is XInputController
                 ? GamepadGlyphStyle.Xbox

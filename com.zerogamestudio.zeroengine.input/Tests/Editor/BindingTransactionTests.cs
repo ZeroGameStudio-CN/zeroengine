@@ -258,6 +258,23 @@ namespace ZeroEngine.InputSystem.Tests
         }
 
         [Test]
+        public void SwitchHidRetainsAutomaticNintendoGlyphsAndExplicitOverrides()
+        {
+            var pad = NativeInput.AddDevice<UnityEngine.InputSystem.Switch.SwitchProControllerHID>();
+            try
+            {
+                var tracker = new InputDevicePresentationTracker();
+                tracker.RecordIntent(pad);
+                Assert.That(tracker.Current.GlyphStyle, Is.EqualTo(GamepadGlyphStyle.Nintendo));
+                tracker.SetGlyphStyle(GamepadGlyphStyle.Xbox);
+                Assert.That(tracker.Current.GlyphStyle, Is.EqualTo(GamepadGlyphStyle.Xbox));
+                tracker.SetGlyphStyle(GamepadGlyphStyle.Auto);
+                Assert.That(tracker.Current.GlyphStyle, Is.EqualTo(GamepadGlyphStyle.Nintendo));
+            }
+            finally { NativeInput.RemoveDevice(pad); }
+        }
+
+        [Test]
         public void GamepadIntentRejectsDriftAndDiagonalCapture()
         {
             var pad = NativeInput.AddDevice<Gamepad>();
