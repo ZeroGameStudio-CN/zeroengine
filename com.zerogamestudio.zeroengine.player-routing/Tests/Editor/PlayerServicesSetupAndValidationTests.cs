@@ -221,6 +221,11 @@ namespace ZeroEngine.PlayerRouting.Tests.Editor
                 Assert.That(loadedCfg, Is.Not.Null);
                 Assert.That(loadedCfg.directOrigin, Is.EqualTo("https://game-direct.zerogamestudio.com"));
                 Assert.That(loadedCfg.edgeOrigin, Is.EqualTo("https://game-edge.zerogamestudio.com"));
+
+                var discoveredRouting = PlayerServicesValidator.DiscoverRoutingConfigPaths();
+                Assert.That(discoveredRouting, Does.Contain(tempResources + "/ZeroEnginePlayerRoutingConfig.asset"));
+                var discoveredLb = PlayerServicesValidator.DiscoverLeaderboardConfigPaths();
+                Assert.That(discoveredLb, Does.Contain(tempResources + "/LeaderboardTrust.json"));
             }
             finally
             {

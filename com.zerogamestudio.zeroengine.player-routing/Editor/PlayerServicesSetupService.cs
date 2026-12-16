@@ -92,7 +92,7 @@ namespace ZeroEngine.PlayerRouting.Editor
             // 1. Idempotently create or update ZeroEnginePlayerRoutingConfig.asset
             string routingPath = options.PreferExactTargetFolder
                 ? $"{resourcesRoot}/ZeroEnginePlayerRoutingConfig.asset"
-                : ResolveSingleOrDefaultPath("t:ZeroEnginePlayerRoutingConfig", $"{resourcesRoot}/ZeroEnginePlayerRoutingConfig.asset");
+                : ResolveSingleOrDefault(PlayerServicesValidator.DiscoverRoutingConfigPaths(), $"{resourcesRoot}/ZeroEnginePlayerRoutingConfig.asset");
             var routingAsset = AssetDatabase.LoadAssetAtPath<ZeroEnginePlayerRoutingConfig>(routingPath);
             if (routingAsset == null)
             {
@@ -122,7 +122,7 @@ namespace ZeroEngine.PlayerRouting.Editor
                 {
                     string analyticsPath = options.PreferExactTargetFolder
                         ? $"{resourcesRoot}/ZGSAnalyticsConfig.asset"
-                        : ResolveSingleOrDefaultPath("t:ZGSAnalyticsConfig", $"{resourcesRoot}/ZGSAnalyticsConfig.asset");
+                        : ResolveSingleOrDefault(PlayerServicesValidator.DiscoverAnalyticsConfigPaths(), $"{resourcesRoot}/ZGSAnalyticsConfig.asset");
                     var analyticsAsset = AssetDatabase.LoadAssetAtPath(analyticsPath, analyticsType);
                     if (analyticsAsset == null)
                     {
@@ -156,7 +156,7 @@ namespace ZeroEngine.PlayerRouting.Editor
             {
                 string lbPath = options.PreferExactTargetFolder
                     ? $"{resourcesRoot}/LeaderboardTrust.json"
-                    : ResolveSingleLeaderboardJsonPath($"{resourcesRoot}/LeaderboardTrust.json");
+                    : ResolveSingleOrDefault(PlayerServicesValidator.DiscoverLeaderboardConfigPaths(), $"{resourcesRoot}/LeaderboardTrust.json");
                 EnsureParentAssetFolder(lbPath);
                 var model = new LeaderboardTrustWriteModel
                 {
@@ -199,25 +199,9 @@ namespace ZeroEngine.PlayerRouting.Editor
             return result;
         }
 
-        private static string ResolveSingleOrDefaultPath(string filter, string defaultAssetPath)
+        private static string ResolveSingleOrDefault(List<string> existing, string defaultAssetPath)
         {
-            var existing = AssetDatabase.FindAssets(filter)
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .Where(p => p.Replace('\\', '/').IndexOf("/Resources/", StringComparison.OrdinalIgnoreCase) >= 0)
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            return existing.Count == 1 ? existing[0] : defaultAssetPath;
-        }
-
-        private static string ResolveSingleLeaderboardJsonPath(string defaultAssetPath)
-        {
-            var existing = AssetDatabase.FindAssets("LeaderboardTrust t:TextAsset")
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .Where(p => p.Replace('\\', '/').IndexOf("/Resources/", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                            string.Equals(Path.GetFileName(p), "LeaderboardTrust.json", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            return existing.Count == 1 ? existing[0] : defaultAssetPath;
+            return existing != null && existing.Count == 1 ? existing[0] : defaultAssetPath;
         }
 
         private static PlayerRouteRegionMode ParseRegionMode(string raw)

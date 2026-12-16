@@ -124,24 +124,23 @@ namespace ZeroEngine.PlayerRouting.Editor
                 snap.ExpectedDescriptor = savedDesc;
 
             // 1. Discover ZeroEnginePlayerRoutingConfig assets under Resources/
-            foreach (string guid in AssetDatabase.FindAssets("t:ZeroEnginePlayerRoutingConfig"))
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (IsUnderResources(path))
-                    snap.RoutingConfigPaths.Add(path);
-            }
-            snap.RoutingConfigPaths.Sort(StringComparer.OrdinalIgnoreCase);
+            snap.RoutingConfigPaths.AddRange(DiscoverRoutingConfigPaths());
             if (snap.RoutingConfigPaths.Count > 0)
                 snap.RoutingConfig = AssetDatabase.LoadAssetAtPath<ZeroEnginePlayerRoutingConfig>(snap.RoutingConfigPaths[0]);
+            if (snap.RoutingConfig == null)
+            {
+                var loaded = Resources.Load<ZeroEnginePlayerRoutingConfig>(ZeroEnginePlayerRoutingConfig.DefaultResourcePath);
+                if (loaded != null)
+                {
+                    snap.RoutingConfig = loaded;
+                    string path = AssetDatabase.GetAssetPath(loaded);
+                    if (!string.IsNullOrEmpty(path) && !snap.RoutingConfigPaths.Contains(path, StringComparer.OrdinalIgnoreCase))
+                        snap.RoutingConfigPaths.Add(path);
+                }
+            }
 
             // 2. Discover ZGSAnalyticsConfig assets via reflection/SerializedObject (zero hard dependency on ZGS.Analytics)
-            foreach (string guid in AssetDatabase.FindAssets("t:ZGSAnalyticsConfig"))
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (IsUnderResources(path))
-                    snap.AnalyticsConfigPaths.Add(path);
-            }
-            snap.AnalyticsConfigPaths.Sort(StringComparer.OrdinalIgnoreCase);
+            snap.AnalyticsConfigPaths.AddRange(DiscoverAnalyticsConfigPaths());
             if (snap.AnalyticsConfigPaths.Count > 0)
             {
                 var obj = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(snap.AnalyticsConfigPaths[0]);
@@ -150,16 +149,7 @@ namespace ZeroEngine.PlayerRouting.Editor
             }
 
             // 3. Discover LeaderboardTrust.json under Resources/
-            foreach (string guid in AssetDatabase.FindAssets("LeaderboardTrust t:TextAsset"))
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (IsUnderResources(path) &&
-                    string.Equals(Path.GetFileName(path), "LeaderboardTrust.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    snap.LeaderboardConfigPaths.Add(path);
-                }
-            }
-            snap.LeaderboardConfigPaths.Sort(StringComparer.OrdinalIgnoreCase);
+            snap.LeaderboardConfigPaths.AddRange(DiscoverLeaderboardConfigPaths());
             if (snap.LeaderboardConfigPaths.Count > 0)
             {
                 var textAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(snap.LeaderboardConfigPaths[0]);
@@ -548,6 +538,107 @@ namespace ZeroEngine.PlayerRouting.Editor
             if (string.IsNullOrEmpty(assetPath)) return false;
             string norm = assetPath.Replace('\\', '/');
             return norm.IndexOf("/Resources/", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static List<string> DiscoverRoutingConfigPaths()
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. AssetDatabase type search (fast path when MonoScript type index is warm)
+            foreach (string guid in AssetDatabase.FindAssets("t:ZeroEnginePlayerRoutingConfig"))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (IsUnderResources(path))
+                    found.Add(path.Replace('\\', '/'));
+            }
+
+            // 2. Runtime Resources.LoadAll fallback (immune to Unity 6 stale t:<Type> cache after UPM tarball upgrades
+            //    or hand-authored YAML assets with blank m_EditorClassIdentifier)
+            foreach (var asset in Resources.LoadAll<ZeroEnginePlayerRoutingConfig>(string.Empty))
+            {
+                if (asset == null) continue;
+                string path = AssetDatabase.GetAssetPath(asset);
+                if (IsUnderResources(path))
+                    found.Add(path.Replace('\\', '/'));
+            }
+
+            // 3. Name-based AssetDatabase fallback verified by actual asset type
+            foreach (string guid in AssetDatabase.FindAssets(ZeroEnginePlayerRoutingConfig.DefaultResourcePath))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!IsUnderResources(path) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (AssetDatabase.LoadAssetAtPath<ZeroEnginePlayerRoutingConfig>(path) != null)
+                    found.Add(path.Replace('\\', '/'));
+            }
+
+            var list = found.ToList();
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+            return list;
+        }
+
+        internal static List<string> DiscoverAnalyticsConfigPaths()
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string guid in AssetDatabase.FindAssets("t:ZGSAnalyticsConfig"))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (IsUnderResources(path))
+                    found.Add(path.Replace('\\', '/'));
+            }
+
+            var direct = Resources.Load<UnityEngine.Object>("ZGSAnalyticsConfig");
+            if (direct != null && string.Equals(direct.GetType().Name, "ZGSAnalyticsConfig", StringComparison.Ordinal))
+            {
+                string path = AssetDatabase.GetAssetPath(direct);
+                if (IsUnderResources(path))
+                    found.Add(path.Replace('\\', '/'));
+            }
+
+            foreach (string guid in AssetDatabase.FindAssets("ZGSAnalyticsConfig"))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!IsUnderResources(path) || !path.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var obj = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path);
+                if (obj != null && string.Equals(obj.GetType().Name, "ZGSAnalyticsConfig", StringComparison.Ordinal))
+                    found.Add(path.Replace('\\', '/'));
+            }
+
+            var list = found.ToList();
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+            return list;
+        }
+
+        internal static List<string> DiscoverLeaderboardConfigPaths()
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string guid in AssetDatabase.FindAssets("LeaderboardTrust t:TextAsset"))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (IsUnderResources(path) &&
+                    string.Equals(Path.GetFileName(path), "LeaderboardTrust.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    found.Add(path.Replace('\\', '/'));
+                }
+            }
+
+            var direct = Resources.Load<TextAsset>("LeaderboardTrust");
+            if (direct != null)
+            {
+                string path = AssetDatabase.GetAssetPath(direct);
+                if (IsUnderResources(path) &&
+                    string.Equals(Path.GetFileName(path), "LeaderboardTrust.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    found.Add(path.Replace('\\', '/'));
+                }
+            }
+
+            var list = found.ToList();
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+            return list;
         }
 
         private static bool IsValidPublicHttpsOrigin(string value)
