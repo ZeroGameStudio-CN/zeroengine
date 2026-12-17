@@ -4,7 +4,7 @@
 
 ## 版本
 
-- **版本**: 1.8.1
+- **版本**: 1.9.0
 - **依赖**: Unity Physics 2D、Tilemap 内置模块；图生成器直接支持 `TilemapCollider2D`，无需消费者补齐隐藏依赖。
 
 ## 概述
@@ -29,6 +29,7 @@
 - **可替换搜索后端** (v1.7.0+)：默认 managed 二叉堆实现，无任何商业插件依赖；消费者可在自己的叶子程序集注入后端
 - **身体安全落点与转换锚点** (v1.7.0+)：每个平台段（包括 direct Tilemap span）生成 body-safe landing 节点；physical transition anchor 独立用于 Fall/DropDown 路由
 - **高度转换索引** (v1.7.0+)：按实际 X 区间查找高度转换，不在图生成阶段用固定 8m 高差截断，最终跳跃/下落限制仍由 JumpLinkConfig 执行
+- **2D 表面/偏移落点求解器 `SurfacePlacement2D`** (v1.9.0+)：主线程零分配的通用刷怪/召唤/偏移落点求解器，与 `TeleportLanding2D` 并列，支持真实体型贴地、复合碰撞体分层、同层连通平台防穿薄地面/防越墙偏移、多点互不重叠分配与已实例化刚体贴地修正。
 
 ## 核心组件
 
@@ -51,6 +52,26 @@ if (TeleportLanding2D.TryFind(root, body, requested, options, policy, out var la
 ~~~
 
 两项操作都在 Unity 主线程执行。对于延时传送，在真正移动前以最新地形和身体状态重新检查遮挡与落点。
+
+### SurfacePlacement2D (v1.9.0+)
+
+主线程零分配的二维表面、偏移与贴地落点求解器，无需预先激活或移动真实碰撞体，即可按声明体型（`SurfaceBodyFootprint2D`）求解安全位置。与 `TeleportLanding2D` 互补，适用于刷怪、额外刷怪分散、召唤物落点与出场贴地修正。
+
+- `TryResolveSurface`：按 `GroundMask`、`ClearanceMask`、可选 `ScopeRoot`（房间隔离）和 `SearchBounds` 锁定出生点所属楼层（支持 `CompositeCollider2D` 多层与斜坡），沿同层连通表面二分逼近最近净空位置。
+- `TryResolveOffset`：确定性求解偏移落点，支持 `PreserveOriginElevation`（同层保高、遇上坡抬升、绝不下穿薄地面、绝不跨坑或穿薄墙）、`SnapToSurface`（向下投影贴地，可通过 `AllowOverheadFloorRecovery = false` 禁止吸附到头顶平台）与 `FreeClearance`（飞行/无地面模式），并支持自定义 `Predicate<Vector2>` 占位校验。方向偏好由调用方通过 `PreferredDirection` 传入，ZE 内部不依赖任何随机源。
+- `ResolveMultipleOffsets`：围绕同一原点一次分配多个满足 `MinimumSeparation`、同层、无墙体阻挡的互不重叠落点。
+- `TrySeatBoxOnSurface`：为已实例化的 `BoxCollider2D` 计算贴地或脱离埋地的垂直修正量。
+
+~~~csharp
+var options = new SurfacePlacementOptions2D(allPlatformMask, solidMask, solidMask, scopeRoot: room.transform, searchBounds: roomBounds);
+var policy = new SurfaceOffsetPolicy2D(
+    heightMode: SurfaceOffsetHeightMode.PreserveOriginElevation,
+    desiredOffset: 3.0f,
+    preferredDirection: rngDir);
+
+if (SurfacePlacement2D.TryResolveOffset(physics, origin, SurfaceBodyFootprint2D.FromRadius(0.3f), options, policy, out var safePos))
+    SpawnAt(safePos);
+~~~
 
 
 
