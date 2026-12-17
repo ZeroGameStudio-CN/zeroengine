@@ -250,7 +250,7 @@ namespace ZeroEngine.Inspector
 
         private static void SubscribeGate()
         {
-            var feature = PreviewRuntime.Feature(ConfigFormPreview.Id);
+            var feature = ConfigFormPreview.Gate;
             feature.Changed -= OnGateChanged;
             feature.Changed += OnGateChanged;
         }

@@ -1,0 +1,29 @@
+{
+  "name": "ZeroEngine.Localization.Tmp.Editor",
+  "rootNamespace": "ZeroEngine.Localization.Tmp.Editor",
+  "references": [
+    "ZeroEngine.Localization",
+    "ZeroEngine.Localization.Tmp",
+    "Unity.TextMeshPro",
+    "Unity.ugui"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZEROENGINE_UGUI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "ZEROENGINE_UGUI"
+    }
+  ],
+  "noEngineReferences": false
+}

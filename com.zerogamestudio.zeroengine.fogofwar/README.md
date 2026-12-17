@@ -189,3 +189,7 @@ The 0.2.6 consolidation candidate explicitly declares Unity's built-in
 JSON Serialize module (`com.unity.modules.jsonserialize`) for this package's
 direct `JsonUtility` calls. Consumers no longer need an unrelated installed
 package to supply that module. This candidate is not a published release.
+
+## Optional URP Presentation (`ZeroEngine.FogOfWar.URP`)
+
+Merged from the former `com.zerogamestudio.zeroengine.fogofwar.urp` companion package in `0.3.0`. The `ZeroEngine.FogOfWar.URP` assembly (`SightMaskRenderer2D` + `SightMask.shader`) is gated via `versionDefines` (`com.unity.render-pipelines.universal` -> `ZEROENGINE_URP`) with original asset/assembly GUIDs preserved.

@@ -1,5 +1,11 @@
 # ZeroEngine Inspector · Change log
 
+## 0.12.0-preview.3 · Local evaluation
+
+正式默认启用共享 Inspector（`FeatureReleaseStage.Released`）：安装后选中普通项目 `ScriptableObject` / `MonoBehaviour` 即开箱使用自动分组、搜索与顶部「工作台」入口，无需手动开菜单或右键；已有自定义 `CustomEditor` / `OdinEditor` 保持原样并在顶部提供轻量「工作台」按钮；仍可通过 `Tools > ZeroEngine > Inspector > 启用共享 Inspector` 一键关闭并持久化偏好。
+
+Promoted `ze-inspector` to default-on (`FeatureReleaseStage.Released`): project `ScriptableObject` and `MonoBehaviour` targets now open with automatic sections, inline search, and a top Workbench button out of the box without manual menu toggles or right-clicking, while preserving custom `CustomEditor`/`OdinEditor` inspectors and keeping a persistent opt-out toggle in `Tools > ZeroEngine > Inspector`.
+
 ## 0.12.0-preview.2 · Local evaluation
 
 按 Precision Studio · 克制莫兰迪配色全面改版 Inspector 工作台与组件选择器（依赖 `ZeroEngine Editor UI 2.0.0-preview.3`）：解除 616px/596px 窄栏瓶颈实现全宽 1px 细线分组排版、底线模式切换标签、3 列常用参数区，修复折叠箭头与布尔开关布局异常，并将 `ZeTypePickerPopup` 升级为去重两行、几何图标与底部上下文说明条的命令面板样式。

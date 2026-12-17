@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.cinematic",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "displayName": "ZeroEngine Cinematic",
-  "description": "Reusable Timeline-backed cinematic runtime contracts, playback policies, binding resolution, and authoring validation for ZeroEngine projects.",
+  "description": "Reusable Timeline-backed cinematic runtime contracts, playback policies, binding resolution, and authoring validation for ZeroEngine projects Includes optional Cinemachine Timeline bindings auto-enabled when Cinemachine is installed.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {

@@ -1,0 +1,21 @@
+{
+  "name": "ZeroEngine.Cinematic.Cinemachine",
+  "rootNamespace": "ZeroEngine.Cinematic.Cinemachine",
+  "references": [
+    "ZeroEngine.Cinematic",
+    "Unity.Cinemachine",
+    "Unity.Timeline"
+  ],
+  "autoReferenced": true,
+  "noEngineReferences": false,
+  "defineConstraints": [
+    "ZEROENGINE_CINEMACHINE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.cinemachine",
+      "expression": "",
+      "define": "ZEROENGINE_CINEMACHINE"
+    }
+  ]
+}

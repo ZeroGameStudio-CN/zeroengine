@@ -6,7 +6,8 @@ using ZeroEngine.Preview;
 
 namespace ZeroEngine.Inspector
 {
-    [FeatureGate(Id, "共享配置", FeatureReleaseStage.InDevelopment,
+    [InitializeOnLoad]
+    [FeatureGate(Id, "共享配置", FeatureReleaseStage.Released,
         Group = "开发工具", Summary = "为已启用的配置类型应用共享布局，并审查成组的资产改动。",
         Entrance = OpenMenu, DevelopmentAssetRoots = new[] { InspectorLayoutStore.AssetRoot })]
     internal static class ConfigFormPreview
@@ -17,19 +18,44 @@ namespace ZeroEngine.Inspector
         internal const string SaveValuesAndTemplateUndo = "保存配置数值与布局";
         private const string EnableMenu = "Tools/ZeroEngine/Inspector/启用共享 Inspector";
         private const string WorkbenchMenu = "Tools/ZeroEngine/Inspector/调参工作台";
+        private const string EnabledPrefKey = "ZeroEngine.Inspector.SharedInspectorEnabled";
 
         internal static readonly FeatureGateDescriptor Declaration =
             typeof(ConfigFormPreview).GetCustomAttribute<FeatureGateAttribute>().ToDescriptor();
 
+        internal static PreviewFeature Gate => FeatureGateRuntime.Register(Declaration);
+
+        static ConfigFormPreview()
+        {
+            ApplyUserPreference();
+            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
+            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+        }
+
+        private static void OnPlayModeStateChanged(PlayModeStateChange change)
+        {
+            if (change == PlayModeStateChange.EnteredEditMode)
+                ApplyUserPreference();
+        }
+
+        private static void ApplyUserPreference()
+        {
+            var feature = Gate;
+            if (!EditorPrefs.GetBool(EnabledPrefKey, true))
+                feature.SetEnabled(false);
+        }
+
+        internal static void SetUserEnabled(bool enabled)
+        {
+            EditorPrefs.SetBool(EnabledPrefKey, enabled);
+            InspectorWorkbench.SetEnabled(enabled);
+        }
+
         internal static bool IsActive =>
-            !EditorApplication.isPlayingOrWillChangePlaymode && FeatureGateRuntime.IsEnabled(Id);
+            !EditorApplication.isPlayingOrWillChangePlaymode && Gate.IsEnabled;
 
         [MenuItem(EnableMenu, false, 2110)]
-        private static void ToggleEnabled()
-        {
-            if (IsActive) InspectorWorkbench.SetEnabled(false);
-            else Activate();
-        }
+        private static void ToggleEnabled() => SetUserEnabled(!IsActive);
 
         [MenuItem(EnableMenu, true)]
         private static bool CanToggleEnabled()
@@ -79,9 +105,7 @@ namespace ZeroEngine.Inspector
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new InvalidOperationException("请在编辑模式使用共享配置。");
-            if (!FeatureGateRuntime.TryGet(Id, out _))
-                FeatureGateRuntime.Register(Declaration);
-            PreviewRuntime.Feature(Id).SetEnabled(true);
+            Gate.SetEnabled(true);
         }
 
         internal static ConfigFormLayout LoadTemplate(UnityEngine.Object sample) => InspectorLayoutStore.Load(sample);

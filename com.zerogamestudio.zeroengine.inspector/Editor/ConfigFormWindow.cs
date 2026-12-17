@@ -242,7 +242,7 @@ namespace ZeroEngine.Inspector
             Undo.undoRedoEvent += OnUndoRedo;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             EditorApplication.projectChanged += OnProjectChanged;
-            PreviewRuntime.Feature(ConfigFormPreview.Id).Changed += OnGateChanged;
+            ConfigFormPreview.Gate.Changed += OnGateChanged;
         }
 
         private void OnDisable()
@@ -251,7 +251,7 @@ namespace ZeroEngine.Inspector
             Undo.undoRedoEvent -= OnUndoRedo;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
             EditorApplication.projectChanged -= OnProjectChanged;
-            PreviewRuntime.Feature(ConfigFormPreview.Id).Changed -= OnGateChanged;
+            ConfigFormPreview.Gate.Changed -= OnGateChanged;
             rootVisualElement.Unbind();
             session.Unbind();
         }

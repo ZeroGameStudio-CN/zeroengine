@@ -582,14 +582,6 @@
         "com.zerogamestudio.zeroengine.persistence": "2.0.0"
       }
     },
-    "com.zerogamestudio.zeroengine.network": {
-      "version": "file:com.zerogamestudio.zeroengine.network",
-      "depth": 0,
-      "source": "embedded",
-      "dependencies": {
-        "com.zerogamestudio.zeroengine.core": "2.0.0"
-      }
-    },
     "com.zerogamestudio.zeroengine.pathfinding2d": {
       "version": "file:com.zerogamestudio.zeroengine.pathfinding2d",
       "depth": 0,
