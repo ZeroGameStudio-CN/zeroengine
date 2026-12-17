@@ -2871,17 +2871,36 @@ export default {
           "dependencies": {
             "com.unity.modules.tilemap": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-linked-d194ba36-20261118/"
+        },
+        "0.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.fogofwar-0.3.0.tgz",
+          "bytes": 53798,
+          "sha256": "259ae64d7c7d35f944c66b5d13af2341405ca7deabe893dbbf9d93702673984c",
+          "sha512": "sha512-eZWfK8yfV1Y8//LSx8DotYcSAsZdn8x6YrcOMBc5YexAgY6IyDnEGEfoFOZ4leV6P5huI0W7Xik/rPUF70Vz7Q==",
+          "sourceCommit": "1f8c38e70187b518c9cdf4ab31504b1ac68a0c71",
+          "sourceTree": "93b5dae18b503902eb90b707c96a4a8d2f6a3790",
+          "matchedSourceFiles": 60,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-linked-d194ba36-20261118/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1f8c38e7-a2b82bee6f09/",
       "metadataAsset": "com.zerogamestudio.zeroengine.fogofwar-registry.json",
       "tags": {
-        "latest": "0.2.6"
+        "latest": "0.3.0"
       },
       "summary": {
-        "displayName": "ZeroEngine Fog Of War",
-        "description": "Caller-driven XY sight, exploration memory and presentation visibility; engine-free registration core.",
+        "displayName": "ZeroEngine Fog of War",
+        "description": "Caller-driven XY sight, exploration memory and presentation visibility; engine-free registration core Includes optional URP sight-mask presentation assembly auto-enabled when URP is installed.",
         "unity": "6000.6"
       }
     },
@@ -4895,18 +4914,37 @@ export default {
           "dependencies": {
             "com.zerogamestudio.zeroengine.core": "2.5.0",
             "com.unity.localization": "1.4.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-6cba1027-718a920b9fe9/"
+        },
+        "2.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.localization-2.2.0.tgz",
+          "bytes": 38480,
+          "sha256": "9c4b0de033c1dca8bef84513a14b8e92b1dfb35f1ab642640136d6aa252189c8",
+          "sha512": "sha512-Cp59ibYyhDq0Vd0JnJaSnWlCuxQPAiV++yONVO5aEreQRiQeusQ4B6+I6r9bHHcXHkpbTWmGcDF31POiW3dn5w==",
+          "sourceCommit": "1f8c38e70187b518c9cdf4ab31504b1ac68a0c71",
+          "sourceTree": "d746a7b6d0c3979dcd5b05ccd2a46cf3e66781fd",
+          "matchedSourceFiles": 58,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.7.0",
+            "com.unity.localization": "1.4.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-6cba1027-718a920b9fe9/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1f8c38e7-a2b82bee6f09/",
       "metadataAsset": "com.zerogamestudio.zeroengine.localization-registry.json",
       "tags": {
-        "latest": "2.1.1",
+        "latest": "2.2.0",
         "preview": "2.1.1-ze-core.240.1"
       },
       "summary": {
         "displayName": "ZeroEngine Localization",
-        "description": "Provider-agnostic async localization, deterministic locale fallback, structured formatting diagnostics, and generic font routing for ZeroEngine.",
+        "description": "Provider-agnostic async localization, deterministic locale fallback, structured formatting diagnostics, and generic font routing for ZeroEngine Includes optional TextMesh Pro font routing and editor tooling auto-enabled when com.unity.ugui 2.0+ is installed.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -5185,17 +5223,36 @@ export default {
           "dependencies": {
             "com.unity.timeline": "1.8.9",
             "com.unity.modules.director": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "2.4.0": {
+          "asset": "com.zerogamestudio.zeroengine.cinematic-2.4.0.tgz",
+          "bytes": 50913,
+          "sha256": "540731c71547aaceb5d214f16b3f842496c27b227463c1c7ae7c1a07fc8ec829",
+          "sha512": "sha512-A3RugMonjT2vNHM9cgVxKS999ikCkoW5+UlC9rx4JpE4JJc2ArkfcX8CQmIE3zJmdNPOoX5EMD2Z839GN/9QDA==",
+          "sourceCommit": "1f8c38e70187b518c9cdf4ab31504b1ac68a0c71",
+          "sourceTree": "15354be303455f4540bd032e892877a0619839ab",
+          "matchedSourceFiles": 114,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.timeline": "1.8.9",
+            "com.unity.modules.director": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1f8c38e7-a2b82bee6f09/",
       "metadataAsset": "com.zerogamestudio.zeroengine.cinematic-registry.json",
       "tags": {
-        "latest": "2.3.0"
+        "latest": "2.4.0"
       },
       "summary": {
         "displayName": "ZeroEngine Cinematic",
-        "description": "Reusable Timeline-backed cinematic runtime contracts, playback policies, binding resolution, and authoring validation for ZeroEngine projects.",
+        "description": "Reusable Timeline-backed cinematic runtime contracts, playback policies, binding resolution, and authoring validation for ZeroEngine projects Includes optional Cinemachine Timeline bindings auto-enabled when Cinemachine is installed.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -5584,13 +5641,36 @@ export default {
             "com.unity.modules.imgui": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.modules.uielements": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-94cde868-4dde0268d43f/"
+        },
+        "0.12.0-preview.3": {
+          "asset": "com.zerogamestudio.zeroengine.inspector-0.12.0-preview.3.tgz",
+          "bytes": 172234,
+          "sha256": "70a82ad593a430715546d1d45f541b5fdd535e1ddff150edde502cfb549e480c",
+          "sha512": "sha512-I+ZS4EuxeOnR7I23jDnagXtVyYrxTUDKOEdgE5JMwsbF3YxrYIEZMFAUCCdWYDXKEo9cgLcL0+dxZnfWCsVH4g==",
+          "sourceCommit": "1f8c38e70187b518c9cdf4ab31504b1ac68a0c71",
+          "sourceTree": "6be7051f1b12834f8ea4e921cd5a4279fcf1f632",
+          "matchedSourceFiles": 196,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.zerogamestudio.zeroengine.preview": "0.4.0-preview.3",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.uielements": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-94cde868-4dde0268d43f/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1f8c38e7-a2b82bee6f09/",
       "metadataAsset": "com.zerogamestudio.zeroengine.inspector-registry.json",
       "tags": {
-        "preview": "0.12.0-preview.2"
+        "preview": "0.12.0-preview.3"
       },
       "summary": {
         "displayName": "ZeroEngine Inspector",
@@ -5741,5 +5821,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-17T06:56:06Z"
+  "updatedAt": "2026-12-17T11:20:03Z"
 };
