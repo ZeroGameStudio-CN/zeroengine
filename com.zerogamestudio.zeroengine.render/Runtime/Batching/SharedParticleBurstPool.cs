@@ -17,24 +17,33 @@ namespace ZeroEngine.Render
         private const int DefaultCapacityMultiplier = 24;
         private const int HardMaxParticlesCap = 16384;
         private const int MaxScheduledEmitsGlobal = 16384;
-        private const int MaxScaleBucketsPerPrefabGroup = 8;
+        private const int MaxScaleBucketsPerPrefabGroup = 16;
         private const float UniformScaleEpsilon = 0.0005f;
+        private const float FixedRotationAngleEpsilon = 0.1f;
+        private const float MinEmissionCountScale = 0.25f;
+        private static readonly Quaternion FixedRotZ180 = Quaternion.Euler(0f, 0f, 180f);
+        private static readonly Quaternion FixedRotY180 = Quaternion.Euler(0f, 180f, 0f);
 
         private readonly struct HostKey : IEquatable<HostKey>
         {
             public readonly ulong PrefabKey;
             public readonly int GroupId;
             public readonly int ScaleCentis;
+            public readonly byte RotationBucket;
+            public readonly short SpeedTwentieths;
 
-            public HostKey(ulong prefabKey, int groupId, int scaleCentis)
+            public HostKey(ulong prefabKey, int groupId, int scaleCentis, byte rotationBucket, short speedTwentieths)
             {
                 PrefabKey = prefabKey;
                 GroupId = groupId;
                 ScaleCentis = scaleCentis;
+                RotationBucket = rotationBucket;
+                SpeedTwentieths = speedTwentieths;
             }
 
             public bool Equals(HostKey other) =>
-                PrefabKey == other.PrefabKey && GroupId == other.GroupId && ScaleCentis == other.ScaleCentis;
+                PrefabKey == other.PrefabKey && GroupId == other.GroupId && ScaleCentis == other.ScaleCentis &&
+                RotationBucket == other.RotationBucket && SpeedTwentieths == other.SpeedTwentieths;
 
             public override bool Equals(object obj) => obj is HostKey other && Equals(other);
 
@@ -43,7 +52,9 @@ namespace ZeroEngine.Render
                 unchecked
                 {
                     int h = (PrefabKey.GetHashCode() * 397) ^ GroupId;
-                    return (h * 397) ^ ScaleCentis;
+                    h = (h * 397) ^ ScaleCentis;
+                    h = (h * 397) ^ RotationBucket;
+                    return (h * 397) ^ SpeedTwentieths;
                 }
             }
         }
@@ -105,18 +116,20 @@ namespace ZeroEngine.Render
             public readonly string RejectReason;
             public readonly ChildSystemPlan[] Children;
             public readonly int TotalScheduledEntriesNeeded;
+            public readonly bool RequiresFixedHostRotation;
 
-            private PrefabPlan(bool eligible, string rejectReason, ChildSystemPlan[] children, int totalScheduledEntriesNeeded)
+            private PrefabPlan(bool eligible, string rejectReason, ChildSystemPlan[] children, int totalScheduledEntriesNeeded, bool requiresFixedHostRotation)
             {
                 Eligible = eligible;
                 RejectReason = rejectReason;
                 Children = children;
                 TotalScheduledEntriesNeeded = totalScheduledEntriesNeeded;
+                RequiresFixedHostRotation = requiresFixedHostRotation;
             }
 
-            public static PrefabPlan Rejected(string reason) => new PrefabPlan(false, reason, Array.Empty<ChildSystemPlan>(), 0);
-            public static PrefabPlan Accepted(ChildSystemPlan[] children, int totalScheduledEntriesNeeded) =>
-                new PrefabPlan(true, null, children, totalScheduledEntriesNeeded);
+            public static PrefabPlan Rejected(string reason) => new PrefabPlan(false, reason, Array.Empty<ChildSystemPlan>(), 0, false);
+            public static PrefabPlan Accepted(ChildSystemPlan[] children, int totalScheduledEntriesNeeded, bool requiresFixedHostRotation) =>
+                new PrefabPlan(true, null, children, totalScheduledEntriesNeeded, requiresFixedHostRotation);
         }
 
         private sealed class SharedHost
@@ -126,16 +139,20 @@ namespace ZeroEngine.Render
             public readonly GameObject RootObject;
             public readonly ParticleSystem[] Systems;
             public readonly int[] PendingReservedParticles;
+            public readonly float PlaybackSpeed;
+            public readonly Quaternion FixedRootRotation;
             public float AppliedTimeScale = 1f;
             public bool Paused;
 
-            public SharedHost(HostKey key, PrefabPlan plan, GameObject rootObject, ParticleSystem[] systems)
+            public SharedHost(HostKey key, PrefabPlan plan, GameObject rootObject, ParticleSystem[] systems, float playbackSpeed, Quaternion fixedRootRotation)
             {
                 Key = key;
                 Plan = plan;
                 RootObject = rootObject;
                 Systems = systems;
                 PendingReservedParticles = new int[systems.Length];
+                PlaybackSpeed = playbackSpeed;
+                FixedRootRotation = fixedRootRotation;
             }
         }
 
@@ -165,6 +182,7 @@ namespace ZeroEngine.Render
         private static readonly System.Random internalRng = new System.Random(0x5A65726F);
         private static Transform poolRoot;
         private static SharedParticleBurstDriver driver;
+        private static float emissionCountScale = 1f;
 
         /// <summary>Number of currently allocated shared particle host instances.</summary>
         public static int ActiveHostCount => hostList.Count;
@@ -172,9 +190,20 @@ namespace ZeroEngine.Render
         /// <summary>Number of pending delayed/rate-over-time emission steps queued.</summary>
         public static int PendingScheduledEmitCount => scheduledEmits.Count;
 
+        /// <summary>
+        /// Optional quality-tier burst count scale in [0.25, 1.0]. Defaults to 1.0 (lossless).
+        /// Single-particle bursts always emit at least 1 particle so no effect is ever dropped.
+        /// </summary>
+        public static float EmissionCountScale
+        {
+            get => emissionCountScale;
+            set => emissionCountScale = float.IsFinite(value) ? Mathf.Clamp(value, MinEmissionCountScale, 1f) : 1f;
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetOnSubsystemRegistration()
         {
+            emissionCountScale = 1f;
             Shutdown(destroyRoot: true);
         }
 
@@ -228,7 +257,28 @@ namespace ZeroEngine.Render
             Func<MonoBehaviour, bool> isAllowedComponent = null,
             Action<GameObject, GameObject> onHostCreated = null)
         {
+            return TryEmit(prefab, groupId, worldPosition, worldRotation, scaleMultiplier, 1f, isAllowedComponent, onHostCreated);
+        }
+
+        /// <summary>
+        /// Emits a one-shot burst of <paramref name="prefab"/> at the requested world pose and playback speed
+        /// using a shared persistent host. Returns false (with zero side effects) when the prefab, rotation,
+        /// scale, or speed cannot be guaranteed visually identical.
+        /// </summary>
+        public static bool TryEmit(
+            GameObject prefab,
+            int groupId,
+            Vector3 worldPosition,
+            Quaternion worldRotation,
+            Vector3 scaleMultiplier,
+            float playbackSpeed,
+            Func<MonoBehaviour, bool> isAllowedComponent = null,
+            Action<GameObject, GameObject> onHostCreated = null)
+        {
             if (!prefab)
+                return false;
+
+            if (!float.IsFinite(playbackSpeed) || playbackSpeed <= 0f || playbackSpeed > 100f)
                 return false;
 
             // Reject negative (mirrored) or non-uniform runtime scale multipliers to preserve exact ParticleSystem scaling semantics.
@@ -243,12 +293,23 @@ namespace ZeroEngine.Render
             float uniformScale = scaleMultiplier.x;
             int scaleCentis = Mathf.Max(1, Mathf.RoundToInt(uniformScale * 100f));
             float bucketScale = scaleCentis * 0.01f;
+            short speedTwentieths = (short)Mathf.Clamp(Mathf.RoundToInt(playbackSpeed * 20f), 1, 2000);
+            float bucketSpeed = speedTwentieths * 0.05f;
 
             var plan = GetOrAnalyzePlan(prefab, isAllowedComponent);
             if (!plan.Eligible)
                 return false;
 
-            var host = GetOrCreateHost(prefab, groupId, scaleCentis, bucketScale, plan, onHostCreated);
+            byte rotBucket = 0;
+            Quaternion fixedRootRot = Quaternion.identity;
+            if (plan.RequiresFixedHostRotation)
+            {
+                if (!TryResolveFixedRotationBucket(worldRotation, out rotBucket, out fixedRootRot))
+                    return false;
+                worldRotation = fixedRootRot;
+            }
+
+            var host = GetOrCreateHost(prefab, groupId, scaleCentis, bucketScale, rotBucket, fixedRootRot, speedTwentieths, bucketSpeed, plan, onHostCreated);
             if (host == null)
                 return false;
 
@@ -281,7 +342,7 @@ namespace ZeroEngine.Render
                         float firstDelay = child.StartDelay + burst.Time;
                         if (firstDelay <= 0f)
                         {
-                            EmitOnce(ps, child, worldPosition, worldRotation, bucketScale, burst.MinCount, burst.MaxCount, burst.Probability);
+                            EmitOnce(ps, child, plan.RequiresFixedHostRotation, worldPosition, worldRotation, bucketScale, burst.MinCount, burst.MaxCount, burst.Probability);
                             if (burst.CycleCount > 1 && burst.RepeatInterval > 0f)
                             {
                                 int remainingCycles = burst.CycleCount - 1;
@@ -358,6 +419,31 @@ namespace ZeroEngine.Render
             return true;
         }
 
+        private static bool TryResolveFixedRotationBucket(Quaternion worldRotation, out byte bucket, out Quaternion canonicalRotation)
+        {
+            if (Quaternion.Angle(worldRotation, Quaternion.identity) <= FixedRotationAngleEpsilon)
+            {
+                bucket = 1;
+                canonicalRotation = Quaternion.identity;
+                return true;
+            }
+            if (Quaternion.Angle(worldRotation, FixedRotZ180) <= FixedRotationAngleEpsilon)
+            {
+                bucket = 2;
+                canonicalRotation = FixedRotZ180;
+                return true;
+            }
+            if (Quaternion.Angle(worldRotation, FixedRotY180) <= FixedRotationAngleEpsilon)
+            {
+                bucket = 3;
+                canonicalRotation = FixedRotY180;
+                return true;
+            }
+            bucket = 0;
+            canonicalRotation = Quaternion.identity;
+            return false;
+        }
+
         /// <summary>
         /// Clears all active particles and pending delayed bursts across all shared hosts (e.g. on room exit),
         /// while retaining pre-warmed host objects for immediate zero-allocation reuse in the next room.
@@ -404,6 +490,7 @@ namespace ZeroEngine.Render
         /// </summary>
         public static void Shutdown(bool destroyRoot = true)
         {
+            emissionCountScale = 1f;
             scheduledEmits.Clear();
             planCache.Clear();
             hosts.Clear();
@@ -447,7 +534,7 @@ namespace ZeroEngine.Render
 
                 var childPlan = host.Plan.Children[item.ChildIndex];
                 float groupScale = groupTimeScales.TryGetValue(host.Key.GroupId, out float s) ? s : 1f;
-                float effectiveScale = groupScale * childPlan.OriginalSimulationSpeed;
+                float effectiveScale = groupScale * childPlan.OriginalSimulationSpeed * host.PlaybackSpeed;
                 if (effectiveScale <= 0f)
                 {
                     scheduledEmits[write++] = item;
@@ -464,7 +551,7 @@ namespace ZeroEngine.Render
 
                 while (item.RemainingDelay <= 0f && item.RemainingCycles > 0)
                 {
-                    EmitOnce(ps, childPlan, item.WorldPosition, item.WorldRotation, item.ScaleMultiplier,
+                    EmitOnce(ps, childPlan, host.Plan.RequiresFixedHostRotation, item.WorldPosition, item.WorldRotation, item.ScaleMultiplier,
                         item.MinCount, item.MaxCount, item.Probability);
                     int released = Math.Min(item.ReservedParticles, (int)item.MaxCount);
                     item.ReservedParticles -= released;
@@ -517,8 +604,8 @@ namespace ZeroEngine.Render
         internal static int CopyLiveParticles(GameObject prefab, int groupId, int childIndex, ParticleSystem.Particle[] buffer, float scaleMultiplier = 1f)
         {
             if (!prefab || buffer == null) return 0;
-            int scaleCentis = Mathf.Max(1, Mathf.RoundToInt(scaleMultiplier * 100f));
-            if (!hosts.TryGetValue(new HostKey(GetObjectKey(prefab), groupId, scaleCentis), out var host) || !host.RootObject)
+            var host = FindHostForTests(prefab, groupId, scaleMultiplier);
+            if (host == null || !host.RootObject)
                 return 0;
             if (childIndex < 0 || childIndex >= host.Systems.Length || !host.Systems[childIndex])
                 return 0;
@@ -528,17 +615,44 @@ namespace ZeroEngine.Render
         internal static Vector3 GetHostChildLossyScale(GameObject prefab, int groupId, int childIndex, float scaleMultiplier = 1f)
         {
             if (!prefab) return Vector3.zero;
-            int scaleCentis = Mathf.Max(1, Mathf.RoundToInt(scaleMultiplier * 100f));
-            if (!hosts.TryGetValue(new HostKey(GetObjectKey(prefab), groupId, scaleCentis), out var host) || !host.RootObject)
+            var host = FindHostForTests(prefab, groupId, scaleMultiplier);
+            if (host == null || !host.RootObject)
                 return Vector3.zero;
             if (childIndex < 0 || childIndex >= host.Systems.Length || !host.Systems[childIndex])
                 return Vector3.zero;
             return host.Systems[childIndex].transform.lossyScale;
         }
 
+        internal static Quaternion GetHostChildRotation(GameObject prefab, int groupId, int childIndex, float scaleMultiplier = 1f)
+        {
+            if (!prefab) return Quaternion.identity;
+            var host = FindHostForTests(prefab, groupId, scaleMultiplier);
+            if (host == null || !host.RootObject)
+                return Quaternion.identity;
+            if (childIndex < 0 || childIndex >= host.Systems.Length || !host.Systems[childIndex])
+                return Quaternion.identity;
+            return host.Systems[childIndex].transform.rotation;
+        }
+
+        private static SharedHost FindHostForTests(GameObject prefab, int groupId, float scaleMultiplier)
+        {
+            ulong prefabKey = GetObjectKey(prefab);
+            int scaleCentis = Mathf.Max(1, Mathf.RoundToInt(scaleMultiplier * 100f));
+            if (hosts.TryGetValue(new HostKey(prefabKey, groupId, scaleCentis, 0, 20), out var exact) && exact.RootObject)
+                return exact;
+            for (int i = 0; i < hostList.Count; i++)
+            {
+                var h = hostList[i];
+                if (h.Key.PrefabKey == prefabKey && h.Key.GroupId == groupId && h.Key.ScaleCentis == scaleCentis && h.RootObject)
+                    return h;
+            }
+            return null;
+        }
+
         private static void EmitOnce(
             ParticleSystem ps,
             ChildSystemPlan child,
+            bool requiresFixedHostRotation,
             Vector3 rootPos,
             Quaternion rootRot,
             float uniformScale,
@@ -555,6 +669,9 @@ namespace ZeroEngine.Render
             if (emitCount <= 0)
                 return;
 
+            if (emitCount > 1 && emissionCountScale < 0.999f)
+                emitCount = Mathf.Max(1, Mathf.RoundToInt(emitCount * emissionCountScale));
+
             // Expand capacity before emitting so live particles are never silently dropped or overwritten.
             var main = ps.main;
             int needed = ps.particleCount + emitCount;
@@ -567,7 +684,12 @@ namespace ZeroEngine.Render
             Quaternion childWorldRot = rootRot * child.LocalRotationFromRoot;
 
             // Scale is fixed at host creation per scale bucket so live particles are never retroactively resized.
-            ps.transform.SetPositionAndRotation(childWorldPos, childWorldRot);
+            // When fixed host rotation is required (e.g. Local alignment/velocity/force), rotation is fixed once
+            // at host creation and EmitOnce only moves position so already-live particles never rotate or shift axes.
+            if (requiresFixedHostRotation)
+                ps.transform.position = childWorldPos;
+            else
+                ps.transform.SetPositionAndRotation(childWorldPos, childWorldRot);
 
             if (child.UseBakedConstantVelocity)
             {
@@ -604,15 +726,19 @@ namespace ZeroEngine.Render
             int groupId,
             int scaleCentis,
             float bucketScale,
+            byte rotBucket,
+            Quaternion fixedRootRot,
+            short speedTwentieths,
+            float bucketSpeed,
             PrefabPlan plan,
             Action<GameObject, GameObject> onHostCreated)
         {
             ulong prefabKey = GetObjectKey(prefab);
-            var key = new HostKey(prefabKey, groupId, scaleCentis);
+            var key = new HostKey(prefabKey, groupId, scaleCentis, rotBucket, speedTwentieths);
             if (hosts.TryGetValue(key, out var existing) && existing.RootObject)
                 return existing;
 
-            // Guard against unbounded host proliferation if a caller passes arbitrary continuous scales.
+            // Guard against unbounded host proliferation if a caller passes arbitrary continuous scales/speeds.
             int existingBuckets = 0;
             for (int i = 0; i < hostList.Count; i++)
             {
@@ -624,7 +750,7 @@ namespace ZeroEngine.Render
 
             EnsureRoot();
 
-            var hostRoot = new GameObject($"SharedBurst_{prefab.name}_G{groupId}_S{scaleCentis}")
+            var hostRoot = new GameObject($"SharedBurst_{prefab.name}_G{groupId}_S{scaleCentis}_R{rotBucket}_V{speedTwentieths}")
             {
                 hideFlags = Application.isPlaying
                     ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
@@ -687,6 +813,8 @@ namespace ZeroEngine.Render
                 ps.transform.localScale = (!childPlan.IsRoot && childPlan.ScalingMode == ParticleSystemScalingMode.Local)
                     ? childPlan.OwnLocalScale
                     : childPlan.BaselineScaleFromRoot * bucketScale;
+                if (plan.RequiresFixedHostRotation)
+                    ps.transform.rotation = fixedRootRot * childPlan.LocalRotationFromRoot;
 
                 var main = ps.main;
                 main.playOnAwake = false;
@@ -731,6 +859,10 @@ namespace ZeroEngine.Render
                 }
                 if (!used)
                 {
+                    var unusedMain = ps.main;
+                    unusedMain.playOnAwake = false;
+                    unusedMain.loop = false;
+                    unusedMain.stopAction = ParticleSystemStopAction.None;
                     var em = ps.emission;
                     em.enabled = false;
                     ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
@@ -762,7 +894,7 @@ namespace ZeroEngine.Render
             }
 
             hostRoot.SetActive(true);
-            var host = new SharedHost(key, plan, hostRoot, activeSystems);
+            var host = new SharedHost(key, plan, hostRoot, activeSystems, bucketSpeed, fixedRootRot);
             float groupScale = groupTimeScales.TryGetValue(groupId, out float s) ? s : 1f;
             ApplyHostTimeScale(host, groupScale);
             for (int i = 0; i < activeSystems.Length; i++)
@@ -785,7 +917,7 @@ namespace ZeroEngine.Render
                 var ps = host.Systems[i];
                 if (!ps) continue;
                 var main = ps.main;
-                main.simulationSpeed = host.Plan.Children[i].OriginalSimulationSpeed * scale;
+                main.simulationSpeed = host.Plan.Children[i].OriginalSimulationSpeed * host.PlaybackSpeed * scale;
                 if (shouldPause && !host.Paused)
                     ps.Pause(false);
                 else if (!shouldPause && host.Paused)
@@ -836,11 +968,16 @@ namespace ZeroEngine.Render
             var rootWorldRotInv = Quaternion.Inverse(rootTransform.rotation);
             var plans = new List<ChildSystemPlan>(allPs.Length);
             int totalScheduledEntriesNeeded = 0;
+            bool requiresFixedHostRotation = false;
 
             for (int i = 0; i < allPs.Length; i++)
             {
                 var ps = allPs[i];
                 if (!ps || !IsActiveUnderRoot(ps.transform, rootTransform))
+                    continue;
+
+                var emission = ps.emission;
+                if (!emission.enabled && !ps.subEmitters.enabled && !ps.trails.enabled)
                     continue;
 
                 var main = ps.main;
@@ -877,7 +1014,6 @@ namespace ZeroEngine.Render
                     return PrefabPlan.Rejected($"external_shape_renderer:{shape.shapeType}");
                 }
 
-                var emission = ps.emission;
                 if (!emission.enabled)
                     continue;
 
@@ -943,15 +1079,15 @@ namespace ZeroEngine.Render
                     if (IsZeroCurve(frc.x) && IsZeroCurve(frc.y) && IsZeroCurve(frc.z))
                         disableZeroForce = true;
                     else
-                        return PrefabPlan.Rejected("local_force_over_lifetime");
+                        requiresFixedHostRotation = true;
                 }
 
                 // Validate LimitVelocityOverLifetime.
                 var lim = ps.limitVelocityOverLifetime;
                 if (lim.enabled && lim.separateAxes && lim.space == ParticleSystemSimulationSpace.Local)
-                    return PrefabPlan.Rejected("local_separate_limit_velocity");
+                    requiresFixedHostRotation = true;
 
-                // Validate VelocityOverLifetime (reject orbital/radial; allow World, speedModifier-only, or zero-start-speed constant local vector).
+                // Validate VelocityOverLifetime (reject orbital/radial; allow World, speedModifier-only, baked constant local vector, or fixed-rotation local linear velocity).
                 bool useBakedConstantVelocity = false;
                 Vector3 localConstantVelocity = Vector3.zero;
                 var vel = ps.velocityOverLifetime;
@@ -975,26 +1111,29 @@ namespace ZeroEngine.Render
                                 IsZeroCurve(main.gravityModifier) &&
                                 !lim.enabled &&
                                 (!frc.enabled || disableZeroForce);
-                            if (!canBakeConstant)
-                                return PrefabPlan.Rejected("local_velocity_over_lifetime");
-
-                            useBakedConstantVelocity = true;
-                            // In Constant mode, xMultiplier/yMultiplier/zMultiplier equal x.constant/y.constant/z.constant.
-                            localConstantVelocity = new Vector3(
-                                vel.x.constant,
-                                vel.y.constant,
-                                vel.z.constant);
+                            if (canBakeConstant)
+                            {
+                                useBakedConstantVelocity = true;
+                                // In Constant mode, xMultiplier/yMultiplier/zMultiplier equal x.constant/y.constant/z.constant.
+                                localConstantVelocity = new Vector3(
+                                    vel.x.constant,
+                                    vel.y.constant,
+                                    vel.z.constant);
+                            }
+                            else
+                            {
+                                requiresFixedHostRotation = true;
+                            }
                         }
                     }
                 }
 
-                // Reject Local renderer alignment on Billboard/Mesh renderers because changing the shared
-                // host's transform.rotation on later emits would rotate already-live particles.
+                // Local renderer alignment on Billboard/Mesh renderers stays exact when host rotation is fixed per discrete bucket.
                 var psr = ps.GetComponent<ParticleSystemRenderer>();
                 if (psr && psr.alignment == ParticleSystemRenderSpace.Local &&
                     (psr.renderMode == ParticleSystemRenderMode.Billboard || psr.renderMode == ParticleSystemRenderMode.Mesh))
                 {
-                    return PrefabPlan.Rejected("local_renderer_alignment");
+                    requiresFixedHostRotation = true;
                 }
 
                 // Compute child transform relative to prefab root so hierarchy transforms (including root localScale) are preserved identically.
@@ -1061,7 +1200,7 @@ namespace ZeroEngine.Render
             if (plans.Count == 0)
                 return PrefabPlan.Rejected("no_emitting_particle_systems");
 
-            return PrefabPlan.Accepted(plans.ToArray(), totalScheduledEntriesNeeded);
+            return PrefabPlan.Accepted(plans.ToArray(), totalScheduledEntriesNeeded, requiresFixedHostRotation);
         }
 
         private static bool IsActiveUnderRoot(Transform child, Transform root)

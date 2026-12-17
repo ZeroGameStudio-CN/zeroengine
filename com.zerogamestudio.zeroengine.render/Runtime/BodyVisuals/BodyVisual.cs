@@ -56,10 +56,23 @@ namespace ZeroEngine.Render
 
         private static readonly Dictionary<Sprite, SpriteGeometryEntry> SpriteGeometryCache =
             new(128, SpriteReferenceComparer.Instance);
+        private const int DefaultBaseSilhouetteResolution = 256;
+        private static int defaultSilhouetteResolution = DefaultBaseSilhouetteResolution;
+
+        /// <summary>
+        /// Resolution (pixels, square) used when allocating new BodyVisual silhouette masks.
+        /// Defaults to 256; low-spec desktop/mobile tiers may lower this (e.g. 128) to save RT fillrate.
+        /// </summary>
+        public static int DefaultSilhouetteResolution
+        {
+            get => defaultSilhouetteResolution;
+            set => defaultSilhouetteResolution = Mathf.Clamp(value, 64, 512);
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetSpriteGeometryCache()
         {
+            defaultSilhouetteResolution = DefaultBaseSilhouetteResolution;
             foreach (var entry in SpriteGeometryCache.Values)
                 DestroyOwned(entry.Mesh);
             SpriteGeometryCache.Clear();
@@ -81,7 +94,8 @@ namespace ZeroEngine.Render
 
             public SharedSilhouette()
             {
-                Texture = new RenderTexture(256, 256, 0, RenderTextureFormat.ARGB32)
+                int res = defaultSilhouetteResolution;
+                Texture = new RenderTexture(res, res, 0, RenderTextureFormat.ARGB32)
                 {
                     name = "BodyVisualSilhouette",
                     hideFlags = HideFlags.HideAndDontSave,
@@ -275,6 +289,20 @@ namespace ZeroEngine.Render
         private int ownPendingToken;
         private ulong ownPendingSignature;
         private int ownPendingFrame;
+        private bool hasMatUniformCache;
+        private float cachedMatClock;
+        private float cachedMatOpacity;
+        private float cachedMatPresence;
+        private float cachedMatRetiring;
+        private Vector4 cachedMatBounds;
+        private Matrix4x4 cachedMatWorldToPlane;
+        private bool hasAtmUniformCache;
+        private float cachedAtmClock;
+        private float cachedAtmOpacity;
+        private float cachedAtmPresence;
+        private float cachedAtmRetiring;
+        private Vector4 cachedAtmBounds;
+        private Matrix4x4 cachedAtmWorldToPlane;
 
         internal void CommitDeferredRender(int token, ulong signature, int frame)
         {
@@ -376,7 +404,8 @@ namespace ZeroEngine.Render
                 }
                 else
                 {
-                    silhouette = new RenderTexture(256, 256, 0, RenderTextureFormat.ARGB32)
+                    int res = defaultSilhouetteResolution;
+                    silhouette = new RenderTexture(res, res, 0, RenderTextureFormat.ARGB32)
                     {
                         name = "BodyVisualSilhouette", hideFlags = HideFlags.HideAndDontSave,
                         filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
@@ -567,17 +596,41 @@ namespace ZeroEngine.Render
             Vector3 desiredRootScale = Vector3.one * scale;
             if (root.transform.localPosition != desiredRootPos) root.transform.localPosition = desiredRootPos;
             if (root.transform.localScale != desiredRootScale) root.transform.localScale = desiredRootScale;
-            material.SetFloat(Clock, elapsed);
             float fallbackPresence = presence < 0f || hasPresenceProperty ? 1f : Mathf.SmoothStep(0f, 1f, presence);
-            material.SetFloat(Opacity, sample.Opacity * compositionOpacity * fallbackPresence);
-            ApplyPresence(material, hasPresenceProperty, hasRetiringProperty);
+            float matOpacity = sample.Opacity * compositionOpacity * fallbackPresence;
+            float matRetiring = retiring ? 1f : 0f;
             var size = frameCtx.Size;
             Vector3 pivotInPlane = (pulse && planeAlignedWithOrigin) ? pulsePivot : frameCtx.PivotInPlane;
             var bounds = (pulse && planeAlignedWithOrigin)
-                ? new Vector4(pivotInPlane.x, pivotInPlane.y, size.x, size.y)
+                ? new Vector4(pivotInPlane.x, pivotInPlane.y, frameCtx.Bounds.z, frameCtx.Bounds.w)
                 : frameCtx.Bounds;
-            material.SetVector(BodyBounds, bounds);
-            material.SetMatrix(WorldToBody, worldToPlane);
+            if (!hasMatUniformCache || cachedMatClock != elapsed)
+            {
+                material.SetFloat(Clock, elapsed);
+                cachedMatClock = elapsed;
+            }
+            if (!hasMatUniformCache || cachedMatOpacity != matOpacity)
+            {
+                material.SetFloat(Opacity, matOpacity);
+                cachedMatOpacity = matOpacity;
+            }
+            if (!hasMatUniformCache || cachedMatPresence != presence || cachedMatRetiring != matRetiring)
+            {
+                ApplyPresence(material, hasPresenceProperty, hasRetiringProperty);
+                cachedMatPresence = presence;
+                cachedMatRetiring = matRetiring;
+            }
+            if (!hasMatUniformCache || cachedMatBounds != bounds)
+            {
+                material.SetVector(BodyBounds, bounds);
+                cachedMatBounds = bounds;
+            }
+            if (!hasMatUniformCache || cachedMatWorldToPlane != worldToPlane)
+            {
+                material.SetMatrix(WorldToBody, worldToPlane);
+                cachedMatWorldToPlane = worldToPlane;
+            }
+            hasMatUniformCache = true;
             view.Apply(activeSnapshot);
             // Every authored surface, including glow/pulse, needs the current sprite frame's private UV mapping.
             if (atmosphereRenderer || hasBodySourceTexelSizeProperty)
@@ -620,11 +673,34 @@ namespace ZeroEngine.Render
                 if (atmosphereRenderer.sortingLayerID != frameCtx.BodySortingLayerId) atmosphereRenderer.sortingLayerID = frameCtx.BodySortingLayerId;
                 int desiredAtmOrder = frameCtx.BodySortingOrder + 2 + compositionOrder;
                 if (atmosphereRenderer.sortingOrder != desiredAtmOrder) atmosphereRenderer.sortingOrder = desiredAtmOrder;
-                atmosphereMaterial.SetFloat(Clock, elapsed);
-                atmosphereMaterial.SetFloat(Opacity, sample.Opacity * accentOpacity * fallbackPresence);
-                ApplyPresence(atmosphereMaterial, atmHasPresenceProperty, atmHasRetiringProperty);
-                atmosphereMaterial.SetVector(BodyBounds, bounds);
-                atmosphereMaterial.SetMatrix(WorldToBody, worldToPlane);
+                float atmOpacity = sample.Opacity * accentOpacity * fallbackPresence;
+                if (!hasAtmUniformCache || cachedAtmClock != elapsed)
+                {
+                    atmosphereMaterial.SetFloat(Clock, elapsed);
+                    cachedAtmClock = elapsed;
+                }
+                if (!hasAtmUniformCache || cachedAtmOpacity != atmOpacity)
+                {
+                    atmosphereMaterial.SetFloat(Opacity, atmOpacity);
+                    cachedAtmOpacity = atmOpacity;
+                }
+                if (!hasAtmUniformCache || cachedAtmPresence != presence || cachedAtmRetiring != matRetiring)
+                {
+                    ApplyPresence(atmosphereMaterial, atmHasPresenceProperty, atmHasRetiringProperty);
+                    cachedAtmPresence = presence;
+                    cachedAtmRetiring = matRetiring;
+                }
+                if (!hasAtmUniformCache || cachedAtmBounds != bounds)
+                {
+                    atmosphereMaterial.SetVector(BodyBounds, bounds);
+                    cachedAtmBounds = bounds;
+                }
+                if (!hasAtmUniformCache || cachedAtmWorldToPlane != worldToPlane)
+                {
+                    atmosphereMaterial.SetMatrix(WorldToBody, worldToPlane);
+                    cachedAtmWorldToPlane = worldToPlane;
+                }
+                hasAtmUniformCache = true;
                 if (!atmosphereRenderer.enabled) atmosphereRenderer.enabled = true;
                 particles?.Update(elapsed, body, bounds, sourcePixelSize, silhouette);
                 localizedFire?.Update(elapsed, body, bounds, sourcePixelSize);
@@ -750,6 +826,24 @@ namespace ZeroEngine.Render
         private static ulong MixFloat(ulong hash, float value) =>
             MixHash(hash, BitConverter.SingleToInt32Bits(value));
 
+        private static ulong MixLong(ulong hash, long value) =>
+            MixHash(MixHash(hash, (int)value), (int)(value >> 32));
+
+        // Silhouette pass transforms vertices by ((worldToPlane * localToWorld) - bounds.xy) * bounds.zw + 0.5.
+        // Quantizing only the normalized UV translation to 1/2048 (1/8th of a 256px texel) absorbs +/-1e-6
+        // InverseTransformPoint jitter during rigid shakes while keeping exact scale/rotation hashes.
+        internal static bool TryQuantizeRelativeUv(float relPos, float boundsOrigin, float boundsInvSize, out long quantized)
+        {
+            float uv = (relPos - boundsOrigin) * boundsInvSize;
+            if (!float.IsFinite(uv) || Mathf.Abs(uv) > 16384f)
+            {
+                quantized = 0L;
+                return false;
+            }
+            quantized = (long)Math.Round((double)uv * 2048.0);
+            return true;
+        }
+
         private void UpdateSourceMappingAndSilhouette(Vector4 bounds, Matrix4x4 worldToPlane)
         {
             bool shouldRenderSilhouette = maskCommands != null && (sharedSilhouette == null || !sharedSilhouette.RenderedThisFrame);
@@ -761,8 +855,7 @@ namespace ZeroEngine.Render
             ulong poseSignature = 14695981039346656037UL;
             if (canReuseSilhouette)
             {
-                poseSignature = MixFloat(poseSignature, bounds.x);
-                poseSignature = MixFloat(poseSignature, bounds.y);
+                // Omit absolute bounds.xy: Pass 1 renders strictly in bounds-centered silhouette UV space.
                 poseSignature = MixFloat(poseSignature, bounds.z);
                 poseSignature = MixFloat(poseSignature, bounds.w);
                 poseSignature = MixHash(poseSignature, viewCount);
@@ -812,14 +905,23 @@ namespace ZeroEngine.Render
                             poseSignature = MixHash(poseSignature, RuntimeHelpers.GetHashCode(spriteData));
                             poseSignature = MixHash(poseSignature, (spriteRenderer.flipX ? 1 : 0) | (spriteRenderer.flipY ? 2 : 0));
                             poseSignature = MixFloat(poseSignature, spriteRenderer.color.a);
-                            // Combine worldToPlane * localToWorld so world translation does not bust the silhouette cache.
+                            // Combine worldToPlane * localToWorld and subtract bounds.xy so rigid shakes/world translations
+                            // do not bust the silhouette RT cache while keeping exact linear rotation/scale sensitivity.
                             var rel = worldToPlane * renderer.localToWorldMatrix;
-                            poseSignature = MixFloat(poseSignature, rel.m00);
-                            poseSignature = MixFloat(poseSignature, rel.m01);
-                            poseSignature = MixFloat(poseSignature, rel.m03);
-                            poseSignature = MixFloat(poseSignature, rel.m10);
-                            poseSignature = MixFloat(poseSignature, rel.m11);
-                            poseSignature = MixFloat(poseSignature, rel.m13);
+                            if (TryQuantizeRelativeUv(rel.m03, bounds.x, bounds.z, out long qtx) &&
+                                TryQuantizeRelativeUv(rel.m13, bounds.y, bounds.w, out long qty))
+                            {
+                                poseSignature = MixFloat(poseSignature, rel.m00);
+                                poseSignature = MixFloat(poseSignature, rel.m01);
+                                poseSignature = MixFloat(poseSignature, rel.m10);
+                                poseSignature = MixFloat(poseSignature, rel.m11);
+                                poseSignature = MixLong(poseSignature, qtx);
+                                poseSignature = MixLong(poseSignature, qty);
+                            }
+                            else
+                            {
+                                canReuseSilhouette = false;
+                            }
                         }
                     }
                 }

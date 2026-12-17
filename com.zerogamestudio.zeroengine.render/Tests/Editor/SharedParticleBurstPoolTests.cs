@@ -209,14 +209,83 @@ namespace ZeroEngine.Render.Tests.Editor
         }
 
         [Test]
-        public void LocalRendererAlignment_OnBillboardOrMesh_IsRejected()
+        public void LocalRendererAlignment_OnBillboardOrMesh_UsesFixedHostRotationAndRejectsArbitraryAngles()
         {
             var meshPrefab = CreateBurstPrefab("LocalMesh", burstCount: 2);
             var psr = meshPrefab.GetComponent<ParticleSystemRenderer>();
             psr.renderMode = ParticleSystemRenderMode.Mesh;
             psr.alignment = ParticleSystemRenderSpace.Local;
-            Assert.That(SharedParticleBurstPool.IsEligible(meshPrefab, null, out var reason), Is.False);
-            Assert.That(reason, Is.EqualTo("local_renderer_alignment"));
+
+            Assert.That(SharedParticleBurstPool.IsEligible(meshPrefab, null, out var reason), Is.True, reason);
+            // Arbitrary non-discrete rotation must fail closed without creating a host.
+            Assert.That(SharedParticleBurstPool.TryEmit(meshPrefab, 0, Vector3.zero, Quaternion.Euler(0f, 0f, 37f), Vector3.one), Is.False);
+            Assert.That(SharedParticleBurstPool.ActiveHostCount, Is.EqualTo(0));
+
+            // Identity and 180-deg Z rotations get isolated fixed-rotation hosts whose rotation never changes.
+            Assert.That(SharedParticleBurstPool.TryEmit(meshPrefab, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.TryEmit(meshPrefab, 0, Vector3.right * 4f, Quaternion.identity, Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.ActiveHostCount, Is.EqualTo(1));
+            Assert.That(Quaternion.Angle(SharedParticleBurstPool.GetHostChildRotation(meshPrefab, 0, 0), Quaternion.identity), Is.LessThan(0.1f));
+
+            Assert.That(SharedParticleBurstPool.TryEmit(meshPrefab, 0, Vector3.left * 2f, Quaternion.Euler(0f, 0f, 180f), Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.ActiveHostCount, Is.EqualTo(2));
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(meshPrefab, 0), Is.EqualTo(6));
+        }
+
+        [Test]
+        public void LoopingEmptyContainerRoot_IsSkippedWhileEmittingChildrenBatchCleanly()
+        {
+            var root = new GameObject("LoopingEmptyRoot");
+            created.Add(root);
+            var rootPs = root.AddComponent<ParticleSystem>();
+            var rMain = rootPs.main;
+            rMain.loop = true;
+            rMain.playOnAwake = true;
+            var rEm = rootPs.emission;
+            rEm.enabled = false;
+
+            var child = CreateBurstPrefab("BurstChild", burstCount: 3);
+            child.transform.SetParent(root.transform, false);
+
+            Assert.That(SharedParticleBurstPool.IsEligible(root, null, out var reason), Is.True, reason);
+            Assert.That(SharedParticleBurstPool.TryEmit(root, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(root, 0), Is.EqualTo(3));
+        }
+
+        [Test]
+        public void PlaybackSpeedBucketing_ScalesScheduledTimingAndIsolatesSpeeds()
+        {
+            var prefab = CreateBurstPrefab("SpeedBucketedBurst", burstCount: 3, burstTime: 0.2f);
+            Assert.That(SharedParticleBurstPool.TryEmit(prefab, 0, Vector3.zero, Quaternion.identity, Vector3.one, playbackSpeed: 2.0f), Is.True);
+            Assert.That(SharedParticleBurstPool.ActiveHostCount, Is.EqualTo(1));
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(prefab, 0), Is.EqualTo(0));
+
+            // At playbackSpeed=2.0, 0.2s burst fires after 0.1s real deltaTime.
+            SharedParticleBurstPool.TickScheduled(0.05f);
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(prefab, 0), Is.EqualTo(0));
+            SharedParticleBurstPool.TickScheduled(0.06f);
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(prefab, 0), Is.EqualTo(3));
+
+            // Distinct playback speed allocates its own bucket.
+            Assert.That(SharedParticleBurstPool.TryEmit(prefab, 0, Vector3.right, Quaternion.identity, Vector3.one, playbackSpeed: 1.0f), Is.True);
+            Assert.That(SharedParticleBurstPool.ActiveHostCount, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void EmissionCountScale_ScalesMultiParticleBurstsWithoutDroppingSingleParticles()
+        {
+            var multi = CreateBurstPrefab("MultiBurst", burstCount: 8);
+            var single = CreateBurstPrefab("SingleBurst", burstCount: 1);
+
+            SharedParticleBurstPool.EmissionCountScale = 0.5f;
+            Assert.That(SharedParticleBurstPool.TryEmit(multi, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.TryEmit(single, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(multi, 0), Is.EqualTo(4));
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(single, 0), Is.EqualTo(1),
+                "Single-particle effects must never be dropped to 0 by EmissionCountScale.");
+
+            SharedParticleBurstPool.EmissionCountScale = 1f;
         }
 
         [Test]

@@ -241,5 +241,61 @@ namespace ZeroEngine.Timing.Tests
             Assert.That(secondCallbackFires, Is.EqualTo(0));
             Assert.That(ManagedTimerScheduler.ActiveCount, Is.EqualTo(0));
         }
+
+        [Test]
+        public void Advance_PartialAndCompletion_PreservesPauseAndFiresPausedOnCompletion()
+        {
+            int fired = 0;
+            int stopped = 0;
+            var h = ManagedTimerScheduler.Start(5f, () => fired++, loop: false, onStop: () => stopped++);
+            ManagedTimerScheduler.Pause(h);
+            ManagedTimerScheduler.SetTimeScale(h, 0f);
+
+            // Partial advance while paused keeps timer paused and does not fire.
+            Assert.That(ManagedTimerScheduler.Advance(h, 2f), Is.True);
+            Assert.That(fired, Is.EqualTo(0));
+            Assert.That(ManagedTimerScheduler.IsActive(h), Is.True);
+            Assert.That(ManagedTimerScheduler.GetRemainingTime(h), Is.EqualTo(3f).Within(0.0001f));
+            ManagedTimerScheduler.Tick(10f, 10f);
+            Assert.That(fired, Is.EqualTo(0), "Paused timer must stay paused after partial Advance.");
+
+            // Completion advance while paused fires immediately and synchronously (DOTween.Goto parity).
+            Assert.That(ManagedTimerScheduler.Advance(h, 3f), Is.True);
+            Assert.That(fired, Is.EqualTo(1));
+            Assert.That(stopped, Is.EqualTo(1));
+            Assert.That(ManagedTimerScheduler.IsActive(h), Is.False);
+            Assert.That(ManagedTimerScheduler.Advance(h, 1f), Is.False);
+        }
+
+        [Test]
+        public void Advance_RejectsInvalidLoopAndNonFinite_AndPreventsReentrantDoubleFire()
+        {
+            int loopHits = 0;
+            var loopH = ManagedTimerScheduler.Start(1f, () => loopHits++, loop: true);
+            Assert.That(ManagedTimerScheduler.Advance(loopH, 2f), Is.False);
+            Assert.That(loopHits, Is.EqualTo(0));
+
+            int hits = 0;
+            ManagedTimerHandle h = ManagedTimerHandle.None;
+            ManagedTimerHandle spawned = ManagedTimerHandle.None;
+            h = ManagedTimerScheduler.Start(5f, () =>
+            {
+                hits++;
+                // Re-entrant advance on self must return false; newly scheduled timer must not inherit excess.
+                Assert.That(ManagedTimerScheduler.Advance(h, 10f), Is.False);
+                if (hits == 1)
+                    spawned = ManagedTimerScheduler.Start(5f, () => hits++);
+            });
+
+            Assert.That(ManagedTimerScheduler.Advance(h, 0f), Is.False);
+            Assert.That(ManagedTimerScheduler.Advance(h, -1f), Is.False);
+            Assert.That(ManagedTimerScheduler.Advance(h, float.NaN), Is.False);
+            Assert.That(ManagedTimerScheduler.Advance(h, float.PositiveInfinity), Is.False);
+
+            Assert.That(ManagedTimerScheduler.Advance(h, 100f), Is.True);
+            Assert.That(hits, Is.EqualTo(1));
+            Assert.That(ManagedTimerScheduler.IsActive(spawned), Is.True);
+            Assert.That(ManagedTimerScheduler.GetRemainingTime(spawned), Is.EqualTo(5f).Within(0.0001f));
+        }
     }
 }

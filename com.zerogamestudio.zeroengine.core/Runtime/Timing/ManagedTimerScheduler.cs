@@ -270,6 +270,54 @@ namespace ZeroEngine.Timing
         }
 
         /// <summary>
+        /// Advances a non-looping active timer's elapsed progress by <paramref name="seconds"/>
+        /// regardless of pause or time-scale state. If the timer reaches or exceeds its duration,
+        /// it settles immediately and invokes its notify and stop callbacks synchronously (matching
+        /// <c>DOTween.Goto(Mathf.Min(dur, elapsed + seconds), isPlaying)</c> completion semantics).
+        /// </summary>
+        public static bool Advance(ManagedTimerHandle handle, float seconds)
+        {
+            if (!handle.IsValid || handle.SlotIndex >= allocatedSlotCount)
+                return false;
+            if (!(seconds > 0f) || !float.IsFinite(seconds))
+                return false;
+
+            int slotIndex = handle.SlotIndex;
+            ref TimerSlot slot = ref slots[slotIndex];
+            if (!slot.Active || slot.Generation != handle.Generation || slot.Loop)
+                return false;
+
+            if (slot.Duration > 0f)
+            {
+                slot.Elapsed += seconds;
+                if (slot.Elapsed < slot.Duration)
+                    return true;
+                slot.Elapsed = slot.Duration;
+            }
+
+            // Settle slot before invoking callbacks so re-entrant Advance/Stop on the same handle
+            // cannot double-fire and callbacks observe the timer as no longer active.
+            Action onNotify = slot.OnNotify;
+            Action onStop = slot.OnStop;
+            slot.Active = false;
+            slot.Paused = false;
+            slot.OnNotify = null;
+            slot.OnStop = null;
+            slot.Generation = NextGeneration(slot.Generation);
+            activeCount = Math.Max(0, activeCount - 1);
+            inactiveInOrderCount++;
+
+            InvokeNotifySafe(onNotify);
+            if (onStop != null)
+                InvokeNotifySafe(onStop);
+
+            if (tickDepth == 0 && inactiveInOrderCount >= 32 && inactiveInOrderCount * 2 >= activeOrder.Count)
+                CompactActiveOrder();
+
+            return true;
+        }
+
+        /// <summary>
         /// Stops an active timer and invokes its <c>onStop</c> callback synchronously if still active.
         /// Safe to call repeatedly or with stale handles.
         /// </summary>
