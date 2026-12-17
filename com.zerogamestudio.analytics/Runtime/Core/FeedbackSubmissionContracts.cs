@@ -93,13 +93,25 @@ namespace ZGS.Analytics
             string requestId = null,
             string reason = null,
             int attempt = 0)
+            : this(submissionId, failureCode, httpStatusCode, requestId, reason, attempt, retryableOverride: null)
+        {
+        }
+
+        internal FeedbackUploadFailure(
+            string submissionId,
+            string failureCode,
+            long httpStatusCode,
+            string requestId,
+            string reason,
+            int attempt,
+            bool? retryableOverride)
         {
             SubmissionId = submissionId ?? string.Empty;
             FailureCode = FeedbackFailureCodes.Normalize(failureCode);
             HttpStatusCode = httpStatusCode;
             RequestId = FeedbackFailureCodes.SafeDiagnosticId(requestId);
             Reason = FeedbackFailureCodes.SafeDiagnosticId(reason);
-            Retryable = FeedbackFailureCodes.IsRetryable(FailureCode, httpStatusCode);
+            Retryable = retryableOverride ?? FeedbackFailureCodes.IsRetryable(FailureCode, httpStatusCode);
             Attempt = Math.Max(0, attempt);
         }
     }
@@ -114,6 +126,7 @@ namespace ZGS.Analytics
         public bool Retryable { get; }
         public bool PartialAttachments { get; }
         public bool TerminalFailure { get; }
+        public bool DeliveryUncertain { get; }
 
         public FeedbackUploadAttempt(
             bool succeeded,
@@ -123,7 +136,8 @@ namespace ZGS.Analytics
             string reason = null,
             bool partialAttachments = false,
             bool? retryableOverride = null,
-            bool terminalFailure = false)
+            bool terminalFailure = false,
+            bool deliveryUncertain = false)
         {
             Succeeded = succeeded;
             FailureCode = FeedbackFailureCodes.Normalize(failureCode);
@@ -131,6 +145,7 @@ namespace ZGS.Analytics
             RequestId = FeedbackFailureCodes.SafeDiagnosticId(requestId);
             Reason = FeedbackFailureCodes.SafeDiagnosticId(reason);
             TerminalFailure = !succeeded && terminalFailure;
+            DeliveryUncertain = !succeeded && deliveryUncertain;
             Retryable = !succeeded && !TerminalFailure &&
                 (retryableOverride ?? FeedbackFailureCodes.IsRetryable(FailureCode, httpStatusCode));
             PartialAttachments = partialAttachments;

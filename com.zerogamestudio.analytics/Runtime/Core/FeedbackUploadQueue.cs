@@ -300,7 +300,13 @@ namespace ZGS.Analytics
                         CompleteReceived(pending, pending.partialAttachments);
                         continue;
                     }
-                    if ((string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64)) &&
+                    bool hasResumableV2Ticket = _tryUploadOverride == null &&
+                        _tryUploadDetailedOverride == null &&
+                        ShouldUseDirectUploadV2(pending) &&
+                        !string.IsNullOrEmpty(pending.activeCommitToken);
+
+                    if (!hasResumableV2Ticket &&
+                        (string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64)) &&
                         File.Exists(pending.zipPath) &&
                         TryComputeFileFingerprint(pending.zipPath, out long upgradedSize, out string upgradedHash, out string upgradedMd5, out _))
                     {
@@ -309,11 +315,10 @@ namespace ZGS.Analytics
                         if (string.IsNullOrEmpty(pending.contentMd5Base64)) pending.contentMd5Base64 = upgradedMd5;
                         pending.project = ProjectIdentity(pending);
                     }
+
                     if ((pending.retryCount > 0 || pending.uncertainDelivery) &&
                         _tryUploadOverride == null && _tryUploadDetailedOverride == null &&
-                        !(ShouldUseDirectUploadV2(pending) &&
-                          !string.IsNullOrEmpty(pending.activeCommitToken) &&
-                          !string.Equals(pending.activeBootSessionId, ArtifactUploadService.CurrentBootSessionId, StringComparison.Ordinal)))
+                        !hasResumableV2Ticket)
                     {
                         bool received = false;
                         bool partial = false;
@@ -329,32 +334,38 @@ namespace ZGS.Analytics
                         }
                     }
 
-                    if (!File.Exists(pending.zipPath))
+                    // For v2 items with a persisted commit_token, defer local ZIP existence/integrity
+                    // validation until AFTER server receipt/commit recovery in ArtifactUploadService so
+                    // an already-committed submission still confirms cleanly even if the local file vanished.
+                    if (!hasResumableV2Ticket)
                     {
-                        ReportUploadFailure(
-                            pending.submissionId,
-                            FeedbackFailureCodes.FileRead,
-                            "file_missing",
-                            attempt: pending.retryCount + 1);
-                        PersistFailedAttempt(pending, new FeedbackUploadAttempt(false,
-                            FeedbackFailureCodes.FileRead, reason: "file_missing"));
-                        continue;
-                    }
-
-                    if (!TryValidatePendingFile(pending, out string validationReason))
-                    {
-                        ReportUploadFailure(
-                            pending.submissionId,
-                            FeedbackFailureCodes.FileRead,
-                            validationReason,
-                            attempt: pending.retryCount + 1);
-                        PersistFailedAttempt(
-                            pending,
-                            new FeedbackUploadAttempt(
-                                false,
+                        if (!File.Exists(pending.zipPath))
+                        {
+                            ReportUploadFailure(
+                                pending.submissionId,
                                 FeedbackFailureCodes.FileRead,
-                                reason: validationReason));
-                        continue;
+                                "file_missing",
+                                attempt: pending.retryCount + 1);
+                            PersistFailedAttempt(pending, new FeedbackUploadAttempt(false,
+                                FeedbackFailureCodes.FileRead, reason: "file_missing"));
+                            continue;
+                        }
+
+                        if (!TryValidatePendingFile(pending, out string validationReason))
+                        {
+                            ReportUploadFailure(
+                                pending.submissionId,
+                                FeedbackFailureCodes.FileRead,
+                                validationReason,
+                                attempt: pending.retryCount + 1);
+                            PersistFailedAttempt(
+                                pending,
+                                new FeedbackUploadAttempt(
+                                    false,
+                                    FeedbackFailureCodes.FileRead,
+                                    reason: validationReason));
+                            continue;
+                        }
                     }
 
                     FeedbackUploadAttempt attempt = new FeedbackUploadAttempt(false, FeedbackFailureCodes.Unknown);

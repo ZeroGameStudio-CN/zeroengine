@@ -241,7 +241,8 @@ namespace ZGS.Analytics
                 yield break;
             }
 
-            if ((string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64) || pending.fileSize <= 0) &&
+            if (string.IsNullOrEmpty(pending.activeCommitToken) &&
+                (string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64) || pending.fileSize <= 0) &&
                 !TryComputeFileFingerprint(pending.zipPath, out pending.fileSize, out pending.fileSha256, out pending.contentMd5Base64, out string fpReason))
             {
                 ReportUploadFailure(pending.submissionId, FeedbackFailureCodes.FileRead, fpReason, attempt: attempt);
@@ -309,8 +310,28 @@ namespace ZGS.Analytics
                 return true;
             }
 
+            bool deferredValidationNeeded = !string.IsNullOrEmpty(pending.activeCommitToken);
+            string ValidateLocalPayloadBeforePresign()
+            {
+                if (!File.Exists(pending.zipPath))
+                    return "file_missing";
+                if (!TryValidatePendingFile(pending, out string validationReason))
+                    return validationReason;
+                if ((string.IsNullOrEmpty(pending.fileSha256) || string.IsNullOrEmpty(pending.contentMd5Base64) || pending.fileSize <= 0) &&
+                    !TryComputeFileFingerprint(pending.zipPath, out pending.fileSize, out pending.fileSha256, out pending.contentMd5Base64, out string fpReason2))
+                    return fpReason2;
+                v2Item.fileSize = pending.fileSize;
+                v2Item.fileSha256 = pending.fileSha256;
+                v2Item.contentMd5Base64 = pending.contentMd5Base64;
+                return null;
+            }
+
             ArtifactUploadService.AttemptOutcome outcome = default;
-            yield return ArtifactUploadService.ExecuteUploadAttempt(v2Item, PersistCheckpoint, result => outcome = result);
+            yield return ArtifactUploadService.ExecuteUploadAttempt(
+                v2Item,
+                PersistCheckpoint,
+                result => outcome = result,
+                validatePayloadBeforePresign: deferredValidationNeeded ? (Func<string>)ValidateLocalPayloadBeforePresign : null);
 
             if (outcome.Succeeded)
             {
@@ -330,19 +351,20 @@ namespace ZGS.Analytics
                 ? FeedbackFailureCodes.Unknown
                 : outcome.FailureCode;
             string reason = string.IsNullOrEmpty(outcome.Reason) ? "v2_upload_failed" : outcome.Reason;
+            bool? retryableOverride = outcome.TerminalFailure
+                ? (bool?)false
+                : outcome.ShouldRetryFromPresign
+                    ? (bool?)true
+                    : null;
+
             ReportUploadFailure(
                 pending.submissionId,
                 failureCode,
                 reason,
                 outcome.HttpStatusCode,
                 outcome.RequestId,
-                attempt);
-
-            bool? retryableOverride = outcome.TerminalFailure
-                ? (bool?)false
-                : outcome.ShouldRetryFromPresign
-                    ? (bool?)true
-                    : null;
+                attempt,
+                retryableOverride: retryableOverride);
 
             onComplete?.Invoke(new FeedbackUploadAttempt(
                 false,
@@ -352,7 +374,8 @@ namespace ZGS.Analytics
                 reason,
                 partialAttachments: false,
                 retryableOverride: retryableOverride,
-                terminalFailure: outcome.TerminalFailure));
+                terminalFailure: outcome.TerminalFailure,
+                deliveryUncertain: outcome.DeliveryUncertain));
         }
 
         /// <summary>
@@ -597,6 +620,9 @@ namespace ZGS.Analytics
             candidateItem.blockedUntil = attempt.Retryable
                 ? 0
                 : candidateItem.lastAttemptAt + NonRetryableRecheckDelaySeconds;
+            // Preserve receipt recovery whenever this attempt had indeterminate delivery
+            // (even if a prior attempt ended in non-retryable F102 QueuePersistence with uncertainDelivery=false).
+            candidateItem.uncertainDelivery |= attempt.DeliveryUncertain;
             // A later rejection cannot disprove an earlier lost acknowledgement,
             // except when v2 server proves an authoritative terminal conflict (e.g. 409 submission_content_conflict).
             bool rejected = attempt.TerminalFailure ||

@@ -96,6 +96,7 @@ namespace ZeroEngine.PlayerRouting.Tests
         [Test]
         public void Hub_LegacyMigrationMergesLogicalOriginsIntoSingleSelectorAndResetsForReload()
         {
+            PlayerRoutingHub._resourceLoaderOverride = _ => null;
             Assert.IsTrue(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
                 "https://game-direct.zerogamestudio.com",
                 "https://game-edge.zerogamestudio.com",
@@ -528,6 +529,157 @@ namespace ZeroEngine.PlayerRouting.Tests
             Assert.AreEqual(
                 PlayerRouteLane.Direct,
                 selector.Select("production:leaderboard_catalog", "catalog", PlayerRouteReplayPolicy.ReadOnlyIdempotent).Lane);
+        }
+
+        [Test]
+        public void Hub_DisabledOrInvalidConfigAssetBlocksLegacyResurrectionAndAllowsReEnable()
+        {
+            var config = ScriptableObject.CreateInstance<ZeroEnginePlayerRoutingConfig>();
+            try
+            {
+                // 1. Explicit kill switch (enabled = false) applied BEFORE legacy configs.
+                config.enabled = false;
+                config.environment = "production";
+                config.directOrigin = "https://game-direct.zerogamestudio.com";
+                config.edgeOrigin = "https://game-edge.zerogamestudio.com";
+                config.allowedLogicalOrigins = new[] { "https://zerogamestudio.com", "https://upload.zerogamestudio.com" };
+
+                Assert.IsFalse(PlayerRoutingHub.TryApplyConfigAsset(config, out string disabledError));
+                Assert.AreEqual("disabled", disabledError);
+                Assert.IsTrue(PlayerRoutingHub.IsDisabledByAsset);
+                Assert.IsFalse(PlayerRoutingHub.IsConfiguredFromAsset);
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+
+                Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://upload.zerogamestudio.com" },
+                    sourceName: "ZGSAnalyticsConfig"));
+                Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://zerogamestudio.com" },
+                    sourceName: "LeaderboardTrust"));
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+
+                // 2. Legacy-first init order with disabled Resources asset loaded lazily on FIRST legacy call (EditMode & PlayMode),
+                //    AND a failed custom-path probe ("MissingCustom") MUST NOT suppress the default path lookup!
+                PlayerRoutingHub.ResetForTests();
+                int defaultResourceLookups = 0;
+                PlayerRoutingHub._resourceLoaderOverride = path =>
+                {
+                    if (string.Equals(path, ZeroEnginePlayerRoutingConfig.DefaultResourcePath, StringComparison.Ordinal))
+                    {
+                        defaultResourceLookups++;
+                        return config;
+                    }
+                    return null;
+                };
+                Assert.IsFalse(PlayerRoutingHub.TryLoadFromResources("MissingCustom"));
+                Assert.AreEqual(0, defaultResourceLookups);
+                Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://upload.zerogamestudio.com" },
+                    sourceName: "ZGSAnalyticsConfig"));
+                Assert.AreEqual(1, defaultResourceLookups, "First legacy call after custom probe must still consult default Resources config.");
+                Assert.IsTrue(PlayerRoutingHub.IsDisabledByAsset);
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+                Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://zerogamestudio.com" },
+                    sourceName: "LeaderboardTrust"));
+                Assert.AreEqual(1, defaultResourceLookups, "Subsequent legacy calls should reuse cached _resourcesAttempted state.");
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+
+                // 3. No Resources asset present -> legacy migration succeeds, then explicit kill switch overrides and blocks further legacy calls.
+                PlayerRoutingHub.ResetForTests();
+                PlayerRoutingHub._resourceLoaderOverride = _ => null;
+                Assert.IsTrue(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://upload.zerogamestudio.com" },
+                    regionIsoCodeProvider: () => "CN",
+                    sourceName: "ZGSAnalyticsConfig"));
+                Assert.IsNotNull(PlayerRoutingHub.GetSelector());
+
+                Assert.IsFalse(PlayerRoutingHub.TryApplyConfigAsset(config, out disabledError));
+                Assert.AreEqual("disabled", disabledError);
+                Assert.IsTrue(PlayerRoutingHub.IsDisabledByAsset);
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+                Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://zerogamestudio.com" },
+                    sourceName: "LeaderboardTrust"));
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+
+                // 4. Real on-disk disabled Resources asset in EditMode blocks legacy resurrection without overrides.
+                string tempRoot = "Assets/__PlayerRoutingKillSwitchTest_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                string tempResources = tempRoot + "/Resources";
+                string realDisabledPath = tempResources + "/" + ZeroEnginePlayerRoutingConfig.DefaultResourcePath + ".asset";
+                try
+                {
+                    if (Resources.Load<ZeroEnginePlayerRoutingConfig>(ZeroEnginePlayerRoutingConfig.DefaultResourcePath) == null)
+                    {
+                        System.IO.Directory.CreateDirectory(System.IO.Path.GetFullPath(tempResources));
+                        var diskAsset = ScriptableObject.CreateInstance<ZeroEnginePlayerRoutingConfig>();
+                        diskAsset.enabled = false;
+                        diskAsset.directOrigin = "https://game-direct.zerogamestudio.com";
+                        diskAsset.edgeOrigin = "https://game-edge.zerogamestudio.com";
+                        UnityEditor.AssetDatabase.CreateAsset(diskAsset, realDisabledPath);
+                        UnityEditor.AssetDatabase.SaveAssets();
+                        UnityEditor.AssetDatabase.Refresh(UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+
+                        PlayerRoutingHub.ResetForTests();
+                        Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                            "https://game-direct.zerogamestudio.com",
+                            "https://game-edge.zerogamestudio.com",
+                            new[] { "https://upload.zerogamestudio.com" },
+                            sourceName: "ZGSAnalyticsConfig"));
+                        Assert.IsTrue(PlayerRoutingHub.IsDisabledByAsset);
+                        Assert.IsNull(PlayerRoutingHub.GetSelector());
+                    }
+                }
+                finally
+                {
+                    if (UnityEditor.AssetDatabase.IsValidFolder(tempRoot))
+                    {
+                        UnityEditor.AssetDatabase.DeleteAsset(tempRoot);
+                        UnityEditor.AssetDatabase.Refresh(UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+                    }
+                }
+
+                // 5. Invalid enabled asset fails closed without falling back to legacy origins.
+                PlayerRoutingHub.ResetForTests();
+                config.enabled = true;
+                config.directOrigin = "http://insecure.invalid";
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("Invalid ZeroEnginePlayerRoutingConfig"));
+                Assert.IsFalse(PlayerRoutingHub.TryApplyConfigAsset(config, out string invalidError));
+                Assert.AreNotEqual("disabled", invalidError);
+                Assert.IsFalse(PlayerRoutingHub.IsDisabledByAsset);
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+                Assert.IsFalse(PlayerRoutingHub.TryConfigureFromLegacyIfUnconfigured(
+                    "https://game-direct.zerogamestudio.com",
+                    "https://game-edge.zerogamestudio.com",
+                    new[] { "https://upload.zerogamestudio.com" },
+                    sourceName: "ZGSAnalyticsConfig"));
+                Assert.IsNull(PlayerRoutingHub.GetSelector());
+
+                // 6. Re-enabling valid asset restores active selector cleanly.
+                config.enabled = true;
+                config.directOrigin = "https://game-direct.zerogamestudio.com";
+                config.edgeOrigin = "https://game-edge.zerogamestudio.com";
+                Assert.IsTrue(PlayerRoutingHub.TryApplyConfigAsset(config, out string okError), okError);
+                Assert.IsFalse(PlayerRoutingHub.IsDisabledByAsset);
+                Assert.IsTrue(PlayerRoutingHub.IsConfiguredFromAsset);
+                Assert.IsNotNull(PlayerRoutingHub.GetSelector());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(config);
+            }
         }
     }
 }

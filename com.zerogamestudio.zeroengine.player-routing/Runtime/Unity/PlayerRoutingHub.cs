@@ -22,10 +22,13 @@ namespace ZeroEngine.PlayerRouting.Unity
         private static bool _started;
         private static bool _resourcesAttempted;
         private static bool _isConfiguredFromAsset;
+        private static bool _hasAuthoritativeAsset;
+        private static bool _isDisabledByAsset;
         private static string _environment = PlayerRouteEnvironment.DefaultEnvironment;
         private static PlayerRouteSelector _selector;
         private static string _legacyConflictMessage;
         private static long _networkChangeNotificationCount;
+        internal static Func<string, ZeroEnginePlayerRoutingConfig> _resourceLoaderOverride;
 
         public static bool IsAutomationIsolated
         {
@@ -45,6 +48,17 @@ namespace ZeroEngine.PlayerRouting.Unity
                 lock (Sync)
                 {
                     return _isConfiguredFromAsset;
+                }
+            }
+        }
+
+        public static bool IsDisabledByAsset
+        {
+            get
+            {
+                lock (Sync)
+                {
+                    return _isDisabledByAsset;
                 }
             }
         }
@@ -115,6 +129,8 @@ namespace ZeroEngine.PlayerRouting.Unity
                 _isAutomationIsolated = true;
                 _selector = null;
                 _isConfiguredFromAsset = false;
+                _hasAuthoritativeAsset = false;
+                _isDisabledByAsset = false;
             }
         }
 
@@ -133,10 +149,13 @@ namespace ZeroEngine.PlayerRouting.Unity
                 _started = false;
                 _resourcesAttempted = false;
                 _isConfiguredFromAsset = false;
+                _hasAuthoritativeAsset = false;
+                _isDisabledByAsset = false;
                 _environment = PlayerRouteEnvironment.DefaultEnvironment;
                 _selector = null;
                 _legacyConflictMessage = null;
                 _networkChangeNotificationCount = 0;
+                _resourceLoaderOverride = null;
             }
         }
 
@@ -207,10 +226,24 @@ namespace ZeroEngine.PlayerRouting.Unity
                 ? ZeroEnginePlayerRoutingConfig.DefaultResourcePath
                 : resourcePath.Trim();
 
-            ZeroEnginePlayerRoutingConfig config = Resources.Load<ZeroEnginePlayerRoutingConfig>(path);
+            Func<string, ZeroEnginePlayerRoutingConfig> loader;
             lock (Sync)
             {
-                _resourcesAttempted = true;
+                loader = _resourceLoaderOverride;
+            }
+
+            ZeroEnginePlayerRoutingConfig config = loader != null
+                ? loader(path)
+                : Resources.Load<ZeroEnginePlayerRoutingConfig>(path);
+
+            // Only mark default-resource lookup completed when probing the canonical default path,
+            // so a failed custom-path probe can never suppress loading a disabled default asset.
+            if (string.Equals(path, ZeroEnginePlayerRoutingConfig.DefaultResourcePath, StringComparison.Ordinal))
+            {
+                lock (Sync)
+                {
+                    _resourcesAttempted = true;
+                }
             }
 
             if (config == null)
@@ -244,7 +277,8 @@ namespace ZeroEngine.PlayerRouting.Unity
 
             if (!config.TryBuildEndpoints(out PlayerRouteEndpoints endpoints, out error))
             {
-                if (!string.Equals(error, "disabled", StringComparison.Ordinal))
+                bool disabled = string.Equals(error, "disabled", StringComparison.Ordinal);
+                if (!disabled)
                 {
                     Debug.LogWarning($"[ZeroEngine.PlayerRouting] Invalid ZeroEnginePlayerRoutingConfig: {error}");
                 }
@@ -253,6 +287,10 @@ namespace ZeroEngine.PlayerRouting.Unity
                 {
                     _selector = null;
                     _isConfiguredFromAsset = false;
+                    _hasAuthoritativeAsset = true;
+                    _isDisabledByAsset = disabled;
+                    _resourcesAttempted = true;
+                    _legacyConflictMessage = null;
                 }
 
                 return false;
@@ -274,6 +312,8 @@ namespace ZeroEngine.PlayerRouting.Unity
                 _selector = selector;
                 _environment = normalizedEnv;
                 _isConfiguredFromAsset = true;
+                _hasAuthoritativeAsset = true;
+                _isDisabledByAsset = false;
                 _resourcesAttempted = true;
                 _legacyConflictMessage = null;
             }
@@ -301,26 +341,33 @@ namespace ZeroEngine.PlayerRouting.Unity
                 return false;
             }
 
-            if (Application.isPlaying)
+            // Always check authoritative Resources/ZeroEnginePlayerRoutingConfig (in both PlayMode
+            // and EditMode) before allowing legacy fields to create a selector, so an explicit
+            // enabled=false kill-switch asset can never be bypassed on first initialization.
+            bool needsResourceCheck;
+            lock (Sync)
             {
-                bool needsResourceCheck;
-                lock (Sync)
-                {
-                    needsResourceCheck = !_resourcesAttempted;
-                }
+                needsResourceCheck = !_resourcesAttempted;
+            }
 
-                if (needsResourceCheck)
-                {
-                    TryLoadFromResources(ZeroEnginePlayerRoutingConfig.DefaultResourcePath);
-                }
+            if (needsResourceCheck)
+            {
+                TryLoadFromResources(ZeroEnginePlayerRoutingConfig.DefaultResourcePath);
             }
 
             lock (Sync)
             {
-                if (_isConfiguredFromAsset && _selector != null)
+                if (_hasAuthoritativeAsset)
                 {
-                    CheckAndRecordLegacyConflictLocked(directOrigin, edgeOrigin, sourceName);
-                    return true;
+                    if (_isConfiguredFromAsset && _selector != null)
+                    {
+                        CheckAndRecordLegacyConflictLocked(directOrigin, edgeOrigin, sourceName);
+                        return true;
+                    }
+
+                    // An authoritative ZeroEnginePlayerRoutingConfig asset exists and explicitly
+                    // disabled (or rejected) dual-entry routing. Never resurrect routing from legacy fields.
+                    return false;
                 }
             }
 
@@ -345,10 +392,15 @@ namespace ZeroEngine.PlayerRouting.Unity
 
                 lock (Sync)
                 {
-                    if (_isConfiguredFromAsset && _selector != null)
+                    if (_hasAuthoritativeAsset)
                     {
-                        CheckAndRecordLegacyConflictLocked(directOrigin, edgeOrigin, sourceName);
-                        return true;
+                        if (_isConfiguredFromAsset && _selector != null)
+                        {
+                            CheckAndRecordLegacyConflictLocked(directOrigin, edgeOrigin, sourceName);
+                            return true;
+                        }
+
+                        return false;
                     }
 
                     if (_selector != null)
@@ -418,6 +470,8 @@ namespace ZeroEngine.PlayerRouting.Unity
                 _selector = selector;
                 _environment = normalizedEnv;
                 _isConfiguredFromAsset = isExplicitAsset && selector != null;
+                _hasAuthoritativeAsset = isExplicitAsset;
+                _isDisabledByAsset = isExplicitAsset && selector == null;
                 _resourcesAttempted = true;
                 _legacyConflictMessage = null;
             }

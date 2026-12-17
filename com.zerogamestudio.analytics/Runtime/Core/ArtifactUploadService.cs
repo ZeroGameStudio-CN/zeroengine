@@ -70,6 +70,7 @@ namespace ZGS.Analytics
             public bool Succeeded { get; }
             public bool TerminalFailure { get; }
             public bool ShouldRetryFromPresign { get; }
+            public bool DeliveryUncertain { get; }
             public string FailureCode { get; }
             public string Reason { get; }
             public long HttpStatusCode { get; }
@@ -88,11 +89,13 @@ namespace ZGS.Analytics
                 bool partialAttachments = false,
                 string parentLinkToken = null,
                 long parentLinkExpiresAtUtc = 0,
-                string requestId = null)
+                string requestId = null,
+                bool deliveryUncertain = false)
             {
                 Succeeded = succeeded;
                 TerminalFailure = terminalFailure;
                 ShouldRetryFromPresign = shouldRetryFromPresign;
+                DeliveryUncertain = deliveryUncertain;
                 FailureCode = string.IsNullOrEmpty(failureCode) ? string.Empty : FeedbackFailureCodes.Normalize(failureCode);
                 Reason = FeedbackFailureCodes.SafeDiagnosticId(reason);
                 HttpStatusCode = httpStatusCode;
@@ -132,28 +135,30 @@ namespace ZGS.Analytics
             return ExecuteUploadAttempt(
                 item,
                 store == null ? (Func<ArtifactUploadItem, bool>)null : updated => store.TryUpdateItem(updated),
-                onComplete);
+                onComplete,
+                validatePayloadBeforePresign: null);
         }
 
         internal static IEnumerator ExecuteUploadAttempt(
             ArtifactUploadItem item,
             Func<ArtifactUploadItem, bool> persistItem,
-            Action<AttemptOutcome> onComplete)
+            Action<AttemptOutcome> onComplete,
+            Func<string> validatePayloadBeforePresign = null)
         {
             if (item == null || !AnalyticsConfig.IsUploadConfigured)
             {
                 onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.NotConfigured, reason: "not_configured"));
                 yield break;
             }
-            if (string.IsNullOrEmpty(item.payloadPath) || !File.Exists(item.payloadPath))
-            {
-                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.FileRead, reason: "file_missing"));
-                yield break;
-            }
 
             // Very old migrated items without submissionId route directly to legacy POST /upload
             if (item.isLegacyNoId)
             {
+                if (string.IsNullOrEmpty(item.payloadPath) || !File.Exists(item.payloadPath))
+                {
+                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.FileRead, reason: "file_missing"));
+                    yield break;
+                }
                 if (item.fileSize > ArtifactTransportPolicy.MaxLegacyNoIdBytes)
                 {
                     onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: "F413", reason: "legacy_oversize_unmigratable"));
@@ -170,10 +175,16 @@ namespace ZGS.Analytics
             string routePrefix = domain == "canary" ? "/canary" : string.Empty;
             string baseUrl = AnalyticsConfig.ServerUrl.TrimEnd('/');
 
-            // Cross-restart recovery: if a commit_token was persisted in a prior boot session,
-            // query receipt first, then try commit ONCE so server authoritatively decides 200 vs 401/409.
-            if (!string.IsNullOrEmpty(item.activeCommitToken) &&
-                !string.Equals(item.activeBootSessionId, CurrentBootSessionId, StringComparison.Ordinal))
+            // Active ticket recovery (both same-process and cross-restart) runs BEFORE local file checks:
+            // if a commit_token was already persisted before/during a prior attempt, query receipt first,
+            // then try commit ONCE so server authoritatively confirms success even if the local payload
+            // was cleaned up after an earlier lost response, and prevents same-process commit retries from
+            // re-presigning/re-PUTting into 429 too_many_active_attempts.
+            // Track whether server explicitly disproved receipt; if lookup was Indeterminate (e.g. network
+            // failure or grace window), a missing local ZIP MUST NOT mark terminalFailure=true, preserving
+            // queue-level uncertainDelivery receipt recovery once connectivity returns.
+            bool deliveryConfirmedAbsent = true;
+            if (!string.IsNullOrEmpty(item.activeCommitToken))
             {
                 ReceiptLookupResult lookup = default;
                 yield return QueryReceiptV2(baseUrl + routePrefix + "/upload/v2/receipt", item, r => lookup = r);
@@ -197,6 +208,8 @@ namespace ZGS.Analytics
                     yield break;
                 }
 
+                deliveryConfirmedAbsent = lookup.State == ReceiptLookupState.DefinitelyNotReceived;
+
                 AttemptOutcome resumedOutcome = default;
                 yield return ExecuteCommitStep(baseUrl + routePrefix + "/upload/v2/commit", item, r => resumedOutcome = r);
                 if (resumedOutcome.Succeeded || resumedOutcome.TerminalFailure)
@@ -210,8 +223,45 @@ namespace ZGS.Analytics
                     onComplete?.Invoke(resumedOutcome);
                     yield break;
                 }
-                // 401 commit_token_expired or 409 staging_object_missing -> clear stale ticket & proceed to Step 1
-                ClearActiveTicket(persistItem, item);
+                // 401 commit_token_expired or 409 staging_object_missing -> clear stale ticket durably before Step 1
+                if (!TryClearActiveTicket(persistItem, item))
+                {
+                    onComplete?.Invoke(new AttemptOutcome(
+                        false,
+                        terminalFailure: false,
+                        failureCode: FeedbackFailureCodes.QueuePersistence,
+                        reason: "ticket_clear_persist_failed",
+                        requestId: resumedOutcome.RequestId,
+                        deliveryUncertain: !deliveryConfirmedAbsent));
+                    yield break;
+                }
+            }
+
+            // Local payload is only required once we must issue a new presign + PUT.
+            // Only treat missing/corrupt local payload as terminalFailure when delivery is confirmed absent.
+            if (string.IsNullOrEmpty(item.payloadPath) || !File.Exists(item.payloadPath))
+            {
+                onComplete?.Invoke(new AttemptOutcome(
+                    false,
+                    terminalFailure: deliveryConfirmedAbsent,
+                    failureCode: FeedbackFailureCodes.FileRead,
+                    reason: "file_missing",
+                    deliveryUncertain: !deliveryConfirmedAbsent));
+                yield break;
+            }
+            if (validatePayloadBeforePresign != null)
+            {
+                string payloadValidationError = validatePayloadBeforePresign();
+                if (!string.IsNullOrEmpty(payloadValidationError))
+                {
+                    onComplete?.Invoke(new AttemptOutcome(
+                        false,
+                        terminalFailure: deliveryConfirmedAbsent,
+                        failureCode: FeedbackFailureCodes.FileRead,
+                        reason: payloadValidationError,
+                        deliveryUncertain: !deliveryConfirmedAbsent));
+                    yield break;
+                }
             }
 
             // Step 1: Presign (15s) — state machine owns retries (DeferFailoverToNextRetry).
@@ -390,6 +440,23 @@ namespace ZGS.Analytics
             {
                 bool stalled = putResponse != null && putResponse.Stalled;
                 long putStatus = putResponse?.HttpStatusCode ?? 0;
+                // Transient PUT outcomes (timeout/stall/network/408/425/429/5xx) KEEP activeCommitToken
+                // so the next retry checks receipt/commit first and never burns extra presign attempts.
+                bool isTransientPutStatus = stalled || putStatus == 0 || putStatus == 408 || putStatus == 425 || putStatus == 429 || putStatus >= 500;
+                bool isExpiredOrRejectedPresignedUrl = putStatus == 403;
+                bool isOtherPermanentPut4xx = !isTransientPutStatus && !isExpiredOrRejectedPresignedUrl && putStatus >= 400 && putStatus < 500;
+                if (isExpiredOrRejectedPresignedUrl || isOtherPermanentPut4xx)
+                {
+                    if (!TryClearActiveTicket(persistItem, item))
+                    {
+                        onComplete?.Invoke(new AttemptOutcome(
+                            false,
+                            terminalFailure: false,
+                            failureCode: FeedbackFailureCodes.QueuePersistence,
+                            reason: "ticket_clear_persist_failed"));
+                        yield break;
+                    }
+                }
                 UnityWebRequest.Result putResult = putResponse?.WebRequestResult ?? UnityWebRequest.Result.ConnectionError;
                 string putError = putResponse?.Error ?? string.Empty;
                 string code = stalled
@@ -398,15 +465,29 @@ namespace ZGS.Analytics
                 string reason = stalled
                     ? "put_stall_timeout"
                     : FeedbackFailureCodes.TransportReason(putResult, putStatus, putError);
-                onComplete?.Invoke(new AttemptOutcome(false, failureCode: code, reason: reason, httpStatusCode: putStatus));
+                onComplete?.Invoke(new AttemptOutcome(
+                    false,
+                    terminalFailure: false,
+                    shouldRetryFromPresign: isExpiredOrRejectedPresignedUrl,
+                    failureCode: code,
+                    reason: reason,
+                    httpStatusCode: putStatus));
                 yield break;
             }
 
             // Step 3: Commit (90s)
             AttemptOutcome commitOutcome = default;
             yield return ExecuteCommitStep(baseUrl + routePrefix + "/upload/v2/commit", item, r => commitOutcome = r);
-            if (commitOutcome.ShouldRetryFromPresign)
-                ClearActiveTicket(persistItem, item);
+            if (commitOutcome.ShouldRetryFromPresign && !TryClearActiveTicket(persistItem, item))
+            {
+                onComplete?.Invoke(new AttemptOutcome(
+                    false,
+                    terminalFailure: false,
+                    failureCode: FeedbackFailureCodes.QueuePersistence,
+                    reason: "ticket_clear_persist_failed",
+                    requestId: commitOutcome.RequestId));
+                yield break;
+            }
             onComplete?.Invoke(commitOutcome);
         }
 
@@ -732,14 +813,31 @@ namespace ZGS.Analytics
                 req.SetRequestHeader("X-Upload-Secret", AnalyticsConfig.UploadSecret ?? string.Empty);
         }
 
-        private static void ClearActiveTicket(Func<ArtifactUploadItem, bool> persistItem, ArtifactUploadItem item)
+        private static bool TryClearActiveTicket(Func<ArtifactUploadItem, bool> persistItem, ArtifactUploadItem item)
         {
+            string prevAttempt = item.activeAttemptId;
+            string prevToken = item.activeCommitToken;
+            string prevBoot = item.activeBootSessionId;
+            long prevCommitExp = item.activeCommitExpiresAtUtc;
+            long prevPutExp = item.activePutExpiresAtUtc;
+
             item.activeAttemptId = string.Empty;
             item.activeCommitToken = string.Empty;
             item.activeBootSessionId = string.Empty;
             item.activeCommitExpiresAtUtc = 0;
             item.activePutExpiresAtUtc = 0;
-            persistItem?.Invoke(item);
+
+            if (persistItem != null && !persistItem(item))
+            {
+                item.activeAttemptId = prevAttempt;
+                item.activeCommitToken = prevToken;
+                item.activeBootSessionId = prevBoot;
+                item.activeCommitExpiresAtUtc = prevCommitExp;
+                item.activePutExpiresAtUtc = prevPutExp;
+                return false;
+            }
+
+            return true;
         }
     }
 }

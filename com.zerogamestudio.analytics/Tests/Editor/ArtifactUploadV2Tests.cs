@@ -725,6 +725,635 @@ namespace ZGS.Analytics.Tests.Editor
             }
         }
 
+        [UnityTest]
+        public IEnumerator FeedbackUploadQueue_SameProcessCommitTimeout_ResumesCommitWithoutDuplicatePresignOr429()
+        {
+            string prevServer = AnalyticsConfig.ServerUrl;
+            string prevSecret = AnalyticsConfig.UploadSecret;
+            string prevAppId = AnalyticsConfig.AppId;
+            string prevBucket = AnalyticsConfig.ExpectedCosBucketAppId;
+            bool prevV2 = AnalyticsConfig.EnableDirectUploadV2;
+            string prevDomain = AnalyticsConfig.ArtifactUploadDomain;
+            string queueKey = "zgs_v2_sameproc_" + Guid.NewGuid().ToString("N");
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            int presignCount = 0;
+            int putCount = 0;
+            int receiptCount = 0;
+            int commitCount = 0;
+            bool saw429 = false;
+            var commitBodies = new List<string>();
+
+            string zipPath = Path.Combine(_tempDir, "same_proc_commit_retry.zip");
+            byte[] zipBytes = Encoding.UTF8.GetBytes("PK\x05\x06-same-process-commit-retry-" + new string('R', 1024));
+            File.WriteAllBytes(zipPath, zipBytes);
+            string zipSha256 = ComputeSha256Hex(zipBytes);
+            const string subId = "44444444444444444444444444444401";
+            string putPath = $"/staging/prod/feedback/TEST/{subId}/dddddddddddddddddddddddddddddddd.bin";
+
+            // Attempt 1: presign (200) -> PUT (200) -> commit (abrupt TCP disconnect before response!)
+            // Attempts 2..4 (same process!): receipt (not_found) -> commit (503, abrupt disconnect, 200)
+            // Total expected HTTP requests = 3 + 2 + 2 + 2 = 9. Never re-presigns or re-PUTs!
+            Task server = Task.Run(() =>
+            {
+                for (int i = 0; i < 9; i++)
+                {
+                    var req = ReadSingleHttpRequest(listener);
+                    if (req.Method == "POST" && req.Path == "/upload/v2/presign")
+                    {
+                        presignCount++;
+                        if (presignCount > 3)
+                        {
+                            saw429 = true;
+                            WriteHttpResponse(req.Stream, "429 Too Many Requests", "{\"detail\":\"too_many_active_attempts\"}");
+                        }
+                        else
+                        {
+                            string putUrl = $"http://127.0.0.1:{port}{putPath}?q-sign-algorithm=sha1&q-header-list=content-length;content-md5;content-type;host&q-signature={new string('d', 40)}";
+                            string body = $"{{\"state\":\"presigned\",\"attempt_id\":\"dddddddddddddddddddddddddddddddd\",\"put_url\":\"{putUrl}\",\"commit_token\":\"tok-same-proc-1\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}";
+                            WriteHttpResponse(req.Stream, "200 OK", body);
+                        }
+                    }
+                    else if (req.Method == "PUT" && req.Path.StartsWith(putPath, StringComparison.Ordinal))
+                    {
+                        putCount++;
+                        WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                    }
+                    else if (req.Method == "GET" && req.Path == "/upload/v2/receipt")
+                    {
+                        receiptCount++;
+                        WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"not_found\",\"lookup_state\":\"definitely_not_received\"}");
+                    }
+                    else if (req.Method == "POST" && req.Path == "/upload/v2/commit")
+                    {
+                        commitCount++;
+                        lock (commitBodies) commitBodies.Add(Encoding.UTF8.GetString(req.Body ?? Array.Empty<byte>()));
+                        if (commitCount == 1 || commitCount == 3)
+                        {
+                            // Real abrupt TCP disconnect simulating lost commit response / network drop
+                            req.Close();
+                            continue;
+                        }
+                        if (commitCount == 2)
+                        {
+                            WriteHttpResponse(req.Stream, "503 Service Unavailable", "{\"detail\":\"commit_timeout_simulated\"}");
+                        }
+                        else
+                        {
+                            string body = $"{{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"ok\",\"submission_id\":\"{subId}\",\"original_sha256\":\"{zipSha256}\",\"receipt_id\":\"rcpt-same-proc-ok\",\"partial\":false}}";
+                            WriteHttpResponse(req.Stream, "200 OK", body);
+                        }
+                    }
+                    else
+                    {
+                        WriteHttpResponse(req.Stream, "404 Not Found", "{\"detail\":\"unexpected\"}");
+                    }
+                    req.Close();
+                }
+            });
+
+            try
+            {
+                SetQueueStaticField("_queueKeyOverride", queueKey);
+                SetQueueStaticField("_isProcessing", false);
+                SetQueueStaticField("_pendingUploads", null);
+                SetQueueStaticField("_tryUploadOverride", null);
+                SetQueueStaticField("_tryUploadDetailedOverride", null);
+                SetQueueStaticField("_persistQueueOverride", null);
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                FeedbackUploadQueue.Initialize();
+                SetQueueStaticField("_backgroundRunning", true);
+
+                AnalyticsConfig.ServerUrl = "http://127.0.0.1:" + port;
+                AnalyticsConfig.UploadSecret = "synthetic-v2-secret";
+                AnalyticsConfig.AppId = "TEST";
+                AnalyticsConfig.ExpectedCosBucketAppId = "zgs-uploads-1250000000";
+                AnalyticsConfig.EnableDirectUploadV2 = true;
+                AnalyticsConfig.ArtifactUploadDomain = "prod";
+                ArtifactUploadService._testPutTargetValidatorOverride = (url, _) => url.StartsWith("http://127.0.0.1:" + port + putPath, StringComparison.Ordinal);
+
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subId, zipPath, "TEST_1.0", "Tester"));
+
+                for (int round = 0; round < 4; round++)
+                {
+                    yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                }
+
+                Assert.IsTrue(server.Wait(3000), "Synthetic v2 server did not complete all 9 requests.");
+                Assert.IsFalse(saw429, "Same-process commit retries must never trigger 429 too_many_active_attempts.");
+                Assert.AreEqual(1, presignCount, "Must presign only once across same-process commit retries.");
+                Assert.AreEqual(1, putCount, "Must PUT payload only once across same-process commit retries.");
+                Assert.AreEqual(3, receiptCount, "Each resumed attempt must query receipt exactly once.");
+                Assert.AreEqual(4, commitCount, "All 4 attempts must reuse commit_token without re-uploading.");
+                foreach (string commitBody in commitBodies)
+                    StringAssert.Contains("\"commit_token\":\"tok-same-proc-1\"", commitBody);
+                Assert.AreEqual(0, FeedbackUploadQueue.PendingCount);
+                Assert.IsFalse(File.Exists(zipPath));
+            }
+            finally
+            {
+                ArtifactUploadService._testPutTargetValidatorOverride = null;
+                listener.Stop();
+                try { server.Wait(1000); } catch { }
+                FeedbackUploadQueue.ClearQueue();
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                SetQueueStaticField("_queueKeyOverride", null);
+                SetQueueStaticField("_backgroundRunning", false);
+                SetQueueStaticField("_pendingUploads", null);
+                AnalyticsConfig.ServerUrl = prevServer;
+                AnalyticsConfig.UploadSecret = prevSecret;
+                AnalyticsConfig.AppId = prevAppId;
+                AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
+                AnalyticsConfig.EnableDirectUploadV2 = prevV2;
+                AnalyticsConfig.ArtifactUploadDomain = prevDomain;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ArtifactUploadV2_SameProcess_MissingZipConfirmsReceipt_Put408And429KeepTicket_Put403Retries_401AndClearPersistFailSafe()
+        {
+            string prevServer = AnalyticsConfig.ServerUrl;
+            string prevSecret = AnalyticsConfig.UploadSecret;
+            string prevAppId = AnalyticsConfig.AppId;
+            string prevBucket = AnalyticsConfig.ExpectedCosBucketAppId;
+            bool prevV2 = AnalyticsConfig.EnableDirectUploadV2;
+            string prevDomain = AnalyticsConfig.ArtifactUploadDomain;
+            string queueKey = "zgs_v2_astra_edges_" + Guid.NewGuid().ToString("N");
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var paths = new List<string>();
+            string zipPath = Path.Combine(_tempDir, "same_proc_edge_cases.zip");
+            byte[] zipBytes = Encoding.UTF8.GetBytes("PK\x05\x06-same-process-edge-cases");
+            File.WriteAllBytes(zipPath, zipBytes);
+            string sha = ComputeSha256Hex(zipBytes);
+            string md5 = ComputeMd5Base64(zipBytes);
+
+            string missingZipPath = Path.Combine(_tempDir, "deleted_after_commit.zip");
+            File.WriteAllBytes(missingZipPath, zipBytes);
+
+            const string subMissingZip = "55555555555555555555555555555501";
+            const string subPut408And429 = "55555555555555555555555555555502";
+            const string subPut403Queue = "55555555555555555555555555555503";
+            const string sub401Expired = "55555555555555555555555555555504";
+            const string subClearFail = "55555555555555555555555555555505";
+
+            string putPath408 = $"/staging/prod/feedback/TEST/{subPut408And429}/11111111111111111111111111111111.bin";
+            string putPath403a = $"/staging/prod/feedback/TEST/{subPut403Queue}/22222222222222222222222222222221.bin";
+            string putPath403b = $"/staging/prod/feedback/TEST/{subPut403Queue}/22222222222222222222222222222222.bin";
+            string putPath401 = $"/staging/prod/feedback/TEST/{sub401Expired}/33333333333333333333333333333333.bin";
+
+            // Case 1 (4 reqs): Queue item presign -> PUT -> commit disconnect; local ZIP deleted; next ProcessPendingUploads confirms via receipt!
+            // Case 2 (4 reqs): PUT 408 keeps activeCommitToken; PUT 429 keeps activeCommitToken.
+            // Case 3 (6 reqs): Queue item presign -> PUT 403 -> clears ticket & queue stays Retrying (NOT Failed!)
+            //                  -> next round outer receipt (not_found) -> fresh presign -> PUT -> commit 200!
+            // Case 4 (5 reqs): Same-process active token -> receipt not_found -> commit 401 commit_token_expired -> clears ticket -> presign -> PUT -> commit 200!
+            // Case 5 (2 reqs): Same-process active token -> receipt not_found -> commit 409 staging_object_missing -> persistItem returns false -> ticket restored, NO presign issued!
+            // Total = 4 + 4 + 6 + 5 + 2 = 21 requests.
+            Task server = Task.Run(() =>
+            {
+                for (int i = 0; i < 21; i++)
+                {
+                    var req = ReadSingleHttpRequest(listener);
+                    lock (paths) paths.Add(req.Method + " " + req.Path.Split('?')[0]);
+                    switch (i)
+                    {
+                        // Case 1: missing ZIP confirmed via receipt
+                        case 0:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"put_url\":\"http://127.0.0.1:{port}/staging/prod/feedback/TEST/{subMissingZip}/a.bin\",\"commit_token\":\"tok-missing-zip\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 1:
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                            break;
+                        case 2:
+                            req.Close();
+                            continue;
+                        case 3:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"ok\",\"lookup_state\":\"confirmed\",\"submission_id\":\"{subMissingZip}\",\"original_sha256\":\"{sha}\",\"receipt_id\":\"rcpt-missing-zip-ok\"}}");
+                            break;
+                        // Case 2a: PUT 408
+                        case 4:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"11111111111111111111111111111111\",\"put_url\":\"http://127.0.0.1:{port}{putPath408}\",\"commit_token\":\"tok-put-408\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 5:
+                            WriteHttpResponse(req.Stream, "408 Request Timeout", "<Error><Code>RequestTimeout</Code></Error>");
+                            break;
+                        // Case 2b: PUT 429
+                        case 6:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"11111111111111111111111111111112\",\"put_url\":\"http://127.0.0.1:{port}{putPath408}\",\"commit_token\":\"tok-put-429\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 7:
+                            WriteHttpResponse(req.Stream, "429 Too Many Requests", "<Error><Code>SlowDown</Code></Error>");
+                            break;
+                        // Case 3: Queue PUT 403 -> clears ticket & retries cleanly on next round
+                        case 8:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"22222222222222222222222222222221\",\"put_url\":\"http://127.0.0.1:{port}{putPath403a}\",\"commit_token\":\"tok-put-403-old\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 9:
+                            WriteHttpResponse(req.Stream, "403 Forbidden", "<Error><Code>AccessDenied</Code></Error>");
+                            break;
+                        case 10:
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"not_found\",\"lookup_state\":\"definitely_not_received\"}");
+                            break;
+                        case 11:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"22222222222222222222222222222222\",\"put_url\":\"http://127.0.0.1:{port}{putPath403b}\",\"commit_token\":\"tok-put-403-new\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 12:
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                            break;
+                        case 13:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"ok\",\"submission_id\":\"{subPut403Queue}\",\"original_sha256\":\"{sha}\",\"receipt_id\":\"rcpt-403-recovered\"}}");
+                            break;
+                        // Case 4: 401 commit_token_expired clears ticket & re-presigns cleanly
+                        case 14:
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"not_found\",\"lookup_state\":\"definitely_not_received\"}");
+                            break;
+                        case 15:
+                            WriteHttpResponse(req.Stream, "401 Unauthorized", "{\"detail\":\"commit_token_expired\"}");
+                            break;
+                        case 16:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"33333333333333333333333333333333\",\"put_url\":\"http://127.0.0.1:{port}{putPath401}\",\"commit_token\":\"tok-401-fresh\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 17:
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                            break;
+                        case 18:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"ok\",\"submission_id\":\"{sub401Expired}\",\"original_sha256\":\"{sha}\",\"receipt_id\":\"rcpt-401-fresh\"}}");
+                            break;
+                        // Case 5: ClearActiveTicket persist failure restores in-memory ticket & aborts before presign
+                        case 19:
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"not_found\",\"lookup_state\":\"definitely_not_received\"}");
+                            break;
+                        case 20:
+                            WriteHttpResponse(req.Stream, "409 Conflict", "{\"detail\":\"staging_object_missing\"}");
+                            break;
+                        default:
+                            WriteHttpResponse(req.Stream, "500 Internal Server Error", "{}");
+                            break;
+                    }
+                    req.Close();
+                }
+            });
+
+            try
+            {
+                SetQueueStaticField("_queueKeyOverride", queueKey);
+                SetQueueStaticField("_isProcessing", false);
+                SetQueueStaticField("_pendingUploads", null);
+                SetQueueStaticField("_tryUploadOverride", null);
+                SetQueueStaticField("_tryUploadDetailedOverride", null);
+                SetQueueStaticField("_persistQueueOverride", null);
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                FeedbackUploadQueue.Initialize();
+                SetQueueStaticField("_backgroundRunning", true);
+
+                AnalyticsConfig.ServerUrl = "http://127.0.0.1:" + port;
+                AnalyticsConfig.UploadSecret = "synthetic-v2-secret";
+                AnalyticsConfig.AppId = "TEST";
+                AnalyticsConfig.ExpectedCosBucketAppId = "zgs-uploads-1250000000";
+                AnalyticsConfig.EnableDirectUploadV2 = true;
+                AnalyticsConfig.ArtifactUploadDomain = "prod";
+                ArtifactUploadService._testPutTargetValidatorOverride = (_, _) => true;
+
+                // 1) Queue commit disconnect -> delete local ZIP -> next same-process ProcessPendingUploads STILL confirms via receipt!
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subMissingZip, missingZipPath, "TEST_1.0", "Tester"));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+                File.Delete(missingZipPath);
+                Assert.IsFalse(File.Exists(missingZipPath));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.AreEqual(0, FeedbackUploadQueue.PendingCount, "Missing local ZIP must still confirm via server receipt when activeCommitToken exists.");
+
+                // 2) PUT 408 and PUT 429 MUST preserve activeCommitToken (transient, never burn extra presign quota).
+                var item408 = new ArtifactUploadItem
+                {
+                    submissionId = subPut408And429, idempotencyKey = subPut408And429,
+                    category = ArtifactCategories.Feedback, project = "TEST", payloadPath = zipPath,
+                    version = "TEST_1.0", fileSize = zipBytes.Length, fileSha256 = sha, contentMd5Base64 = md5, contentType = "application/zip"
+                };
+                ArtifactUploadService.AttemptOutcome out408 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(item408, _ => true, r => out408 = r));
+                Assert.IsFalse(out408.Succeeded);
+                Assert.AreEqual(408, out408.HttpStatusCode);
+                Assert.AreEqual("tok-put-408", item408.activeCommitToken, "PUT 408 must preserve activeCommitToken.");
+
+                var item429 = new ArtifactUploadItem
+                {
+                    submissionId = subPut408And429, idempotencyKey = subPut408And429,
+                    category = ArtifactCategories.Feedback, project = "TEST", payloadPath = zipPath,
+                    version = "TEST_1.0", fileSize = zipBytes.Length, fileSha256 = sha, contentMd5Base64 = md5, contentType = "application/zip"
+                };
+                ArtifactUploadService.AttemptOutcome out429 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(item429, _ => true, r => out429 = r));
+                Assert.IsFalse(out429.Succeeded);
+                Assert.AreEqual(429, out429.HttpStatusCode);
+                Assert.AreEqual("tok-put-429", item429.activeCommitToken, "PUT 429 must preserve activeCommitToken.");
+
+                // 3) Queue PUT 403 clears activeCommitToken, marks Retrying (NOT Failed!), and re-presigns cleanly on next round.
+                string zip403 = Path.Combine(_tempDir, "put_403_retry.zip");
+                File.WriteAllBytes(zip403, zipBytes);
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subPut403Queue, zip403, "TEST_1.0", "Tester"));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+                var statusAfter403 = FeedbackUploadQueue.GetRecentSubmissions().First(s => s.SubmissionId == subPut403Queue);
+                Assert.AreEqual(FeedbackDeliveryState.Retrying, statusAfter403.State, "COS PUT 403 must remain Retrying so next round can re-presign.");
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.AreEqual(0, FeedbackUploadQueue.PendingCount, "Second round after PUT 403 must re-presign and succeed.");
+
+                // 4) Same-process 401 commit_token_expired clears ticket and re-presigns cleanly.
+                var item401 = new ArtifactUploadItem
+                {
+                    submissionId = sub401Expired, idempotencyKey = sub401Expired,
+                    category = ArtifactCategories.Feedback, project = "TEST", payloadPath = zipPath,
+                    version = "TEST_1.0", fileSize = zipBytes.Length, fileSha256 = sha, contentMd5Base64 = md5, contentType = "application/zip",
+                    activeAttemptId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", activeCommitToken = "tok-expired-401",
+                    activeBootSessionId = ArtifactUploadService.CurrentBootSessionId
+                };
+                ArtifactUploadService.AttemptOutcome out401 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(item401, _ => true, r => out401 = r));
+                Assert.IsTrue(out401.Succeeded, out401.Reason);
+                Assert.AreEqual("tok-401-fresh", item401.activeCommitToken);
+
+                // 5) Ticket clear persistence failure restores all 5 in-memory ticket fields, reports QueuePersistence
+                //    with HTTP 0 (never permanent Failed), and NEVER re-presigns!
+                var itemClearFail = new ArtifactUploadItem
+                {
+                    submissionId = subClearFail, idempotencyKey = subClearFail,
+                    category = ArtifactCategories.Feedback, project = "TEST", payloadPath = zipPath,
+                    version = "TEST_1.0", fileSize = zipBytes.Length, fileSha256 = sha, contentMd5Base64 = md5, contentType = "application/zip",
+                    activeAttemptId = "cccccccccccccccccccccccccccccccc", activeCommitToken = "tok-clear-persist-fail",
+                    activeBootSessionId = ArtifactUploadService.CurrentBootSessionId,
+                    activeCommitExpiresAtUtc = 4102444800L, activePutExpiresAtUtc = 4102441200L
+                };
+                ArtifactUploadService.AttemptOutcome outClearFail = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(itemClearFail, _ => false, r => outClearFail = r));
+                Assert.IsFalse(outClearFail.Succeeded);
+                Assert.AreEqual(FeedbackFailureCodes.QueuePersistence, outClearFail.FailureCode);
+                Assert.AreEqual(0, outClearFail.HttpStatusCode, "Clear-ticket persistence failure must report HTTP 0 so queue stays NeedsAction.");
+                Assert.AreEqual("ticket_clear_persist_failed", outClearFail.Reason);
+                Assert.AreEqual("tok-clear-persist-fail", itemClearFail.activeCommitToken, "Failed clear persistence must restore in-memory commit token.");
+                Assert.AreEqual("cccccccccccccccccccccccccccccccc", itemClearFail.activeAttemptId);
+                Assert.AreEqual(ArtifactUploadService.CurrentBootSessionId, itemClearFail.activeBootSessionId);
+                Assert.AreEqual(4102444800L, itemClearFail.activeCommitExpiresAtUtc);
+                Assert.AreEqual(4102441200L, itemClearFail.activePutExpiresAtUtc);
+
+                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 21 requests.");
+                Assert.AreEqual(21, paths.Count);
+                Assert.AreEqual("GET /upload/v2/receipt", paths[10]);
+                Assert.AreEqual("POST /upload/v2/presign", paths[11]);
+                Assert.AreEqual("PUT " + putPath403b, paths[12]);
+                Assert.AreEqual("POST /upload/v2/commit", paths[13]);
+            }
+            finally
+            {
+                ArtifactUploadService._testPutTargetValidatorOverride = null;
+                listener.Stop();
+                try { server.Wait(1000); } catch { }
+                FeedbackUploadQueue.ClearQueue();
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                SetQueueStaticField("_queueKeyOverride", null);
+                SetQueueStaticField("_backgroundRunning", false);
+                SetQueueStaticField("_pendingUploads", null);
+                AnalyticsConfig.ServerUrl = prevServer;
+                AnalyticsConfig.UploadSecret = prevSecret;
+                AnalyticsConfig.AppId = prevAppId;
+                AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
+                AnalyticsConfig.EnableDirectUploadV2 = prevV2;
+                AnalyticsConfig.ArtifactUploadDomain = prevDomain;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ArtifactUploadV2_IndeterminateReceiptPlusMissingZipStaysRecoverable_AndPut425AndPermanent400And403EventMatchPolicy()
+        {
+            string prevServer = AnalyticsConfig.ServerUrl;
+            string prevSecret = AnalyticsConfig.UploadSecret;
+            string prevAppId = AnalyticsConfig.AppId;
+            string prevBucket = AnalyticsConfig.ExpectedCosBucketAppId;
+            bool prevV2 = AnalyticsConfig.EnableDirectUploadV2;
+            string prevDomain = AnalyticsConfig.ArtifactUploadDomain;
+            string queueKey = "zgs_v2_indeterminate_missing_" + Guid.NewGuid().ToString("N");
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            byte[] zipBytes = Encoding.UTF8.GetBytes("PK\x05\x06-indeterminate-missing-zip-recovery");
+            string sha = ComputeSha256Hex(zipBytes);
+            string md5 = ComputeMd5Base64(zipBytes);
+            const string subIndet = "66666666666666666666666666666601";
+            const string sub425 = "66666666666666666666666666666602";
+            const string sub400 = "66666666666666666666666666666603";
+            const string sub403Evt = "66666666666666666666666666666604";
+            const string subF102ThenIndet = "66666666666666666666666666666605";
+
+            // Case A (6 reqs): presign -> PUT -> commit disconnect -> ZIP deleted -> next round receipt 503 (Indeterminate)
+            //                  -> commit 401 expired -> clears ticket -> missing ZIP MUST NOT mark Failed (stays NeedsAction!)
+            //                  -> next round outer receipt returns confirmed -> PendingCount == 0!
+            // Case B (2 reqs): PUT 425 keeps activeCommitToken.
+            // Case C (2 reqs): Queue PUT 400 clears activeCommitToken and marks permanent Failed.
+            // Case D (2 reqs): Queue PUT 403 emits QueuedSubmissionFailed with Retryable == true (matches Retrying state!).
+            // Case E (6 reqs): Combined two-round fault: Round 1 presign -> PUT -> commit 401 with F102 clear persist fail
+            //                  (uncertainDelivery remains false!) -> ZIP deleted -> Round 2 receipt 503 (Indeterminate)
+            //                  -> commit 401 clear succeeds -> missing ZIP MUST stay NeedsAction (NOT Failed!) -> Round 3 receipt confirms!
+            // Total = 6 + 2 + 2 + 2 + 6 = 18 requests.
+            Task server = Task.Run(() =>
+            {
+                for (int i = 0; i < 18; i++)
+                {
+                    var req = ReadSingleHttpRequest(listener);
+                    switch (i)
+                    {
+                        case 0:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"put_url\":\"http://127.0.0.1:{port}/staging/prod/feedback/TEST/{subIndet}/a.bin\",\"commit_token\":\"tok-indet-1\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 1:
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                            break;
+                        case 2:
+                            req.Close();
+                            continue;
+                        case 3:
+                            WriteHttpResponse(req.Stream, "503 Service Unavailable", "{\"detail\":\"receipt_temp_down\"}");
+                            break;
+                        case 4:
+                            WriteHttpResponse(req.Stream, "401 Unauthorized", "{\"detail\":\"commit_token_expired\"}");
+                            break;
+                        case 5:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"ok\",\"lookup_state\":\"confirmed\",\"submission_id\":\"{subIndet}\",\"original_sha256\":\"{sha}\",\"receipt_id\":\"rcpt-indet-late-confirmed\"}}");
+                            break;
+                        case 6:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",\"put_url\":\"http://127.0.0.1:{port}/staging/prod/feedback/TEST/{sub425}/b.bin\",\"commit_token\":\"tok-put-425\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 7:
+                            WriteHttpResponse(req.Stream, "425 Too Early", "<Error><Code>TooEarly</Code></Error>");
+                            break;
+                        case 8:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"put_url\":\"http://127.0.0.1:{port}/staging/prod/feedback/TEST/{sub400}/c.bin\",\"commit_token\":\"tok-put-400\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 9:
+                            WriteHttpResponse(req.Stream, "400 Bad Request", "<Error><Code>InvalidDigest</Code></Error>");
+                            break;
+                        case 10:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"put_url\":\"http://127.0.0.1:{port}/staging/prod/feedback/TEST/{sub403Evt}/d.bin\",\"commit_token\":\"tok-put-403-evt\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 11:
+                            WriteHttpResponse(req.Stream, "403 Forbidden", "<Error><Code>AccessDenied</Code></Error>");
+                            break;
+                        case 12:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5\",\"put_url\":\"http://127.0.0.1:{port}/staging/prod/feedback/TEST/{subF102ThenIndet}/e.bin\",\"commit_token\":\"tok-f102-indet\",\"put_expires_at\":4102444800,\"commit_expires_at\":4102444800}}");
+                            break;
+                        case 13:
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                            break;
+                        case 14:
+                            WriteHttpResponse(req.Stream, "401 Unauthorized", "{\"detail\":\"commit_token_expired\"}");
+                            break;
+                        case 15:
+                            WriteHttpResponse(req.Stream, "503 Service Unavailable", "{\"detail\":\"receipt_temp_down\"}");
+                            break;
+                        case 16:
+                            WriteHttpResponse(req.Stream, "401 Unauthorized", "{\"detail\":\"commit_token_expired\"}");
+                            break;
+                        case 17:
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"ok\",\"lookup_state\":\"confirmed\",\"submission_id\":\"{subF102ThenIndet}\",\"original_sha256\":\"{sha}\",\"receipt_id\":\"rcpt-f102-then-indet-ok\"}}");
+                            break;
+                    }
+                    req.Close();
+                }
+            });
+
+            var observedFailures = new List<FeedbackUploadFailure>();
+            Action<FeedbackUploadFailure> failureHandler = f => observedFailures.Add(f);
+            FeedbackUploadQueue.QueuedSubmissionFailed += failureHandler;
+
+            try
+            {
+                SetQueueStaticField("_queueKeyOverride", queueKey);
+                SetQueueStaticField("_isProcessing", false);
+                SetQueueStaticField("_pendingUploads", null);
+                SetQueueStaticField("_tryUploadOverride", null);
+                SetQueueStaticField("_tryUploadDetailedOverride", null);
+                SetQueueStaticField("_persistQueueOverride", null);
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                FeedbackUploadQueue.Initialize();
+                SetQueueStaticField("_backgroundRunning", true);
+
+                AnalyticsConfig.ServerUrl = "http://127.0.0.1:" + port;
+                AnalyticsConfig.UploadSecret = "synthetic-v2-secret";
+                AnalyticsConfig.AppId = "TEST";
+                AnalyticsConfig.ExpectedCosBucketAppId = "zgs-uploads-1250000000";
+                AnalyticsConfig.EnableDirectUploadV2 = true;
+                AnalyticsConfig.ArtifactUploadDomain = "prod";
+                ArtifactUploadService._testPutTargetValidatorOverride = (_, _) => true;
+
+                // Case A: receipt Indeterminate + commit 401 + missing ZIP MUST stay NeedsAction (NOT Failed) and later confirm via receipt!
+                string indetZip = Path.Combine(_tempDir, "indet_missing.zip");
+                File.WriteAllBytes(indetZip, zipBytes);
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subIndet, indetZip, "TEST_1.0", "Tester"));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                File.Delete(indetZip);
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                var indetStatus = FeedbackUploadQueue.GetRecentSubmissions().First(s => s.SubmissionId == subIndet);
+                Assert.AreEqual(FeedbackDeliveryState.NeedsAction, indetStatus.State, "Indeterminate receipt + missing ZIP must stay recoverable (NeedsAction), never permanent Failed.");
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.AreEqual(0, FeedbackUploadQueue.PendingCount, "Later confirmed receipt must still complete the submission.");
+
+                // Case B: PUT 425 keeps activeCommitToken.
+                string tmpZip = Path.Combine(_tempDir, "put_425.zip");
+                File.WriteAllBytes(tmpZip, zipBytes);
+                var item425 = new ArtifactUploadItem
+                {
+                    submissionId = sub425, idempotencyKey = sub425,
+                    category = ArtifactCategories.Feedback, project = "TEST", payloadPath = tmpZip,
+                    version = "TEST_1.0", fileSize = zipBytes.Length, fileSha256 = sha, contentMd5Base64 = md5, contentType = "application/zip"
+                };
+                ArtifactUploadService.AttemptOutcome out425 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(item425, _ => true, r => out425 = r));
+                Assert.AreEqual(425, out425.HttpStatusCode);
+                Assert.AreEqual("tok-put-425", item425.activeCommitToken, "PUT 425 must preserve activeCommitToken.");
+
+                // Case C: Queue PUT 400 clears ticket and transitions to permanent Failed.
+                string zip400 = Path.Combine(_tempDir, "put_400.zip");
+                File.WriteAllBytes(zip400, zipBytes);
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(sub400, zip400, "TEST_1.0", "Tester"));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                var status400 = FeedbackUploadQueue.GetRecentSubmissions().First(s => s.SubmissionId == sub400);
+                Assert.AreEqual(FeedbackDeliveryState.Failed, status400.State, "Permanent COS PUT 400 must remain Failed.");
+                FeedbackUploadQueue.ClearQueue();
+
+                // Case D: Queue PUT 403 emits QueuedSubmissionFailed with Retryable == true matching queue Retrying state.
+                string zip403Evt = Path.Combine(_tempDir, "put_403_evt.zip");
+                File.WriteAllBytes(zip403Evt, zipBytes);
+                observedFailures.Clear();
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(sub403Evt, zip403Evt, "TEST_1.0", "Tester"));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                var failure403 = observedFailures.Last(f => f.SubmissionId == sub403Evt);
+                Assert.IsTrue(failure403.Retryable, "PUT 403 failure notification must report Retryable=true matching Retrying queue state.");
+                var status403Evt = FeedbackUploadQueue.GetRecentSubmissions().First(s => s.SubmissionId == sub403Evt);
+                Assert.AreEqual(FeedbackDeliveryState.Retrying, status403Evt.State);
+                FeedbackUploadQueue.ClearQueue();
+
+                // Case E: Combined two-round fault: Round 1 fails clear persistence (F102 -> uncertainDelivery stays false),
+                //         then ZIP disappears, Round 2 hits Indeterminate receipt + 401 -> MUST stay NeedsAction (NOT Failed!),
+                //         and Round 3 confirms via receipt!
+                string zipF102 = Path.Combine(_tempDir, "f102_then_indet.zip");
+                File.WriteAllBytes(zipF102, zipBytes);
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subF102ThenIndet, zipF102, "TEST_1.0", "Tester"));
+                int persistCalls = 0;
+                // Persist calls during Round 1: (1) pre-attempt checkpoint -> ok, (2) pre-PUT ticket persist -> ok,
+                // (3) post-commit-401 clear ticket -> FAIL!, (4) PersistFailedAttempt -> ok.
+                SetQueueStaticField("_persistQueueOverride", (Func<string, bool>)(_ => (++persistCalls) != 3));
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                SetQueueStaticField("_persistQueueOverride", null);
+                var statusAfterF102 = FeedbackUploadQueue.GetRecentSubmissions().First(s => s.SubmissionId == subF102ThenIndet);
+                Assert.AreEqual(FeedbackDeliveryState.NeedsAction, statusAfterF102.State, "Round 1 F102 clear failure must stay NeedsAction.");
+
+                File.Delete(zipF102);
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                var statusAfterIndet = FeedbackUploadQueue.GetRecentSubmissions().First(s => s.SubmissionId == subF102ThenIndet);
+                Assert.AreEqual(FeedbackDeliveryState.NeedsAction, statusAfterIndet.State, "Round 2 Indeterminate receipt + missing ZIP after F102 must stay NeedsAction, never permanent Failed.");
+
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.AreEqual(0, FeedbackUploadQueue.PendingCount, "Round 3 confirmed receipt must complete the submission.");
+
+                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 18 requests.");
+            }
+            finally
+            {
+                SetQueueStaticField("_persistQueueOverride", null);
+                FeedbackUploadQueue.QueuedSubmissionFailed -= failureHandler;
+                ArtifactUploadService._testPutTargetValidatorOverride = null;
+                listener.Stop();
+                try { server.Wait(1000); } catch { }
+                FeedbackUploadQueue.ClearQueue();
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                SetQueueStaticField("_queueKeyOverride", null);
+                SetQueueStaticField("_backgroundRunning", false);
+                SetQueueStaticField("_pendingUploads", null);
+                AnalyticsConfig.ServerUrl = prevServer;
+                AnalyticsConfig.UploadSecret = prevSecret;
+                AnalyticsConfig.AppId = prevAppId;
+                AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
+                AnalyticsConfig.EnableDirectUploadV2 = prevV2;
+                AnalyticsConfig.ArtifactUploadDomain = prevDomain;
+            }
+        }
+
         private sealed class SyntheticHttpRequest
         {
             public TcpClient Client;

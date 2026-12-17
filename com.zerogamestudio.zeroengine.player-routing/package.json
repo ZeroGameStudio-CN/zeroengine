@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.player-routing",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "displayName": "ZeroEngine Player Routing",
   "description": "Dual-entry (direct + edge) player service route selection, process-wide Unity hub, zero-GC network lifecycle observer, and unified HTTP failover executor.",
   "unity": "6000.6",

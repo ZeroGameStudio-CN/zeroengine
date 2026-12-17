@@ -236,5 +236,202 @@ namespace ZeroEngine.PlayerRouting.Tests.Editor
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             }
         }
+
+        [Serializable]
+        private sealed class LeaderboardTrustFullProbe
+        {
+            public bool enabled;
+            public bool collectEvidence;
+            public string endpoint;
+            public string directOrigin;
+            public string edgeOrigin;
+            public string boardPrefix;
+            public string inputBoardPrefix;
+            public string[] legacyReadBoards;
+            public BoardMappingEntry[] boardMappings;
+            public TestProfileFullProbe pobtest;
+        }
+
+        [Serializable]
+        private sealed class BoardMappingEntry
+        {
+            public string legacy;
+            public string trusted;
+        }
+
+        [Serializable]
+        private sealed class TestProfileFullProbe
+        {
+            public bool enabled;
+            public bool collectEvidence;
+            public string boardPrefix;
+            public string inputBoardPrefix;
+            public BoardMappingEntry[] boardMappings;
+        }
+
+        [Test]
+        public void SetupService_PreservesLegacyReadBoardsAndCustomFieldsOnReRun_AndFailsClosedOnMalformedJson()
+        {
+            Assert.That(PlayerServicesDescriptor.TryParseJson(SampleNovaQuestDescriptorJson(), out var desc, out _), Is.True);
+            string tempRoot = "Assets/__Wave3LegacyBoardsTest_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            string tempResources = tempRoot + "/Resources";
+
+            try
+            {
+                Directory.CreateDirectory(Path.GetFullPath(tempResources));
+                var legacyBoards = new List<string>(46);
+                for (int i = 0; i < 46; i++)
+                    legacyBoards.Add($"LegacyBoard_{i:D2}");
+
+                string legacyListJson = string.Join(",\n    ", legacyBoards.ConvertAll(b => $"\"{b}\""));
+                string initialLbJson = "{\n"
+                    + "  \"enabled\": true,\n"
+                    + "  \"collectEvidence\": true,\n"
+                    + "  \"endpoint\": \"https://old.zerogamestudio.com/api/old-lb\",\n"
+                    + "  \"directOrigin\": \"https://game-direct.zerogamestudio.com\",\n"
+                    + "  \"edgeOrigin\": \"https://game-edge.zerogamestudio.com\",\n"
+                    + "  \"boardPrefix\": \"OLD_Prefix_\",\n"
+                    + "  \"inputBoardPrefix\": \"OLD_Input_\",\n"
+                    + "  \"boardMappings\": [\n"
+                    + "    { \"legacy\": \"SpeedRun\", \"trusted\": \"NOVA_Trusted_v1_SpeedRun\" }\n"
+                    + "  ],\n"
+                    + "  \"pobtest\": {\n"
+                    + "    \"enabled\": true,\n"
+                    + "    \"collectEvidence\": true,\n"
+                    + "    \"boardPrefix\": \"OLD_Canary_\",\n"
+                    + "    \"inputBoardPrefix\": \"OLD_CanaryInput_\",\n"
+                    + "    \"boardMappings\": [\n"
+                    + "      { \"legacy\": \"TestRun\", \"trusted\": \"NOVA_TrustedCanary_v1_TestRun\" }\n"
+                    + "    ]\n"
+                    + "  },\n"
+                    + "  \"customNumericSetting\": 42,\n"
+                    + "  \"legacyReadBoards\": [\n"
+                    + "    " + legacyListJson + "\n"
+                    + "  ]\n"
+                    + "}\n";
+
+                string lbAssetPath = tempResources + "/LeaderboardTrust.json";
+                File.WriteAllText(Path.GetFullPath(lbAssetPath), initialLbJson);
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+
+                // 1. Re-run Setup with ClearLegacyOriginsOnSync = true -> updates managed fields,
+                //    clears legacy origins, and preserves ALL 46 legacyReadBoards + boardMappings + custom fields!
+                var opts = new PlayerServicesSetupOptions
+                {
+                    ResourcesRootFolder = tempResources,
+                    SaveProjectDescriptor = false,
+                    ClearLegacyOriginsOnSync = true,
+                    PreferExactTargetFolder = true,
+                    ValidationBuildTarget = BuildTarget.StandaloneWindows64,
+                };
+                var first = PlayerServicesSetupService.ApplyDescriptor(desc, opts);
+                Assert.That(string.IsNullOrEmpty(first.Error), Is.True, first.Error);
+
+                string afterFirst = File.ReadAllText(Path.GetFullPath(lbAssetPath));
+                var parsed = JsonUtility.FromJson<LeaderboardTrustFullProbe>(afterFirst);
+                Assert.That(parsed, Is.Not.Null);
+                Assert.That(parsed.endpoint, Is.EqualTo("https://zerogamestudio.com/api/nova-quest-leaderboards"));
+                Assert.That(parsed.boardPrefix, Is.EqualTo("NOVA_Trusted_v1_"));
+                Assert.That(parsed.collectEvidence, Is.False);
+                Assert.That(string.IsNullOrEmpty(parsed.directOrigin), Is.True, "Legacy directOrigin should be cleared.");
+                Assert.That(string.IsNullOrEmpty(parsed.edgeOrigin), Is.True, "Legacy edgeOrigin should be cleared.");
+                Assert.That(parsed.legacyReadBoards, Is.EqualTo(legacyBoards.ToArray()));
+                Assert.That(parsed.boardMappings, Has.Length.EqualTo(1));
+                Assert.That(parsed.boardMappings[0].legacy, Is.EqualTo("SpeedRun"));
+                Assert.That(parsed.pobtest, Is.Not.Null);
+                Assert.That(parsed.pobtest.boardPrefix, Is.EqualTo("NOVA_TrustedCanary_v1_"));
+                Assert.That(parsed.pobtest.boardMappings, Has.Length.EqualTo(1));
+                Assert.That(parsed.pobtest.boardMappings[0].trusted, Is.EqualTo("NOVA_TrustedCanary_v1_TestRun"));
+                StringAssert.Contains("\"customNumericSetting\": 42", afterFirst);
+
+                // 2. Second run is byte-for-byte idempotent.
+                var second = PlayerServicesSetupService.ApplyDescriptor(desc, opts);
+                Assert.That(string.IsNullOrEmpty(second.Error), Is.True, second.Error);
+                Assert.That(File.ReadAllText(Path.GetFullPath(lbAssetPath)), Is.EqualTo(afterFirst));
+
+                // 3. ClearLegacyOriginsOnSync = false preserves existing legacy origins.
+                Assert.That(PlayerServicesSetupService.TryMergeLeaderboardTrustJson(
+                    initialLbJson, desc.leaderboards, clearLegacyOrigins: false, out string keptJson, out string keepErr), Is.True, keepErr);
+                var keptParsed = JsonUtility.FromJson<LeaderboardTrustFullProbe>(keptJson);
+                Assert.That(keptParsed.directOrigin, Is.EqualTo("https://game-direct.zerogamestudio.com"));
+                Assert.That(keptParsed.edgeOrigin, Is.EqualTo("https://game-edge.zerogamestudio.com"));
+                Assert.That(keptParsed.legacyReadBoards, Has.Length.EqualTo(46));
+
+                // 4. Malformed, empty/whitespace, invalid unicode escapes, lone surrogates, duplicate keys,
+                //    and wrong-type pobtest ALL fail closed BEFORE mutating Routing, Analytics, or LeaderboardTrust.json!
+                string routingFullPath = Path.GetFullPath(tempResources + "/ZeroEnginePlayerRoutingConfig.asset");
+                string analyticsFullPath = Path.GetFullPath(tempResources + "/ZGSAnalyticsConfig.asset");
+                string routingBeforeFail = File.ReadAllText(routingFullPath);
+                string analyticsBeforeFail = File.Exists(analyticsFullPath) ? File.ReadAllText(analyticsFullPath) : null;
+
+                // Modify descriptor so we can prove other assets are NOT mutated on LeaderboardTrust.json failure
+                Assert.That(PlayerServicesDescriptor.TryParseJson(
+                    SampleNovaQuestDescriptorJson().Replace("\"production\"", "\"staging\""), out var stagingDesc, out _), Is.True);
+
+                string[] invalidCases =
+                {
+                    "{ \"enabled\": true, \"legacyReadBoards\": [",
+                    "",
+                    "   \r\n\t  ",
+                    "{\"enabled\":true,\"s\":\"\\u 041\"}",
+                    "{\"enabled\":true,\"s\":\"\\uD800\"}",
+                    "{\"enabled\":true,\"s\":\"\\uDC00\"}",
+                    "{\"enabled\":true,\"s\":\"" + "\uD800" + "\"}",
+                    "{\"enabled\":true,\"s\":\"" + "\uDC00" + "\"}",
+                    "{\"enabled\":true,\"legacyReadBoards\":[\"A\"],\"legacyReadBoards\":[\"B\"]}",
+                    "{\"enabled\":true,\"pobtest\":[\"wrong_type\"]}",
+                    "{\"enabled\":true,\"pobtest\":null}",
+                };
+
+                foreach (string badJson in invalidCases)
+                {
+                    // Raw lone surrogates cannot be written directly via strict UTF-8 to disk; verify TryMergeLeaderboardTrustJson directly for those.
+                    if (badJson.IndexOf('\uD800') >= 0 || badJson.IndexOf('\uDC00') >= 0)
+                    {
+                        Assert.That(PlayerServicesSetupService.TryMergeLeaderboardTrustJson(
+                            badJson, stagingDesc.leaderboards, clearLegacyOrigins: true, out _, out string rawSurrErr), Is.False, rawSurrErr);
+                        continue;
+                    }
+                    File.WriteAllText(Path.GetFullPath(lbAssetPath), badJson);
+                    var failed = PlayerServicesSetupService.ApplyDescriptor(stagingDesc, opts);
+                    Assert.That(string.IsNullOrEmpty(failed.Error), Is.False, $"Expected fail-closed for input: {badJson}");
+                    Assert.That(failed.WrittenPaths, Is.Empty, $"No assets should be written on failure for input: {badJson}");
+                    Assert.That(File.ReadAllText(Path.GetFullPath(lbAssetPath)), Is.EqualTo(badJson), $"File must remain untouched for input: {badJson}");
+                    Assert.That(File.ReadAllText(routingFullPath), Is.EqualTo(routingBeforeFail), $"Routing asset must not change on failure for input: {badJson}");
+                    if (analyticsBeforeFail != null)
+                        Assert.That(File.ReadAllText(analyticsFullPath), Is.EqualTo(analyticsBeforeFail), $"Analytics asset must not change on failure for input: {badJson}");
+                }
+
+                // Invalid UTF-8 bytes on disk (both WITHOUT BOM and WITH UTF-8 BOM!) MUST fail closed
+                // without silent replacement characters or mutating any assets!
+                byte[][] invalidUtf8Samples =
+                {
+                    new byte[] { (byte)'{', (byte)'"', (byte)'s', (byte)'"', (byte)':', (byte)'"', 0xFF, 0xFE, (byte)'"', (byte)'}' },
+                    new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{', (byte)'"', (byte)'s', (byte)'"', (byte)':', (byte)'"', 0xFF, 0xFE, (byte)'"', (byte)'}' },
+                };
+                foreach (byte[] badBytes in invalidUtf8Samples)
+                {
+                    File.WriteAllBytes(Path.GetFullPath(lbAssetPath), badBytes);
+                    var failedUtf8 = PlayerServicesSetupService.ApplyDescriptor(stagingDesc, opts);
+                    Assert.That(string.IsNullOrEmpty(failedUtf8.Error), Is.False, "Invalid UTF-8 bytes (with or without BOM) must fail closed.");
+                    Assert.That(failedUtf8.WrittenPaths, Is.Empty);
+                    CollectionAssert.AreEqual(badBytes, File.ReadAllBytes(Path.GetFullPath(lbAssetPath)));
+                    Assert.That(File.ReadAllText(routingFullPath), Is.EqualTo(routingBeforeFail));
+                    if (analyticsBeforeFail != null)
+                        Assert.That(File.ReadAllText(analyticsFullPath), Is.EqualTo(analyticsBeforeFail));
+                }
+
+                // Valid UTF-16 surrogate pair (e.g. \uD83D\uDE80 rocket emoji) round-trips cleanly!
+                Assert.That(PlayerServicesSetupService.TryMergeLeaderboardTrustJson(
+                    "{\"enabled\":true,\"tag\":\"\\uD83D\\uDE80\"}", desc.leaderboards, clearLegacyOrigins: true, out string emojiMerged, out string emojiErr), Is.True, emojiErr);
+                StringAssert.Contains("\uD83D\uDE80", emojiMerged);
+            }
+            finally
+            {
+                if (AssetDatabase.IsValidFolder(tempRoot))
+                    AssetDatabase.DeleteAsset(tempRoot);
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            }
+        }
     }
 }

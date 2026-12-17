@@ -172,7 +172,8 @@ namespace ZGS.Analytics
             string requestId = null,
             int attempt = 0,
             UnityWebRequest.Result? transportResult = null,
-            int curlErrorCode = 0)
+            int curlErrorCode = 0,
+            bool? retryableOverride = null)
         {
             var failure = new FeedbackUploadFailure(
                 submissionId,
@@ -180,7 +181,8 @@ namespace ZGS.Analytics
                 httpStatusCode,
                 requestId,
                 reason,
-                attempt);
+                attempt,
+                retryableOverride);
             // Always available in release Players; never log URLs, credentials, paths, bodies or player input.
             var diagnostics = FeedbackFailureCodes.FailureEnvironment(transportResult, curlErrorCode);
             Debug.LogWarning($"[FeedbackUpload] failed code={failure.FailureCode} retryable={failure.Retryable} submission={FeedbackFailureCodes.SafeDiagnosticId(submissionId)} http={failure.HttpStatusCode} request={failure.RequestId} reason={failure.Reason} attempt={failure.Attempt} diagnostic_schema={diagnostics["diagnostic_schema"]} observed_utc={diagnostics["observed_utc"]} transport_result={diagnostics["transport_result"]} curl_error={diagnostics["curl_error"]} unity_version={diagnostics["unity_version"]} app_version={diagnostics["app_version"]} platform={diagnostics["platform"]} os_version={diagnostics["os_version"]}");
