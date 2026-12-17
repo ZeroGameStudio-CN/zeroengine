@@ -274,5 +274,5 @@ Focused verification: `ZeroEngine.Render.Tests.Editor.DynamicBatchingTests`.
 
 - `SharedParticleBurstPool`: consolidates eligible one-shot world-space `ParticleSystem` prefabs into shared emitter instances via `ParticleSystem.Emit(EmitParams, int)`, preserving world-space position/rotation/scale, color, start size, burst schedules, and `SubSystemRegistration` cleanup without per-shot GameObject pool churn or extra draw calls.
 
-Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTests`.
+Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTests`, `ZeroEngine.Render.Tests.Runtime.SharedParticleBurstPoolPlayModeTests`.
 

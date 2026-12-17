@@ -640,8 +640,10 @@ namespace ZeroEngine.Render
             clonedGo.name = $"Clone_{prefab.name}";
             clonedGo.SetActive(false);
 
-            // Synchronously strip MonoBehaviours while the cloned hierarchy is still inactive so
-            // per-instance pool-return/time scripts never run Awake/OnEnable when hostRoot activates.
+            // Disable MonoBehaviours while the cloned hierarchy is still inactive so per-instance
+            // pool-return/time scripts never run OnEnable/Start/Update when hostRoot activates.
+            // Use deferred Destroy in PlayMode so TryEmit stays legal inside physics trigger/contact
+            // and animation event callbacks where Unity forbids DestroyImmediate on components.
             scratchBehaviours.Clear();
             clonedGo.GetComponentsInChildren(true, scratchBehaviours);
             for (int i = scratchBehaviours.Count - 1; i >= 0; i--)
@@ -649,7 +651,10 @@ namespace ZeroEngine.Render
                 var mb = scratchBehaviours[i];
                 if (!mb) continue;
                 mb.enabled = false;
-                UnityEngine.Object.DestroyImmediate(mb);
+                if (Application.isPlaying)
+                    UnityEngine.Object.Destroy(mb);
+                else
+                    UnityEngine.Object.DestroyImmediate(mb);
             }
             scratchBehaviours.Clear();
 
