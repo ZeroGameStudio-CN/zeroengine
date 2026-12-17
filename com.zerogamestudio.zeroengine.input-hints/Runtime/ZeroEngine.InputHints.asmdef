@@ -5,6 +5,7 @@
     "Unity.InputSystem",
     "UnityEngine.UI",
     "Unity.TextMeshPro",
+    "ZeroEngine.Core",
     "ZeroEngine.Input"
   ],
   "autoReferenced": true

@@ -23,7 +23,14 @@ namespace ZeroEngine.InputHints
         public Sprite Fallback { get; set; }
         public string Part { get; set; }
         public int Alternative { get; set; }
+        /// <summary>Optional specific binding ID to display (resolving its single binding or owning modifier chord).</summary>
+        public Guid BindingId { get; set; }
+        public bool AutoHideEmptySlots { get; set; } = true;
         public Func<InputDevicePresentation, string> Variant { get; set; }
+        /// <summary>Optional custom glyph override (e.g. game-specific hand-drawn sprites), passed as existingGlyph to InputHintView.</summary>
+        public Func<InputHintBinding, InputDevicePresentation, Sprite> CustomGlyph { get; set; }
+        /// <summary>Optional callback invoked after each slot is painted (slotIndex, image, binding, hasBinding).</summary>
+        public Action<int, Image, InputHintBinding, bool> SlotRendered { get; set; }
 
         public InputHintPresenter(InputBindingService bindings, InputDevicePresentationTracker devices,
             Guid actionId, Func<InputDeviceFamily, string> groupFor, IReadOnlyList<Image> slots,
@@ -44,13 +51,39 @@ namespace ZeroEngine.InputHints
 
         private void OnPresentationChanged(InputDevicePresentation _) => Refresh();
 
+        /// <summary>Resolves a binding path against the layout-matched device from the tracker (e.g. Keyboard even while Mouse is active).</summary>
+        public static bool TryResolveBinding(string effectivePath, InputDevicePresentationTracker devices, out InputHintBinding binding)
+        {
+            if (!InputHintBinding.TryResolve(effectivePath, out binding))
+                return false;
+
+            if (devices == null)
+                return true;
+
+            string layout = binding.IsDevice("Keyboard") ? "Keyboard"
+                : binding.IsDevice("Gamepad") ? "Gamepad"
+                : binding.IsDevice("Mouse") ? "Mouse"
+                : binding.Layout;
+            var device = devices.ResolveDevice(layout);
+            if (device != null && InputHintBinding.TryResolve(effectivePath, out var localized, device))
+                binding = localized;
+            return true;
+        }
+
         public void Refresh()
         {
             if (disposed) return;
             var display = devices.Current;
             bool touch = display.Family == InputDeviceFamily.Touch;
             resolved.Clear();
-            if (!touch) bindings.ResolveHint(actionId, groupFor(display.Family), resolved, Part, Alternative);
+            if (!touch)
+            {
+                string group = groupFor(display.Family);
+                if (BindingId != Guid.Empty)
+                    bindings.ResolveBindingGroup(actionId, BindingId, group, resolved);
+                else
+                    bindings.ResolveHint(actionId, group, resolved, Part, Alternative);
+            }
             string variant = Variant?.Invoke(display) ?? display.GlyphStyle switch
             {
                 GamepadGlyphStyle.PlayStation => "playstation",
@@ -63,13 +96,26 @@ namespace ZeroEngine.InputHints
             {
                 var image = slots[i];
                 if (!image) continue;
+                InputHintBinding hint = default;
+                bool hasBinding = false;
                 if (touch)
+                {
                     InputHintView.SetSprite(image, i == 0 ? TouchIcon : null);
-                else if (i < resolved.Count && InputHintBinding.TryResolve(resolved[i].effectivePath, out var hint, devices.Device))
-                    InputHintView.SetBinding(image, hint, Style, variant, empty: Fallback);
+                }
+                else if (i < resolved.Count && TryResolveBinding(resolved[i].effectivePath, devices, out hint))
+                {
+                    hasBinding = true;
+                    Sprite custom = CustomGlyph?.Invoke(hint, display);
+                    InputHintView.SetBinding(image, hint, Style, variant, existingGlyph: custom, empty: Fallback);
+                }
                 else
+                {
                     InputHintView.SetSprite(image, i == 0 ? Fallback : null);
-                InputHintView.SetVisible(image, image.sprite != null);
+                }
+
+                if (AutoHideEmptySlots)
+                    InputHintView.SetVisible(image, image.sprite != null);
+                SlotRendered?.Invoke(i, image, hint, hasBinding);
             }
         }
 
@@ -79,6 +125,8 @@ namespace ZeroEngine.InputHints
             disposed = true;
             bindings.Changed -= Refresh;
             devices.Changed -= OnPresentationChanged;
+            SlotRendered = null;
+            CustomGlyph = null;
         }
     }
 }

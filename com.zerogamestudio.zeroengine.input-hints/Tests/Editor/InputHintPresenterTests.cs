@@ -1,9 +1,15 @@
+using System;
+using System.Collections.Generic;
 using NUnit.Framework;
+using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
+using ZeroEngine.Core;
 using ZeroEngine.InputSystem;
 using NativeInput = UnityEngine.InputSystem.InputSystem;
+using Object = UnityEngine.Object;
 
 namespace ZeroEngine.InputHints.Tests
 {
@@ -78,6 +84,144 @@ namespace ZeroEngine.InputHints.Tests
                 NativeInput.RemoveDevice(pad);
                 NativeInput.RemoveDevice(keyboard);
                 NativeInput.RemoveDevice(touch);
+            }
+        }
+
+        [Test]
+        public void CustomGlyphChordBindingAndMouseActiveKeyboardLookupWork()
+        {
+            var asset = ScriptableObject.CreateInstance<InputActionAsset>();
+            var map = asset.AddActionMap("Play");
+            var action = map.AddAction("Combo", InputActionType.Button);
+            action.AddCompositeBinding("OneModifier")
+                .With("Modifier", "<Keyboard>/leftShift", groups: "Keys")
+                .With("Binding", "<Keyboard>/e", groups: "Keys");
+            var slot0 = new GameObject("s0", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            var slot1 = new GameObject("s1", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            var tex = new Texture2D(4, 4);
+            var customSprite = Sprite.Create(tex, new Rect(0, 0, 4, 4), Vector2.one * 0.5f);
+            var keyboard = NativeInput.AddDevice<Keyboard>();
+            var mouse = NativeInput.AddDevice<Mouse>();
+            using var service = new InputBindingService(asset);
+            try
+            {
+                var tracker = new InputDevicePresentationTracker();
+                tracker.RecordIntent(keyboard);
+                tracker.RecordIntent(mouse); // Active device is Mouse, Keyboard must still resolve!
+                Assert.That(tracker.ResolveDevice("Keyboard"), Is.SameAs(keyboard));
+
+                int rendered = 0;
+                using var presenter = new InputHintPresenter(
+                    service, tracker, action.id, _ => "Keys", new[] { slot0, slot1 }, style: null)
+                {
+                    BindingId = action.bindings[1].id,
+                    CustomGlyph = (binding, _) => binding.IsDevice("Keyboard") ? customSprite : null,
+                    SlotRendered = (_, _, _, has) => { if (has) rendered++; }
+                };
+                presenter.Refresh();
+                Assert.That(slot0.sprite, Is.SameAs(customSprite));
+                Assert.That(slot1.sprite, Is.SameAs(customSprite));
+                Assert.That(rendered, Is.EqualTo(2));
+            }
+            finally
+            {
+                Object.DestroyImmediate(slot0.gameObject);
+                Object.DestroyImmediate(slot1.gameObject);
+                Object.DestroyImmediate(customSprite);
+                Object.DestroyImmediate(tex);
+                Object.DestroyImmediate(asset);
+                NativeInput.RemoveDevice(mouse);
+                NativeInput.RemoveDevice(keyboard);
+            }
+        }
+
+        private sealed class FakeFocusHost : MonoBehaviour, IFocusNavigationHost
+        {
+            public EventSystem Events;
+            public bool Active { get; set; } = true;
+            public bool NavigationVisible { get; set; } = true;
+            public int Revision { get; set; } = 1;
+            public int HoldCount { get; private set; }
+            public int RestoreCount { get; private set; }
+            public UnityEngine.Object EventSystemObject => Events;
+
+            public IDisposable HoldNavigation()
+            {
+                HoldCount++;
+                return new Lease(this);
+            }
+
+            public bool Restore()
+            {
+                RestoreCount++;
+                return true;
+            }
+
+            private sealed class Lease : IDisposable
+            {
+                private FakeFocusHost host;
+                public Lease(FakeFocusHost host) => this.host = host;
+                public void Dispose()
+                {
+                    if (host) host.HoldCount--;
+                    host = null;
+                }
+            }
+        }
+
+        [Test]
+        public void DecoupledRebindRowControllerHoldsAndRestoresFocusHostWithoutSettings()
+        {
+            var root = new GameObject("Root", typeof(RectTransform));
+            var host = root.AddComponent<FakeFocusHost>();
+            var ev = new GameObject("Events", typeof(EventSystem)).GetComponent<EventSystem>();
+            host.Events = ev;
+            var btnGo = new GameObject("RebindBtn", typeof(RectTransform), typeof(Button));
+            btnGo.transform.SetParent(root.transform, false);
+            var button = btnGo.GetComponent<Button>();
+            var labelGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+            labelGo.transform.SetParent(btnGo.transform, false);
+            var label = labelGo.GetComponent<TextMeshProUGUI>();
+            var asset = ScriptableObject.CreateInstance<InputActionAsset>();
+            var action = asset.AddActionMap("Play").AddAction("Jump", InputActionType.Button, "<Keyboard>/q");
+            using var service = new InputBindingService(asset);
+            try
+            {
+                var controller = InputRebindRowController.BindButton(
+                    button, service, action.id, action.bindings[0].id, tmpLabel: label);
+                action.Enable();
+                int cancelled = 0;
+                controller.Result += r => { if (r.Status == InputRebindStatus.Cancelled) cancelled++; };
+                Assert.That(label.text, Is.Not.Empty);
+
+                controller.Begin();
+                Assert.That(controller.Capturing, Is.True);
+                Assert.That(ev.sendNavigationEvents, Is.False);
+                Assert.That(host.HoldCount, Is.EqualTo(1));
+
+                controller.Cancel();
+                Assert.That(controller.Capturing, Is.False);
+                Assert.That(cancelled, Is.EqualTo(1));
+                Assert.That(ev.sendNavigationEvents, Is.True);
+                Assert.That(host.HoldCount, Is.EqualTo(0));
+                Assert.That(host.RestoreCount, Is.EqualTo(1));
+
+                // Unbind while parent host changed revision must not call Restore or fire Result.
+                controller.Begin();
+                host.Revision++;
+                controller.Unbind();
+                Assert.That(host.HoldCount, Is.EqualTo(0));
+                Assert.That(host.RestoreCount, Is.EqualTo(1));
+                Assert.That(cancelled, Is.EqualTo(1));
+                Assert.That(service.IsCapturing, Is.False);
+            }
+            finally
+            {
+                service.CancelCapture();
+                asset.Disable();
+                Object.DestroyImmediate(asset);
+                Object.DestroyImmediate(root);
+                Object.DestroyImmediate(ev.gameObject);
             }
         }
     }

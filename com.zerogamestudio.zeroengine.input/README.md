@@ -59,13 +59,16 @@ bindings.BeginCapture(actionId, bindingId, policy, showResult);
 输入管理包。
 
 ## 版本
-- **当前版本** 2.2.2
+- **当前版本** 2.3.0
 - **依赖** ZeroEngine.Core、Unity Input System、JSON Serialize
 
 ## 包含模块
 
 ### InputSystem
 - `InputManager` - 输入管理器
+- `PlayerInputSession` / `PlayerInputSchemeGuard` - 设备意图追踪、未绑定硬件切换、触控显式意图、防摇杆/鼠标/陀螺仪漂移与 0.5s 镜像手柄仲裁
+- `InputHintResolver` - 动作与组合修饰键（`ResolveBindingGroup`）绑定解析
+- `PointerParallaxFollow` - 指针视差跟随微组件（2.3.0）
 - 设备检测、重绑定、上下文切换
 
 导入原有覆盖时，可用 `TryLoadOverridesStrict(json, out invalidBinding)` 先检查缺失或重复的 GUID。

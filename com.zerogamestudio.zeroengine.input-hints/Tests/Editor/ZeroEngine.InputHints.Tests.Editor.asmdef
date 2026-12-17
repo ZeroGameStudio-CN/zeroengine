@@ -2,9 +2,11 @@
   "name": "ZeroEngine.InputHints.Tests.Editor",
   "rootNamespace": "ZeroEngine.InputHints.Tests",
   "references": [
+    "ZeroEngine.Core",
     "ZeroEngine.InputHints",
     "ZeroEngine.Input",
     "Unity.InputSystem",
+    "Unity.TextMeshPro",
     "UnityEngine.UI",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"

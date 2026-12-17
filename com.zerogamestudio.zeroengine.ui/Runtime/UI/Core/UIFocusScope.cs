@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using ZeroEngine.Core;
 
 namespace ZeroEngine.UI
 {
@@ -11,8 +13,51 @@ namespace ZeroEngine.UI
     /// A host using native uGUI movement only needs to forward manual scrolling and mode changes.
     /// </summary>
     [DisallowMultipleComponent]
-    public sealed class UIFocusScope : MonoBehaviour
+    public sealed class UIFocusScope : MonoBehaviour, IFocusNavigationHost
     {
+        private sealed class PointerState
+        {
+            public bool IsPointer;
+        }
+
+        private static readonly List<UIFocusScope> ActiveScopes = new();
+        private static readonly ConditionalWeakTable<EventSystem, PointerState>.CreateValueCallback CreatePointerState =
+            static _ => new PointerState();
+        private static ConditionalWeakTable<EventSystem, PointerState> PointerStates = new();
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState()
+        {
+            ActiveScopes.Clear();
+            PointerStates = new ConditionalWeakTable<EventSystem, PointerState>();
+        }
+
+        /// <summary>Synchronizes pointer mode across all active focus scopes sharing the given EventSystem.</summary>
+        public static void SetPointerMode(EventSystem eventSystem, bool isPointer)
+        {
+            if (eventSystem)
+                PointerStates.GetValue(eventSystem, CreatePointerState).IsPointer = isPointer;
+
+            for (int i = ActiveScopes.Count - 1; i >= 0; --i)
+            {
+                var scope = ActiveScopes[i];
+                if (!scope)
+                {
+                    ActiveScopes.RemoveAt(i);
+                    continue;
+                }
+                if (!eventSystem || scope.Events == eventSystem)
+                    scope.UsePointer(isPointer);
+            }
+        }
+
+        /// <summary>Returns the last synchronized pointer mode for the given EventSystem (default false).</summary>
+        public static bool GetPointerMode(EventSystem eventSystem)
+        {
+            var es = eventSystem ? eventSystem : EventSystem.current;
+            return es && PointerStates.TryGetValue(es, out var state) && state.IsPointer;
+        }
+
         [SerializeField] private EventSystem eventSystem;
         [SerializeField] private bool wrapAround;
         private DirectionalFocusNavigation navigation;
@@ -27,6 +72,7 @@ namespace ZeroEngine.UI
         private float deadline;
 
         public EventSystem Events => eventSystem ? eventSystem : EventSystem.current;
+        UnityEngine.Object IFocusNavigationHost.EventSystemObject => Events;
         public bool NavigationHeld => holds > 0;
         public bool Active => isActiveAndEnabled && !paused && holds == 0;
         public bool NavigationVisible => Active && !pointer;
@@ -34,14 +80,20 @@ namespace ZeroEngine.UI
         public int Revision => revision;
         public Predicate<Selectable> Include { get; set; }
         public Func<Selectable, MoveDirection, Selectable> Preferred { get; set; }
+        /// <summary>Optional priority scroll target (e.g. an external floating tooltip canvas) evaluated before panel scan.</summary>
+        public Func<Transform, ScrollRect> ScrollTargetResolver { get; set; }
+        /// <summary>Optional fallback scroll target (e.g. a dedicated details pane) used when selection is not in a scroll view.</summary>
+        public Func<Transform, ScrollRect> FallbackScrollTargetResolver { get; set; }
         public event Action<bool> NavigationVisibilityChanged;
         public Selectable DefaultSelection { get; set; }
 
         public static UIFocusScope For(Transform panel)
         {
             if (!panel) throw new ArgumentNullException(nameof(panel));
-            return panel.TryGetComponent<UIFocusScope>(out var scope)
-                ? scope : panel.gameObject.AddComponent<UIFocusScope>();
+            var scope = panel.TryGetComponent<UIFocusScope>(out var existing)
+                ? existing : panel.gameObject.AddComponent<UIFocusScope>();
+            scope.RegisterActive();
+            return scope;
         }
 
         public void Configure(EventSystem playerEvents, bool wrap = false)
@@ -50,7 +102,14 @@ namespace ZeroEngine.UI
             eventSystem = playerEvents;
             wrapAround = wrap;
             navigation = null;
+            RegisterActive();
             PublishVisibility();
+        }
+
+        private void RegisterActive()
+        {
+            if (isActiveAndEnabled && !ActiveScopes.Contains(this))
+                ActiveScopes.Add(this);
         }
 
         private DirectionalFocusNavigation Search => navigation ??=
@@ -191,6 +250,7 @@ namespace ZeroEngine.UI
             if (!paused) return;
             paused = false;
             Invalidate();
+            EnsureScrollFocusAttached();
             PublishVisibility();
         }
 
@@ -226,7 +286,31 @@ namespace ZeroEngine.UI
             PublishVisibility();
         }
 
-        private void OnEnable() => PublishVisibility();
+        private void OnEnable()
+        {
+            RegisterActive();
+            EnsureScrollFocusAttached();
+            PublishVisibility();
+        }
+
+        private void OnDestroy()
+        {
+            ActiveScopes.Remove(this);
+        }
+
+        /// <summary>Ensures bare ScrollRects owned by this scope immediately observe wheel/drag/scrollbar takeover.</summary>
+        public void EnsureScrollFocusAttached()
+        {
+            using var lease = UnityEngine.Pool.ListPool<ScrollRect>.Get(out var views);
+            GetComponentsInChildren(false, views);
+            foreach (var view in views)
+            {
+                if (!view || !view.content || view.GetComponentInParent<UIFocusScope>(true) != this) continue;
+                if (!view.TryGetComponent<ScrollFocus>(out var follow))
+                    follow = view.gameObject.AddComponent<ScrollFocus>();
+                follow.BindScrollbars();
+            }
+        }
 
         private void PublishVisibility()
         {
@@ -256,6 +340,16 @@ namespace ZeroEngine.UI
 
         private void OnDisable()
         {
+            ActiveScopes.Remove(this);
+            var es = Events;
+            if (es)
+            {
+                bool shared = false;
+                for (int i = 0; i < ActiveScopes.Count; ++i)
+                    if (ActiveScopes[i] && ActiveScopes[i].Events == es) { shared = true; break; }
+                if (!shared) UITextInputGuard.Release(es);
+                else UITextInputGuard.SyncEventSystemNavigation(es);
+            }
             Invalidate();
             manualView = null;
             CancelFollows();
@@ -268,6 +362,7 @@ namespace ZeroEngine.UI
         public bool Restore()
         {
             if (!NavigationVisible) return false;
+            EnsureScrollFocusAttached();
             Invalidate();
             return RestoreNow(true);
         }
@@ -332,37 +427,136 @@ namespace ZeroEngine.UI
             if (NavigationVisible) ScrollFocus.RevealSelection(item, transform, immediate, Events);
         }
 
-        /// <summary>Route a manual scroll through the selected list, then its ancestors at a boundary.
-        /// A panel with a single read-only list does not require a selected button.</summary>
+        /// <summary>Returns true when this scope is currently waiting for a specific virtual list index to materialize.</summary>
+        public bool IsVirtualIndexPending(IVirtualFocusList list, int index) =>
+            list != null && ReferenceEquals(pending.List, list) && pending.Index == index;
+
+        /// <summary>Returns the pending requested index for the given virtual list, or -1 if none.</summary>
+        public int GetPendingVirtualIndex(IVirtualFocusList list) =>
+            list != null && ReferenceEquals(pending.List, list) ? pending.Index : -1;
+
+        /// <summary>Call when a virtual list resets, sorts, or filters its underlying data so focus reconciles immediately.</summary>
+        public void NotifyVirtualListChanged(IVirtualFocusList list)
+        {
+            if (list == null || !Active || issuingRequest) return;
+            if (WaitingForItem && ReferenceEquals(pending.List, list))
+            {
+                ResolvePending();
+                return;
+            }
+            if (ownsSelection && ReferenceEquals(saved.List, list))
+            {
+                int index = saved.Item ? list.IndexOf(saved.Item) : -1;
+                if (index < 0 || index >= list.Count || list.KeyAt(index) != saved.Key)
+                {
+                    if (!pointer && !manualView) Restore();
+                }
+                else
+                {
+                    saved = new Bookmark(saved.Item, list, index);
+                    remembered[list] = saved;
+                }
+            }
+        }
+
+        /// <summary>Resumes directional follow when native uGUI movement changes selection on a plain or explicit control.</summary>
+        public bool ObserveNativeSelection(bool hasNavigationInput)
+        {
+            if (!Active || !hasNavigationInput) return false;
+            var es = Events;
+            var go = es ? es.currentSelectedGameObject : null;
+            if (!go || !go.TryGetComponent<Selectable>(out var item) || !Owns(item)) return false;
+            UsePointer(false);
+            RefreshSelection();
+            return true;
+        }
+
+        /// <summary>Route a manual 2D scroll through priority resolver, selected list/ancestors, scrollbar, or unambiguous child list.</summary>
         public bool TryScroll(Vector2 distance)
         {
             if (!Active || distance.sqrMagnitude < .000001f) return false;
+            return TryScrollInternal(distance, singleAxis: false, axisDistance: 0f);
+        }
+
+        /// <summary>Route a single-axis analog scroll (e.g. right stick Y), automatically adapting to vertical or horizontal lists.</summary>
+        public bool TryScrollAxis(float distance)
+        {
+            if (!Active || Mathf.Approximately(distance, 0f)) return false;
+            return TryScrollInternal(Vector2.up * distance, singleAxis: true, axisDistance: distance);
+        }
+
+        private bool TryScrollInternal(Vector2 distance, bool singleAxis, float axisDistance)
+        {
+            bool ApplyScroll(ScrollRect target) =>
+                singleAxis ? ScrollFocus.ScrollByAxis(target, axisDistance) : ScrollFocus.ScrollBy(target, distance);
+
             var es = Events;
             var current = es ? es.currentSelectedGameObject : null;
-            if (current && current.activeInHierarchy)
+            var selection = current && current.activeInHierarchy ? current.transform : null;
+
+            if (ScrollTargetResolver != null)
             {
-                if (current.GetComponentInParent<UIFocusScope>() != this) return false;
+                var priority = ScrollTargetResolver(selection);
+                if (priority && priority.isActiveAndEnabled && priority.content && ScrollFocus.HasOverflow(priority, out _, out _))
+                    return ApplyScroll(priority);
+            }
+
+            Scrollbar bar = null;
+            if (selection)
+            {
+                if (selection.GetComponentInParent<UIFocusScope>() != this) return false;
+                bar = selection.GetComponentInParent<Scrollbar>();
                 bool found = false;
-                for (var p = current.transform; p && p.IsChildOf(transform); p = p.parent)
+                for (var p = selection; p && p.IsChildOf(transform); p = p.parent)
                 {
-                    if (!p.TryGetComponent<ScrollRect>(out var scroll) || !scroll.isActiveAndEnabled ||
-                        !scroll.content || !current.transform.IsChildOf(scroll.content)) continue;
+                    if (!p.TryGetComponent<ScrollRect>(out var scroll) || !ScrollFocus.IsUsable(scroll, transform)) continue;
+                    bool ownsBar = bar && (scroll.verticalScrollbar == bar || scroll.horizontalScrollbar == bar);
+                    if (!ownsBar && !selection.IsChildOf(scroll.content)) continue;
                     found = true;
-                    if (ScrollFocus.ScrollBy(scroll, distance)) return true;
+                    if (ApplyScroll(scroll)) return true;
                 }
                 if (found) return false;
             }
+
             using var lease = UnityEngine.Pool.ListPool<ScrollRect>.Get(out var views);
             GetComponentsInChildren(false, views);
             ScrollRect only = null;
+            ScrollRect descendant = null;
+            int matchCount = 0;
+            int descendantCount = 0;
             foreach (var view in views)
             {
-                if (!view.isActiveAndEnabled || !view.content || view.GetComponentInParent<UIFocusScope>() != this ||
-                    !(view.horizontal && distance.x != 0 || view.vertical && distance.y != 0)) continue;
-                if (only) return false;
-                only = view;
+                if (view.GetComponentInParent<UIFocusScope>() != this || !ScrollFocus.IsUsable(view, transform)) continue;
+                if (bar && (view.verticalScrollbar == bar || view.horizontalScrollbar == bar))
+                    return ApplyScroll(view);
+
+                if (selection && view.transform.IsChildOf(selection))
+                {
+                    descendant = view;
+                    descendantCount++;
+                }
+
+                if (singleAxis)
+                {
+                    only = view;
+                    matchCount++;
+                }
+                else if (ScrollFocus.HasOverflow(view, out bool v, out bool h) &&
+                         ((h && !Mathf.Approximately(distance.x, 0f)) || (v && !Mathf.Approximately(distance.y, 0f))))
+                {
+                    only = view;
+                    matchCount++;
+                }
             }
-            return only && ScrollFocus.ScrollBy(only, distance);
+
+            if (descendantCount == 1) return ApplyScroll(descendant);
+            if (FallbackScrollTargetResolver != null)
+            {
+                var fallback = FallbackScrollTargetResolver(selection);
+                if (fallback && ScrollFocus.IsUsable(fallback, transform))
+                    return ApplyScroll(fallback);
+            }
+            return matchCount == 1 && only && ApplyScroll(only);
         }
 
         /// <summary>Feed this from the host's one move handler. Leave text editing, sliders and explicit links to uGUI.</summary>
@@ -479,8 +673,9 @@ namespace ZeroEngine.UI
         public void RefreshSelection()
         {
             if (!Active || issuingRequest) return;
-            if (WaitingForItem) { ResolvePending(); return; }
             var es = Events;
+            UITextInputGuard.SyncEventSystemNavigation(es);
+            if (WaitingForItem) { ResolvePending(); return; }
             var go = es ? es.currentSelectedGameObject : null;
             if (retries > 0)
             {

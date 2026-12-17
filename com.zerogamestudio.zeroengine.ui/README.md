@@ -274,3 +274,10 @@ UIManager.Instance.Hooks = new UIManagerHooks(
 ## ZeroEngine Dashboard
 
 可选 Dashboard 会在 `ZGS > 工作台 > 系统与安装` 的高级工具中注册本包 typed 安装动作，并按 `project-write` 要求确认；实际安装、Undo 和资源写入安全仍由本包负责，本包不依赖 Dashboard。
+
+## Cross-Device Focus, Smart Scroll & Widgets (2.10.0)
+
+- `UIFocusScope` (`IFocusNavigationHost`) - 全局 `SetPointerMode`、裸 `ScrollRect` 自动挂载 `ScrollFocus`、隐藏 `CanvasGroup` 过滤滚动（`TryScroll` / `TryScrollAxis`）及虚拟列表挂起焦点协调（`IsVirtualIndexPending` / `NotifyVirtualListChanged`）。
+- `UITextInputGuard` - 全局 `TMP_InputField` 快捷热键隔离与手柄未激活高亮控制。
+- `ScrollFocus` - 自动同步水平/垂直 `Scrollbar.interactable`。
+- `UI/Widgets` - 零三方依赖通用微组件：`UIClampBase`、`UIDragHandler`、`UISimpleDrag`、`UIResizeHandle`、`UIZoomController`、`UITiltEffect`。

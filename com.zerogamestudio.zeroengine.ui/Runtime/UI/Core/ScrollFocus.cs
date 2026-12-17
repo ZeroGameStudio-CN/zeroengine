@@ -82,6 +82,20 @@ namespace ZeroEngine.UI
         public void OnBeginDrag(PointerEventData eventData) => TakeOver();
         public void OnScroll(PointerEventData eventData) => TakeOver();
 
+        private void OnEnable() => BindScrollbars();
+
+        internal void BindScrollbars()
+        {
+            if (!view) view = GetComponent<ScrollRect>();
+            if (view)
+            {
+                if (view.verticalScrollbar) view.verticalScrollbar.interactable = view.vertical;
+                if (view.horizontalScrollbar) view.horizontalScrollbar.interactable = view.horizontal;
+                BindHandle(ref horizontalHandle, view.horizontalScrollbar);
+                BindHandle(ref verticalHandle, view.verticalScrollbar);
+            }
+        }
+
         private void OnDisable()
         {
             Cancel();
@@ -103,6 +117,45 @@ namespace ZeroEngine.UI
             }
         }
 
+        /// <summary>Returns true when the ScrollRect has scrollable overflow on at least one enabled axis.</summary>
+        public static bool HasOverflow(ScrollRect scroll, out bool vertical, out bool horizontal, float epsilon = 0.01f)
+        {
+            vertical = false;
+            horizontal = false;
+            if (!scroll || !scroll.isActiveAndEnabled || !scroll.content) return false;
+            var viewport = scroll.viewport ? scroll.viewport : (RectTransform)scroll.transform;
+            var bounds = BoundsIn(scroll.content, viewport, viewCorners ??= new Vector3[4]);
+            horizontal = scroll.horizontal && bounds.size.x - viewport.rect.width > epsilon;
+            vertical = scroll.vertical && bounds.size.y - viewport.rect.height > epsilon;
+            return vertical || horizontal;
+        }
+
+        /// <summary>Checks active state, scrollable overflow, and CanvasGroup visibility/interactability up to scope.</summary>
+        public static bool IsUsable(ScrollRect scroll, Transform scope = null, float epsilon = 0.01f)
+        {
+            if (!scroll || !scroll.isActiveAndEnabled || !scroll.content) return false;
+            if (scope && !scroll.transform.IsChildOf(scope)) return false;
+            if (!HasOverflow(scroll, out _, out _, epsilon)) return false;
+            for (var current = scroll.transform; current; current = current.parent)
+            {
+                if (current.TryGetComponent<CanvasGroup>(out var group) && group.isActiveAndEnabled)
+                {
+                    if (group.alpha <= 0f || !group.interactable) return false;
+                    if (group.ignoreParentGroups) break;
+                }
+                if (scope && current == scope) break;
+            }
+            return true;
+        }
+
+        /// <summary>Scrolls along the view's primary overflowing axis (vertical preferred, else horizontal).</summary>
+        public static bool ScrollByAxis(ScrollRect scroll, float distance)
+        {
+            if (Mathf.Approximately(distance, 0f) || !HasOverflow(scroll, out bool vertical, out bool horizontal))
+                return false;
+            return ScrollBy(scroll, (vertical ? Vector2.up : Vector2.right) * distance);
+        }
+
         /// <summary>Distance in viewport units, positive right/up. Map the player's input and time in the host.</summary>
         public static bool ScrollBy(ScrollRect scroll, Vector2 distance)
         {
@@ -115,13 +168,17 @@ namespace ZeroEngine.UI
             bool x = scroll.horizontal && width > .01f && !Mathf.Approximately(distance.x, 0);
             bool y = scroll.vertical && height > .01f && !Mathf.Approximately(distance.y, 0);
             if (!x && !y) return false;
+            var before = scroll.normalizedPosition;
+            float nextX = x ? Mathf.Clamp01(before.x + distance.x / width) : before.x;
+            float nextY = y ? Mathf.Clamp01(before.y + distance.y / height) : before.y;
+            if (Mathf.Approximately(nextX, before.x) && Mathf.Approximately(nextY, before.y))
+                return false;
             if (!scroll.TryGetComponent<ScrollFocus>(out var follow))
                 follow = scroll.gameObject.AddComponent<ScrollFocus>();
             follow.TakeOver();
             scroll.StopMovement();
-            var before = scroll.normalizedPosition;
-            if (x) scroll.horizontalNormalizedPosition = Mathf.Clamp01(before.x + distance.x / width);
-            if (y) scroll.verticalNormalizedPosition = Mathf.Clamp01(before.y + distance.y / height);
+            if (x) scroll.horizontalNormalizedPosition = nextX;
+            if (y) scroll.verticalNormalizedPosition = nextY;
             return scroll.normalizedPosition != before;
         }
 

@@ -145,3 +145,6 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 
 ### Timing (2.6.0)
 - `ManagedTimerScheduler` - 紧凑数组式代次安全托管计时器调度器（零分配热路径、支持重入取消与分域时钟）。
+
+### Core Contracts (2.7.0)
+- `IFocusNavigationHost` - 跨包焦点导航挂起/恢复抽象契约（解耦 `InputHints` 与 `UI` 焦点域）。

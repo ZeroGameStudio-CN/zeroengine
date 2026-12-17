@@ -56,5 +56,11 @@ else
 Pass an optional existing glyph while migrating a sprite table. Style entries
 have priority. Keys without glyphs automatically use a labelled keycap.
 `InputHintView.SetVisible` and `SetSprite` keep the key label in sync when
-reusing the same Image. Input enablement, rebinding, persistence and touch UI
-remain owned by the calling project.
+reusing the same Image.
+
+## Rebinding & Interactive Diagrams (0.4.0)
+
+- `InputRebindRowController` - Reusable hardware rebind row controller with zero dependency on `ZeroEngine.Settings` or `ZeroEngine.UI` (pauses/resumes parent `IFocusNavigationHost` scopes automatically).
+- `InputHintPresenter.TryResolveBinding` / `CustomGlyph` / `SlotRendered` - Single-source binding hint resolution and presentation hooks.
+- `KeyboardMouseDiagram` / `GamepadDiagramController` - Full interactive desktop keyboard/mouse and gamepad diagram controllers driven by caller-supplied hint renderers.
+- `NavigationHintWrapLayout` - Unified multi-row wrapping layout for bottom/top navigation hint bars.

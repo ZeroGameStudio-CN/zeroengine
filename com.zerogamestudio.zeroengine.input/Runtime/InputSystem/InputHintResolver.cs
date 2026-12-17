@@ -51,5 +51,66 @@ namespace ZeroEngine.InputSystem
             }
             return false;
         }
+
+        /// <summary>
+        /// Resolves a specific binding ID into either itself or all parts of its owning OneModifier/TwoModifiers chord.
+        /// </summary>
+        public bool ResolveBindingGroup(Guid actionId, Guid bindingId, string group, List<InputBinding> output)
+        {
+            if (output == null) throw new ArgumentNullException(nameof(output));
+            output.Clear();
+            if (bindingId == Guid.Empty || !TryFindAction(actionId, out var action)) return false;
+            int index = FindBindingIndex(action, bindingId);
+            if (index < 0) return false;
+
+            if (!IsModifierComposite(action, index, out int header))
+            {
+                var single = action.bindings[index];
+                if (string.IsNullOrEmpty(single.effectivePath)) return false;
+                output.Add(single);
+                return true;
+            }
+
+            bool hasGroup = !string.IsNullOrWhiteSpace(group);
+            var mask = hasGroup ? InputBinding.MaskByGroup(group) : default;
+            var headerBinding = action.bindings[header];
+            for (int i = header + 1; i < action.bindings.Count && action.bindings[i].isPartOfComposite; ++i)
+            {
+                var member = action.bindings[i];
+                if (string.IsNullOrEmpty(member.effectivePath)) continue;
+                if (!hasGroup || (string.IsNullOrEmpty(member.groups) ? mask.Matches(headerBinding) : mask.Matches(member)) ||
+                    member.path.IndexOf($"<{group}>", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    output.Add(member);
+                }
+            }
+            return output.Count > 0;
+        }
+
+        /// <summary>Returns true when the binding at index is a part of a OneModifier or TwoModifiers composite.</summary>
+        public static bool IsModifierComposite(InputAction action, int bindingIndex, out int compositeIndex)
+        {
+            compositeIndex = -1;
+            if (action == null || bindingIndex < 0 || bindingIndex >= action.bindings.Count) return false;
+            if (!action.bindings[bindingIndex].isPartOfComposite) return false;
+
+            int header = bindingIndex;
+            do { --header; }
+            while (header >= 0 && action.bindings[header].isPartOfComposite);
+
+            if (header < 0) return false;
+            var candidate = action.bindings[header];
+            if (!candidate.isComposite) return false;
+            var path = candidate.effectivePath;
+            if (string.Equals(path, "OneModifier", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(path, "TwoModifiers", StringComparison.OrdinalIgnoreCase) ||
+                path?.StartsWith("OneModifier(", StringComparison.OrdinalIgnoreCase) == true ||
+                path?.StartsWith("TwoModifiers(", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                compositeIndex = header;
+                return true;
+            }
+            return false;
+        }
     }
 }

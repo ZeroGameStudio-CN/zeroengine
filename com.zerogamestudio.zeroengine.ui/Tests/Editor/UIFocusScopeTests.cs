@@ -270,6 +270,140 @@ namespace ZeroEngine.UI.Tests
             scope.TryMove(MoveDirection.Down);
             Assert.That(events.currentSelectedGameObject, Is.SameAs(last.gameObject));
         }
+
+        [Test]
+        public void TryScrollFiltersHiddenCanvasGroupsRecognizesScrollbarAndCustomResolvers()
+        {
+            ScrollRect AddVerticalList(Transform parent, string name, float contentHeight = 300f)
+            {
+                var v = Rect(name, parent, 0, 0, 160, 100).gameObject.AddComponent<ScrollRect>();
+                v.viewport = (RectTransform)v.transform;
+                v.horizontal = false;
+                v.vertical = true;
+                v.content = Rect("content", v.transform, 0, -100, 160, contentHeight);
+                return v;
+            }
+
+            var visibleList = AddVerticalList(root, "visible");
+            var hiddenList = AddVerticalList(root, "hidden");
+            var hiddenGroup = hiddenList.gameObject.AddComponent<CanvasGroup>();
+            hiddenGroup.alpha = 0f;
+
+            // Hidden tab CanvasGroup(alpha=0) must not create ambiguity.
+            Assert.That(scope.TryScroll(Vector2.down * 40), Is.True);
+            Assert.That(visibleList.content.anchoredPosition.y, Is.EqualTo(-60f).Within(.01f));
+            Assert.That(hiddenList.content.anchoredPosition.y, Is.EqualTo(-100f).Within(.01f));
+
+            // Selecting a Scrollbar belonging to a visible ScrollRect routes directly to it.
+            hiddenGroup.alpha = 1f;
+            var bar = Rect("bar", root).gameObject.AddComponent<Scrollbar>();
+            hiddenList.verticalScrollbar = bar;
+            events.SetSelectedGameObject(bar.gameObject);
+            Assert.That(scope.TryScroll(Vector2.down * 30), Is.True);
+            Assert.That(hiddenList.content.anchoredPosition.y, Is.EqualTo(-70f).Within(.01f));
+
+            // ScrollTargetResolver overrides panel scan (e.g. floating description tooltip).
+            var externalRoot = Rect("externalTooltip", null, 0, 0, 160, 100);
+            try
+            {
+                var externalScroll = AddVerticalList(externalRoot, "tooltipScroll");
+                scope.ScrollTargetResolver = _ => externalScroll;
+                Assert.That(scope.TryScrollAxis(-25f), Is.True);
+                Assert.That(externalScroll.content.anchoredPosition.y, Is.EqualTo(-75f).Within(.01f));
+            }
+            finally
+            {
+                scope.ScrollTargetResolver = null;
+                Object.DestroyImmediate(externalRoot.gameObject);
+            }
+
+            // TryScrollAxis adapts to a horizontal-only list.
+            visibleList.gameObject.SetActive(false);
+            hiddenList.gameObject.SetActive(false);
+            events.SetSelectedGameObject(null);
+            var horizontalList = Rect("horiz", root, 0, 0, 100, 100).gameObject.AddComponent<ScrollRect>();
+            horizontalList.viewport = (RectTransform)horizontalList.transform;
+            horizontalList.horizontal = true;
+            horizontalList.vertical = false;
+            horizontalList.content = Rect("content", horizontalList.transform, 100, 0, 300, 100);
+            float beforeX = horizontalList.horizontalNormalizedPosition;
+            Assert.That(scope.TryScrollAxis(40f), Is.True);
+            Assert.That(horizontalList.horizontalNormalizedPosition, Is.GreaterThan(beforeX));
+        }
+
+        [Test]
+        public void BareScrollRectAutoAttachesScrollFocusAndGlobalPointerModePropagates()
+        {
+            var view = Rect("bareScroll", root, 0, 0, 180, 120).gameObject.AddComponent<ScrollRect>();
+            view.viewport = (RectTransform)view.transform;
+            view.horizontal = false;
+            view.content = Rect("content", view.transform, 0, -180, 180, 480);
+            var bar = Rect("bar", view.transform).gameObject.AddComponent<Scrollbar>();
+            view.verticalScrollbar = bar;
+
+            scope.EnsureScrollFocusAttached();
+            Assert.That(view.GetComponent<ScrollFocus>(), Is.Not.Null);
+            Assert.That(bar.GetComponent<ScrollFocusHandle>(), Is.Not.Null);
+
+            UIFocusScope.SetPointerMode(events, true);
+            Assert.That(UIFocusScope.GetPointerMode(events), Is.True);
+            Assert.That(scope.NavigationVisible, Is.False);
+
+            UIFocusScope.SetPointerMode(events, false);
+            Assert.That(UIFocusScope.GetPointerMode(events), Is.False);
+            Assert.That(scope.NavigationVisible, Is.True);
+        }
+
+        [Test]
+        public void UITextInputGuardIsolatesNavigationAndRestoresOnBlur()
+        {
+            var field = Rect("input", root).gameObject.AddComponent<InputField>();
+            events.sendNavigationEvents = true;
+            events.SetSelectedGameObject(field.gameObject);
+            Assert.That(UITextInputGuard.IsEditingTextInput(events), Is.True);
+
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.False);
+
+            field.readOnly = true;
+            Assert.That(UITextInputGuard.IsEditingTextInput(events), Is.False);
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.True);
+
+            field.readOnly = false;
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.False);
+
+            // In gamepad mode, highlighting an unfocused field must keep directional navigation enabled.
+            UITextInputGuard.SetRequireFocusForNavigation(events, true);
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.True);
+            UITextInputGuard.SetRequireFocusForNavigation(events, false);
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.False);
+
+            events.SetSelectedGameObject(null);
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.True);
+        }
+
+        [Test]
+        public void VirtualListPendingIndexAndNotifyChangedReconcileImmediately()
+        {
+            var grid = root.gameObject.AddComponent<DeferredGridForTests>();
+            grid.First = Row(root, 80);
+            grid.Recycled = Row(root, 0);
+            scope.Select(grid.First);
+            Assert.That(scope.TryMove(MoveDirection.Down), Is.True);
+            Assert.That(scope.IsVirtualIndexPending(grid, 1), Is.True);
+            Assert.That(scope.GetPendingVirtualIndex(grid), Is.EqualTo(1));
+
+            grid.Bound = 1;
+            scope.NotifyVirtualListChanged(grid);
+            Assert.That(scope.WaitingForItem, Is.False);
+            Assert.That(scope.GetPendingVirtualIndex(grid), Is.EqualTo(-1));
+            Assert.That(events.currentSelectedGameObject, Is.SameAs(grid.Recycled.gameObject));
+        }
     }
 
     public sealed class DeferredGridForTests : MonoBehaviour, IVirtualFocusList

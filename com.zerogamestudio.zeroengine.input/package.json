@@ -1,12 +1,12 @@
 {
   "name": "com.zerogamestudio.zeroengine.input",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "displayName": "ZeroEngine Input",
   "description": "Input management for ZeroEngine. Wraps Unity Input System with device detection, rebinding, and context-aware input handling.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
-    "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.zerogamestudio.zeroengine.core": "2.7.0",
     "com.unity.inputsystem": "1.7.0",
     "com.unity.modules.jsonserialize": "1.0.0"
   },
