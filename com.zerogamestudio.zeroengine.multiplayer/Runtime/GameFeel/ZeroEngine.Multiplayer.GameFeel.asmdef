@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.GameFeel",
+  "rootNamespace": "ZeroEngine.Multiplayer.GameFeel",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.GameFeel"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_GAMEFEEL"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.gamefeel",
+      "expression": "0.14.0",
+      "define": "ZE_MULTIPLAYER_HAS_GAMEFEEL"
+    }
+  ],
+  "noEngineReferences": true
+}

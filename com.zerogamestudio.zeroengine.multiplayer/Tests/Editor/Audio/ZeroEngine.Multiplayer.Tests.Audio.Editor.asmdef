@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.Audio.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.Audio",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.Audio",
+    "ZeroEngine.Audio",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_AUDIO"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.audio",
+      "expression": "2.3.0",
+      "define": "ZE_MULTIPLAYER_HAS_AUDIO"
+    }
+  ],
+  "noEngineReferences": false
+}

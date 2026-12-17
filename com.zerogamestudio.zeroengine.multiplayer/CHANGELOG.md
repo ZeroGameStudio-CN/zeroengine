@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.8.0] - Unreleased
+
+- Add `ZeroEngine.Multiplayer.Protocol` (engine-free): canonical UTF-8 `MultiplayerHash` (FNV-1a 32/64, `Fnv1a64Builder`, SHA-256), structured capability & content-fingerprint negotiation (`StructuredHandshakeDescriptor`, `StructuredHandshakeEvaluator`, `ContentFingerprintRegistry`).
+- Add `ZeroEngine.Multiplayer.Session` (engine-free): fail-closed `AuthenticatedSeatRegistry` (no unbound seat guessing, reconnect grace window), deadline-aware 2PC `RoomTransitionSessionController`, and stacked `CoopSessionPauseController`.
+- Expand `ZeroEngine.Multiplayer.Recovery` (engine-free): single-version `CheckpointEnvelope<T>` / `ICheckpointEnvelopeStore<T>` / `IReceiptInboxStore<T>` storage ports and byte-throttled `RateLimitedSnapshotPump`.
+- Expand `ZeroEngine.Multiplayer.Presentation` (engine-free) with event-driven `MultiplayerLobbyViewModel`, `MultiplayerRunHudViewModel`, `MultiplayerSeatBadgeModel`, and canonical `MultiplayerLocalizationKeys` / `IMultiplayerTextResolver`.
+- Expand `ZeroEngine.Multiplayer.FishNet`: ILPostProcessor-safe `EpochSyncVarBinder<TState>`, `StructuredProtocolCompatibilityValidator`, authenticated 2PC/pause/snapshot/receipt channels (`FishNetRoomTransitionChannel`, `FishNetRateLimitedSnapshotChannel`, `FishNetReceiptDeliveryChannel`), and concrete `SyncVar`/`SyncList` composition synchronizers (`FishNetSeatRosterSynchronizer`, `FishNetEntityStatusSynchronizer` with unbuffered terminal `ObserversRpc`).
+- Add 11 optional version-gated inter-package linkage assemblies (zero new mandatory UPM dependencies):
+  - `ZeroEngine.Multiplayer.UI` (`ZE.UI >= 2.10.0`)
+  - `ZeroEngine.Multiplayer.Localization` (`ZE.Localization >= 2.1.0`)
+  - `ZeroEngine.Multiplayer.TcePresentation` (`ZE.TCE.Presentation >= 0.5.0`)
+  - `ZeroEngine.Multiplayer.GameFeel` (`ZE.GameFeel >= 0.14.0`, engine-free)
+  - `ZeroEngine.Multiplayer.Preview` (`ZE.Preview >= 0.2.0`)
+  - `ZeroEngine.Multiplayer.Persistence` (`ZE.Persistence >= 2.3.0`, engine-free)
+  - `ZeroEngine.Multiplayer.ModSystem` (`ZE.ModSystem >= 0.4.0`)
+  - `ZeroEngine.Multiplayer.Dlc` (`ZE.Dlc >= 2.0.0`)
+  - `ZeroEngine.Multiplayer.Audio` (`ZE.Audio >= 2.3.0`)
+  - `ZeroEngine.Multiplayer.FogOfWar` (`ZE.FogOfWar >= 0.3.0`, engine-free)
+  - `ZeroEngine.Multiplayer.Achievement` (`ZE.Achievement >= 1.0.0`)
+
 ## [0.3.0] - Unreleased
 
 - Isolate `MultiplayerSessionConfig` in `ZeroEngine.Multiplayer.Configuration` and preserve existing serialized assets with `MovedFrom` metadata.

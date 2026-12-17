@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.ModSystem.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.ModSystem",
+  "references": [
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Multiplayer.ModSystem",
+    "ZeroEngine.ModSystem",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_MODSYSTEM"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.modsystem",
+      "expression": "0.4.0",
+      "define": "ZE_MULTIPLAYER_HAS_MODSYSTEM"
+    }
+  ],
+  "noEngineReferences": false
+}

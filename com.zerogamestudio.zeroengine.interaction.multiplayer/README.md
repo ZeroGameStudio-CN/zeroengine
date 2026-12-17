@@ -4,6 +4,10 @@ Optional, SDK-neutral bindings for `ZeroEngine.Interaction.Core.Authority` and t
 existing `ZeroEngine.Multiplayer.Replication` entity/generation identities.
 The interaction package remains usable without this module or a networking SDK.
 
+Version 0.2.0 adds `IdempotentInteractionClaimTracker`, a transport-neutral
+single-winner and personal-owner claim ledger keyed by `(NetworkEntityKey actor, ulong requestId)`
+so retransmitted pickup/interact commands return `DuplicateAccepted` without double-granting.
+
 Version 0.1.1 takes the interaction 0.3 execution port. Trusted server-side content
 can retain `IInteractionExecution`, observe its terminal lifetime and complete via
 the existing guarded request; no new RPC or wire format is added. An execution

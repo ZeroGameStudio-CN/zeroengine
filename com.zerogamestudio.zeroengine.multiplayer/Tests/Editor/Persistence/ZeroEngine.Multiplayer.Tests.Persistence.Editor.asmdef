@@ -1,0 +1,34 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.Persistence.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.Persistence",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Multiplayer.Persistence",
+    "ZeroEngine.Persistence.Core",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_PERSISTENCE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.persistence",
+      "expression": "2.3.0",
+      "define": "ZE_MULTIPLAYER_HAS_PERSISTENCE"
+    }
+  ],
+  "noEngineReferences": true
+}

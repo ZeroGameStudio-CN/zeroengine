@@ -1,0 +1,26 @@
+{
+  "name": "ZeroEngine.Multiplayer.Localization",
+  "rootNamespace": "ZeroEngine.Multiplayer.Localization",
+  "references": [
+    "ZeroEngine.Core",
+    "ZeroEngine.Multiplayer.Presentation",
+    "ZeroEngine.Localization"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_LOCALIZATION"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.localization",
+      "expression": "2.1.0",
+      "define": "ZE_MULTIPLAYER_HAS_LOCALIZATION"
+    }
+  ],
+  "noEngineReferences": false
+}

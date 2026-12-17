@@ -1,0 +1,27 @@
+{
+  "name": "ZeroEngine.Multiplayer.Achievement",
+  "rootNamespace": "ZeroEngine.Multiplayer.Achievement",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Achievement"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_ACHIEVEMENT"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.achievement",
+      "expression": "1.0.0",
+      "define": "ZE_MULTIPLAYER_HAS_ACHIEVEMENT"
+    }
+  ],
+  "noEngineReferences": false
+}

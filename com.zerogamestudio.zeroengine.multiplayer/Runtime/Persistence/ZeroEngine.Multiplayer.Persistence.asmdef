@@ -1,0 +1,26 @@
+{
+  "name": "ZeroEngine.Multiplayer.Persistence",
+  "rootNamespace": "ZeroEngine.Multiplayer.Persistence",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Persistence.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_PERSISTENCE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.persistence",
+      "expression": "2.3.0",
+      "define": "ZE_MULTIPLAYER_HAS_PERSISTENCE"
+    }
+  ],
+  "noEngineReferences": true
+}

@@ -1,0 +1,27 @@
+{
+  "name": "ZeroEngine.Multiplayer.UI",
+  "rootNamespace": "ZeroEngine.Multiplayer.UI",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Presentation",
+    "ZeroEngine.UI",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_UI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.ui",
+      "expression": "2.10.0",
+      "define": "ZE_MULTIPLAYER_HAS_UI"
+    }
+  ],
+  "noEngineReferences": false
+}

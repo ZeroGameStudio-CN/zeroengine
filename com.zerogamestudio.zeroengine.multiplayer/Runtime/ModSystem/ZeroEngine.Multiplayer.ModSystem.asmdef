@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.ModSystem",
+  "rootNamespace": "ZeroEngine.Multiplayer.ModSystem",
+  "references": [
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.ModSystem"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_MODSYSTEM"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.modsystem",
+      "expression": "0.4.0",
+      "define": "ZE_MULTIPLAYER_HAS_MODSYSTEM"
+    }
+  ],
+  "noEngineReferences": false
+}

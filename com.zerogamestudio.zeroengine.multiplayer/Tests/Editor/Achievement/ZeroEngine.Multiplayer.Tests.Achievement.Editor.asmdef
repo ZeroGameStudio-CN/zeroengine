@@ -1,0 +1,35 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.Achievement.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.Achievement",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Multiplayer.Achievement",
+    "ZeroEngine.Achievement",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_ACHIEVEMENT"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.achievement",
+      "expression": "1.0.0",
+      "define": "ZE_MULTIPLAYER_HAS_ACHIEVEMENT"
+    }
+  ],
+  "noEngineReferences": false
+}

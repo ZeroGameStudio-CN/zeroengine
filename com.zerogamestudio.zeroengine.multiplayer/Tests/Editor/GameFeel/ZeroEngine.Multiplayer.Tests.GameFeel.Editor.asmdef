@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.GameFeel.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.GameFeel",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.GameFeel",
+    "ZeroEngine.GameFeel",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_GAMEFEEL"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.gamefeel",
+      "expression": "0.14.0",
+      "define": "ZE_MULTIPLAYER_HAS_GAMEFEEL"
+    }
+  ],
+  "noEngineReferences": true
+}

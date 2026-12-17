@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.Audio",
+  "rootNamespace": "ZeroEngine.Multiplayer.Audio",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Audio"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_AUDIO"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.audio",
+      "expression": "2.3.0",
+      "define": "ZE_MULTIPLAYER_HAS_AUDIO"
+    }
+  ],
+  "noEngineReferences": false
+}

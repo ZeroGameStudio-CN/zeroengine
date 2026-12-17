@@ -7,6 +7,10 @@
     "ZeroEngine.Multiplayer.Local",
     "ZeroEngine.Multiplayer.Editor",
     "ZeroEngine.Multiplayer.Presentation",
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.Session",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

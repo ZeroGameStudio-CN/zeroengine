@@ -1,0 +1,19 @@
+{
+  "name": "ZeroEngine.Multiplayer.Session",
+  "rootNamespace": "ZeroEngine.Multiplayer.Session",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.Recovery"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": true
+}

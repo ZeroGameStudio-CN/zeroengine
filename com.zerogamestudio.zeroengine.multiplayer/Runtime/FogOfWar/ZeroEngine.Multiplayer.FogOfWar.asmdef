@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.FogOfWar",
+  "rootNamespace": "ZeroEngine.Multiplayer.FogOfWar",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.FogOfWar"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_FOGOFWAR"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.fogofwar",
+      "expression": "0.3.0",
+      "define": "ZE_MULTIPLAYER_HAS_FOGOFWAR"
+    }
+  ],
+  "noEngineReferences": true
+}

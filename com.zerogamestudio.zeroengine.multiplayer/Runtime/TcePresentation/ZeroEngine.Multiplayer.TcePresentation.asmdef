@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.TcePresentation",
+  "rootNamespace": "ZeroEngine.Multiplayer.TcePresentation",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.TCE.Presentation"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_TCE_PRESENTATION"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.tce.presentation",
+      "expression": "0.5.0",
+      "define": "ZE_MULTIPLAYER_HAS_TCE_PRESENTATION"
+    }
+  ],
+  "noEngineReferences": false
+}

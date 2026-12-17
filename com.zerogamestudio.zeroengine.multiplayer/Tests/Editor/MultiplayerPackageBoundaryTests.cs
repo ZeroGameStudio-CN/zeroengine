@@ -96,6 +96,52 @@ namespace ZeroEngine.Multiplayer.Tests
         }
 
         [Test]
+        public void PresentationSource_HasNoUnitySdkOrConsumerDependency()
+        {
+            string presentationRoot = Path.Combine(PackageRoot, "Runtime", "Presentation");
+            string[] runtimeFiles = Directory.GetFiles(
+                presentationRoot,
+                "*.cs",
+                SearchOption.AllDirectories);
+            Assert.That(runtimeFiles, Is.Not.Empty);
+
+            string source = string.Join("\n", runtimeFiles.Select(File.ReadAllText));
+            Assert.That(source, Does.Not.Contain("UnityEngine"));
+            Assert.That(source, Does.Not.Contain("FishNet"));
+            Assert.That(source, Does.Not.Contain("Steamworks"));
+            Assert.That(source, Does.Not.Contain("POB"));
+
+            string asmdef = File.ReadAllText(Path.Combine(
+                presentationRoot,
+                "ZeroEngine.Multiplayer.Presentation.asmdef"));
+            Assert.That(asmdef, Does.Contain("ZeroEngine.Multiplayer.Core"));
+            Assert.That(asmdef, Does.Contain("\"noEngineReferences\": true"));
+        }
+
+        [Test]
+        public void ProtocolAndSessionSource_HaveNoUnitySdkOrConsumerDependency()
+        {
+            foreach (string folder in new[] { "Protocol", "Session" })
+            {
+                string dir = Path.Combine(PackageRoot, "Runtime", folder);
+                string[] runtimeFiles = Directory.GetFiles(dir, "*.cs", SearchOption.AllDirectories);
+                Assert.That(runtimeFiles, Is.Not.Empty);
+
+                string source = string.Join("\n", runtimeFiles.Select(File.ReadAllText));
+                Assert.That(source, Does.Not.Contain("UnityEngine"));
+                Assert.That(source, Does.Not.Contain("FishNet"));
+                Assert.That(source, Does.Not.Contain("Steamworks"));
+                Assert.That(source, Does.Not.Contain("Unity.Netcode"));
+                Assert.That(source, Does.Not.Contain("Unity.Services"));
+                Assert.That(source, Does.Not.Contain("POB"));
+                Assert.That(source, Does.Not.Contain("GalleryKeeper"));
+
+                string asmdef = File.ReadAllText(Path.Combine(dir, $"ZeroEngine.Multiplayer.{folder}.asmdef"));
+                Assert.That(asmdef, Does.Contain("\"noEngineReferences\": true"));
+            }
+        }
+
+        [Test]
         public void OptionalSdkAssemblies_AreVersionGated()
         {
             AssertVersionGate(
@@ -106,6 +152,50 @@ namespace ZeroEngine.Multiplayer.Tests
                 Path.Combine("Runtime", "Steam", "ZeroEngine.Multiplayer.Steam.asmdef"),
                 "com.rlabrecque.steamworks.net",
                 "ZEROENGINE_MULTIPLAYER_STEAMWORKS");
+            AssertVersionGate(
+                Path.Combine("Runtime", "UI", "ZeroEngine.Multiplayer.UI.asmdef"),
+                "com.zerogamestudio.zeroengine.ui",
+                "ZE_MULTIPLAYER_HAS_UI");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Localization", "ZeroEngine.Multiplayer.Localization.asmdef"),
+                "com.zerogamestudio.zeroengine.localization",
+                "ZE_MULTIPLAYER_HAS_LOCALIZATION");
+            AssertVersionGate(
+                Path.Combine("Runtime", "TcePresentation", "ZeroEngine.Multiplayer.TcePresentation.asmdef"),
+                "com.zerogamestudio.zeroengine.tce.presentation",
+                "ZE_MULTIPLAYER_HAS_TCE_PRESENTATION");
+            AssertVersionGate(
+                Path.Combine("Runtime", "GameFeel", "ZeroEngine.Multiplayer.GameFeel.asmdef"),
+                "com.zerogamestudio.zeroengine.gamefeel",
+                "ZE_MULTIPLAYER_HAS_GAMEFEEL");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Preview", "ZeroEngine.Multiplayer.Preview.asmdef"),
+                "com.zerogamestudio.zeroengine.preview",
+                "ZE_MULTIPLAYER_HAS_PREVIEW");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Persistence", "ZeroEngine.Multiplayer.Persistence.asmdef"),
+                "com.zerogamestudio.zeroengine.persistence",
+                "ZE_MULTIPLAYER_HAS_PERSISTENCE");
+            AssertVersionGate(
+                Path.Combine("Runtime", "ModSystem", "ZeroEngine.Multiplayer.ModSystem.asmdef"),
+                "com.zerogamestudio.zeroengine.modsystem",
+                "ZE_MULTIPLAYER_HAS_MODSYSTEM");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Dlc", "ZeroEngine.Multiplayer.Dlc.asmdef"),
+                "com.zerogamestudio.zeroengine.dlc",
+                "ZE_MULTIPLAYER_HAS_DLC");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Audio", "ZeroEngine.Multiplayer.Audio.asmdef"),
+                "com.zerogamestudio.zeroengine.audio",
+                "ZE_MULTIPLAYER_HAS_AUDIO");
+            AssertVersionGate(
+                Path.Combine("Runtime", "FogOfWar", "ZeroEngine.Multiplayer.FogOfWar.asmdef"),
+                "com.zerogamestudio.zeroengine.fogofwar",
+                "ZE_MULTIPLAYER_HAS_FOGOFWAR");
+            AssertVersionGate(
+                Path.Combine("Runtime", "Achievement", "ZeroEngine.Multiplayer.Achievement.asmdef"),
+                "com.zerogamestudio.zeroengine.achievement",
+                "ZE_MULTIPLAYER_HAS_ACHIEVEMENT");
         }
 
         [Test]

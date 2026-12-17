@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.Dlc",
+  "rootNamespace": "ZeroEngine.Multiplayer.Dlc",
+  "references": [
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Dlc"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_DLC"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.dlc",
+      "expression": "2.0.0",
+      "define": "ZE_MULTIPLAYER_HAS_DLC"
+    }
+  ],
+  "noEngineReferences": false
+}

@@ -27,12 +27,25 @@ This package is the preferred foundation for new ZeroEngine multiplayer work. Th
 | Assembly | Responsibility | Hard dependency |
 | --- | --- | --- |
 | `ZeroEngine.Multiplayer.Core` | Contracts, session state, compatibility, reconnect, orchestration | None, including no Unity engine reference |
+| `ZeroEngine.Multiplayer.Protocol` | Canonical UTF-8 FNV-1a/SHA-256 (`MultiplayerHash`), structured capability/content-fingerprint handshake (`StructuredHandshakeEvaluator`, `ContentFingerprintRegistry`) | None, including no Unity engine reference |
+| `ZeroEngine.Multiplayer.Session` | Fail-closed `AuthenticatedSeatRegistry`, deadline-aware 2PC `RoomTransitionSessionController`, stacked `CoopSessionPauseController` | Core, Protocol, Replication, Recovery (no Unity engine reference) |
 | `ZeroEngine.Multiplayer.Configuration` | Unity `MultiplayerSessionConfig` asset | Core + Unity |
 | `ZeroEngine.Multiplayer.Local` | LocalDirect development room service and launch descriptor | Core only |
-| `ZeroEngine.Multiplayer.Presentation` | Read-only UI state projection | Core only |
-| `ZeroEngine.Multiplayer.Recovery` | Active-player and transition gates, reconnect tickets, snapshot transfer and idempotent receipt recovery | Core and Replication |
-| `ZeroEngine.Multiplayer.FishNet` | FishNet connection and identity bridge | Enabled only when the supported FishNet package is present |
+| `ZeroEngine.Multiplayer.Presentation` | Engine-free read-only state and MVVM lobby/run/seat ViewModels (`MultiplayerViewState`, `MultiplayerLobbyViewModel`, `MultiplayerRunHudViewModel`, `MultiplayerSeatBadgeModel`) | Core only |
+| `ZeroEngine.Multiplayer.Recovery` | Active-player and transition gates, reconnect tickets, snapshot transfer, `RateLimitedSnapshotPump`, idempotent receipt recovery, and storage ports (`ICheckpointEnvelopeStore`, `IReceiptInboxStore`) | Core, Protocol, and Replication (no Unity engine reference) |
+| `ZeroEngine.Multiplayer.FishNet` | FishNet connection, identity bridge, `EpochSyncVarBinder<TState>`, `StructuredProtocolCompatibilityValidator`, authenticated 2PC/pause/snapshot/receipt channels, and concrete `SyncVar`/`SyncList` seat & entity synchronizers | Enabled only when the supported FishNet package is present |
 | `ZeroEngine.Multiplayer.Steam` | Steam runtime ownership, lobby, and invitation adapter | Enabled for desktop standalone targets when the supported Steamworks.NET SDK is present |
+| `ZeroEngine.Multiplayer.UI` | Optional Prefab-driven UGUI lobby/HUD/overhead binders wired to `UIFocusScope`, `ScrollFocus`, `UITextInputGuard`, `Toast`, and `WorldCombatStatusView` | Enabled only when `com.zerogamestudio.zeroengine.ui >= 2.10.0` is present |
+| `ZeroEngine.Multiplayer.Localization` | Optional `IMultiplayerTextResolver` adapter for `ZE.Localization` | Enabled only when `com.zerogamestudio.zeroengine.localization >= 2.1.0` is present |
+| `ZeroEngine.Multiplayer.TcePresentation` | Optional `ReplicatedTceVisualChannel` bridging `EpochVersionedMirror` and `TceVisualFrame` | Enabled only when `com.zerogamestudio.zeroengine.tce.presentation >= 0.5.0` is present |
+| `ZeroEngine.Multiplayer.GameFeel` | Optional engine-free `ReplicatedFeedbackGate` and `RemoteFeedbackPolicy` bridging `FeedbackCoordinator` | Enabled only when `com.zerogamestudio.zeroengine.gamefeel >= 0.14.0` is present |
+| `ZeroEngine.Multiplayer.Preview` | Optional `MultiplayerFeatureGatePolicy` bridging `FeatureGateRuntime` | Enabled only when `com.zerogamestudio.zeroengine.preview >= 0.2.0` is present |
+| `ZeroEngine.Multiplayer.Persistence` | Optional engine-free `AtomicCheckpointEnvelopeStore<T>` and `AtomicReceiptInboxStore<T>` bridging `ZeroEngine.Persistence.Core` | Enabled only when `com.zerogamestudio.zeroengine.persistence >= 2.3.0` is present |
+| `ZeroEngine.Multiplayer.ModSystem` | Optional `ModManifestFingerprintProvider` feeding active mod digests into structured handshake | Enabled only when `com.zerogamestudio.zeroengine.modsystem >= 0.4.0` is present |
+| `ZeroEngine.Multiplayer.Dlc` | Optional `DlcEntitlementFingerprintProvider` feeding DLC ownership/install digests into structured handshake | Enabled only when `com.zerogamestudio.zeroengine.dlc >= 2.0.0` is present |
+| `ZeroEngine.Multiplayer.Audio` | Optional `ReplicatedAudioGate` deduplicating one-shot SFX and managing entity-scoped audio loops | Enabled only when `com.zerogamestudio.zeroengine.audio >= 2.3.0` is present |
+| `ZeroEngine.Multiplayer.FogOfWar` | Optional engine-free `ReplicatedVisionFilter` enforcing per-seat or shared-team visibility admission | Enabled only when `com.zerogamestudio.zeroengine.fogofwar >= 0.3.0` is present |
+| `ZeroEngine.Multiplayer.Achievement` | Optional `ReplicatedAchievementGate` enforcing seat-scoped idempotent achievement triggers | Enabled only when `com.zerogamestudio.zeroengine.achievement >= 1.0.0` is present |
 
 `IdempotentReceiptLedger<TReceipt>` tracks pending, applied and acknowledged deliveries. The consumer validates the payload and supplies its stable ID, fingerprint and equality rule. After committing the reward, mark it applied. Use `CopyState` to save all three collections from one point in time and `Restore` to validate the complete snapshot before replacing live state.
 

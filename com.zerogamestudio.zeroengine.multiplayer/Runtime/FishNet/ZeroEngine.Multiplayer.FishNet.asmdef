@@ -4,7 +4,10 @@
   "references": [
     "ZeroEngine.Multiplayer.Core",
     "ZeroEngine.Multiplayer.Configuration",
+    "ZeroEngine.Multiplayer.Protocol",
     "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.Session",
     "FishNet.Runtime"
   ],
   "includePlatforms": [],

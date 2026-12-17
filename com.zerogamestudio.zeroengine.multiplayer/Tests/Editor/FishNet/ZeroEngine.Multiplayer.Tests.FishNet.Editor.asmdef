@@ -3,6 +3,10 @@
   "rootNamespace": "ZeroEngine.Multiplayer.Tests.FishNet",
   "references": [
     "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Protocol",
+    "ZeroEngine.Multiplayer.Recovery",
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.Session",
     "ZeroEngine.Multiplayer.FishNet",
     "FishNet.Runtime",
     "UnityEngine.TestRunner",
