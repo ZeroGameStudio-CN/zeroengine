@@ -3,7 +3,9 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 
 namespace ZeroEngine.Feedback
@@ -16,6 +18,7 @@ namespace ZeroEngine.Feedback
     {
         private const string CaptureFolderName = "ZeroEngineFeedbackCaptures";
         private const int DefaultMaxCaptureDimension = 1920;
+        private const int DefaultPreviewMaxDimension = 384;
         private const int DefaultJpgQuality = 82;
         internal const long MaxPreviewFileBytes = 20L * 1024L * 1024L;
         internal const int MaxDecodeDimension = 12000;
@@ -23,6 +26,547 @@ namespace ZeroEngine.Feedback
         private static readonly TimeSpan DefaultRetention = TimeSpan.FromHours(24);
         private static readonly object ActiveManagedFilesLock = new();
         private static readonly Dictionary<string, int> ActiveManagedFiles = new(StringComparer.OrdinalIgnoreCase);
+
+        internal sealed class FeedbackGpuSnapshot : IDisposable
+        {
+            private bool _disposed;
+
+            internal FeedbackGpuSnapshot(RenderTexture renderTexture, bool verticalFlipNeeded)
+            {
+                RenderTexture = renderTexture;
+                Width = renderTexture != null ? renderTexture.width : 0;
+                Height = renderTexture != null ? renderTexture.height : 0;
+                VerticalFlipNeeded = verticalFlipNeeded;
+            }
+
+            internal RenderTexture RenderTexture { get; private set; }
+            internal int Width { get; }
+            internal int Height { get; }
+            internal bool VerticalFlipNeeded { get; }
+
+            internal bool IsValid => !_disposed && RenderTexture != null && RenderTexture.IsCreated() && Width > 0 && Height > 0;
+
+            public void Dispose()
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                RenderTexture rt = RenderTexture;
+                RenderTexture = null;
+                if (rt != null)
+                {
+                    if (rt.IsCreated())
+                        rt.Release();
+                    DestroyTextureSafe(rt);
+                }
+            }
+        }
+
+        internal sealed class FeedbackPendingEncode
+        {
+            private readonly string _captureDir;
+            private readonly object _lock = new();
+            private bool _cancelled;
+            private bool _completed;
+            private bool _succeeded;
+            private bool _needsMainThreadFallback;
+            private byte[] _fallbackRawRgba;
+            private int _fallbackWidth;
+            private int _fallbackHeight;
+            private long _byteSize;
+            private string _writtenPath;
+
+            internal FeedbackPendingEncode(string targetPath, string captureDir)
+            {
+                TargetPath = targetPath;
+                _captureDir = captureDir;
+            }
+
+            internal string TargetPath { get; }
+
+            internal bool IsCompleted
+            {
+                get { lock (_lock) return _completed; }
+            }
+
+            internal bool Succeeded
+            {
+                get { lock (_lock) return _succeeded; }
+            }
+
+            internal bool IsCancelled
+            {
+                get { lock (_lock) return _cancelled; }
+            }
+
+            internal bool NeedsMainThreadFallback
+            {
+                get { lock (_lock) return _needsMainThreadFallback && !_completed && !_cancelled; }
+            }
+
+            internal long ByteSize
+            {
+                get { lock (_lock) return _byteSize; }
+            }
+
+            internal void RunBackgroundWork(byte[] rawRgba, int width, int height, string captureDir)
+            {
+                lock (_lock)
+                {
+                    if (_cancelled)
+                    {
+                        _completed = true;
+                        return;
+                    }
+                }
+
+                try
+                {
+                    PruneOldCapturesInternal(DefaultRetention, captureDir);
+
+                    byte[] encoded = null;
+                    try
+                    {
+                        encoded = ImageConversion.EncodeArrayToJPG(
+                            rawRgba,
+                            GraphicsFormat.R8G8B8A8_UNorm,
+                            (uint)width,
+                            (uint)height,
+                            0,
+                            DefaultJpgQuality);
+                    }
+                    catch (Exception)
+                    {
+                        lock (_lock)
+                        {
+                            if (_cancelled)
+                            {
+                                _completed = true;
+                                _succeeded = false;
+                                return;
+                            }
+                            _fallbackRawRgba = rawRgba;
+                            _fallbackWidth = width;
+                            _fallbackHeight = height;
+                            _needsMainThreadFallback = true;
+                        }
+                        return;
+                    }
+
+                    if (encoded == null || encoded.Length == 0)
+                    {
+                        lock (_lock)
+                        {
+                            if (_cancelled)
+                            {
+                                _completed = true;
+                                _succeeded = false;
+                                return;
+                            }
+                            _fallbackRawRgba = rawRgba;
+                            _fallbackWidth = width;
+                            _fallbackHeight = height;
+                            _needsMainThreadFallback = true;
+                        }
+                        return;
+                    }
+
+                    CommitEncodedBytes(encoded, captureDir);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ZeroEngine.Feedback] Background screenshot encode failed: {ex.GetType().Name}");
+                    lock (_lock)
+                    {
+                        _completed = true;
+                        _succeeded = false;
+                    }
+                }
+            }
+
+            internal void CompleteMainThreadFallbackIfNeeded()
+            {
+                byte[] rawRgba;
+                int width;
+                int height;
+                lock (_lock)
+                {
+                    if (!_needsMainThreadFallback || _completed || _cancelled)
+                        return;
+                    _needsMainThreadFallback = false;
+                    rawRgba = _fallbackRawRgba;
+                    width = _fallbackWidth;
+                    height = _fallbackHeight;
+                    _fallbackRawRgba = null;
+                }
+
+                if (rawRgba == null || width <= 0 || height <= 0)
+                {
+                    lock (_lock)
+                    {
+                        _completed = true;
+                        _succeeded = false;
+                    }
+                    return;
+                }
+
+                Texture2D temp = null;
+                try
+                {
+                    temp = new Texture2D(width, height, TextureFormat.RGBA32, false)
+                    {
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    temp.LoadRawTextureData(rawRgba);
+                    temp.Apply(false, false);
+                    byte[] encoded = temp.EncodeToJPG(DefaultJpgQuality);
+
+                    if (encoded == null || encoded.Length == 0)
+                    {
+                        lock (_lock)
+                        {
+                            _completed = true;
+                            _succeeded = false;
+                        }
+                        return;
+                    }
+
+                    CommitEncodedBytes(encoded, _captureDir);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ZeroEngine.Feedback] Main-thread screenshot fallback encode failed: {ex.GetType().Name}");
+                    lock (_lock)
+                    {
+                        _completed = true;
+                        _succeeded = false;
+                    }
+                }
+                finally
+                {
+                    if (temp != null)
+                        DestroyTextureSafe(temp);
+                }
+            }
+
+            private void CommitEncodedBytes(byte[] encoded, string captureDir)
+            {
+                string tempPath = TargetPath + ".tmp";
+                try
+                {
+                    Directory.CreateDirectory(captureDir);
+                    File.WriteAllBytes(tempPath, encoded);
+
+                    lock (_lock)
+                    {
+                        if (_cancelled)
+                        {
+                            TryDeleteFileQuietly(tempPath);
+                            _completed = true;
+                            _succeeded = false;
+                            return;
+                        }
+
+                        if (File.Exists(TargetPath))
+                            File.Delete(TargetPath);
+                        File.Move(tempPath, TargetPath);
+                        _writtenPath = TargetPath;
+                        _byteSize = encoded.Length;
+                        _succeeded = true;
+                        _completed = true;
+                    }
+                }
+                catch
+                {
+                    TryDeleteFileQuietly(tempPath);
+                    throw;
+                }
+            }
+
+            internal void CancelAndCleanup()
+            {
+                string pathToDelete;
+                lock (_lock)
+                {
+                    _cancelled = true;
+                    _completed = true;
+                    _succeeded = false;
+                    _needsMainThreadFallback = false;
+                    _fallbackRawRgba = null;
+                    pathToDelete = _writtenPath;
+                    _writtenPath = null;
+                }
+
+                if (!string.IsNullOrEmpty(pathToDelete))
+                    TryDeleteFileQuietly(pathToDelete);
+            }
+
+            private static void TryDeleteFileQuietly(string path)
+            {
+                if (string.IsNullOrEmpty(path))
+                    return;
+                try
+                {
+                    if (File.Exists(path))
+                        File.Delete(path);
+                }
+                catch
+                {
+                    // Best-effort temp cleanup.
+                }
+            }
+        }
+
+        internal sealed class FeedbackCapturedFrame
+        {
+            internal string FilePath;
+            internal FeedbackPendingEncode PendingEncode;
+            internal Texture2D PreviewTexture;
+            internal Texture2D BlurredBackdrop;
+        }
+
+        internal static bool ShouldFlipCapturedRenderTexture => SystemInfo.graphicsUVStartsAtTop;
+
+        internal static FeedbackGpuSnapshot CaptureScreenToGpuSnapshot()
+        {
+            if (!CanCaptureScreen())
+                return null;
+
+            int width = Screen.width;
+            int height = Screen.height;
+            if (width <= 0 || height <= 0)
+                return null;
+
+            RenderTexture rt = null;
+            try
+            {
+                rt = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
+                {
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                if (!rt.Create())
+                {
+                    DestroyTextureSafe(rt);
+                    return null;
+                }
+
+                ScreenCapture.CaptureScreenshotIntoRenderTexture(rt);
+                var snapshot = new FeedbackGpuSnapshot(rt, ShouldFlipCapturedRenderTexture);
+                rt = null;
+                return snapshot;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ZeroEngine.Feedback] GPU snapshot capture failed: {ex.GetType().Name}");
+                if (rt != null)
+                {
+                    if (rt.IsCreated())
+                        rt.Release();
+                    DestroyTextureSafe(rt);
+                }
+                return null;
+            }
+        }
+
+        internal static FeedbackCapturedFrame CaptureFromSnapshot(
+            FeedbackGpuSnapshot snapshot,
+            bool captureAttachment,
+            bool buildBlurredBackdrop,
+            float blurStrength = 0.42f,
+            float desaturate = 0.62f,
+            int maxDimension = DefaultMaxCaptureDimension,
+            int previewMaxDimension = DefaultPreviewMaxDimension)
+        {
+            if (snapshot == null || !snapshot.IsValid)
+                return null;
+
+            return CaptureFromTexture(
+                snapshot.RenderTexture,
+                snapshot.VerticalFlipNeeded,
+                captureAttachment,
+                buildBlurredBackdrop,
+                blurStrength,
+                desaturate,
+                maxDimension,
+                previewMaxDimension);
+        }
+
+        internal static FeedbackCapturedFrame CaptureFromTexture(
+            Texture source,
+            bool flipVertical,
+            bool captureAttachment,
+            bool buildBlurredBackdrop,
+            float blurStrength = 0.42f,
+            float desaturate = 0.62f,
+            int maxDimension = DefaultMaxCaptureDimension,
+            int previewMaxDimension = DefaultPreviewMaxDimension)
+        {
+            if (source == null || source.width <= 0 || source.height <= 0 || (!captureAttachment && !buildBlurredBackdrop))
+                return null;
+
+            var frame = new FeedbackCapturedFrame();
+            try
+            {
+                if (captureAttachment)
+                {
+                    frame.PreviewTexture = CreatePreviewTextureFromMemory(source, previewMaxDimension, flipVertical);
+                    frame.PendingEncode = StartAsyncJpgSave(source, maxDimension, flipVertical);
+                    if (frame.PendingEncode != null)
+                    {
+                        frame.FilePath = frame.PendingEncode.TargetPath;
+                    }
+                    else if (frame.PreviewTexture != null)
+                    {
+                        DestroyTextureSafe(frame.PreviewTexture);
+                        frame.PreviewTexture = null;
+                    }
+                }
+
+                if (buildBlurredBackdrop)
+                {
+                    frame.BlurredBackdrop = CreateBlurredBackdrop(
+                        source,
+                        blurStrength,
+                        desaturate,
+                        flipVertical: flipVertical);
+                }
+
+                return frame;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ZeroEngine.Feedback] Frame extraction failed: {ex.GetType().Name}");
+                if (frame.PendingEncode != null)
+                {
+                    UnregisterActiveManagedFile(frame.PendingEncode.TargetPath);
+                    frame.PendingEncode.CancelAndCleanup();
+                }
+                DestroyTextureSafe(frame.PreviewTexture);
+                DestroyTextureSafe(frame.BlurredBackdrop);
+                return null;
+            }
+        }
+
+        internal static Texture2D CreatePreviewTextureFromMemory(
+            Texture source,
+            int maxDimension = DefaultPreviewMaxDimension,
+            bool flipVertical = false)
+        {
+            if (source == null || source.width <= 0 || source.height <= 0)
+                return null;
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                return null;
+
+            Vector2Int target = ComputeScaledDimensions(source.width, source.height, Mathf.Max(64, maxDimension));
+            if (target.x <= 0 || target.y <= 0)
+                return null;
+
+            Texture2D preview = BlitTextureToReadableTexture2D(source, target.x, target.y, flipVertical, makeNoLongerReadable: true);
+            if (preview != null)
+            {
+                preview.hideFlags = HideFlags.HideAndDontSave;
+                preview.filterMode = FilterMode.Bilinear;
+                preview.wrapMode = TextureWrapMode.Clamp;
+            }
+            return preview;
+        }
+
+        internal static FeedbackPendingEncode StartAsyncJpgSave(
+            Texture source,
+            int maxDimension = DefaultMaxCaptureDimension,
+            bool flipVertical = false,
+            string directoryOverride = null)
+        {
+            if (source == null || source.width <= 0 || source.height <= 0)
+                return null;
+
+            Vector2Int target = ComputeScaledDimensions(source.width, source.height, maxDimension);
+            if (target.x <= 0 || target.y <= 0)
+                return null;
+
+            byte[] rawRgba = ExtractRgbaBytes(source, target.x, target.y, flipVertical);
+            if (rawRgba == null || rawRgba.Length < target.x * target.y * 4)
+                return null;
+
+            string captureDir = string.IsNullOrWhiteSpace(directoryOverride) ? CaptureDirectory : directoryOverride;
+            string fileName = $"shot_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid().ToString("N").Substring(0, 6)}.jpg";
+            string fullPath = Path.Combine(captureDir, fileName);
+
+            var pending = new FeedbackPendingEncode(fullPath, captureDir);
+            RegisterActiveManagedFile(fullPath);
+
+            try
+            {
+#if UNITY_WEBGL && !UNITY_EDITOR
+                pending.RunBackgroundWork(rawRgba, target.x, target.y, captureDir);
+                pending.CompleteMainThreadFallbackIfNeeded();
+#else
+                Task.Run(() => pending.RunBackgroundWork(rawRgba, target.x, target.y, captureDir));
+#endif
+                return pending;
+            }
+            catch
+            {
+                pending.CancelAndCleanup();
+                UnregisterActiveManagedFile(fullPath);
+                throw;
+            }
+        }
+
+        private static byte[] ExtractRgbaBytes(Texture source, int targetW, int targetH, bool flipVertical)
+        {
+            if (source is Texture2D tex2d &&
+                !flipVertical &&
+                tex2d.isReadable &&
+                tex2d.format == TextureFormat.RGBA32 &&
+                tex2d.width == targetW &&
+                tex2d.height == targetH)
+            {
+                return tex2d.GetRawTextureData<byte>().ToArray();
+            }
+
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+            {
+                if (source is Texture2D cpuTex && cpuTex.isReadable)
+                {
+                    Color32[] pixels = cpuTex.GetPixels32();
+                    if (pixels == null || pixels.Length != cpuTex.width * cpuTex.height)
+                        return null;
+                    if (cpuTex.width == targetW && cpuTex.height == targetH)
+                    {
+                        var bytes = new byte[pixels.Length * 4];
+                        for (int i = 0; i < pixels.Length; i++)
+                        {
+                            int srcIndex = flipVertical
+                                ? ((targetH - 1 - (i / targetW)) * targetW + (i % targetW))
+                                : i;
+                            Color32 c = pixels[srcIndex];
+                            int o = i * 4;
+                            bytes[o] = c.r;
+                            bytes[o + 1] = c.g;
+                            bytes[o + 2] = c.b;
+                            bytes[o + 3] = c.a;
+                        }
+                        return bytes;
+                    }
+                }
+                return null;
+            }
+
+            Texture2D readable = BlitTextureToReadableTexture2D(source, targetW, targetH, flipVertical, makeNoLongerReadable: false);
+            if (readable == null)
+                return null;
+            try
+            {
+                return readable.GetRawTextureData<byte>().ToArray();
+            }
+            finally
+            {
+                DestroyTextureSafe(readable);
+            }
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetRuntimeState()
@@ -90,11 +634,27 @@ namespace ZeroEngine.Feedback
             if (string.IsNullOrWhiteSpace(fileName))
                 return false;
 
-            return (fileName.StartsWith("shot_", StringComparison.OrdinalIgnoreCase) ||
-                    fileName.StartsWith("pick_", StringComparison.OrdinalIgnoreCase)) &&
-                   (fileName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                    fileName.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
-                    fileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+            if (!(fileName.StartsWith("shot_", StringComparison.OrdinalIgnoreCase) ||
+                  fileName.StartsWith("pick_", StringComparison.OrdinalIgnoreCase)))
+                return false;
+
+            return fileName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                   fileName.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                   fileName.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                   fileName.EndsWith(".jpg.tmp", StringComparison.OrdinalIgnoreCase) ||
+                   fileName.EndsWith(".jpeg.tmp", StringComparison.OrdinalIgnoreCase) ||
+                   fileName.EndsWith(".png.tmp", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ResolveActiveLockPath(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+                return null;
+
+            string trimmed = filePath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+                ? filePath.Substring(0, filePath.Length - 4)
+                : filePath;
+            return NormalizePathOrNull(trimmed);
         }
 
         internal static bool TryReadImageDimensions(byte[] bytes, out int width, out int height)
@@ -171,6 +731,7 @@ namespace ZeroEngine.Feedback
         public static bool CanCaptureScreen()
         {
             return Application.isPlaying &&
+                   !FeedbackPanel.IsApplicationQuitting &&
                    !Application.isBatchMode &&
                    SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null &&
                    Screen.width > 0 &&
@@ -330,6 +891,71 @@ namespace ZeroEngine.Feedback
             Texture2D transferredBackdrop = blurredBackdrop;
             blurredBackdrop = null;
             onCompleted?.Invoke(savedPath, transferredBackdrop);
+        }
+
+        internal static IEnumerator CaptureFrameHidingCanvasGroup(
+            CanvasGroup feedbackGroup,
+            Action<FeedbackCapturedFrame> onCompleted,
+            bool buildBlurredBackdrop,
+            float blurStrength = 0.42f,
+            float desaturate = 0.62f,
+            int maxDimension = DefaultMaxCaptureDimension,
+            bool saveToFile = true,
+            int previewMaxDimension = DefaultPreviewMaxDimension)
+        {
+            if (!CanCaptureScreen() || (!saveToFile && !buildBlurredBackdrop))
+            {
+                onCompleted?.Invoke(null);
+                yield break;
+            }
+
+            FeedbackPanelAnimator animator = feedbackGroup != null
+                ? feedbackGroup.GetComponent<FeedbackPanelAnimator>()
+                : null;
+            bool wasPlayingEnter = animator != null && animator.IsPlayingEnter;
+            animator?.CancelEnter();
+
+            float prevAlpha = feedbackGroup != null ? (wasPlayingEnter ? 1f : feedbackGroup.alpha) : 1f;
+            if (feedbackGroup != null)
+                feedbackGroup.alpha = 0f;
+
+            FeedbackCapturedFrame captured = null;
+            Texture2D rawCapture = null;
+            try
+            {
+                yield return new WaitForEndOfFrame();
+
+                try
+                {
+                    rawCapture = ScreenCapture.CaptureScreenshotAsTexture();
+                    if (rawCapture != null && rawCapture.width > 0 && rawCapture.height > 0)
+                    {
+                        captured = CaptureFromTexture(
+                            rawCapture,
+                            flipVertical: false,
+                            captureAttachment: saveToFile,
+                            buildBlurredBackdrop: buildBlurredBackdrop,
+                            blurStrength: blurStrength,
+                            desaturate: desaturate,
+                            maxDimension: maxDimension,
+                            previewMaxDimension: previewMaxDimension);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ZeroEngine.Feedback] In-game screenshot capture failed: {ex.GetType().Name}");
+                }
+            }
+            finally
+            {
+                if (rawCapture != null)
+                    DestroyTextureSafe(rawCapture);
+
+                if (feedbackGroup != null)
+                    feedbackGroup.alpha = prevAlpha;
+            }
+
+            onCompleted?.Invoke(captured);
         }
 
         private static string CaptureAndSaveFrame(
@@ -521,12 +1147,22 @@ namespace ZeroEngine.Feedback
                     {
                         if (!IsManagedCaptureFileName(Path.GetFileName(file)))
                             continue;
-                        if (IsActiveManagedFile(file))
+                        if (File.GetLastWriteTimeUtc(file) >= cutoffUtc)
                             continue;
-                        if (File.GetLastWriteTimeUtc(file) < cutoffUtc)
+
+                        string normalized = NormalizePathOrNull(file);
+                        string activeKey = ResolveActiveLockPath(file);
+                        lock (ActiveManagedFilesLock)
                         {
-                            File.Delete(file);
-                            removed++;
+                            if ((!string.IsNullOrEmpty(normalized) && ActiveManagedFiles.ContainsKey(normalized)) ||
+                                (!string.IsNullOrEmpty(activeKey) && ActiveManagedFiles.ContainsKey(activeKey)))
+                                continue;
+
+                            if (File.Exists(file))
+                            {
+                                File.Delete(file);
+                                removed++;
+                            }
                         }
                     }
                     catch
@@ -560,15 +1196,16 @@ namespace ZeroEngine.Feedback
         }
 
         internal static Texture2D CreateBlurredBackdrop(
-            Texture2D source,
+            Texture source,
             float blurStrength,
             float desaturate = 0.62f,
             float cornerVignette = 0.46f,
             float grainAmplitude = 2.4f,
-            bool makeNoLongerReadable = true)
+            bool makeNoLongerReadable = true,
+            bool flipVertical = false)
         {
             ResolveBlurParameters(blurStrength, out int maxDimension, out int radius, out int passes);
-            return CreateBlurredBackdrop(source, maxDimension, radius, passes, desaturate, cornerVignette, grainAmplitude, makeNoLongerReadable);
+            return CreateBlurredBackdrop(source, maxDimension, radius, passes, desaturate, cornerVignette, grainAmplitude, makeNoLongerReadable, flipVertical);
         }
 
         /// <summary>
@@ -622,14 +1259,15 @@ namespace ZeroEngine.Feedback
         /// backdrops stay fast and immune to pipeline shader stripping.
         /// </summary>
         internal static Texture2D CreateBlurredBackdrop(
-            Texture2D source,
+            Texture source,
             int maxDimension,
             int radius,
             int passes,
             float desaturate = 0.62f,
             float cornerVignette = 0.46f,
             float grainAmplitude = 2.4f,
-            bool makeNoLongerReadable = true)
+            bool makeNoLongerReadable = true,
+            bool flipVertical = false)
         {
             if (source == null || source.width <= 0 || source.height <= 0)
                 return null;
@@ -644,13 +1282,17 @@ namespace ZeroEngine.Feedback
             Texture2D output = null;
             try
             {
-                Texture2D readable = source;
+                Texture2D readable = source as Texture2D;
                 bool hasGpu = SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null;
-                if (!source.isReadable || (hasGpu && (source.width > w * 2 || source.height > h * 2)))
+                bool needsGpuCopy = readable == null ||
+                                    flipVertical ||
+                                    !readable.isReadable ||
+                                    (hasGpu && (source.width > w * 2 || source.height > h * 2));
+                if (needsGpuCopy)
                 {
                     if (!hasGpu)
                         return null;
-                    readableTemp = DownsampleForBlur(source, w, h);
+                    readableTemp = DownsampleForBlur(source, w, h, flipVertical);
                     if (readableTemp == null)
                         return null;
                     readable = readableTemp;
@@ -854,10 +1496,10 @@ namespace ZeroEngine.Feedback
             }
         }
 
-        private static Texture2D DownsampleForBlur(Texture2D source, int width, int height)
+        private static Texture2D DownsampleForBlur(Texture source, int width, int height, bool flipVertical = false)
         {
             if (source.width <= width * 2 && source.height <= height * 2)
-                return ResizeTexture(source, width, height);
+                return BlitTextureToReadableTexture2D(source, width, height, flipVertical, makeNoLongerReadable: false);
 
             RenderTexture previous = RenderTexture.active;
             int midW = Mathf.Min(source.width, width * 2);
@@ -869,7 +1511,7 @@ namespace ZeroEngine.Feedback
             {
                 mid = RenderTexture.GetTemporary(midW, midH, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
                 finalRt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-                Graphics.Blit(source, mid);
+                BlitWithOptionalFlip(source, mid, flipVertical);
                 Graphics.Blit(mid, finalRt);
                 RenderTexture.active = finalRt;
                 result = new Texture2D(width, height, TextureFormat.RGBA32, false);
@@ -891,7 +1533,12 @@ namespace ZeroEngine.Feedback
             }
         }
 
-        private static Texture2D ResizeTexture(Texture2D source, int width, int height)
+        private static Texture2D BlitTextureToReadableTexture2D(
+            Texture source,
+            int width,
+            int height,
+            bool flipVertical,
+            bool makeNoLongerReadable)
         {
             RenderTexture previous = RenderTexture.active;
             RenderTexture rt = null;
@@ -899,11 +1546,11 @@ namespace ZeroEngine.Feedback
             try
             {
                 rt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-                Graphics.Blit(source, rt);
+                BlitWithOptionalFlip(source, rt, flipVertical);
                 RenderTexture.active = rt;
                 result = new Texture2D(width, height, TextureFormat.RGBA32, false);
                 result.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
-                result.Apply(false, false);
+                result.Apply(false, makeNoLongerReadable);
                 Texture2D transferred = result;
                 result = null;
                 return transferred;
@@ -918,7 +1565,20 @@ namespace ZeroEngine.Feedback
             }
         }
 
-        internal static void DestroyTextureSafe(Texture2D texture)
+        private static void BlitWithOptionalFlip(Texture source, RenderTexture destination, bool flipVertical)
+        {
+            if (flipVertical)
+                Graphics.Blit(source, destination, new Vector2(1f, -1f), new Vector2(0f, 1f));
+            else
+                Graphics.Blit(source, destination);
+        }
+
+        private static Texture2D ResizeTexture(Texture2D source, int width, int height)
+        {
+            return BlitTextureToReadableTexture2D(source, width, height, flipVertical: false, makeNoLongerReadable: false);
+        }
+
+        internal static void DestroyTextureSafe(Texture texture)
         {
             if (texture == null)
                 return;

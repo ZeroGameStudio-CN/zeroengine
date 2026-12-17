@@ -324,6 +324,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             finally
             {
                 FeedbackPanel.Close();
+                FeedbackPanel.ClearDraft();
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
                 FeedbackPanel.Configure(previous);
@@ -392,6 +393,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
                 FeedbackPanel.Configure(new FeedbackUiConfiguration
                 {
                     AutoCaptureScreenshotOnOpen = false,
+                    PreserveDraftOnClose = false,
                     AttachmentPicker = new DeferredPicker(cb => deferredPickerCallback = cb),
                     OnInteractionSound = _ => throw new InvalidOperationException("Synthetic audio fault")
                 });
@@ -532,6 +534,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             finally
             {
                 FeedbackPanel.Close();
+                FeedbackPanel.ClearDraft();
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
                 FeedbackPanel.Configure(previous);
@@ -595,6 +598,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             finally
             {
                 FeedbackPanel.Close();
+                FeedbackPanel.ClearDraft();
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
                 FeedbackPanel.Configure(previous);
@@ -639,6 +643,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             finally
             {
                 FeedbackPanel.Close();
+                FeedbackPanel.ClearDraft();
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
                 FeedbackPanel.Configure(previous);
@@ -752,6 +757,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             finally
             {
                 FeedbackPanel.Close();
+                FeedbackPanel.ClearDraft();
                 if (system != null) system.SetSelectedGameObject(previousSelection);
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
@@ -894,6 +900,7 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             finally
             {
                 FeedbackPanel.Close(force: true);
+                FeedbackPanel.ClearDraft();
                 if (File.Exists(managedPick)) File.Delete(managedPick);
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
@@ -947,6 +954,282 @@ namespace ZeroEngine.Feedback.Tests.PlayMode
             {
                 FeedbackShortcutInput.ResetRuntimeState();
                 FeedbackPanel.Close(force: true);
+                FeedbackPanel.ClearDraft();
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator DraftPreservation_RetainsEditsAndOwnedAttachments_AndDiscardsUnmodifiedAutoCapture()
+        {
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Draft EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            string userFile = Path.Combine(Application.temporaryCachePath, "ze-draft-user-" + Guid.NewGuid().ToString("N") + ".png");
+            Directory.CreateDirectory(FeedbackScreenshotService.CaptureDirectory);
+            string autoCapture = Path.Combine(FeedbackScreenshotService.CaptureDirectory, "shot_draft_auto_" + Guid.NewGuid().ToString("N") + ".jpg");
+            string unmodifiedAuto = Path.Combine(FeedbackScreenshotService.CaptureDirectory, "shot_unmodified_" + Guid.NewGuid().ToString("N") + ".jpg");
+            try
+            {
+                var tex = new Texture2D(32, 18, TextureFormat.RGBA32, false);
+                tex.Apply();
+                byte[] pngBytes = tex.EncodeToPNG();
+                byte[] jpgBytes = tex.EncodeToJPG(82);
+                Object.Destroy(tex);
+
+                File.WriteAllBytes(userFile, pngBytes);
+                File.WriteAllBytes(autoCapture, jpgBytes);
+                File.WriteAllBytes(unmodifiedAuto, jpgBytes);
+
+                FeedbackPanel.ClearDraft();
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = false,
+                    BackdropMode = FeedbackBackdropMode.Dim,
+                    ShowCategorySelector = true,
+                    PreserveDraftOnClose = true
+                });
+
+                // 1. Unmodified auto-captured screenshot alone must be discarded on close (never kept as stale draft).
+                FeedbackPanel.Open();
+                yield return null;
+                DefaultFeedbackPanelView view = FeedbackPanel.ActiveView;
+                Assert.IsNotNull(view);
+                FeedbackScreenshotService.RegisterActiveManagedFile(unmodifiedAuto);
+                Assert.IsTrue(view.AttachCapturedFrame(new FeedbackScreenshotService.FeedbackCapturedFrame
+                {
+                    FilePath = unmodifiedAuto
+                }, isAutoCaptureOnOpen: true));
+                FeedbackPanel.Close();
+                yield return null;
+
+                Assert.IsFalse(FeedbackPanel.HasDraft, "Closing without user edits must not save a draft.");
+                Assert.IsFalse(File.Exists(unmodifiedAuto), "Unmodified auto-capture must be deleted on close.");
+
+                // 2. Typing text + attaching files preserves full draft and protects owned temp capture across close/reopen.
+                FeedbackPanel.Open();
+                yield return null;
+                view = FeedbackPanel.ActiveView;
+                Assert.IsNotNull(view);
+                view.DescriptionInput.text = "Boss 技能卡在墙外";
+                view.ContactInput.text = "qa@example.com";
+                view.SetCategory(FeedbackCategory.Crash);
+                FeedbackScreenshotService.RegisterActiveManagedFile(autoCapture);
+                Assert.IsTrue(view.AttachCapturedFrame(new FeedbackScreenshotService.FeedbackCapturedFrame
+                {
+                    FilePath = autoCapture
+                }, isAutoCaptureOnOpen: true));
+                Assert.IsTrue(view.TryAddAttachment(userFile, ownedByDraft: false));
+
+                FeedbackPanel.Close();
+                yield return null;
+
+                Assert.IsTrue(FeedbackPanel.HasDraft, "Closing with text/attachments must retain draft.");
+                Assert.IsTrue(File.Exists(autoCapture), "Owned capture in preserved draft must not be deleted on close.");
+                Assert.IsTrue(File.Exists(userFile));
+
+                // Reopen restores everything cleanly.
+                FeedbackPanel.Open();
+                yield return null;
+                DefaultFeedbackPanelView reopened = FeedbackPanel.ActiveView;
+                Assert.IsNotNull(reopened);
+                Assert.AreEqual("Boss 技能卡在墙外", reopened.DescriptionInput.text);
+                Assert.AreEqual("qa@example.com", reopened.ContactInput.text);
+                Assert.AreEqual(FeedbackCategory.Crash, reopened.SelectedCategory);
+                Assert.AreEqual(2, reopened.AttachmentCount);
+
+                // Accepted submission clears draft and removes owned temp capture.
+                FeedbackPanel.CloseAfterAccepted(reopened);
+                yield return null;
+                Assert.IsFalse(FeedbackPanel.HasDraft, "Accepted submission must discard saved draft.");
+
+                // Reopening after accepted submission starts clean.
+                FeedbackPanel.Open();
+                yield return null;
+                DefaultFeedbackPanelView fresh = FeedbackPanel.ActiveView;
+                Assert.AreEqual(string.Empty, fresh.DescriptionInput.text);
+                Assert.AreEqual(0, fresh.AttachmentCount);
+                Assert.IsTrue(File.Exists(userFile), "User original file must never be deleted.");
+
+                // Re-entrant Close() inside SubmitSuccess sound callback must not resurrect an accepted draft.
+                fresh.DescriptionInput.text = "已提交的内容";
+                FieldInfo acceptedField = typeof(DefaultFeedbackPanelView).GetField(
+                    "_acceptedSubmission",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.IsNotNull(acceptedField);
+                acceptedField.SetValue(fresh, true);
+                FeedbackPanel.Close();
+                yield return null;
+                Assert.IsFalse(FeedbackPanel.HasDraft, "Closing a view after local acceptance must never preserve its draft.");
+
+                // CaptureAndOpen-style initial auto attachment without user edits must not save a draft.
+                string autoInitial = Path.Combine(FeedbackScreenshotService.CaptureDirectory, "shot_initial_auto_" + Guid.NewGuid().ToString("N") + ".jpg");
+                File.WriteAllBytes(autoInitial, jpgBytes);
+                try
+                {
+                    FeedbackPanel.Open();
+                    yield return null;
+                    DefaultFeedbackPanelView initialView = FeedbackPanel.ActiveView;
+                    Assert.IsTrue(initialView.TryAddAttachment(autoInitial, ownedByDraft: true, isInGameScreenshot: true, isAutoCaptureOnOpen: true));
+                    FeedbackPanel.Close();
+                    yield return null;
+                    Assert.IsFalse(FeedbackPanel.HasDraft, "Initial auto-captured attachment without user edits must not persist a draft.");
+                    Assert.IsFalse(File.Exists(autoInitial), "Unmodified initial auto-capture must be deleted on close.");
+                }
+                finally
+                {
+                    if (File.Exists(autoInitial)) File.Delete(autoInitial);
+                }
+            }
+            finally
+            {
+                FeedbackPanel.Close(force: true);
+                FeedbackPanel.ClearDraft();
+                if (File.Exists(userFile)) File.Delete(userFile);
+                if (File.Exists(autoCapture)) File.Delete(autoCapture);
+                if (File.Exists(unmodifiedAuto)) File.Delete(unmodifiedAuto);
+                if (ownedSystem != null) Object.Destroy(ownedSystem);
+                queue.Dispose();
+                FeedbackPanel.Configure(previous);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PendingSnapshot_ReusesCleanGameplayFrameAcrossOverlayAndPreservesOrientation()
+        {
+            if (!FeedbackScreenshotService.CanCaptureScreen())
+                Assert.Ignore("Screen capture requires a graphics device.");
+
+            var queue = new IsolatedQueueScope();
+            var ownedSystem = EventSystem.current == null ? new GameObject("Feedback Snapshot EventSystem", typeof(EventSystem)) : null;
+            FeedbackUiConfiguration previous = FeedbackPanel.CurrentConfiguration;
+            GameObject camGo = null;
+            GameObject backdropCanvasGo = null;
+            GameObject fakePauseCanvasGo = null;
+            Texture2D decoded = null;
+            try
+            {
+                FeedbackPanel.ClearDraft();
+                FeedbackPanel.ClearPendingSnapshot();
+
+                camGo = new GameObject("Feedback Snapshot Camera", typeof(Camera));
+                var cam = camGo.GetComponent<Camera>();
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = Color.black;
+                cam.depth = 100f;
+
+                // Full-screen overlay showing RED top half and BLUE bottom half ("clean gameplay").
+                backdropCanvasGo = new GameObject("CleanGameplayCanvas", typeof(Canvas), typeof(CanvasScaler));
+                var bgCanvas = backdropCanvasGo.GetComponent<Canvas>();
+                bgCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                bgCanvas.sortingOrder = 1000;
+
+                var topHalf = new GameObject("TopRed", typeof(RectTransform), typeof(Image));
+                topHalf.transform.SetParent(backdropCanvasGo.transform, false);
+                var topRt = (RectTransform)topHalf.transform;
+                topRt.anchorMin = new Vector2(0f, 0.5f);
+                topRt.anchorMax = Vector2.one;
+                topRt.offsetMin = topRt.offsetMax = Vector2.zero;
+                topHalf.GetComponent<Image>().color = new Color(0.92f, 0.10f, 0.10f, 1f);
+
+                var bottomHalf = new GameObject("BottomBlue", typeof(RectTransform), typeof(Image));
+                bottomHalf.transform.SetParent(backdropCanvasGo.transform, false);
+                var botRt = (RectTransform)bottomHalf.transform;
+                botRt.anchorMin = Vector2.zero;
+                botRt.anchorMax = new Vector2(1f, 0.5f);
+                botRt.offsetMin = botRt.offsetMax = Vector2.zero;
+                bottomHalf.GetComponent<Image>().color = new Color(0.10f, 0.25f, 0.92f, 1f);
+
+                yield return null;
+
+                bool capturedCallbackFired = false;
+                FeedbackPanel.CapturePendingSnapshot(() => capturedCallbackFired = true);
+                yield return new WaitForEndOfFrame();
+                yield return null;
+
+                Assert.IsTrue(capturedCallbackFired, "CapturePendingSnapshot must invoke onCaptured callback.");
+                Assert.IsTrue(FeedbackPanel.HasPendingSnapshot, "Pending GPU snapshot must be available after capture.");
+
+                // Now show an opaque GREEN full-screen overlay simulating a Pause menu opened after the snapshot.
+                fakePauseCanvasGo = new GameObject("FakePauseCanvas", typeof(Canvas), typeof(CanvasScaler));
+                var pauseCanvas = fakePauseCanvasGo.GetComponent<Canvas>();
+                pauseCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                pauseCanvas.sortingOrder = 2000;
+                var greenCover = new GameObject("GreenPause", typeof(RectTransform), typeof(Image));
+                greenCover.transform.SetParent(fakePauseCanvasGo.transform, false);
+                var greenRt = (RectTransform)greenCover.transform;
+                greenRt.anchorMin = Vector2.zero;
+                greenRt.anchorMax = Vector2.one;
+                greenRt.offsetMin = greenRt.offsetMax = Vector2.zero;
+                greenCover.GetComponent<Image>().color = new Color(0.10f, 0.90f, 0.15f, 1f);
+
+                yield return null;
+
+                FeedbackPanel.Configure(new FeedbackUiConfiguration
+                {
+                    AutoCaptureScreenshotOnOpen = true,
+                    EnableInGameScreenshot = true,
+                    BackdropMode = FeedbackBackdropMode.BlurredScreen,
+                    PreserveDraftOnClose = true
+                });
+
+                // Open should consume the pending snapshot synchronously on frame 0 with 0 capture wait frames.
+                FeedbackPanel.Open();
+                DefaultFeedbackPanelView view = FeedbackPanel.ActiveView;
+                Assert.IsNotNull(view);
+                Assert.AreEqual(1, view.AttachmentCount, "Pending snapshot must attach immediately on open.");
+                Assert.IsTrue(view.HasBlurredBackdrop, "Pending snapshot must build blurred backdrop immediately on open.");
+
+                Transform thumbsRoot = view.transform.Find("SafeArea/Panel/FormScroll/Viewport/Content/Attachments/AttachmentThumbnails");
+                RawImage preview = thumbsRoot?.GetComponentInChildren<RawImage>();
+                Assert.IsNotNull(preview, "In-memory thumbnail RawImage must render immediately.");
+                Assert.IsNotNull(preview.texture, "In-memory thumbnail texture must be populated without disk decode.");
+
+                // Wait for background JPEG write to complete.
+                float deadline = Time.realtimeSinceStartup + 5f;
+                while (view.HasPendingAttachmentEncodes && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                Assert.IsFalse(view.HasPendingAttachmentEncodes, "Background JPEG encode should complete cleanly.");
+
+                var attachmentsField = typeof(DefaultFeedbackPanelView).GetField("_attachments", BindingFlags.Instance | BindingFlags.NonPublic);
+                var attachments = (List<string>)attachmentsField.GetValue(view);
+                Assert.AreEqual(1, attachments.Count);
+                string savedPath = attachments[0];
+                Assert.IsTrue(File.Exists(savedPath), "Encoded screenshot JPEG must exist on disk.");
+
+                decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                Assert.IsTrue(decoded.LoadImage(File.ReadAllBytes(savedPath), markNonReadable: false));
+                Color32 topColor = decoded.GetPixel(decoded.width / 2, (decoded.height * 3) / 4);
+                Color32 bottomColor = decoded.GetPixel(decoded.width / 2, decoded.height / 4);
+                Assert.Greater(topColor.r, 150, $"Top half must be RED (pre-pause clean frame), got {topColor}");
+                Assert.Less(topColor.g, 90, $"Fake green pause overlay must NOT appear in screenshot, got {topColor}");
+                Assert.Greater(bottomColor.b, 150, $"Bottom half must be BLUE (correct vertical orientation), got {bottomColor}");
+                Assert.Less(bottomColor.g, 110, $"Fake green pause overlay must NOT appear in screenshot, got {bottomColor}");
+
+                // Closing unmodified keeps pending snapshot alive for a second open inside the same pause session.
+                FeedbackPanel.Close();
+                yield return null;
+                Assert.IsTrue(FeedbackPanel.HasPendingSnapshot, "Pending snapshot stays owned by host until ClearPendingSnapshot.");
+
+                FeedbackPanel.Open();
+                Assert.AreEqual(1, FeedbackPanel.ActiveView.AttachmentCount);
+
+                FeedbackPanel.Close();
+                FeedbackPanel.ClearPendingSnapshot();
+                yield return null;
+                Assert.IsFalse(FeedbackPanel.HasPendingSnapshot);
+            }
+            finally
+            {
+                if (decoded != null) Object.Destroy(decoded);
+                FeedbackPanel.Close(force: true);
+                FeedbackPanel.ClearDraft();
+                FeedbackPanel.ClearPendingSnapshot();
+                if (fakePauseCanvasGo != null) Object.Destroy(fakePauseCanvasGo);
+                if (backdropCanvasGo != null) Object.Destroy(backdropCanvasGo);
+                if (camGo != null) Object.Destroy(camGo);
                 if (ownedSystem != null) Object.Destroy(ownedSystem);
                 queue.Dispose();
                 FeedbackPanel.Configure(previous);

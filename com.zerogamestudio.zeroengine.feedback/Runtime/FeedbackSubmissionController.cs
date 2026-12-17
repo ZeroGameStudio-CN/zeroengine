@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 using ZGS.Analytics;
 
@@ -14,6 +15,7 @@ namespace ZeroEngine.Feedback
     {
         private static FeedbackSubmissionRunner _instance;
         private static int _activeSubmissionCount;
+        private readonly List<Action> _activeAbortCallbacks = new();
 
         internal static bool HasActiveSubmission => _activeSubmissionCount > 0;
 
@@ -27,7 +29,8 @@ namespace ZeroEngine.Feedback
         internal static void Run(
             FeedbackSubmissionController controller,
             FeedbackFormData data,
-            Action<FeedbackSubmissionResult> completed)
+            Action<FeedbackSubmissionResult> completed,
+            IReadOnlyList<FeedbackScreenshotService.FeedbackPendingEncode> pendingEncodes = null)
         {
             if (controller == null)
             {
@@ -36,7 +39,8 @@ namespace ZeroEngine.Feedback
                 return;
             }
 
-            EnsureInstance().StartCoroutine(RunRoutine(controller, data, completed));
+            FeedbackSubmissionRunner runner = EnsureInstance();
+            runner.StartCoroutine(runner.RunRoutine(controller, data, pendingEncodes, completed));
         }
 
         private static FeedbackSubmissionRunner EnsureInstance()
@@ -54,19 +58,134 @@ namespace ZeroEngine.Feedback
             return _instance;
         }
 
-        private static IEnumerator RunRoutine(
+        private IEnumerator RunRoutine(
             FeedbackSubmissionController controller,
             FeedbackFormData data,
+            IReadOnlyList<FeedbackScreenshotService.FeedbackPendingEncode> pendingEncodes,
             Action<FeedbackSubmissionResult> completed)
         {
             _activeSubmissionCount++;
+            bool counted = true;
+            bool completedNotified = false;
+            Action abortCallback = null;
+
+            void ReleaseCount()
+            {
+                if (!counted)
+                    return;
+                counted = false;
+                _activeSubmissionCount = Math.Max(0, _activeSubmissionCount - 1);
+                if (abortCallback != null)
+                    _activeAbortCallbacks.Remove(abortCallback);
+            }
+
+            void NotifyOnce(FeedbackSubmissionResult value)
+            {
+                if (completedNotified)
+                    return;
+                completedNotified = true;
+                ReleaseCount();
+                completed?.Invoke(value);
+            }
+
+            abortCallback = () =>
+            {
+                try
+                {
+                    controller.AbortInFlightSubmission();
+                    NotifyOnce(new FeedbackSubmissionResult(
+                        string.Empty,
+                        false,
+                        FeedbackSubmissionFailure.PackageCreationFailed));
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[FeedbackSubmission] aborted runner completion callback threw {ex.GetType().Name}");
+                }
+            };
+            _activeAbortCallbacks.Add(abortCallback);
+
             try
             {
-                yield return controller.Submit(data, completed);
+                if (pendingEncodes != null && pendingEncodes.Count > 0)
+                {
+                    float deadline = Time.realtimeSinceStartup + 10f;
+                    bool anyPending = true;
+                    while (anyPending && Time.realtimeSinceStartup < deadline)
+                    {
+                        anyPending = false;
+                        for (int i = 0; i < pendingEncodes.Count; i++)
+                        {
+                            FeedbackScreenshotService.FeedbackPendingEncode encode = pendingEncodes[i];
+                            if (encode == null || encode.IsCancelled)
+                                continue;
+                            if (encode.NeedsMainThreadFallback)
+                                encode.CompleteMainThreadFallbackIfNeeded();
+                            if (!encode.IsCompleted)
+                                anyPending = true;
+                        }
+
+                        if (anyPending)
+                            yield return null;
+                    }
+
+                    bool encodeUnavailable = false;
+                    string unavailableReason = null;
+                    for (int i = 0; i < pendingEncodes.Count; i++)
+                    {
+                        FeedbackScreenshotService.FeedbackPendingEncode encode = pendingEncodes[i];
+                        if (encode == null)
+                            continue;
+                        if (encode.NeedsMainThreadFallback)
+                            encode.CompleteMainThreadFallbackIfNeeded();
+                        if (encode.IsCancelled)
+                        {
+                            encodeUnavailable = true;
+                            unavailableReason = "Cancelled";
+                            break;
+                        }
+                        if (!encode.IsCompleted)
+                        {
+                            encodeUnavailable = true;
+                            unavailableReason = "Timeout";
+                            break;
+                        }
+                        if (!encode.Succeeded || !File.Exists(encode.TargetPath))
+                        {
+                            encodeUnavailable = true;
+                            unavailableReason = "EncodeFailed";
+                            break;
+                        }
+                    }
+
+                    if (encodeUnavailable)
+                    {
+                        Debug.LogWarning($"[FeedbackSubmission] failed code=F101 stage=screenshot_encode reason={unavailableReason}");
+                        var encodeFailResult = new FeedbackSubmissionResult(
+                            string.Empty,
+                            false,
+                            FeedbackSubmissionFailure.PackageCreationFailed);
+                        try
+                        {
+                            FeedbackStatusCoordinator.HandleLocalResult(encodeFailResult, controller.Configuration);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogWarning($"[FeedbackSubmission] status_hook=HandleLocalResult ignored exception={ex.GetType().Name}");
+                        }
+                        NotifyOnce(encodeFailResult);
+                        yield break;
+                    }
+                }
+
+                yield return controller.Submit(data, NotifyOnce);
             }
             finally
             {
-                _activeSubmissionCount = Math.Max(0, _activeSubmissionCount - 1);
+                if (!completedNotified)
+                    abortCallback();
+                else
+                    ReleaseCount();
             }
         }
 
@@ -74,6 +193,14 @@ namespace ZeroEngine.Feedback
         {
             if (_instance == this)
                 _instance = null;
+
+            if (_activeAbortCallbacks.Count > 0)
+            {
+                Action[] pendingAborts = _activeAbortCallbacks.ToArray();
+                _activeAbortCallbacks.Clear();
+                for (int i = 0; i < pendingAborts.Length; i++)
+                    pendingAborts[i]?.Invoke();
+            }
         }
     }
 
@@ -81,7 +208,14 @@ namespace ZeroEngine.Feedback
     {
         private readonly FeedbackUiConfiguration _configuration;
 
+        internal FeedbackUiConfiguration Configuration => _configuration;
+
         public bool IsSubmitting { get; private set; }
+
+        internal void AbortInFlightSubmission()
+        {
+            IsSubmitting = false;
+        }
 
         public FeedbackSubmissionController(FeedbackUiConfiguration configuration = null)
         {

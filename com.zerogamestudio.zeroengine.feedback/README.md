@@ -2,6 +2,12 @@
 
 Zero-dependency, cross-platform player feedback modal and receipt tracker built on top of the queue-first ZGS Analytics submission service.
 
+## Pending GPU Snapshots, Draft Preservation & Async Capture (2.2.0)
+
+- **Render-pipeline-agnostic pending GPU snapshots**: `FeedbackPanel.CapturePendingSnapshot(onCaptured)` copies the current frame into a temporary GPU `RenderTexture` at `WaitForEndOfFrame` without CPU readback, JPEG encoding, or disk I/O. Host projects can call it right before a pause menu fades in and release it via `FeedbackPanel.ClearPendingSnapshot()` when exiting pause; `FeedbackPanel.Open()` / `OpenSession()` automatically reuses the cached snapshot (zero flicker, no pause menu in the screenshot, immediate modal display) and falls back to normal screen capture when no snapshot is pending.
+- **Session draft preservation**: `FeedbackUiConfiguration.PreserveDraftOnClose` (default `true`) retains description, contact, category, and attachments (protecting draft-owned managed temp captures from deletion) whenever the player has entered text, changed category, or added manual attachments, clearing automatically after `AcceptedLocally` submission or via `FeedbackPanel.ClearDraft()`. Closing without any edits still discards the auto-captured screenshot so later reports never inherit stale frames.
+- **Zero-decode thumbnails & background JPEG write**: In-game screenshots and pending snapshots build the 384px thumbnail preview and frosted-glass backdrop directly from memory while encoding and atomically writing the JPEG off the main thread (`ImageConversion.EncodeArrayToJPG` with main-thread fallback). Submitting while an encode is still finishing waits automatically inside `FeedbackSubmissionRunner` before ZIP packaging.
+
 ## Hardening & Session Ownership (2.1.4)
 
 - **Session ownership & decoupled submission runner**: `FeedbackPanel.OpenSession()`, `FeedbackPanel.ActiveSession`, `FeedbackPanel.ActiveView`, and `FeedbackPanel.CloseSession(session, force: true)` allow host UI stacks to tear down cleanly even while a submission is packaging, without leaving orphaned overlay canvases or locking `IsSubmitting`. External view destruction cleans up its owned canvas and isolates `OnClosed` from reentrant opens.

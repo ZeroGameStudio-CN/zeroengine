@@ -11,9 +11,13 @@ namespace ZeroEngine.Feedback
     public sealed partial class DefaultFeedbackPanelView
     {
         public bool TryAddAttachment(string path) =>
-            TryAddAttachment(path, ownedByDraft: false, isInGameScreenshot: false);
+            TryAddAttachment(path, ownedByDraft: false, isInGameScreenshot: false, isAutoCaptureOnOpen: false);
 
-        internal bool TryAddAttachment(string path, bool ownedByDraft, bool isInGameScreenshot = false)
+        internal bool TryAddAttachment(
+            string path,
+            bool ownedByDraft,
+            bool isInGameScreenshot = false,
+            bool isAutoCaptureOnOpen = false)
         {
             if (IsBusy || string.IsNullOrWhiteSpace(path) || _attachments.Count >= _configuration.AttachmentLimit)
                 return false;
@@ -28,6 +32,8 @@ namespace ZeroEngine.Feedback
             }
             if (isInGameScreenshot)
                 _inGameCapturedPaths.Add(path);
+            if (isAutoCaptureOnOpen)
+                _autoCapturedPaths.Add(path);
 
             RebuildAttachmentPreviews();
             return true;
@@ -66,6 +72,184 @@ namespace ZeroEngine.Feedback
             }
         }
 
+        internal bool AttachCapturedFrame(
+            FeedbackScreenshotService.FeedbackCapturedFrame frame,
+            bool isAutoCaptureOnOpen)
+        {
+            if (frame == null)
+                return false;
+
+            string path = frame.FilePath;
+            bool canAdd = !IsBusy &&
+                          !string.IsNullOrWhiteSpace(path) &&
+                          _attachments.Count < _configuration.AttachmentLimit &&
+                          !_attachments.Contains(path, StringComparer.OrdinalIgnoreCase);
+            if (!canAdd)
+            {
+                if (frame.PendingEncode != null)
+                {
+                    frame.PendingEncode.CancelAndCleanup();
+                    FeedbackScreenshotService.UnregisterActiveManagedFile(frame.PendingEncode.TargetPath);
+                }
+                else if (!string.IsNullOrEmpty(path))
+                {
+                    FeedbackScreenshotService.DeleteManagedCapture(path);
+                }
+
+                if (frame.PreviewTexture != null)
+                    FeedbackScreenshotService.DestroyTextureSafe(frame.PreviewTexture);
+                return false;
+            }
+
+            _attachments.Add(path);
+            _ownedTempFiles.Add(path);
+            _inGameCapturedPaths.Add(path);
+            if (isAutoCaptureOnOpen)
+                _autoCapturedPaths.Add(path);
+
+            if (frame.PreviewTexture != null)
+            {
+                if (_previewCache.TryGetValue(path, out Texture2D oldPreview) && oldPreview != null)
+                    FeedbackScreenshotService.DestroyTextureSafe(oldPreview);
+                _previewCache[path] = frame.PreviewTexture;
+            }
+
+            if (frame.PendingEncode != null)
+            {
+                if (frame.PendingEncode.NeedsMainThreadFallback)
+                    frame.PendingEncode.CompleteMainThreadFallbackIfNeeded();
+
+                if (!frame.PendingEncode.IsCompleted)
+                {
+                    _pendingEncodes[path] = frame.PendingEncode;
+                }
+                else if (frame.PendingEncode.Succeeded)
+                {
+                    _fileSizeCache[path] = frame.PendingEncode.ByteSize;
+                }
+                else
+                {
+                    _attachments.Remove(path);
+                    _ownedTempFiles.Remove(path);
+                    _inGameCapturedPaths.Remove(path);
+                    _autoCapturedPaths.Remove(path);
+                    ReleaseCachedPreview(path);
+                    FeedbackScreenshotService.UnregisterActiveManagedFile(path);
+                    FeedbackScreenshotService.DeleteManagedCapture(path);
+                    return false;
+                }
+            }
+
+            RebuildAttachmentPreviews();
+            return true;
+        }
+
+        private void PollPendingEncodes()
+        {
+            if (_pendingEncodes.Count == 0)
+                return;
+
+            _completedEncodeScratch.Clear();
+            foreach (var pair in _pendingEncodes)
+            {
+                FeedbackScreenshotService.FeedbackPendingEncode encode = pair.Value;
+                if (encode == null)
+                {
+                    _completedEncodeScratch.Add(pair.Key);
+                    continue;
+                }
+
+                if (encode.NeedsMainThreadFallback)
+                    encode.CompleteMainThreadFallbackIfNeeded();
+
+                if (encode.IsCompleted || encode.IsCancelled)
+                    _completedEncodeScratch.Add(pair.Key);
+            }
+
+            if (_completedEncodeScratch.Count == 0)
+                return;
+
+            bool needsRebuild = false;
+            for (int i = 0; i < _completedEncodeScratch.Count; i++)
+            {
+                string path = _completedEncodeScratch[i];
+                if (!_pendingEncodes.TryGetValue(path, out FeedbackScreenshotService.FeedbackPendingEncode encode))
+                    continue;
+
+                if (encode != null && encode.Succeeded && !encode.IsCancelled && File.Exists(path))
+                {
+                    _pendingEncodes.Remove(path);
+                    _fileSizeCache[path] = encode.ByteSize;
+                    if (_attachmentCaptions.TryGetValue(path, out TMP_Text capText) && capText != null)
+                        capText.text = FormatAttachmentCaption(path, encode.ByteSize);
+                }
+                else if (_inFlightSubmissionOwnedFiles.Contains(path))
+                {
+                    // Keep the failed encode record until in-flight submission releases ownership so retry never sees a stale path.
+                    continue;
+                }
+                else
+                {
+                    _pendingEncodes.Remove(path);
+                    if (_attachments.Remove(path))
+                    {
+                        _ownedTempFiles.Remove(path);
+                        _inGameCapturedPaths.Remove(path);
+                        _autoCapturedPaths.Remove(path);
+                        ReleaseCachedPreview(path);
+                        FeedbackScreenshotService.UnregisterActiveManagedFile(path);
+                        FeedbackScreenshotService.DeleteManagedCapture(path);
+                        needsRebuild = true;
+                    }
+                }
+            }
+
+            _completedEncodeScratch.Clear();
+            if (needsRebuild)
+                RebuildAttachmentPreviews();
+        }
+
+        private void PruneMissingSubmittedAttachments(FeedbackScreenshotService.FeedbackPendingEncode[] encodesSnapshot)
+        {
+            if (encodesSnapshot == null || encodesSnapshot.Length == 0)
+                return;
+
+            bool needsRebuild = false;
+            for (int i = 0; i < encodesSnapshot.Length; i++)
+            {
+                FeedbackScreenshotService.FeedbackPendingEncode encode = encodesSnapshot[i];
+                if (encode == null || string.IsNullOrEmpty(encode.TargetPath))
+                    continue;
+
+                // Preserve still-running encodes so the user can retry once encoding finishes.
+                if (!encode.IsCompleted && !encode.IsCancelled)
+                    continue;
+
+                string path = encode.TargetPath;
+                if (_inFlightSubmissionOwnedFiles.Contains(path))
+                    continue;
+
+                bool valid = encode.Succeeded && !encode.IsCancelled && File.Exists(path);
+                if (valid)
+                    continue;
+
+                _pendingEncodes.Remove(path);
+                if (_attachments.Remove(path))
+                {
+                    _ownedTempFiles.Remove(path);
+                    _inGameCapturedPaths.Remove(path);
+                    _autoCapturedPaths.Remove(path);
+                    ReleaseCachedPreview(path);
+                    FeedbackScreenshotService.UnregisterActiveManagedFile(path);
+                    FeedbackScreenshotService.DeleteManagedCapture(path);
+                    needsRebuild = true;
+                }
+            }
+
+            if (needsRebuild)
+                RebuildAttachmentPreviews();
+        }
+
         private IEnumerator CaptureScreenshotRoutine(bool isSilentAutoCapture)
         {
             // Keep inputs & raycasts immediately responsive on frame 0 during silent open auto-capture.
@@ -101,15 +285,10 @@ namespace ZeroEngine.Feedback
 
             // Hide ONLY our own feedback CanvasGroup via alpha so shared host game HUD canvases are never disabled.
             CanvasGroup ownGroup = GetComponent<CanvasGroup>();
-            string capturedPath = null;
-            Texture2D blurredBackdrop = null;
-            yield return FeedbackScreenshotService.CaptureHidingCanvasGroup(
+            FeedbackScreenshotService.FeedbackCapturedFrame captured = null;
+            yield return FeedbackScreenshotService.CaptureFrameHidingCanvasGroup(
                 ownGroup,
-                (path, backdrop) =>
-                {
-                    capturedPath = path;
-                    blurredBackdrop = backdrop;
-                },
+                frame => captured = frame,
                 buildBlurredBackdrop: wantBackdrop,
                 blurStrength: _theme != null ? _theme.BackdropBlurStrength : 0.42f,
                 desaturate: _theme != null ? _theme.BackdropDesaturation : 0.62f,
@@ -120,21 +299,38 @@ namespace ZeroEngine.Feedback
 
             if (!this || !gameObject || captureGen != _draftGeneration)
             {
-                FeedbackScreenshotService.DestroyTextureSafe(blurredBackdrop);
-                if (!string.IsNullOrEmpty(capturedPath))
-                    FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
+                if (captured != null)
+                {
+                    FeedbackScreenshotService.DestroyTextureSafe(captured.BlurredBackdrop);
+                    FeedbackScreenshotService.DestroyTextureSafe(captured.PreviewTexture);
+                    if (captured.PendingEncode != null)
+                    {
+                        captured.PendingEncode.CancelAndCleanup();
+                        FeedbackScreenshotService.UnregisterActiveManagedFile(captured.PendingEncode.TargetPath);
+                    }
+                    else if (!string.IsNullOrEmpty(captured.FilePath))
+                    {
+                        FeedbackScreenshotService.DeleteManagedCapture(captured.FilePath);
+                    }
+                }
                 yield break;
             }
 
-            if (blurredBackdrop != null)
-                ApplyBackdropTexture(blurredBackdrop);
-
-            if (!string.IsNullOrEmpty(capturedPath))
+            if (captured != null)
             {
-                if (!isSilentAutoCapture)
-                    FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.Capture);
-                if (!TryAddAttachment(capturedPath, ownedByDraft: true, isInGameScreenshot: true))
-                    FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
+                if (captured.BlurredBackdrop != null)
+                    ApplyBackdropTexture(captured.BlurredBackdrop);
+
+                if (wantAttach && !string.IsNullOrEmpty(captured.FilePath))
+                {
+                    if (!isSilentAutoCapture)
+                        FeedbackPanel.SafeInvokeSound(_configuration, FeedbackSoundEvent.Capture);
+                    AttachCapturedFrame(captured, isAutoCaptureOnOpen: isSilentAutoCapture);
+                }
+                else if (captured.PreviewTexture != null)
+                {
+                    FeedbackScreenshotService.DestroyTextureSafe(captured.PreviewTexture);
+                }
             }
 
             if (!isSilentAutoCapture)
@@ -240,6 +436,13 @@ namespace ZeroEngine.Feedback
             string removed = _attachments[index];
             _attachments.RemoveAt(index);
             _inGameCapturedPaths.Remove(removed);
+            _autoCapturedPaths.Remove(removed);
+
+            if (_pendingEncodes.TryGetValue(removed, out FeedbackScreenshotService.FeedbackPendingEncode pending))
+            {
+                _pendingEncodes.Remove(removed);
+                pending?.CancelAndCleanup();
+            }
 
             if (_ownedTempFiles.Remove(removed))
             {
@@ -266,6 +469,7 @@ namespace ZeroEngine.Feedback
             UpdateAttachmentsHeaderText();
             _attachmentButton = null;
             _removeButtons.Clear();
+            _attachmentCaptions.Clear();
 
             if (_attachmentSummary != null)
             {
@@ -470,17 +674,23 @@ namespace ZeroEngine.Feedback
 
             FeedbackHistoryCardBuilder.AddBorderOverlay(frame, FeedbackVisualResources.RoundedBorder4, _theme.BorderColor);
 
-            string displayName = _inGameCapturedPaths.Contains(path)
-                ? FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.AutoCapturedScreenshot, Language)
-                : Path.GetFileName(path);
-            string infoText = byteSize > 0
-                ? $"{displayName} · {FeedbackScreenshotService.FormatFileSize(byteSize)}"
-                : displayName;
+            string infoText = FormatAttachmentCaption(path, byteSize);
             TMP_Text capText = CreateText("Caption", item, font, 12.5f, _theme.MutedTextColor, TextAlignmentOptions.MidlineLeft);
             capText.textWrappingMode = TextWrappingModes.NoWrap;
             capText.overflowMode = TextOverflowModes.Ellipsis;
             capText.text = infoText;
             capText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+            _attachmentCaptions[path] = capText;
+        }
+
+        private string FormatAttachmentCaption(string path, long byteSize)
+        {
+            string displayName = _inGameCapturedPaths.Contains(path)
+                ? FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.AutoCapturedScreenshot, Language)
+                : Path.GetFileName(path);
+            return byteSize > 0
+                ? $"{displayName} · {FeedbackScreenshotService.FormatFileSize(byteSize)}"
+                : displayName;
         }
 
         private Texture2D GetOrLoadPreviewTexture(string path, out long byteSize)
@@ -490,6 +700,12 @@ namespace ZeroEngine.Feedback
                 _fileSizeCache.TryGetValue(path, out byteSize);
                 if (cached != null)
                     return cached;
+            }
+
+            if (_pendingEncodes.ContainsKey(path))
+            {
+                byteSize = 0;
+                return null;
             }
 
             Texture2D loaded = FeedbackScreenshotService.LoadPreviewTexture(path, 384, out byteSize);
@@ -529,6 +745,10 @@ namespace ZeroEngine.Feedback
 
         private void DeleteAllOwnedTempFiles()
         {
+            foreach (var pair in _pendingEncodes)
+                pair.Value?.CancelAndCleanup();
+            _pendingEncodes.Clear();
+
             foreach (string ownedPath in _ownedTempFiles)
             {
                 FeedbackScreenshotService.UnregisterActiveManagedFile(ownedPath);
@@ -536,10 +756,19 @@ namespace ZeroEngine.Feedback
             }
             _ownedTempFiles.Clear();
             _inGameCapturedPaths.Clear();
+            _autoCapturedPaths.Clear();
         }
 
         private void DeleteUnsubmittedOwnedTempFiles()
         {
+            foreach (var pair in _pendingEncodes)
+            {
+                if (_inFlightSubmissionOwnedFiles.Contains(pair.Key))
+                    continue;
+                pair.Value?.CancelAndCleanup();
+            }
+            _pendingEncodes.Clear();
+
             foreach (string ownedPath in _ownedTempFiles)
             {
                 if (_inFlightSubmissionOwnedFiles.Contains(ownedPath))
@@ -549,6 +778,7 @@ namespace ZeroEngine.Feedback
             }
             _ownedTempFiles.Clear();
             _inGameCapturedPaths.Clear();
+            _autoCapturedPaths.Clear();
         }
     }
 }

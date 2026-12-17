@@ -106,6 +106,7 @@ namespace ZeroEngine.Feedback
         public bool EnableInGameScreenshot = true;
         public bool EnableNativeFilePicker = true;
         public bool AutoCaptureScreenshotOnOpen = true;
+        public bool PreserveDraftOnClose = true;
         public bool ShowCategorySelector;
         public bool ShowDiagnosticNotice = true;
         public bool HandleEscapeInput = true;

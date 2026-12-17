@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -8,6 +9,59 @@ using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Feedback
 {
+    internal sealed class FeedbackDraftAttachment
+    {
+        internal string Path;
+        internal bool OwnedByDraft;
+        internal bool IsInGameScreenshot;
+        internal bool IsAutoCapturedOnOpen;
+        internal FeedbackScreenshotService.FeedbackPendingEncode PendingEncode;
+        internal Texture2D PreviewTexture;
+    }
+
+    internal sealed class FeedbackDraftState
+    {
+        internal string Description;
+        internal string Contact;
+        internal FeedbackCategory Category;
+        internal bool HasCategoryEdit;
+        internal readonly List<FeedbackDraftAttachment> Attachments = new();
+
+        internal bool HasContent =>
+            !string.IsNullOrWhiteSpace(Description) ||
+            !string.IsNullOrWhiteSpace(Contact) ||
+            HasCategoryEdit ||
+            Attachments.Count > 0;
+
+        internal void DisposeOwnedResources()
+        {
+            for (int i = 0; i < Attachments.Count; i++)
+            {
+                FeedbackDraftAttachment entry = Attachments[i];
+                if (entry == null)
+                    continue;
+
+                if (entry.OwnedByDraft)
+                {
+                    entry.PendingEncode?.CancelAndCleanup();
+                    if (!string.IsNullOrEmpty(entry.Path))
+                    {
+                        FeedbackScreenshotService.UnregisterActiveManagedFile(entry.Path);
+                        FeedbackScreenshotService.DeleteManagedCapture(entry.Path);
+                    }
+                }
+
+                if (entry.PreviewTexture != null)
+                {
+                    FeedbackScreenshotService.DestroyTextureSafe(entry.PreviewTexture);
+                    entry.PreviewTexture = null;
+                }
+            }
+
+            Attachments.Clear();
+        }
+    }
+
     public static class FeedbackPanel
     {
         private static FeedbackUiConfiguration _configuration = new FeedbackUiConfiguration();
@@ -15,11 +69,21 @@ namespace ZeroEngine.Feedback
         private static GameObject _detailsCanvas;
         private static FeedbackSubmissionHistoryView _details;
         private static CaptureHost _captureHost;
+        private static CaptureHost _snapshotHost;
+        private static FeedbackScreenshotService.FeedbackGpuSnapshot _pendingSnapshot;
+        private static FeedbackDraftState _savedDraft;
+        private static int _draftRevision;
         private static bool _isCapturingBeforeOpen;
+        private static bool _isCapturingPendingSnapshot;
         private static bool _isOpening;
         private static int _openGeneration;
+        private static int _pendingSnapshotGeneration;
+        private static bool _quittingHooked;
+        private static bool _isQuitting;
 
         internal static FeedbackUiConfiguration CurrentConfiguration => _configuration;
+
+        internal static bool IsApplicationQuitting => _isQuitting;
 
         public static FeedbackPanelSession ActiveSession => _activeSession;
 
@@ -27,19 +91,155 @@ namespace ZeroEngine.Feedback
 
         public static bool IsOpen => _activeSession != null && _activeSession.IsOpen;
 
+        public static bool HasPendingSnapshot => _pendingSnapshot != null && _pendingSnapshot.IsValid;
+
+        public static bool HasDraft => _savedDraft != null && _savedDraft.HasContent;
+
+        internal static int DraftRevision => _draftRevision;
+
         internal static bool HasOpenDetails => _details != null && _details.gameObject.activeInHierarchy;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetRuntimeState()
         {
+            if (_quittingHooked)
+            {
+                Application.quitting -= HandleApplicationQuitting;
+                _quittingHooked = false;
+            }
+            DisposePendingSnapshotObject();
+            _savedDraft?.DisposeOwnedResources();
+            _savedDraft = null;
+            _draftRevision = 0;
             _configuration = new FeedbackUiConfiguration();
             _activeSession = null;
             _detailsCanvas = null;
             _details = null;
             _captureHost = null;
+            _snapshotHost = null;
             _isCapturingBeforeOpen = false;
+            _isCapturingPendingSnapshot = false;
             _isOpening = false;
             _openGeneration = 0;
+            _pendingSnapshotGeneration = 0;
+            _isQuitting = false;
+        }
+
+        private static void EnsureQuittingHook()
+        {
+            if (_quittingHooked)
+                return;
+            _quittingHooked = true;
+            Application.quitting += HandleApplicationQuitting;
+        }
+
+        private static void HandleApplicationQuitting()
+        {
+            _isQuitting = true;
+            ClearPendingSnapshotInternal(allowFallbackCapture: false);
+            ClearDraft();
+        }
+
+        /// <summary>
+        /// Captures the current rendered screen into a temporary GPU RenderTexture at the end of the
+        /// current frame without CPU readback, JPEG encoding, or disk I/O. Host projects can call this
+        /// right before a pause menu becomes visible so opening the feedback modal later reuses the
+        /// clean gameplay frame with zero flicker and releases it via <see cref="ClearPendingSnapshot"/>.
+        /// </summary>
+        public static void CapturePendingSnapshot(Action onCaptured = null)
+        {
+            EnsureQuittingHook();
+            if (!FeedbackScreenshotService.CanCaptureScreen())
+            {
+                ClearPendingSnapshot();
+                SafeInvokeLifecycle(onCaptured, nameof(CapturePendingSnapshot));
+                return;
+            }
+
+            int generation = ++_pendingSnapshotGeneration;
+            DisposePendingSnapshotObject();
+            _isCapturingPendingSnapshot = true;
+
+            if (_snapshotHost == null)
+            {
+                var hostGo = new GameObject("ZeroEngine Feedback Snapshot Host")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                Object.DontDestroyOnLoad(hostGo);
+                _snapshotHost = hostGo.AddComponent<CaptureHost>();
+            }
+            else
+            {
+                _snapshotHost.StopAllCoroutines();
+            }
+
+            _snapshotHost.StartCoroutine(CapturePendingSnapshotRoutine(generation, onCaptured));
+        }
+
+        /// <summary>
+        /// Cancels any in-flight pending snapshot capture and releases the cached GPU RenderTexture.
+        /// </summary>
+        public static void ClearPendingSnapshot()
+        {
+            ClearPendingSnapshotInternal(allowFallbackCapture: !_isQuitting);
+        }
+
+        private static void ClearPendingSnapshotInternal(bool allowFallbackCapture)
+        {
+            _pendingSnapshotGeneration++;
+            _isCapturingPendingSnapshot = false;
+            DestroySnapshotHost();
+            DisposePendingSnapshotObject();
+
+            if (_activeSession?.View != null && _activeSession.View.IsWaitingForPendingSnapshot)
+                _activeSession.View.CompleteWaitingForPendingSnapshot(null, allowFallbackCapture);
+        }
+
+        /// <summary>
+        /// Discards any preserved form draft and deletes managed temp files owned solely by that draft.
+        /// </summary>
+        public static void ClearDraft()
+        {
+            _draftRevision++;
+            if (_savedDraft != null)
+            {
+                _savedDraft.DisposeOwnedResources();
+                _savedDraft = null;
+            }
+        }
+
+        internal static void ClearDraftIfRevisionMatches(int expectedRevision)
+        {
+            if (_draftRevision == expectedRevision)
+                ClearDraft();
+        }
+
+        private static IEnumerator CapturePendingSnapshotRoutine(int generation, Action onCaptured)
+        {
+            yield return new WaitForEndOfFrame();
+
+            if (generation != _pendingSnapshotGeneration)
+                yield break;
+
+            FeedbackScreenshotService.FeedbackGpuSnapshot snapshot = FeedbackScreenshotService.CaptureScreenToGpuSnapshot();
+            if (generation != _pendingSnapshotGeneration)
+            {
+                snapshot?.Dispose();
+                yield break;
+            }
+
+            _pendingSnapshot = snapshot;
+            _isCapturingPendingSnapshot = false;
+            DestroySnapshotHost();
+
+            SafeInvokeLifecycle(onCaptured, nameof(CapturePendingSnapshot));
+
+            if (generation != _pendingSnapshotGeneration || _isQuitting)
+                yield break;
+
+            if (_activeSession?.View != null && _activeSession.View.IsWaitingForPendingSnapshot)
+                _activeSession.View.CompleteWaitingForPendingSnapshot(_pendingSnapshot, allowFallbackCapture: true);
         }
 
         public static void Configure(FeedbackUiConfiguration configuration)
@@ -131,10 +331,20 @@ namespace ZeroEngine.Feedback
             DestroyCaptureHost();
 
             if (!string.IsNullOrEmpty(capturedPath))
+            {
                 SafeInvokeSound(_configuration, FeedbackSoundEvent.Capture);
+                if (generation != _openGeneration || _isQuitting)
+                {
+                    FeedbackScreenshotService.DeleteManagedCapture(capturedPath);
+                    yield break;
+                }
+            }
 
             OpenInternal(capturedPath, initialAttachmentOwned: !string.IsNullOrEmpty(capturedPath), skipAutoCapture: true);
         }
+
+        internal static FeedbackScreenshotService.FeedbackGpuSnapshot CurrentValidPendingSnapshot =>
+            _pendingSnapshot != null && _pendingSnapshot.IsValid ? _pendingSnapshot : null;
 
         private static void ReactivateExistingSession(
             FeedbackPanelSession session,
@@ -142,17 +352,32 @@ namespace ZeroEngine.Feedback
             bool initialAttachmentOwned)
         {
             bool wasInactive = !session.View.gameObject.activeInHierarchy;
-            session.View.gameObject.SetActive(true);
-            if (!string.IsNullOrEmpty(initialAttachmentPath) &&
-                !session.View.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned, isInGameScreenshot: initialAttachmentOwned) &&
-                initialAttachmentOwned)
+            if (wasInactive)
             {
-                FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+                // Rebind BEFORE SetActive(true) so synchronous OnEnable() evaluates reactivation
+                // capture/snapshot against the latest configuration instead of a stale prior one.
+                session.Configuration = _configuration;
+                session.View.RebindConfiguration(_configuration);
+            }
+
+            session.View.gameObject.SetActive(true);
+            if (!string.IsNullOrEmpty(initialAttachmentPath))
+            {
+                bool shouldAttach = !initialAttachmentOwned || session.View.AttachmentCount == 0;
+                if (!shouldAttach ||
+                    !session.View.TryAddAttachment(
+                        initialAttachmentPath,
+                        initialAttachmentOwned,
+                        isInGameScreenshot: initialAttachmentOwned,
+                        isAutoCaptureOnOpen: initialAttachmentOwned))
+                {
+                    if (initialAttachmentOwned)
+                        FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+                }
             }
             if (wasInactive)
             {
-                session.Configuration = _configuration;
-                session.View.RebindConfiguration(_configuration);
+                session.View.EnsureVisibleAfterReactivation();
                 SafeInvokeLifecycle(session.Configuration?.OnOpened, nameof(FeedbackUiConfiguration.OnOpened));
             }
             session.View.FocusDescription();
@@ -181,6 +406,7 @@ namespace ZeroEngine.Feedback
             DefaultFeedbackPanelView createdView = null;
             try
             {
+                EnsureQuittingHook();
                 FeedbackUiConfiguration config = _configuration;
                 FeedbackStatusCoordinator.Configure(config);
                 if (EventSystem.current == null)
@@ -222,6 +448,16 @@ namespace ZeroEngine.Feedback
                     createdView.Initialize(config);
                 }
 
+                bool restoredDraftHasAttachments = false;
+                if (config.PreserveDraftOnClose && _savedDraft != null)
+                {
+                    FeedbackDraftState draftToRestore = _savedDraft;
+                    _savedDraft = null;
+                    _draftRevision++;
+                    createdView.RestoreDraft(draftToRestore);
+                    restoredDraftHasAttachments = createdView.AttachmentCount > 0;
+                }
+
                 if (skipAutoCapture)
                     createdView.SuppressAutoCaptureOnStart();
 
@@ -229,10 +465,28 @@ namespace ZeroEngine.Feedback
                 {
                     if (config.BackdropMode == FeedbackBackdropMode.BlurredScreen)
                         createdView.TryApplyBlurredBackdropFromFile(initialAttachmentPath);
-                    if (!createdView.TryAddAttachment(initialAttachmentPath, initialAttachmentOwned, isInGameScreenshot: initialAttachmentOwned) &&
-                        initialAttachmentOwned)
+
+                    bool shouldAttachInitial = !initialAttachmentOwned || !restoredDraftHasAttachments;
+                    if (!shouldAttachInitial ||
+                        !createdView.TryAddAttachment(
+                            initialAttachmentPath,
+                            initialAttachmentOwned,
+                            isInGameScreenshot: initialAttachmentOwned,
+                            isAutoCaptureOnOpen: initialAttachmentOwned))
                     {
-                        FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+                        if (initialAttachmentOwned)
+                            FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
+                    }
+                }
+                else if (!skipAutoCapture && Application.isPlaying)
+                {
+                    if (_pendingSnapshot != null && _pendingSnapshot.IsValid)
+                    {
+                        createdView.ApplyPreCapturedSnapshot(_pendingSnapshot);
+                    }
+                    else if (_isCapturingPendingSnapshot)
+                    {
+                        createdView.BeginWaitingForPendingSnapshot();
                     }
                 }
 
@@ -337,7 +591,7 @@ namespace ZeroEngine.Feedback
 
         public static void Close(bool force)
         {
-            CloseSessionInternal(_activeSession, force, playCloseSound: true);
+            CloseSessionInternal(_activeSession, force, playCloseSound: true, discardDraft: false);
         }
 
         public static void CloseSession(FeedbackPanelSession session, bool force = false)
@@ -345,7 +599,7 @@ namespace ZeroEngine.Feedback
             if (session == null || _activeSession != session)
                 return;
 
-            CloseSessionInternal(session, force, playCloseSound: !force);
+            CloseSessionInternal(session, force, playCloseSound: !force, discardDraft: false);
         }
 
         internal static void CloseAfterAccepted(DefaultFeedbackPanelView owner = null)
@@ -355,7 +609,7 @@ namespace ZeroEngine.Feedback
             if (owner != null && _activeSession.View != owner)
                 return;
 
-            CloseSessionInternal(_activeSession, force: true, playCloseSound: false);
+            CloseSessionInternal(_activeSession, force: true, playCloseSound: false, discardDraft: true);
         }
 
         internal static void NotifyViewDestroyed(DefaultFeedbackPanelView view)
@@ -377,7 +631,11 @@ namespace ZeroEngine.Feedback
             NotifySessionClosed(session);
         }
 
-        private static void CloseSessionInternal(FeedbackPanelSession session, bool force, bool playCloseSound)
+        private static void CloseSessionInternal(
+            FeedbackPanelSession session,
+            bool force,
+            bool playCloseSound,
+            bool discardDraft)
         {
             if (session != null && session.View != null && !force && session.View.IsSubmitting)
                 return;
@@ -402,6 +660,25 @@ namespace ZeroEngine.Feedback
             GameObject canvas = session.OwnedCanvas;
             session.View = null;
             session.OwnedCanvas = null;
+
+            if (discardDraft)
+            {
+                if (view != null && view.HasAcceptedSubmission)
+                    ClearDraftIfRevisionMatches(view.AcceptedSubmitDraftRevision);
+                else
+                    ClearDraft();
+            }
+            else if (view != null && view.HasAcceptedSubmission)
+            {
+                ClearDraftIfRevisionMatches(view.AcceptedSubmitDraftRevision);
+            }
+            else if (view != null && soundConfig != null && soundConfig.PreserveDraftOnClose && !view.IsSubmitting)
+            {
+                FeedbackDraftState extracted = view.ExtractDraftForPreservation();
+                ClearDraft();
+                if (extracted != null && extracted.HasContent)
+                    _savedDraft = extracted;
+            }
 
             if (view != null)
             {
@@ -468,6 +745,25 @@ namespace ZeroEngine.Feedback
                 _captureHost.StopAllCoroutines();
                 DestroyObjectSafe(_captureHost.gameObject);
                 _captureHost = null;
+            }
+        }
+
+        private static void DestroySnapshotHost()
+        {
+            if (_snapshotHost != null)
+            {
+                _snapshotHost.StopAllCoroutines();
+                DestroyObjectSafe(_snapshotHost.gameObject);
+                _snapshotHost = null;
+            }
+        }
+
+        private static void DisposePendingSnapshotObject()
+        {
+            if (_pendingSnapshot != null)
+            {
+                _pendingSnapshot.Dispose();
+                _pendingSnapshot = null;
             }
         }
 

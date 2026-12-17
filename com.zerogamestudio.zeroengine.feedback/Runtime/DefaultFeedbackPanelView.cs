@@ -61,7 +61,11 @@ namespace ZeroEngine.Feedback
         private readonly List<string> _attachments = new();
         private readonly HashSet<string> _ownedTempFiles = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _inGameCapturedPaths = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _autoCapturedPaths = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _inFlightSubmissionOwnedFiles = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, FeedbackScreenshotService.FeedbackPendingEncode> _pendingEncodes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TMP_Text> _attachmentCaptions = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<string> _completedEncodeScratch = new();
         private readonly Dictionary<string, Texture2D> _previewCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, long> _fileSizeCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<Button> _removeButtons = new();
@@ -72,7 +76,12 @@ namespace ZeroEngine.Feedback
         private bool _isCapturing;
         private bool _isPicking;
         private bool _isSubmittingLocal;
+        private bool _acceptedSubmission;
+        private int _acceptedSubmitDraftRevision;
         private bool _autoCaptureTriggered;
+        private bool _isAutoCaptureInFlight;
+        private bool _waitingForPendingSnapshot;
+        private bool _needsRevealOnEnable;
         private int _draftGeneration;
         private int _lastTabSwitchFrame = -1;
         private Rect _lastSafeArea;
@@ -104,6 +113,14 @@ namespace ZeroEngine.Feedback
 
         public bool HasBlurredBackdrop =>
             _backdropTexture != null && _backdropRoot != null && _backdropRoot.gameObject.activeSelf;
+
+        internal bool IsWaitingForPendingSnapshot => _waitingForPendingSnapshot;
+
+        internal bool HasAcceptedSubmission => _acceptedSubmission;
+
+        internal int AcceptedSubmitDraftRevision => _acceptedSubmitDraftRevision;
+
+        internal bool HasPendingAttachmentEncodes => _pendingEncodes.Count > 0;
 
         public TMP_InputField DescriptionInput => _descriptionInput;
 
@@ -152,7 +169,7 @@ namespace ZeroEngine.Feedback
         internal void RebindConfiguration(FeedbackUiConfiguration configuration)
         {
             _configuration = configuration ?? new FeedbackUiConfiguration();
-            if (Application.isPlaying)
+            if (Application.isPlaying && (_controller == null || !_controller.IsSubmitting))
                 _controller = new FeedbackSubmissionController(_configuration);
 
             ApplyFeatureVisibility();
@@ -166,6 +183,10 @@ namespace ZeroEngine.Feedback
             _draftGeneration++;
             _isPicking = false;
             _isSubmittingLocal = false;
+            _acceptedSubmission = false;
+            _acceptedSubmitDraftRevision = 0;
+            _isAutoCaptureInFlight = false;
+            _needsRevealOnEnable = false;
 
             if (_ownsTheme && _theme != null)
             {
@@ -236,6 +257,12 @@ namespace ZeroEngine.Feedback
         internal void SuppressAutoCaptureOnStart()
         {
             _autoCaptureTriggered = true;
+            _waitingForPendingSnapshot = false;
+            PlayEnterOrReveal();
+        }
+
+        private void PlayEnterOrReveal()
+        {
             var animator = GetComponent<FeedbackPanelAnimator>();
             if (animator != null)
             {
@@ -247,6 +274,279 @@ namespace ZeroEngine.Feedback
                 if (cg != null)
                     cg.alpha = 1f;
             }
+        }
+
+        internal void BeginWaitingForPendingSnapshot()
+        {
+            _waitingForPendingSnapshot = true;
+            _autoCaptureTriggered = true;
+            _needsRevealOnEnable = false;
+            var animator = GetComponent<FeedbackPanelAnimator>();
+            animator?.CancelEnter();
+            CanvasGroup cg = GetComponent<CanvasGroup>();
+            if (cg != null)
+                cg.alpha = 0f;
+        }
+
+        internal void CompleteWaitingForPendingSnapshot(
+            FeedbackScreenshotService.FeedbackGpuSnapshot snapshot,
+            bool allowFallbackCapture = true)
+        {
+            if (!_waitingForPendingSnapshot)
+                return;
+            _waitingForPendingSnapshot = false;
+
+            if (!this || !gameObject || !allowFallbackCapture || FeedbackPanel.IsApplicationQuitting)
+                return;
+
+            if (!gameObject.activeInHierarchy)
+            {
+                _needsRevealOnEnable = true;
+                return;
+            }
+
+            if (snapshot != null && snapshot.IsValid)
+            {
+                ApplyPreCapturedSnapshot(snapshot);
+                if (!IsSelectionAlreadyInsidePanel())
+                    FocusDescription();
+                return;
+            }
+
+            ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
+            if ((wantAutoAttach || wantBackdrop) && FeedbackScreenshotService.CanCaptureScreen())
+            {
+                StartCoroutine(AutoCaptureOnOpenRoutine());
+                return;
+            }
+
+            PlayEnterOrReveal();
+            if (!IsSelectionAlreadyInsidePanel())
+                FocusDescription();
+        }
+
+        private void OnEnable()
+        {
+            if (Application.isPlaying && _needsRevealOnEnable)
+                EnsureVisibleAfterReactivation();
+        }
+
+        private void OnDisable()
+        {
+            // Unity terminates MonoBehaviour coroutines on deactivation without executing C# finally blocks.
+            if (_isAutoCaptureInFlight)
+            {
+                _isAutoCaptureInFlight = false;
+                _needsRevealOnEnable = true;
+            }
+            if (_isCapturing)
+            {
+                _isCapturing = false;
+                CanvasGroup cg = GetComponent<CanvasGroup>();
+                if (cg != null && cg.alpha <= 0.001f)
+                    cg.alpha = 1f;
+                UpdateControlsInteractable();
+            }
+        }
+
+        internal void EnsureVisibleAfterReactivation()
+        {
+            if (!this || !gameObject || !gameObject.activeInHierarchy || _waitingForPendingSnapshot || _isAutoCaptureInFlight || FeedbackPanel.IsApplicationQuitting)
+                return;
+
+            if (_needsRevealOnEnable)
+            {
+                _needsRevealOnEnable = false;
+                FeedbackScreenshotService.FeedbackGpuSnapshot pendingSnapshot = FeedbackPanel.CurrentValidPendingSnapshot;
+                if (pendingSnapshot != null)
+                {
+                    ApplyPreCapturedSnapshot(pendingSnapshot);
+                    return;
+                }
+
+                ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
+                if ((wantAutoAttach || wantBackdrop) && FeedbackScreenshotService.CanCaptureScreen())
+                {
+                    StartCoroutine(AutoCaptureOnOpenRoutine());
+                    return;
+                }
+                PlayEnterOrReveal();
+                return;
+            }
+
+            CanvasGroup cg = GetComponent<CanvasGroup>();
+            var animator = GetComponent<FeedbackPanelAnimator>();
+            if (cg != null && cg.alpha <= 0.001f && !_isCapturing && (animator == null || !animator.IsPlayingEnter))
+                PlayEnterOrReveal();
+        }
+
+        internal void ApplyPreCapturedSnapshot(FeedbackScreenshotService.FeedbackGpuSnapshot snapshot)
+        {
+            _waitingForPendingSnapshot = false;
+            if (snapshot == null || !snapshot.IsValid)
+                return;
+
+            ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
+            if (wantAutoAttach || wantBackdrop)
+            {
+                FeedbackScreenshotService.FeedbackCapturedFrame frame = FeedbackScreenshotService.CaptureFromSnapshot(
+                    snapshot,
+                    captureAttachment: wantAutoAttach,
+                    buildBlurredBackdrop: wantBackdrop,
+                    blurStrength: _theme != null ? _theme.BackdropBlurStrength : 0.42f,
+                    desaturate: _theme != null ? _theme.BackdropDesaturation : 0.62f);
+                if (frame != null)
+                {
+                    if (frame.BlurredBackdrop != null)
+                        ApplyBackdropTexture(frame.BlurredBackdrop);
+                    if (wantAutoAttach && !string.IsNullOrEmpty(frame.FilePath))
+                        AttachCapturedFrame(frame, isAutoCaptureOnOpen: true);
+                    else if (frame.PreviewTexture != null)
+                        FeedbackScreenshotService.DestroyTextureSafe(frame.PreviewTexture);
+                }
+            }
+
+            SuppressAutoCaptureOnStart();
+        }
+
+        internal void RestoreDraft(FeedbackDraftState draft)
+        {
+            if (draft == null)
+                return;
+
+            if (_descriptionInput != null)
+                _descriptionInput.SetTextWithoutNotify(draft.Description ?? string.Empty);
+            if (_contactInput != null)
+                _contactInput.SetTextWithoutNotify(draft.Contact ?? string.Empty);
+
+            _selectedCategory = draft.Category;
+            UpdateCategoryVisuals();
+
+            for (int i = 0; i < draft.Attachments.Count; i++)
+            {
+                FeedbackDraftAttachment entry = draft.Attachments[i];
+                if (entry == null || string.IsNullOrWhiteSpace(entry.Path))
+                    continue;
+
+                bool encodePending = entry.PendingEncode != null && !entry.PendingEncode.IsCancelled;
+                if (encodePending && entry.PendingEncode.NeedsMainThreadFallback)
+                    entry.PendingEncode.CompleteMainThreadFallbackIfNeeded();
+
+                bool encodeStillRunning = encodePending && !entry.PendingEncode.IsCompleted;
+                bool fileReady = !encodeStillRunning &&
+                                 (!encodePending || entry.PendingEncode.Succeeded) &&
+                                 System.IO.File.Exists(entry.Path);
+                bool canKeep = (encodeStillRunning || fileReady) &&
+                               _attachments.Count < _configuration.AttachmentLimit &&
+                               !_attachments.Contains(entry.Path, StringComparer.OrdinalIgnoreCase);
+                if (!canKeep)
+                {
+                    if (entry.OwnedByDraft)
+                    {
+                        entry.PendingEncode?.CancelAndCleanup();
+                        FeedbackScreenshotService.UnregisterActiveManagedFile(entry.Path);
+                        FeedbackScreenshotService.DeleteManagedCapture(entry.Path);
+                    }
+                    if (entry.PreviewTexture != null)
+                        FeedbackScreenshotService.DestroyTextureSafe(entry.PreviewTexture);
+                    continue;
+                }
+
+                _attachments.Add(entry.Path);
+                if (entry.OwnedByDraft)
+                    _ownedTempFiles.Add(entry.Path);
+                if (entry.IsInGameScreenshot)
+                    _inGameCapturedPaths.Add(entry.Path);
+                if (entry.IsAutoCapturedOnOpen)
+                    _autoCapturedPaths.Add(entry.Path);
+
+                if (encodeStillRunning)
+                    _pendingEncodes[entry.Path] = entry.PendingEncode;
+                else if (encodePending && entry.PendingEncode.ByteSize > 0)
+                    _fileSizeCache[entry.Path] = entry.PendingEncode.ByteSize;
+
+                if (entry.PreviewTexture != null)
+                {
+                    if (_previewCache.TryGetValue(entry.Path, out Texture2D existing) && existing != null)
+                        FeedbackScreenshotService.DestroyTextureSafe(existing);
+                    _previewCache[entry.Path] = entry.PreviewTexture;
+                    entry.PreviewTexture = null;
+                }
+            }
+
+            draft.Attachments.Clear();
+
+            UpdateDescriptionCounter();
+            RebuildAttachmentPreviews();
+            UpdateControlsInteractable();
+
+            ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
+            if (!wantAutoAttach && !wantBackdrop && !_waitingForPendingSnapshot)
+                PlayEnterOrReveal();
+        }
+
+        internal FeedbackDraftState ExtractDraftForPreservation()
+        {
+            string description = _descriptionInput != null ? _descriptionInput.text : string.Empty;
+            string contact = _contactInput != null ? _contactInput.text : string.Empty;
+            bool hasText = !string.IsNullOrWhiteSpace(description) || !string.IsNullOrWhiteSpace(contact);
+            bool hasCategoryEdit = _configuration != null &&
+                                   _configuration.ShowCategorySelector &&
+                                   _selectedCategory != FeedbackCategory.Bug;
+            bool hasManualAttachment = false;
+            for (int i = 0; i < _attachments.Count; i++)
+            {
+                if (!_autoCapturedPaths.Contains(_attachments[i]))
+                {
+                    hasManualAttachment = true;
+                    break;
+                }
+            }
+
+            if (!hasText && !hasCategoryEdit && !hasManualAttachment)
+                return null;
+
+            var draft = new FeedbackDraftState
+            {
+                Description = description ?? string.Empty,
+                Contact = contact ?? string.Empty,
+                Category = _selectedCategory,
+                HasCategoryEdit = hasCategoryEdit
+            };
+
+            for (int i = 0; i < _attachments.Count; i++)
+            {
+                string path = _attachments[i];
+                if (string.IsNullOrWhiteSpace(path))
+                    continue;
+
+                bool owned = _ownedTempFiles.Remove(path);
+                bool inGame = _inGameCapturedPaths.Contains(path);
+                bool autoCaptured = _autoCapturedPaths.Contains(path);
+
+                _pendingEncodes.TryGetValue(path, out FeedbackScreenshotService.FeedbackPendingEncode pending);
+                if (pending != null)
+                    _pendingEncodes.Remove(path);
+
+                Texture2D transferredPreview = null;
+                if (pending != null && !pending.IsCompleted && _previewCache.TryGetValue(path, out Texture2D cached))
+                {
+                    transferredPreview = cached;
+                    _previewCache.Remove(path);
+                }
+
+                draft.Attachments.Add(new FeedbackDraftAttachment
+                {
+                    Path = path,
+                    OwnedByDraft = owned,
+                    IsInGameScreenshot = inGame,
+                    IsAutoCapturedOnOpen = autoCaptured,
+                    PendingEncode = pending,
+                    PreviewTexture = transferredPreview
+                });
+            }
+
+            return draft;
         }
 
         public void SetCategory(FeedbackCategory category)
@@ -295,6 +595,9 @@ namespace ZeroEngine.Feedback
             if (_configuration == null || !_built || _panelRect == null)
                 Initialize(new FeedbackUiConfiguration());
 
+            if (_waitingForPendingSnapshot || _isAutoCaptureInFlight)
+                return;
+
             ResolveOpenCaptureNeeds(_configuration, _attachments.Count, out bool wantAutoAttach, out bool wantBackdrop);
             if (!_autoCaptureTriggered &&
                 (wantAutoAttach || wantBackdrop) &&
@@ -305,23 +608,30 @@ namespace ZeroEngine.Feedback
                 return;
             }
 
+            CanvasGroup cg = GetComponent<CanvasGroup>();
+            var animator = GetComponent<FeedbackPanelAnimator>();
+            if (cg != null && cg.alpha <= 0.001f && (animator == null || !animator.IsPlayingEnter))
+                PlayEnterOrReveal();
+
             FocusDescription();
         }
 
         private IEnumerator AutoCaptureOnOpenRoutine()
         {
-            yield return CaptureScreenshotRoutine(isSilentAutoCapture: true);
-            var animator = GetComponent<FeedbackPanelAnimator>();
-            if (animator != null)
+            _isAutoCaptureInFlight = true;
+            try
             {
-                animator.PlayEnter();
+                yield return CaptureScreenshotRoutine(isSilentAutoCapture: true);
             }
-            else
+            finally
             {
-                CanvasGroup cg = GetComponent<CanvasGroup>();
-                if (cg != null)
-                    cg.alpha = 1f;
+                _isAutoCaptureInFlight = false;
             }
+
+            if (!this || !gameObject)
+                yield break;
+
+            PlayEnterOrReveal();
 
             if (!IsSelectionAlreadyInsidePanel())
                 FocusDescription();
@@ -332,6 +642,7 @@ namespace ZeroEngine.Feedback
             if (!Application.isPlaying)
                 return;
 
+            PollPendingEncodes();
             FeedbackShortcutInput.TrackImeComposition();
 
             if (FeedbackPanelLayoutUtilities.NeedsSafeAreaRefresh(_safeAreaRoot, _lastSafeArea, _lastParentSize))
@@ -708,8 +1019,16 @@ namespace ZeroEngine.Feedback
             for (int i = 0; i < ownedFilesSnapshot.Length; i++)
                 _inFlightSubmissionOwnedFiles.Add(ownedFilesSnapshot[i]);
 
+            FeedbackScreenshotService.FeedbackPendingEncode[] pendingEncodesSnapshot = _pendingEncodes.Count > 0
+                ? _pendingEncodes.Values.ToArray()
+                : Array.Empty<FeedbackScreenshotService.FeedbackPendingEncode>();
+            int submitDraftRevision = FeedbackPanel.DraftRevision;
+
             FeedbackUiConfiguration capturedConfig = _configuration;
-            FeedbackSubmissionController activeController = _controller ?? new FeedbackSubmissionController(capturedConfig);
+            FeedbackSubmissionController activeController =
+                _controller != null && ReferenceEquals(_controller.Configuration, capturedConfig)
+                    ? _controller
+                    : new FeedbackSubmissionController(capturedConfig);
             _controller = activeController;
 
             FeedbackSubmissionRunner.Run(activeController, formData, result =>
@@ -726,6 +1045,9 @@ namespace ZeroEngine.Feedback
                     // Analytics has zipped attachments before returning local acceptance; remove temp captures.
                     if (viewAlive)
                     {
+                        _acceptedSubmission = true;
+                        _acceptedSubmitDraftRevision = submitDraftRevision;
+                        FeedbackPanel.ClearDraftIfRevisionMatches(submitDraftRevision);
                         DeleteAllOwnedTempFiles();
                         _isSubmittingLocal = false;
                         FeedbackPanel.SafeInvokeSound(capturedConfig, FeedbackSoundEvent.SubmitSuccess);
@@ -733,7 +1055,8 @@ namespace ZeroEngine.Feedback
                     }
                     else
                     {
-                        ReleaseAndDeleteFiles(ownedFilesSnapshot);
+                        FeedbackPanel.ClearDraftIfRevisionMatches(submitDraftRevision);
+                        ReleaseAndDeleteFiles(ownedFilesSnapshot, pendingEncodesSnapshot);
                         FeedbackPanel.SafeInvokeSound(capturedConfig, FeedbackSoundEvent.SubmitSuccess);
                     }
                 }
@@ -743,21 +1066,33 @@ namespace ZeroEngine.Feedback
                     {
                         _lastLocalFailure = result;
                         _isSubmittingLocal = false;
+                        if (_controller != null && !_controller.IsSubmitting && !ReferenceEquals(_controller.Configuration, _configuration))
+                            _controller = new FeedbackSubmissionController(_configuration);
+                        PollPendingEncodes();
+                        PruneMissingSubmittedAttachments(pendingEncodesSnapshot);
                         FeedbackPanel.SafeInvokeSound(capturedConfig, FeedbackSoundEvent.SubmitError);
                         UpdateControlsInteractable();
                         UpdateHistoryTabTitle();
                     }
                     else
                     {
-                        ReleaseAndDeleteFiles(ownedFilesSnapshot);
+                        ReleaseAndDeleteFiles(ownedFilesSnapshot, pendingEncodesSnapshot);
                         FeedbackPanel.SafeInvokeSound(capturedConfig, FeedbackSoundEvent.SubmitError);
                     }
                 }
-            });
+            }, pendingEncodesSnapshot);
         }
 
-        private static void ReleaseAndDeleteFiles(string[] paths)
+        private static void ReleaseAndDeleteFiles(
+            string[] paths,
+            FeedbackScreenshotService.FeedbackPendingEncode[] pendingEncodes = null)
         {
+            if (pendingEncodes != null)
+            {
+                for (int i = 0; i < pendingEncodes.Length; i++)
+                    pendingEncodes[i]?.CancelAndCleanup();
+            }
+
             if (paths == null)
                 return;
 

@@ -1067,6 +1067,93 @@ namespace ZeroEngine.Feedback.Tests.Editor
             Assert.AreEqual(storageHint, pkgHint);
         }
 
+        [Test]
+        public void StartAsyncJpgSave_EncodesExpectedOrientationAndCancelCleansUp()
+        {
+            string tempDir = Path.Combine(Application.temporaryCachePath, "ze-async-jpg-" + Guid.NewGuid().ToString("N"));
+            var source = new Texture2D(64, 36, TextureFormat.RGBA32, false);
+            var decoded = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                var pixels = new Color32[64 * 36];
+                for (int y = 0; y < 36; y++)
+                {
+                    // Bottom half (y < 18) blue, top half (y >= 18) red in Unity Texture2D coordinates.
+                    Color32 rowColor = y >= 18 ? new Color32(220, 30, 30, 255) : new Color32(30, 60, 230, 255);
+                    for (int x = 0; x < 64; x++)
+                        pixels[y * 64 + x] = rowColor;
+                }
+                source.SetPixels32(pixels);
+                source.Apply(false, false);
+
+                FeedbackScreenshotService.FeedbackPendingEncode pending = FeedbackScreenshotService.StartAsyncJpgSave(
+                    source,
+                    maxDimension: 1920,
+                    flipVertical: false,
+                    directoryOverride: tempDir);
+                Assert.IsNotNull(pending);
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (!pending.IsCompleted && sw.ElapsedMilliseconds < 5000)
+                {
+                    if (pending.NeedsMainThreadFallback)
+                        pending.CompleteMainThreadFallbackIfNeeded();
+                    System.Threading.Thread.Sleep(5);
+                }
+
+                Assert.IsTrue(pending.IsCompleted, "Background JPEG encode should complete promptly.");
+                Assert.IsTrue(pending.Succeeded, "Background JPEG encode should succeed.");
+                Assert.IsTrue(File.Exists(pending.TargetPath), "Encoded JPEG must exist at target path.");
+                Assert.IsFalse(File.Exists(pending.TargetPath + ".tmp"), "Temporary staging file must not remain.");
+                Assert.Greater(pending.ByteSize, 0);
+
+                byte[] jpgBytes = File.ReadAllBytes(pending.TargetPath);
+                Assert.IsTrue(decoded.LoadImage(jpgBytes, markNonReadable: false));
+                Color32 topSample = decoded.GetPixel(32, 27);
+                Color32 bottomSample = decoded.GetPixel(32, 9);
+                Assert.Greater(topSample.r, 150, "Top half of encoded JPEG must stay red (no accidental vertical flip).");
+                Assert.Less(topSample.b, 80);
+                Assert.Greater(bottomSample.b, 150, "Bottom half of encoded JPEG must stay blue.");
+                Assert.Less(bottomSample.r, 80);
+
+                pending.CancelAndCleanup();
+                FeedbackScreenshotService.UnregisterActiveManagedFile(pending.TargetPath);
+                Assert.IsTrue(pending.IsCompleted, "Cancelled encode must reach terminal IsCompleted state.");
+                Assert.IsFalse(pending.Succeeded, "Cancelled encode must not report Succeeded after deleting file.");
+                Assert.IsFalse(File.Exists(pending.TargetPath), "CancelAndCleanup must remove the written managed capture.");
+
+                // Orphan .jpg.tmp files must be pruned when expired, while active staging targets stay protected.
+                string orphanTmp = Path.Combine(tempDir, "shot_orphan.jpg.tmp");
+                string activeTarget = Path.Combine(tempDir, "shot_writing.jpg");
+                string activeTmp = activeTarget + ".tmp";
+                File.WriteAllText(orphanTmp, "orphan");
+                File.WriteAllText(activeTmp, "writing");
+                DateTime expired = DateTime.UtcNow.AddHours(-48);
+                File.SetLastWriteTimeUtc(orphanTmp, expired);
+                File.SetLastWriteTimeUtc(activeTmp, expired);
+
+                FeedbackScreenshotService.RegisterActiveManagedFile(activeTarget);
+                try
+                {
+                    int pruned = FeedbackScreenshotService.PruneOldCaptures(TimeSpan.FromHours(24), tempDir);
+                    Assert.AreEqual(1, pruned);
+                    Assert.IsFalse(File.Exists(orphanTmp), "Expired orphan .tmp file must be pruned.");
+                    Assert.IsTrue(File.Exists(activeTmp), "Active staging .tmp file must be protected from pruning.");
+                }
+                finally
+                {
+                    FeedbackScreenshotService.UnregisterActiveManagedFile(activeTarget);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(source);
+                UnityEngine.Object.DestroyImmediate(decoded);
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+        }
+
         private static void Exhaust(IEnumerator coroutine)
         {
             while (coroutine.MoveNext())
