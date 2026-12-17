@@ -14,6 +14,18 @@ namespace ZeroEngine.GameFeel
 
         public FeedbackFlashFatiguePolicy(float minGain, float fatigueStep, float recoveryRate, int capacity = 128)
         {
+            Validate(minGain, fatigueStep, recoveryRate, capacity);
+            MinGain = minGain;
+            FatigueStep = fatigueStep;
+            RecoveryRate = recoveryRate;
+            Capacity = capacity;
+        }
+
+        internal static void Validate(FeedbackFlashFatiguePolicy policy) =>
+            Validate(policy.MinGain, policy.FatigueStep, policy.RecoveryRate, policy.Capacity);
+
+        private static void Validate(float minGain, float fatigueStep, float recoveryRate, int capacity)
+        {
             if (!float.IsFinite(minGain) || minGain < 0f || minGain > 1f)
                 throw new ArgumentOutOfRangeException(nameof(minGain));
             if (!float.IsFinite(fatigueStep) || fatigueStep < 0f || fatigueStep > 1f)
@@ -22,11 +34,6 @@ namespace ZeroEngine.GameFeel
                 throw new ArgumentOutOfRangeException(nameof(recoveryRate));
             if (capacity < 1)
                 throw new ArgumentOutOfRangeException(nameof(capacity));
-
-            MinGain = minGain;
-            FatigueStep = fatigueStep;
-            RecoveryRate = recoveryRate;
-            Capacity = capacity;
         }
     }
 
@@ -76,7 +83,9 @@ namespace ZeroEngine.GameFeel
             IEqualityComparer<TKey> comparer = null,
             Func<TKey, bool> isAlive = null)
         {
-            this.policy = policy ?? FeedbackFlashFatiguePolicy.Default;
+            var resolved = policy ?? FeedbackFlashFatiguePolicy.Default;
+            FeedbackFlashFatiguePolicy.Validate(resolved);
+            this.policy = resolved;
             entries = new Dictionary<TKey, Entry>(Math.Min(this.policy.Capacity, 32), comparer);
             this.isAlive = isAlive;
             maxLifetimeSeconds = (1.0d / this.policy.RecoveryRate) + 0.05d;
@@ -120,6 +129,7 @@ namespace ZeroEngine.GameFeel
                 foreach (var kv in entries)
                 {
                     if ((isAlive != null && !isAlive(kv.Key)) ||
+                        ComputeDecayedFatigue(kv.Value, ticket.HitTime) <= 0f ||
                         ticket.HitTime - kv.Value.LastHitTime >= maxLifetimeSeconds)
                     {
                         scratchPrune.Add(kv.Key);
@@ -130,7 +140,27 @@ namespace ZeroEngine.GameFeel
                 scratchPrune.Clear();
 
                 if (entries.Count >= policy.Capacity)
-                    entries.Clear();
+                {
+                    bool hasVictim = false;
+                    TKey victimKey = default;
+                    float lowestFatigue = float.PositiveInfinity;
+                    double oldestHitTime = double.PositiveInfinity;
+                    foreach (var kv in entries)
+                    {
+                        float decayed = ComputeDecayedFatigue(kv.Value, ticket.HitTime);
+                        if (!hasVictim ||
+                            decayed < lowestFatigue - 1e-6f ||
+                            (Math.Abs(decayed - lowestFatigue) <= 1e-6f && kv.Value.LastHitTime < oldestHitTime))
+                        {
+                            hasVictim = true;
+                            victimKey = kv.Key;
+                            lowestFatigue = decayed;
+                            oldestHitTime = kv.Value.LastHitTime;
+                        }
+                    }
+                    if (hasVictim)
+                        entries.Remove(victimKey);
+                }
             }
 
             entries[key] = new Entry
@@ -150,6 +180,13 @@ namespace ZeroEngine.GameFeel
         {
             entries.Clear();
             scratchPrune.Clear();
+        }
+
+        private float ComputeDecayedFatigue(in Entry entry, double nowSeconds)
+        {
+            double elapsed = nowSeconds - entry.LastHitTime;
+            if (elapsed < 0d) elapsed = 0d;
+            return Math.Max(0f, entry.Fatigue - (float)(elapsed * policy.RecoveryRate));
         }
     }
 }

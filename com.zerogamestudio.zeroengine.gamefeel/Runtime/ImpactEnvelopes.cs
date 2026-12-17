@@ -59,19 +59,20 @@ namespace ZeroEngine.GameFeel
                 outX = outY = outZ = 0f;
                 return;
             }
-            float sqr = x * x + y * y + z * z;
-            if (!(sqr > 1e-12f))
+            double dx = x;
+            double dy = y;
+            double dz = z;
+            double mag = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(mag > 0d))
             {
-                outX = x;
-                outY = y;
-                outZ = z;
+                outX = outY = outZ = 0f;
                 return;
             }
-            float mag = (float)Math.Sqrt(sqr);
-            float scale = SoftCompress(mag, maxMagnitude) / mag;
-            outX = x * scale;
-            outY = y * scale;
-            outZ = z * scale;
+            double limit = maxMagnitude;
+            double scale = (limit * Math.Tanh(mag / limit)) / mag;
+            outX = (float)(dx * scale);
+            outY = (float)(dy * scale);
+            outZ = (float)(dz * scale);
         }
 
         /// <summary>Active-envelope dominance weight so fresh hits are not buried by decaying stronger tails.</summary>

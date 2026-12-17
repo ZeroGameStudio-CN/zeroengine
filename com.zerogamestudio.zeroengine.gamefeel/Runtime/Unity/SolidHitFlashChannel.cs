@@ -52,6 +52,7 @@ namespace ZeroEngine.GameFeel.Unity
         private readonly float overlapFlashGain;
 
         private readonly Dictionary<Renderer, Entry> activeByPrimary = new();
+        private readonly Dictionary<Renderer, Entry> solidOwnerByRenderer = new();
         private readonly List<Entry> activeList = new();
         private readonly Stack<Entry> pool = new();
         private readonly FeedbackFlashFatigue<Renderer> fatigue;
@@ -237,6 +238,7 @@ namespace ZeroEngine.GameFeel.Unity
             }
             activeList.Clear();
             activeByPrimary.Clear();
+            solidOwnerByRenderer.Clear();
             fatigue.Reset();
             fatigueClockSeconds = 0d;
         }
@@ -253,6 +255,7 @@ namespace ZeroEngine.GameFeel.Unity
             {
                 if (!entry.SolidTargets.Contains(renderer))
                     entry.SolidTargets.Add(renderer);
+                solidOwnerByRenderer[renderer] = entry;
                 return;
             }
 
@@ -282,6 +285,8 @@ namespace ZeroEngine.GameFeel.Unity
             {
                 var r = entry.SolidTargets[i];
                 if (!r) continue;
+                if (!solidOwnerByRenderer.TryGetValue(r, out var owner) || !ReferenceEquals(owner, entry))
+                    continue;
                 Color appliedColor = primaryOverlap || (r != entry.Primary && CheckOverlapActive(r))
                     ? new Color(
                         entry.FlashColor.r * overlapFlashGain,
@@ -304,7 +309,11 @@ namespace ZeroEngine.GameFeel.Unity
                 for (int i = 0; i < entry.SolidTargets.Count; i++)
                 {
                     var r = entry.SolidTargets[i];
-                    if (!r) continue;
+                    if (ReferenceEquals(r, null)) continue;
+                    bool ownsRenderer = solidOwnerByRenderer.TryGetValue(r, out var owner) && ReferenceEquals(owner, entry);
+                    if (ownsRenderer)
+                        solidOwnerByRenderer.Remove(r);
+                    if (!ownsRenderer || !r) continue;
                     r.GetPropertyBlock(sharedBlock);
                     sharedBlock.SetFloat(flashAmountPropertyId, 0f);
                     r.SetPropertyBlock(sharedBlock);

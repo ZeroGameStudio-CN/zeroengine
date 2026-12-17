@@ -89,5 +89,43 @@ namespace ZeroEngine.GameFeel.Tests
             Assert.That(fatigue.TrackedCount, Is.LessThanOrEqualTo(4));
             Assert.That(fatigue.Evaluate(2, 1, 0.06, out _), Is.LessThan(1f));
         }
+
+        [Test]
+        public void FullCapacityLiveOverflow_EvictsWeakestOrOldestSingleEntryWithoutClearingActiveBurst()
+        {
+            var policy = new FeedbackFlashFatiguePolicy(0.52f, 0.55f, 1.60f, capacity: 4);
+            var fatigue = new FeedbackFlashFatigue<int>(policy);
+
+            // Target 100 receives two rapid crits (high fatigue = 0.90+, recent hit at t=0.10)
+            float g1 = fatigue.Evaluate(100, 3, 0.00, out var t1);
+            fatigue.Commit(100, in t1);
+            float g2 = fatigue.Evaluate(100, 3, 0.10, out var t2);
+            fatigue.Commit(100, in t2);
+            Assert.That(g1, Is.EqualTo(1f));
+            Assert.That(g2, Is.LessThan(0.85f));
+
+            // Fill remaining capacity with 3 other live targets (target 201 is oldest/lowest fatigue)
+            for (int i = 0; i < 3; i++)
+            {
+                fatigue.Evaluate(201 + i, 3, 0.02 + i * 0.03, out var tk);
+                fatigue.Commit(201 + i, in tk);
+            }
+            Assert.That(fatigue.TrackedCount, Is.EqualTo(4));
+
+            // Overflow with a 5th live target at t=0.11: must evict only weakest/oldest (201), NOT clear target 100!
+            fatigue.Evaluate(300, 3, 0.11, out var tOverflow);
+            fatigue.Commit(300, in tOverflow);
+            Assert.That(fatigue.TrackedCount, Is.EqualTo(4));
+
+            float g3 = fatigue.Evaluate(100, 3, 0.20, out _);
+            Assert.That(g3, Is.LessThan(g2), "High-fatigue burst target must retain damping after live capacity overflow.");
+        }
+
+        [Test]
+        public void DefaultZeroInitializedPolicy_IsRejectedByConstructor()
+        {
+            Assert.Throws<System.ArgumentOutOfRangeException>(() =>
+                new FeedbackFlashFatigue<int>(default(FeedbackFlashFatiguePolicy)));
+        }
     }
 }

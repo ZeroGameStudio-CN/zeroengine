@@ -64,5 +64,19 @@ namespace ZeroEngine.GameFeel.Tests
             Assert.That(ImpactEnvelopes.DominanceWeight(0.25f, 2f), Is.EqualTo(0.0625f).Within(1e-6f));
             Assert.That(ImpactEnvelopes.DominanceWeight(-0.2f, 2f), Is.Zero);
         }
+
+        [Test]
+        public void SoftCompressVector_HandlesExtremeAndSubMicroMagnitudesSafely()
+        {
+            ImpactEnvelopes.SoftCompressVector(3e25f, 4e25f, 0f, 0.5f, out float hx, out float hy, out float hz);
+            Assert.That(hz, Is.Zero);
+            Assert.That(hx, Is.EqualTo(0.3f).Within(1e-5f));
+            Assert.That(hy, Is.EqualTo(0.4f).Within(1e-5f));
+
+            ImpactEnvelopes.SoftCompressVector(3e-7f, 4e-7f, 0f, 1e-8f, out float tx, out float ty, out float tz);
+            Assert.That(tz, Is.Zero);
+            float tinyMag = (float)System.Math.Sqrt((double)tx * tx + (double)ty * ty);
+            Assert.That(tinyMag, Is.LessThanOrEqualTo(1e-8f + 1e-13f).And.GreaterThan(0.9e-8f));
+        }
     }
 }
