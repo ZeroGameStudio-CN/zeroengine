@@ -204,6 +204,8 @@ $allowedMenuPaths = @(
     'Tools/ZeroEngine/Inspector/开始使用',
     'Tools/ZeroEngine/Inspector/打开改动清单',
     'Tools/ZeroEngine/Inspector/审阅 Agent 草稿',
+    'Tools/ZeroEngine/Player Services/Setup',
+    'Tools/ZeroEngine/Player Services/Validate',
     'Assets/编排共享表单',
     'Assets/调参工作台',
     'CONTEXT/MonoBehaviour/编排类型布局'
