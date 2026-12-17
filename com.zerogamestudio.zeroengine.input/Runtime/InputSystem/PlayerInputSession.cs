@@ -48,7 +48,7 @@ namespace ZeroEngine.InputSystem
 
         private bool Accepts(InputDevice device)
         {
-            if (disposed || !actions || device == null || !device.added || paired?.Invoke(device) == false) return false;
+            if (disposed || !actions || device == null || !device.added || !device.enabled || paired?.Invoke(device) == false) return false;
             var filter = actions.devices;
             if (!filter.HasValue) return true;
             foreach (var candidate in filter.Value)
@@ -67,11 +67,15 @@ namespace ZeroEngine.InputSystem
         }
 
         /// <summary>Records explicit touch intent, including UGUI virtual sticks/buttons without an InputControl.</summary>
-        public bool RecordTouchIntent(InputDevice touchDevice = null)
+        public bool RecordTouchIntent(InputDevice touchDevice = null) =>
+            RecordTouchIntent(touchDevice, double.NaN);
+
+        /// <summary>Records explicit touch intent with an optional monotonic event timestamp for hardware arbitration.</summary>
+        public bool RecordTouchIntent(InputDevice touchDevice, double eventTime)
         {
             if (disposed || Bindings.IsCapturing) return false;
             if (touchDevice != null && !Accepts(touchDevice)) return false;
-            if (!Devices.RecordTouchIntent(touchDevice)) return false;
+            if (!Devices.RecordTouchIntent(touchDevice, eventTime)) return false;
             if (touchDevice != null) RememberRecent(touchDevice);
             SetPointerMode(true);
             return true;
@@ -131,6 +135,7 @@ namespace ZeroEngine.InputSystem
                 (!evt.IsA<StateEvent>() && !evt.IsA<DeltaStateEvent>()))
                 return;
 
+            double eventTime = evt.time > 0 ? evt.time : InputState.currentTime;
             if (device is Keyboard keyboard)
             {
                 foreach (var control in evt.EnumerateChangedControls(device, 0.0001f))
@@ -138,7 +143,7 @@ namespace ZeroEngine.InputSystem
                     if (control is ButtonControl button && button != keyboard.anyKey && !button.synthetic && !button.noisy &&
                         button.ReadValueFromEvent(evt, out float value) && value >= button.pressPointOrDefault)
                     {
-                        RecordIntent(button, value);
+                        RecordIntent(button, value, eventTime);
                         return;
                     }
                 }
@@ -152,19 +157,19 @@ namespace ZeroEngine.InputSystem
                     if (control is ButtonControl button && !button.synthetic && !button.noisy &&
                         button.ReadValueFromEvent(evt, out float value) && value >= button.pressPointOrDefault)
                     {
-                        RecordIntent(button, value);
+                        RecordIntent(button, value, eventTime);
                         return;
                     }
                     if (control == mouse.scroll && mouse.scroll.ReadValueFromEvent(evt, out Vector2 scroll) &&
                         scroll.sqrMagnitude >= 0.0001f)
                     {
-                        RecordIntent(mouse.scroll, scroll.magnitude);
+                        RecordIntent(mouse.scroll, scroll.magnitude, eventTime);
                         return;
                     }
                     if (control.parent == mouse.scroll && control is AxisControl scrollAxis &&
                         scrollAxis.ReadValueFromEvent(evt, out float scrollValue) && Mathf.Abs(scrollValue) >= 0.01f)
                     {
-                        RecordIntent(scrollAxis, Mathf.Abs(scrollValue));
+                        RecordIntent(scrollAxis, Mathf.Abs(scrollValue), eventTime);
                         return;
                     }
                 }
@@ -180,25 +185,25 @@ namespace ZeroEngine.InputSystem
                         parentStick.ReadValueFromEvent(evt, out Vector2 parentStickValue) &&
                         parentStickValue.magnitude >= 0.5f)
                     {
-                        RecordIntent(parentStick, parentStickValue.magnitude);
+                        RecordIntent(parentStick, parentStickValue.magnitude, eventTime);
                         return;
                     }
                     if (control is ButtonControl button && !button.synthetic && control.parent is not StickControl &&
                         button.ReadValueFromEvent(evt, out float value) && value >= button.pressPointOrDefault)
                     {
-                        RecordIntent(button, value);
+                        RecordIntent(button, value, eventTime);
                         return;
                     }
                     if (control is StickControl stick &&
                         stick.ReadValueFromEvent(evt, out Vector2 stickValue) && stickValue.magnitude >= 0.5f)
                     {
-                        RecordIntent(stick, stickValue.magnitude);
+                        RecordIntent(stick, stickValue.magnitude, eventTime);
                         return;
                     }
                     if (control is AxisControl axis && !axis.synthetic && control.parent is not (StickControl or DpadControl) &&
                         axis.ReadValueFromEvent(evt, out float axisValue) && Mathf.Abs(axisValue) >= 0.5f)
                     {
-                        RecordIntent(axis, Mathf.Abs(axisValue));
+                        RecordIntent(axis, Mathf.Abs(axisValue), eventTime);
                         return;
                     }
                 }
@@ -213,7 +218,7 @@ namespace ZeroEngine.InputSystem
                         InputDevicePresentationTracker.IsDeliberatePointerIntent(button) &&
                         button.ReadValueFromEvent(evt, out float value) && value >= button.pressPointOrDefault)
                     {
-                        RecordIntent(button, value);
+                        RecordIntent(button, value, eventTime);
                         return;
                     }
                 }
@@ -224,13 +229,17 @@ namespace ZeroEngine.InputSystem
         {
             if (!context.performed || context.control == null) return;
             var magnitude = context.control.EvaluateMagnitude();
-            if (magnitude > 0) RecordIntent(context.control, magnitude);
+            if (magnitude > 0) RecordIntent(context.control, magnitude, context.time > 0 ? context.time : double.NaN);
         }
 
         /// <summary>For controls handled outside the asset, e.g. an explicit virtual button.</summary>
-        public bool RecordIntent(InputControl control, float magnitude)
+        public bool RecordIntent(InputControl control, float magnitude) =>
+            RecordIntent(control, magnitude, double.NaN);
+
+        /// <summary>For controls handled outside the asset with an optional monotonic event timestamp.</summary>
+        public bool RecordIntent(InputControl control, float magnitude, double eventTime)
         {
-            if (disposed || Bindings.IsCapturing || !Devices.TryRecordIntent(control, magnitude)) return false;
+            if (disposed || Bindings.IsCapturing || !Devices.TryRecordIntent(control, magnitude, eventTime)) return false;
             var device = control.device;
             RememberRecent(device);
             SetPointerMode(device is Pointer);
@@ -255,7 +264,7 @@ namespace ZeroEngine.InputSystem
 
         private void OnDeviceChange(InputDevice device, InputDeviceChange change)
         {
-            if (disposed || change is not (InputDeviceChange.Disconnected or InputDeviceChange.Removed)) return;
+            if (disposed || change is not (InputDeviceChange.Disconnected or InputDeviceChange.Removed or InputDeviceChange.Disabled)) return;
             recent.Remove(device);
             if (device != Devices.Device) return;
             var fallback = recent.FindLast(Accepts);

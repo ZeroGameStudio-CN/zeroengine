@@ -24,20 +24,31 @@ namespace ZeroEngine.UI
         private static readonly ConditionalWeakTable<EventSystem, PointerState>.CreateValueCallback CreatePointerState =
             static _ => new PointerState();
         private static ConditionalWeakTable<EventSystem, PointerState> PointerStates = new();
+        private static bool GlobalPointerMode;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
         {
             ActiveScopes.Clear();
             PointerStates = new ConditionalWeakTable<EventSystem, PointerState>();
+            GlobalPointerMode = false;
         }
 
         /// <summary>Synchronizes pointer mode across all active focus scopes sharing the given EventSystem.</summary>
         public static void SetPointerMode(EventSystem eventSystem, bool isPointer)
         {
             if (eventSystem)
+            {
                 PointerStates.GetValue(eventSystem, CreatePointerState).IsPointer = isPointer;
+            }
+            else
+            {
+                GlobalPointerMode = isPointer;
+                if (EventSystem.current)
+                    PointerStates.GetValue(EventSystem.current, CreatePointerState).IsPointer = isPointer;
+            }
 
+            using var lease = UnityEngine.Pool.ListPool<UIFocusScope>.Get(out var snapshot);
             for (int i = ActiveScopes.Count - 1; i >= 0; --i)
             {
                 var scope = ActiveScopes[i];
@@ -46,6 +57,15 @@ namespace ZeroEngine.UI
                     ActiveScopes.RemoveAt(i);
                     continue;
                 }
+                if (!eventSystem && scope.Events)
+                    PointerStates.GetValue(scope.Events, CreatePointerState).IsPointer = isPointer;
+                snapshot.Add(scope);
+            }
+
+            for (int i = 0; i < snapshot.Count; ++i)
+            {
+                var scope = snapshot[i];
+                if (!scope || !scope.isActiveAndEnabled) continue;
                 if (!eventSystem || scope.Events == eventSystem)
                     scope.UsePointer(isPointer);
             }
@@ -55,7 +75,9 @@ namespace ZeroEngine.UI
         public static bool GetPointerMode(EventSystem eventSystem)
         {
             var es = eventSystem ? eventSystem : EventSystem.current;
-            return es && PointerStates.TryGetValue(es, out var state) && state.IsPointer;
+            if (es && PointerStates.TryGetValue(es, out var state))
+                return state.IsPointer;
+            return GlobalPointerMode;
         }
 
         [SerializeField] private EventSystem eventSystem;
@@ -98,11 +120,15 @@ namespace ZeroEngine.UI
 
         public void Configure(EventSystem playerEvents, bool wrap = false)
         {
+            var previousEvents = Events;
             if (eventSystem != playerEvents) ClearMemory();
             eventSystem = playerEvents;
             wrapAround = wrap;
             navigation = null;
+            if (previousEvents && previousEvents != Events)
+                SyncOrReleaseTextGuard(previousEvents);
             RegisterActive();
+            SyncPointerModeFromRegistry();
             PublishVisibility();
         }
 
@@ -110,6 +136,29 @@ namespace ZeroEngine.UI
         {
             if (isActiveAndEnabled && !ActiveScopes.Contains(this))
                 ActiveScopes.Add(this);
+        }
+
+        private void SyncPointerModeFromRegistry()
+        {
+            var es = Events;
+            if (es && PointerStates.TryGetValue(es, out var state))
+                pointer = state.IsPointer;
+            else if (GlobalPointerMode)
+                pointer = true;
+        }
+
+        private static void SyncOrReleaseTextGuard(EventSystem es)
+        {
+            if (!es) return;
+            for (int i = 0; i < ActiveScopes.Count; ++i)
+            {
+                if (ActiveScopes[i] && ActiveScopes[i].Events == es)
+                {
+                    UITextInputGuard.SyncEventSystemNavigation(es);
+                    return;
+                }
+            }
+            UITextInputGuard.Release(es);
         }
 
         private DirectionalFocusNavigation Search => navigation ??=
@@ -289,6 +338,7 @@ namespace ZeroEngine.UI
         private void OnEnable()
         {
             RegisterActive();
+            SyncPointerModeFromRegistry();
             EnsureScrollFocusAttached();
             PublishVisibility();
         }
@@ -341,15 +391,7 @@ namespace ZeroEngine.UI
         private void OnDisable()
         {
             ActiveScopes.Remove(this);
-            var es = Events;
-            if (es)
-            {
-                bool shared = false;
-                for (int i = 0; i < ActiveScopes.Count; ++i)
-                    if (ActiveScopes[i] && ActiveScopes[i].Events == es) { shared = true; break; }
-                if (!shared) UITextInputGuard.Release(es);
-                else UITextInputGuard.SyncEventSystemNavigation(es);
-            }
+            SyncOrReleaseTextGuard(Events);
             Invalidate();
             manualView = null;
             CancelFollows();
@@ -446,6 +488,10 @@ namespace ZeroEngine.UI
             }
             if (ownsSelection && ReferenceEquals(saved.List, list))
             {
+                var es = Events;
+                var current = es ? es.currentSelectedGameObject : null;
+                if (current && current != observed)
+                    return;
                 int index = saved.Item ? list.IndexOf(saved.Item) : -1;
                 if (index < 0 || index >= list.Count || list.KeyAt(index) != saved.Key)
                 {
@@ -494,10 +540,15 @@ namespace ZeroEngine.UI
             var current = es ? es.currentSelectedGameObject : null;
             var selection = current && current.activeInHierarchy ? current.transform : null;
 
+            bool MatchesAxis(ScrollRect target) =>
+                singleAxis ||
+                (ScrollFocus.HasOverflow(target, out bool canV, out bool canH) &&
+                 ((canH && !Mathf.Approximately(distance.x, 0f)) || (canV && !Mathf.Approximately(distance.y, 0f))));
+
             if (ScrollTargetResolver != null)
             {
                 var priority = ScrollTargetResolver(selection);
-                if (priority && priority.isActiveAndEnabled && priority.content && ScrollFocus.HasOverflow(priority, out _, out _))
+                if (priority && ScrollFocus.IsUsable(priority, scope: null) && MatchesAxis(priority))
                     return ApplyScroll(priority);
             }
 
@@ -530,30 +581,23 @@ namespace ZeroEngine.UI
                 if (bar && (view.verticalScrollbar == bar || view.horizontalScrollbar == bar))
                     return ApplyScroll(view);
 
+                if (!MatchesAxis(view)) continue;
+
                 if (selection && view.transform.IsChildOf(selection))
                 {
                     descendant = view;
                     descendantCount++;
                 }
 
-                if (singleAxis)
-                {
-                    only = view;
-                    matchCount++;
-                }
-                else if (ScrollFocus.HasOverflow(view, out bool v, out bool h) &&
-                         ((h && !Mathf.Approximately(distance.x, 0f)) || (v && !Mathf.Approximately(distance.y, 0f))))
-                {
-                    only = view;
-                    matchCount++;
-                }
+                only = view;
+                matchCount++;
             }
 
             if (descendantCount == 1) return ApplyScroll(descendant);
             if (FallbackScrollTargetResolver != null)
             {
                 var fallback = FallbackScrollTargetResolver(selection);
-                if (fallback && ScrollFocus.IsUsable(fallback, transform))
+                if (fallback && ScrollFocus.IsUsable(fallback, transform) && MatchesAxis(fallback))
                     return ApplyScroll(fallback);
             }
             return matchCount == 1 && only && ApplyScroll(only);
@@ -632,11 +676,20 @@ namespace ZeroEngine.UI
             var request = new Bookmark(null, list, index);
             var es = Events;
             var origin = es ? es.currentSelectedGameObject : null;
-            if (!Issue(list, index) || revision != stamp || !NavigationVisible) return false;
             pending = request;
             pendingOrigin = origin;
             restoring = immediate;
             deadline = Time.unscaledTime + 5f;
+            if (!Issue(list, index) || revision != stamp || !NavigationVisible)
+            {
+                if (revision == stamp)
+                {
+                    pending = default;
+                    pendingOrigin = null;
+                    restoring = false;
+                }
+                return false;
+            }
             return ResolvePending();
         }
 

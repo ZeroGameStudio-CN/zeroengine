@@ -1,7 +1,9 @@
-using System.Runtime.CompilerServices;
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using ZeroEngine.Core;
 #if TEXTMESHPRO_ENABLED
 using TMPro;
 #endif
@@ -17,20 +19,31 @@ namespace ZeroEngine.UI
     {
         private sealed class IsolationState
         {
-            public bool Isolated;
-            public bool PreviousSendNavigationEvents;
+            public IDisposable NavigationLock;
             public bool RequireFocusForNavigation;
         }
 
-        private static readonly ConditionalWeakTable<EventSystem, IsolationState>.CreateValueCallback CreateState =
-            static _ => new IsolationState();
-
-        private static ConditionalWeakTable<EventSystem, IsolationState> states = new();
+        private static readonly Dictionary<EventSystem, IsolationState> States = new();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
         {
-            states = new ConditionalWeakTable<EventSystem, IsolationState>();
+            foreach (var state in States.Values)
+            {
+                state.NavigationLock?.Dispose();
+                state.NavigationLock = null;
+            }
+            States.Clear();
+        }
+
+        private static IsolationState GetOrCreateState(EventSystem es)
+        {
+            if (!States.TryGetValue(es, out var state))
+            {
+                state = new IsolationState();
+                States[es] = state;
+            }
+            return state;
         }
 
         /// <summary>
@@ -41,7 +54,7 @@ namespace ZeroEngine.UI
         {
             var es = eventSystem ? eventSystem : EventSystem.current;
             if (!es) return;
-            states.GetValue(es, CreateState).RequireFocusForNavigation = requireFocus;
+            GetOrCreateState(es).RequireFocusForNavigation = requireFocus;
         }
 
         /// <summary>
@@ -96,25 +109,21 @@ namespace ZeroEngine.UI
             var es = eventSystem ? eventSystem : EventSystem.current;
             if (!es) return false;
 
-            var state = states.GetValue(es, CreateState);
+            var state = GetOrCreateState(es);
             bool shouldIsolate = state.RequireFocusForNavigation
                 ? IsFocusedTextInput(es.currentSelectedGameObject)
                 : IsEditableTextInput(es.currentSelectedGameObject);
             if (shouldIsolate)
             {
-                if (!state.Isolated)
-                {
-                    state.PreviousSendNavigationEvents = es.sendNavigationEvents;
-                    state.Isolated = true;
-                    es.sendNavigationEvents = false;
-                }
+                state.NavigationLock ??= UINavigationEventLock.Acquire(es);
                 return true;
             }
 
-            if (state.Isolated)
+            if (state.NavigationLock != null)
             {
-                state.Isolated = false;
-                es.sendNavigationEvents = state.PreviousSendNavigationEvents;
+                var lease = state.NavigationLock;
+                state.NavigationLock = null;
+                lease.Dispose();
             }
             return false;
         }
@@ -122,11 +131,14 @@ namespace ZeroEngine.UI
         /// <summary>Restores EventSystem.sendNavigationEvents if currently isolated by this guard.</summary>
         public static void Release(EventSystem eventSystem)
         {
-            if (!eventSystem) return;
-            if (states.TryGetValue(eventSystem, out var state) && state.Isolated)
+            if (ReferenceEquals(eventSystem, null)) return;
+            if (States.TryGetValue(eventSystem, out var state))
             {
-                state.Isolated = false;
-                eventSystem.sendNavigationEvents = state.PreviousSendNavigationEvents;
+                var lease = state.NavigationLock;
+                state.NavigationLock = null;
+                lease?.Dispose();
+                if (!eventSystem)
+                    States.Remove(eventSystem);
             }
         }
     }

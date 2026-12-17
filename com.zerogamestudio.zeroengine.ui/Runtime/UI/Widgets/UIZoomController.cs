@@ -49,10 +49,10 @@ namespace ZeroEngine.UI
                 return;
 
             float scale = Mathf.Clamp(rectTransform.localScale.x * (1f + delta), minScale, maxScale);
-            Vector2 before = rectTransform.TransformPoint(pivotLocal);
+            Vector3 before = rectTransform.TransformPoint(new Vector3(pivotLocal.x, pivotLocal.y, 0f));
             rectTransform.localScale = Vector3.one * scale;
-            Vector2 after = rectTransform.TransformPoint(pivotLocal);
-            rectTransform.anchoredPosition += after - before;
+            Vector3 after = rectTransform.TransformPoint(new Vector3(pivotLocal.x, pivotLocal.y, 0f));
+            rectTransform.position += before - after;
             ClampToArea();
         }
 

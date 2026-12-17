@@ -11,46 +11,68 @@ namespace ZeroEngine.UI
     {
         private Vector2 _pointerOffset;
         private RectTransform _target;
-        private RectTransform _parent;
+        private RectTransform _targetParent;
 
         private void Awake()
         {
             ResolveHierarchy();
         }
 
+        private void OnTransformParentChanged()
+        {
+            _target = null;
+            _targetParent = null;
+            ResolveHierarchy();
+        }
+
         private void ResolveHierarchy()
         {
-            if (!_target)
-                _target = transform.parent as RectTransform;
-            if (!_parent)
+            var expectedTarget = transform.parent as RectTransform;
+            if (_target != expectedTarget)
+            {
+                _target = expectedTarget;
+                _targetParent = null;
+            }
+            if (!_target) return;
+
+            var directParent = _target.parent as RectTransform;
+            if (directParent)
+            {
+                _targetParent = directParent;
+            }
+            else if (!_targetParent)
             {
                 var canvas = GetComponentInParent<Canvas>();
-                _parent = canvas ? canvas.transform as RectTransform : null;
+                _targetParent = canvas ? canvas.transform as RectTransform : null;
             }
         }
 
         public void OnPointerDown(PointerEventData eventData)
         {
             ResolveHierarchy();
-            if (!_target || eventData == null)
+            if (!_target || !_targetParent || eventData == null)
                 return;
 
-            RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                _target, eventData.position, eventData.pressEventCamera, out _pointerOffset);
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    _targetParent, eventData.position, eventData.pressEventCamera, out var localPoint))
+                _pointerOffset = localPoint - (Vector2)_target.localPosition;
         }
 
         public void OnDrag(PointerEventData eventData)
         {
             ResolveHierarchy();
-            if (!_target || !_parent || eventData == null)
+            if (!_target || !_targetParent || eventData == null)
                 return;
 
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                    _parent, eventData.position, eventData.pressEventCamera, out var localPoint))
+                    _targetParent, eventData.position, eventData.pressEventCamera, out var localPoint))
                 return;
 
-            var desiredPos = localPoint - _pointerOffset;
-            _target.localPosition = UIClampBase.ClampInsideParent(desiredPos, _target, _parent);
+            Vector3 desiredPos = new(
+                localPoint.x - _pointerOffset.x,
+                localPoint.y - _pointerOffset.y,
+                _target.localPosition.z);
+            _target.localPosition = UIClampBase.ClampInsideParent(desiredPos, _target, _targetParent);
         }
     }
 }

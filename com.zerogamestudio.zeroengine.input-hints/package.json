@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.input-hints",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "displayName": "ZeroEngine Input Hints",
   "description": "Styleable input-binding hints with sprite overrides and labelled keycaps for Unity UI.",
   "unity": "6000.6",
@@ -9,8 +9,8 @@
     "com.unity.inputsystem": "1.7.0",
     "com.unity.ugui": "1.0.0",
     "com.unity.textmeshpro": "3.0.6",
-    "com.zerogamestudio.zeroengine.core": "2.7.0",
-    "com.zerogamestudio.zeroengine.input": "2.3.0"
+    "com.zerogamestudio.zeroengine.core": "2.7.1",
+    "com.zerogamestudio.zeroengine.input": "2.3.1"
   },
   "author": {
     "name": "ZeroGameStudio",

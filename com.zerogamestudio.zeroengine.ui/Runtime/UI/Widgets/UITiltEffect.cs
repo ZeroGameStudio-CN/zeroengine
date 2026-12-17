@@ -36,8 +36,40 @@ namespace ZeroEngine.UI
         private bool isHovering;
         private bool hasPointerPosition;
         private Vector2 pointerPosition;
+        private Quaternion baseLocalRotation = Quaternion.identity;
+        private bool hasBaseRotation;
+        private Camera serializedCamera;
 
         private void Awake()
+        {
+            serializedCamera = uiCamera;
+            RefreshContext();
+            if (target != null)
+            {
+                baseLocalRotation = target.localRotation;
+                hasBaseRotation = true;
+            }
+        }
+
+        private void OnEnable()
+        {
+            RefreshContext();
+            if (target != null && !hasBaseRotation)
+            {
+                baseLocalRotation = target.localRotation;
+                hasBaseRotation = true;
+            }
+        }
+
+        private void OnDisable()
+        {
+            isHovering = false;
+            hasPointerPosition = false;
+            if (target != null && hasBaseRotation)
+                target.localRotation = baseLocalRotation;
+        }
+
+        private void RefreshContext()
         {
             if (target == null)
                 target = transform as RectTransform;
@@ -47,12 +79,15 @@ namespace ZeroEngine.UI
             {
                 uiCamera = null;
             }
-            else if (uiCamera == null)
+            else if (serializedCamera != null)
             {
-                if (canvas != null)
-                    uiCamera = canvas.worldCamera;
-                if (uiCamera == null)
-                    uiCamera = Camera.main;
+                uiCamera = serializedCamera;
+            }
+            else
+            {
+                uiCamera = canvas != null && canvas.worldCamera != null
+                    ? canvas.worldCamera
+                    : Camera.main;
             }
 
             currentIndex = transform.GetSiblingIndex();
@@ -195,7 +230,7 @@ namespace ZeroEngine.UI
                 targetTiltY = 0f;
             }
 
-            var targetRot = Quaternion.Euler(targetTiltX, targetTiltY, 0f);
+            var targetRot = baseLocalRotation * Quaternion.Euler(targetTiltX, targetTiltY, 0f);
             target.localRotation = Quaternion.Lerp(
                 target.localRotation,
                 targetRot,

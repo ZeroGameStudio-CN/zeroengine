@@ -44,6 +44,7 @@ namespace ZeroEngine.InputSystem
     public sealed class InputDevicePresentationTracker
     {
         private bool hasIntent;
+        private double lastIntentTime = double.NegativeInfinity;
 
         public InputDevicePresentation Current { get; private set; } =
             new(InputDeviceFamily.KeyboardMouse, GamepadGlyphStyle.Auto);
@@ -55,6 +56,7 @@ namespace ZeroEngine.InputSystem
         public Func<string, InputDevice> ResolveDeviceForLayout { get; set; }
         public GamepadGlyphStyle GlyphOverride { get; private set; }
         public bool HasIntent => hasIntent;
+        public double LastIntentTime => lastIntentTime;
 
         /// <summary>Sets the initial presentation before any live player intent arrives (e.g. Touch on mobile boot).</summary>
         public bool SetInitialPresentation(InputDeviceFamily family, GamepadGlyphStyle glyphStyle = GamepadGlyphStyle.Auto)
@@ -89,11 +91,24 @@ namespace ZeroEngine.InputSystem
             }
         }
 
+        private bool IsEligible(InputDevice device) =>
+            device != null && device.added && device.enabled && AcceptDevice?.Invoke(device) != false;
+
         /// <summary>Records explicit touch intent, including UGUI virtual buttons/joysticks without an InputControl.</summary>
-        public bool RecordTouchIntent(InputDevice touchDevice = null)
+        public bool RecordTouchIntent(InputDevice touchDevice = null) =>
+            RecordTouchIntent(touchDevice, double.NaN);
+
+        /// <summary>Records explicit touch intent with an optional monotonic event timestamp for hardware arbitration.</summary>
+        public bool RecordTouchIntent(InputDevice touchDevice, double eventTime)
         {
-            if (touchDevice != null && AcceptDevice?.Invoke(touchDevice) == false)
+            if (touchDevice != null && !IsEligible(touchDevice))
                 return false;
+            if (!double.IsNaN(eventTime))
+            {
+                if (eventTime < lastIntentTime)
+                    return false;
+                lastIntentTime = eventTime;
+            }
 
             hasIntent = true;
             var next = new InputDevicePresentation(InputDeviceFamily.Touch, GamepadGlyphStyle.Auto);
@@ -109,16 +124,19 @@ namespace ZeroEngine.InputSystem
         /// <summary>Resolves the active or paired device matching the requested Input System layout (e.g. Keyboard, Mouse, Gamepad).</summary>
         public InputDevice ResolveDevice(string layout)
         {
+            if (Device != null && !IsEligible(Device))
+                Device = null;
+
             if (string.IsNullOrWhiteSpace(layout))
                 return Device;
 
-            if (Device != null && Device.added && MatchesLayout(Device, layout))
+            if (Device != null && MatchesLayout(Device, layout))
                 return Device;
 
             if (ResolveDeviceForLayout != null)
             {
                 var provided = ResolveDeviceForLayout(layout);
-                if (provided != null && provided.added && MatchesLayout(provided, layout))
+                if (IsEligible(provided) && MatchesLayout(provided, layout))
                     return provided;
             }
 
@@ -127,27 +145,36 @@ namespace ZeroEngine.InputSystem
                 : layout.Equals("Gamepad", StringComparison.OrdinalIgnoreCase) ? Gamepad.current
                 : layout.Equals("Touchscreen", StringComparison.OrdinalIgnoreCase) ? Touchscreen.current
                 : null;
-            if (preferred != null && preferred.added && AcceptDevice?.Invoke(preferred) != false && MatchesLayout(preferred, layout))
+            if (IsEligible(preferred) && MatchesLayout(preferred, layout))
                 return preferred;
 
             foreach (var candidate in NativeInput.devices)
             {
-                if (candidate != null && candidate.added && AcceptDevice?.Invoke(candidate) != false && MatchesLayout(candidate, layout))
+                if (IsEligible(candidate) && MatchesLayout(candidate, layout))
                     return candidate;
             }
             return null;
         }
 
         /// <summary>Forward performed controls from the owning player. Releases, pointer motion and stick drift are passive.</summary>
-        public bool TryRecordIntent(InputControl control, float magnitude, float stickThreshold = .5f)
+        public bool TryRecordIntent(InputControl control, float magnitude, float stickThreshold = .5f) =>
+            TryRecordIntent(control, magnitude, double.NaN, stickThreshold);
+
+        /// <summary>Forward performed controls with an optional monotonic event timestamp for cross-device arbitration.</summary>
+        public bool TryRecordIntent(InputControl control, float magnitude, double eventTime, float stickThreshold = .5f)
         {
             if (control == null || float.IsNaN(magnitude) || float.IsInfinity(magnitude) ||
-                control.noisy || !IsDeliberatePointerIntent(control) || AcceptDevice?.Invoke(control.device) == false)
+                control.noisy || !IsDeliberatePointerIntent(control) || !IsEligible(control.device))
                 return false;
             float threshold = control is ButtonControl button
                 ? (control.parent is StickControl ? Mathf.Max(.5f, button.pressPointOrDefault) : button.pressPointOrDefault)
                 : control.device is Gamepad or Joystick ? Mathf.Max(.01f, stickThreshold) : .001f;
             if (Mathf.Abs(magnitude) < threshold) return false;
+            if (!double.IsNaN(eventTime))
+            {
+                if (eventTime < lastIntentTime) return false;
+                lastIntentTime = eventTime;
+            }
             RecordIntent(control.device);
             return ReferenceEquals(Device, control.device);
         }
@@ -157,13 +184,13 @@ namespace ZeroEngine.InputSystem
         {
             if (!ReferenceEquals(Device, device)) return;
             Device = null;
-            if (fallback != null && fallback != device && AcceptDevice?.Invoke(fallback) != false) RecordIntent(fallback);
+            if (fallback != null && fallback != device && IsEligible(fallback)) RecordIntent(fallback);
             else Changed?.Invoke(Current);
         }
 
         public void RecordIntent(InputDevice device)
         {
-            if (device == null || AcceptDevice?.Invoke(device) == false)
+            if (!IsEligible(device))
             {
                 return;
             }

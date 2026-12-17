@@ -155,19 +155,47 @@ namespace ZeroEngine.InputSystem
         {
             var first = action.bindings[index];
             var second = other.bindings[otherIndex];
-            if (CanSwap(first, second)) return true;
-            if (options?.AllowDirectionalButtonSwap != true || first.isComposite || second.isComposite ||
-                first.isPartOfComposite == second.isPartOfComposite) return false;
+            if (first.isComposite || second.isComposite) return false;
+            if (first.isPartOfComposite && second.isPartOfComposite)
+            {
+                string typeA = CompositeBaseName(action, index);
+                string typeB = CompositeBaseName(other, otherIndex);
+                if (string.IsNullOrEmpty(typeA) || string.IsNullOrEmpty(typeB)) return false;
+                if (string.Equals(typeA, typeB, StringComparison.OrdinalIgnoreCase)) return true;
+                return IsButtonCompositePart(typeA) && IsButtonCompositePart(typeB);
+            }
+            if (!first.isPartOfComposite && !second.isPartOfComposite)
+            {
+                if (action.type != other.type) return false;
+                string expectedA = action.expectedControlType ?? string.Empty;
+                string expectedB = other.expectedControlType ?? string.Empty;
+                return expectedA.Length == 0 || expectedB.Length == 0 ||
+                       string.Equals(expectedA, expectedB, StringComparison.OrdinalIgnoreCase);
+            }
+            if (options?.AllowDirectionalButtonSwap != true) return false;
             var partAction = first.isPartOfComposite ? action : other;
             var button = first.isPartOfComposite ? other : action;
             if (button.type != InputActionType.Button) return false;
             int header = first.isPartOfComposite ? index : otherIndex;
-            while (header >= 0 && partAction.bindings[header].isPartOfComposite) --header;
-            if (header < 0 || !partAction.bindings[header].isComposite) return false;
-            var path = partAction.bindings[header].effectivePath;
-            return string.Equals(path, "2DVector", StringComparison.OrdinalIgnoreCase) ||
-                   path?.StartsWith("2DVector(", StringComparison.OrdinalIgnoreCase) == true;
+            return string.Equals(CompositeBaseName(partAction, header), "2DVector", StringComparison.OrdinalIgnoreCase);
         }
+
+        private static string CompositeBaseName(InputAction action, int partIndex)
+        {
+            int header = partIndex;
+            while (header >= 0 && action.bindings[header].isPartOfComposite) --header;
+            if (header < 0 || !action.bindings[header].isComposite) return null;
+            var path = action.bindings[header].effectivePath;
+            if (string.IsNullOrEmpty(path)) return null;
+            int paren = path.IndexOf('(');
+            return paren > 0 ? path.Substring(0, paren).Trim() : path.Trim();
+        }
+
+        private static bool IsButtonCompositePart(string compositeName) =>
+            string.Equals(compositeName, "2DVector", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(compositeName, "1DAxis", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(compositeName, "OneModifier", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(compositeName, "TwoModifiers", StringComparison.OrdinalIgnoreCase);
 
         private static bool AllowedPath(string path, InputControl control, InputRebindOptions options)
         {
@@ -219,14 +247,53 @@ namespace ZeroEngine.InputSystem
         {
             if (IsCapturing || HasPendingSwap || ids == null || ids.Count == 0 || !TryFindAction(actionId, out var action)) return false;
             var edits = new List<Edit>(ids.Count);
-            var visited = new HashSet<Guid>();
+            var resetIds = new HashSet<Guid>();
+            var pendingChecks = new Queue<(InputAction Action, int Index)>();
             foreach (var id in ids)
             {
-                if (!visited.Add(id)) continue;
+                if (!resetIds.Add(id)) continue;
                 int index = FindBindingIndex(action, id);
                 if (index < 0 || canEdit?.Invoke(action, action.bindings[index]) == false) return false;
-                if (action.bindings[index].hasOverrides) edits.Add(new Edit(action, index, null));
+                if (action.bindings[index].hasOverrides)
+                {
+                    edits.Add(new Edit(action, index, null));
+                    pendingChecks.Enqueue((action, index));
+                }
             }
+
+            if (edits.Count == 0) return true;
+
+            // If resetting a previously swapped binding restores a default path currently held by an
+            // overridden sibling in the same map, reset that sibling atomically rather than persisting duplicates.
+            var map = action.actionMap;
+            while (map != null && pendingChecks.Count > 0)
+            {
+                var (owner, idx) = pendingChecks.Dequeue();
+                var target = owner.bindings[idx];
+                string restoredPath = target.path;
+                if (string.IsNullOrEmpty(restoredPath)) continue;
+
+                foreach (var candidate in map.actions)
+                {
+                    for (int j = 0; j < candidate.bindings.Count; ++j)
+                    {
+                        var other = candidate.bindings[j];
+                        if (other.isComposite || resetIds.Contains(other.id) ||
+                            !GroupsOverlap(other.groups, target.groups))
+                            continue;
+                        if (!Matches(other.effectivePath, restoredPath, null))
+                            continue;
+                        if (!other.hasOverrides)
+                            continue;
+                        if (canEdit?.Invoke(candidate, other) == false)
+                            return false;
+                        resetIds.Add(other.id);
+                        edits.Add(new Edit(candidate, j, null));
+                        pendingChecks.Enqueue((candidate, j));
+                    }
+                }
+            }
+
             return Commit(edits, trySave);
         }
 

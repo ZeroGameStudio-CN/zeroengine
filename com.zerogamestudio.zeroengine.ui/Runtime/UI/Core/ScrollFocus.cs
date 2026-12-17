@@ -19,6 +19,8 @@ namespace ZeroEngine.UI
         private bool trackSelection;
         private EventSystem trackedEvents;
         private ScrollFocusHandle horizontalHandle, verticalHandle;
+        private Scrollbar syncedHorizontalScrollbar, syncedVerticalScrollbar;
+        private bool syncedHorizontalAxis, syncedVerticalAxis, hasSyncedAxes;
         [System.ThreadStatic] private static Vector3[] viewCorners;
 
         public Vector2 Padding { get => padding; set => padding = value; }
@@ -87,18 +89,33 @@ namespace ZeroEngine.UI
         internal void BindScrollbars()
         {
             if (!view) view = GetComponent<ScrollRect>();
-            if (view)
-            {
-                if (view.verticalScrollbar) view.verticalScrollbar.interactable = view.vertical;
-                if (view.horizontalScrollbar) view.horizontalScrollbar.interactable = view.horizontal;
-                BindHandle(ref horizontalHandle, view.horizontalScrollbar);
-                BindHandle(ref verticalHandle, view.verticalScrollbar);
-            }
+            if (!view) return;
+
+            bool verticalChanged = !hasSyncedAxes || syncedVerticalAxis != view.vertical ||
+                                   syncedVerticalScrollbar != view.verticalScrollbar;
+            bool horizontalChanged = !hasSyncedAxes || syncedHorizontalAxis != view.horizontal ||
+                                     syncedHorizontalScrollbar != view.horizontalScrollbar;
+            if (verticalChanged && view.verticalScrollbar)
+                view.verticalScrollbar.interactable = view.vertical;
+            if (horizontalChanged && view.horizontalScrollbar)
+                view.horizontalScrollbar.interactable = view.horizontal;
+
+            syncedVerticalAxis = view.vertical;
+            syncedHorizontalAxis = view.horizontal;
+            syncedVerticalScrollbar = view.verticalScrollbar;
+            syncedHorizontalScrollbar = view.horizontalScrollbar;
+            hasSyncedAxes = true;
+
+            BindHandle(ref horizontalHandle, view.horizontalScrollbar);
+            BindHandle(ref verticalHandle, view.verticalScrollbar);
         }
 
         private void OnDisable()
         {
             Cancel();
+            hasSyncedAxes = false;
+            syncedHorizontalScrollbar = null;
+            syncedVerticalScrollbar = null;
             BindHandle(ref horizontalHandle, null);
             BindHandle(ref verticalHandle, null);
         }
@@ -124,6 +141,7 @@ namespace ZeroEngine.UI
             horizontal = false;
             if (!scroll || !scroll.isActiveAndEnabled || !scroll.content) return false;
             var viewport = scroll.viewport ? scroll.viewport : (RectTransform)scroll.transform;
+            if (viewport.rect.width <= epsilon || viewport.rect.height <= epsilon) return false;
             var bounds = BoundsIn(scroll.content, viewport, viewCorners ??= new Vector3[4]);
             horizontal = scroll.horizontal && bounds.size.x - viewport.rect.width > epsilon;
             vertical = scroll.vertical && bounds.size.y - viewport.rect.height > epsilon;
@@ -162,6 +180,7 @@ namespace ZeroEngine.UI
             if (!scroll || !scroll.isActiveAndEnabled || !scroll.content ||
                 distance.sqrMagnitude < .000001f) return false;
             var viewport = scroll.viewport ? scroll.viewport : (RectTransform)scroll.transform;
+            if (viewport.rect.width <= .01f || viewport.rect.height <= .01f) return false;
             var bounds = BoundsIn(scroll.content, viewport, viewCorners ??= new Vector3[4]);
             float width = bounds.size.x - viewport.rect.width;
             float height = bounds.size.y - viewport.rect.height;
@@ -195,12 +214,8 @@ namespace ZeroEngine.UI
 
         private void LateUpdate()
         {
+            BindScrollbars();
             if (!target) { if (!ReferenceEquals(target, null)) Cancel(); return; }
-            if (view)
-            {
-                BindHandle(ref horizontalHandle, view.horizontalScrollbar);
-                BindHandle(ref verticalHandle, view.verticalScrollbar);
-            }
             Advance(Time.unscaledDeltaTime, false);
         }
 

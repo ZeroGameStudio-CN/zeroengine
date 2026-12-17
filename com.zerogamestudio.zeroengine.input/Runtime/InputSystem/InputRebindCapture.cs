@@ -12,10 +12,16 @@ namespace ZeroEngine.InputSystem
     public sealed partial class InputBindingService : IDisposable
     {
         private Operation active;
+        private bool startingCapture;
+        private bool cancelPendingStart;
         private bool disposed;
-        public bool IsCapturing => active != null;
+        public bool IsCapturing => active != null || startingCapture;
 
-        public void CancelCapture() => active?.Cancel();
+        public void CancelCapture()
+        {
+            if (startingCapture) cancelPendingStart = true;
+            active?.Cancel();
+        }
 
         public void Dispose()
         {
@@ -116,6 +122,8 @@ namespace ZeroEngine.InputSystem
             void Cleanup()
             {
                 finished = true;
+                startingCapture = false;
+                cancelPendingStart = false;
                 NativeInput.onAfterUpdate -= AfterUpdate;
                 NativeInput.onEvent -= ReadEvent;
                 NativeInput.onDeviceChange -= DeviceChanged;
@@ -158,9 +166,17 @@ namespace ZeroEngine.InputSystem
 
             try
             {
+                startingCapture = true;
+                cancelPendingStart = false;
                 action.Disable();
+                if (disposed || cancelPendingStart)
+                {
+                    Finish(new InputRebindResult(InputRebindStatus.Cancelled, actionId, bindingId));
+                    return null;
+                }
                 operation = action.PerformInteractiveRebinding(index);
                 active = operation;
+                startingCapture = false;
                 operation.WithCancelingThrough((string)null)
                     .WithTimeout(timeout)
                     .WithMatchingEventsBeingSuppressed(false)

@@ -25,9 +25,10 @@ namespace ZeroEngine.InputHints
         private InputRebindOptions options;
         private IFocusNavigationHost focusHost;
         private EventSystem events;
-        private bool capturing, listening, previousNavigation;
+        private bool capturing, listening;
         private Guid proposal;
         private IDisposable hold;
+        private IDisposable navigationLock;
         private int suspendedRevision;
 
         public bool Capturing => capturing;
@@ -152,27 +153,42 @@ namespace ZeroEngine.InputHints
             if (!listening || capturing || service.IsCapturing || service.HasPendingSwap ||
                 !bindingButton || !bindingButton.IsInteractable()) return;
 
-            focusHost = GetComponentInParent<IFocusNavigationHost>();
-            if (focusHost != null && !focusHost.Active) return;
+            var host = GetComponentInParent<IFocusNavigationHost>();
+            if (host != null && !host.Active) return;
 
-            events = focusHost?.EventSystemObject as EventSystem;
-            if (!events) events = EventSystem.current;
-            if (events && !events.alreadySelecting) events.SetSelectedGameObject(bindingButton.gameObject);
+            var targetEvents = host?.EventSystemObject as EventSystem;
+            if (!targetEvents) targetEvents = EventSystem.current;
+            if (targetEvents && !targetEvents.alreadySelecting) targetEvents.SetSelectedGameObject(bindingButton.gameObject);
             if (!listening) return;
 
+            var activeService = service;
+            var activeActionId = actionId;
+            var activeBindingId = bindingId;
+            focusHost = host;
+            events = targetEvents;
             capturing = true;
-            if (events)
+            try
             {
-                previousNavigation = events.sendNavigationEvents;
-                events.sendNavigationEvents = false;
+                navigationLock = UINavigationEventLock.Acquire(events);
+                if (focusHost != null)
+                {
+                    hold = focusHost.HoldNavigation();
+                    suspendedRevision = focusHost.Revision;
+                }
+                if (!listening)
+                {
+                    Release();
+                    return;
+                }
+                activeService.BeginCapture(activeActionId, activeBindingId, options, Completed);
+                // Guard against synchronous disable/rebind during action.Disable() before operation started.
+                if (capturing && (!listening || !ReferenceEquals(service, activeService) ||
+                    actionId != activeActionId || bindingId != activeBindingId))
+                {
+                    activeService.CancelCapture();
+                    if (capturing) Release();
+                }
             }
-            if (focusHost != null)
-            {
-                hold = focusHost.HoldNavigation();
-                suspendedRevision = focusHost.Revision;
-            }
-            if (!listening) { Release(); return; }
-            try { service.BeginCapture(actionId, bindingId, options, Completed); }
             catch
             {
                 if (capturing) Release();
@@ -209,17 +225,24 @@ namespace ZeroEngine.InputHints
 
         private void Release()
         {
+            if (!capturing && navigationLock == null && hold == null && focusHost == null && !events)
+                return;
             capturing = false;
-            if (events) events.sendNavigationEvents = previousNavigation;
+            var navLease = navigationLock;
+            navigationLock = null;
+            var activeEvents = events;
+            events = null;
             var panel = focusHost;
+            focusHost = null;
+            var focusLease = hold;
+            hold = null;
+
+            navLease?.Dispose();
             bool panelAlive = panel != null && (panel is not UnityEngine.Object unityObj || unityObj);
             bool restore = panelAlive && panel.Revision == suspendedRevision && listening &&
-                (!events || !events.currentSelectedGameObject ||
-                 bindingButton && events.currentSelectedGameObject == bindingButton.gameObject);
-            hold?.Dispose();
-            hold = null;
-            focusHost = null;
-            events = null;
+                (!activeEvents || !activeEvents.currentSelectedGameObject ||
+                 bindingButton && activeEvents.currentSelectedGameObject == bindingButton.gameObject);
+            focusLease?.Dispose();
             if (restore && panel.NavigationVisible) panel.Restore();
         }
 

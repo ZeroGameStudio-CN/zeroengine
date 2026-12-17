@@ -112,5 +112,79 @@ namespace ZeroEngine.UI.Tests.Editor
                 typeof(UITiltEffect).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tilt, null));
             tilt.OnPointerExit(new PointerEventData(null));
         }
+
+        [Test]
+        public void UIZoomController_OffCenterPivotZoom_KeepsPivotWorldPointStationary()
+        {
+            canvasGo = new GameObject("Canvas", typeof(RectTransform), typeof(Canvas));
+            var canvasRect = canvasGo.GetComponent<RectTransform>();
+            canvasRect.sizeDelta = new Vector2(2000f, 2000f);
+            var targetGo = new GameObject("ZoomTarget", typeof(RectTransform), typeof(UIZoomController));
+            targetGo.transform.SetParent(canvasGo.transform, false);
+            var rect = targetGo.GetComponent<RectTransform>();
+            rect.sizeDelta = new Vector2(200f, 200f);
+            rect.localPosition = Vector3.zero;
+            var zoom = targetGo.GetComponent<UIZoomController>();
+            zoom.MinScale = 0.5f;
+            zoom.MaxScale = 3f;
+
+            var pivotLocal = new Vector2(50f, 25f);
+            Vector3 worldBefore = rect.TransformPoint(pivotLocal);
+            zoom.ApplyZoom(1.0f, pivotLocal); // 1x -> 2x
+            Vector3 worldAfter = rect.TransformPoint(pivotLocal);
+
+            Assert.That(rect.localScale.x, Is.EqualTo(2f).Within(0.001f));
+            Assert.That(worldAfter.x, Is.EqualTo(worldBefore.x).Within(0.01f));
+            Assert.That(worldAfter.y, Is.EqualTo(worldBefore.y).Within(0.01f));
+        }
+
+        [Test]
+        public void UITiltEffect_PreservesBaseZRotation_AndResetsOnDisable()
+        {
+            canvasGo = new GameObject("Canvas", typeof(RectTransform), typeof(Canvas));
+            var cardGo = new GameObject("Card", typeof(RectTransform), typeof(UITiltEffect));
+            cardGo.transform.SetParent(canvasGo.transform, false);
+            var rect = cardGo.GetComponent<RectTransform>();
+            rect.sizeDelta = new Vector2(200f, 300f);
+            var baseRot = Quaternion.Euler(0f, 0f, 15f);
+            rect.localRotation = baseRot;
+            var tilt = cardGo.GetComponent<UITiltEffect>();
+
+            typeof(UITiltEffect).GetMethod("Awake", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tilt, null);
+            tilt.SetHover(true);
+            tilt.SetPointerPosition(new Vector2(180f, 260f));
+            rect.localRotation = Quaternion.Euler(8f, -6f, 15f);
+
+            typeof(UITiltEffect).GetMethod("OnDisable", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tilt, null);
+
+            Assert.That(Quaternion.Angle(rect.localRotation, baseRot), Is.LessThan(0.01f));
+        }
+
+        [Test]
+        public void ScrollFocus_ZeroHeightViewport_DoesNotReportOverflow()
+        {
+            var go = new GameObject("CollapsedScroll", typeof(RectTransform), typeof(ScrollRect));
+            try
+            {
+                var scroll = go.GetComponent<ScrollRect>();
+                var viewport = go.GetComponent<RectTransform>();
+                viewport.sizeDelta = new Vector2(200f, 0f);
+                scroll.viewport = viewport;
+                scroll.vertical = true;
+                scroll.horizontal = false;
+                var content = new GameObject("Content", typeof(RectTransform)).GetComponent<RectTransform>();
+                content.SetParent(viewport, false);
+                content.sizeDelta = new Vector2(200f, 400f);
+                scroll.content = content;
+
+                Assert.That(ScrollFocus.HasOverflow(scroll, out bool v, out bool h), Is.False);
+                Assert.That(v, Is.False);
+                Assert.That(h, Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
     }
 }

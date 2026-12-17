@@ -99,5 +99,48 @@ namespace ZeroEngine.InputHints.Tests.Editor
             Assert.That(icon.GetComponent<LayoutElement>().minWidth, Is.GreaterThanOrEqualTo(NavigationHintWrapLayout.UnifiedIconSize));
             Assert.That(label.fontSize, Is.GreaterThanOrEqualTo(NavigationHintWrapLayout.UnifiedLabelFontSize));
         }
+
+        [Test]
+        public void NavigationHintWrapLayout_PreAttachedOnPrefab_ComputesNonZeroHeight()
+        {
+            var container = new GameObject("Row", typeof(RectTransform), typeof(NavigationHintWrapLayout));
+            var item = new GameObject("Item", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            var icon = new GameObject("Icon", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            var label = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
+            created.Add(container);
+            ((RectTransform)container.transform).sizeDelta = new Vector2(800f, 0f);
+            item.transform.SetParent(container.transform, false);
+            icon.transform.SetParent(item.transform, false);
+            label.transform.SetParent(item.transform, false);
+
+            var entry = NavigationHintWrapLayout.TryConfigure(icon, label);
+            Assert.That(entry, Is.Not.Null);
+            var wrap = container.GetComponent<NavigationHintWrapLayout>();
+            wrap.CalculateLayoutInputHorizontal();
+            wrap.SetLayoutHorizontal();
+            wrap.CalculateLayoutInputVertical();
+            wrap.SetLayoutVertical();
+            Assert.That(wrap.preferredHeight, Is.GreaterThan(0f));
+        }
+
+        [Test]
+        public void KeyboardMouseDiagram_OnDisable_RestoresOriginalHostChildren()
+        {
+            var root = new GameObject("DiagramHost", typeof(RectTransform), typeof(KeyboardMouseDiagram));
+            var hostChild = new GameObject("LegacyChild", typeof(RectTransform));
+            hostChild.transform.SetParent(root.transform, false);
+            created.Add(root);
+
+            var diagram = root.GetComponent<KeyboardMouseDiagram>();
+            diagram.Initialize((img, path) => { }, (img, path, legend) => { });
+            Assert.That(hostChild.activeSelf, Is.False);
+
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            typeof(KeyboardMouseDiagram).GetMethod("OnDisable", flags).Invoke(diagram, null);
+            Assert.That(hostChild.activeSelf, Is.True);
+
+            typeof(KeyboardMouseDiagram).GetMethod("OnEnable", flags).Invoke(diagram, null);
+            Assert.That(hostChild.activeSelf, Is.False);
+        }
     }
 }

@@ -63,28 +63,48 @@ namespace ZeroEngine.InputSystem
             int index = FindBindingIndex(action, bindingId);
             if (index < 0) return false;
 
+            bool hasGroup = !string.IsNullOrWhiteSpace(group);
+            var mask = hasGroup ? InputBinding.MaskByGroup(group) : default;
             if (!IsModifierComposite(action, index, out int header))
             {
                 var single = action.bindings[index];
                 if (string.IsNullOrEmpty(single.effectivePath)) return false;
+                if (hasGroup && !MatchesBindingGroupOrPath(single, default, mask, group))
+                    return false;
                 output.Add(single);
                 return true;
             }
 
-            bool hasGroup = !string.IsNullOrWhiteSpace(group);
-            var mask = hasGroup ? InputBinding.MaskByGroup(group) : default;
             var headerBinding = action.bindings[header];
             for (int i = header + 1; i < action.bindings.Count && action.bindings[i].isPartOfComposite; ++i)
             {
                 var member = action.bindings[i];
                 if (string.IsNullOrEmpty(member.effectivePath)) continue;
-                if (!hasGroup || (string.IsNullOrEmpty(member.groups) ? mask.Matches(headerBinding) : mask.Matches(member)) ||
-                    member.path.IndexOf($"<{group}>", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (!hasGroup || MatchesBindingGroupOrPath(member, headerBinding, mask, group))
                 {
                     output.Add(member);
                 }
             }
             return output.Count > 0;
+        }
+
+        private static bool MatchesBindingGroupOrPath(
+            InputBinding binding,
+            InputBinding headerBinding,
+            InputBinding mask,
+            string group)
+        {
+            if (string.IsNullOrEmpty(binding.groups))
+            {
+                if (!string.IsNullOrEmpty(headerBinding.groups))
+                    return mask.Matches(headerBinding);
+                return true;
+            }
+            if (mask.Matches(binding))
+                return true;
+            var effectivePath = binding.effectivePath;
+            return !string.IsNullOrEmpty(effectivePath) &&
+                   effectivePath.IndexOf($"<{group}>", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>Returns true when the binding at index is a part of a OneModifier or TwoModifiers composite.</summary>

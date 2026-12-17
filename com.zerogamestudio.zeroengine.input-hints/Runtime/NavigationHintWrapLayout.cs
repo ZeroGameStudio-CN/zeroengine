@@ -25,6 +25,7 @@ namespace ZeroEngine.InputHints
         private RectOffset insets;
         private float itemGap = DefaultItemGap;
         private float lineGap = DefaultLineGap;
+        private bool configured;
         private float measuredWidth;
         private float totalHeight;
 
@@ -52,28 +53,44 @@ namespace ZeroEngine.InputHints
                 !item.TryGetComponent<HorizontalLayoutGroup>(out var inline))
                 return null;
 
-            if (!layout.TryGetComponent<NavigationHintWrapLayout>(out _))
+            bool hadWrapping = layout.TryGetComponent<NavigationHintWrapLayout>(out var wrapping);
+            if (!hadWrapping || !wrapping.configured)
             {
-                if (!layout.TryGetComponent<HorizontalLayoutGroup>(out var previous) ||
-                    !layout.TryGetComponent<ContentSizeFitter>(out var fitter))
-                    return null;
+                HorizontalLayoutGroup previous = null;
+                ContentSizeFitter fitter = null;
+                if (!hadWrapping)
+                {
+                    if (!layout.TryGetComponent(out previous) || !layout.TryGetComponent(out fitter))
+                        return null;
+                }
+                else
+                {
+                    layout.TryGetComponent(out previous);
+                    layout.TryGetComponent(out fitter);
+                }
 
-                previous.enabled = false;
-                fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-                fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+                if (previous) previous.enabled = false;
+                if (fitter)
+                {
+                    fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+                    fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+                }
                 layout.anchorMin = Vector2.up;
                 layout.anchorMax = Vector2.one;
                 layout.sizeDelta = new Vector2(0f, layout.sizeDelta.y);
                 layout.anchoredPosition = Vector2.zero;
 
-                var wrapping = layout.gameObject.AddComponent<NavigationHintWrapLayout>();
-                var oldPadding = previous.padding;
+                if (!hadWrapping)
+                    wrapping = layout.gameObject.AddComponent<NavigationHintWrapLayout>();
+
+                var oldPadding = previous ? previous.padding : new RectOffset();
                 wrapping.insets = new RectOffset(
                     Mathf.Max(oldPadding.left, oldPadding.right),
                     oldPadding.right,
                     Mathf.Max(oldPadding.top, unifiedTopInset),
                     oldPadding.bottom);
-                wrapping.itemGap = Mathf.Max(previous.spacing, unifiedItemGap);
+                wrapping.itemGap = Mathf.Max(previous ? previous.spacing : 0f, unifiedItemGap);
+                wrapping.configured = true;
             }
 
             if (label.TryGetComponent<ContentSizeFitter>(out var labelFitter))
@@ -101,9 +118,16 @@ namespace ZeroEngine.InputHints
         private static LayoutElement GetOrAddLayoutElement(GameObject target) =>
             target.TryGetComponent<LayoutElement>(out var item) ? item : target.AddComponent<LayoutElement>();
 
+        protected override void Awake()
+        {
+            base.Awake();
+            insets ??= new RectOffset(0, 0, DefaultTopInset, 0);
+        }
+
         protected override void OnEnable()
         {
             base.OnEnable();
+            insets ??= new RectOffset(0, 0, DefaultTopInset, 0);
             LayoutRebuilder.MarkLayoutForRebuild(Rect);
         }
 
@@ -136,7 +160,8 @@ namespace ZeroEngine.InputHints
         {
             lines.Clear();
             measuredWidth = Rect.rect.width;
-            if (insets == null || items.Count == 0)
+            insets ??= new RectOffset(0, 0, DefaultTopInset, 0);
+            if (items.Count == 0)
                 return;
 
             float available = Mathf.Max(1f, measuredWidth - insets.horizontal);
@@ -186,8 +211,7 @@ namespace ZeroEngine.InputHints
 
         public void SetLayoutVertical()
         {
-            if (insets == null)
-                return;
+            insets ??= new RectOffset(0, 0, DefaultTopInset, 0);
 
             float offset = insets.top;
             foreach (var line in lines)

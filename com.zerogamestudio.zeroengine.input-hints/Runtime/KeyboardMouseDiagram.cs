@@ -35,6 +35,7 @@ namespace ZeroEngine.InputHints
 
         private readonly List<KeyCap> keys = new();
         private readonly List<(MouseButton Button, KeyCap Cap)> mouseButtons = new();
+        private readonly List<GameObject> hiddenHostChildren = new();
         private RectTransform diagram;
         private Image mouseBody;
         private Keyboard keyboard;
@@ -46,6 +47,7 @@ namespace ZeroEngine.InputHints
         private Func<Sprite> keycapSpriteProvider;
         private Func<(Color idle, Color pressed)> paletteProvider;
         private Func<Mouse> mouseProvider;
+        private Func<Keyboard> keyboardProvider;
         private Func<object> hintSourceVersionProvider;
         private object lastHintSourceVersion;
 
@@ -58,24 +60,26 @@ namespace ZeroEngine.InputHints
             Func<(Color idle, Color pressed)> paletteProvider = null,
             Func<Mouse> mouseProvider = null,
             Func<object> hintSourceVersionProvider = null,
-            bool mouseBesideKeys = false)
+            bool mouseBesideKeys = false,
+            Func<Keyboard> keyboardProvider = null)
         {
             this.renderBinding = renderBinding ?? throw new ArgumentNullException(nameof(renderBinding));
             this.renderLabel = renderLabel ?? throw new ArgumentNullException(nameof(renderLabel));
             this.keycapSpriteProvider = keycapSpriteProvider;
             this.paletteProvider = paletteProvider;
             this.mouseProvider = mouseProvider;
+            this.keyboardProvider = keyboardProvider;
             this.hintSourceVersionProvider = hintSourceVersionProvider;
 
             if (diagram)
             {
+                if (isActiveAndEnabled) HideHostChildren();
                 RefreshHints();
                 return;
             }
 
             this.mouseBesideKeys = mouseBesideKeys;
-            foreach (Transform child in transform)
-                child.gameObject.SetActive(false);
+            CaptureAndHideHostChildren();
 
             var root = new GameObject("Keyboard and Mouse Guide", typeof(RectTransform), typeof(LayoutElement));
             diagram = root.GetComponent<RectTransform>();
@@ -96,15 +100,58 @@ namespace ZeroEngine.InputHints
             RefreshHints();
         }
 
+        private void CaptureAndHideHostChildren()
+        {
+            hiddenHostChildren.Clear();
+            foreach (Transform child in transform)
+            {
+                if (!child || (diagram && child == diagram)) continue;
+                if (child.gameObject.activeSelf)
+                {
+                    hiddenHostChildren.Add(child.gameObject);
+                    child.gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private void HideHostChildren()
+        {
+            for (int i = 0; i < hiddenHostChildren.Count; ++i)
+            {
+                if (hiddenHostChildren[i]) hiddenHostChildren[i].SetActive(false);
+            }
+            if (diagram) diagram.gameObject.SetActive(true);
+        }
+
+        private void RestoreHostChildren()
+        {
+            if (diagram) diagram.gameObject.SetActive(false);
+            for (int i = 0; i < hiddenHostChildren.Count; ++i)
+            {
+                if (hiddenHostChildren[i]) hiddenHostChildren[i].SetActive(true);
+            }
+        }
+
         private void OnEnable()
         {
-            if (diagram) RefreshHints();
+            if (diagram)
+            {
+                HideHostChildren();
+                RefreshHints();
+            }
         }
 
         private void OnDisable()
         {
             keyboard = null;
             foreach (var key in keys) key.control = null;
+            if (diagram) RestoreHostChildren();
+        }
+
+        private void OnDestroy()
+        {
+            RestoreHostChildren();
+            hiddenHostChildren.Clear();
         }
 
         private void OnRectTransformDimensionsChange()
@@ -292,9 +339,12 @@ namespace ZeroEngine.InputHints
             if (!diagram) return;
             if (diagram.rect.size != lastDiagramSize)
                 Layout();
-            if (keyboard != Keyboard.current)
+            var activeKeyboard = keyboardProvider?.Invoke() ?? Keyboard.current;
+            if (activeKeyboard != null && (!activeKeyboard.added || !activeKeyboard.enabled))
+                activeKeyboard = null;
+            if (keyboard != activeKeyboard)
             {
-                keyboard = Keyboard.current;
+                keyboard = activeKeyboard;
                 foreach (var key in keys)
                     key.control = keyboard == null ? null : InputControlPath.TryFindControl<ButtonControl>(keyboard, key.path);
             }
@@ -302,12 +352,14 @@ namespace ZeroEngine.InputHints
             var (idle, pressed) = paletteProvider != null ? paletteProvider() : (Color.black, Color.white);
             foreach (var key in keys)
             {
-                var tint = key.control?.isPressed == true ? pressed : idle;
+                var tint = keyboard != null && key.control?.isPressed == true ? pressed : idle;
                 if (key.image.color != tint) key.image.color = tint;
             }
 
             mouseBody.color = idle;
             var mouse = mouseProvider?.Invoke() ?? Mouse.current;
+            if (mouse != null && (!mouse.added || !mouse.enabled))
+                mouse = null;
             bool scrolling = mouse != null && mouse.scroll.ReadValue() != Vector2.zero;
             var state = new MouseState()
                 .WithButton(MouseButton.Left, mouse?.leftButton.isPressed == true)

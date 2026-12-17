@@ -404,6 +404,53 @@ namespace ZeroEngine.UI.Tests
             Assert.That(scope.GetPendingVirtualIndex(grid), Is.EqualTo(-1));
             Assert.That(events.currentSelectedGameObject, Is.SameAs(grid.Recycled.gameObject));
         }
+
+        [Test]
+        public void NewlyOpenedScopeInheritsPointerModeAndSnapshotBroadcastPreventsReentrancyCrash()
+        {
+            UIFocusScope.SetPointerMode(events, true);
+            var latePanel = Rect("latePanel", null, 0, 0, 200, 200);
+            var siblingPanel = Rect("siblingPanel", null, 0, 0, 200, 200);
+            try
+            {
+                var lateScope = UIFocusScope.For(latePanel);
+                lateScope.Configure(events);
+                Assert.That(lateScope.NavigationVisible, Is.False);
+
+                var siblingScope = UIFocusScope.For(siblingPanel);
+                siblingScope.Configure(events);
+                lateScope.NavigationVisibilityChanged += _ => siblingPanel.gameObject.SetActive(false);
+
+                Assert.DoesNotThrow(() => UIFocusScope.SetPointerMode(events, false));
+                Assert.That(lateScope.NavigationVisible, Is.True);
+            }
+            finally
+            {
+                UIFocusScope.SetPointerMode(events, false);
+                Object.DestroyImmediate(latePanel.gameObject);
+                Object.DestroyImmediate(siblingPanel.gameObject);
+            }
+        }
+
+        [Test]
+        public void OverlappingTextInputGuardAndCoreNavigationLockPreserveLockUntilBothRelease()
+        {
+            var field = Rect("input", root).gameObject.AddComponent<InputField>();
+            events.sendNavigationEvents = true;
+            events.SetSelectedGameObject(field.gameObject);
+            scope.RefreshSelection();
+            Assert.That(events.sendNavigationEvents, Is.False);
+
+            using (var externalLock = ZeroEngine.Core.UINavigationEventLock.Acquire(events))
+            {
+                events.SetSelectedGameObject(null);
+                scope.RefreshSelection();
+                // Rebind / external lock still held, so text blur must NOT re-enable navigation early.
+                Assert.That(events.sendNavigationEvents, Is.False);
+            }
+
+            Assert.That(events.sendNavigationEvents, Is.True);
+        }
     }
 
     public sealed class DeferredGridForTests : MonoBehaviour, IVirtualFocusList

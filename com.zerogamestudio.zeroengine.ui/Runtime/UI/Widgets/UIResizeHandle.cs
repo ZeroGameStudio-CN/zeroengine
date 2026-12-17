@@ -23,11 +23,29 @@ namespace ZeroEngine.UI
             ResolveHierarchy();
         }
 
+        private void OnTransformParentChanged()
+        {
+            _target = null;
+            _parent = null;
+            ResolveHierarchy();
+        }
+
         private void ResolveHierarchy()
         {
-            if (!_target)
-                _target = transform.parent as RectTransform;
-            if (!_parent)
+            var expectedTarget = transform.parent as RectTransform;
+            if (_target != expectedTarget)
+            {
+                _target = expectedTarget;
+                _parent = null;
+            }
+            if (!_target) return;
+
+            var directParent = _target.parent as RectTransform;
+            if (directParent)
+            {
+                _parent = directParent;
+            }
+            else if (!_parent)
             {
                 var canvas = GetComponentInParent<Canvas>();
                 _parent = canvas ? canvas.transform as RectTransform : null;
@@ -37,12 +55,12 @@ namespace ZeroEngine.UI
         public void OnPointerDown(PointerEventData eventData)
         {
             ResolveHierarchy();
-            if (!_target || eventData == null)
+            if (!_target || !_parent || eventData == null)
                 return;
 
             RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                _target, eventData.position, eventData.pressEventCamera, out _startPointerLocal);
-            _startSize = _target.sizeDelta;
+                _parent, eventData.position, eventData.pressEventCamera, out _startPointerLocal);
+            _startSize = _target.rect.size;
         }
 
         public void OnDrag(PointerEventData eventData)
@@ -52,7 +70,7 @@ namespace ZeroEngine.UI
                 return;
 
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                    _target, eventData.position, eventData.pressEventCamera, out var currentLocal))
+                    _parent, eventData.position, eventData.pressEventCamera, out var currentLocal))
                 return;
 
             Vector2 delta = currentLocal - _startPointerLocal;
@@ -61,27 +79,29 @@ namespace ZeroEngine.UI
                 Mathf.Clamp(newSize.x, minSize.x, maxSize.x),
                 Mathf.Clamp(newSize.y, minSize.y, maxSize.y));
             newSize = ClampSizeToParent(_target, _parent, newSize);
-            _target.sizeDelta = newSize;
+            _target.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, newSize.x);
+            _target.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, newSize.y);
         }
 
         private Vector2 ClampSizeToParent(RectTransform win, RectTransform parent, Vector2 candidate)
         {
-            Vector2 parentHalf = parent.rect.size * 0.5f;
+            Rect parentRect = parent.rect;
             Vector2 pivot = win.pivot;
             Vector2 pos = win.localPosition;
-
-            float left = pos.x - candidate.x * pivot.x;
-            float right = pos.x + candidate.x * (1f - pivot.x);
-            float top = pos.y + candidate.y * (1f - pivot.y);
-            float bottom = pos.y - candidate.y * pivot.y;
+            float scaleX = Mathf.Max(0.0001f, Mathf.Abs(win.localScale.x));
+            float scaleY = Mathf.Max(0.0001f, Mathf.Abs(win.localScale.y));
 
             float maxWidth = candidate.x;
             float maxHeight = candidate.y;
 
-            if (pivot.x > 0 && left < -parentHalf.x) maxWidth = (pos.x + parentHalf.x) / pivot.x;
-            if (pivot.x < 1 && right > parentHalf.x) maxWidth = (parentHalf.x - pos.x) / (1f - pivot.x);
-            if (pivot.y < 1 && top > parentHalf.y) maxHeight = (parentHalf.y - pos.y) / (1f - pivot.y);
-            if (pivot.y > 0 && bottom < -parentHalf.y) maxHeight = (pos.y + parentHalf.y) / pivot.y;
+            if (pivot.x > 0f)
+                maxWidth = Mathf.Min(maxWidth, Mathf.Max(0f, (pos.x - parentRect.xMin) / (pivot.x * scaleX)));
+            if (pivot.x < 1f)
+                maxWidth = Mathf.Min(maxWidth, Mathf.Max(0f, (parentRect.xMax - pos.x) / ((1f - pivot.x) * scaleX)));
+            if (pivot.y < 1f)
+                maxHeight = Mathf.Min(maxHeight, Mathf.Max(0f, (parentRect.yMax - pos.y) / ((1f - pivot.y) * scaleY)));
+            if (pivot.y > 0f)
+                maxHeight = Mathf.Min(maxHeight, Mathf.Max(0f, (pos.y - parentRect.yMin) / (pivot.y * scaleY)));
 
             maxWidth = Mathf.Clamp(maxWidth, minSize.x, maxSize.x);
             maxHeight = Mathf.Clamp(maxHeight, minSize.y, maxSize.y);

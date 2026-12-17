@@ -21,37 +21,62 @@ namespace ZeroEngine.UI
         protected RectTransform rectTransform => _rectTransform ??= transform as RectTransform;
         private RectTransform _rectTransform;
 
-        private readonly Vector3[] _areaCorners = new Vector3[4];
         private readonly Vector3[] _selfCorners = new Vector3[4];
+        private bool _explicitLimitArea;
 
         protected virtual void Awake()
+        {
+            _explicitLimitArea = limitArea != null;
+            RefreshDefaultLimitArea();
+        }
+
+        protected virtual void OnTransformParentChanged()
+        {
+            if (!_explicitLimitArea)
+                limitArea = null;
+            RefreshDefaultLimitArea();
+        }
+
+        private void RefreshDefaultLimitArea()
         {
             if (limitArea == null && rectTransform != null && rectTransform.parent is RectTransform parent)
                 limitArea = parent;
         }
 
-        public void SetLimitArea(RectTransform area) => limitArea = area;
+        public void SetLimitArea(RectTransform area)
+        {
+            limitArea = area;
+            _explicitLimitArea = area != null;
+        }
 
         public void ClampToArea()
         {
             if (!limitArea || !rectTransform)
                 return;
 
-            limitArea.GetWorldCorners(_areaCorners);
-            float areaLeft = _areaCorners[0].x;
-            float areaBottom = _areaCorners[0].y;
-            float areaTop = _areaCorners[1].y;
-            float areaRight = _areaCorners[2].x;
+            Rect areaRect = limitArea.rect;
+            float areaLeft = areaRect.xMin;
+            float areaRight = areaRect.xMax;
+            float areaBottom = areaRect.yMin;
+            float areaTop = areaRect.yMax;
 
             rectTransform.GetWorldCorners(_selfCorners);
+            float fullLeft = float.PositiveInfinity;
+            float fullRight = float.NegativeInfinity;
+            float fullBottom = float.PositiveInfinity;
+            float fullTop = float.NegativeInfinity;
+            for (int i = 0; i < 4; ++i)
+            {
+                Vector3 local = limitArea.InverseTransformPoint(_selfCorners[i]);
+                if (local.x < fullLeft) fullLeft = local.x;
+                if (local.x > fullRight) fullRight = local.x;
+                if (local.y < fullBottom) fullBottom = local.y;
+                if (local.y > fullTop) fullTop = local.y;
+            }
 
-            float scaleX = rectTransform.lossyScale.x;
-            float scaleY = rectTransform.lossyScale.y;
-
-            float fullLeft = _selfCorners[0].x;
-            float fullBottom = _selfCorners[0].y;
-            float fullTop = _selfCorners[1].y;
-            float fullRight = _selfCorners[2].x;
+            Vector2 selfSize = rectTransform.rect.size;
+            float scaleX = selfSize.x > Eps ? (fullRight - fullLeft) / selfSize.x : Mathf.Abs(rectTransform.localScale.x);
+            float scaleY = selfSize.y > Eps ? (fullTop - fullBottom) / selfSize.y : Mathf.Abs(rectTransform.localScale.y);
 
             float visibleLeft = fullLeft + cropLeft * scaleX;
             float visibleRight = fullRight - cropRight * scaleX;
@@ -75,40 +100,40 @@ namespace ZeroEngine.UI
             float areaWidth = areaRight - areaLeft;
             float areaHeight = areaTop - areaBottom;
 
-            Vector2 offset = Vector2.zero;
+            Vector2 localOffset = Vector2.zero;
 
             if (visibleWidth <= areaWidth + Eps)
             {
                 if (visibleLeft < areaLeft)
-                    offset.x += areaLeft - visibleLeft;
+                    localOffset.x += areaLeft - visibleLeft;
                 else if (visibleRight > areaRight)
-                    offset.x += areaRight - visibleRight;
+                    localOffset.x += areaRight - visibleRight;
             }
             else
             {
                 if (visibleLeft > areaLeft)
-                    offset.x += areaLeft - visibleLeft;
+                    localOffset.x += areaLeft - visibleLeft;
                 else if (visibleRight < areaRight)
-                    offset.x += areaRight - visibleRight;
+                    localOffset.x += areaRight - visibleRight;
             }
 
             if (visibleHeight <= areaHeight + Eps)
             {
                 if (visibleBottom < areaBottom)
-                    offset.y += areaBottom - visibleBottom;
+                    localOffset.y += areaBottom - visibleBottom;
                 else if (visibleTop > areaTop)
-                    offset.y += areaTop - visibleTop;
+                    localOffset.y += areaTop - visibleTop;
             }
             else
             {
                 if (visibleBottom > areaBottom)
-                    offset.y += areaBottom - visibleBottom;
+                    localOffset.y += areaBottom - visibleBottom;
                 else if (visibleTop < areaTop)
-                    offset.y += areaTop - visibleTop;
+                    localOffset.y += areaTop - visibleTop;
             }
 
-            if (offset.sqrMagnitude > 0f)
-                rectTransform.position += (Vector3)offset;
+            if (localOffset.sqrMagnitude > 0f)
+                rectTransform.position += limitArea.TransformVector(new Vector3(localOffset.x, localOffset.y, 0f));
         }
 
         public static Vector3 ClampInsideParent(Vector3 desired, RectTransform target, RectTransform parent)
@@ -117,15 +142,16 @@ namespace ZeroEngine.UI
                 return desired;
 
             Vector2 pivot = target.pivot;
-            Vector2 size = target.rect.size;
-            Vector2 half = new(size.x * pivot.x, size.y * pivot.y);
-            Vector2 parentHalf = parent.rect.size * 0.5f;
+            Vector2 size = Vector2.Scale(target.rect.size, new Vector2(Mathf.Abs(target.localScale.x), Mathf.Abs(target.localScale.y)));
+            Rect parentRect = parent.rect;
 
-            Vector2 min = new(-parentHalf.x + half.x, -parentHalf.y + half.y);
-            Vector2 max = new(parentHalf.x - (size.x - half.x), parentHalf.y - (size.y - half.y));
+            float minX = parentRect.xMin + size.x * pivot.x;
+            float maxX = parentRect.xMax - size.x * (1f - pivot.x);
+            float minY = parentRect.yMin + size.y * pivot.y;
+            float maxY = parentRect.yMax - size.y * (1f - pivot.y);
 
-            float x = min.x <= max.x ? Mathf.Clamp(desired.x, min.x, max.x) : (min.x + max.x) * 0.5f;
-            float y = min.y <= max.y ? Mathf.Clamp(desired.y, min.y, max.y) : (min.y + max.y) * 0.5f;
+            float x = minX <= maxX ? Mathf.Clamp(desired.x, minX, maxX) : (minX + maxX) * 0.5f;
+            float y = minY <= maxY ? Mathf.Clamp(desired.y, minY, maxY) : (minY + maxY) * 0.5f;
             return new Vector3(x, y, desired.z);
         }
     }

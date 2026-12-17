@@ -58,6 +58,8 @@ namespace ZeroEngine.InputHints
             if (renderHint == null) return;
             var currentVersion = hintSourceVersionProvider?.Invoke();
             var currentDevice = deviceProvider?.Invoke();
+            if (currentDevice != null && (!currentDevice.added || !currentDevice.enabled))
+                currentDevice = null;
             if (currentDevice != device || !Equals(currentVersion, lastHintSourceVersion))
             {
                 device = currentDevice;
@@ -66,10 +68,11 @@ namespace ZeroEngine.InputHints
                 stickState = null;
             }
 
-            Draw(dpadImage, DpadPath, Direction(device?.dpad.ReadValue() ?? Vector2.zero), ref dpadState);
-            var stick = device?.rightStickButton.isPressed == true
+            var activeDevice = device != null && device.added && device.enabled ? device : null;
+            Draw(dpadImage, DpadPath, Direction(activeDevice?.dpad.ReadValue() ?? Vector2.zero), ref dpadState);
+            var stick = activeDevice?.rightStickButton.isPressed == true
                 ? "Press"
-                : Direction(device?.rightStick.ReadValue() ?? Vector2.zero);
+                : Direction(activeDevice?.rightStick.ReadValue() ?? Vector2.zero);
             Draw(stickImage, RightStickPath, stick, ref stickState);
         }
 
