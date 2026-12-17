@@ -51,7 +51,7 @@ namespace ZeroEngine.Inspector.Tests
             }
             finally
             {
-                if (!gate) PreviewRuntime.Feature(ConfigFormPreview.Id).SetEnabled(false);
+                if (!gate) ConfigFormPreview.Gate.SetEnabled(false);
                 templateGuid = folderGuid = null;
             }
         }
@@ -388,6 +388,18 @@ namespace ZeroEngine.Inspector.Tests
             }
             Assert.That(labels.Name(first), Does.Contain("A"));
             Assert.That(labels.Name(second), Does.Contain("B"));
+        }
+
+        [Test]
+        public void InspectorGate_DefaultsToReleasedAndSupportsOptOut()
+        {
+            Assert.That(ConfigFormPreview.Declaration.Stage, Is.EqualTo(FeatureReleaseStage.Released));
+            Assert.That(ConfigFormPreview.Declaration.ProductionEnabled, Is.True);
+            Assert.That(ConfigFormPreview.IsActive, Is.True);
+            InspectorWorkbench.SetEnabled(false);
+            Assert.That(ConfigFormPreview.IsActive, Is.False);
+            InspectorWorkbench.SetEnabled(true);
+            Assert.That(ConfigFormPreview.IsActive, Is.True);
         }
     }
 }

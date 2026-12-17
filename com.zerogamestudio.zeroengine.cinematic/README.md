@@ -102,3 +102,7 @@ This is an additive API; existing Timeline assets, serialized IDs and playback c
 ## Terminal callback reentry
 
 Completion, cancellation, skip and timeout finish one captured playback. Reentrant stop/timeout calls from its terminal commands or project-service exits return `None` and do not repeat cleanup. An interrupting play request made from that same terminal stack returns `AlreadyPlaying`; it cannot take over a Director that the old stack is still restoring. Start the next sequence after the terminal call has returned. Normal external interruption, later replay and failure results keep their existing contracts. This does not change cancellation during an initial Enter callback or add a request queue.
+
+## Optional Cinemachine Integration (`ZeroEngine.Cinematic.Cinemachine`)
+
+Merged from the former `com.zerogamestudio.zeroengine.cinematic.cinemachine` companion package in `2.4.0`. Gated via `versionDefines` (`com.unity.cinemachine` -> `ZEROENGINE_CINEMACHINE`) with original assembly names and GUIDs preserved.

@@ -94,7 +94,7 @@ namespace ZeroEngine.Inspector
             void GateChanged(bool _) => Resolve();
             void ModeChanged(PlayModeStateChange _)
             {
-                var gate = PreviewRuntime.Feature(ConfigFormPreview.Id);
+                var gate = ConfigFormPreview.Gate;
                 gate.Changed -= GateChanged;
                 gate.Changed += GateChanged;
                 Resolve();
@@ -106,7 +106,7 @@ namespace ZeroEngine.Inspector
                 InspectorLayoutStore.TemplatesChanged += Resolve;
                 EditorApplication.projectChanged += Resolve;
                 EditorApplication.playModeStateChanged += ModeChanged;
-                PreviewRuntime.Feature(ConfigFormPreview.Id).Changed += GateChanged;
+                ConfigFormPreview.Gate.Changed += GateChanged;
                 Resolve();
             });
             root.RegisterCallback<DetachFromPanelEvent>(_ =>
@@ -114,7 +114,7 @@ namespace ZeroEngine.Inspector
                 InspectorLayoutStore.TemplatesChanged -= Resolve;
                 EditorApplication.projectChanged -= Resolve;
                 EditorApplication.playModeStateChanged -= ModeChanged;
-                PreviewRuntime.Feature(ConfigFormPreview.Id).Changed -= GateChanged;
+                ConfigFormPreview.Gate.Changed -= GateChanged;
             });
             Resolve();
             return root;

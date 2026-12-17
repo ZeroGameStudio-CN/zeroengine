@@ -17,7 +17,7 @@ namespace ZeroEngine.Inspector
             else
             {
                 InspectorReview.ClearPending();
-                PreviewRuntime.Feature(ConfigFormPreview.Id).SetEnabled(false);
+                ConfigFormPreview.Gate.SetEnabled(false);
             }
         }
         /// <summary>Author one shared layout for every instance of the component's script.</summary>

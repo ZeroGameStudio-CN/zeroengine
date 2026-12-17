@@ -66,7 +66,7 @@ namespace ZeroEngine.Inspector
             string provenance = state.source == "LocalTarball" ? "本地包" : state.source;
             var shell = new ZeWindowShell("ZE Inspector", $"{state.version} · {provenance}", ZeIconType.Sliders);
             shell.tooltip = InspectorWorkbench.PackageId + " · " + state.source;
-            shell.SetBadge(state.enabled ? "已启用" : "默认关闭", state.enabled ? ZeTone.Success : ZeTone.Neutral);
+            shell.SetBadge(state.enabled ? "已启用" : "已关闭", state.enabled ? ZeTone.Success : ZeTone.Neutral);
 
             var scroll = shell.Q<ScrollView>(className: "ze-shell__scroll");
             if (scroll != null) scroll.name = "start-scroll";
@@ -193,7 +193,7 @@ namespace ZeroEngine.Inspector
                 return;
             }
             notice = null;
-            try { InspectorWorkbench.SetEnabled(!wasEnabled); }
+            try { ConfigFormPreview.SetUserEnabled(!wasEnabled); }
             catch (Exception ex) { notice = ex.Message; }
             Render();
         }
