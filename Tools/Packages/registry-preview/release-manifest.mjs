@@ -1011,14 +1011,36 @@ export default {
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.unitywebrequest": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-85385a92-80f8d83b3d1a/"
+        },
+        "2.9.1-ze-routing.1": {
+          "asset": "com.zerogamestudio.analytics-2.9.1-ze-routing.1.tgz",
+          "bytes": 165050,
+          "sha256": "c53cd8459c9c04124ea620a653566a067237f251095ee7de2d35d692d1799279",
+          "sha512": "sha512-ZpkEh+e0Zc0EQ90YzMK/gXDQSMBHV1Jo8ActQhNPrd4K1X/xQTjIn/Ydc6hcEB6ra2l8KX0V/lSWoBQyEPMc7A==",
+          "sourceCommit": "63b89ef97d706c27b059857c3a53ab3a96a15931",
+          "sourceTree": "a23eb9bc7033424b561730873cc4d6ae657380e0",
+          "matchedSourceFiles": 137,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.player-routing": "0.3.1",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-85385a92-80f8d83b3d1a/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-63b89ef9-9c67011fcdb3/",
       "metadataAsset": "com.zerogamestudio.analytics-registry.json",
       "tags": {
         "latest": "2.9.0",
-        "preview": "2.3.4-ze-pob.create-menus.1"
+        "preview": "2.9.1-ze-routing.1"
       },
       "summary": {
         "displayName": "ZeroEngine Analytics",
@@ -2837,13 +2859,36 @@ export default {
             "com.unity.ugui": "1.0.0",
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.screencapture": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2144f668-814b76e8cbe7/"
+        },
+        "2.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.feedback-2.2.0.tgz",
+          "bytes": 153259,
+          "sha256": "cb0cfb4210d137ad159c9dfd71801eb2a56cdf26128fec790253cc0750cca54f",
+          "sha512": "sha512-frghaVloU9ljc9aHIJoZh7iA0scN69t+sL4nCXkDN0FIlapy0FQ+tHHvawDhVlUzJ6ScjVh7zH0pJSaAvcAPhQ==",
+          "sourceCommit": "63b89ef97d706c27b059857c3a53ab3a96a15931",
+          "sourceTree": "b61a66a6b7a1732a4f1ccc3c2990a34531a6786a",
+          "matchedSourceFiles": 82,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.analytics": "2.9.1-ze-routing.1",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.zerogamestudio.zeroengine.ui": "2.10.0",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2144f668-814b76e8cbe7/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-63b89ef9-9c67011fcdb3/",
       "metadataAsset": "com.zerogamestudio.zeroengine.feedback-registry.json",
       "tags": {
-        "latest": "2.1.4",
+        "latest": "2.2.0",
         "preview": "1.2.4-ze-pob.create-menus.1"
       },
       "summary": {
@@ -5844,5 +5889,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-17T12:05:34Z"
+  "updatedAt": "2026-12-17T13:35:47Z"
 };
