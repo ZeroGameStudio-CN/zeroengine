@@ -459,6 +459,17 @@ namespace ZGS.Analytics.Tests.Editor
             // Same process retrying with a valid URL must acquire the file queue lock cleanly (no leaked thread/lock).
             using var provider = new ZGSServerProvider("https://analytics.example.test", "sec-1234", uniqueApp, useMemoryOnlyStore: false);
             Assert.AreEqual(uniqueApp, provider.CanonicalAppId);
+
+            // Internal constructor with ownsStores=true must also dispose passed stores when validation fails.
+            string ownedSubdir = "owned_fail_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            var ownedEventStore = OpenStore(ownedSubdir + "_ev");
+            var ownedDiagStore = OpenStore(ownedSubdir + "_dg");
+            Assert.Throws<ArgumentException>(() => new ZGSServerProvider("", "sec-1234", "POB", ownedEventStore, ownedDiagStore, ownsStores: true));
+            // Re-opening both directories immediately proves the failed internal ctor disposed both owned stores.
+            var reopenedEv = OpenStore(ownedSubdir + "_ev");
+            var reopenedDg = OpenStore(ownedSubdir + "_dg");
+            Assert.AreEqual(0, reopenedEv.Count);
+            Assert.AreEqual(0, reopenedDg.Count);
         }
 
         [Test]

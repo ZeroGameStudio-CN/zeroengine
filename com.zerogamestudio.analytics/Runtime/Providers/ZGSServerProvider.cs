@@ -79,14 +79,14 @@ namespace ZGS.Analytics
             string storeChannel = null,
             bool ownsStores = false)
         {
-            ValidateConstructorInputs(serverUrl, appId, out _canonicalAppId);
-            _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
-            _diagnosticStore = diagnosticStore ?? eventStore;
-            _ownsStores = ownsStores;
             BatchEventTransport createdEventTransport = null;
             BatchEventTransport createdDiagnosticTransport = null;
             try
             {
+                ValidateConstructorInputs(serverUrl, appId, out _canonicalAppId);
+                _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
+                _diagnosticStore = diagnosticStore ?? eventStore;
+                _ownsStores = ownsStores;
                 CreateTransports(
                     serverUrl, secret, _canonicalAppId, _eventStore, _diagnosticStore,
                     httpClient: httpClient, storeChannel: storeChannel,
@@ -98,10 +98,10 @@ namespace ZGS.Analytics
             {
                 try { createdEventTransport?.Dispose(); } catch { }
                 try { if (!ReferenceEquals(createdDiagnosticTransport, createdEventTransport)) createdDiagnosticTransport?.Dispose(); } catch { }
-                if (_ownsStores)
+                if (ownsStores)
                 {
-                    try { _eventStore?.Dispose(); } catch { }
-                    try { if (!ReferenceEquals(_diagnosticStore, _eventStore)) _diagnosticStore?.Dispose(); } catch { }
+                    try { eventStore?.Dispose(); } catch { }
+                    try { if (!ReferenceEquals(diagnosticStore, eventStore)) diagnosticStore?.Dispose(); } catch { }
                 }
                 throw;
             }
