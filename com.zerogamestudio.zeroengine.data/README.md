@@ -60,9 +60,13 @@ handler.RemoveStacks(1);
 
 `target` 由消费者提供，属性修正通过 `IBuffStatTarget` 的添加／移除入口进入已有状态。角色、装备和具体成长规则由消费者配置。
 
-## 来源分组与时钟内核
+## 来源分组、生命周期与时钟内核
 
 2.2.0 收敛 POB Data 2.1.0 的无引擎 `ZeroEngine.BuffSystem.Core`。`BuffStackState`、`BuffSourceGroup`、`BuffClock` 和 `BuffLifecycle` 提供来源层数、作用域移除、快照复制、时钟选择与代次；宿主持有数值、结算、存档与表现副作用。
+
+2.6.0 新增 `BuffLifecycleMode`（`Default` / `SourcePersistent` / `ConsumableCharge`）、`BuffBoundary`（`NewCycle` / `Restore` / `HardReset`）、`BuffRefillPolicy` 与 `BuffGrantRegistry<TBuffKey, TGrantor>`：
+- 统一管理来源所有权（Live 租约与 Seeded 恢复来源隔离，防止旧存档或已卸来源污染存活请求层数）、普通/持久双代次、`IBuffGrantLease` 幂等 `IDisposable` 租约（支持 `InstallationKey` 防重复安装泄漏）以及确定性的 `NewCycle` 消耗次数重填计划。
+- `ZeroEngine.BuffSystem.BuffData` 新增 `LifecycleMode`（默认 `Default`），`BuffReceiver` 新增 `AcquireBuff`、`TryConsumeCharge`、`CaptureCharge`、`RestoreCharge` 与 `Transition(BuffBoundary)`，可直接把 `IDisposable` 租约交由装备、职业、天赋或 TCE 效果在卸载时释放，消除 `DelayOneFrame` / `RepeatOnNewRun` 补丁。
 
 既有 `BuffHandler` 共用聚合层数和时钟算术，同时保留 `IBuffStatTarget`／`StatId`、时长覆盖、恢复、旧 signed count 算术及先过期后 Tick 的顺序。`StatBlock`、规范化标识与旧序列化不变。不为项目增加第二套属性或 Buff 兼容适配。
 

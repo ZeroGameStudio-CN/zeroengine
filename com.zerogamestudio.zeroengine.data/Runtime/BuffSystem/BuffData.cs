@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using ZeroEngine.BuffSystem.Runtime;
 using ZeroEngine.StatSystem;
 
 namespace ZeroEngine.BuffSystem
@@ -52,6 +53,11 @@ namespace ZeroEngine.BuffSystem
         /// 堆叠模式（叠加/刷新/替换）(v1.2.0+)
         /// </summary>
         public BuffStackMode StackMode = BuffStackMode.Stack;
+
+        /// <summary>
+        /// 生命周期模式：普通周期 Buff、随来源常驻 Buff、或按周期可消耗次数 Buff。
+        /// </summary>
+        public BuffLifecycleMode LifecycleMode = BuffLifecycleMode.Default;
 
         /// <summary>
         /// 添加层数时刷新持续时间

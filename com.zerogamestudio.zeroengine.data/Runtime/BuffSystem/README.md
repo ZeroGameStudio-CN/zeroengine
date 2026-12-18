@@ -323,6 +323,6 @@ receiver.AddBuff(buffData, 3);
 | v1.0.0 | 基础 Buff 系统、层数、持续时间 |
 | v1.2.0 | 事件系统、BuffStackMode、BuffUtils 工具类 |
 
-## 2.1.0 runtime kernel
+## 2.1.0+ runtime kernel
 
-The legacy facade delegates storage, generation state and clock arithmetic to `ZeroEngine.BuffSystem.Core`. See the package README for source-aware stacks, scoped lifetime layers, independent restored cohorts and explicit host clock policies. Neither API event order nor the existing legacy expiry/tick order changes.
+The legacy facade delegates storage, generation state and clock arithmetic to `ZeroEngine.BuffSystem.Core`. See the package README for source-aware stacks, scoped lifetime layers, independent restored cohorts, `BuffLifecycleMode` / `BuffBoundary` / `BuffGrantRegistry` (idempotent `IBuffGrantLease`, dual generations, deterministic `ConsumableCharge` refills) and explicit host clock policies. Neither API event order nor the existing legacy expiry/tick order changes.
