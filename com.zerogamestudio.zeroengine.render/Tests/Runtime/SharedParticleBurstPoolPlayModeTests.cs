@@ -140,5 +140,65 @@ namespace ZeroEngine.Render.Tests.Runtime
             Assert.That(StrippedPoolScript.UpdateCount, Is.EqualTo(0));
             Assert.That(probe.HostRoot.GetComponentsInChildren<StrippedPoolScript>(true), Is.Empty);
         }
+
+        [UnityTest]
+        public IEnumerator PerParticleTrailsAndWorldCollision_ContinueSimulatingAcrossBurstsPastDuration()
+        {
+            var prefab = new GameObject("TrailCollisionPlayModeBurst");
+            prefab.SetActive(false);
+            created.Add(prefab);
+
+            var ps = prefab.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = false;
+            main.playOnAwake = true;
+            main.duration = 0.08f; // Short duration to guarantee elapsed time crosses main.duration.
+            main.startLifetime = 1.0f;
+            main.startSpeed = 2f;
+            main.maxParticles = 32;
+
+            var em = ps.emission;
+            em.enabled = true;
+            em.rateOverTime = 0f;
+            em.SetBursts(new[] { new ParticleSystem.Burst(0f, 3) });
+
+            var trails = ps.trails;
+            trails.enabled = true;
+            trails.mode = ParticleSystemTrailMode.PerParticle;
+            trails.worldSpace = false;
+            trails.sizeAffectsWidth = true;
+            trails.dieWithParticles = true;
+            trails.lifetime = 0.3f;
+
+            var col = ps.collision;
+            col.enabled = true;
+            col.type = ParticleSystemCollisionType.World;
+            col.mode = ParticleSystemCollisionMode.Collision3D;
+            col.quality = ParticleSystemCollisionQuality.High;
+            col.sendCollisionMessages = false;
+
+            GameObject hostRoot = null;
+            Assert.That(SharedParticleBurstPool.TryEmit(
+                prefab, 0, Vector3.zero, Quaternion.identity, Vector3.one,
+                null, (_, hr) => hostRoot = hr), Is.True);
+            Assert.That(hostRoot, Is.Not.Null);
+
+            var hostPs = hostRoot.GetComponentInChildren<ParticleSystem>(true);
+            Assert.That(hostPs, Is.Not.Null);
+            Assert.That(hostPs.trails.worldSpace, Is.True);
+            Assert.That(hostPs.main.loop, Is.True);
+
+            // Advance past main.duration (0.08s) and verify the shared host never stalls or stops.
+            yield return new WaitForSeconds(0.15f);
+            Assert.That(hostPs.isPlaying, Is.True, "Emission-disabled shared host must stay playing past main.duration.");
+
+            // Emit a second burst at a distant location after main.duration elapsed.
+            Assert.That(SharedParticleBurstPool.TryEmit(
+                prefab, 0, new Vector3(15f, 0f, 0f), Quaternion.identity, Vector3.one), Is.True);
+            yield return null;
+
+            Assert.That(hostPs.isPlaying, Is.True);
+            Assert.That(hostPs.particleCount, Is.EqualTo(6));
+        }
     }
 }

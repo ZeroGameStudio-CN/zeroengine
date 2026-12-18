@@ -270,11 +270,11 @@ For a resolved hit that already has an authored contact anchor, add `RetainedPro
 
 Focused verification: `ZeroEngine.Render.Tests.Editor.DynamicBatchingTests`.
 
-## Shared one-shot particle burst pooling in 0.14.0–0.14.3
+## Shared one-shot particle burst pooling in 0.14.0–0.14.4
 
 - `SharedParticleBurstPool`: consolidates eligible one-shot world-space `ParticleSystem` prefabs into shared emitter instances via `ParticleSystem.Emit(EmitParams, int)`, preserving world-space position/rotation/scale, color, start size, burst schedules, and `SubSystemRegistration` cleanup without per-shot GameObject pool churn or extra draw calls.
 - 0.14.2 adds fixed-rotation host bucketing (Identity / Z180 / Y180) for `Local`-space renderers and linear local velocity/force modules, `playbackSpeed` bucketed `TryEmit` overload, non-emitting container root skipping, `SharedParticleBurstPool.EmissionCountScale` (multi-particle scaling floor 1), and `BodyVisual` quantized relative-UV silhouette caching with configurable `BodyVisual.DefaultSilhouetteResolution`.
-- 0.14.3 extends `SharedParticleBurstPool` eligibility to `PerParticle` trails (enforcing `trails.worldSpace = true` on cloned hosts while continuing to reject `Ribbon` trails) and `World`-mode collisions without collision messages (while continuing to reject `Planes` collision and `sendCollisionMessages`).
+- 0.14.3–0.14.4 extends `SharedParticleBurstPool` eligibility to `PerParticle` trails (`sizeAffectsWidth` + `dieWithParticles`, forcing `trails.worldSpace = true` and scaling `minVertexDistance` by local-to-world scale while rejecting `Ribbon`, unscaled local width, and outliving trails) and `High`-quality `World` collisions without collision messages; compensates `LimitVelocityOverLifetime` and `NoiseModule` strength/frequency on `Local`→`World` uniform-scale conversion, keeps emission-disabled hosts looping so `ps.time` never stalls after `main.duration`, and ignores disabled `ParticleSystemRenderer` alignment.
 
 Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTests`, `ZeroEngine.Render.Tests.Editor.BodyVisualSilhouetteCacheTests`, `ZeroEngine.Render.Tests.Runtime.SharedParticleBurstPoolPlayModeTests`.
 

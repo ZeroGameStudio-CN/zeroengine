@@ -512,6 +512,7 @@ namespace ZeroEngine.Render.Tests.Editor
             col.enabled = true;
             col.type = ParticleSystemCollisionType.World;
             col.mode = ParticleSystemCollisionMode.Collision3D;
+            col.quality = ParticleSystemCollisionQuality.High;
             col.sendCollisionMessages = false;
 
             Assert.That(SharedParticleBurstPool.IsEligible(worldCol, null, out var worldReason), Is.True, worldReason);
@@ -529,9 +530,92 @@ namespace ZeroEngine.Render.Tests.Editor
             var mCol = msgCol.GetComponent<ParticleSystem>().collision;
             mCol.enabled = true;
             mCol.type = ParticleSystemCollisionType.World;
+            mCol.quality = ParticleSystemCollisionQuality.High;
             mCol.sendCollisionMessages = true;
             Assert.That(SharedParticleBurstPool.IsEligible(msgCol, null, out var msgReason), Is.False);
             Assert.That(msgReason, Is.EqualTo("collision_messages_enabled"));
+
+            var medCol = CreateBurstPrefab("MediumQualityCollisionBurst", burstCount: 2);
+            var qCol = medCol.GetComponent<ParticleSystem>().collision;
+            qCol.enabled = true;
+            qCol.type = ParticleSystemCollisionType.World;
+            qCol.quality = ParticleSystemCollisionQuality.Medium;
+            qCol.sendCollisionMessages = false;
+            Assert.That(SharedParticleBurstPool.IsEligible(medCol, null, out var qualReason), Is.False);
+            Assert.That(qualReason, Is.EqualTo("collision_non_high_quality"));
+
+            var unscaledTrail = CreateBurstPrefab("UnscaledLocalTrail", burstCount: 2);
+            var ut = unscaledTrail.GetComponent<ParticleSystem>().trails;
+            ut.enabled = true;
+            ut.mode = ParticleSystemTrailMode.PerParticle;
+            ut.worldSpace = false;
+            ut.sizeAffectsWidth = false;
+            Assert.That(SharedParticleBurstPool.IsEligible(unscaledTrail, null, out var utReason), Is.False);
+            Assert.That(utReason, Is.EqualTo("trails_local_unscaled_width"));
+
+            var outliveTrail = CreateBurstPrefab("OutliveTrail", burstCount: 2);
+            var ot = outliveTrail.GetComponent<ParticleSystem>().trails;
+            ot.enabled = true;
+            ot.mode = ParticleSystemTrailMode.PerParticle;
+            ot.worldSpace = true;
+            ot.dieWithParticles = false;
+            Assert.That(SharedParticleBurstPool.IsEligible(outliveTrail, null, out var otReason), Is.False);
+            Assert.That(otReason, Is.EqualTo("trails_outlive_particles"));
+        }
+
+        [Test]
+        public void ScaledLocalSimulation_CompensatesClampVelocityNoiseAndTrailVertexDistance()
+        {
+            var prefab = CreateBurstPrefab("ScaledLocalSim", burstCount: 3);
+            prefab.transform.localScale = Vector3.one * 2f;
+            var ps = prefab.GetComponent<ParticleSystem>();
+            var main = ps.main;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
+            main.scalingMode = ParticleSystemScalingMode.Local;
+
+            var lim = ps.limitVelocityOverLifetime;
+            lim.enabled = true;
+            lim.limit = 5f;
+
+            var noise = ps.noise;
+            noise.enabled = true;
+            noise.strength = 0.5f;
+            noise.frequency = 1.0f;
+
+            var trails = ps.trails;
+            trails.enabled = true;
+            trails.mode = ParticleSystemTrailMode.PerParticle;
+            trails.worldSpace = false;
+            trails.sizeAffectsWidth = true;
+            trails.dieWithParticles = true;
+            trails.minVertexDistance = 0.1f;
+
+            Assert.That(SharedParticleBurstPool.IsEligible(prefab, null, out var reason), Is.True, reason);
+            Assert.That(SharedParticleBurstPool.TryEmit(prefab, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+
+            var hostPs = SharedParticleBurstPool.GetHostChildSystemForTests(prefab, 0, 0);
+            Assert.That(hostPs, Is.Not.Null);
+            Assert.That(hostPs.main.loop, Is.True);
+            Assert.That(hostPs.limitVelocityOverLifetime.limitMultiplier, Is.EqualTo(10f).Within(0.01f));
+            Assert.That(hostPs.noise.strengthMultiplier, Is.EqualTo(1.0f).Within(0.01f));
+            Assert.That(hostPs.noise.frequency, Is.EqualTo(0.5f).Within(0.01f));
+            Assert.That(hostPs.trails.worldSpace, Is.True);
+            Assert.That(hostPs.trails.minVertexDistance, Is.EqualTo(0.2f).Within(0.005f));
+        }
+
+        [Test]
+        public void DisabledLocalAlignmentRenderer_DoesNotForceFixedHostRotation()
+        {
+            var prefab = CreateBurstPrefab("DisabledLocalRenderer", burstCount: 2);
+            var psr = prefab.GetComponent<ParticleSystemRenderer>();
+            psr.renderMode = ParticleSystemRenderMode.Billboard;
+            psr.alignment = ParticleSystemRenderSpace.Local;
+            psr.enabled = false;
+
+            Assert.That(SharedParticleBurstPool.IsEligible(prefab, null, out var reason), Is.True, reason);
+            // Arbitrary non-discrete rotation succeeds when the Local-aligned renderer is disabled.
+            Assert.That(SharedParticleBurstPool.TryEmit(prefab, 0, Vector3.zero, Quaternion.Euler(0f, 0f, 37f), Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(prefab, 0), Is.EqualTo(2));
         }
     }
 }

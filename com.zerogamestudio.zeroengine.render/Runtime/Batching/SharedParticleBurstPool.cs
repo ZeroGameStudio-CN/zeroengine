@@ -106,6 +106,7 @@ namespace ZeroEngine.Render
             public bool DisableZeroForceOnHost;
             public bool DisableNullLightsOnHost;
             public bool ForceTrailsWorldSpace;
+            public bool ScaleLocalSimModulesToWorld;
             public int WorstCaseTotalParticles;
             public BurstSpec[] Bursts;
             public float ConstantRateOverTime;
@@ -646,6 +647,17 @@ namespace ZeroEngine.Render
             return host.Systems[childIndex].trails.worldSpace;
         }
 
+        internal static ParticleSystem GetHostChildSystemForTests(GameObject prefab, int groupId, int childIndex, float scaleMultiplier = 1f)
+        {
+            if (!prefab) return null;
+            var host = FindHostForTests(prefab, groupId, scaleMultiplier);
+            if (host == null || !host.RootObject)
+                return null;
+            if (childIndex < 0 || childIndex >= host.Systems.Length)
+                return null;
+            return host.Systems[childIndex];
+        }
+
         private static SharedHost FindHostForTests(GameObject prefab, int groupId, float scaleMultiplier)
         {
             ulong prefabKey = GetObjectKey(prefab);
@@ -716,6 +728,9 @@ namespace ZeroEngine.Render
             {
                 ps.Emit(emitCount);
             }
+
+            if (!ps.isPlaying && !ps.isPaused)
+                ps.Play(false);
         }
 
         private static void EnsureRoot()
@@ -830,7 +845,9 @@ namespace ZeroEngine.Render
 
                 var main = ps.main;
                 main.playOnAwake = false;
-                main.loop = false;
+                // Keep looping enabled on the emission-disabled shared host so ps.time keeps advancing
+                // for NoiseModule.scrollSpeed and PerParticle trails after main.duration elapses.
+                main.loop = true;
                 main.stopAction = ParticleSystemStopAction.None;
                 main.simulationSpace = ParticleSystemSimulationSpace.World;
                 main.cullingMode = ParticleSystemCullingMode.AlwaysSimulate;
@@ -839,6 +856,41 @@ namespace ZeroEngine.Render
 
                 var emission = ps.emission;
                 emission.enabled = false;
+
+                float localSimWorldScale = childPlan.BaselineScaleFromRoot.x * bucketScale;
+                if (childPlan.ScaleLocalSimModulesToWorld && Mathf.Abs(localSimWorldScale - 1f) > UniformScaleEpsilon)
+                {
+                    var lim = ps.limitVelocityOverLifetime;
+                    if (lim.enabled)
+                    {
+                        if (lim.separateAxes)
+                        {
+                            lim.limitXMultiplier *= localSimWorldScale;
+                            lim.limitYMultiplier *= localSimWorldScale;
+                            lim.limitZMultiplier *= localSimWorldScale;
+                        }
+                        else
+                        {
+                            lim.limitMultiplier *= localSimWorldScale;
+                        }
+                    }
+
+                    var noise = ps.noise;
+                    if (noise.enabled)
+                    {
+                        if (noise.separateAxes)
+                        {
+                            noise.strengthXMultiplier *= localSimWorldScale;
+                            noise.strengthYMultiplier *= localSimWorldScale;
+                            noise.strengthZMultiplier *= localSimWorldScale;
+                        }
+                        else
+                        {
+                            noise.strengthMultiplier *= localSimWorldScale;
+                        }
+                        noise.frequency /= localSimWorldScale;
+                    }
+                }
 
                 if (childPlan.UseBakedConstantVelocity)
                 {
@@ -859,6 +911,8 @@ namespace ZeroEngine.Render
                 {
                     var trails = ps.trails;
                     trails.worldSpace = true;
+                    if (Mathf.Abs(localSimWorldScale - 1f) > UniformScaleEpsilon)
+                        trails.minVertexDistance *= localSimWorldScale;
                 }
 
                 activeSystems[i] = ps;
@@ -1014,6 +1068,10 @@ namespace ZeroEngine.Render
                 {
                     if (trails.mode != ParticleSystemTrailMode.PerParticle)
                         return PrefabPlan.Rejected("trails_ribbon_mode");
+                    if (!trails.worldSpace && !trails.sizeAffectsWidth)
+                        return PrefabPlan.Rejected("trails_local_unscaled_width");
+                    if (!trails.dieWithParticles)
+                        return PrefabPlan.Rejected("trails_outlive_particles");
                     // Shared hosts reposition between world-space burst emissions; world-space per-particle
                     // trails match stationary prefab instances identically without shifting live trail vertices.
                     forceTrailsWorldSpace = !trails.worldSpace;
@@ -1034,6 +1092,8 @@ namespace ZeroEngine.Render
                         return PrefabPlan.Rejected("collision_planes_mode");
                     if (collision.sendCollisionMessages)
                         return PrefabPlan.Rejected("collision_messages_enabled");
+                    if (collision.quality != ParticleSystemCollisionQuality.High)
+                        return PrefabPlan.Rejected("collision_non_high_quality");
                 }
                 if (ps.trigger.enabled) return PrefabPlan.Rejected("trigger_enabled");
                 if (ps.externalForces.enabled) return PrefabPlan.Rejected("external_forces_enabled");
@@ -1161,9 +1221,9 @@ namespace ZeroEngine.Render
                     }
                 }
 
-                // Local renderer alignment on Billboard/Mesh renderers stays exact when host rotation is fixed per discrete bucket.
+                // Local renderer alignment on enabled Billboard/Mesh renderers stays exact when host rotation is fixed per discrete bucket.
                 var psr = ps.GetComponent<ParticleSystemRenderer>();
-                if (psr && psr.alignment == ParticleSystemRenderSpace.Local &&
+                if (psr && psr.enabled && psr.alignment == ParticleSystemRenderSpace.Local &&
                     (psr.renderMode == ParticleSystemRenderMode.Billboard || psr.renderMode == ParticleSystemRenderMode.Mesh))
                 {
                     requiresFixedHostRotation = true;
@@ -1177,6 +1237,17 @@ namespace ZeroEngine.Render
                     return PrefabPlan.Rejected("non_uniform_ancestor_with_rotation");
                 if (baselineScale.x < 0f || baselineScale.y < 0f || baselineScale.z < 0f)
                     return PrefabPlan.Rejected("negative_prefab_scale");
+
+                bool scaleLocalSimModules = main.simulationSpace == ParticleSystemSimulationSpace.Local &&
+                                            (lim.enabled || ps.noise.enabled);
+                if (scaleLocalSimModules || forceTrailsWorldSpace)
+                {
+                    if (Mathf.Abs(baselineScale.x - baselineScale.y) > UniformScaleEpsilon ||
+                        Mathf.Abs(baselineScale.x - baselineScale.z) > UniformScaleEpsilon)
+                    {
+                        return PrefabPlan.Rejected("non_uniform_scale_for_world_conversion");
+                    }
+                }
 
                 float startDelay = Mathf.Max(0f, main.startDelay.constant);
                 int childWorstCaseParticles = 0;
@@ -1225,6 +1296,7 @@ namespace ZeroEngine.Render
                     DisableZeroForceOnHost = disableZeroForce,
                     DisableNullLightsOnHost = disableNullLights,
                     ForceTrailsWorldSpace = forceTrailsWorldSpace,
+                    ScaleLocalSimModulesToWorld = scaleLocalSimModules,
                     WorstCaseTotalParticles = childWorstCaseParticles,
                     Bursts = burstSpecs,
                     ConstantRateOverTime = constantRate,
