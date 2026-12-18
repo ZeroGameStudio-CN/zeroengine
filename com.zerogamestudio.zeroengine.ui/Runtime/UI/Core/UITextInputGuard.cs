@@ -24,6 +24,7 @@ namespace ZeroEngine.UI
         }
 
         private static readonly Dictionary<EventSystem, IsolationState> States = new();
+        private static bool GlobalRequireFocusForNavigation;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticState()
@@ -34,16 +35,40 @@ namespace ZeroEngine.UI
                 state.NavigationLock = null;
             }
             States.Clear();
+            GlobalRequireFocusForNavigation = false;
         }
 
         private static IsolationState GetOrCreateState(EventSystem es)
         {
+            if (States.Count > 1)
+                PruneDeadEventSystems(es);
+
             if (!States.TryGetValue(es, out var state))
             {
-                state = new IsolationState();
+                state = new IsolationState { RequireFocusForNavigation = GlobalRequireFocusForNavigation };
                 States[es] = state;
             }
             return state;
+        }
+
+        private static void PruneDeadEventSystems(EventSystem keep)
+        {
+            using var lease = UnityEngine.Pool.ListPool<EventSystem>.Get(out var dead);
+            foreach (var pair in States)
+            {
+                if (!pair.Key && !ReferenceEquals(pair.Key, keep))
+                    dead.Add(pair.Key);
+            }
+            for (int i = 0; i < dead.Count; i++)
+            {
+                var key = dead[i];
+                if (States.TryGetValue(key, out var stale))
+                {
+                    stale.NavigationLock?.Dispose();
+                    stale.NavigationLock = null;
+                    States.Remove(key);
+                }
+            }
         }
 
         /// <summary>
@@ -52,9 +77,26 @@ namespace ZeroEngine.UI
         /// </summary>
         public static void SetRequireFocusForNavigation(EventSystem eventSystem, bool requireFocus)
         {
+            if (!eventSystem)
+                GlobalRequireFocusForNavigation = requireFocus;
+
             var es = eventSystem ? eventSystem : EventSystem.current;
             if (!es) return;
-            GetOrCreateState(es).RequireFocusForNavigation = requireFocus;
+
+            var state = GetOrCreateState(es);
+            if (state.RequireFocusForNavigation == requireFocus) return;
+            state.RequireFocusForNavigation = requireFocus;
+            if (state.NavigationLock != null)
+                SyncEventSystemNavigation(es);
+        }
+
+        /// <summary>Returns whether highlighting an unfocused text field currently preserves directional navigation.</summary>
+        public static bool GetRequireFocusForNavigation(EventSystem eventSystem = null)
+        {
+            var es = eventSystem ? eventSystem : EventSystem.current;
+            if (es && States.TryGetValue(es, out var state))
+                return state.RequireFocusForNavigation;
+            return GlobalRequireFocusForNavigation;
         }
 
         /// <summary>

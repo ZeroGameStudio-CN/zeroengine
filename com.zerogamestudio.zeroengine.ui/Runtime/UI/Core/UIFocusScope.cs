@@ -149,10 +149,15 @@ namespace ZeroEngine.UI
 
         private static void SyncOrReleaseTextGuard(EventSystem es)
         {
-            if (!es) return;
+            if (ReferenceEquals(es, null)) return;
+            if (!es)
+            {
+                UITextInputGuard.Release(es);
+                return;
+            }
             for (int i = 0; i < ActiveScopes.Count; ++i)
             {
-                if (ActiveScopes[i] && ActiveScopes[i].Events == es)
+                if (ActiveScopes[i] && ActiveScopes[i].Active && ActiveScopes[i].Events == es)
                 {
                     UITextInputGuard.SyncEventSystemNavigation(es);
                     return;
@@ -291,6 +296,7 @@ namespace ZeroEngine.UI
             manualView = null;
             Invalidate();
             CancelFollows();
+            SyncOrReleaseTextGuard(Events);
             PublishVisibility();
         }
 
@@ -310,7 +316,10 @@ namespace ZeroEngine.UI
             var es = Events;
             if (es && !es.alreadySelecting && es.currentSelectedGameObject &&
                 es.currentSelectedGameObject.TryGetComponent<Selectable>(out var item) && Owns(item))
+            {
                 es.SetSelectedGameObject(null);
+                UITextInputGuard.SyncEventSystemNavigation(es);
+            }
         }
 
         public void ClearMemory()
@@ -392,6 +401,8 @@ namespace ZeroEngine.UI
         {
             ActiveScopes.Remove(this);
             SyncOrReleaseTextGuard(Events);
+            if (!ReferenceEquals(eventSystem, null) && !eventSystem)
+                UITextInputGuard.Release(eventSystem);
             Invalidate();
             manualView = null;
             CancelFollows();

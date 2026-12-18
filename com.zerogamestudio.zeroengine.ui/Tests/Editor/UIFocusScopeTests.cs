@@ -451,6 +451,55 @@ namespace ZeroEngine.UI.Tests
 
             Assert.That(events.sendNavigationEvents, Is.True);
         }
+
+        [Test]
+        public void SuspendingScopeSynchronizesTextInputGuardRelease()
+        {
+            var field = Rect("input", root).gameObject.AddComponent<InputField>();
+            var siblingRoot = Rect("pausedSibling", null);
+            try
+            {
+                var siblingScope = UIFocusScope.For(siblingRoot);
+                siblingScope.Configure(events);
+                siblingScope.Suspend();
+
+                events.sendNavigationEvents = true;
+                events.SetSelectedGameObject(field.gameObject);
+                scope.RefreshSelection();
+                Assert.That(events.sendNavigationEvents, Is.False);
+
+                // Even if BasePanel calls Suspend() BEFORE ClearSelection() while a paused sibling exists,
+                // suspending the last active scope must release UITextInputGuard immediately.
+                scope.Suspend();
+                Assert.That(events.sendNavigationEvents, Is.True,
+                    "Suspending the last active scope must release UITextInputGuard even when a paused sibling exists.");
+
+                // When an active sibling scope remains, ClearSelection() must release UITextInputGuard immediately.
+                siblingScope.Resume();
+                scope.Resume();
+                scope.RefreshSelection();
+                Assert.That(events.sendNavigationEvents, Is.False);
+                scope.Suspend();
+                scope.ClearSelection();
+                Assert.That(events.sendNavigationEvents, Is.True,
+                    "ClearSelection() after Suspend() must release UITextInputGuard synchronously.");
+
+                // Switching to gamepad mode while holding a lock on an unfocused input field releases immediately.
+                events.SetSelectedGameObject(field.gameObject);
+                siblingScope.RefreshSelection();
+                Assert.That(events.sendNavigationEvents, Is.False);
+                UITextInputGuard.SetRequireFocusForNavigation(events, true);
+                Assert.That(UITextInputGuard.GetRequireFocusForNavigation(events), Is.True);
+                Assert.That(events.sendNavigationEvents, Is.True,
+                    "Enabling RequireFocusForNavigation must immediately release an unfocused input lock.");
+            }
+            finally
+            {
+                UITextInputGuard.SetRequireFocusForNavigation(events, false);
+                UITextInputGuard.Release(events);
+                Object.DestroyImmediate(siblingRoot.gameObject);
+            }
+        }
     }
 
     public sealed class DeferredGridForTests : MonoBehaviour, IVirtualFocusList

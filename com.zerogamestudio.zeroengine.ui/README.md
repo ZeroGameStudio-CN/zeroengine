@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.10.2
+- **当前版本** 2.10.3
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -117,6 +117,10 @@ focus.Restore();
 已解析的 MoveDirection，只在成功时消费移动事件。自有选中回调的项目仍可使用
 `FindNext` 和 `RecordMove`，再调用 `ScrollFocus.RevealSelection(selected, panelRoot)`。
 鼠标悬停、触摸点击不发送方向意图。
+
+2.10.3 升级 `DirectionalFocusNavigation` 为基于边缘区间的双层（主光束 + 边缘锥体）空间方向评分，
+支持斜向布局反向链回环、同级独立 `ScrollRect` 边界隔离、宽横幅与宽行对齐约束以及零缩放防护；
+同步完善 `UIFocusScope` 与 `UITextInputGuard` 在暂停、切选与手柄模式切换时的共享 `UINavigationEventLock` 释放时机。
 
 可在 ScrollRect 上预设 `ScrollFocus.Padding` 和 `Duration`，默认边距为 24 个布局单位，
 动画为 0.12 秒，使用非缩放时间。恢复焦点时传 `immediate: true`。组件按条目四角计算
