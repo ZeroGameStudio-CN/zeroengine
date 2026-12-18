@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
+import time
 import uuid
 
 from create_test_project import LANES, PREFIX, select_packages
@@ -27,8 +30,14 @@ OVERRIDE_RECEIPT_REL = Path("UserSettings") / "ze-local-override.json"
 LEGACY_OVERRIDE_RECEIPT_REL = Path("Temp") / "ze-local-override.json"
 OVERRIDE_LOCK_REL = Path("UserSettings") / ".ze-local-override.lock"
 DEFAULT_PIPELINE_VERSION = "1.0.1"
+DEFAULT_PIPELINE_VERSION_6000_7 = "1.1.0"
+TEST_FRAMEWORK_VERSION_6000_7 = "1.9.0"
+PIPELINE_PORT_REL = Path("Library") / "Pipeline" / ".unity-pipeline-port"
+LIVE_PORT_FRESH_SECONDS = 120.0
+_AUTO_VERSION = object()
 SCHEMA_VERSION = 1
 _WIN_REPARSE_ATTR = 0x400
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -221,6 +230,76 @@ def _select_explicit_packages(manifests: dict[str, dict], requested: list[str], 
     return sorted(selected), excluded
 
 
+def _parse_semver(value: object) -> tuple[int, int, int] | None:
+    if not isinstance(value, str):
+        return None
+    m = _SEMVER_RE.match(value.strip())
+    if not m:
+        return None
+    return tuple(int(part or 0) for part in m.groups())
+
+
+def _default_host_package_versions(editor_version: str) -> tuple[str, str]:
+    if unity_version(editor_version) >= (6000, 7, 0):
+        return DEFAULT_PIPELINE_VERSION_6000_7, TEST_FRAMEWORK_VERSION_6000_7
+    return DEFAULT_PIPELINE_VERSION, TEST_FRAMEWORK_VERSION
+
+
+def _detect_host_manifest_versions(host: Path) -> tuple[str | None, str | None]:
+    manifest_path = host / "Packages" / "manifest.json"
+    if not manifest_path.is_file() or _is_link_or_reparse(manifest_path):
+        return None, None
+    try:
+        deps = json.loads(manifest_path.read_text(encoding="utf-8-sig")).get("dependencies", {})
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(deps, dict):
+        return None, None
+    pipe = deps.get("com.unity.pipeline") if _parse_semver(deps.get("com.unity.pipeline")) else None
+    tf = deps.get("com.unity.test-framework") if _parse_semver(deps.get("com.unity.test-framework")) else None
+    return pipe, tf
+
+
+def _pick_higher_version(default_ver: str, existing_ver: str | None) -> str:
+    if existing_ver and (_parse_semver(existing_ver) or (0, 0, 0)) >= (_parse_semver(default_ver) or (0, 0, 0)):
+        return existing_ver
+    return default_ver
+
+
+def _live_editor_pid(host: Path, *, now: float | None = None) -> int | None:
+    port_path = host / PIPELINE_PORT_REL
+    if not port_path.is_file() or _is_link_or_reparse(port_path):
+        return None
+    try:
+        desc = json.loads(port_path.read_text(encoding="utf-8-sig"))
+        pid = desc.get("pid") if isinstance(desc, dict) else None
+        hb_raw = desc.get("lastHeartbeat") if isinstance(desc, dict) else None
+        if type(pid) is not int or pid <= 0 or not isinstance(hb_raw, str):
+            return None
+        hb = datetime.datetime.fromisoformat(hb_raw.replace("Z", "+00:00"))
+        if hb.tzinfo is None:
+            return None
+        now_ts = time.time() if now is None else now
+        if -5.0 <= now_ts - hb.timestamp() <= LIVE_PORT_FRESH_SECONDS:
+            return pid
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+def _ensure_both_input_backends(host: Path) -> bool:
+    ps_path = host / "ProjectSettings" / "ProjectSettings.asset"
+    if not ps_path.is_file() or _is_link_or_reparse(ps_path):
+        return False
+    _assert_confined_path(host, ps_path, label="ProjectSettings.asset")
+    raw = ps_path.read_bytes()
+    updated = re.sub(rb"(?m)^(\s*activeInputHandler:\s*)0(\r?)$", rb"\g<1>2\g<2>", raw, count=1)
+    if updated == raw:
+        return False
+    _atomic_write_bytes(host, ps_path, updated)
+    return True
+
+
 def _detect_host_editor_version(host: Path) -> str | None:
     pv = host / "ProjectSettings" / "ProjectVersion.txt"
     if not pv.is_file() or _is_link_or_reparse(pv):
@@ -259,11 +338,17 @@ def _validate_existing_host(host: Path, root: Path, *, rebind: bool, ignore_lock
     if existing_marker.get("managedBy") != MANAGED_BY:
         raise ValueError(f"Unmanaged {HOST_MARKER} owner in: {host}")
     prev_source = existing_marker.get("sourceRoot")
-    if prev_source and Path(prev_source).resolve() != root.resolve() and not rebind:
-        raise ValueError(
-            f"ZE_DevHost is bound to another source checkout ({prev_source}); "
-            "ensure no test/Editor job is using it and pass --rebind to switch, or pass a separate --host"
-        )
+    if prev_source and Path(prev_source).resolve() != root.resolve():
+        if not rebind:
+            raise ValueError(
+                f"ZE_DevHost is bound to another source checkout ({prev_source}); "
+                "ensure no test/Editor job is using it and pass --rebind to switch, or pass a separate --host"
+            )
+        if live_pid := _live_editor_pid(host):
+            raise ValueError(
+                f"Active Unity Editor (PID {live_pid}) is running on {host}; "
+                "refusing --rebind while open — pass a separate --host <ZE_DevHost_<topic>> for another worktree"
+            )
     return existing_marker
 
 
@@ -274,8 +359,8 @@ def sync_dev_host(
     lane: str = "modular",
     packages: list[str] | None = None,
     editor_version: str | None = None,
-    test_framework: str = TEST_FRAMEWORK_VERSION,
-    pipeline_version: str | None = DEFAULT_PIPELINE_VERSION,
+    test_framework: str | None = None,
+    pipeline_version: object = _AUTO_VERSION,
     rebind: bool = False,
 ) -> dict:
     """Create or update a persistent local Unity DevHost linking directly to ZE source packages."""
@@ -292,7 +377,7 @@ def sync_dev_host(
     host.mkdir(parents=True, exist_ok=True)
 
     with _exclusive_lock(host, Path(HOST_LOCK_FILE)):
-        _validate_existing_host(host, root, rebind=rebind, ignore_lock=True)
+        existing_marker = _validate_existing_host(host, root, rebind=rebind, ignore_lock=True)
         marker_path = host / HOST_MARKER
         if not marker_path.exists():
             # Publish recoverable initialization marker before creating child directories.
@@ -318,9 +403,28 @@ def sync_dev_host(
         if packages:
             selected, excluded = _select_explicit_packages(manifests, list(packages), resolved_editor)
             effective_lane = "custom"
+            if (
+                existing_marker
+                and existing_marker.get("lane") == "modular"
+                and (existing_marker.get("packageCount") or 0) > len(selected)
+                and (live_pid := _live_editor_pid(host))
+            ):
+                raise ValueError(
+                    f"Active Unity Editor (PID {live_pid}) is running on persistent modular host {host}; "
+                    "pass a separate --host <ZE_DevHost_<topic>> instead of shrinking the live host"
+                )
         else:
             selected, excluded = select_packages(manifests, lane, resolved_editor)
             effective_lane = lane
+
+        default_pipe, default_tf = _default_host_package_versions(resolved_editor)
+        existing_pipe, existing_tf = _detect_host_manifest_versions(host)
+        resolved_tf = test_framework or _pick_higher_version(default_tf, existing_tf)
+        resolved_pipe = (
+            _pick_higher_version(default_pipe, existing_pipe)
+            if pipeline_version is _AUTO_VERSION
+            else pipeline_version
+        )
 
         for sub in ("Assets", "Packages", "ProjectSettings"):
             sub_dir = host / sub
@@ -329,9 +433,9 @@ def sync_dev_host(
             _assert_confined_path(host, sub_dir, label=f"{sub} directory")
 
         packages_dir = host / "Packages"
-        dependencies: dict[str, str] = {"com.unity.test-framework": test_framework}
-        if pipeline_version:
-            dependencies["com.unity.pipeline"] = pipeline_version
+        dependencies: dict[str, str] = {"com.unity.test-framework": resolved_tf}
+        if resolved_pipe:
+            dependencies["com.unity.pipeline"] = str(resolved_pipe)
         needs_ui = (
             effective_lane in ("interaction", "interaction-network")
             or (PREFIX + ".interaction") in selected
@@ -357,6 +461,7 @@ def sync_dev_host(
         _assert_confined_path(host, pv_path, label="ProjectVersion.txt")
         if not pv_path.is_file() or not pv_path.read_text(encoding="utf-8", errors="replace").startswith(pv_text):
             _atomic_write_bytes(host, pv_path, pv_text.encode("utf-8"))
+        _ensure_both_input_backends(host)
 
         selection_receipt = {
             "schemaVersion": SCHEMA_VERSION,
@@ -687,8 +792,8 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--lane", choices=LANES, default="modular")
     p_sync.add_argument("--package", action="append", dest="packages", help="Explicit ZE package(s) + sibling closure")
     p_sync.add_argument("--unity-version", default=None)
-    p_sync.add_argument("--test-framework", default=TEST_FRAMEWORK_VERSION)
-    p_sync.add_argument("--pipeline-version", default=DEFAULT_PIPELINE_VERSION)
+    p_sync.add_argument("--test-framework", default=None)
+    p_sync.add_argument("--pipeline-version", default=_AUTO_VERSION)
     p_sync.add_argument("--no-pipeline", action="store_true")
     p_sync.add_argument("--rebind", action="store_true", help="Explicitly rebind an idle DevHost to a different ZE checkout")
 

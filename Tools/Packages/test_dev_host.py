@@ -317,6 +317,50 @@ class DevHostTests(unittest.TestCase):
             self.assertTrue(uri.startswith("file:"))
             self.assertTrue(uri.endswith("/src/pkg"))
 
+    def test_6000_7_defaults_and_preserves_pipeline_110_and_blocks_live_rebind_or_shrink(self):
+        import datetime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root_a = base / "ze-a"
+            root_b = base / "ze-b"
+            _write_pkg(root_a, "com.zerogamestudio.zeroengine.core")
+            _write_pkg(root_a, "com.zerogamestudio.zeroengine.ui", deps={"com.zerogamestudio.zeroengine.core": "1.0.0"})
+            _write_pkg(root_a, "com.zerogamestudio.zeroengine.audio", deps={"com.zerogamestudio.zeroengine.core": "1.0.0"})
+            _write_pkg(root_b, "com.zerogamestudio.zeroengine.core")
+            host = base / "ZE_DevHost"
+
+            r1 = sync_dev_host(root_a, host, lane="modular", editor_version="6000.7.0f1")
+            self.assertEqual(r1["editorVersion"], "6000.7.0f1")
+            manifest = json.loads((host / "Packages/manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["dependencies"]["com.unity.pipeline"], "1.1.0")
+            self.assertEqual(manifest["dependencies"]["com.unity.test-framework"], "1.9.0")
+
+            # Subsequent sync without version flags preserves 6000.7.0f1, pipeline 1.1.0, and test-framework 1.9.0,
+            # and upgrades activeInputHandler: 0 -> 2 so persistent GUI startups never block on Input System dialogs.
+            ps = host / "ProjectSettings" / "ProjectSettings.asset"
+            ps.write_text("%YAML 1.1\n  activeInputHandler: 0\n", encoding="utf-8")
+            sync_dev_host(root_a, host, lane="modular")
+            self.assertIn("activeInputHandler: 2", ps.read_text(encoding="utf-8"))
+            manifest2 = json.loads((host / "Packages/manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest2["dependencies"]["com.unity.pipeline"], "1.1.0")
+            self.assertEqual(manifest2["dependencies"]["com.unity.test-framework"], "1.9.0")
+
+            # Simulate live Unity Pipeline Editor heartbeat on persistent modular host.
+            port_file = host / "Library" / "Pipeline" / ".unity-pipeline-port"
+            port_file.parent.mkdir(parents=True, exist_ok=True)
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+            port_file.write_text(json.dumps({"pid": 12345, "lastHeartbeat": now_iso}), encoding="utf-8")
+
+            # Same-root modular sync still succeeds (e.g. picking up a newly added package).
+            self.assertEqual(sync_dev_host(root_a, host, lane="modular")["status"], "synced")
+
+            # Live host refuses --rebind to another worktree and refuses shrinking modular -> subset.
+            with self.assertRaisesRegex(ValueError, "Active Unity Editor"):
+                sync_dev_host(root_b, host, lane="modular", rebind=True)
+            with self.assertRaisesRegex(ValueError, "Active Unity Editor"):
+                sync_dev_host(root_a, host, packages=["com.zerogamestudio.zeroengine.ui"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,14 +59,15 @@ Observe the original asynchronous request; do not launch a competing Editor.
 
 ## Local ZE development and cross-project debugging
 
-- **Do not create a new Unity project for routine ZE verification.**
+- **Do not create a new Unity project or launch cold `-batchmode -runTests` on `ZE_DevHost` for routine ZE verification.**
 - Develop ZE packages in the single canonical ZeroEngine repository and run
-  routine compilation, EditMode/PlayMode tests, and Editor UI checks in the
-  **one persistent local `ZE_DevHost`** (warm `Library/`, direct `file:` links
-  to source packages, serialized across runs; pass `--rebind` only when an idle
-  host switches worktrees, or use a distinct persistent `--host` for parallel
-  worktrees):
-  - `python -B Tools/Packages/dev_host.py sync` (or `--package <pkg-id>`)
+  routine compilation, EditMode/PlayMode tests, and Editor UI/URP checks through
+  `unity-workspace-router` (`editor-job --project D:/unity/projects/ZE_DevHost`)
+  against the **one persistent warm GUI `ZE_DevHost`** (`6000.7.0f1` +
+  `com.unity.pipeline 1.1.0`, warm `Library/`, direct `file:` links, kept open
+  after runs; use a separate lightweight `--host` + `--package <pkg-id>` for
+  parallel worktrees instead of rebinding or shrinking the live host):
+  - `python -B Tools/Packages/dev_host.py sync` (or `--host <ZE_DevHost_topic> --package <pkg-id>`)
   - `python -B Tools/Packages/dev_host.py status`
 - When an unreleased ZE change must be verified inside this consumer project,
   run `dev_host.py` from the intended ZE checkout while Editor/UPM is idle,

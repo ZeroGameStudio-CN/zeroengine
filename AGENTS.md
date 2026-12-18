@@ -62,15 +62,19 @@ owns admitted versions and the release workflow.
   - **L0 (no Unity)**: run `python -B -m unittest discover -s Tools/Packages -p "test_*.py"`,
     `python -B Tools/Packages/audit_packages.py --root . --output <external-report.json> --check`,
     and pure `.NET` tests where available.
-  - **L1 (default local Unity route — single persistent DevHost)**: reuse one
-    persistent local host project (default `D:\unity\projects\ZE_DevHost`, or
-    `ZE_DEV_HOST`) managed by `python -B Tools/Packages/dev_host.py sync`. It
-    links source packages directly via `file:` and preserves warm `Library/`.
-    Switch lanes or `--package` subsets in-place; **do not create ad-hoc
-    disposable Unity projects for routine edits, tests, or Editor UI previews.**
-    Serialize runs on a shared `ZE_DevHost` (pass `--rebind` only when an idle
-    host switches worktrees, or use a distinct persistent `--host` for parallel
-    worktrees).
+  - **L1 (default local Unity route — persistent warm GUI DevHost)**: reuse the
+    single persistent local GUI host project (`D:\unity\projects\ZE_DevHost`, or
+    `ZE_DEV_HOST`, Unity `6000.7.0f1` + `com.unity.pipeline 1.1.0`) managed by
+    `python -B Tools/Packages/dev_host.py sync`. It links source packages
+    directly via `file:`, preserves warm `Library/`, and stays open as a
+    dedicated persistent GUI Editor (not manually occupied by the human) for
+    compile, EditMode, PlayMode, and Editor-UI/URP checks. **Route all routine
+    runs through `unity-workspace-router` (`editor-job --project D:/unity/projects/ZE_DevHost`);
+    never launch cold `Unity.exe -batchmode -runTests` against `ZE_DevHost` and
+    never close the persistent GUI Editor after a run.** For parallel git
+    worktrees or narrow single-module checks, use a separate lightweight
+    persistent `--host` + `--package <pkg>` (`~30 dlls`) instead of rebinding or
+    shrinking the live `ZE_DevHost`.
   - **Consumer integration (reversible)**: when verifying an unreleased change
     inside a real consumer project (such as POB or P5), run `dev_host.py` from
     the intended ZE checkout while the consumer Editor/UPM is idle, listing all
