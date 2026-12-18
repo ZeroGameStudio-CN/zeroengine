@@ -3,7 +3,7 @@
 战斗系统框架包。
 
 ## 版本
-- **当前版本**: 2.5.0
+- **当前版本**: 2.5.1
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
@@ -36,7 +36,7 @@
 
 ### MultiPart (多部件配置与编排)
 - `ZeroEngine.Combat.MultiPart`（纯 C# 无引擎依赖内核）：`PartRosterRuntime`（部件槽位、分组存活/破坏计数、出生代次单次破坏事件账本、确定性洗牌与中断规则求值）、`ChoreographyRunner`（扁平多轨时钟编排、齐射/错峰/扫射弹幕、取消与完成状态机）、`IChoreographyHost`、`CombatCue`（与特效/表现解耦的事件契约）。
-- `ZeroEngine.Combat`（Unity 原生配置资产与表现驱动，零 Odin/DOTween 依赖）：`MultiPartRosterConfig`、`PartChoreographyAsset`、`ICombatCueSource`、`PartVisualCueProfile`、`PartCueVisualRunner`（2.5.0 新增：通用多部件事件驱动残影与光束源头锁定/星芒运行时，自托管于 `HideFlags.DontSave` 临时宿主并随宿主停用/销毁自动清理）。
+- `ZeroEngine.Combat`（Unity 原生配置资产与表现驱动，零 Odin/DOTween 依赖）：`MultiPartRosterConfig`、`PartChoreographyAsset`、`ICombatCueSource`、`PartVisualCueProfile`、`PartCueVisualRunner`（2.5.0 新增，2.5.1 修复宿主先销毁时的静态字典泄漏与同帧回池 Profile 复位：通用多部件事件驱动残影与光束源头锁定/星芒运行时，自托管于 `HideFlags.DontSave` 临时宿主并随宿主停用/销毁自动清理）。
 - `ZeroEngine.Combat.Editor`：`MultiPartConfigValidator`（静态 Slot/Group/时序/条件校验）。
 
 ## 快速使用

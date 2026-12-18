@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace ZeroEngine.Combat.MultiPart
@@ -42,7 +43,16 @@ namespace ZeroEngine.Combat.MultiPart
         private static readonly int FlowTimeId = Shader.PropertyToID("_FlowTime");
         private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
 
-        private static readonly Dictionary<Transform, PartCueVisualRunner> ActiveRunners = new();
+        private sealed class TransformReferenceComparer : IEqualityComparer<Transform>
+        {
+            public static readonly TransformReferenceComparer Instance = new();
+            public bool Equals(Transform x, Transform y) => ReferenceEquals(x, y);
+            public int GetHashCode(Transform obj) => RuntimeHelpers.GetHashCode(obj);
+        }
+
+        private static readonly Dictionary<Transform, PartCueVisualRunner> ActiveRunners = new(TransformReferenceComparer.Instance);
+
+        public static int ActiveRunnerCount => ActiveRunners.Count;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -369,7 +379,7 @@ namespace ZeroEngine.Combat.MultiPart
         {
             if (!ownerTransform)
             {
-                DestroyObjectSafe(gameObject);
+                DestroySelf();
                 return;
             }
 
@@ -377,7 +387,7 @@ namespace ZeroEngine.Combat.MultiPart
             {
                 if (!clearedWhileInactive)
                 {
-                    ClearAllPresentation();
+                    ClearAllPresentation(resetProfile: true);
                     clearedWhileInactive = true;
                 }
                 return;
@@ -389,10 +399,20 @@ namespace ZeroEngine.Combat.MultiPart
             UpdateBeamOriginVisuals(dt);
         }
 
-        private void OnDestroy()
+        private void UnregisterFromActiveRunners()
         {
-            if (ownerTransform && ActiveRunners.TryGetValue(ownerTransform, out var current) && current == this)
+            if (!ReferenceEquals(ownerTransform, null)
+                && ActiveRunners.TryGetValue(ownerTransform, out var current)
+                && ReferenceEquals(current, this))
+            {
                 ActiveRunners.Remove(ownerTransform);
+            }
+            ownerTransform = null;
+        }
+
+        private void ReleaseResources()
+        {
+            UnregisterFromActiveRunners();
 
             if (cueSource != null && subscribed)
             {
@@ -400,7 +420,7 @@ namespace ZeroEngine.Combat.MultiPart
                 subscribed = false;
             }
 
-            ClearAllPresentation();
+            ClearAllPresentation(resetProfile: true);
 
             if (unitQuadMesh)
             {
@@ -409,8 +429,25 @@ namespace ZeroEngine.Combat.MultiPart
             }
         }
 
+        private void DestroySelf()
+        {
+            ReleaseResources();
+            DestroyObjectSafe(gameObject);
+        }
+
+        private void OnDestroy()
+        {
+            ReleaseResources();
+        }
+
         private void LateUpdate()
         {
+            if (!ownerTransform)
+            {
+                DestroySelf();
+                return;
+            }
+
             float dt = cueSource != null ? Mathf.Max(0f, cueSource.CueDeltaTime) : Time.deltaTime;
             Step(dt);
         }
@@ -518,7 +555,7 @@ namespace ZeroEngine.Combat.MultiPart
             switch (cue.CueId)
             {
                 case "presentation_reset":
-                    ClearAllPresentation();
+                    ClearAllPresentation(resetProfile: !ownerTransform || !ownerTransform.gameObject.activeInHierarchy);
                     break;
 
                 case "part_thrust":
@@ -717,8 +754,15 @@ namespace ZeroEngine.Combat.MultiPart
             vis.Renderer.SetPropertyBlock(vis.Mpb);
         }
 
-        private void ClearAllPresentation()
+        private void ClearAllPresentation(bool resetProfile = false)
         {
+            if (resetProfile)
+            {
+                activeProfileToken = null;
+                afterimagesEnabled = false;
+                beamOriginEnabled = false;
+            }
+
             afterimagePool?.Clear();
             for (int i = 0; i < trackers.Count; i++)
             {

@@ -154,18 +154,111 @@ namespace ZeroEngine.Combat.Tests
             Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(1));
             Assert.That(runner.ActiveAfterimageCount, Is.GreaterThanOrEqualTo(1));
 
-            // Owner disabled (e.g. returned to pool) -> auto-clears
+            // Owner disabled (e.g. returned to pool bypassing DeactivateProfile) -> auto-clears visuals AND stale profile
             ownerGo.SetActive(false);
             runner.Step(0.02f);
             Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(0));
             Assert.That(runner.ActiveAfterimageCount, Is.EqualTo(0));
 
-            // Re-enable and emit presentation_reset
+            // Re-enable without ActivateProfile -> stale cues must NOT revive prior state's visuals
             ownerGo.SetActive(true);
             source.Emit(new CombatCue(3, 1, "beam_active", "sword_1", CombatCuePhase.Active, 0.1, 0f));
-            Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(1));
-            source.Emit(new CombatCue(4, 1, "presentation_reset", string.Empty, CombatCuePhase.End, 0.2, 0f));
             Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(0));
+
+            // Re-activate profile for new state -> presentation_reset while active clears visuals immediately
+            runner.ActivateProfile(token, new PartVisualCueProfile
+            {
+                EnablePartAfterimages = true,
+                AfterimagePartSlots = new[] { "sword_1" },
+                AfterimageMaterial = testMaterial,
+                AfterimagePoolSize = 8,
+                AfterimageDuration = 0.5f,
+                AfterimageCaptureInterval = 0.02f,
+                MotionTrailSpeedThreshold = 5f,
+                AfterimageTint = Color.white,
+                EnableBeamOriginFx = true,
+                ChargeRingMaterial = testMaterial,
+                ActiveFlareMaterial = testMaterial,
+                ChargeRingSize = 2f,
+                ActiveFlareSize = 1.5f
+            });
+            source.Emit(new CombatCue(4, 1, "beam_active", "sword_1", CombatCuePhase.Active, 0.15, 0f));
+            Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(1));
+            source.Emit(new CombatCue(5, 1, "presentation_reset", string.Empty, CombatCuePhase.End, 0.2, 0f));
+            Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void SameFramePoolReturnAndReuse_ResetCueWhileInactiveClearsProfileSynchronously()
+        {
+            var source = new FakeCueSource();
+            source.Parts["sword_1"] = partGo.transform;
+
+            runner = PartCueVisualRunner.Acquire(ownerGo.transform, source);
+            runner.ActivateProfile(new object(), new PartVisualCueProfile
+            {
+                EnablePartAfterimages = true,
+                AfterimagePartSlots = new[] { "sword_1" },
+                AfterimageMaterial = testMaterial,
+                AfterimagePoolSize = 8,
+                AfterimageDuration = 0.5f,
+                AfterimageCaptureInterval = 0.02f,
+                MotionTrailSpeedThreshold = 5f,
+                AfterimageTint = Color.white,
+                EnableBeamOriginFx = true,
+                ChargeRingMaterial = testMaterial,
+                ActiveFlareMaterial = testMaterial,
+                ChargeRingSize = 2f,
+                ActiveFlareSize = 1.5f
+            });
+
+            source.Emit(new CombatCue(1, 1, "beam_active", "sword_1", CombatCuePhase.Active, 0.0, 0f));
+            Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(1));
+
+            // Same-frame pool disable (OnDisable emits presentation_reset synchronously) -> immediate re-enable before Step()
+            ownerGo.SetActive(false);
+            source.Emit(new CombatCue(2, 1, "presentation_reset", string.Empty, CombatCuePhase.End, 0.01, 0f));
+            ownerGo.SetActive(true);
+
+            // Stale profile must remain cleared even though Step() never observed inactive frame
+            source.Emit(new CombatCue(3, 1, "beam_active", "sword_1", CombatCuePhase.Active, 0.02, 0f));
+            Assert.That(runner.ActiveOriginVisualCount, Is.EqualTo(0));
+        }
+
+        private sealed class ThrowingAfterDestroyCueSource : ICombatCueSource
+        {
+            public event Action<CombatCue> CueEmitted;
+            public bool ThrowOnDeltaTime;
+            public float CueDeltaTime => ThrowOnDeltaTime ? throw new MissingReferenceException("Destroyed source accessed") : 0.02f;
+            public bool TryGetPartTransform(string slotId, out Transform partTransform) { partTransform = null; return false; }
+        }
+
+        [Test]
+        public void RepeatedOwnerDestroy_RemovesActiveRunnersEntryAndSkipsCueDeltaTimeInLateUpdate()
+        {
+            int baseline = PartCueVisualRunner.ActiveRunnerCount;
+            var lateUpdate = typeof(PartCueVisualRunner).GetMethod(
+                "LateUpdate",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(lateUpdate, Is.Not.Null);
+
+            for (int i = 0; i < 4; i++)
+            {
+                var tempOwner = new GameObject($"TempBoss_{i}");
+                var source = new ThrowingAfterDestroyCueSource();
+                var tempRunner = PartCueVisualRunner.Acquire(tempOwner.transform, source);
+                Assert.That(tempRunner, Is.Not.Null);
+                Assert.That(PartCueVisualRunner.ActiveRunnerCount, Is.EqualTo(baseline + 1));
+
+                // Destroy owner first, then invoke LateUpdate while source throws if CueDeltaTime is read.
+                UnityEngine.Object.DestroyImmediate(tempOwner);
+                source.ThrowOnDeltaTime = true;
+                Assert.DoesNotThrow(() => lateUpdate.Invoke(tempRunner, null));
+
+                Assert.That(tempRunner == null, Is.True, "Runner must self-destroy when owner is gone.");
+                Assert.That(PartCueVisualRunner.ActiveRunnerCount, Is.EqualTo(baseline),
+                    "ActiveRunners must not leak stale entries when owner is destroyed before runner.");
+            }
         }
     }
 }
