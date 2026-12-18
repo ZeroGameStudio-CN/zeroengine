@@ -1,0 +1,26 @@
+{
+  "name": "ZeroEngine.GameFeel.Unity.Tests.Editor",
+  "rootNamespace": "ZeroEngine.GameFeel.Unity.Tests",
+  "references": [
+    "ZeroEngine.GameFeel",
+    "ZeroEngine.GameFeel.Unity"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

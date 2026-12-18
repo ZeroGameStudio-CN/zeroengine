@@ -281,6 +281,32 @@ number while stream cadence samples only distinct beats, so a slow shotgun is
 not mistaken for a rapid-fire weapon. A successful continuous pulse supplies a
 new beat; group/session ownership remains unchanged.
 
+## Multi-layer camera shake (0.15.0)
+
+`CameraShakeMixer` (`ZeroEngine.GameFeel`, pure System) provides an allocation-free,
+engine-agnostic multi-layer camera-shake synthesizer with fixed layer pools
+(`Impact`, `Action`, `Presentation`), smooth `DominanceWeight` + `SoftCompress`
+mixing, same-group `FeedbackKey` deduplication and `Fallback` → `Normal`
+in-place promotion, directional primary-kick onset with anti-cancellation,
+deterministic seeded micro-tremor, hit-stop pacing, and pause freeze/resume
+ramping.
+
+- **Viewport-normalized amplitudes**: `CameraShakeSpec.Amplitude` is expressed
+  as a fraction of camera viewport height so the same spec scales consistently
+  across perspective FOV/distance and orthographic camera sizes.
+- **No cross-layer starvation**: `Action` (`Replace` / `Additive`) never steals
+  `Impact` slots or blocks same-frame hits regardless of submission order;
+  multi-target hits sharing a `FeedbackKey` avoid amplitude explosion while
+  adding bounded micro-tremor richness.
+- **Multiplayer cues**: `CameraShakeCue` (`Version = 1`) carries transport-friendly
+  `Action` (`Play` / `Stop` / `Upgrade`), `ResourceKey`, `EventId`, `Seed`,
+  `Layer`, `Role` (authoritative `Normal` / `Fallback` / `Owned`),
+  `IntensityScale`, world position (`CameraShakeCueFlags.Positional` separates
+  world origin from global shakes), world direction (projected by consumer onto
+  camera plane), `FeedbackKey`, and `CameraShakeCueFlags` with zero networking
+  or Unity types. Clients feed the deterministic `Seed` and local accessibility
+  multiplier into their own `CameraShakeMixer`.
+
 ## Unity impact playback
 
 Reference `ZeroEngine.GameFeel.Unity` to play the same response through Unity renderers and cameras. `ImpactEnvelopes` exposes normalized direction, color, screen-shake, peak-hold solid flash (`SolidFlashWeight`), smooth `tanh` soft-saturation (`SoftCompress` / `SoftCompressVector`) and active-envelope dominance (`DominanceWeight`) curves from `ZeroEngine.GameFeel`; these accept the caller's measured impact progress and do not fix the game's clock, damage rules or palette.
@@ -291,4 +317,4 @@ Use `SolidHitFlashChannel` (`ZeroEngine.GameFeel.Unity`) to drive dedicated soli
 
 Use `ImpactTransformOffset` for temporary motion of an actor's visual child. Evaluate `DirectionalRecoil`, scale the observed impact direction, and release the offset when the visual binding ends. It leaves the pose of a rebound or reparented view with its new owner. `RendererFlashPulse` takes the color property IDs a material supports. Call `Begin`, include the active renderers, track the returned generation through `Sample` and release with `Clear`. The pulse restores the prior colors of its channels and leaves unrelated properties in the current property block.
 
-Add `CameraImpactShake` to an output camera and call `Play` with the camera-plane direction, world amplitude and duration. It temporarily offsets the rendered camera pose and restores it after rendering, compatible with a camera driven by Cinemachine or another rig. The game applies accessibility settings and chooses which resolved impact warrants a camera pulse.
+Add `CameraShakeHost` to an output `Camera` to drive `CameraShakeMixer` through render-context pose borrowing (`RenderPipelineManager.beginContextRendering` / `endContextRendering` on SRP/URP, or `Camera.onPreCull` / `onPostRender` on Built-in RP). It requires no Cinemachine dependency, preserves `CleanPosition` / `CleanRotation` for gameplay queries, supports optional `ReferenceDistanceProvider`, `WorldOffsetClampProvider` (for room/confiner edge clamping), `IsPausedProvider`, and `IsHitStopActiveProvider`, caches baked `AnimationCurve` decay LUTs via `BakeDecayCurve`, and handles nested render passes safely. `CameraImpactShake` is deprecated (`[Obsolete]`) and forwards its legacy API to `CameraShakeHost`.
