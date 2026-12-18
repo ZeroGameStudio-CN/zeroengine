@@ -575,11 +575,11 @@ namespace ZeroEngine.Render.Tests.Editor
 
             var lim = ps.limitVelocityOverLifetime;
             lim.enabled = true;
-            lim.limit = 5f;
+            lim.limit = new ParticleSystem.MinMaxCurve(2f, 5f);
 
             var noise = ps.noise;
             noise.enabled = true;
-            noise.strength = 0.5f;
+            noise.strength = new ParticleSystem.MinMaxCurve(0.3f, 0.7f);
             noise.frequency = 1.0f;
 
             var trails = ps.trails;
@@ -596,11 +596,82 @@ namespace ZeroEngine.Render.Tests.Editor
             var hostPs = SharedParticleBurstPool.GetHostChildSystemForTests(prefab, 0, 0);
             Assert.That(hostPs, Is.Not.Null);
             Assert.That(hostPs.main.loop, Is.True);
-            Assert.That(hostPs.limitVelocityOverLifetime.limitMultiplier, Is.EqualTo(10f).Within(0.01f));
-            Assert.That(hostPs.noise.strengthMultiplier, Is.EqualTo(1.0f).Within(0.01f));
+            Assert.That(hostPs.limitVelocityOverLifetime.limit.constantMin, Is.EqualTo(4f).Within(0.01f));
+            Assert.That(hostPs.limitVelocityOverLifetime.limit.constantMax, Is.EqualTo(10f).Within(0.01f));
+            Assert.That(hostPs.noise.strength.constantMin, Is.EqualTo(0.6f).Within(0.01f));
+            Assert.That(hostPs.noise.strength.constantMax, Is.EqualTo(1.4f).Within(0.01f));
             Assert.That(hostPs.noise.frequency, Is.EqualTo(0.5f).Within(0.01f));
             Assert.That(hostPs.trails.worldSpace, Is.True);
             Assert.That(hostPs.trails.minVertexDistance, Is.EqualTo(0.2f).Within(0.005f));
+        }
+
+        [Test]
+        public void LocalScalingChild_ShapeScalingAndZeroScale_CompensateOrRejectAccurately()
+        {
+            // Non-root ScalingMode.Local child ignores root/bucket scale for simulation modules.
+            var root = CreateBurstPrefab("ScaledParent", burstCount: 1);
+            root.transform.localScale = Vector3.one * 3f;
+            var childGo = CreateBurstPrefab("LocalScaledChild", burstCount: 2);
+            childGo.transform.SetParent(root.transform, false);
+            childGo.transform.localScale = Vector3.one * 2f;
+            var childPs = childGo.GetComponent<ParticleSystem>();
+            var cMain = childPs.main;
+            cMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            cMain.scalingMode = ParticleSystemScalingMode.Local;
+            var cNoise = childPs.noise;
+            cNoise.enabled = true;
+            cNoise.strength = new ParticleSystem.MinMaxCurve(0.3f, 0.7f);
+            cNoise.frequency = 1.0f;
+
+            Assert.That(SharedParticleBurstPool.IsEligible(root, null, out var localReason), Is.True, localReason);
+            Assert.That(SharedParticleBurstPool.TryEmit(root, 0, Vector3.zero, Quaternion.identity, Vector3.one * 0.75f), Is.True);
+            var localHostChild = SharedParticleBurstPool.GetHostChildSystemForTests(root, 0, 1, scaleMultiplier: 0.75f);
+            Assert.That(localHostChild, Is.Not.Null);
+            Assert.That(localHostChild.noise.strength.constantMin, Is.EqualTo(0.6f).Within(0.01f));
+            Assert.That(localHostChild.noise.strength.constantMax, Is.EqualTo(1.4f).Within(0.01f));
+            Assert.That(localHostChild.noise.frequency, Is.EqualTo(0.5f).Within(0.01f));
+
+            // ScalingMode.Shape leaves simulation modules unscaled.
+            var shapePrefab = CreateBurstPrefab("ShapeScaledSim", burstCount: 2);
+            shapePrefab.transform.localScale = Vector3.one * 2f;
+            var shapePs = shapePrefab.GetComponent<ParticleSystem>();
+            var sMain = shapePs.main;
+            sMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            sMain.scalingMode = ParticleSystemScalingMode.Shape;
+            var sNoise = shapePs.noise;
+            sNoise.enabled = true;
+            sNoise.strength = new ParticleSystem.MinMaxCurve(0.3f, 0.7f);
+            sNoise.frequency = 1.0f;
+
+            Assert.That(SharedParticleBurstPool.IsEligible(shapePrefab, null, out var shapeReason), Is.True, shapeReason);
+            Assert.That(SharedParticleBurstPool.TryEmit(shapePrefab, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            var shapeHost = SharedParticleBurstPool.GetHostChildSystemForTests(shapePrefab, 0, 0);
+            Assert.That(shapeHost.noise.strength.constantMin, Is.EqualTo(0.3f).Within(0.01f));
+            Assert.That(shapeHost.noise.strength.constantMax, Is.EqualTo(0.7f).Within(0.01f));
+            Assert.That(shapeHost.noise.frequency, Is.EqualTo(1.0f).Within(0.01f));
+
+            // Zero scale rejects world conversion cleanly instead of dividing by zero.
+            var zeroPrefab = CreateBurstPrefab("ZeroScaledSim", burstCount: 2);
+            zeroPrefab.transform.localScale = Vector3.zero;
+            var zeroPs = zeroPrefab.GetComponent<ParticleSystem>();
+            var zMain = zeroPs.main;
+            zMain.simulationSpace = ParticleSystemSimulationSpace.Local;
+            zMain.scalingMode = ParticleSystemScalingMode.Local;
+            var zNoise = zeroPs.noise;
+            zNoise.enabled = true;
+            Assert.That(SharedParticleBurstPool.IsEligible(zeroPrefab, null, out var zeroReason), Is.False);
+            Assert.That(zeroReason, Is.EqualTo("zero_scale_for_world_conversion"));
+
+            // Frozen group timeScale keeps newly created host paused on EmitOnce.
+            var frozenPrefab = CreateBurstPrefab("FrozenGroupBurst", burstCount: 2);
+            SharedParticleBurstPool.SetGroupTimeScale(7, 0f);
+            Assert.That(SharedParticleBurstPool.TryEmit(frozenPrefab, 7, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            var frozenHost = SharedParticleBurstPool.GetHostChildSystemForTests(frozenPrefab, 7, 0);
+            Assert.That(frozenHost, Is.Not.Null);
+            Assert.That(frozenHost.isPlaying, Is.False);
+            Assert.That(frozenHost.isPaused, Is.True);
+            SharedParticleBurstPool.SetGroupTimeScale(7, 1f);
+            Assert.That(frozenHost.isPlaying, Is.True);
         }
 
         [Test]

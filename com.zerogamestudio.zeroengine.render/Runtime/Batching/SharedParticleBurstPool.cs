@@ -344,7 +344,7 @@ namespace ZeroEngine.Render
                         float firstDelay = child.StartDelay + burst.Time;
                         if (firstDelay <= 0f)
                         {
-                            EmitOnce(ps, child, plan.RequiresFixedHostRotation, worldPosition, worldRotation, bucketScale, burst.MinCount, burst.MaxCount, burst.Probability);
+                            EmitOnce(ps, child, plan.RequiresFixedHostRotation, host.Paused, worldPosition, worldRotation, bucketScale, burst.MinCount, burst.MaxCount, burst.Probability);
                             if (burst.CycleCount > 1 && burst.RepeatInterval > 0f)
                             {
                                 int remainingCycles = burst.CycleCount - 1;
@@ -553,7 +553,7 @@ namespace ZeroEngine.Render
 
                 while (item.RemainingDelay <= 0f && item.RemainingCycles > 0)
                 {
-                    EmitOnce(ps, childPlan, host.Plan.RequiresFixedHostRotation, item.WorldPosition, item.WorldRotation, item.ScaleMultiplier,
+                    EmitOnce(ps, childPlan, host.Plan.RequiresFixedHostRotation, host.Paused, item.WorldPosition, item.WorldRotation, item.ScaleMultiplier,
                         item.MinCount, item.MaxCount, item.Probability);
                     int released = Math.Min(item.ReservedParticles, (int)item.MaxCount);
                     item.ReservedParticles -= released;
@@ -677,6 +677,7 @@ namespace ZeroEngine.Render
             ParticleSystem ps,
             ChildSystemPlan child,
             bool requiresFixedHostRotation,
+            bool hostPaused,
             Vector3 rootPos,
             Quaternion rootRot,
             float uniformScale,
@@ -729,8 +730,33 @@ namespace ZeroEngine.Render
                 ps.Emit(emitCount);
             }
 
-            if (!ps.isPlaying && !ps.isPaused)
+            if (hostPaused)
+            {
+                if (!ps.isPaused)
+                    ps.Pause(false);
+            }
+            else if (!ps.isPlaying && !ps.isPaused)
+            {
                 ps.Play(false);
+            }
+        }
+
+        private static ParticleSystem.MinMaxCurve ScaleMinMaxCurve(ParticleSystem.MinMaxCurve curve, float scale)
+        {
+            switch (curve.mode)
+            {
+                case ParticleSystemCurveMode.Constant:
+                    curve.constant *= scale;
+                    break;
+                case ParticleSystemCurveMode.TwoConstants:
+                    curve.constantMin *= scale;
+                    curve.constantMax *= scale;
+                    break;
+                default:
+                    curve.curveMultiplier *= scale;
+                    break;
+            }
+            return curve;
         }
 
         private static void EnsureRoot()
@@ -857,21 +883,25 @@ namespace ZeroEngine.Render
                 var emission = ps.emission;
                 emission.enabled = false;
 
-                float localSimWorldScale = childPlan.BaselineScaleFromRoot.x * bucketScale;
-                if (childPlan.ScaleLocalSimModulesToWorld && Mathf.Abs(localSimWorldScale - 1f) > UniformScaleEpsilon)
+                float localSimWorldScale = childPlan.ScalingMode == ParticleSystemScalingMode.Shape
+                    ? 1f
+                    : ps.transform.localScale.x;
+                bool needsSimScaleComp = localSimWorldScale > UniformScaleEpsilon &&
+                                         Mathf.Abs(localSimWorldScale - 1f) > UniformScaleEpsilon;
+                if (childPlan.ScaleLocalSimModulesToWorld && needsSimScaleComp)
                 {
                     var lim = ps.limitVelocityOverLifetime;
                     if (lim.enabled)
                     {
                         if (lim.separateAxes)
                         {
-                            lim.limitXMultiplier *= localSimWorldScale;
-                            lim.limitYMultiplier *= localSimWorldScale;
-                            lim.limitZMultiplier *= localSimWorldScale;
+                            lim.limitX = ScaleMinMaxCurve(lim.limitX, localSimWorldScale);
+                            lim.limitY = ScaleMinMaxCurve(lim.limitY, localSimWorldScale);
+                            lim.limitZ = ScaleMinMaxCurve(lim.limitZ, localSimWorldScale);
                         }
                         else
                         {
-                            lim.limitMultiplier *= localSimWorldScale;
+                            lim.limit = ScaleMinMaxCurve(lim.limit, localSimWorldScale);
                         }
                     }
 
@@ -880,13 +910,13 @@ namespace ZeroEngine.Render
                     {
                         if (noise.separateAxes)
                         {
-                            noise.strengthXMultiplier *= localSimWorldScale;
-                            noise.strengthYMultiplier *= localSimWorldScale;
-                            noise.strengthZMultiplier *= localSimWorldScale;
+                            noise.strengthX = ScaleMinMaxCurve(noise.strengthX, localSimWorldScale);
+                            noise.strengthY = ScaleMinMaxCurve(noise.strengthY, localSimWorldScale);
+                            noise.strengthZ = ScaleMinMaxCurve(noise.strengthZ, localSimWorldScale);
                         }
                         else
                         {
-                            noise.strengthMultiplier *= localSimWorldScale;
+                            noise.strength = ScaleMinMaxCurve(noise.strength, localSimWorldScale);
                         }
                         noise.frequency /= localSimWorldScale;
                     }
@@ -911,7 +941,7 @@ namespace ZeroEngine.Render
                 {
                     var trails = ps.trails;
                     trails.worldSpace = true;
-                    if (Mathf.Abs(localSimWorldScale - 1f) > UniformScaleEpsilon)
+                    if (needsSimScaleComp)
                         trails.minVertexDistance *= localSimWorldScale;
                 }
 
@@ -1238,12 +1268,25 @@ namespace ZeroEngine.Render
                 if (baselineScale.x < 0f || baselineScale.y < 0f || baselineScale.z < 0f)
                     return PrefabPlan.Rejected("negative_prefab_scale");
 
+                bool isRoot = ps.transform == rootTransform;
                 bool scaleLocalSimModules = main.simulationSpace == ParticleSystemSimulationSpace.Local &&
+                                            main.scalingMode != ParticleSystemScalingMode.Shape &&
                                             (lim.enabled || ps.noise.enabled);
-                if (scaleLocalSimModules || forceTrailsWorldSpace)
+                bool needsUniformSimScale = scaleLocalSimModules ||
+                                            (forceTrailsWorldSpace && main.scalingMode != ParticleSystemScalingMode.Shape);
+                if (needsUniformSimScale)
                 {
-                    if (Mathf.Abs(baselineScale.x - baselineScale.y) > UniformScaleEpsilon ||
-                        Mathf.Abs(baselineScale.x - baselineScale.z) > UniformScaleEpsilon)
+                    Vector3 effectiveSimScale = (!isRoot && main.scalingMode == ParticleSystemScalingMode.Local)
+                        ? ps.transform.localScale
+                        : baselineScale;
+                    if (effectiveSimScale.x <= UniformScaleEpsilon ||
+                        effectiveSimScale.y <= UniformScaleEpsilon ||
+                        effectiveSimScale.z <= UniformScaleEpsilon)
+                    {
+                        return PrefabPlan.Rejected("zero_scale_for_world_conversion");
+                    }
+                    if (Mathf.Abs(effectiveSimScale.x - effectiveSimScale.y) > UniformScaleEpsilon ||
+                        Mathf.Abs(effectiveSimScale.x - effectiveSimScale.z) > UniformScaleEpsilon)
                     {
                         return PrefabPlan.Rejected("non_uniform_scale_for_world_conversion");
                     }
