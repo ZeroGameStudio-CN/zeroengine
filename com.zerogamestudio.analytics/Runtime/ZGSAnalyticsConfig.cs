@@ -9,8 +9,17 @@ namespace ZGS.Analytics
         [Tooltip("Enable automated analytics")]
         public bool EnableAnalytics = true;
         
-        [Tooltip("Application/Game Identifier for multi-game analytics")]
+        [Tooltip("Application/Game Identifier for multi-game analytics (canonical ASCII e.g. POB, LLS)")]
         public string appId = "";
+
+        [Tooltip("Distribution channel: steam, epic, appstore, googleplay, taptap, nintendo, psn, xbox, direct, editor, other (empty auto-detects)")]
+        public string storeChannel = "";
+
+        [Tooltip("Batch flush interval in seconds (default 10s)")]
+        public float batchFlushIntervalSeconds = 10f;
+
+        [Tooltip("Explicit lossy fallback for restricted consoles without an approved cache adapter (unsent events lost on kill)")]
+        public bool useMemoryOnlyEventStore = false;
 
         [Tooltip("Enable debug logging in Editor")]
         public bool debugMode = true;

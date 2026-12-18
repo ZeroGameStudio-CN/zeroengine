@@ -44,9 +44,15 @@ namespace ZGS.Analytics
         
         #region OS Properties
         
-        /// <summary>平台 (WindowsPlayer/OSXPlayer/LinuxPlayer等)</summary>
+        /// <summary>平台 (WindowsPlayer/OSXPlayer/LinuxPlayer/IPhonePlayer/Android/Switch/PS5/GameCoreXboxSeries 等)</summary>
         public static string Platform => Application.platform.ToString();
-        
+
+        /// <summary>规范 v2 平台家族 (pc/ios/android/switch/ps/xbox/web/other)</summary>
+        public static string PlatformFamily => MapPlatformFamily(Application.platform);
+
+        /// <summary>默认分发渠道 (可由 ZGSAnalyticsConfig.storeChannel 覆盖)</summary>
+        public static string DefaultStoreChannel => MapDefaultStoreChannel(Application.platform);
+
         /// <summary>完整操作系统版本</summary>
         public static string Os => SystemInfo.operatingSystem;
         
@@ -75,8 +81,18 @@ namespace ZGS.Analytics
         /// <summary>画质等级</summary>
         public static int QualityLevel => QualitySettings.GetQualityLevel();
         
-        /// <summary>画质名称</summary>
-        public static string QualityName => QualitySettings.names[QualitySettings.GetQualityLevel()];
+        /// <summary>画质名称（防止无画质配置或 headless 构建数组越界）</summary>
+        public static string QualityName
+        {
+            get
+            {
+                string[] names = QualitySettings.names;
+                int level = QualitySettings.GetQualityLevel();
+                if (names == null || level < 0 || level >= names.Length)
+                    return string.Empty;
+                return names[level] ?? string.Empty;
+            }
+        }
         
         #endregion
         
@@ -130,19 +146,171 @@ namespace ZGS.Analytics
         #region Helpers
         
         private static string _hashedDeviceId;
-        
+        private static volatile DeviceStaticSnapshot _cachedSnapshot;
+
+        internal sealed class DeviceStaticSnapshot
+        {
+            public string AppVersion { get; }
+            public string Platform { get; }
+            public string PlatformFamily { get; }
+            public string DefaultStoreChannel { get; }
+            public string Country { get; }
+            public string DeviceModel { get; }
+            public string BuildGuid { get; }
+            public bool IsEditor { get; }
+
+            public DeviceStaticSnapshot(
+                string appVersion,
+                string platform,
+                string platformFamily,
+                string defaultStoreChannel,
+                string country,
+                string deviceModel,
+                string buildGuid,
+                bool isEditor)
+            {
+                AppVersion = appVersion ?? "0.0.0";
+                Platform = platform ?? "Unknown";
+                PlatformFamily = platformFamily ?? "other";
+                DefaultStoreChannel = defaultStoreChannel ?? "other";
+                Country = country ?? string.Empty;
+                DeviceModel = deviceModel ?? string.Empty;
+                BuildGuid = buildGuid ?? string.Empty;
+                IsEditor = isEditor;
+            }
+        }
+
+        /// <summary>
+        /// Captures Unity main-thread static device/app properties into an immutable snapshot
+        /// so background-thread callers can safely serialize v2 envelopes without calling Unity APIs.
+        /// </summary>
+        internal static DeviceStaticSnapshot CaptureMainThreadSnapshot()
+        {
+            try
+            {
+                var snap = new DeviceStaticSnapshot(
+                    appVersion: Application.version,
+                    platform: Application.platform.ToString(),
+                    platformFamily: MapPlatformFamily(Application.platform),
+                    defaultStoreChannel: MapDefaultStoreChannel(Application.platform),
+                    country: GetCountryCode(),
+                    deviceModel: SystemInfo.deviceModel,
+                    buildGuid: Application.buildGUID,
+                    isEditor: Application.isEditor);
+                _cachedSnapshot = snap;
+                return snap;
+            }
+            catch
+            {
+                return _cachedSnapshot ?? new DeviceStaticSnapshot(
+                    "0.0.0", "Unknown", "other", "other", GetCountryCode(), string.Empty, string.Empty, false);
+            }
+        }
+
+        internal static DeviceStaticSnapshot GetCachedOrCaptureSnapshot()
+        {
+            DeviceStaticSnapshot snap = _cachedSnapshot;
+            if (snap != null) return snap;
+            if (CoroutineRunner.IsMainThread())
+                return CaptureMainThreadSnapshot();
+            return new DeviceStaticSnapshot(
+                "0.0.0", "Unknown", "other", "other", GetCountryCode(), string.Empty, string.Empty, false);
+        }
+
+        /// <summary>
+        /// 可插拔匿名设备 ID 提供者（用于 iOS 隐私规范或主机平台合规覆写；返回 null/空时回退默认哈希）。
+        /// </summary>
+        public static System.Func<string> DeviceIdProvider { get; set; }
+
         private static string GetHashedDeviceId()
         {
+            if (DeviceIdProvider != null)
+            {
+                try
+                {
+                    string custom = DeviceIdProvider();
+                    if (!string.IsNullOrWhiteSpace(custom))
+                        return custom.Trim();
+                }
+                catch { }
+            }
+
             if (!string.IsNullOrEmpty(_hashedDeviceId)) return _hashedDeviceId;
-            
-            string raw = SystemInfo.deviceUniqueIdentifier;
+
+            string raw = SystemInfo.deviceUniqueIdentifier ?? string.Empty;
             using (var sha256 = System.Security.Cryptography.SHA256.Create())
             {
                 byte[] bytes = System.Text.Encoding.UTF8.GetBytes(raw);
                 byte[] hash = sha256.ComputeHash(bytes);
-                _hashedDeviceId = System.BitConverter.ToString(hash).Replace("-", "").Substring(0, 16).ToLower();
+                _hashedDeviceId = System.BitConverter.ToString(hash).Replace("-", "").Substring(0, 16).ToLowerInvariant();
             }
             return _hashedDeviceId;
+        }
+
+        internal static string MapPlatformFamily(RuntimePlatform platform)
+        {
+            switch (platform)
+            {
+                case RuntimePlatform.WindowsPlayer:
+                case RuntimePlatform.WindowsEditor:
+                case RuntimePlatform.WindowsServer:
+                case RuntimePlatform.OSXPlayer:
+                case RuntimePlatform.OSXEditor:
+                case RuntimePlatform.OSXServer:
+                case RuntimePlatform.LinuxPlayer:
+                case RuntimePlatform.LinuxEditor:
+                case RuntimePlatform.LinuxServer:
+                    return "pc";
+                case RuntimePlatform.IPhonePlayer:
+                case RuntimePlatform.tvOS:
+                case RuntimePlatform.VisionOS:
+                    return "ios";
+                case RuntimePlatform.Android:
+                    return "android";
+                case RuntimePlatform.Switch:
+                    return "switch";
+                case RuntimePlatform.PS4:
+                case RuntimePlatform.PS5:
+                    return "ps";
+                case RuntimePlatform.XboxOne:
+                case RuntimePlatform.GameCoreXboxOne:
+                case RuntimePlatform.GameCoreXboxSeries:
+                    return "xbox";
+                case RuntimePlatform.WebGLPlayer:
+                    return "web";
+                default:
+                    return "other";
+            }
+        }
+
+        internal static string MapDefaultStoreChannel(RuntimePlatform platform)
+        {
+            if (Application.isEditor)
+                return "editor";
+            switch (platform)
+            {
+                case RuntimePlatform.IPhonePlayer:
+                case RuntimePlatform.tvOS:
+                case RuntimePlatform.VisionOS:
+                    return "appstore";
+                case RuntimePlatform.Android:
+                    return "googleplay";
+                case RuntimePlatform.Switch:
+                    return "nintendo";
+                case RuntimePlatform.PS4:
+                case RuntimePlatform.PS5:
+                    return "psn";
+                case RuntimePlatform.XboxOne:
+                case RuntimePlatform.GameCoreXboxOne:
+                case RuntimePlatform.GameCoreXboxSeries:
+                    return "xbox";
+                case RuntimePlatform.WindowsPlayer:
+                case RuntimePlatform.OSXPlayer:
+                case RuntimePlatform.LinuxPlayer:
+                    return "direct";
+                default:
+                    return "other";
+            }
         }
         
         /// <summary>

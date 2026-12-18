@@ -40,7 +40,10 @@ namespace ZGS.Analytics
         private void OnFocusChanged(bool hasFocus)
         {
             if (!hasFocus)
+            {
+                _serverProvider?.FlushPersistence();
                 _serverProvider?.Flush();
+            }
         }
     }
 }

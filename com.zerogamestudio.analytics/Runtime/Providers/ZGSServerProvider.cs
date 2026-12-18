@@ -1,59 +1,123 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Text;
 using UnityEngine;
 
 namespace ZGS.Analytics
 {
     /// <summary>
-    /// ZGS Server Provider - 工业级事件上报
-    /// 自动附加设备/会话信息到所有事件
+    /// ZGS Server Provider (SDK 3.0 / Canonical Events v2).
+    /// Persists events via a pluggable <see cref="IAnalyticsEventStore"/> (defaulting
+    /// to single-writer CRC-checked <see cref="FileEventQueueStore"/> under
+    /// <c>Application.persistentDataPath</c>, zero PlayerPrefs) and delivers gzipped
+    /// batches to <c>POST /events/v2/batch</c> with <c>X-Analytics-Secret</c> header.
     /// </summary>
-    public class ZGSServerProvider : IAnalyticsEnqueueProvider, IAnalyticsFlushProvider
+    public sealed class ZGSServerProvider : IAnalyticsEnqueueProvider, IAnalyticsFlushProvider, IDisposable
     {
-        private readonly string _serverUrl;
-        private readonly string _secret;
-        private readonly string _appId;
-        private readonly OfflineQueue _queue;
-        private readonly OfflineQueue _diagnosticQueue;
+        private static readonly HashSet<string> ValidStoreChannels = new(StringComparer.Ordinal)
+        {
+            "steam", "epic", "appstore", "googleplay", "taptap",
+            "nintendo", "psn", "xbox", "direct", "editor", "other"
+        };
 
-        /// <summary>
-        /// 创建 ZGS 服务端 Provider
-        /// </summary>
-        /// <param name="serverUrl">服务器地址</param>
-        /// <param name="secret">密钥</param>
-        /// <param name="appId">应用/游戏标识 (如 POB, LLS)</param>
-        public ZGSServerProvider(string serverUrl, string secret, string appId = "default")
-            : this(serverUrl, secret, appId, new OfflineQueue(),
-                new OfflineQueue(32, "zgs_analytics_diagnostics_v1." + appId))
+        private readonly string _canonicalAppId;
+        private readonly string _storeChannel;
+        private readonly IAnalyticsEventStore _eventStore;
+        private readonly IAnalyticsEventStore _diagnosticStore;
+        private readonly BatchEventTransport _eventTransport;
+        private readonly BatchEventTransport _diagnosticTransport;
+        private readonly bool _ownsStores;
+        private volatile bool _disposed;
+
+        public ZGSServerProvider(
+            string serverUrl,
+            string secret,
+            string appId = "DEFAULT",
+            string storeChannel = null,
+            bool? useMemoryOnlyStore = null)
+            : this(
+                serverUrl,
+                secret,
+                appId,
+                CreateDefaultStore(appId, "events_v2", FileEventQueueStore.DefaultMaxEvents, FileEventQueueStore.DefaultMaxBytes, useMemoryOnlyStore ?? AnalyticsConfig.UseMemoryOnlyEventStore),
+                CreateDefaultStore(appId, "diagnostics_v2", 64, 1024 * 1024, useMemoryOnlyStore ?? AnalyticsConfig.UseMemoryOnlyEventStore),
+                storeChannel: storeChannel,
+                ownsStores: true)
         {
         }
 
-        internal ZGSServerProvider(string serverUrl, string secret, string appId, OfflineQueue queue, OfflineQueue diagnosticQueue = null)
+        internal ZGSServerProvider(
+            string serverUrl,
+            string secret,
+            string appId,
+            IAnalyticsEventStore eventStore,
+            IAnalyticsEventStore diagnosticStore = null,
+            IEventBatchHttpClient httpClient = null,
+            string storeChannel = null,
+            bool ownsStores = false)
         {
-            _serverUrl = serverUrl.TrimEnd('/') + "/events";
-            _secret = secret;
-            _appId = appId;
-            _queue = queue ?? throw new ArgumentNullException(nameof(queue));
-            _diagnosticQueue = diagnosticQueue ?? queue;
+            if (string.IsNullOrWhiteSpace(serverUrl))
+                throw new ArgumentException("serverUrl is required", nameof(serverUrl));
+            if (!AnalyticsEventOptions.TryNormalizeCanonicalAppId(appId, out _canonicalAppId))
+                throw new ArgumentException($"Invalid canonical v2 app_id: '{appId}'", nameof(appId));
+
+            _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
+            _diagnosticStore = diagnosticStore ?? eventStore;
+            _ownsStores = ownsStores;
+            if (CoroutineRunner.IsMainThread())
+            {
+                CoroutineRunner.RegisterMainThread();
+                DeviceInfo.CaptureMainThreadSnapshot();
+            }
+            _storeChannel = ResolveStoreChannel(storeChannel);
+
+            _eventTransport = new BatchEventTransport(
+                serverUrl,
+                secret,
+                _canonicalAppId,
+                _eventStore,
+                httpClient: httpClient);
+            _diagnosticTransport = ReferenceEquals(_eventStore, _diagnosticStore)
+                ? _eventTransport
+                : new BatchEventTransport(
+                    serverUrl,
+                    secret,
+                    _canonicalAppId,
+                    _diagnosticStore,
+                    httpClient: httpClient,
+                    maxBatchItems: 10);
         }
+
+        internal string CanonicalAppId => _canonicalAppId;
+        internal BatchEventTransport EventTransport => _eventTransport;
+        internal BatchEventTransport DiagnosticTransport => _diagnosticTransport;
 
         public void Initialize(string userId)
         {
-            // 初始化会话信息
+            if (_disposed) return;
+            if (CoroutineRunner.IsMainThread())
+            {
+                CoroutineRunner.RegisterMainThread();
+                DeviceInfo.CaptureMainThreadSnapshot();
+            }
             SessionInfo.Initialize();
-            
-            // 发送 session_start (包含完整设备信息)
+
             var props = DeviceInfo.ToDictionary();
             foreach (var kv in SessionInfo.ToDictionary())
                 props[kv.Key] = kv.Value;
-            
+
             TryLogEvent(
                 "session_start",
                 props,
                 new AnalyticsEventOptions(durable: true));
-            
-            AnalyticsLog.Log($"[ZGS.Analytics] Initialized: user={SessionInfo.UserId.Substring(0, 8)}..., session #{SessionInfo.SessionNumber}");
+
+            string uidPreview = SessionInfo.UserId.Length >= 8
+                ? SessionInfo.UserId.Substring(0, 8)
+                : SessionInfo.UserId;
+            AnalyticsLog.Log($"[ZGS.Analytics] Initialized v2 ({_canonicalAppId}/{_storeChannel}): user={uidPreview}..., session #{SessionInfo.SessionNumber}");
         }
 
         public void LogEvent(string eventName, Dictionary<string, object> parameters = null)
@@ -66,63 +130,98 @@ namespace ZGS.Analytics
             Dictionary<string, object> parameters,
             AnalyticsEventOptions options)
         {
-            if (string.IsNullOrEmpty(eventName))
+            if (_disposed)
                 return false;
 
-            if (!options.TryFreezeEnvelope(out var frozenOptions))
-            {
-                AnalyticsLog.LogWarning("[ZGS.Analytics] Event rejected because event_id is invalid.");
+            if (!TryNormalizeEventName(eventName, out string normalizedEvent))
                 return false;
+
+            if (!options.TryFreezeV2Envelope(_canonicalAppId, out AnalyticsEventOptions frozen))
+            {
+                AnalyticsLog.LogWarning("[ZGS.Analytics] Event rejected because event_id or app_id is invalid for v2.");
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(SessionInfo.UserId) || string.IsNullOrEmpty(SessionInfo.SessionId))
+            {
+                if (!CoroutineRunner.IsMainThread())
+                {
+                    AnalyticsLog.LogWarning("[ZGS.Analytics] Event rejected on background thread before main-thread Initialize().");
+                    return false;
+                }
+                SessionInfo.Initialize();
             }
 
             var props = parameters != null
                 ? new Dictionary<string, object>(parameters)
                 : new Dictionary<string, object>();
 
-            // Envelope-owned fields cannot be overridden or leaked into props.
+            // Envelope-owned fields never leak into props.
             props.Remove("event_id");
-            props["session_event_sequence"] = frozenOptions.SessionEventSequence;
-            
-            // 基础属性 (每个事件都带)
-            if (!props.ContainsKey("is_editor"))
-                props["is_editor"] = DeviceInfo.IsEditor;
-            if (!props.ContainsKey("app_version"))
-                props["app_version"] = DeviceInfo.AppVersion;
-            if (!props.ContainsKey("platform"))
-                props["platform"] = DeviceInfo.Platform;
-            
-            // 附加身份信息 (如果有)
-            if (eventName != DiagnosticReporter.EventName && IdentityManager.HasAnyIdentity && !props.ContainsKey("identities"))
+            props.Remove("_ingest_meta");
+            props.Remove("secret");
+
+            if (normalizedEvent != DiagnosticReporter.EventName &&
+                IdentityManager.HasAnyIdentity &&
+                !props.ContainsKey("identities"))
             {
                 props["identities"] = IdentityManager.ToList();
             }
-            
-            AnalyticsBootstrap.AddEventProperties(eventName, props);
 
-            var payload = new EventPayload
+            AnalyticsBootstrap.AddEventProperties(normalizedEvent, props);
+
+            // Use immutable main-thread-captured snapshot so background callers never touch UnityEngine C++ getters.
+            DeviceInfo.DeviceStaticSnapshot snap = DeviceInfo.GetCachedOrCaptureSnapshot();
+            string appVersion = ExtractOverrideString(props, "app_version", snap.AppVersion, "0.0.0", 64);
+            string platform = ExtractOverrideString(props, "platform", snap.Platform, "Unknown", 64);
+            string country = ExtractOverrideString(props, "country", snap.Country, string.Empty, 16);
+            string deviceModel = ExtractOverrideString(props, "device_model", snap.DeviceModel, string.Empty, 128);
+            string buildId = snap.BuildGuid ?? string.Empty;
+            if (buildId.Length > 128) buildId = buildId.Substring(0, 128);
+            bool isEditor = snap.IsEditor;
+            if (props.TryGetValue("is_editor", out object isEditorObj) && isEditorObj is bool customEditor)
+                isEditor = customEditor;
+
+            string json;
+            try
             {
-                AppId = _appId,
-                Event = eventName,
-                UserId = SessionInfo.UserId,
-                SessionId = SessionInfo.SessionId,
-                EventId = frozenOptions.EventId,
-                Timestamp = frozenOptions.OccurredAtUnixMs,
-                Props = props
-            };
-            
-            if (eventName == DiagnosticReporter.EventName)
-            {
-                string json = payload.ToJson();
-                // The ordinary Analytics detail API returns at most 16,000 characters.
-                // Bound the entire UTF-8 envelope, including SDK metadata, before persistence.
-                if (Encoding.UTF8.GetByteCount(json) > 15000) return false;
-                return _diagnosticQueue.Enqueue(json, frozenOptions.Durable);
+                json = SerializeV2Event(
+                    eventId: frozen.EventId,
+                    appId: _canonicalAppId,
+                    eventName: normalizedEvent,
+                    userId: SessionInfo.UserId,
+                    sessionId: SessionInfo.SessionId,
+                    ts: frozen.OccurredAtUnixMs,
+                    seq: frozen.SessionEventSequence,
+                    appVersion: appVersion,
+                    platform: platform,
+                    platformFamily: snap.PlatformFamily,
+                    storeChannel: _storeChannel,
+                    isEditor: isEditor,
+                    country: country,
+                    deviceModel: deviceModel,
+                    buildId: buildId,
+                    props: props);
             }
-            return _queue.Enqueue(payload, frozenOptions.Durable);
+            catch (Exception ex)
+            {
+                AnalyticsLog.LogWarning($"[ZGS.Analytics] Failed to serialize v2 event: {ex.Message}");
+                return false;
+            }
+
+            if (normalizedEvent == DiagnosticReporter.EventName)
+            {
+                if (Encoding.UTF8.GetByteCount(json) > 15000)
+                    return false;
+                return _diagnosticStore.Enqueue(frozen.EventId, json, frozen.Durable);
+            }
+
+            return _eventStore.Enqueue(frozen.EventId, json, frozen.Durable);
         }
 
         public void SetUserProperty(string key, object value)
         {
+            if (string.IsNullOrWhiteSpace(key)) return;
             LogEvent("set_user_property", new Dictionary<string, object> { [key] = value });
         }
 
@@ -142,6 +241,7 @@ namespace ZGS.Analytics
 
         public void EndSession(int durationSeconds)
         {
+            if (_disposed) return;
             TryLogEvent(
                 "session_end",
                 new Dictionary<string, object>
@@ -150,156 +250,181 @@ namespace ZGS.Analytics
                     ["session_number"] = SessionInfo.SessionNumber
                 },
                 new AnalyticsEventOptions(durable: true));
-            
+
+            FlushPersistence(500);
             Flush();
         }
 
         public void Flush()
         {
-            _queue.FlushAll(_serverUrl, _secret);
-            if (!ReferenceEquals(_queue, _diagnosticQueue))
-                _diagnosticQueue.FlushAll(_serverUrl, _secret);
+            if (_disposed) return;
+            _eventTransport.TriggerFlush();
+            if (!ReferenceEquals(_eventTransport, _diagnosticTransport))
+                _diagnosticTransport.TriggerFlush();
         }
 
-        #region EventPayload
-        
-        /// <summary>
-        /// 事件负载 - 实现 ISerializableEvent 接口
-        /// </summary>
-        private class EventPayload : ISerializableEvent
+        public void FlushPersistence(int timeoutMs = 500)
         {
-            public string AppId;
-            public string Event;
-            public string UserId;
-            public string SessionId;
-            public string EventId;
-            public long Timestamp;
-            public Dictionary<string, object> Props;
-
-            public string ToJson()
+            int budget = Math.Max(20, timeoutMs);
+            var sw = Stopwatch.StartNew();
+            _eventStore.FlushPersistence(budget);
+            if (!ReferenceEquals(_eventStore, _diagnosticStore))
             {
-                var sb = new StringBuilder(512);
-                sb.Append("{");
-                AppendProperty(sb, "event_id", EventId);
-                sb.Append(",");
-                AppendProperty(sb, "app_id", AppId);
-                sb.Append(",");
-                AppendProperty(sb, "event", Event);
-                sb.Append(",");
-                AppendProperty(sb, "user_id", UserId);
-                sb.Append(",");
-                AppendProperty(sb, "session_id", SessionId);
-                sb.Append(",");
-                sb.AppendFormat("\"ts\":{0},", Timestamp);
-                sb.Append("\"props\":{");
-                
-                bool first = true;
-                foreach (var kv in Props)
-                {
-                    if (kv.Value == null) continue;
-                    if (!first) sb.Append(",");
-                    first = false;
-                    
-                    sb.AppendFormat("\"{0}\":", EscapeJson(kv.Key));
-                    AppendValue(sb, kv.Value);
-                }
-                
-                sb.Append("}}");
-                return sb.ToString();
-            }
-
-            private static void AppendProperty(StringBuilder sb, string key, string value)
-            {
-                sb.AppendFormat("\"{0}\":\"{1}\"", key, EscapeJson(value ?? string.Empty));
-            }
-
-            private static void AppendValue(StringBuilder sb, object value)
-            {
-                if (value == null)
-                {
-                    sb.Append("null");
-                    return;
-                }
-                
-                switch (value)
-                {
-                    case string s:
-                        sb.AppendFormat("\"{0}\"", EscapeJson(s));
-                        break;
-                    case bool b:
-                        sb.Append(b ? "true" : "false");
-                        break;
-                    case float f:
-                        sb.Append(f.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                        break;
-                    case double d:
-                        sb.Append(d.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                        break;
-                    case int i:
-                        sb.Append(i);
-                        break;
-                    case long l:
-                        sb.Append(l);
-                        break;
-                    case System.Collections.IList list:
-                        sb.Append("[");
-                        bool firstItem = true;
-                        foreach (var item in list)
-                        {
-                            if (!firstItem) sb.Append(",");
-                            firstItem = false;
-                            AppendValue(sb, item);
-                        }
-                        sb.Append("]");
-                        break;
-                    case System.Collections.IDictionary dict:
-                        sb.Append("{");
-                        bool firstDict = true;
-                        foreach (System.Collections.DictionaryEntry entry in dict)
-                        {
-                            if (!firstDict) sb.Append(",");
-                            firstDict = false;
-                            sb.AppendFormat("\"{0}\":", EscapeJson(entry.Key?.ToString() ?? string.Empty));
-                            AppendValue(sb, entry.Value);
-                        }
-                        sb.Append("}");
-                        break;
-                    default:
-                        // 其他类型转为字符串并转义
-                        sb.AppendFormat("\"{0}\"", EscapeJson(value.ToString()));
-                        break;
-                }
-            }
-
-            private static string EscapeJson(string s)
-            {
-                if (string.IsNullOrEmpty(s)) return s;
-
-                var sb = new StringBuilder(s.Length + 10);
-                foreach (char c in s)
-                {
-                    switch (c)
-                    {
-                        case '\\': sb.Append("\\\\"); break;
-                        case '"': sb.Append("\\\""); break;
-                        case '\n': sb.Append("\\n"); break;
-                        case '\r': sb.Append("\\r"); break;
-                        case '\t': sb.Append("\\t"); break;
-                        case '\b': sb.Append("\\b"); break;
-                        case '\f': sb.Append("\\f"); break;
-                        default:
-                            // 控制字符转义为 \u00XX
-                            if (c < 32)
-                                sb.AppendFormat("\\u{0:x4}", (int)c);
-                            else
-                                sb.Append(c);
-                            break;
-                    }
-                }
-                return sb.ToString();
+                int remaining = budget - (int)sw.ElapsedMilliseconds;
+                if (remaining > 10)
+                    _diagnosticStore.FlushPersistence(remaining);
             }
         }
-        
-        #endregion
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+
+            // Cancel in-flight HTTP flushes BEFORE flushing & disposing stores so late
+            // HTTP responses can never read or mutate a disposed store.
+            _eventTransport.Dispose();
+            if (!ReferenceEquals(_eventTransport, _diagnosticTransport))
+                _diagnosticTransport.Dispose();
+
+            FlushPersistence(500);
+            if (!_ownsStores) return;
+            _eventStore.Dispose();
+            if (!ReferenceEquals(_eventStore, _diagnosticStore))
+                _diagnosticStore.Dispose();
+        }
+
+        private static IAnalyticsEventStore CreateDefaultStore(
+            string rawAppId,
+            string subdir,
+            int maxEvents,
+            long maxBytes,
+            bool useMemoryOnly)
+        {
+            if (useMemoryOnly)
+                return new MemoryOnlyEventStore(maxEvents, maxBytes);
+
+            string safeApp = AnalyticsEventOptions.TryNormalizeCanonicalAppId(rawAppId, out string canonical)
+                ? canonical
+                : "DEFAULT";
+            string root = Path.Combine(Application.persistentDataPath, "zgs_analytics", subdir, safeApp);
+            return new FileEventQueueStore(root, maxEvents: maxEvents, maxBytes: maxBytes);
+        }
+
+        private static string ResolveStoreChannel(string explicitChannel)
+        {
+            string candidate = !string.IsNullOrWhiteSpace(explicitChannel)
+                ? explicitChannel
+                : AnalyticsConfig.StoreChannel;
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                string lower = candidate.Trim().ToLowerInvariant();
+                if (ValidStoreChannels.Contains(lower))
+                    return lower;
+            }
+            return DeviceInfo.GetCachedOrCaptureSnapshot().DefaultStoreChannel;
+        }
+
+        private static bool TryNormalizeEventName(string rawName, out string normalized)
+        {
+            normalized = null;
+            if (string.IsNullOrWhiteSpace(rawName))
+                return false;
+            string lower = rawName.Trim().ToLowerInvariant();
+            if (lower.Length == 0 || lower.Length > 64)
+                return false;
+            char first = lower[0];
+            if (!((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')))
+                return false;
+            for (int i = 1; i < lower.Length; i++)
+            {
+                char c = lower[i];
+                bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+                if (!ok) return false;
+            }
+            normalized = lower;
+            return true;
+        }
+
+        private static string ExtractOverrideString(
+            Dictionary<string, object> props,
+            string key,
+            string fallback,
+            string defaultNonEmpty,
+            int maxLen)
+        {
+            string value = fallback;
+            if (props.TryGetValue(key, out object obj) && obj is string s && !string.IsNullOrWhiteSpace(s))
+                value = s.Trim();
+            if (string.IsNullOrWhiteSpace(value))
+                value = defaultNonEmpty;
+            if (value.Length > maxLen)
+                value = value.Substring(0, maxLen);
+            return value;
+        }
+
+        private static string SerializeV2Event(
+            string eventId,
+            string appId,
+            string eventName,
+            string userId,
+            string sessionId,
+            long ts,
+            long seq,
+            string appVersion,
+            string platform,
+            string platformFamily,
+            string storeChannel,
+            bool isEditor,
+            string country,
+            string deviceModel,
+            string buildId,
+            Dictionary<string, object> props)
+        {
+            var sb = new StringBuilder(512);
+            sb.Append('{');
+            AnalyticsJsonWriter.AppendProperty(sb, "event_id", eventId);
+            sb.Append(",\"schema_version\":2,");
+            AnalyticsJsonWriter.AppendProperty(sb, "app_id", appId);
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "event", eventName);
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "user_id", userId);
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "session_id", sessionId);
+            sb.Append(",\"ts\":");
+            sb.Append(ts.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"seq\":");
+            sb.Append(Math.Max(0, seq).ToString(CultureInfo.InvariantCulture));
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "app_version", appVersion);
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "platform", platform);
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "platform_family", platformFamily);
+            sb.Append(',');
+            AnalyticsJsonWriter.AppendProperty(sb, "store_channel", storeChannel);
+            sb.Append(",\"is_editor\":");
+            sb.Append(isEditor ? "true" : "false");
+            if (!string.IsNullOrEmpty(country))
+            {
+                sb.Append(',');
+                AnalyticsJsonWriter.AppendProperty(sb, "country", country);
+            }
+            if (!string.IsNullOrEmpty(deviceModel))
+            {
+                sb.Append(',');
+                AnalyticsJsonWriter.AppendProperty(sb, "device_model", deviceModel);
+            }
+            if (!string.IsNullOrEmpty(buildId))
+            {
+                sb.Append(',');
+                AnalyticsJsonWriter.AppendProperty(sb, "build_id", buildId);
+            }
+            sb.Append(",\"props\":");
+            AnalyticsJsonWriter.AppendValue(sb, props);
+            sb.Append('}');
+            return sb.ToString();
+        }
     }
 }

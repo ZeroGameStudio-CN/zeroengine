@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Diagnostics;
 using UnityEngine;
 
 namespace ZGS.Analytics
@@ -8,10 +9,17 @@ namespace ZGS.Analytics
     /// </summary>
     public static class AnalyticsService
     {
+        private static readonly object ProvidersLock = new();
         private static readonly List<IAnalyticsProvider> _providers = new();
-        private static bool _initialized;
+        private static volatile bool _initialized;
 
         internal static bool IsInitialized => _initialized;
+
+        private static IAnalyticsProvider[] SnapshotProviders()
+        {
+            lock (ProvidersLock)
+                return _providers.Count == 0 ? System.Array.Empty<IAnalyticsProvider>() : _providers.ToArray();
+        }
 
         #region Public API
         
@@ -26,9 +34,25 @@ namespace ZGS.Analytics
 
         public static void AddProvider(IAnalyticsProvider provider)
         {
-            if (AnalyticsBootstrap.IsAutomationIsolated) return;
-            if (!_providers.Contains(provider))
+            if (AnalyticsBootstrap.IsAutomationIsolated || provider == null) return;
+            lock (ProvidersLock)
+            {
+                if (_providers.Contains(provider))
+                    return;
+                if (provider is ZGSServerProvider zgsNew)
+                {
+                    for (int i = 0; i < _providers.Count; i++)
+                    {
+                        if (_providers[i] is ZGSServerProvider existing &&
+                            string.Equals(existing.CanonicalAppId, zgsNew.CanonicalAppId, System.StringComparison.Ordinal))
+                        {
+                            AnalyticsLog.LogWarning($"[ZGS.Analytics] Duplicate ZGSServerProvider ignored for app_id '{zgsNew.CanonicalAppId}'.");
+                            return;
+                        }
+                    }
+                }
                 _providers.Add(provider);
+            }
         }
 
         /// <summary>
@@ -37,13 +61,23 @@ namespace ZGS.Analytics
         public static void Initialize()
         {
             if (AnalyticsBootstrap.IsAutomationIsolated) return;
-            if (_initialized) return;
-            _initialized = true;
+            if (CoroutineRunner.IsMainThread())
+            {
+                CoroutineRunner.RegisterMainThread();
+                DeviceInfo.CaptureMainThreadSnapshot();
+            }
+            IAnalyticsProvider[] providers;
+            lock (ProvidersLock)
+            {
+                if (_initialized) return;
+                _initialized = true;
+                providers = _providers.ToArray();
+            }
 
-            foreach (var provider in _providers)
+            foreach (var provider in providers)
                 provider.Initialize(SessionInfo.UserId);
             
-            AnalyticsLog.Log($"[ZGS.Analytics] Initialized with {_providers.Count} provider(s), user={UserId.Substring(0, 8)}...");
+            AnalyticsLog.Log($"[ZGS.Analytics] Initialized with {providers.Length} provider(s), user={UserId.Substring(0, 8)}...");
         }
 
         /// <summary>
@@ -51,11 +85,23 @@ namespace ZGS.Analytics
         /// </summary>
         public static void Shutdown()
         {
-            if (!_initialized) return;
-            _initialized = false;
+            IAnalyticsProvider[] providers;
+            lock (ProvidersLock)
+            {
+                if (!_initialized) return;
+                _initialized = false;
+                providers = _providers.ToArray();
+                _providers.Clear();
+            }
 
             CrashReporter.Shutdown();
-            _providers.Clear();
+            foreach (var provider in providers)
+            {
+                if (provider is System.IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+            }
         }
 
         /// <summary>
@@ -78,7 +124,11 @@ namespace ZGS.Analytics
             Dictionary<string, object> parameters,
             AnalyticsEventOptions options)
         {
-            if (AnalyticsBootstrap.IsAutomationIsolated || string.IsNullOrEmpty(eventName) || _providers.Count == 0)
+            if (AnalyticsBootstrap.IsAutomationIsolated || string.IsNullOrEmpty(eventName))
+                return false;
+
+            IAnalyticsProvider[] providers = SnapshotProviders();
+            if (providers.Length == 0)
                 return false;
 
             if (!options.TryFreezeEnvelope(out var frozenOptions))
@@ -88,7 +138,7 @@ namespace ZGS.Analytics
             }
 
             bool accepted = false;
-            foreach (var provider in _providers)
+            foreach (var provider in providers)
             {
                 try
                 {
@@ -112,7 +162,7 @@ namespace ZGS.Analytics
         /// </summary>
         public static void SetUserProperty(string key, object value)
         {
-            foreach (var provider in _providers)
+            foreach (var provider in SnapshotProviders())
                 provider.SetUserProperty(key, value);
         }
 
@@ -121,7 +171,7 @@ namespace ZGS.Analytics
         /// </summary>
         public static void TrackScreen(string screenName)
         {
-            foreach (var provider in _providers)
+            foreach (var provider in SnapshotProviders())
                 provider.TrackScreen(screenName);
         }
 
@@ -130,7 +180,7 @@ namespace ZGS.Analytics
         /// </summary>
         public static void LogError(string error, string stackTrace)
         {
-            foreach (var provider in _providers)
+            foreach (var provider in SnapshotProviders())
                 provider.LogError(error, stackTrace);
         }
 
@@ -139,10 +189,24 @@ namespace ZGS.Analytics
         /// </summary>
         public static void Flush()
         {
-            foreach (var provider in _providers)
+            foreach (var provider in SnapshotProviders())
             {
                 if (provider is IAnalyticsFlushProvider flushProvider)
                     flushProvider.Flush();
+            }
+        }
+
+        /// <summary>Ensures buffered local event stores flush pending records to disk within one bounded total budget.</summary>
+        public static void FlushPersistence(int timeoutMs = 500)
+        {
+            int budget = System.Math.Max(20, timeoutMs);
+            var sw = Stopwatch.StartNew();
+            foreach (var provider in SnapshotProviders())
+            {
+                int remaining = budget - (int)sw.ElapsedMilliseconds;
+                if (remaining <= 10) break;
+                if (provider is ZGSServerProvider serverProvider)
+                    serverProvider.FlushPersistence(remaining);
             }
         }
 
@@ -274,9 +338,22 @@ namespace ZGS.Analytics
 
         internal static void ResetForTests()
         {
-            _providers.Clear();
-            _initialized = false;
+            IAnalyticsProvider[] providers;
+            lock (ProvidersLock)
+            {
+                providers = _providers.ToArray();
+                _providers.Clear();
+                _initialized = false;
+            }
+            foreach (var provider in providers)
+            {
+                if (provider is System.IDisposable disposable)
+                {
+                    try { disposable.Dispose(); } catch { }
+                }
+            }
             DiagnosticReporter.Reset();
+            CoroutineRunner.ResetMainThreadForTests();
         }
     }
 }

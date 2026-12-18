@@ -77,10 +77,11 @@ namespace ZGS.Analytics.Tests.Editor
         [Test]
         public void Observation_UsesRealQueueAndUniqueEnvelopesWithoutFlushing()
         {
-            var queue = new OfflineQueue(4, "analytics-observations-" + Guid.NewGuid().ToString("N"));
+            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "analytics-observations-" + Guid.NewGuid().ToString("N"));
+            var queue = new FileEventQueueStore(tempDir, maxEvents: 4, minFreeDiskBytes: 0);
             try
             {
-                var provider = new ZGSServerProvider("https://example.invalid", "fixture", "fixture", queue);
+                var provider = new ZGSServerProvider("https://example.invalid", "fixture", "FIXTURE", queue);
                 var milestones = new StartupMilestones("ready");
                 Assert.That(milestones.TryRecord("session", "ready", 2.5f, false, false, provider.TryLogEvent), Is.True);
                 var run = new AnalyticsRunContext("attempt-07", "EA 1.0");
@@ -103,7 +104,8 @@ namespace ZGS.Analytics.Tests.Editor
             }
             finally
             {
-                queue.ClearQueue();
+                queue.Dispose();
+                try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); } catch { }
             }
         }
 

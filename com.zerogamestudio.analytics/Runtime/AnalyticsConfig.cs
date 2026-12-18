@@ -87,6 +87,15 @@ namespace ZGS.Analytics
         /// <summary>应用/游戏标识（用于事件与反馈上传路由）</summary>
         public static string AppId { get; set; }
 
+        /// <summary>分发渠道（空值自动按平台推导）</summary>
+        public static string StoreChannel { get; set; }
+
+        /// <summary>批量上报刷新周期（秒，默认 10s）</summary>
+        public static double BatchFlushIntervalSeconds { get; set; } = 10.0;
+
+        /// <summary>显式有损纯内存模式（仅用于受限主机无持久化缓存适配器时；强杀丢未发事件）</summary>
+        public static bool UseMemoryOnlyEventStore { get; set; }
+
         /// <summary>Opt in only after the receiver supports versioned feedback receipts.</summary>
         public static bool RequireFeedbackReceipt { get; set; }
 

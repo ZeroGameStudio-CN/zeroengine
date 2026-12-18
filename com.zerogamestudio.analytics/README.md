@@ -2,8 +2,10 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 2.7.0
+**版本**: 3.0.0
 **Unity**: 6000.6+
+
+3.0.0 全面升级为规范 Events v2 客户端架构：彻底移除基于 `PlayerPrefs` 的 `OfflineQueue`，改用可插拔 `IAnalyticsEventStore`（默认单写者分段 CRC32 持久化 `FileEventQueueStore` + 显式有损 `MemoryOnlyEventStore`）与 `BatchEventTransport`（gzip 批量发送至 `POST /events/v2/batch`、`X-Analytics-Secret` Header 鉴权、稀疏逐项 ACK、HTML 安全 `401/403` 暂停与 `413` 拆分、遵循 `Retry-After` 下限的 Full Jitter 退避、批量永久隔离与主线程静态设备快照）。保留 `AnalyticsRouteAdapter` 双线路由。
 
 2.7.0 接入 `com.zerogamestudio.zeroengine.player-routing@0.1.0`，支持在 `ZGSAnalyticsConfig` 中配置可选双线入口（`zgsDirectOrigin` / `zgsEdgeOrigin`），保持逻辑 `zgsServerUrl` 与 COS v2 预签名上传地址不变，在事件上报、反馈/v2 预签提交与回执查询路径提供地区初选、60 秒单调冷却与有界单次切线。
 
@@ -74,7 +76,10 @@ Windows 的 `os_version` 是系统 API 报告的数字版本，可能受兼容�
 3. 填写配置：
    - `App ID` - 游戏标识 (如 POB, LLS)
    - `ZGS Server URL` - FastAPI 服务器地址
-   - `ZGS Secret` - 事件上报认证密钥
+   - `ZGS Secret` - 事件上报认证密钥（SDK 3.0 经 `X-Analytics-Secret` Header 发送，对应服务端按游戏密钥）
+   - `Store Channel` - 可选分发渠道（`steam`/`epic`/`appstore`/`googleplay`/`taptap`/`nintendo`/`psn`/`xbox`/`direct`/`editor`/`other`，留空自动推导）
+   - `Batch Flush Interval Seconds` - 批量上报刷新周期（默认 10 秒）
+   - `Use Memory Only Event Store` - 显式有损内存存储开关（仅用于禁止本地缓存写入的主机受限环境，进程退出将丢失未发事件）
    - `ZGS Upload Secret` - 反馈上传认证密钥；为空时兼容使用事件密钥
    - `Debug Mode` - 编辑器日志开关
 
@@ -286,6 +291,11 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v3.0.0
+- Events: 移除 `OfflineQueue`（zero `PlayerPrefs`），新增 `IAnalyticsEventStore`、`FileEventQueueStore`（单写者 CRC32 分段存储、`seq_hwm.txt`、CRC `acked.log`、`.store.lock` 目录独占、原子淘汰与批量隔离）及显式有损 `MemoryOnlyEventStore`。
+- Transport: 新增 `BatchEventTransport` 与 `AnalyticsJsonWriter`，批量 gzip 上报 `POST /events/v2/batch`、`X-Analytics-Secret` Header 鉴权、严格 RFC 8259 响应身份校验、稀疏逐项 ACK、HTML 安全 401/403 暂停与 413 拆分、遵循 `Retry-After` 下限的 Full Jitter 退避。
+- Core/Lifecycle: `DeviceInfo` 新增 `PlatformFamily`、`DefaultStoreChannel`、可插拔 `DeviceIdProvider` 及主线程静态设备快照；`CoroutineRunner` 强化主线程边界并将 `OnApplicationPause` 落盘预算收紧至 250ms；`ZGSServerProvider.Dispose()` 先取消在途发送再释放存储。
 
 ### v2.2.1
 - OfflineQueue: 单条永久拒收持久隔离，不阻塞后续事件；网络、鉴权、限流与服务端失败保持补传。

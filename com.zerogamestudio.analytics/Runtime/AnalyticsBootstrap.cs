@@ -70,6 +70,11 @@ namespace ZGS.Analytics
             // 设置 Debug 模式
             AnalyticsConfig.DebugMode = config.debugMode;
             AnalyticsConfig.AppId = config.appId;
+            AnalyticsConfig.StoreChannel = config.storeChannel;
+            AnalyticsConfig.BatchFlushIntervalSeconds = config.batchFlushIntervalSeconds >= 1f
+                ? config.batchFlushIntervalSeconds
+                : 10.0;
+            AnalyticsConfig.UseMemoryOnlyEventStore = config.useMemoryOnlyEventStore;
 
             // ZGS Server Provider
             if (!string.IsNullOrEmpty(config.zgsServerUrl))
@@ -88,7 +93,12 @@ namespace ZGS.Analytics
                     config.zgsDirectOrigin,
                     config.zgsEdgeOrigin,
                     config.zgsServerUrl);
-                var zgsProvider = new ZGSServerProvider(config.zgsServerUrl, config.zgsSecret, config.appId);
+                var zgsProvider = new ZGSServerProvider(
+                    config.zgsServerUrl,
+                    config.zgsSecret,
+                    config.appId,
+                    storeChannel: config.storeChannel,
+                    useMemoryOnlyStore: config.useMemoryOnlyEventStore);
                 AnalyticsService.AddProvider(zgsProvider);
                 SessionManager.Instance.StartSession(zgsProvider);
             }

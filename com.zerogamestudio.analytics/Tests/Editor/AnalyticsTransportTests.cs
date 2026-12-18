@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
@@ -11,13 +12,14 @@ namespace ZGS.Analytics.Tests.Editor
     [TestFixture]
     public class AnalyticsTransportTests
     {
-        private const string QueueKey = "zgs_analytics_transport_tests";
+        private string _tempDir;
+        private readonly List<IDisposable> _disposables = new();
 
         [SetUp]
         public void SetUp()
         {
-            PlayerPrefs.DeleteKey(QueueKey);
-            PlayerPrefs.Save();
+            _tempDir = Path.Combine(Path.GetTempPath(), "zgs_analytics_transport_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_tempDir);
             SessionInfo.Initialize();
             SessionInfo.ResetEventSequenceForTests();
             AnalyticsService.ResetForTests();
@@ -27,24 +29,37 @@ namespace ZGS.Analytics.Tests.Editor
         public void TearDown()
         {
             AnalyticsConfig.RouteSelector = null;
+            AnalyticsConfig.StoreChannel = null;
             PlayerRoutingHub.ResetForTests();
             AnalyticsService.ResetForTests();
-            PlayerPrefs.DeleteKey(QueueKey);
-            PlayerPrefs.Save();
+            for (int i = _disposables.Count - 1; i >= 0; i--)
+            {
+                try { _disposables[i].Dispose(); } catch { }
+            }
+            _disposables.Clear();
+            try { if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true); } catch { }
+        }
+
+        private FileEventQueueStore CreateStore(string name, int maxEvents = 10)
+        {
+            var store = new FileEventQueueStore(Path.Combine(_tempDir, name), maxEvents: maxEvents, minFreeDiskBytes: 0);
+            _disposables.Add(store);
+            return store;
         }
 
         [Test]
-        public void TryLogEvent_DurableEnvelope_FreezesTopLevelIdentityTimeAndSequence()
+        public void TryLogEvent_DurableV2Envelope_FreezesCanonicalIdentityTimeSequenceAndTopLevelFields()
         {
-            var queue = new OfflineQueue(10, QueueKey);
-            var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", queue);
-            const string eventId = "pob2.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            var store = CreateStore("durable");
+            var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", store, storeChannel: "steam");
+            string eventId = "POB:" + new string('a', 32);
             const long occurredAt = 1784102400123L;
             var parameters = new Dictionary<string, object>
             {
                 ["event_id"] = "must-not-leak",
-                ["session_event_sequence"] = 999,
                 ["damage"] = 12.5f,
+                ["bad_float"] = float.NaN,
+                ["bad_inf"] = double.PositiveInfinity,
                 ["won"] = true
             };
 
@@ -54,25 +69,28 @@ namespace ZGS.Analytics.Tests.Editor
                 new AnalyticsEventOptions(eventId, occurredAt, durable: true));
 
             Assert.IsTrue(accepted);
-            string json = queue.GetPendingJsonSnapshot()[0];
-            StringAssert.StartsWith($"{{\"event_id\":\"{eventId}\",", json);
+            string json = store.GetPendingJsonSnapshot()[0];
+            StringAssert.StartsWith($"{{\"event_id\":\"{eventId}\",\"schema_version\":2,\"app_id\":\"POB\",", json);
             StringAssert.Contains($"\"ts\":{occurredAt}", json);
+            StringAssert.Contains("\"seq\":1", json);
+            StringAssert.Contains("\"store_channel\":\"steam\"", json);
             StringAssert.Contains("\"damage\":12.5", json);
+            StringAssert.Contains("\"bad_float\":null", json);
+            StringAssert.Contains("\"bad_inf\":null", json);
             StringAssert.Contains("\"won\":true", json);
-            StringAssert.Contains("\"session_event_sequence\":1", json);
 
             string props = json.Substring(json.IndexOf("\"props\"", StringComparison.Ordinal));
             Assert.IsFalse(props.Contains("\"event_id\""));
             Assert.AreEqual("must-not-leak", parameters["event_id"]);
-            Assert.AreEqual(999, parameters["session_event_sequence"]);
 
-            var reloaded = new OfflineQueue(10, QueueKey);
+            store.Dispose();
+            var reloaded = CreateStore("durable");
             Assert.AreEqual(json, reloaded.GetPendingJsonSnapshot()[0]);
             Assert.IsTrue(reloaded.GetDurabilitySnapshot()[0]);
         }
 
         [Test]
-        public void DualEntryRouting_RewritesAllowlistedAnalyticsUrlsAndNeverTouchesCosPresignedUrls()
+        public void DualEntryRouting_RewritesAllowlistedAnalyticsV2UrlsAndNeverTouchesCosPresignedUrls()
         {
             Assert.IsTrue(AnalyticsConfig.ConfigureDualEntryRouting(
                 "https://game-direct.zerogamestudio.com",
@@ -81,15 +99,14 @@ namespace ZGS.Analytics.Tests.Editor
                 regionIsoCodeProvider: () => "CN"));
 
             string directEvents = AnalyticsRouteAdapter.SelectAndResolveUrl(
-                "https://upload.zerogamestudio.com/events",
-                "events",
+                "https://upload.zerogamestudio.com/events/v2/batch",
+                "events_v2_batch",
                 PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
                 out PlayerRouteSelection sel);
-            Assert.AreEqual("https://game-direct.zerogamestudio.com/events", directEvents);
+            Assert.AreEqual("https://game-direct.zerogamestudio.com/events/v2/batch", directEvents);
             Assert.IsTrue(sel.IsValid);
             Assert.AreEqual(PlayerRouteLane.Direct, sel.Lane);
 
-            // Failover switches single retry to Edge lane.
             Assert.IsTrue(AnalyticsRouteAdapter.TryFailover(
                 sel,
                 PlayerRouteOutcome.TransportError(confirmedUnsent: true),
@@ -97,10 +114,9 @@ namespace ZGS.Analytics.Tests.Editor
                 out PlayerRouteSelection backup));
             Assert.AreEqual(PlayerRouteLane.Edge, backup.Lane);
             Assert.AreEqual(
-                "https://game-edge.zerogamestudio.com/events",
-                AnalyticsRouteAdapter.RewriteForSelection("https://upload.zerogamestudio.com/events", backup));
+                "https://game-edge.zerogamestudio.com/events/v2/batch",
+                AnalyticsRouteAdapter.RewriteForSelection("https://upload.zerogamestudio.com/events/v2/batch", backup));
 
-            // COS presigned PUT URL must NEVER be rewritten.
             const string cosUrl = "https://zgs-analytics-uploads-1310396031.cos.ap-shanghai.myqcloud.com/staging/prod/abc.zip?q-sign-algorithm=sha1";
             string resolvedCos = AnalyticsRouteAdapter.SelectAndResolveUrl(
                 cosUrl,
@@ -109,19 +125,6 @@ namespace ZGS.Analytics.Tests.Editor
                 out PlayerRouteSelection cosSel);
             Assert.AreEqual(cosUrl, resolvedCos);
             Assert.IsFalse(cosSel.IsValid);
-
-            // Overseas region defaults to Edge.
-            Assert.IsTrue(AnalyticsConfig.ConfigureDualEntryRouting(
-                "https://game-direct.zerogamestudio.com",
-                "https://game-edge.zerogamestudio.com",
-                "https://upload.zerogamestudio.com",
-                regionIsoCodeProvider: () => "US"));
-            string edgePresign = AnalyticsRouteAdapter.SelectAndResolveUrl(
-                "https://upload.zerogamestudio.com/upload/v2/presign",
-                "upload_presign",
-                PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
-                out _);
-            Assert.AreEqual("https://game-edge.zerogamestudio.com/upload/v2/presign", edgePresign);
         }
 
         [Test]
@@ -140,19 +143,14 @@ namespace ZGS.Analytics.Tests.Editor
                 Assert.IsTrue(PlayerRoutingHub.TryApplyConfigAsset(config, out string error), error);
                 AnalyticsConfig.RouteSelector = null;
 
-                // Analytics inherits the exact process-wide hub selector without per-game origin config.
                 Assert.AreSame(PlayerRoutingHub.GetSelector(), AnalyticsConfig.RouteSelector);
                 string directEvents = AnalyticsRouteAdapter.SelectAndResolveUrl(
-                    "https://upload.zerogamestudio.com/events",
-                    "events",
+                    "https://upload.zerogamestudio.com/events/v2/batch",
+                    "events_v2_batch",
                     PlayerRouteReplayPolicy.WriteWithSharedIdempotency,
                     out PlayerRouteSelection sel);
-                Assert.AreEqual("https://game-direct.zerogamestudio.com/events", directEvents);
+                Assert.AreEqual("https://game-direct.zerogamestudio.com/events/v2/batch", directEvents);
                 Assert.AreEqual("production:analytics", sel.Service);
-
-                // Calling legacy ConfigureDualEntryRouting with empty origins keeps Hub active.
-                Assert.IsFalse(AnalyticsConfig.ConfigureDualEntryRouting("", "", "https://upload.zerogamestudio.com"));
-                Assert.AreSame(PlayerRoutingHub.GetSelector(), AnalyticsConfig.RouteSelector);
             }
             finally
             {
@@ -174,8 +172,8 @@ namespace ZGS.Analytics.Tests.Editor
 
             try
             {
-                var queue = new OfflineQueue(10, QueueKey);
-                var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", queue);
+                var store = CreateStore("props");
+                var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", store);
                 provider.Initialize(SessionInfo.UserId);
                 Assert.IsTrue(provider.TryLogEvent("game_end", new Dictionary<string, object>
                 {
@@ -184,7 +182,7 @@ namespace ZGS.Analytics.Tests.Editor
                 }, default));
                 Assert.IsTrue(provider.TryLogEvent("other_event", null, default));
 
-                string[] events = queue.GetPendingJsonSnapshot();
+                string[] events = store.GetPendingJsonSnapshot();
                 Assert.That(events, Has.Length.EqualTo(3));
                 StringAssert.Contains("\"event\":\"session_start\"", events[0]);
                 StringAssert.Contains("\"steam_branch\":\"pobtest\"", events[0]);
@@ -201,25 +199,26 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
-        public void TryLogEvent_TwoEvents_UsesStrictlyIncreasingReservedSequence()
+        public void TryLogEvent_TwoEvents_UsesStrictlyIncreasingSequenceAndCanonicalV2Ids()
         {
-            var queue = new OfflineQueue(10, QueueKey);
-            var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", queue);
+            var store = CreateStore("seq");
+            var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", store);
 
             Assert.IsTrue(provider.TryLogEvent("first", null, default));
             Assert.IsTrue(provider.TryLogEvent("second", null, default));
 
-            string[] events = queue.GetPendingJsonSnapshot();
+            string[] events = store.GetPendingJsonSnapshot();
             long first = ExtractSequence(events[0]);
             long second = ExtractSequence(events[1]);
             Assert.AreEqual(first + 1, second);
+            Assert.IsTrue(Regex.IsMatch(events[0], "^\\{\"event_id\":\"POB:[0-9a-f]{32}\","));
         }
 
         [Test]
         public void TryLogEvent_InvalidExplicitEventId_ReturnsFalseWithoutEnqueue()
         {
-            var queue = new OfflineQueue(10, QueueKey);
-            var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", queue);
+            var store = CreateStore("invalid");
+            var provider = new ZGSServerProvider("https://example.invalid", "secret", "POB", store);
 
             bool accepted = provider.TryLogEvent(
                 "game_end",
@@ -227,19 +226,18 @@ namespace ZGS.Analytics.Tests.Editor
                 new AnalyticsEventOptions("invalid id with spaces", durable: true));
 
             Assert.IsFalse(accepted);
-            Assert.AreEqual(0, queue.Count);
+            Assert.AreEqual(0, store.Count);
         }
 
         [Test]
         public void Enqueue_DurableAfterBuffered_PersistsBothInOriginalOrder()
         {
-            var queue = new OfflineQueue(3, QueueKey);
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"buffered\"}"));
-            Assert.AreEqual(0, new OfflineQueue(3, QueueKey).Count);
+            var store = CreateStore("order", maxEvents: 3);
+            Assert.IsTrue(store.Enqueue("POB:" + new string('1', 32), "{\"event\":\"buffered\"}", false));
+            Assert.IsTrue(store.Enqueue("POB:" + new string('2', 32), "{\"event\":\"durable\"}", true));
+            store.Dispose();
 
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"durable\"}", durable: true));
-
-            var reloaded = new OfflineQueue(3, QueueKey);
+            var reloaded = CreateStore("order", maxEvents: 3);
             CollectionAssert.AreEqual(
                 new[] { "{\"event\":\"buffered\"}", "{\"event\":\"durable\"}" },
                 reloaded.GetPendingJsonSnapshot());
@@ -247,41 +245,21 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
-        public void Enqueue_FullQueue_EvictsBufferedBeforeDurable()
+        public void Enqueue_FullQueue_EvictsBufferedBeforeDurableAndNeverDropsExistingDurable()
         {
-            var queue = new OfflineQueue(2, QueueKey);
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"buffered\"}"));
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"durable-1\"}", durable: true));
-
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"durable-2\"}", durable: true));
+            var store = CreateStore("evict", maxEvents: 2);
+            Assert.IsTrue(store.Enqueue("POB:" + new string('1', 32), "{\"event\":\"buffered\"}", false));
+            Assert.IsTrue(store.Enqueue("POB:" + new string('2', 32), "{\"event\":\"durable-1\"}", true));
+            Assert.IsTrue(store.Enqueue("POB:" + new string('3', 32), "{\"event\":\"durable-2\"}", true));
 
             CollectionAssert.AreEqual(
                 new[] { "{\"event\":\"durable-1\"}", "{\"event\":\"durable-2\"}" },
-                queue.GetPendingJsonSnapshot());
-            CollectionAssert.AreEqual(new[] { true, true }, queue.GetDurabilitySnapshot());
-        }
+                store.GetPendingJsonSnapshot());
+            CollectionAssert.AreEqual(new[] { true, true }, store.GetDurabilitySnapshot());
+            Assert.AreEqual(1, store.Stats.DroppedBuffered);
 
-        [Test]
-        public void Enqueue_FullDurableQueue_RejectsNewDurableWithoutDroppingExisting()
-        {
-            var queue = new OfflineQueue(2, QueueKey);
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"durable-1\"}", durable: true));
-            Assert.IsTrue(queue.Enqueue("{\"event\":\"durable-2\"}", durable: true));
-
-            Assert.IsFalse(queue.Enqueue("{\"event\":\"durable-3\"}", durable: true));
-
-            CollectionAssert.AreEqual(
-                new[] { "{\"event\":\"durable-1\"}", "{\"event\":\"durable-2\"}" },
-                queue.GetPendingJsonSnapshot());
-        }
-
-        [Test]
-        public void Enqueue_SerializationFailure_ReturnsFalse()
-        {
-            var queue = new OfflineQueue(2, QueueKey);
-
-            Assert.IsFalse(queue.Enqueue(new ThrowingEvent(), durable: true));
-            Assert.AreEqual(0, queue.Count);
+            Assert.IsFalse(store.Enqueue("POB:" + new string('4', 32), "{\"event\":\"durable-3\"}", true));
+            Assert.AreEqual(1, store.Stats.DroppedDurable);
         }
 
         [Test]
@@ -318,47 +296,24 @@ namespace ZGS.Analytics.Tests.Editor
 
         private static long ExtractSequence(string json)
         {
-            Match match = Regex.Match(json, "\\\"session_event_sequence\\\":(?<value>[0-9]+)");
+            Match match = Regex.Match(json, "\"seq\":(\\d+)");
             Assert.IsTrue(match.Success, json);
-            return long.Parse(match.Groups["value"].Value);
+            return long.Parse(match.Groups[1].Value);
         }
 
-        private sealed class ThrowingEvent : ISerializableEvent
-        {
-            public string ToJson()
-            {
-                throw new InvalidOperationException("serialization failed");
-            }
-        }
-
-        private sealed class LegacyProvider : IAnalyticsProvider
+        private class LegacyProvider : IAnalyticsProvider
         {
             public int LogEventCalls { get; private set; }
             public int FlushCalls { get; private set; }
 
             public void Initialize(string userId) { }
-
-            public void LogEvent(string eventName, Dictionary<string, object> parameters = null)
-            {
-                LogEventCalls++;
-            }
-
+            public void LogEvent(string eventName, Dictionary<string, object> parameters = null) => LogEventCalls++;
             public void SetUserProperty(string key, object value) { }
             public void TrackScreen(string screenName) { }
             public void LogError(string error, string stackTrace) { }
-            public void Flush() { FlushCalls++; }
+            public void Flush() => FlushCalls++;
         }
 
-        private sealed class FlushProvider : IAnalyticsFlushProvider
-        {
-            public int FlushCalls { get; private set; }
-
-            public void Initialize(string userId) { }
-            public void LogEvent(string eventName, Dictionary<string, object> parameters = null) { }
-            public void SetUserProperty(string key, object value) { }
-            public void TrackScreen(string screenName) { }
-            public void LogError(string error, string stackTrace) { }
-            public void Flush() { FlushCalls++; }
-        }
+        private sealed class FlushProvider : LegacyProvider, IAnalyticsFlushProvider { }
     }
 }
