@@ -75,6 +75,7 @@ namespace ZeroEngine.Playtest
             errorJournal?.SetActiveContext("bootstrap", "bootstrap", 0);
 
             IsolationProof isolation = isolationProvider.EstablishAndVerify(plan.IsolationPolicy, outputRoot);
+            string canonicalPlanDigest = PlaytestJson.ComputeCanonicalSha256Hex(planRawJson ?? PlaytestJson.Serialize(plan));
             var evidence = new PlayerEvidence
             {
                 RunId = runId,
@@ -88,7 +89,7 @@ namespace ZeroEngine.Playtest
                 {
                     Id = string.IsNullOrWhiteSpace(plan.Id) ? "unnamed-plan" : plan.Id,
                     Revision = Math.Max(1, plan.Revision),
-                    PlanDigest = PlaytestJson.ComputeSha256Hex(planRawJson ?? PlaytestJson.Serialize(plan)),
+                    PlanDigest = canonicalPlanDigest,
                     Suite = string.IsNullOrWhiteSpace(plan.Suite) ? PlaytestSuiteKinds.CombatSoak : plan.Suite,
                     Fidelity = string.IsNullOrWhiteSpace(plan.Fidelity) ? ExecutionFidelities.Real : plan.Fidelity
                 },
@@ -145,6 +146,7 @@ namespace ZeroEngine.Playtest
                 frameCounter(),
                 force: true);
 
+            bool cancelled = false;
             try
             {
                 CollectSteadyState("session_start", 0, telemetry);
@@ -275,7 +277,8 @@ namespace ZeroEngine.Playtest
             }
             catch (OperationCanceledException)
             {
-                // Preserve partial evidence cleanly for host adjudication.
+                // Preserve partial evidence cleanly with Completed=false for host adjudication.
+                cancelled = true;
             }
             finally
             {
@@ -312,8 +315,8 @@ namespace ZeroEngine.Playtest
                 }
 
                 evidence.Witnesses = witnesses;
-                evidence.Completed = true;
-                RefreshEvidenceSnapshot(outputRoot, evidence, telemetry, ref evidenceSeq, writeReceipt: true);
+                evidence.Completed = !cancelled;
+                RefreshEvidenceSnapshot(outputRoot, evidence, telemetry, ref evidenceSeq, writeReceipt: !cancelled);
                 watchdog.MaybeWriteHeartbeat(
                     clockSeconds(),
                     evidence.Attempt,
@@ -386,7 +389,11 @@ namespace ZeroEngine.Playtest
 
         private static string ComputeCompletionReceipt(PlayerEvidence evidence)
         {
-            string seed = $"{evidence.RunId}|{evidence.ParticipantId}|{evidence.Attempt}|{evidence.EvidenceSeq}|{evidence.Steps.Count}|{evidence.RuntimeErrorCountInProcess}";
+            string buildDigest = evidence.Build?.BuildDigest ?? string.Empty;
+            string planDigest = evidence.Plan?.PlanDigest ?? string.Empty;
+            string seed =
+                $"{evidence.RunId}|{evidence.ParticipantId}|{evidence.Attempt}|{buildDigest}|{planDigest}|" +
+                $"{evidence.EvidenceSeq}|{evidence.Steps.Count}|{evidence.RuntimeErrorCountInProcess}|{(evidence.Completed ? 1 : 0)}";
             return PlaytestJson.ComputeSha256Hex(seed);
         }
 

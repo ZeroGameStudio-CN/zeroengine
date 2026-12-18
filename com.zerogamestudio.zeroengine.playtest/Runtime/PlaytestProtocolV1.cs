@@ -383,6 +383,12 @@ namespace ZeroEngine.Playtest
 
         public static T Deserialize<T>(string json) => JsonConvert.DeserializeObject<T>(json, Settings);
 
+        public static string ComputeCanonicalSha256Hex(string utf8Text)
+        {
+            string normalized = (utf8Text ?? string.Empty).Replace("\r\n", "\n").Replace("\r", "\n");
+            return ComputeSha256Hex(normalized);
+        }
+
         public static string ComputeSha256Hex(string utf8Text)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(utf8Text ?? string.Empty);

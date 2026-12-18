@@ -333,6 +333,67 @@ namespace ZeroEngine.Playtest.Tests.Editor
             }
         }
 
+        [Test]
+        public void CanonicalPlanDigest_NormalizesCrlfAndLf_AndReceiptBindsBuildAndPlan()
+        {
+            string lf = "{\n  \"id\": \"p1\",\n  \"steps\": []\n}\n";
+            string crlf = lf.Replace("\n", "\r\n");
+            Assert.That(
+                PlaytestJson.ComputeCanonicalSha256Hex(crlf),
+                Is.EqualTo(PlaytestJson.ComputeCanonicalSha256Hex(lf)));
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "ze-playtest-cancel-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var plan = new PlaytestPlanManifest
+                {
+                    Id = "p-bind",
+                    Revision = 1,
+                    Fidelity = ExecutionFidelities.Real,
+                    IsolationPolicy = IsolationPolicies.Offline,
+                    Steps = new List<PlaytestStepSpec>
+                    {
+                        new() { ScenarioId = "s1", Capability = "c1", RepeatRuns = 1, MaxAttempts = 1 }
+                    }
+                };
+                var reg = new PlaytestCapabilityRegistry();
+                reg.SetExpectedCapabilities(new[] { "c1" });
+                reg.RegisterProvider(new StubScenarioProvider("c1", "s1", _ => PlaytestScenarioOutcome.Pass()));
+                var runner = new PlaytestSessionRunner(new StubIsolationProvider(true), reg, Array.Empty<IMetricProvider>());
+
+                var ev1 = runner.ExecuteAsync(
+                    plan, lf, "run-1", tempDir,
+                    new EngineIdentity { Name = "Unity", Version = "6000.7.0f1" },
+                    new BuildIdentity { BuildDigest = "build-A" },
+                    "player-1", 1,
+                    CancellationToken.None).GetAwaiter().GetResult();
+
+                Assert.That(ev1.Completed, Is.True);
+                Assert.That(ev1.Plan.PlanDigest, Is.EqualTo(PlaytestJson.ComputeCanonicalSha256Hex(crlf)));
+
+                string expectedReceipt = PlaytestJson.ComputeSha256Hex(
+                    $"{ev1.RunId}|{ev1.ParticipantId}|{ev1.Attempt}|{ev1.Build.BuildDigest}|{ev1.Plan.PlanDigest}|" +
+                    $"{ev1.EvidenceSeq}|{ev1.Steps.Count}|{ev1.RuntimeErrorCountInProcess}|1");
+                Assert.That(ev1.CompletionReceipt, Is.EqualTo(expectedReceipt));
+
+                // Cancelled before steps must write Completed=false and empty CompletionReceipt.
+                using var cts = new CancellationTokenSource();
+                cts.Cancel();
+                var evCancelled = runner.ExecuteAsync(
+                    plan, lf, "run-2", tempDir,
+                    new EngineIdentity { Name = "Unity", Version = "6000.7.0f1" },
+                    new BuildIdentity { BuildDigest = "build-A" },
+                    "player-1", 1,
+                    cts.Token).GetAwaiter().GetResult();
+                Assert.That(evCancelled.Completed, Is.False);
+                Assert.That(string.IsNullOrEmpty(evCancelled.CompletionReceipt), Is.True);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
         private sealed class StubIsolationProvider : IIsolationProvider
         {
             private readonly bool valid;
