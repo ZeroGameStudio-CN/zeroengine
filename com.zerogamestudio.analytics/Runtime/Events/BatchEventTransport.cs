@@ -339,7 +339,17 @@ namespace ZGS.Analytics
                 if (batch.Count > 1)
                 {
                     lock (_stateLock) _effectiveBatchCap = Math.Max(1, batch.Count / 2);
+                    if (headerRetryAfter > 0.0)
+                    {
+                        EnterBackoff(headerRetryAfter);
+                        return false;
+                    }
                     return true;
+                }
+                if (headerRetryAfter > 0.0)
+                {
+                    EnterBackoff(headerRetryAfter);
+                    return false;
                 }
                 if (_store.TryQuarantine(batch[0].SequenceId, 413, "payload_too_large"))
                 {

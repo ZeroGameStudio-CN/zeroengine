@@ -38,15 +38,35 @@ namespace ZGS.Analytics
             string appId = "DEFAULT",
             string storeChannel = null,
             bool? useMemoryOnlyStore = null)
-            : this(
-                serverUrl,
-                secret,
-                appId,
-                CreateDefaultStore(appId, "events_v2", FileEventQueueStore.DefaultMaxEvents, FileEventQueueStore.DefaultMaxBytes, useMemoryOnlyStore ?? AnalyticsConfig.UseMemoryOnlyEventStore),
-                CreateDefaultStore(appId, "diagnostics_v2", 64, 1024 * 1024, useMemoryOnlyStore ?? AnalyticsConfig.UseMemoryOnlyEventStore),
-                storeChannel: storeChannel,
-                ownsStores: true)
         {
+            ValidateConstructorInputs(serverUrl, appId, out _canonicalAppId);
+            bool memoryOnly = useMemoryOnlyStore ?? AnalyticsConfig.UseMemoryOnlyEventStore;
+            IAnalyticsEventStore createdEventStore = null;
+            IAnalyticsEventStore createdDiagnosticStore = null;
+            BatchEventTransport createdEventTransport = null;
+            BatchEventTransport createdDiagnosticTransport = null;
+            try
+            {
+                createdEventStore = CreateDefaultStore(_canonicalAppId, "events_v2", FileEventQueueStore.DefaultMaxEvents, FileEventQueueStore.DefaultMaxBytes, memoryOnly);
+                createdDiagnosticStore = CreateDefaultStore(_canonicalAppId, "diagnostics_v2", 64, 1024 * 1024, memoryOnly);
+                _eventStore = createdEventStore;
+                _diagnosticStore = createdDiagnosticStore;
+                _ownsStores = true;
+                CreateTransports(
+                    serverUrl, secret, _canonicalAppId, _eventStore, _diagnosticStore,
+                    httpClient: null, storeChannel: storeChannel,
+                    out _storeChannel, out createdEventTransport, out createdDiagnosticTransport);
+                _eventTransport = createdEventTransport;
+                _diagnosticTransport = createdDiagnosticTransport;
+            }
+            catch
+            {
+                try { createdEventTransport?.Dispose(); } catch { }
+                try { if (!ReferenceEquals(createdDiagnosticTransport, createdEventTransport)) createdDiagnosticTransport?.Dispose(); } catch { }
+                try { createdEventStore?.Dispose(); } catch { }
+                try { if (!ReferenceEquals(createdDiagnosticStore, createdEventStore)) createdDiagnosticStore?.Dispose(); } catch { }
+                throw;
+            }
         }
 
         internal ZGSServerProvider(
@@ -59,34 +79,74 @@ namespace ZGS.Analytics
             string storeChannel = null,
             bool ownsStores = false)
         {
-            if (string.IsNullOrWhiteSpace(serverUrl))
-                throw new ArgumentException("serverUrl is required", nameof(serverUrl));
-            if (!AnalyticsEventOptions.TryNormalizeCanonicalAppId(appId, out _canonicalAppId))
-                throw new ArgumentException($"Invalid canonical v2 app_id: '{appId}'", nameof(appId));
-
+            ValidateConstructorInputs(serverUrl, appId, out _canonicalAppId);
             _eventStore = eventStore ?? throw new ArgumentNullException(nameof(eventStore));
             _diagnosticStore = diagnosticStore ?? eventStore;
             _ownsStores = ownsStores;
+            BatchEventTransport createdEventTransport = null;
+            BatchEventTransport createdDiagnosticTransport = null;
+            try
+            {
+                CreateTransports(
+                    serverUrl, secret, _canonicalAppId, _eventStore, _diagnosticStore,
+                    httpClient: httpClient, storeChannel: storeChannel,
+                    out _storeChannel, out createdEventTransport, out createdDiagnosticTransport);
+                _eventTransport = createdEventTransport;
+                _diagnosticTransport = createdDiagnosticTransport;
+            }
+            catch
+            {
+                try { createdEventTransport?.Dispose(); } catch { }
+                try { if (!ReferenceEquals(createdDiagnosticTransport, createdEventTransport)) createdDiagnosticTransport?.Dispose(); } catch { }
+                if (_ownsStores)
+                {
+                    try { _eventStore?.Dispose(); } catch { }
+                    try { if (!ReferenceEquals(_diagnosticStore, _eventStore)) _diagnosticStore?.Dispose(); } catch { }
+                }
+                throw;
+            }
+        }
+
+        private static void ValidateConstructorInputs(string serverUrl, string appId, out string canonicalAppId)
+        {
+            if (string.IsNullOrWhiteSpace(serverUrl))
+                throw new ArgumentException("serverUrl is required", nameof(serverUrl));
+            if (!AnalyticsEventOptions.TryNormalizeCanonicalAppId(appId, out canonicalAppId))
+                throw new ArgumentException($"Invalid canonical v2 app_id: '{appId}'", nameof(appId));
+        }
+
+        private static void CreateTransports(
+            string serverUrl,
+            string secret,
+            string canonicalAppId,
+            IAnalyticsEventStore eventStore,
+            IAnalyticsEventStore diagnosticStore,
+            IEventBatchHttpClient httpClient,
+            string storeChannel,
+            out string resolvedStoreChannel,
+            out BatchEventTransport eventTransport,
+            out BatchEventTransport diagnosticTransport)
+        {
             if (CoroutineRunner.IsMainThread())
             {
                 CoroutineRunner.RegisterMainThread();
                 DeviceInfo.CaptureMainThreadSnapshot();
             }
-            _storeChannel = ResolveStoreChannel(storeChannel);
+            resolvedStoreChannel = ResolveStoreChannel(storeChannel);
 
-            _eventTransport = new BatchEventTransport(
+            eventTransport = new BatchEventTransport(
                 serverUrl,
                 secret,
-                _canonicalAppId,
-                _eventStore,
+                canonicalAppId,
+                eventStore,
                 httpClient: httpClient);
-            _diagnosticTransport = ReferenceEquals(_eventStore, _diagnosticStore)
-                ? _eventTransport
+            diagnosticTransport = ReferenceEquals(eventStore, diagnosticStore)
+                ? eventTransport
                 : new BatchEventTransport(
                     serverUrl,
                     secret,
-                    _canonicalAppId,
-                    _diagnosticStore,
+                    canonicalAppId,
+                    diagnosticStore,
                     httpClient: httpClient,
                     maxBatchItems: 10);
         }

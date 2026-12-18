@@ -450,6 +450,49 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.AreEqual(1, store.Count, "Post-dispose HTTP completion must never ACK or mutate store.");
         }
 
+        [Test]
+        public void ZgsServerProvider_InvalidConstructorInputs_DoesNotLeakFileStoreLock()
+        {
+            string uniqueApp = "TST" + Guid.NewGuid().ToString("N").Substring(0, 6).ToUpperInvariant();
+            Assert.Throws<ArgumentException>(() => new ZGSServerProvider("", "sec-1234", uniqueApp, useMemoryOnlyStore: false));
+            Assert.Throws<ArgumentException>(() => new ZGSServerProvider("   ", "sec-1234", uniqueApp, useMemoryOnlyStore: false));
+            // Same process retrying with a valid URL must acquire the file queue lock cleanly (no leaked thread/lock).
+            using var provider = new ZGSServerProvider("https://analytics.example.test", "sec-1234", uniqueApp, useMemoryOnlyStore: false);
+            Assert.AreEqual(uniqueApp, provider.CanonicalAppId);
+        }
+
+        [Test]
+        public void BatchTransport_Http413WithRetryAfter_HonorsServerWaitBeforeSplitOrQuarantine()
+        {
+            var store = OpenStore("http413_retry_after");
+            string id0 = V2Id('3'), id1 = V2Id('4');
+            Assert.IsTrue(store.Enqueue(id0, "{\"event_id\":\"" + id0 + "\"}", true));
+            Assert.IsTrue(store.Enqueue(id1, "{\"event_id\":\"" + id1 + "\"}", true));
+
+            double now = 500.0;
+            var httpMulti = new FakeHttpClient(new BatchHttpResult(false, 413, "", "15", false));
+            using (var transport = new BatchEventTransport("https://analytics.example.test", "sec", "POB", store, httpMulti, nowSeconds: () => now, nextRandomUnit: () => 0.0))
+            {
+                int sent = transport.FlushOnceAsyncForTests().GetAwaiter().GetResult();
+                Assert.AreEqual(1, sent, "HTTP 413 with Retry-After must pause instead of immediately re-sending split batch.");
+                Assert.AreEqual(1, transport.EffectiveBatchCap, "Batch cap still halves for next attempt after Retry-After.");
+                Assert.AreEqual(515.0, transport.NotBeforeSeconds, 0.001);
+                Assert.AreEqual(2, store.Count);
+            }
+
+            // Single event receiving HTTP 413 with Retry-After must pause rather than immediately quarantining.
+            var singleStore = OpenStore("http413_single_retry_after");
+            Assert.IsTrue(singleStore.Enqueue(id0, "{\"event_id\":\"" + id0 + "\"}", true));
+            var httpSingle = new FakeHttpClient(new BatchHttpResult(false, 413, "", "20", false));
+            using (var transport = new BatchEventTransport("https://analytics.example.test", "sec", "POB", singleStore, httpSingle, nowSeconds: () => now, nextRandomUnit: () => 0.0))
+            {
+                int sent = transport.FlushOnceAsyncForTests().GetAwaiter().GetResult();
+                Assert.AreEqual(1, sent);
+                Assert.AreEqual(520.0, transport.NotBeforeSeconds, 0.001);
+                Assert.AreEqual(1, singleStore.Count, "Single event must be retained while honoring HTTP 413 Retry-After.");
+            }
+        }
+
         private sealed class GatedHttpClient : IEventBatchHttpClient
         {
             private readonly TaskCompletionSource<BatchHttpResult> _tcs;
