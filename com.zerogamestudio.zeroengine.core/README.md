@@ -148,3 +148,8 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 
 ### Core Contracts (2.7.0)
 - `IFocusNavigationHost` - 跨包焦点导航挂起/恢复抽象契约（解耦 `InputHints` 与 `UI` 焦点域）。
+
+### Entity Lifecycle & Death Pipeline (2.8.0)
+- `ZeroEngine.Entity.EntityComponentRegistry<TBase>` / `IEntityTickableComponent` - 按类型与接口能力查询的实体组件容器及确定性 `LogicUpdate`/`PhysicUpdate` 调度。
+- `ZeroEngine.Entity.EntityActivationLifecycle` - 单调激活代次与先失效代次再 LIFO 幂等清理的失活生命周期。
+- `ZeroEngine.Entity.DeathLifecyclePipeline<TContext>` / `DeathRecoveryToken` - 重入保护的 4 阶段濒死拦截/同步恢复窗/复活复检/单次确认死亡状态机，统一提供 `AllowRevive` 门控。

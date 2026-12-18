@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using ZeroEngine.Entity;
 
 namespace ZeroEngine.Combat
 {
@@ -16,6 +17,7 @@ namespace ZeroEngine.Combat
         [Header("状态")]
         [SerializeField] private bool _isInvulnerable;
         [SerializeField] private bool _isAlive = true;
+        [SerializeField] private bool _allowRevive = true;
 
         [Header("伤害处理")]
         [SerializeField] private bool _allowOverkill = false;
@@ -23,6 +25,14 @@ namespace ZeroEngine.Combat
 
         /// <summary>关联的战斗单位</summary>
         private ICombatant _combatant;
+        private readonly DeathLifecyclePipeline<DeathEventArgs> _deathPipeline =
+            new DeathLifecyclePipeline<DeathEventArgs>();
+        private uint _activationGeneration;
+        private bool _hasTriggeredLootInActivation;
+        private DeathLifecycleOutcome _lastDeathOutcome;
+        private uint _deathInvocationSeq;
+        private uint _activeDeathInvocation;
+        private uint _lastDeathOutcomeInvocation;
 
         #region IHealth 实现
 
@@ -38,11 +48,38 @@ namespace ZeroEngine.Combat
             set => _isInvulnerable = value;
         }
 
+        /// <summary>是否允许濒死拦截与复活（不可复活的剧情/终局目标置为 false）</summary>
+        public bool AllowRevive
+        {
+            get => _allowRevive;
+            set
+            {
+                _allowRevive = value;
+                _deathPipeline.AllowRevive = value;
+            }
+        }
+
+        public bool IsDying => _deathPipeline.IsDying;
+        public uint ActivationGeneration => _activationGeneration;
+        public int ConfirmedDeathCountInActivation => _deathPipeline.ConfirmedDeathCountInActivation;
+        public bool HasTriggeredLootInActivation => _hasTriggeredLootInActivation;
+
+        internal bool TryConsumeActivationLoot()
+        {
+            if (_hasTriggeredLootInActivation)
+                return false;
+            _hasTriggeredLootInActivation = true;
+            return true;
+        }
+
         public event Action<HealthChangeEventArgs> OnHealthChanged;
         public event Action<DamageEventArgs> OnDamageTaken;
         public event Action<HealEventArgs> OnHealed;
+        public event Func<DeathEventArgs, bool> OnTryPreventDeath;
+        public event Action<DeathEventArgs, DeathRecoveryToken> OnBeforeDeath;
         public event Action<DeathEventArgs> OnDeath;
         public event Action OnRevived;
+        public event Action OnActivated;
 
         #endregion
 
@@ -56,7 +93,46 @@ namespace ZeroEngine.Combat
             }
 
             _isAlive = _currentHealth > 0;
+            AdvanceActivationGeneration();
         }
+
+        protected virtual void OnEnable()
+        {
+            _deathPipeline.AllowRevive = _allowRevive;
+            if (_activationGeneration == 0u && _isAlive && _currentHealth > 0f)
+            {
+                AdvanceActivationGeneration();
+            }
+        }
+
+        /// <summary>
+        /// 对象池复用时显式重置生命值与激活代次，允许新一轮完整死亡与掉落生命周期。
+        /// </summary>
+        public virtual void ResetForPoolReuse()
+        {
+            float previousHealth = _currentHealth;
+            _currentHealth = _maxHealth;
+            _isAlive = _currentHealth > 0f;
+            AdvanceActivationGeneration();
+            OnActivated?.Invoke();
+
+            if (!Mathf.Approximately(previousHealth, _currentHealth))
+            {
+                var changeArgs = new HealthChangeEventArgs(previousHealth, _currentHealth, _maxHealth, HealthChangeType.Set);
+                OnHealthChanged?.Invoke(changeArgs);
+            }
+        }
+
+        private void AdvanceActivationGeneration()
+        {
+            unchecked { _activationGeneration++; }
+            if (_activationGeneration == 0u) _activationGeneration = 1u;
+            _hasTriggeredLootInActivation = false;
+            _deathPipeline.AllowRevive = _allowRevive;
+            _deathPipeline.ResetForActivation(_activationGeneration);
+        }
+
+        private bool IsReviveBlockedNow => !_allowRevive || _deathPipeline.IsReviveFrozenBlocked;
 
         /// <summary>
         /// 设置关联的战斗单位
@@ -89,27 +165,38 @@ namespace ZeroEngine.Combat
             float healthDelta = _allowOverkill ? actualDamage : Mathf.Min(actualDamage, _currentHealth);
             _currentHealth = Mathf.Max(0, _currentHealth - actualDamage);
 
-            bool isKill = previousHealth > 0 && _currentHealth <= 0;
+            bool lethalAttempt = previousHealth > 0 && _currentHealth <= 0;
 
-            var result = new DamageResult(
-                damage,
-                healthDelta,
-                isKill: isKill
-            );
-
-            // 触发事件
             var changeArgs = new HealthChangeEventArgs(previousHealth, _currentHealth, _maxHealth, HealthChangeType.Damage);
             OnHealthChanged?.Invoke(changeArgs);
 
-            var damageArgs = new DamageEventArgs(damage.Source, _combatant, result);
-            OnDamageTaken?.Invoke(damageArgs);
-
-            // 死亡处理
-            if (isKill)
+            if (lethalAttempt)
             {
-                HandleDeath(damage.Source, result);
+                var candidateResult = new DamageResult(damage, healthDelta, isKill: true);
+                uint prevInvocation = _activeDeathInvocation;
+                uint thisInvocation = unchecked(++_deathInvocationSeq);
+                if (thisInvocation == 0u) thisInvocation = ++_deathInvocationSeq;
+                _activeDeathInvocation = thisInvocation;
+                _lastDeathOutcome = DeathLifecycleOutcome.AlreadyDying;
+                try
+                {
+                    HandleDeath(damage.Source, candidateResult);
+                }
+                finally
+                {
+                    _activeDeathInvocation = prevInvocation;
+                }
+
+                bool confirmedKill = _lastDeathOutcomeInvocation == thisInvocation
+                    ? _lastDeathOutcome == DeathLifecycleOutcome.ConfirmedDeath
+                    : !_isAlive;
+                var finalResult = new DamageResult(damage, healthDelta, isKill: confirmedKill);
+                OnDamageTaken?.Invoke(new DamageEventArgs(damage.Source, _combatant, finalResult));
+                return finalResult;
             }
 
+            var result = new DamageResult(damage, healthDelta, isKill: false);
+            OnDamageTaken?.Invoke(new DamageEventArgs(damage.Source, _combatant, result));
             return result;
         }
 
@@ -146,13 +233,22 @@ namespace ZeroEngine.Combat
         /// </summary>
         public virtual void SetHealth(float health)
         {
+            float clamped = Mathf.Clamp(health, 0, _maxHealth);
+            if ((!_isAlive || _deathPipeline.IsDying) && IsReviveBlockedNow && clamped > 0f)
+                return;
+
             float previousHealth = _currentHealth;
-            _currentHealth = Mathf.Clamp(health, 0, _maxHealth);
+            _currentHealth = clamped;
 
             if (!Mathf.Approximately(previousHealth, _currentHealth))
             {
                 bool wasAlive = _isAlive;
                 _isAlive = _currentHealth > 0;
+
+                if (!wasAlive && _isAlive)
+                {
+                    _deathPipeline.ResetForNextLife();
+                }
 
                 var changeArgs = new HealthChangeEventArgs(previousHealth, _currentHealth, _maxHealth, HealthChangeType.Set);
                 OnHealthChanged?.Invoke(changeArgs);
@@ -176,19 +272,29 @@ namespace ZeroEngine.Combat
         /// </summary>
         public virtual void SetMaxHealth(float maxHealth, bool healToFull = false)
         {
-            float previousMax = _maxHealth;
             _maxHealth = Mathf.Max(1f, maxHealth);
 
             float previousHealth = _currentHealth;
+            bool wasAlive = _isAlive;
 
             if (healToFull)
             {
-                _currentHealth = _maxHealth;
+                if ((!_isAlive || _deathPipeline.IsDying) && IsReviveBlockedNow)
+                {
+                    _currentHealth = 0f;
+                }
+                else
+                {
+                    _currentHealth = _maxHealth;
+                    if (!wasAlive && _currentHealth > 0f)
+                    {
+                        _isAlive = true;
+                        _deathPipeline.ResetForNextLife();
+                    }
+                }
             }
             else
             {
-                // 保持百分比
-                float percent = previousMax > 0 ? previousHealth / previousMax : 1f;
                 _currentHealth = Mathf.Min(_currentHealth, _maxHealth);
             }
 
@@ -196,6 +302,11 @@ namespace ZeroEngine.Combat
             {
                 var changeArgs = new HealthChangeEventArgs(previousHealth, _currentHealth, _maxHealth, HealthChangeType.MaxHealthChanged);
                 OnHealthChanged?.Invoke(changeArgs);
+
+                if (!wasAlive && _isAlive)
+                {
+                    OnRevived?.Invoke();
+                }
             }
         }
 
@@ -204,6 +315,15 @@ namespace ZeroEngine.Combat
         /// </summary>
         public virtual void RestoreToFull()
         {
+            if (!_isAlive || _deathPipeline.IsDying)
+            {
+                if (!IsReviveBlockedNow && !_isAlive)
+                {
+                    Revive(1f);
+                }
+                return;
+            }
+
             float previousHealth = _currentHealth;
             _currentHealth = _maxHealth;
 
@@ -215,15 +335,39 @@ namespace ZeroEngine.Combat
         }
 
         /// <summary>
-        /// 复活
+        /// 在同步濒死窗口内凭有效 <see cref="DeathRecoveryToken"/> 恢复生命以中止死亡。
+        /// </summary>
+        public bool RestoreHealthDuringDeath(float amount, DeathRecoveryToken recoveryToken)
+        {
+            if (IsReviveBlockedNow || amount <= 0f || !_deathPipeline.CanRestore(recoveryToken, this))
+                return false;
+
+            float previousHealth = _currentHealth;
+            _currentHealth = Mathf.Clamp(_currentHealth + amount, 0f, _maxHealth);
+            if (_currentHealth <= 0f)
+                return false;
+
+            _isAlive = true;
+            var changeArgs = new HealthChangeEventArgs(previousHealth, _currentHealth, _maxHealth, HealthChangeType.Revive);
+            OnHealthChanged?.Invoke(changeArgs);
+            OnRevived?.Invoke();
+            return true;
+        }
+
+        /// <summary>
+        /// 复活（开启当前激活周期内的新生命，后续再次致死仍正常派发 OnDeath）。
         /// </summary>
         public virtual void Revive(float healthPercent = 1f)
         {
-            if (_isAlive) return;
+            if (_isAlive || IsReviveBlockedNow) return;
+
+            float restored = _maxHealth * Mathf.Clamp01(healthPercent);
+            if (restored <= 0f) return;
 
             float previousHealth = _currentHealth;
-            _currentHealth = _maxHealth * Mathf.Clamp01(healthPercent);
+            _currentHealth = restored;
             _isAlive = true;
+            _deathPipeline.ResetForNextLife();
 
             var changeArgs = new HealthChangeEventArgs(previousHealth, _currentHealth, _maxHealth, HealthChangeType.Revive);
             OnHealthChanged?.Invoke(changeArgs);
@@ -232,14 +376,65 @@ namespace ZeroEngine.Combat
         }
 
         /// <summary>
-        /// 处理死亡
+        /// 处理死亡（保留原有 protected virtual void 签名以兼容现有派生类）。
         /// </summary>
         protected virtual void HandleDeath(ICombatant killer, DamageResult fatalDamage)
         {
-            _isAlive = false;
+            _lastDeathOutcome = ExecuteDeathPipeline(killer, fatalDamage);
+            _lastDeathOutcomeInvocation = _activeDeathInvocation;
+        }
 
+        private DeathLifecycleOutcome ExecuteDeathPipeline(ICombatant killer, DamageResult fatalDamage)
+        {
+            _deathPipeline.AllowRevive = _allowRevive;
             var deathArgs = new DeathEventArgs(_combatant, killer, fatalDamage);
-            OnDeath?.Invoke(deathArgs);
+
+            var outcome = _deathPipeline.Execute(
+                context: deathArgs,
+                recoveryTarget: this,
+                triggerDeathEvents: true,
+                tryPreventDeath: InvokeTryPreventDeath,
+                invokeBeforeDeath: (args, token) => OnBeforeDeath?.Invoke(args, token),
+                isAliveAfterBeforeDeath: _ => _currentHealth > 0f,
+                onConfirmedDeath: args =>
+                {
+                    _isAlive = false;
+                    OnDeath?.Invoke(args);
+                },
+                canOpenRecoveryWindow: _ => _currentHealth <= 0f);
+
+            if (outcome == DeathLifecycleOutcome.Prevented)
+            {
+                if (_currentHealth <= 0f)
+                {
+                    float previousHealth = _currentHealth;
+                    _currentHealth = Mathf.Min(1f, _maxHealth);
+                    _isAlive = _currentHealth > 0f;
+                    OnHealthChanged?.Invoke(new HealthChangeEventArgs(
+                        previousHealth, _currentHealth, _maxHealth, HealthChangeType.Revive));
+                }
+                else
+                {
+                    _isAlive = true;
+                }
+            }
+            else if (outcome == DeathLifecycleOutcome.RecoveredBeforeDeath)
+            {
+                _isAlive = _currentHealth > 0f;
+            }
+
+            return outcome;
+        }
+
+        private bool InvokeTryPreventDeath(DeathEventArgs args)
+        {
+            if (OnTryPreventDeath == null) return false;
+            foreach (Func<DeathEventArgs, bool> handler in OnTryPreventDeath.GetInvocationList())
+            {
+                if (handler.Invoke(args))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>

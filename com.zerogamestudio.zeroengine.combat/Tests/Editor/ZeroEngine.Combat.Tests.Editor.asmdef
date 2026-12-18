@@ -1,7 +1,7 @@
 {
   "name": "ZeroEngine.Combat.Tests.Editor",
   "rootNamespace": "ZeroEngine.Combat.Tests",
-  "references": ["ZeroEngine.Combat", "ZeroEngine.Combat.MultiPart", "ZeroEngine.Combat.Editor", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
+  "references": ["ZeroEngine.Core", "ZeroEngine.Combat", "ZeroEngine.Combat.MultiPart", "ZeroEngine.Combat.Editor", "UnityEngine.TestRunner", "UnityEditor.TestRunner"],
   "includePlatforms": ["Editor"],
   "excludePlatforms": [],
   "allowUnsafeCode": false,

@@ -237,8 +237,14 @@ namespace ZeroEngine.StatSystem
         public virtual void AddModifier(StatModifier mod)
         {
             NotifyModifiersChanged();
-            _modifiers.Add(mod);
-            _modifiers.Sort(CompareModifierOrder);
+            // Stable ordered insertion preserves chronological order across equal-Order modifiers
+            // for any count (avoiding unstable IntroSort permutations beyond 16 elements).
+            int insertIndex = _modifiers.Count;
+            while (insertIndex > 0 && CompareModifierOrder(_modifiers[insertIndex - 1], mod) > 0)
+            {
+                insertIndex--;
+            }
+            _modifiers.Insert(insertIndex, mod);
         }
 
         /// <summary>
@@ -261,8 +267,8 @@ namespace ZeroEngine.StatSystem
             if (index < 0) return false;
             var removed = _modifiers[index];
             _modifiers.RemoveAt(index);
-            ModifierRemoved?.Invoke(removed);
             NotifyModifiersChanged();
+            ModifierRemoved?.Invoke(removed);
             return true;
         }
 
@@ -277,6 +283,23 @@ namespace ZeroEngine.StatSystem
             if (StatKernel<StatModifier, object, ModifierAdapter>.RemoveSource(
                 _modifiers, source, ReferenceSourceComparer<object>.Instance, default, ModifierRemoved) > 0)
                 NotifyModifiersChanged();
+        }
+
+        /// <summary>
+        /// 清空所有修饰器
+        /// </summary>
+        public virtual void ClearModifiers()
+        {
+            if (_modifiers.Count == 0) return;
+            var onRemoved = ModifierRemoved;
+            StatModifier[] removedSnapshot = onRemoved != null ? _modifiers.ToArray() : null;
+            _modifiers.Clear();
+            NotifyModifiersChanged();
+            if (removedSnapshot != null)
+            {
+                for (int i = 0; i < removedSnapshot.Length; i++)
+                    onRemoved(removedSnapshot[i]);
+            }
         }
 
         /// <summary>Call after changing exposed modifier fields or scalar inputs directly.</summary>

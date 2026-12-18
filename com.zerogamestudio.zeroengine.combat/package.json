@@ -1,12 +1,12 @@
 {
   "name": "com.zerogamestudio.zeroengine.combat",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "displayName": "ZeroEngine Combat",
   "description": "Combat framework for ZeroEngine. Includes Combat Core (CombatManager, team relations), Damage System (types, calculators), Targeting (selectors, filters, range), Health System, AbilitySystem (TCE pattern), Projectile, Spawner, and MultiPart (roster, choreography, combat cues).",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
-    "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.zerogamestudio.zeroengine.core": "2.8.0",
     "com.zerogamestudio.zeroengine.data": "2.0.0",
     "com.unity.modules.physics": "1.0.0",
     "com.unity.modules.audio": "1.0.0",

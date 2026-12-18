@@ -88,3 +88,8 @@ handler.RemoveStacks(1);
 有 observer 时继续逐层回调，并在回调后核对宿主存活及重入状态。公开来源字典继续可变，
 `TotalStacks` 读取真实字典，不增加可能过期的隐式计数缓存。来源期子集、旧 signed 输入、
 独立快照及各自时钟顺序保留；批量路径与逐层路径的对照用例属于包级验证。
+
+## 定义级属性修饰器与租约作用域（2.7.0）
+
+- `ZeroEngine.StatSystem.Core` 新增无引擎依赖的 `DefinitionModifierToken`、`DefinitionModifierScope`（LIFO `IDisposable` 租约作用域，0 次执行不删、N 次执行全部撤销、同定义多实例不串扰）与 `DefinitionStatModifierStore<TKey, TStatType, TModifier, TSource, TAdapter>`（按需合并定义级与全局修饰器）。
+- `ZeroEngine.StatSystem` 新增 `DefinitionModifierRegistry<TKey, TStatType>`，同步已注册实时 `Stat` 并在未注册属性上自动回退到存储求值（避免未注册属性静默丢修饰器）。

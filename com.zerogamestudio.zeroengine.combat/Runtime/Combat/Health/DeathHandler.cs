@@ -34,6 +34,7 @@ namespace ZeroEngine.Combat
 
         [Header("掉落")]
         [SerializeField] private bool _triggerLoot = true;
+        [SerializeField] private bool _triggerLootOncePerActivation = true;
         [SerializeField] private string _lootTableId;
 
         /// <summary>死亡处理前事件</summary>
@@ -44,7 +45,11 @@ namespace ZeroEngine.Combat
 
         private Animator _animator;
         private Collider[] _colliders;
+        private Coroutine _deathBehaviorCoroutine;
         private bool _isDead;
+        private bool _isSubscribed;
+        private bool _hasTriggeredStandaloneLoot;
+        private bool _presentationDirtyForDeath;
 
         protected virtual void Awake()
         {
@@ -56,20 +61,114 @@ namespace ZeroEngine.Combat
             _animator = GetComponent<Animator>();
             _colliders = GetComponentsInChildren<Collider>();
 
+            BindHealth(_healthComponent);
+        }
+
+        protected virtual void OnEnable()
+        {
+            _isDead = false;
             if (_healthComponent != null)
             {
-                _healthComponent.OnDeath += HandleDeath;
-                _healthComponent.OnRevived += HandleRevive;
+                SubscribeToHealth();
+                // 若在失活期间调用了 ResetForPoolReuse() 或 Revive()，订阅曾断开，重新启用时补做存活表现恢复。
+                if (_presentationDirtyForDeath && _healthComponent.IsAlive)
+                {
+                    RestoreAlivePresentation();
+                }
+            }
+            else
+            {
+                _hasTriggeredStandaloneLoot = false;
+                if (_presentationDirtyForDeath)
+                {
+                    RestoreAlivePresentation();
+                }
+            }
+        }
+
+        protected virtual void OnDisable()
+        {
+            StopDeathBehaviorCoroutine();
+            UnsubscribeFromHealth();
+        }
+
+        public void BindHealth(HealthComponent healthComponent)
+        {
+            bool changed = !ReferenceEquals(_healthComponent, healthComponent);
+            UnsubscribeFromHealth();
+
+            if (changed)
+            {
+                StopDeathBehaviorCoroutine();
+                _isDead = false;
+                _hasTriggeredStandaloneLoot = false;
+                if (_presentationDirtyForDeath && (healthComponent == null || healthComponent.IsAlive))
+                {
+                    RestoreAlivePresentation();
+                }
+            }
+
+            _healthComponent = healthComponent;
+
+            if (_healthComponent != null && isActiveAndEnabled)
+            {
+                SubscribeToHealth();
             }
         }
 
         protected virtual void OnDestroy()
         {
-            if (_healthComponent != null)
+            StopDeathBehaviorCoroutine();
+            UnsubscribeFromHealth();
+        }
+
+        private void SubscribeToHealth()
+        {
+            if (_healthComponent == null || _isSubscribed) return;
+            _healthComponent.OnDeath += HandleDeath;
+            _healthComponent.OnRevived += HandleRevive;
+            _healthComponent.OnActivated += HandleActivationReset;
+            _isSubscribed = true;
+        }
+
+        private void UnsubscribeFromHealth()
+        {
+            if (_healthComponent != null && _isSubscribed)
             {
                 _healthComponent.OnDeath -= HandleDeath;
                 _healthComponent.OnRevived -= HandleRevive;
+                _healthComponent.OnActivated -= HandleActivationReset;
             }
+            _isSubscribed = false;
+        }
+
+        private void StopDeathBehaviorCoroutine()
+        {
+            if (_deathBehaviorCoroutine != null)
+            {
+                StopCoroutine(_deathBehaviorCoroutine);
+                _deathBehaviorCoroutine = null;
+            }
+        }
+
+        private void HandleActivationReset()
+        {
+            StopDeathBehaviorCoroutine();
+            _isDead = false;
+            _hasTriggeredStandaloneLoot = false;
+            if (_presentationDirtyForDeath)
+            {
+                RestoreAlivePresentation();
+            }
+        }
+
+        private bool IsDeathStillValid(HealthComponent health, uint startGeneration)
+        {
+            if (!_isDead || !ReferenceEquals(_healthComponent, health))
+                return false;
+            if (health != null && (health.IsAlive || health.ActivationGeneration != startGeneration))
+                return false;
+            return true;
         }
 
         /// <summary>
@@ -77,42 +176,93 @@ namespace ZeroEngine.Combat
         /// </summary>
         private void HandleDeath(DeathEventArgs args)
         {
-            if (_isDead) return;
+            // 若前置 OnDeath 监听器已同步复活该生命组件，不再把已复活对象按死亡处理。
+            if (_isDead || (_healthComponent != null && _healthComponent.IsAlive)) return;
+            var health = _healthComponent;
+            uint startGeneration = health != null ? health.ActivationGeneration : 0u;
             _isDead = true;
 
             OnBeforeDeath?.Invoke(args);
 
+            // 若 OnBeforeDeath 内同步复活、重置对象池或重绑了 HealthComponent，立即中止旧死亡流程，
+            // 避免消耗新一代掉落或覆盖新一代存活表现。
+            if (!IsDeathStillValid(health, startGeneration))
+                return;
+
+            _presentationDirtyForDeath = true;
+
             // 播放死亡音效
             PlayDeathSound();
+            if (!IsDeathStillValid(health, startGeneration))
+                return;
 
             // 生成死亡特效
             SpawnDeathEffect();
+            if (!IsDeathStillValid(health, startGeneration))
+                return;
 
             // 播放死亡动画
             PlayDeathAnimation();
+            if (!IsDeathStillValid(health, startGeneration))
+                return;
 
             // 启用布娃娃
             if (_enableRagdoll)
             {
                 EnableRagdoll(args);
+                if (!IsDeathStillValid(health, startGeneration))
+                    return;
             }
 
             // 分离子对象
             if (_detachChildren)
             {
                 DetachChildren();
+                if (!IsDeathStillValid(health, startGeneration))
+                    return;
             }
 
-            // 触发掉落
-            if (_triggerLoot)
+            // 触发掉落（默认跟随 HealthComponent 激活代次仅触发一次，避免复活或重新绑定重复发奖）
+            bool shouldTriggerLoot = _triggerLoot;
+            if (shouldTriggerLoot && _triggerLootOncePerActivation)
+            {
+                if (health != null)
+                {
+                    shouldTriggerLoot = health.TryConsumeActivationLoot();
+                }
+                else
+                {
+                    shouldTriggerLoot = !_hasTriggeredStandaloneLoot;
+                    _hasTriggeredStandaloneLoot = true;
+                }
+            }
+            if (shouldTriggerLoot)
             {
                 TriggerLoot();
             }
 
-            // 执行死亡行为
-            StartCoroutine(ExecuteDeathBehavior());
+            if (!IsDeathStillValid(health, startGeneration))
+                return;
 
-            OnAfterDeath?.Invoke(args);
+            // 执行死亡行为（若对象已失活则避免 Unity StartCoroutine 报错）
+            StopDeathBehaviorCoroutine();
+            if (isActiveAndEnabled)
+            {
+                _deathBehaviorCoroutine = StartCoroutine(ExecuteDeathBehavior());
+            }
+            else if (_deathBehavior == DeathBehavior.DisableCollider)
+            {
+                DisableColliders();
+            }
+            else if (_deathBehavior == DeathBehavior.Custom)
+            {
+                OnCustomDeathBehavior();
+            }
+
+            if (IsDeathStillValid(health, startGeneration))
+            {
+                OnAfterDeath?.Invoke(args);
+            }
         }
 
         /// <summary>
@@ -120,14 +270,27 @@ namespace ZeroEngine.Combat
         /// </summary>
         private void HandleRevive()
         {
+            StopDeathBehaviorCoroutine();
             _isDead = false;
+            if (_presentationDirtyForDeath)
+            {
+                RestoreAlivePresentation();
+            }
+        }
+
+        private void RestoreAlivePresentation()
+        {
+            _presentationDirtyForDeath = false;
 
             // 恢复碰撞体
-            foreach (var col in _colliders)
+            if (_colliders != null)
             {
-                if (col != null)
+                foreach (var col in _colliders)
                 {
-                    col.enabled = true;
+                    if (col != null)
+                    {
+                        col.enabled = true;
+                    }
                 }
             }
 
@@ -245,6 +408,7 @@ namespace ZeroEngine.Combat
                     {
                         yield return new WaitForSeconds(_disableDelay);
                     }
+                    if (!_isDead) break;
                     gameObject.SetActive(false);
                     break;
 
@@ -253,6 +417,7 @@ namespace ZeroEngine.Combat
                     {
                         yield return new WaitForSeconds(_destroyDelay);
                     }
+                    if (!_isDead) break;
                     Destroy(gameObject);
                     break;
 
@@ -261,24 +426,33 @@ namespace ZeroEngine.Combat
                     {
                         yield return new WaitForSeconds(_disableDelay);
                     }
+                    if (!_isDead) break;
                     // 尝试使用对象池
                     // PoolManager.Instance?.Return(gameObject);
                     gameObject.SetActive(false);
                     break;
 
                 case DeathBehavior.DisableCollider:
-                    foreach (var col in _colliders)
-                    {
-                        if (col != null)
-                        {
-                            col.enabled = false;
-                        }
-                    }
+                    DisableColliders();
                     break;
 
                 case DeathBehavior.Custom:
                     OnCustomDeathBehavior();
                     break;
+            }
+
+            _deathBehaviorCoroutine = null;
+        }
+
+        private void DisableColliders()
+        {
+            if (_colliders == null) return;
+            foreach (var col in _colliders)
+            {
+                if (col != null)
+                {
+                    col.enabled = false;
+                }
             }
         }
 

@@ -3,7 +3,7 @@
 战斗系统框架包。
 
 ## 版本
-- **当前版本**: 2.3.0
+- **当前版本**: 2.4.0
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
@@ -18,7 +18,8 @@
 - `TargetSelector` - 目标选择器
 - `ThreatTable` - 按调用次数衰减的现有仇恨入口
 - `ThreatTable<TTarget>` - 按拥有者时钟衰减的仇恨与临时嘲讽
-- `HealthComponent` - 生命值组件
+- `HealthComponent` - 生命值组件（2.4.0 接入 `ZeroEngine.Entity.DeathLifecyclePipeline`，提供 `AllowRevive` 开关、`OnTryPreventDeath`、`OnBeforeDeath` 与作用域恢复令牌 `RestoreHealthDuringDeath`）
+- `DeathHandler` - 死亡处理器（2.4.0 默认 `_triggerLootOncePerActivation = true`，避免复活后二次击杀重复触发掉落）
 
 ### AbilitySystem (技能系统)
 - `AbilityManager` - 技能管理器
