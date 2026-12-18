@@ -4207,13 +4207,36 @@ export default {
             "com.unity.modules.physics2d": "1.0.0",
             "com.unity.modules.tilemap": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0d6962da-b92737f6448a/"
+        },
+        "0.14.4": {
+          "asset": "com.zerogamestudio.zeroengine.render-0.14.4.tgz",
+          "bytes": 246028,
+          "sha256": "b09b791ede7a6bcca48361766c24d946b6f06b8637186f2f49990ba882392051",
+          "sha512": "sha512-CoKPlji4ly0V7gCJmUsVkt+tOXfpPY4lvPcnN/vL6zJzGoXp6acsTASaOx9lw9xUajBiI/nPR0wNpe5A9Q03EA==",
+          "sourceCommit": "0bac8e23947c970c5b51b3656e00d4b6159e9531",
+          "sourceTree": "1829da5f08d8829ae4b93fba11af143262b2c3fa",
+          "matchedSourceFiles": 190,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0d6962da-b92737f6448a/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0bac8e23-db1026e724b7/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render-registry.json",
       "tags": {
-        "latest": "0.14.3"
+        "latest": "0.14.4"
       },
       "summary": {
         "displayName": "ZeroEngine Render",
@@ -6196,5 +6219,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-18T10:08:38Z"
+  "updatedAt": "2026-12-18T10:36:23Z"
 };
