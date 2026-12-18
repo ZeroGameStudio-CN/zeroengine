@@ -329,5 +329,27 @@ namespace ZeroEngine.Display.Tests
 
             public bool TryNudgeClientSize(int clientWidth, int clientHeight) => true;
         }
+
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        [Test]
+        public void Win32WindowInterop_EnumWindowsThunk_IsStaticWithMonoPInvokeCallbackForIl2Cpp()
+        {
+            var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var thunk = typeof(Win32WindowInterop).GetMethod("EnumWindowsThunk", flags);
+            Assert.IsNotNull(thunk, "EnumWindows must route through a static thunk method.");
+            Assert.IsTrue(thunk.IsStatic);
+            Assert.IsTrue(
+                System.Attribute.IsDefined(thunk, typeof(AOT.MonoPInvokeCallbackAttribute)),
+                "EnumWindowsThunk must carry [AOT.MonoPInvokeCallback] for IL2CPP marshaling.");
+
+            int seen = 0;
+            bool enumerated = Win32WindowInterop.EnumWindows((_, _) =>
+            {
+                seen++;
+                return false;
+            }, IntPtr.Zero);
+            Assert.IsTrue(enumerated || seen > 0, "IL2CPP-safe EnumWindows wrapper should invoke managed callback.");
+        }
+#endif
     }
 }

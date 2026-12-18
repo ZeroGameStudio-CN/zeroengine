@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.wallpaper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "ZeroEngine Wallpaper",
   "description": "Optional desktop wallpaper mode for ZeroEngine supporting Windows WorkerW/fallback/tray/input and macOS native NSWindow desktop attachment with explicit display restore contracts.",
   "unity": "6000.6",

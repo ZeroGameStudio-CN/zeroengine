@@ -223,8 +223,73 @@ namespace ZeroEngine.Display
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern bool IsWindowVisible(IntPtr hWnd);
 
-        [DllImport("user32.dll", SetLastError = true)]
-        internal static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "EnumWindows", SetLastError = true)]
+        private static extern bool EnumWindowsNative(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        private sealed class EnumWindowsState
+        {
+            public readonly Func<IntPtr, IntPtr, bool> Callback;
+            public readonly IntPtr UserParam;
+            public Exception Exception;
+
+            public EnumWindowsState(Func<IntPtr, IntPtr, bool> callback, IntPtr userParam)
+            {
+                Callback = callback;
+                UserParam = userParam;
+            }
+        }
+
+        private static readonly EnumWindowsProc StaticEnumWindowsCallback = EnumWindowsThunk;
+
+        // IL2CPP cannot marshal instance/closure delegates to native code. Route all Win32 EnumWindows
+        // calls through a single static [MonoPInvokeCallback] thunk carrying managed state via GCHandle.
+        internal static bool EnumWindows(Func<IntPtr, IntPtr, bool> callback, IntPtr lParam)
+        {
+            if (callback == null)
+                return false;
+
+            var state = new EnumWindowsState(callback, lParam);
+            var handle = GCHandle.Alloc(state);
+            try
+            {
+                bool result = EnumWindowsNative(StaticEnumWindowsCallback, GCHandle.ToIntPtr(handle));
+                if (state.Exception != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(state.Exception).Throw();
+                return result;
+            }
+            finally
+            {
+                if (handle.IsAllocated)
+                    handle.Free();
+            }
+        }
+
+        [AOT.MonoPInvokeCallback(typeof(EnumWindowsProc))]
+        private static bool EnumWindowsThunk(IntPtr hWnd, IntPtr lParam)
+        {
+            if (lParam == IntPtr.Zero)
+                return false;
+
+            GCHandle handle = default;
+            try
+            {
+                handle = GCHandle.FromIntPtr(lParam);
+                if (!handle.IsAllocated || handle.Target is not EnumWindowsState state)
+                    return false;
+                return state.Callback(hWnd, state.UserParam);
+            }
+            catch (Exception ex)
+            {
+                // Never allow a managed exception to unwind across native Win32 frames.
+                try
+                {
+                    if (handle.IsAllocated && handle.Target is EnumWindowsState state)
+                        state.Exception = ex;
+                }
+                catch { /* best effort */ }
+                return false;
+            }
+        }
 
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);

@@ -23,6 +23,12 @@ namespace ZeroEngine.Wallpaper
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
         [DllImport("user32.dll")]
         private static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -82,28 +88,22 @@ namespace ZeroEngine.Wallpaper
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         internal static void ResetStaticStateForDomainReloadDisabled()
         {
-            OnLeftClick = null;
-            OnRightClick = null;
-            OnDoubleClick = null;
-            _isShowing = false;
-            _hooked = false;
-            _hwnd = IntPtr.Zero;
-            _oldWndProc = IntPtr.Zero;
-            _customIcon = IntPtr.Zero;
-            _notifyData = default;
+            // Cleanly unhook any still-live tray hook before clearing static state; if unhooking fails,
+            // keep _hooked/_hwnd/_oldWndProc intact so WndProc can continue forwarding without losing the original proc.
+            ResetTrayState();
         }
 
         public static bool Show(IntPtr unityWindow, string tooltip = "Wallpaper Mode")
         {
             if (_isShowing) return true;
 
-            _hwnd = unityWindow;
             if (!HookWndProc(unityWindow))
             {
                 Debug.LogError("[ZeroEngine.Wallpaper][Tray] Show aborted: WndProc hook failed.");
                 ResetTrayState();
                 return false;
             }
+            _hwnd = unityWindow;
 
             var sb = new StringBuilder(260);
             GetModuleFileName(IntPtr.Zero, sb, 260);
@@ -154,16 +154,40 @@ namespace ZeroEngine.Wallpaper
 
         private static bool HookWndProc(IntPtr hwnd)
         {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                return false;
+
             if (_wndProcDelegate == null)
             {
                 _wndProcDelegate = WndProc;
                 _wndProcPtr = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate);
             }
-            if (_hooked) return true;
 
-            _oldWndProc = SetWindowLongPtr(hwnd, GWLP_WNDPROC, _wndProcPtr);
-            if (_oldWndProc != IntPtr.Zero)
+            if (_hooked)
+                return _hwnd == hwnd && _oldWndProc != IntPtr.Zero && _oldWndProc != _wndProcPtr;
+
+            IntPtr currentProc = GetWindowLongPtr(hwnd, GWLP_WNDPROC);
+            if (currentProc == IntPtr.Zero)
+                return false;
+
+            if (currentProc == _wndProcPtr)
             {
+                // Window is already hooked by our WndProc (e.g. after a previous unhook failure).
+                // Never overwrite _oldWndProc with _wndProcPtr, which would cause infinite recursion.
+                if (_oldWndProc != IntPtr.Zero && _oldWndProc != _wndProcPtr)
+                {
+                    _hwnd = hwnd;
+                    _hooked = true;
+                    return true;
+                }
+                return false;
+            }
+
+            IntPtr previous = SetWindowLongPtr(hwnd, GWLP_WNDPROC, _wndProcPtr);
+            if (previous != IntPtr.Zero && previous != _wndProcPtr)
+            {
+                _hwnd = hwnd;
+                _oldWndProc = previous;
                 _hooked = true;
                 return true;
             }
@@ -171,12 +195,39 @@ namespace ZeroEngine.Wallpaper
             return false;
         }
 
-        private static void UnhookWndProc()
+        private static bool UnhookWndProc()
         {
-            if (!_hooked || _hwnd == IntPtr.Zero) return;
-            SetWindowLongPtr(_hwnd, GWLP_WNDPROC, _oldWndProc);
+            if (!_hooked)
+                return true;
+
+            if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd))
+            {
+                _hooked = false;
+                _oldWndProc = IntPtr.Zero;
+                return true;
+            }
+
+            if (_oldWndProc == IntPtr.Zero || _oldWndProc == _wndProcPtr)
+                return false;
+
+            IntPtr currentProc = GetWindowLongPtr(_hwnd, GWLP_WNDPROC);
+            if (currentProc != _wndProcPtr)
+            {
+                // Another subclass sits above us in the WndProc chain. Keep _oldWndProc and _hooked
+                // intact so forwarded messages from that subclass continue reaching the original WndProc.
+                return false;
+            }
+
+            IntPtr replaced = SetWindowLongPtr(_hwnd, GWLP_WNDPROC, _oldWndProc);
+            if (replaced == IntPtr.Zero)
+            {
+                // Restore failed; preserve _oldWndProc/_hwnd/_hooked so forwarding stays valid.
+                return false;
+            }
+
             _hooked = false;
             _oldWndProc = IntPtr.Zero;
+            return true;
         }
 
         private static void ResetTrayState()
@@ -184,7 +235,7 @@ namespace ZeroEngine.Wallpaper
             if (_isShowing)
                 Shell_NotifyIcon(NIM_DELETE, ref _notifyData);
 
-            UnhookWndProc();
+            bool unhooked = UnhookWndProc();
 
             if (_customIcon != IntPtr.Zero)
             {
@@ -197,32 +248,52 @@ namespace ZeroEngine.Wallpaper
             OnDoubleClick = null;
             _notifyData = default;
             _isShowing = false;
-            _hwnd = IntPtr.Zero;
+            if (unhooked)
+                _hwnd = IntPtr.Zero;
         }
 
+        [AOT.MonoPInvokeCallback(typeof(WndProcDelegate))]
         private static IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
         {
-            if (msg == WM_TRAYICON)
+            // Outermost guard: managed exceptions must never unwind across native Win32 WndProc frames.
+            try
             {
-                uint mouseMsg = (uint)lParam.ToInt64();
-                switch (mouseMsg)
+                if (msg == WM_TRAYICON)
                 {
-                    case WM_LBUTTONUP:
-                        OnLeftClick?.Invoke();
-                        break;
-                    case WM_RBUTTONUP:
-                        OnRightClick?.Invoke();
-                        break;
-                    case WM_LBUTTONDBLCLK:
-                        OnDoubleClick?.Invoke();
-                        break;
+                    try
+                    {
+                        uint mouseMsg = (uint)lParam.ToInt64();
+                        switch (mouseMsg)
+                        {
+                            case WM_LBUTTONUP:
+                                OnLeftClick?.Invoke();
+                                break;
+                            case WM_RBUTTONUP:
+                                OnRightClick?.Invoke();
+                                break;
+                            case WM_LBUTTONDBLCLK:
+                                OnDoubleClick?.Invoke();
+                                break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        try { Debug.LogException(ex); }
+                        catch { /* Isolate throwing custom ILogHandler from native callback. */ }
+                    }
+                    return IntPtr.Zero;
                 }
+
+                IntPtr prevProc = _oldWndProc;
+                if (prevProc == IntPtr.Zero || prevProc == _wndProcPtr)
+                    return DefWindowProc(hWnd, msg, wParam, lParam);
+
+                return CallWindowProc(prevProc, hWnd, msg, wParam, lParam);
+            }
+            catch
+            {
                 return IntPtr.Zero;
             }
-
-            return _oldWndProc == IntPtr.Zero
-                ? DefWindowProc(hWnd, msg, wParam, lParam)
-                : CallWindowProc(_oldWndProc, hWnd, msg, wParam, lParam);
         }
     }
 }

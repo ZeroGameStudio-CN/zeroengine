@@ -562,7 +562,7 @@ namespace ZeroEngine.Feedback
                 : FeedbackTextCatalog.ResolveUi(FeedbackUiTextId.CaptureScreenshot, Language);
             TMP_Text capText = CreateText("Caption", item, font, 12.5f, _theme.MutedTextColor, TextAlignmentOptions.MidlineLeft);
             capText.textWrappingMode = TextWrappingModes.NoWrap;
-            capText.overflowMode = TextOverflowModes.Ellipsis;
+            capText.overflowMode = ResolveEllipsisOverflowMode(font);
             capText.text = caption;
             capText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
 
@@ -677,7 +677,7 @@ namespace ZeroEngine.Feedback
             string infoText = FormatAttachmentCaption(path, byteSize);
             TMP_Text capText = CreateText("Caption", item, font, 12.5f, _theme.MutedTextColor, TextAlignmentOptions.MidlineLeft);
             capText.textWrappingMode = TextWrappingModes.NoWrap;
-            capText.overflowMode = TextOverflowModes.Ellipsis;
+            capText.overflowMode = ResolveEllipsisOverflowMode(font);
             capText.text = infoText;
             capText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
             _attachmentCaptions[path] = capText;

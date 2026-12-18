@@ -1205,5 +1205,44 @@ namespace ZeroEngine.Feedback.Tests.Editor
         {
             public void Show(FeedbackTextId status, string text) => throw new InvalidOperationException("Synthetic presenter failure");
         }
+
+        [Test]
+        public void ResolveEllipsisOverflowMode_FallsBackToTruncateWhenFontLacksEllipsisGlyph()
+        {
+            var emptyFont = ScriptableObject.CreateInstance<TMPro.TMP_FontAsset>();
+            try
+            {
+                emptyFont.atlasPopulationMode = TMPro.AtlasPopulationMode.Static;
+                var mode = DefaultFeedbackPanelView.ResolveEllipsisOverflowMode(emptyFont);
+                Assert.That(mode, Is.EqualTo(TMPro.TextOverflowModes.Truncate).Or.EqualTo(TMPro.TextOverflowModes.Ellipsis));
+                if (TMPro.TMP_Settings.instance == null)
+                    Assert.AreEqual(TMPro.TextOverflowModes.Truncate, mode);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(emptyFont);
+            }
+        }
+
+        [Test]
+        public void RestoreDraft_WithFontlessOrNullTextComponent_DoesNotThrowAndPreservesText()
+        {
+            var go = new GameObject("FontlessInputTest");
+            try
+            {
+                var input = go.AddComponent<TMPro.TMP_InputField>();
+                // textComponent is null — SetInputTextSafely must not touch caretPosition/stringPosition and throw.
+                var method = typeof(DefaultFeedbackPanelView).GetMethod(
+                    "SetInputTextSafely",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                Assert.IsNotNull(method);
+                Assert.DoesNotThrow(() => method.Invoke(null, new object[] { input, "草稿文本123" }));
+                Assert.AreEqual("草稿文本123", input.text);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
     }
 }

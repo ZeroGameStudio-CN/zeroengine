@@ -280,7 +280,7 @@ namespace ZeroEngine.Feedback
 
             TMP_Text statusLabel = CreateLabel(headerRow, "StatusText", statusText, font, 15f, theme.TextColor, TextAlignmentOptions.MidlineLeft);
             statusLabel.textWrappingMode = TextWrappingModes.NoWrap;
-            statusLabel.overflowMode = TextOverflowModes.Ellipsis;
+            statusLabel.overflowMode = DefaultFeedbackPanelView.ResolveEllipsisOverflowMode(font);
             statusLabel.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
             if (!string.IsNullOrEmpty(dateText))
@@ -323,7 +323,7 @@ namespace ZeroEngine.Feedback
             TMP_Text idLabel = CreateLabel(metaRow, "SubmissionId", id, font, 13f, theme.MutedTextColor, TextAlignmentOptions.MidlineLeft);
             idLabel.characterSpacing = 0.6f;
             idLabel.textWrappingMode = TextWrappingModes.NoWrap;
-            idLabel.overflowMode = TextOverflowModes.Ellipsis;
+            idLabel.overflowMode = DefaultFeedbackPanelView.ResolveEllipsisOverflowMode(font);
             idLabel.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
             RectTransform actions = CreateRect("Actions", metaRow);

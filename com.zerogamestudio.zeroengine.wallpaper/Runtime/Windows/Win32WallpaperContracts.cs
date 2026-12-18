@@ -96,7 +96,7 @@ namespace ZeroEngine.Wallpaper
             Win32WindowInterop.SendMessage(hWnd, unchecked((int)msg), wParam, lParam);
 
         public bool EnumWindows(Func<IntPtr, IntPtr, bool> callback, IntPtr lParam) =>
-            Win32WindowInterop.EnumWindows((hWnd, param) => callback(hWnd, param), lParam);
+            Win32WindowInterop.EnumWindows(callback, lParam);
 
         public string GetClassName(IntPtr hWnd)
         {

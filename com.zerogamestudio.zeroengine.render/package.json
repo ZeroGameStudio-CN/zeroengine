@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.render",
-  "version": "0.14.5",
+  "version": "0.14.6",
   "displayName": "ZeroEngine Render",
   "description": "Caller-clocked pose snapshots, surface attachments, composited body visuals and portable shading primitives.",
   "unity": "6000.6",

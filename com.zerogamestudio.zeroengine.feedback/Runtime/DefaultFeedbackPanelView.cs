@@ -98,6 +98,12 @@ namespace ZeroEngine.Feedback
         private AspectRatioFitter _backdropAspectFitter;
         private Image _backdropTintImage;
         private Texture2D _backdropTexture;
+        private FeedbackDraftState _pendingCommitDraft;
+        private readonly List<FeedbackDraftAttachment> _pendingDiscardDraftEntries = new();
+        private string _pendingDescriptionRestore;
+        private string _pendingContactRestore;
+        private bool _pendingDescriptionCaretEnd;
+        private bool _pendingContactCaretEnd;
 
         public bool IsSubmitting => _isSubmittingLocal || (_controller != null && _controller.IsSubmitting);
 
@@ -409,15 +415,16 @@ namespace ZeroEngine.Feedback
             SuppressAutoCaptureOnStart();
         }
 
-        internal void RestoreDraft(FeedbackDraftState draft)
+        internal void RestoreDraft(FeedbackDraftState draft, bool deferOwnershipCommit = false)
         {
             if (draft == null)
                 return;
 
-            if (_descriptionInput != null)
-                _descriptionInput.SetTextWithoutNotify(draft.Description ?? string.Empty);
-            if (_contactInput != null)
-                _contactInput.SetTextWithoutNotify(draft.Contact ?? string.Empty);
+            _pendingCommitDraft = deferOwnershipCommit ? draft : null;
+            _pendingDiscardDraftEntries.Clear();
+
+            RestoreInputText(_descriptionInput, draft.Description ?? string.Empty, ref _pendingDescriptionRestore, ref _pendingDescriptionCaretEnd);
+            RestoreInputText(_contactInput, draft.Contact ?? string.Empty, ref _pendingContactRestore, ref _pendingContactCaretEnd);
 
             _selectedCategory = draft.Category;
             UpdateCategoryVisuals();
@@ -441,40 +448,52 @@ namespace ZeroEngine.Feedback
                                !_attachments.Contains(entry.Path, StringComparer.OrdinalIgnoreCase);
                 if (!canKeep)
                 {
-                    if (entry.OwnedByDraft)
+                    if (deferOwnershipCommit)
                     {
-                        entry.PendingEncode?.CancelAndCleanup();
-                        FeedbackScreenshotService.UnregisterActiveManagedFile(entry.Path);
-                        FeedbackScreenshotService.DeleteManagedCapture(entry.Path);
+                        _pendingDiscardDraftEntries.Add(entry);
                     }
-                    if (entry.PreviewTexture != null)
-                        FeedbackScreenshotService.DestroyTextureSafe(entry.PreviewTexture);
+                    else
+                    {
+                        DisposeDraftAttachmentEntry(entry);
+                    }
                     continue;
                 }
 
                 _attachments.Add(entry.Path);
                 if (entry.OwnedByDraft)
+                {
                     _ownedTempFiles.Add(entry.Path);
+                    if (!deferOwnershipCommit)
+                        entry.OwnedByDraft = false;
+                }
                 if (entry.IsInGameScreenshot)
                     _inGameCapturedPaths.Add(entry.Path);
                 if (entry.IsAutoCapturedOnOpen)
                     _autoCapturedPaths.Add(entry.Path);
 
                 if (encodeStillRunning)
+                {
                     _pendingEncodes[entry.Path] = entry.PendingEncode;
+                    if (!deferOwnershipCommit)
+                        entry.PendingEncode = null;
+                }
                 else if (encodePending && entry.PendingEncode.ByteSize > 0)
                     _fileSizeCache[entry.Path] = entry.PendingEncode.ByteSize;
 
                 if (entry.PreviewTexture != null)
                 {
-                    if (_previewCache.TryGetValue(entry.Path, out Texture2D existing) && existing != null)
+                    if (_previewCache.TryGetValue(entry.Path, out Texture2D existing) &&
+                        existing != null &&
+                        !ReferenceEquals(existing, entry.PreviewTexture))
                         FeedbackScreenshotService.DestroyTextureSafe(existing);
                     _previewCache[entry.Path] = entry.PreviewTexture;
-                    entry.PreviewTexture = null;
+                    if (!deferOwnershipCommit)
+                        entry.PreviewTexture = null;
                 }
             }
 
-            draft.Attachments.Clear();
+            if (!deferOwnershipCommit)
+                draft.Attachments.Clear();
 
             UpdateDescriptionCounter();
             RebuildAttachmentPreviews();
@@ -485,10 +504,95 @@ namespace ZeroEngine.Feedback
                 PlayEnterOrReveal();
         }
 
+        internal void CommitRestoredDraft(FeedbackDraftState draft)
+        {
+            if (draft == null || !ReferenceEquals(_pendingCommitDraft, draft))
+                return;
+
+            // Snapshot discarded entries BEFORE clearing kept-entry ownership so discarded entries
+            // retain OwnedByDraft/PendingEncode/PreviewTexture for DisposeDraftAttachmentEntry.
+            _pendingCommitDraft = null;
+            List<FeedbackDraftAttachment> discarded = _pendingDiscardDraftEntries.Count > 0
+                ? new List<FeedbackDraftAttachment>(_pendingDiscardDraftEntries)
+                : null;
+            _pendingDiscardDraftEntries.Clear();
+
+            for (int i = 0; i < draft.Attachments.Count; i++)
+            {
+                FeedbackDraftAttachment entry = draft.Attachments[i];
+                if (entry == null || (discarded != null && discarded.Contains(entry)))
+                    continue;
+                entry.OwnedByDraft = false;
+                entry.PendingEncode = null;
+                entry.PreviewTexture = null;
+            }
+            draft.Attachments.Clear();
+
+            if (discarded == null)
+                return;
+
+            for (int i = 0; i < discarded.Count; i++)
+            {
+                try { DisposeDraftAttachmentEntry(discarded[i]); }
+                catch (Exception ex)
+                {
+                    try { Debug.LogException(ex); }
+                    catch { /* Isolate throwing custom ILogHandler from post-commit cleanup. */ }
+                }
+            }
+        }
+
+        internal void RollbackRestoredDraft(FeedbackDraftState draft)
+        {
+            if (draft == null || !ReferenceEquals(_pendingCommitDraft, draft))
+                return;
+
+            _pendingCommitDraft = null;
+            _pendingDiscardDraftEntries.Clear();
+            for (int i = 0; i < draft.Attachments.Count; i++)
+            {
+                FeedbackDraftAttachment entry = draft.Attachments[i];
+                if (entry == null || string.IsNullOrEmpty(entry.Path))
+                    continue;
+                if (entry.OwnedByDraft)
+                    _ownedTempFiles.Remove(entry.Path);
+                if (entry.PendingEncode != null &&
+                    _pendingEncodes.TryGetValue(entry.Path, out var currentEncode) &&
+                    ReferenceEquals(currentEncode, entry.PendingEncode))
+                    _pendingEncodes.Remove(entry.Path);
+                if (entry.PreviewTexture != null &&
+                    _previewCache.TryGetValue(entry.Path, out var currentPreview) &&
+                    ReferenceEquals(currentPreview, entry.PreviewTexture))
+                    _previewCache.Remove(entry.Path);
+            }
+        }
+
+        private static void DisposeDraftAttachmentEntry(FeedbackDraftAttachment entry)
+        {
+            if (entry == null)
+                return;
+            if (entry.OwnedByDraft)
+            {
+                entry.PendingEncode?.CancelAndCleanup();
+                if (!string.IsNullOrEmpty(entry.Path))
+                {
+                    FeedbackScreenshotService.UnregisterActiveManagedFile(entry.Path);
+                    FeedbackScreenshotService.DeleteManagedCapture(entry.Path);
+                }
+                entry.OwnedByDraft = false;
+            }
+            if (entry.PreviewTexture != null)
+            {
+                FeedbackScreenshotService.DestroyTextureSafe(entry.PreviewTexture);
+                entry.PreviewTexture = null;
+            }
+            entry.PendingEncode = null;
+        }
+
         internal FeedbackDraftState ExtractDraftForPreservation()
         {
-            string description = _descriptionInput != null ? _descriptionInput.text : string.Empty;
-            string contact = _contactInput != null ? _contactInput.text : string.Empty;
+            string description = _pendingDescriptionRestore ?? (_descriptionInput != null ? _descriptionInput.text : string.Empty);
+            string contact = _pendingContactRestore ?? (_contactInput != null ? _contactInput.text : string.Empty);
             bool hasText = !string.IsNullOrWhiteSpace(description) || !string.IsNullOrWhiteSpace(contact);
             bool hasCategoryEdit = _configuration != null &&
                                    _configuration.ShowCategorySelector &&
@@ -644,6 +748,7 @@ namespace ZeroEngine.Feedback
 
             PollPendingEncodes();
             FeedbackShortcutInput.TrackImeComposition();
+            TryFlushPendingInputRestores();
 
             if (FeedbackPanelLayoutUtilities.NeedsSafeAreaRefresh(_safeAreaRoot, _lastSafeArea, _lastParentSize))
                 ApplySafeArea();
@@ -713,6 +818,18 @@ namespace ZeroEngine.Feedback
                         ? _previousSelection
                         : null);
             }
+
+            // Ensure focused inputs finish OnDeselect (committing any pending IME composition) even when
+            // no EventSystem selection pointed at them (e.g. headless/programmatic focus).
+            CommitFocusedInput(_descriptionInput);
+            CommitFocusedInput(_contactInput);
+        }
+
+        private void CommitFocusedInput(TMP_InputField input)
+        {
+            if (input == null || !input.isFocused)
+                return;
+            input.OnDeselect(_eventSystem != null ? new BaseEventData(_eventSystem) : null);
         }
 
         private void CloseOwnedOrGlobal()
@@ -723,12 +840,127 @@ namespace ZeroEngine.Feedback
                 FeedbackPanel.Close();
         }
 
-        private static void CollapseSelection(TMP_InputField input)
+        private static bool HasActiveImeComposition()
         {
+            BaseInput input = EventSystem.current != null && EventSystem.current.currentInputModule != null
+                ? EventSystem.current.currentInputModule.input
+                : null;
+            string composition = input != null ? input.compositionString : Input.compositionString;
+            return !string.IsNullOrEmpty(composition);
+        }
+
+        private static bool IsInputReadyForCaretPosition(TMP_InputField input)
+        {
+            if (input == null || !input.isActiveAndEnabled)
+                return false;
+            TMP_Text textComponent = input.textComponent;
+            return textComponent != null && textComponent.font != null && textComponent.textInfo != null;
+        }
+
+        private static void RestoreInputText(
+            TMP_InputField input,
+            string value,
+            ref string pendingText,
+            ref bool pendingCaretEnd)
+        {
+            pendingText = null;
+            pendingCaretEnd = false;
             if (input == null)
                 return;
-            if (input.selectionStringAnchorPosition != input.selectionStringFocusPosition)
-                input.stringPosition = input.stringPosition;
+
+            string safe = value ?? string.Empty;
+            if (HasActiveImeComposition())
+            {
+                // Defer text & caret restoration until IME composition ends so TMP_InputField.UpdateLabel()
+                // cannot call Delete() against a stale selection while composing.
+                pendingText = safe;
+                pendingCaretEnd = true;
+                return;
+            }
+
+            input.SetTextWithoutNotify(safe);
+            if (IsInputReadyForCaretPosition(input))
+            {
+                input.ForceLabelUpdate();
+                input.stringPosition = safe.Length;
+            }
+            else
+            {
+                pendingCaretEnd = true;
+            }
+        }
+
+        private void TryFlushPendingInputRestores()
+        {
+            if (HasActiveImeComposition())
+                return;
+
+            bool descriptionChanged = TryFlushPendingInputRestore(
+                _descriptionInput, ref _pendingDescriptionRestore, ref _pendingDescriptionCaretEnd);
+            TryFlushPendingInputRestore(
+                _contactInput, ref _pendingContactRestore, ref _pendingContactCaretEnd);
+
+            if (descriptionChanged)
+            {
+                UpdateDescriptionCounter();
+                UpdateSendState();
+            }
+        }
+
+        private static bool TryFlushPendingInputRestore(
+            TMP_InputField input,
+            ref string pendingText,
+            ref bool pendingCaretEnd)
+        {
+            if (pendingText == null && !pendingCaretEnd)
+                return false;
+            if (input == null)
+            {
+                pendingText = null;
+                pendingCaretEnd = false;
+                return false;
+            }
+
+            bool appliedText = false;
+            if (pendingText != null)
+            {
+                string safe = pendingText;
+                pendingText = null;
+                input.SetTextWithoutNotify(safe);
+                appliedText = true;
+            }
+
+            if (pendingCaretEnd && IsInputReadyForCaretPosition(input))
+            {
+                pendingCaretEnd = false;
+                input.ForceLabelUpdate();
+                input.stringPosition = input.text != null ? input.text.Length : 0;
+            }
+
+            return appliedText;
+        }
+
+        private static void SetInputTextSafely(TMP_InputField input, string value)
+        {
+            string pendingText = null;
+            bool pendingCaretEnd = false;
+            RestoreInputText(input, value, ref pendingText, ref pendingCaretEnd);
+        }
+
+        private static void CollapseSelection(TMP_InputField input)
+        {
+            if (input == null || HasActiveImeComposition())
+                return;
+            TMP_Text textComponent = input.textComponent;
+            if (textComponent == null || textComponent.font == null || textComponent.textInfo == null)
+                return;
+            int max = input.text != null ? input.text.Length : 0;
+            int clamped = Mathf.Clamp(input.stringPosition, 0, max);
+            if (input.selectionStringAnchorPosition != input.selectionStringFocusPosition ||
+                input.stringPosition != clamped)
+            {
+                input.stringPosition = clamped;
+            }
         }
 
         private void BindEvents()
@@ -748,6 +980,8 @@ namespace ZeroEngine.Feedback
             {
                 _contactInput.onFocusSelectAll = false;
                 _contactInput.restoreOriginalTextOnEscape = false;
+                _contactInput.onValueChanged.RemoveListener(HandleContactChanged);
+                _contactInput.onValueChanged.AddListener(HandleContactChanged);
                 _contactInput.onDeselect.RemoveListener(HandleContactDeselect);
                 _contactInput.onDeselect.AddListener(HandleContactDeselect);
             }
@@ -976,8 +1210,16 @@ namespace ZeroEngine.Feedback
 
         private void HandleDescriptionChanged(string _)
         {
+            _pendingDescriptionRestore = null;
+            _pendingDescriptionCaretEnd = false;
             UpdateDescriptionCounter();
             UpdateSendState();
+        }
+
+        private void HandleContactChanged(string _)
+        {
+            _pendingContactRestore = null;
+            _pendingContactCaretEnd = false;
         }
 
         private void UpdateDescriptionCounter()
@@ -1118,6 +1360,9 @@ namespace ZeroEngine.Feedback
                 FeedbackSubmissionService.StatusChanged -= OnSubmissionStatusChanged;
                 _isSubscribedStatus = false;
             }
+
+            if (_pendingCommitDraft != null)
+                RollbackRestoredDraft(_pendingCommitDraft);
 
             ReleaseSelection();
             ReleaseAllPreviewTextures();

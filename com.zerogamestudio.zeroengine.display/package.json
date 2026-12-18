@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.display",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "displayName": "ZeroEngine Display",
   "description": "Multi-platform display policy, three-state display controller, desktop windowed/DPI/work-area guards, cursor confinement, and pure uGUI safe-area and responsive canvas layout adapters for ZeroEngine.",
   "unity": "6000.6",

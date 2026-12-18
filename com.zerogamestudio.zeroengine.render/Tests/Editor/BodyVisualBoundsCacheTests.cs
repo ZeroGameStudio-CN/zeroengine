@@ -99,6 +99,141 @@ namespace ZeroEngine.Render.Tests.Editor
             EqualBits(body.bounds.center, cache.GetCenter(body));
             Assert.That(cache.NativeReadsThisPass, Is.EqualTo(2));
         }
+
+        [Test]
+        public void BodyVisualHost_DisposingLeaseWhileOriginInactive_ClearsWithoutCreatingReplacementVisual()
+        {
+            const string minimalBodyVisualShader = @"
+Shader ""Hidden/ZeroEngine/Tests/MinimalBodyVisual""
+{
+    Properties
+    {
+        _BodyClock (""Clock"", Float) = 0
+        _Mode (""Mode"", Float) = 0
+        _Tint (""Tint"", Color) = (1,1,1,1)
+        _Intensity (""Intensity"", Float) = 1
+        _Opacity (""Opacity"", Float) = 1
+        _MotionSpeed (""MotionSpeed"", Float) = 1
+        _DripPeriod (""DripPeriod"", Float) = 1
+        _BodyRetiring (""Retiring"", Float) = 0
+    }
+    SubShader
+    {
+        Pass { }
+        Pass { }
+    }
+}";
+            var shader = UnityEditor.ShaderUtil.CreateShaderAsset(minimalBodyVisualShader, false);
+            Assert.That(shader, Is.Not.Null);
+            var poseSource = root.AddComponent<RenderPoseSource>();
+            poseSource.Configure(renderer);
+            int sourceFactoryCalls = 0;
+            var resources = new BodyVisualResources(shader, shader, shader);
+            var host = new BodyVisualHost(
+                root.transform,
+                () => renderer,
+                _ => { sourceFactoryCalls++; return poseSource; },
+                () => 0f,
+                resources);
+            try
+            {
+                var firstSettings = BodyVisualSettings.For(BodyVisualKind.Bleeding);
+                firstSettings.Intensity = 1f;
+                firstSettings.IncludeWeapons = true;
+                var secondSettings = BodyVisualSettings.For(BodyVisualKind.Bleeding);
+                secondSettings.Intensity = 0.5f;
+                secondSettings.IncludeWeapons = false;
+                var firstLease = host.Play(firstSettings);
+                var secondLease = host.Play(secondSettings);
+                Assert.That(firstLease, Is.Not.Null);
+                Assert.That(secondLease, Is.Not.Null);
+
+                int callsBeforeDeactivate = sourceFactoryCalls;
+                root.SetActive(false);
+
+                // Disposing the higher-intensity lease while origin is inactive must NOT attempt to build
+                // a replacement BodyVisual for secondLease (which would call SetParent on a deactivating parent).
+                firstLease.Dispose();
+                Assert.That(sourceFactoryCalls, Is.EqualTo(callsBeforeDeactivate));
+                Assert.That(host.ActiveCount, Is.EqualTo(0));
+                Assert.That(host.RenderedCount, Is.EqualTo(0));
+                UnityEngine.TestTools.LogAssert.NoUnexpectedReceived();
+            }
+            finally
+            {
+                host.Dispose();
+                Object.DestroyImmediate(shader);
+            }
+        }
+
+        [Test]
+        public void BodyVisualHost_DisposingInactiveLease_IsolatesSiblingEndedExceptionAndCompletesCleanup()
+        {
+            const string minimalBodyVisualShader = @"
+Shader ""Hidden/ZeroEngine/Tests/MinimalBodyVisualExceptionIsolation""
+{
+    Properties
+    {
+        _BodyClock (""Clock"", Float) = 0
+        _Mode (""Mode"", Float) = 0
+        _Tint (""Tint"", Color) = (1,1,1,1)
+        _Intensity (""Intensity"", Float) = 1
+        _Opacity (""Opacity"", Float) = 1
+        _MotionSpeed (""MotionSpeed"", Float) = 1
+        _DripPeriod (""DripPeriod"", Float) = 1
+        _BodyRetiring (""Retiring"", Float) = 0
+    }
+    SubShader
+    {
+        Pass { }
+        Pass { }
+    }
+}";
+            var shader = UnityEditor.ShaderUtil.CreateShaderAsset(minimalBodyVisualShader, false);
+            Assert.That(shader, Is.Not.Null);
+            var poseSource = root.AddComponent<RenderPoseSource>();
+            poseSource.Configure(renderer);
+            var resources = new BodyVisualResources(shader, shader, shader);
+            var host = new BodyVisualHost(root.transform, () => renderer, _ => poseSource, () => 0f, resources);
+            try
+            {
+                bool resourceReleased = false;
+                bool firstEnded = false;
+                bool thirdEnded = false;
+
+                var s1 = BodyVisualSettings.For(BodyVisualKind.Bleeding);
+                s1.Intensity = 1f;
+                var s2 = BodyVisualSettings.For(BodyVisualKind.Bleeding);
+                s2.Intensity = 0.7f;
+                var s3 = BodyVisualSettings.For(BodyVisualKind.Frozen);
+                s3.Intensity = 0.5f;
+
+                var first = host.Play(s1, retainResources: () => () => resourceReleased = true);
+                var second = host.Play(s2);
+                var third = host.Play(s3);
+                Assert.That(first, Is.Not.Null);
+                Assert.That(second, Is.Not.Null);
+                Assert.That(third, Is.Not.Null);
+
+                first.Ended += () => firstEnded = true;
+                second.Ended += () => throw new System.InvalidOperationException("sibling ended boom");
+                third.Ended += () => thirdEnded = true;
+
+                root.SetActive(false);
+
+                Assert.Throws<System.InvalidOperationException>(() => first.Dispose());
+                Assert.That(firstEnded, Is.True);
+                Assert.That(thirdEnded, Is.True);
+                Assert.That(resourceReleased, Is.True);
+                Assert.That(host.ActiveCount, Is.EqualTo(0));
+                Assert.That(host.RenderedCount, Is.EqualTo(0));
+            }
+            finally
+            {
+                host.Dispose();
+                Object.DestroyImmediate(shader);
+            }
+        }
     }
 
 }

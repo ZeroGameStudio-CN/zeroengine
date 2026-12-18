@@ -323,7 +323,7 @@ namespace ZeroEngine.Feedback
             _titleText = CreateText("Title", header, font, 21f, _theme.TextColor, TextAlignmentOptions.MidlineLeft);
             _titleText.fontStyle = FontStyles.Bold;
             _titleText.textWrappingMode = TextWrappingModes.NoWrap;
-            _titleText.overflowMode = TextOverflowModes.Ellipsis;
+            _titleText.overflowMode = ResolveEllipsisOverflowMode(font);
             var titleLe = _titleText.gameObject.AddComponent<LayoutElement>();
             titleLe.flexibleWidth = 1f;
             titleLe.minWidth = 100f;
@@ -550,7 +550,7 @@ namespace ZeroEngine.Feedback
                 TMP_Text label = CreateText("Label", cell, font, 14f, _theme.MutedTextColor, TextAlignmentOptions.Center);
                 Stretch(label.rectTransform, new Vector2(8f, 0f), new Vector2(-8f, 0f));
                 label.textWrappingMode = TextWrappingModes.NoWrap;
-                label.overflowMode = TextOverflowModes.Ellipsis;
+                label.overflowMode = ResolveEllipsisOverflowMode(font);
 
                 _categoryButtons[i] = btn;
                 _categoryTexts[i] = label;
@@ -657,7 +657,7 @@ namespace ZeroEngine.Feedback
                 _theme.MutedTextColor,
                 TextAlignmentOptions.MidlineLeft);
             _diagnosticNoticeText.textWrappingMode = TextWrappingModes.NoWrap;
-            _diagnosticNoticeText.overflowMode = TextOverflowModes.Ellipsis;
+            _diagnosticNoticeText.overflowMode = ResolveEllipsisOverflowMode(font);
             var noticeLe = _diagnosticNoticeText.gameObject.AddComponent<LayoutElement>();
             noticeLe.flexibleWidth = 1f;
             noticeLe.minWidth = 80f;
@@ -823,6 +823,40 @@ namespace ZeroEngine.Feedback
                 if (Mathf.Abs(targetW - prevW) > 12f && _attachmentGrid != null)
                     RebuildAttachmentPreviews();
             }
+        }
+
+        internal static TextOverflowModes ResolveEllipsisOverflowMode(TMP_FontAsset font)
+        {
+            TMP_Settings settings = TMP_Settings.instance;
+            TMP_FontAsset defaultFont = settings != null ? TMP_Settings.defaultFontAsset : null;
+            TMP_FontAsset effective = font != null ? font : defaultFont;
+            if (effective == null)
+                return TextOverflowModes.Truncate;
+
+            try
+            {
+                if (TMP_FontAssetUtilities.GetCharacterFromFontAsset(
+                        0x2026u, effective, includeFallbacks: true, FontStyles.Normal, FontWeight.Regular, out _) != null)
+                    return TextOverflowModes.Ellipsis;
+
+                var globalFallbacks = settings != null ? TMP_Settings.fallbackFontAssets : null;
+                if (globalFallbacks != null && globalFallbacks.Count > 0 &&
+                    TMP_FontAssetUtilities.GetCharacterFromFontAssets(
+                        0x2026u, effective, globalFallbacks, includeFallbacks: true, FontStyles.Normal, FontWeight.Regular, out _) != null)
+                    return TextOverflowModes.Ellipsis;
+
+                if (defaultFont != null && defaultFont != effective &&
+                    TMP_FontAssetUtilities.GetCharacterFromFontAsset(
+                        0x2026u, defaultFont, includeFallbacks: true, FontStyles.Normal, FontWeight.Regular, out _) != null)
+                    return TextOverflowModes.Ellipsis;
+            }
+            catch
+            {
+                // Uninitialized or partially constructed TMP_FontAsset (e.g. synthetic test fonts).
+                return TextOverflowModes.Truncate;
+            }
+
+            return TextOverflowModes.Truncate;
         }
 
         private static TMP_Text CreateText(

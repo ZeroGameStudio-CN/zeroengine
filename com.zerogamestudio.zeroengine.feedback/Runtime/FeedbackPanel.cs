@@ -404,6 +404,8 @@ namespace ZeroEngine.Feedback
             _isOpening = true;
             GameObject createdCanvas = null;
             DefaultFeedbackPanelView createdView = null;
+            FeedbackDraftState draftToRestore = null;
+            FeedbackPanelSession createdSession = null;
             try
             {
                 EnsureQuittingHook();
@@ -451,10 +453,8 @@ namespace ZeroEngine.Feedback
                 bool restoredDraftHasAttachments = false;
                 if (config.PreserveDraftOnClose && _savedDraft != null)
                 {
-                    FeedbackDraftState draftToRestore = _savedDraft;
-                    _savedDraft = null;
-                    _draftRevision++;
-                    createdView.RestoreDraft(draftToRestore);
+                    draftToRestore = _savedDraft;
+                    createdView.RestoreDraft(draftToRestore, deferOwnershipCommit: true);
                     restoredDraftHasAttachments = createdView.AttachmentCount > 0;
                 }
 
@@ -490,21 +490,44 @@ namespace ZeroEngine.Feedback
                     }
                 }
 
-                var session = new FeedbackPanelSession(createdView, createdCanvas, config)
+                createdSession = new FeedbackPanelSession(createdView, createdCanvas, config)
                 {
                     NotifiedOpen = true
                 };
-                createdView.BindSession(session);
-                _activeSession = session;
+                createdView.BindSession(createdSession);
+
+                // Commit restored draft ownership atomically before publishing the live session.
+                // CommitRestoredDraft updates in-memory ownership first and isolates discarded-entry I/O errors.
+                if (draftToRestore != null)
+                {
+                    createdView.CommitRestoredDraft(draftToRestore);
+                    if (ReferenceEquals(_savedDraft, draftToRestore))
+                    {
+                        _savedDraft = null;
+                        _draftRevision++;
+                    }
+                    draftToRestore = null;
+                }
+
+                _activeSession = createdSession;
                 createdCanvas = null;
                 createdView = null;
 
                 SafeInvokeSound(config, FeedbackSoundEvent.Open);
                 SafeInvokeLifecycle(config.OnOpened, nameof(config.OnOpened));
-                return session;
+                return createdSession;
             }
             catch
             {
+                if (createdSession != null && ReferenceEquals(_activeSession, createdSession))
+                {
+                    _activeSession = null;
+                    createdSession.Closed = true;
+                    createdSession.View = null;
+                    createdSession.OwnedCanvas = null;
+                }
+                if (draftToRestore != null && createdView != null)
+                    createdView.RollbackRestoredDraft(draftToRestore);
                 if (initialAttachmentOwned && !string.IsNullOrEmpty(initialAttachmentPath))
                     FeedbackScreenshotService.DeleteManagedCapture(initialAttachmentPath);
                 if (createdView != null)
@@ -661,6 +684,11 @@ namespace ZeroEngine.Feedback
             session.View = null;
             session.OwnedCanvas = null;
 
+            // Release input selection before extracting draft so TMP_InputField.OnDeselect commits any
+            // pending IME composition text before the fields are read.
+            if (view != null)
+                view.ReleaseSelection();
+
             if (discardDraft)
             {
                 if (view != null && view.HasAcceptedSubmission)
@@ -682,7 +710,6 @@ namespace ZeroEngine.Feedback
 
             if (view != null)
             {
-                view.ReleaseSelection();
                 view.gameObject.SetActive(false);
                 DestroyObjectSafe(view.gameObject);
             }

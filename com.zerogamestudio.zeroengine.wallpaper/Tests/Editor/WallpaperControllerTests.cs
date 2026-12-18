@@ -276,6 +276,21 @@ namespace ZeroEngine.Wallpaper.Tests
             public void Tick() { }
         }
 
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        [Test]
+        public void WallpaperTray_WndProc_HasMonoPInvokeCallbackForIl2Cpp()
+        {
+            var wndProc = typeof(WallpaperTray).GetMethod(
+                "WndProc",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(wndProc, "WallpaperTray.WndProc must exist as a static method.");
+            Assert.IsTrue(wndProc.IsStatic);
+            Assert.IsTrue(
+                System.Attribute.IsDefined(wndProc, typeof(AOT.MonoPInvokeCallbackAttribute)),
+                "WallpaperTray.WndProc must carry [AOT.MonoPInvokeCallback] for IL2CPP GetFunctionPointerForDelegate.");
+        }
+#endif
+
         private sealed class FakeWin32Backend : IWin32WallpaperBackend
         {
             private static readonly IntPtr ProgmanHandle = new(0x1001);

@@ -143,9 +143,23 @@ namespace ZeroEngine.Render
 
         private void DisposeSharedSilhouettes()
         {
-            foreach (var shared in sharedSilhouettes.Values)
-                shared.Dispose();
+            Exception ignored = null;
+            DisposeSharedSilhouettes(ref ignored);
+            if (ignored != null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ignored).Throw();
+        }
+
+        private void DisposeSharedSilhouettes(ref Exception firstError)
+        {
+            if (sharedSilhouettes.Count == 0)
+                return;
+            var toDispose = new List<BodyVisual.SharedSilhouette>(sharedSilhouettes.Values);
             sharedSilhouettes.Clear();
+            foreach (var shared in toDispose)
+            {
+                try { shared.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+            }
         }
 
         private sealed class Group
@@ -161,10 +175,34 @@ namespace ZeroEngine.Render
 
             public void Dispose()
             {
-                Visual.Dispose();
                 var release = ReleaseResources;
                 ReleaseResources = null;
-                release?.Invoke();
+                Exception visualError = null;
+                try
+                {
+                    Visual.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    visualError = ex;
+                }
+                finally
+                {
+                    if (release != null)
+                    {
+                        if (visualError != null)
+                        {
+                            try { release(); }
+                            catch (Exception releaseEx) { Debug.LogException(releaseEx); }
+                        }
+                        else
+                        {
+                            release();
+                        }
+                    }
+                }
+                if (visualError != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(visualError).Throw();
             }
         }
 
@@ -202,10 +240,34 @@ namespace ZeroEngine.Render
                 disposed = true;
                 var previous = owner;
                 owner = null;
-                if (previous != null) previous.Remove(this);
-                var ended = Ended;
-                Ended = null;
-                ended?.Invoke();
+                Exception removeError = null;
+                try
+                {
+                    if (previous != null) previous.Remove(this);
+                }
+                catch (Exception ex)
+                {
+                    removeError = ex;
+                }
+                finally
+                {
+                    var ended = Ended;
+                    Ended = null;
+                    if (ended != null)
+                    {
+                        if (removeError != null)
+                        {
+                            try { ended(); }
+                            catch (Exception endedEx) { Debug.LogException(endedEx); }
+                        }
+                        else
+                        {
+                            ended();
+                        }
+                    }
+                }
+                if (removeError != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(removeError).Throw();
             }
         }
 
@@ -284,6 +346,11 @@ namespace ZeroEngine.Render
         private void Remove(Lease lease)
         {
             if (!active.Remove(lease)) return;
+            if (!clearing && !IsAlive)
+            {
+                Clear();
+                return;
+            }
             if (!clearing && !Refresh(lease.Settings.Kind)) ClearKind(lease.Settings.Kind);
             if (!clearing)
             {
@@ -295,6 +362,15 @@ namespace ZeroEngine.Render
         private bool Refresh(BodyVisualKind kind, bool restartPulse = false)
         {
             groups.TryGetValue(kind, out var group);
+            if (!IsAlive)
+            {
+                // Never construct a replacement BodyVisual (which calls SetParent(origin)) while origin is
+                // inactive, deactivating (OnDisable), or destroyed.
+                if (group != null) { groups.Remove(kind); group.Dispose(); }
+                foreach (var lease in active)
+                    if (lease.Settings.Kind == kind) lease.Visual = null;
+                return false;
+            }
             if (IncludesStatus(kind) && !statusEffectsVisible)
             {
                 // Hide immediately on the next render without ending a Buff/Ability's logical source.
@@ -663,8 +739,23 @@ namespace ZeroEngine.Render
             var retired = new List<Lease>();
             for (int i = active.Count - 1; i >= 0; i--)
                 if (active[i].Settings.Kind == kind) { retired.Add(active[i]); active.RemoveAt(i); }
-            if (groups.TryGetValue(kind, out var group)) { groups.Remove(kind); group.Dispose(); }
-            foreach (var lease in retired) lease.Dispose();
+
+            Exception firstError = null;
+            if (groups.TryGetValue(kind, out var group))
+            {
+                groups.Remove(kind);
+                try { group.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+            }
+
+            foreach (var lease in retired)
+            {
+                try { lease.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+            }
+
+            if (firstError != null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
         }
 
         public void Clear()
@@ -672,22 +763,54 @@ namespace ZeroEngine.Render
             if (clearing) return;
             boundsCache.BeginPass();
             clearing = true;
+            Exception firstError = null;
             try
             {
-                while (active.Count > 0) active[active.Count - 1].Dispose();
-                foreach (var group in groups.Values) group.Dispose();
+                while (active.Count > 0)
+                {
+                    var lease = active[active.Count - 1];
+                    active.RemoveAt(active.Count - 1);
+                    try { lease.Dispose(); }
+                    catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                }
+
+                var groupsToDispose = new List<Group>(groups.Values);
                 groups.Clear();
-                visibleBounds?.Clear();
-                bleedWorldDrops?.Clear();
+                foreach (var group in groupsToDispose)
+                {
+                    try { group.Dispose(); }
+                    catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                }
+
+                try { visibleBounds?.Clear(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                try { bleedWorldDrops?.Clear(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
                 lastBleedClock = -1f;
             }
             finally
             {
                 clearing = false;
-                DisposeSharedSilhouettes();
-                sharedSnapshotBodyOnly.Clear();
-                sharedSnapshotWithWeapons.Clear();
+                DisposeSharedSilhouettes(ref firstError);
+                try { sharedSnapshotBodyOnly.Clear(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                try { sharedSnapshotWithWeapons.Clear(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
             }
+
+            if (firstError != null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
+        }
+
+        private static void RecordCleanupException(ref Exception firstError, Exception current)
+        {
+            if (firstError == null)
+            {
+                firstError = current;
+                return;
+            }
+            try { Debug.LogException(current); }
+            catch { /* Never let a throwing custom ILogHandler abort host cleanup. */ }
         }
 
         private static bool IncludesStatus(BodyVisualKind kind) => kind == BodyVisualKind.Frozen ||
@@ -697,17 +820,35 @@ namespace ZeroEngine.Render
         public void Dispose()
         {
             if (disposed) return;
-            Clear();
-            DisposeSharedSilhouettes();
-            sharedSnapshotBodyOnly.Dispose();
-            sharedSnapshotWithWeapons.Dispose();
-            sharedSourceBodyOnly = null;
-            sharedSourceWithWeapons = null;
-            visibleBounds?.Dispose();
-            visibleBounds = null;
-            bleedWorldDrops?.Dispose();
-            bleedWorldDrops = null;
-            disposed = true;
+            Exception firstError = null;
+            try
+            {
+                Clear();
+            }
+            catch (Exception ex)
+            {
+                RecordCleanupException(ref firstError, ex);
+            }
+            finally
+            {
+                DisposeSharedSilhouettes(ref firstError);
+                try { sharedSnapshotBodyOnly.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                try { sharedSnapshotWithWeapons.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                sharedSourceBodyOnly = null;
+                sharedSourceWithWeapons = null;
+                try { visibleBounds?.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                visibleBounds = null;
+                try { bleedWorldDrops?.Dispose(); }
+                catch (Exception ex) { RecordCleanupException(ref firstError, ex); }
+                bleedWorldDrops = null;
+                disposed = true;
+            }
+
+            if (firstError != null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
         }
     }
 }
