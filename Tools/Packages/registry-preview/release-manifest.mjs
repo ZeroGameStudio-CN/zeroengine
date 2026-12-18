@@ -4546,18 +4546,38 @@ export default {
             "com.unity.render-pipelines.universal": "17.6.0",
             "com.zerogamestudio.zeroengine.render": "0.11.0",
             "com.unity.modules.terrain": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-4af8bec7-deb0e85f26f6/"
+        },
+        "0.11.0": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-0.11.0.tgz",
+          "bytes": 261646,
+          "sha256": "c7a2d110b0df5868c61c5fdc9a4467d72498932b99ad3bef39f1648c3cd3e61b",
+          "sha512": "sha512-6epZLrlcqoLsTCtYRVTxMjFJ98cR8DfUM/cOXFStKbb1iMU6fCtqu0bK8aNdwFM1dubALdfnXQVC/pQQFKW8tA==",
+          "sourceCommit": "1d4fb20e66cb2e4cb20b1a250a959758d1ec093a",
+          "sourceTree": "4a6cbb2e98d57607c572b2ad92ab9ab3380b3fda",
+          "matchedSourceFiles": 223,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "0.14.5",
+            "com.unity.modules.terrain": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-4af8bec7-deb0e85f26f6/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1d4fb20e-7dd365e8055d/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "tags": {
-        "latest": "0.10.0",
+        "latest": "0.11.0",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "summary": {
         "displayName": "ZeroEngine Render URP",
-        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, HD-2D cutaway transition/shader contracts, pixel character layout, and RenderGraph cinematic impact features.",
+        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, HD-2D cutaway transition/shader contracts, pixel character layout, RenderGraph cinematic impact features, and portable 2D beam/contact/afterimage VFX shaders.",
         "unity": "6000.6"
       }
     },
@@ -4911,13 +4931,36 @@ export default {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.animation": "1.0.0",
             "com.unity.modules.particlesystem": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-83e18999-a9b4d40675df/"
+        },
+        "2.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.combat-2.5.0.tgz",
+          "bytes": 141057,
+          "sha256": "77999ac2ad3c892d5deedb1b4662f9e4b76fb3a264b8315d3c1c4c86d295c29c",
+          "sha512": "sha512-+OY31dpER57ddxWYuN/MwaWgSNasYJuA8pzFVwOTbJkjoyN8EwNwG8GYz/xYE32N4koyszzlI9xVEUmQ+Bsv6w==",
+          "sourceCommit": "1d4fb20e66cb2e4cb20b1a250a959758d1ec093a",
+          "sourceTree": "a9288f52ad8cd669ee135402790f46caccd4d9db",
+          "matchedSourceFiles": 194,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.8.0",
+            "com.zerogamestudio.zeroengine.data": "2.7.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-83e18999-a9b4d40675df/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1d4fb20e-7dd365e8055d/",
       "metadataAsset": "com.zerogamestudio.zeroengine.combat-registry.json",
       "tags": {
-        "latest": "2.4.0",
+        "latest": "2.5.0",
         "preview": "2.2.1-ze-core.240.1"
       },
       "summary": {
@@ -6242,5 +6285,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-18T10:43:59Z"
+  "updatedAt": "2026-12-18T12:02:05Z"
 };
