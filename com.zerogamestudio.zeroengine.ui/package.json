@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.ui",
-  "version": "2.10.3",
+  "version": "2.10.4",
   "displayName": "ZeroEngine UI",
   "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), unified off-screen navigation and directional edge-glow threat alerts, NodeGraph UI (pan/zoom viewport, connections, optical VFX, SDF frames, starfield backdrop, zoom dock), and optional MVVM framework.",
   "unity": "6000.6",

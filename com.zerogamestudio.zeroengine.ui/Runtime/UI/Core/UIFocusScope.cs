@@ -13,6 +13,7 @@ namespace ZeroEngine.UI
     /// A host using native uGUI movement only needs to forward manual scrolling and mode changes.
     /// </summary>
     [DisallowMultipleComponent]
+    [DefaultExecutionOrder(100)]
     public sealed class UIFocusScope : MonoBehaviour, IFocusNavigationHost
     {
         private sealed class PointerState

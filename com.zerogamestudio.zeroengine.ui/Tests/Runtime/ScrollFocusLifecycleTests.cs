@@ -116,6 +116,46 @@ namespace ZeroEngine.UI.Tests
             yield return null;
         }
 
+        [UnityTest]
+        public IEnumerator FocusScopeLateUpdateRunsAfterInputFieldActivation()
+        {
+            var events = new GameObject("Events", typeof(EventSystem)).GetComponent<EventSystem>();
+            var scopeRoot = Rect("ScopeBeforeInput", null, 300f, 120f);
+            var scope = UIFocusScope.For(scopeRoot);
+            scope.Configure(events);
+
+            // Create InputField AFTER UIFocusScope so order-0 LateUpdate would otherwise run UIFocusScope first.
+            var canvasGo = new GameObject("InputCanvas", typeof(RectTransform), typeof(Canvas));
+            var inputRect = Rect("LateCreatedInput", canvasGo.transform, 200f, 40f);
+            var textRect = Rect("Text", inputRect, 200f, 40f);
+            var text = textRect.gameObject.AddComponent<Text>();
+            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            var field = inputRect.gameObject.AddComponent<InputField>();
+            field.textComponent = text;
+            try
+            {
+                events.sendNavigationEvents = true;
+                UITextInputGuard.SetRequireFocusForNavigation(events, true);
+                events.SetSelectedGameObject(field.gameObject);
+                field.ActivateInputField();
+
+                // Single frame: InputField.LateUpdate activates isFocused and UIFocusScope.LateUpdate (order 100)
+                // must isolate navigation in that same LateUpdate pass before the next frame's Update runs.
+                yield return null;
+                Assert.That(field.isFocused, Is.True);
+                Assert.That(events.sendNavigationEvents, Is.False);
+            }
+            finally
+            {
+                UITextInputGuard.SetRequireFocusForNavigation(events, false);
+                UITextInputGuard.Release(events);
+                Object.Destroy(canvasGo);
+                Object.Destroy(scopeRoot.gameObject);
+                Object.Destroy(events.gameObject);
+            }
+            yield return null;
+        }
+
         private static void AssertVisible(RectTransform row)
         {
             var corners = new Vector3[4];
