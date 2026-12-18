@@ -1,9 +1,20 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-Version 0.10.0 requires `com.zerogamestudio.zeroengine.render` 0.11.0.
+Version 0.11.0 requires `com.zerogamestudio.zeroengine.render` 0.11.0.
 Gameplay classes, actor discovery, configuration and project assets stay in
 the consumer. The underlying Render package remains independent of URP.
+
+## Portable 2D Beam, Contact & Afterimage VFX Shaders
+
+`VfxShaderResourcesLoader` loads five portable URP 2D shaders packaged under
+`Runtime/Resources/ZeroEngine/VFX/`:
+
+- `ZeroEngine/VFX/EnergyBeam2D` (`LoadEnergyBeam`) — premultiplied HDR energy beam with caller-clocked `_FlowTime`, surface-clipped endpoint thermal flare (`_StartHit`/`_EndHit`), ignition, and pinch extinguish (`_Extinguish`).
+- `ZeroEngine/VFX/BeamContactFlare2D` (`LoadBeamContactFlare`) — multi-mode 2D beam contact flare (`0=SurfaceBurn`, `1=EntitySlice`, `2=CrossNode` interference diamond glint).
+- `ZeroEngine/VFX/CrossCoreFlare2D` (`LoadCrossCoreFlare`) — collapsing lock-on charge ring (`_ChargeMode=1`) and compact active origin star glint (`_ChargeMode=0`).
+- `ZeroEngine/VFX/PixelSpark2D` (`LoadPixelSpark`) — crisp premultiplied pixel-art square ember and stretched streak particle shader.
+- `ZeroEngine/VFX/SpriteAfterimage2D` (`LoadSpriteAfterimage`) — silhouette-tinted sprite afterimage shader.
 
 ## Blood presentation
 
