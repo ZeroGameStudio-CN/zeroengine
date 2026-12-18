@@ -6339,7 +6339,38 @@ export default {
         "description": "Dual-entry (direct + edge) player service route selection, process-wide Unity hub, zero-GC network lifecycle observer, and unified HTTP failover executor.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.playtest": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.playtest-0.1.0.tgz",
+          "bytes": 31007,
+          "sha256": "7e09f0a4c24d6fa1d11920f4836463f32be7683622958124d79e144000c9bf37",
+          "sha512": "sha512-qQ2JndJEPtWHzgafLUhxXh/Th+hNzGrvolGnKBxQTuNX3xHLexSSmhn29qA9Ty1Tr9yj6JO5nkibvHrG0meong==",
+          "sourceCommit": "d4ac4bb0cfa0f94b5ca233b324317578797d3090",
+          "sourceTree": "c6faa7854465926e3b2a130deaff2d2a46a92dce",
+          "matchedSourceFiles": 25,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.nuget.newtonsoft-json": "3.2.1"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d4ac4bb0-b7b0dfb5ceab/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.playtest-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Playtest",
+        "description": "Engine-agnostic Playtest Protocol v1 contracts, session runner, low-allocation event-window telemetry, watchdog, and IL2CPP-safe deduplicated error journal for automated real-gameplay soak testing.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-18T15:30:30Z"
+  "updatedAt": "2026-12-18T15:35:18Z"
 };
