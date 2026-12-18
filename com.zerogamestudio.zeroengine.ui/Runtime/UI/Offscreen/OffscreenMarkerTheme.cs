@@ -217,7 +217,8 @@ namespace ZeroEngine.UI.Offscreen
         public float ResolveIconInwardOffsetPx(OffscreenMarkerKind kind)
         {
             float arrowHalf = ResolveArrowSize(kind) * 0.44f;
-            float trayHalf = (ShowIconFrame ? IconFrameSizePx : IconSizePx) * 0.50f;
+            float visualDiameter = ShowIconFrame ? Mathf.Max(IconFrameSizePx, IconSizePx) : IconSizePx;
+            float trayHalf = visualDiameter * 0.50f;
             return arrowHalf + trayHalf + Mathf.Max(2f, IconOpticalGapPx);
         }
     }

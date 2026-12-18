@@ -26,7 +26,9 @@ namespace ZeroEngine.UI.Offscreen
         public const string DefaultEdgeGlowShaderName = "ZeroEngine/UI/OffscreenEdgeGlow";
 
         private const int PoolCapacity = 16;
-        private const int MaxQueuedRequests = 32;
+        private const int MaxQueuedRequests = 2048;
+        private const int DefaultSortingOrder = 140;
+        private const int TrackedStateCapacity = PoolCapacity * 4;
         private const float ReferenceWidth = 1920f;
         private const float ReferenceHeight = 1080f;
         private const float TrackedStateExpirySeconds = 0.35f;
@@ -44,6 +46,7 @@ namespace ZeroEngine.UI.Offscreen
         private static Func<bool> globalSuppressedPredicate;
         private static OffscreenMarkerTheme defaultTheme = OffscreenMarkerTheme.CreatePreset(OffscreenMarkerPreset.SciFiTactical);
         private static readonly OffscreenLayoutContext DefaultLayoutContext = new();
+        private static int defaultSortingOrder = DefaultSortingOrder;
         private static Sprite legacyGuidanceArrowOverride;
 
         private sealed class MarkerSlot
@@ -75,13 +78,62 @@ namespace ZeroEngine.UI.Offscreen
         private struct TrackedMarkerState
         {
             public Vector2 Position;
+            public Vector2 TargetPosition;
             public float AngleDegrees;
             public OffscreenEdge Edge;
+            public int OrderRank;
             public float LastSeenClock;
             public float WavePhase;
             public bool WasAlert;
             public float UpgradePopAge;
         }
+
+        private struct QueuedRequest
+        {
+            public OffscreenMarkerRequest Request;
+            public int Sequence;
+        }
+
+        private struct FrameCandidate
+        {
+            public OffscreenMarkerRequest Request;
+            public int SubmissionSequence;
+            public OffscreenProjectionResult Projection;
+            public float EffectiveAlpha;
+            public float EdgeMarginPx;
+            public float SpacingPx;
+            public float HudClearancePx;
+            public float HudInwardClearancePx;
+            public float HudOutwardClearancePx;
+            public float ArrowRadiusPx;
+            public float IconInwardOffsetPx;
+            public float IconRadiusPx;
+            public float Weight;
+            public bool IsAlert;
+            public bool HasPriorSameEdge;
+            public int PriorOrderRank;
+            public float PriorTargetCoord;
+            public Vector2 ResolvedPosition;
+            public int AssignedOrderRank;
+            public float SegmentMinCoord;
+            public float SegmentMaxCoord;
+            public Vector2 SmoothedPosition;
+            public float SmoothedAngle;
+            public float WavePhase;
+            public float UpgradePopProgress;
+            public float NextUpgradePopAge;
+        }
+
+        private static readonly Comparison<QueuedRequest> RequestSortComparison = (a, b) =>
+        {
+            bool aAlert = OffscreenMarkerProjector.IsAlertKind(a.Request.Kind);
+            bool bAlert = OffscreenMarkerProjector.IsAlertKind(b.Request.Kind);
+            if (aAlert != bAlert) return aAlert ? -1 : 1;
+            int cmp = b.Request.Priority.CompareTo(a.Request.Priority);
+            if (cmp != 0) return cmp;
+            cmp = a.Request.TargetId.CompareTo(b.Request.TargetId);
+            return cmp != 0 ? cmp : a.Sequence.CompareTo(b.Sequence);
+        };
 
         private struct PreparedRenderItem
         {
@@ -98,13 +150,38 @@ namespace ZeroEngine.UI.Offscreen
         }
 
         private readonly List<MarkerSlot> slots = new(PoolCapacity);
-        private readonly List<OffscreenMarkerRequest> pendingRequests = new(MaxQueuedRequests);
+        private readonly List<QueuedRequest> pendingRequests = new(64);
+        private readonly Dictionary<int, int> pendingIndexByTargetId = new(64);
+        private readonly List<FrameCandidate> frameCandidates = new(PoolCapacity);
+        private readonly List<int>[] edgeCandidateBuckets =
+        {
+            new(PoolCapacity),
+            new(PoolCapacity),
+            new(PoolCapacity),
+            new(PoolCapacity),
+        };
+        private readonly OffscreenEdgeLayoutEntry[] edgeLayoutScratch = new OffscreenEdgeLayoutEntry[PoolCapacity];
+        private readonly int[] visualOrderScratch = new int[PoolCapacity];
+        private readonly float[] visualRawAxisScratch = new float[PoolCapacity];
+        private readonly float[] visualWeightScratch = new float[PoolCapacity];
+        private readonly float[] visualSpacingScratch = new float[PoolCapacity];
+        private readonly float[] visualSegMinScratch = new float[PoolCapacity];
+        private readonly float[] visualSegMaxScratch = new float[PoolCapacity];
+        private readonly float[] visualOutAxisScratch = new float[PoolCapacity];
+        private readonly uint[] visualLowTouchMaskScratch = new uint[PoolCapacity];
+        private readonly uint[] visualHighTouchMaskScratch = new uint[PoolCapacity];
+        private readonly List<OffscreenCornerObstacle> verticalCornerObstacles = new(PoolCapacity);
+        private readonly List<OffscreenCornerObstacle> verticalVisualCornerObstacles = new(PoolCapacity);
+        private readonly List<int> verticalVisualObstacleCandidateIndices = new(PoolCapacity);
+        private readonly List<OffscreenCornerObstacle> laggingVerticalObstaclesScratch = new(PoolCapacity);
+        private readonly List<int> laggingVerticalCandidateIndicesScratch = new(PoolCapacity);
         private readonly List<PreparedRenderItem> preparedItems = new(PoolCapacity);
-        private readonly List<Vector2> unifiedPlacedPositions = new(PoolCapacity);
         private readonly List<(Vector2 pos, OffscreenEdge edge)> visibleAlertCoords = new(PoolCapacity);
-        private readonly Dictionary<int, TrackedMarkerState> trackedStates = new(PoolCapacity * 2);
-        private readonly List<int> staleTargetIds = new(8);
+        private readonly Dictionary<int, TrackedMarkerState> trackedStates = new(TrackedStateCapacity + PoolCapacity);
+        private readonly List<int> staleTargetIds = new(TrackedStateCapacity + PoolCapacity);
         private readonly OffscreenLayoutContext layoutContext = new();
+        private int nextSubmissionSequence;
+        private int configuredSortingOrder = DefaultSortingOrder;
 
         private OffscreenMarkerSprites spriteLibrary;
         private Shader edgeGlowShader;
@@ -128,10 +205,32 @@ namespace ZeroEngine.UI.Offscreen
         public OffscreenMarkerTheme ActiveTheme => theme;
         public OffscreenMarkerPreset ActivePreset => theme != null ? theme.Preset : OffscreenMarkerPreset.SciFiTactical;
         public OffscreenLayoutContext LayoutContext => layoutContext;
+        public int SortingOrder => overlayCanvas ? overlayCanvas.sortingOrder : configuredSortingOrder;
         public int CurrentVisibleCount => overlayCanvas && overlayCanvas.enabled ? visibleCount : 0;
         public int CurrentVisibleAlertCount => overlayCanvas && overlayCanvas.enabled ? visibleAlertCount : 0;
         public int CurrentVisibleGuidanceCount => overlayCanvas && overlayCanvas.enabled ? visibleGuidanceCount : 0;
         public bool IsCanvasEnabled => overlayCanvas && overlayCanvas.enabled;
+
+        /// <summary>Looks up the last rendered anchored position and active edge for a visible <paramref name="targetId"/>.</summary>
+        public bool TryGetVisibleMarkerState(int targetId, out Vector2 anchoredPosition, out OffscreenEdge edge)
+        {
+            if (targetId != 0 && IsCanvasEnabled)
+            {
+                for (int i = 0; i < preparedItems.Count; i++)
+                {
+                    if (preparedItems[i].Request.TargetId == targetId)
+                    {
+                        anchoredPosition = preparedItems[i].Position;
+                        edge = preparedItems[i].Edge;
+                        return true;
+                    }
+                }
+            }
+
+            anchoredPosition = default;
+            edge = OffscreenEdge.Right;
+            return false;
+        }
 
         public static bool IsActiveCanvasEnabled => host && host.IsCanvasEnabled;
         public static int VisibleMarkerCount => host ? host.CurrentVisibleCount : 0;
@@ -174,6 +273,30 @@ namespace ZeroEngine.UI.Offscreen
             }
             if (host)
                 host.SetReservedViewportRects(rects);
+        }
+
+        /// <summary>Declares the safe viewport rectangle (e.g. mobile notch or split-screen bounds) on the shared overlay.</summary>
+        public static void SetDefaultSafeViewportRect(Rect safeViewportRect)
+        {
+            DefaultLayoutContext.SafeViewportRect = safeViewportRect;
+            if (host)
+                host.SetSafeViewportRect(safeViewportRect);
+        }
+
+        /// <summary>Configures whether alert edge-glow arcs align to <see cref="OffscreenLayoutContext.SafeViewportRect"/> on the shared overlay.</summary>
+        public static void SetDefaultConstrainEdgeGlowToSafeArea(bool constrain)
+        {
+            DefaultLayoutContext.ConstrainEdgeGlowToSafeArea = constrain;
+            if (host)
+                host.SetConstrainEdgeGlowToSafeArea(constrain);
+        }
+
+        /// <summary>Configures the Canvas sorting order for the shared overlay singleton (default 140).</summary>
+        public static void SetDefaultSortingOrder(int sortingOrder)
+        {
+            defaultSortingOrder = sortingOrder;
+            if (host)
+                host.SetSortingOrder(sortingOrder);
         }
 
         /// <summary>Resets shared layout context back to standard center projection with no reserved rects.</summary>
@@ -233,6 +356,7 @@ namespace ZeroEngine.UI.Offscreen
             DontDestroyOnLoad(go);
             host = go.AddComponent<OffscreenMarkerOverlay>();
             host.isSharedSingleton = true;
+            host.configuredSortingOrder = defaultSortingOrder;
             host.CopyLayoutContextFrom(DefaultLayoutContext);
             host.InitializeInternal(defaultTheme, registerSceneCleanup: true);
             return host;
@@ -272,6 +396,18 @@ namespace ZeroEngine.UI.Offscreen
             layoutContext.SafeViewportRect = safeViewportRect;
         }
 
+        public void SetConstrainEdgeGlowToSafeArea(bool constrain)
+        {
+            layoutContext.ConstrainEdgeGlowToSafeArea = constrain;
+        }
+
+        public void SetSortingOrder(int sortingOrder)
+        {
+            configuredSortingOrder = sortingOrder;
+            if (overlayCanvas)
+                overlayCanvas.sortingOrder = sortingOrder;
+        }
+
         public void SetReservedViewportRects(params Rect[] rects)
         {
             layoutContext.ReservedViewportRects.Clear();
@@ -304,52 +440,73 @@ namespace ZeroEngine.UI.Offscreen
         public void BeginFrame()
         {
             pendingRequests.Clear();
+            pendingIndexByTargetId.Clear();
+            nextSubmissionSequence = 0;
         }
 
         /// <summary>
-        /// Submits a marker request with in-place <see cref="OffscreenMarkerRequest.TargetId"/> deduplication
-        /// and priority-preserving overflow replacement so high-priority combat alerts are never dropped.
+        /// Submits a marker request with O(1) in-place <see cref="OffscreenMarkerRequest.TargetId"/> deduplication
+        /// and priority-preserving overflow replacement (queue cap 2048 so dense on-screen crowds do not starve
+        /// off-screen targets prior to visibility culling; hosts with &gt;2048 active entities should pre-filter).
         /// </summary>
         public void Submit(in OffscreenMarkerRequest request)
         {
             if (request.Alpha <= 0.001f) return;
 
-            if (request.TargetId != 0)
+            if (request.TargetId != 0 && pendingIndexByTargetId.TryGetValue(request.TargetId, out int existingIndex))
             {
-                for (int i = 0; i < pendingRequests.Count; i++)
+                var existingReq = pendingRequests[existingIndex].Request;
+                if (ShouldReplaceSameTarget(in request, in existingReq))
                 {
-                    if (pendingRequests[i].TargetId != request.TargetId) continue;
-                    if (request.Priority >= pendingRequests[i].Priority)
-                        pendingRequests[i] = request;
-                    return;
+                    pendingRequests[existingIndex] = new QueuedRequest
+                    {
+                        Request = request,
+                        Sequence = pendingRequests[existingIndex].Sequence,
+                    };
                 }
-            }
-
-            if (pendingRequests.Count < MaxQueuedRequests)
-            {
-                pendingRequests.Add(request);
                 return;
             }
 
-            // Capacity full: evict the strictly lowest-priority queued item if the incoming request ranks higher.
-            int lowestIdx = -1;
-            int lowestPriority = int.MaxValue;
-            for (int i = 0; i < pendingRequests.Count; i++)
+            var incoming = new QueuedRequest
             {
-                if (pendingRequests[i].Priority < lowestPriority)
-                {
-                    lowestPriority = pendingRequests[i].Priority;
-                    lowestIdx = i;
-                }
+                Request = request,
+                Sequence = nextSubmissionSequence++,
+            };
+
+            if (pendingRequests.Count < MaxQueuedRequests)
+            {
+                int addedIndex = pendingRequests.Count;
+                pendingRequests.Add(incoming);
+                if (request.TargetId != 0)
+                    pendingIndexByTargetId[request.TargetId] = addedIndex;
+                return;
             }
 
-            if (lowestIdx >= 0 && request.Priority > lowestPriority)
-                pendingRequests[lowestIdx] = request;
+            // Capacity full: evict the strictly worst-ranked queued item under the exact final sort comparator
+            // so admission is invariant to submission order.
+            int worstIdx = 0;
+            for (int i = 1; i < pendingRequests.Count; i++)
+            {
+                if (RequestSortComparison(pendingRequests[i], pendingRequests[worstIdx]) > 0)
+                    worstIdx = i;
+            }
+
+            if (RequestSortComparison(incoming, pendingRequests[worstIdx]) < 0)
+            {
+                int evictedId = pendingRequests[worstIdx].Request.TargetId;
+                if (evictedId != 0)
+                    pendingIndexByTargetId.Remove(evictedId);
+                pendingRequests[worstIdx] = incoming;
+                if (request.TargetId != 0)
+                    pendingIndexByTargetId[request.TargetId] = worstIdx;
+            }
         }
 
         public void ClearFrameAndSlots()
         {
             pendingRequests.Clear();
+            pendingIndexByTargetId.Clear();
+            nextSubmissionSequence = 0;
             trackedStates.Clear();
             HideAllSlots();
         }
@@ -378,6 +535,8 @@ namespace ZeroEngine.UI.Offscreen
                     trackedStates.Clear();
                 HideAllSlots();
                 pendingRequests.Clear();
+                pendingIndexByTargetId.Clear();
+                nextSubmissionSequence = 0;
                 return;
             }
 
@@ -387,31 +546,28 @@ namespace ZeroEngine.UI.Offscreen
             if (float.IsNaN(dt) || float.IsInfinity(dt) || dt < 0f) dt = 0f;
             dt = Mathf.Min(dt, 0.25f);
             overlayClockSeconds += dt;
+            PruneStaleTrackedStates();
 
             if (pendingRequests.Count == 0)
             {
-                PruneStaleTrackedStates();
                 HideAllSlots();
                 return;
             }
 
-            // Alerts always sort before passive markers; within each tier, highest priority wins with deterministic TargetId tie-break.
-            pendingRequests.Sort((a, b) =>
-            {
-                bool aAlert = OffscreenMarkerProjector.IsAlertKind(a.Kind);
-                bool bAlert = OffscreenMarkerProjector.IsAlertKind(b.Kind);
-                if (aAlert != bAlert) return aAlert ? -1 : 1;
-                int cmp = b.Priority.CompareTo(a.Priority);
-                return cmp != 0 ? cmp : a.TargetId.CompareTo(b.TargetId);
-            });
+            // Alerts always sort before passive markers; within each tier, highest priority wins with deterministic TargetId and submission-order tie-break.
+            pendingRequests.Sort(RequestSortComparison);
 
             Vector2 canvasSize = canvasRect.rect.size;
             if (canvasSize.x < 64f || canvasSize.y < 64f)
                 canvasSize = new Vector2(ReferenceWidth, ReferenceHeight);
 
             preparedItems.Clear();
-            unifiedPlacedPositions.Clear();
+            frameCandidates.Clear();
+            verticalCornerObstacles.Clear();
+            verticalVisualCornerObstacles.Clear();
             visibleAlertCoords.Clear();
+            for (int e = 0; e < edgeCandidateBuckets.Length; e++)
+                edgeCandidateBuckets[e].Clear();
 
             int maxAlerts = Mathf.Clamp(theme.AlertProjection.MaxVisibleMarkers, 1, slots.Count);
             int maxGuidance = Mathf.Clamp(theme.GuidanceProjection.MaxVisibleMarkers, 1, slots.Count);
@@ -422,24 +578,40 @@ namespace ZeroEngine.UI.Offscreen
             OffscreenProjectionSettings effectiveAlertProj = ResolveProjectionSettings(theme.AlertProjection);
             Rect safeVp = layoutContext.SafeViewportRect;
 
-            // Single-pass projection + unified cross-category placement (Alerts place first; Doors & Idle Enemies yield).
-            for (int i = 0; i < pendingRequests.Count && preparedItems.Count < slots.Count; i++)
+            // Stage 1: Admission & projection (Alerts first; corner hysteresis preserves prior edge across corner creases).
+            for (int i = 0; i < pendingRequests.Count && frameCandidates.Count < slots.Count; i++)
             {
-                var req = pendingRequests[i];
+                var queued = pendingRequests[i];
+                var req = queued.Request;
                 bool isAlert = OffscreenMarkerProjector.IsAlertKind(req.Kind);
                 if (isAlert && shownAlerts >= maxAlerts) continue;
                 if (!isAlert && shownGuidance >= maxGuidance) continue;
 
+                TrackedMarkerState priorState = default;
+                bool hasPriorState = req.TargetId != 0
+                    && trackedStates.TryGetValue(req.TargetId, out priorState)
+                    && (overlayClockSeconds - priorState.LastSeenClock) <= TrackedStateExpirySeconds;
+
                 OffscreenProjectionSettings projSettings = isAlert ? effectiveAlertProj : effectiveGuidanceProj;
                 Vector3 vp3 = targetCamera.WorldToViewportPoint(req.WorldPosition);
-                if (!OffscreenMarkerProjector.TryProject(
+                if (float.IsNaN(vp3.x) || float.IsInfinity(vp3.x)
+                    || float.IsNaN(vp3.y) || float.IsInfinity(vp3.y)
+                    || float.IsNaN(vp3.z) || float.IsInfinity(vp3.z))
+                {
+                    continue;
+                }
+
+                bool isBehindCamera = !targetCamera.orthographic && vp3.z < 0f;
+                if (!OffscreenMarkerProjector.TryProjectCore(
                     new Vector2(vp3.x, vp3.y),
-                    vp3.z < 0f,
+                    isBehindCamera,
                     canvasSize,
                     in projSettings,
                     out var proj,
                     req.IgnoreViewportOnScreenTest,
-                    safeVp))
+                    safeVp,
+                    hasPriorState,
+                    hasPriorState ? priorState.Edge : OffscreenEdge.Right))
                 {
                     continue;
                 }
@@ -449,77 +621,234 @@ namespace ZeroEngine.UI.Offscreen
                 if (effectiveAlpha <= 0.005f)
                     continue;
 
-                // 1) Avoid host-declared HUD exclusion rects (portrait, HP bar, top-left HUD counters).
-                float hudClearance = isAlert ? 26f : (req.Icon ? 34f : 22f);
-                Vector2 safePos = OffscreenMarkerProjector.AvoidReservedViewportRects(
-                    proj.CanvasPosition,
-                    proj.Edge,
-                    canvasSize,
-                    projSettings.EdgeMarginPx,
-                    hudClearance,
-                    layoutContext.ReservedViewportRects);
+                float distanceScale = theme.EnableDistanceScale
+                    ? OffscreenMarkerProjector.ComputeDistanceScale(req.DistanceNormalized, theme.MinDistanceScale, theme.MaxDistanceScale)
+                    : 1f;
+                float baseScale = req.ScaleMultiplier * distanceScale;
+                float urgencyScale = isAlert ? Mathf.Lerp(1.0f, 1.12f, req.Urgency) : 1f;
+                float livePopScale = 1f;
+                if (isAlert && req.TargetId != 0)
+                {
+                    float popProgress;
+                    if (!hasPriorState || !priorState.WasAlert)
+                    {
+                        popProgress = 0f;
+                    }
+                    else
+                    {
+                        float popAge = Mathf.Min(UpgradePopDurationSeconds, priorState.UpgradePopAge + dt);
+                        popProgress = Mathf.Clamp01(popAge / UpgradePopDurationSeconds);
+                    }
+                    livePopScale = Mathf.Lerp(1.26f, 1.0f, 1f - Mathf.Pow(1f - popProgress, 3f));
+                }
 
-                // 2) Unified anti-overlap against ALL higher-priority placed markers (Alerts + Doors + Idle Enemies).
-                Vector2 separatedPos = OffscreenMarkerProjector.SeparateAlongEdge(
-                    safePos,
-                    proj.Edge,
-                    canvasSize,
-                    projSettings.EdgeMarginPx,
+                // Use steady-state scale (+3.5px visual margin) and actual live pop radius (without inflating
+                // steady-state 1x alerts beyond their 26px HUD floor) so transient 110ms pops never penetrate HUDs
+                // or corner icons and steady-state alerts never trigger spurious full-edge HUD coverage.
+                float steadyArrowRadiusPx = theme.ResolveArrowSize(req.Kind) * 0.5f * baseScale * urgencyScale;
+                float liveArrowRadiusPx = steadyArrowRadiusPx * livePopScale;
+
+                bool hasIcon = !isAlert && req.Icon != null;
+                float iconInwardOffsetPx = hasIcon ? theme.ResolveIconInwardOffsetPx(req.Kind) * baseScale : 0f;
+                float iconVisualDiameter = theme.ShowIconFrame
+                    ? Mathf.Max(theme.IconFrameSizePx, theme.IconSizePx)
+                    : theme.IconSizePx;
+                float iconRadiusPx = hasIcon ? iconVisualDiameter * 0.5f * baseScale : 0f;
+
+                float minAlongFloor = isAlert ? 26f : (hasIcon ? 34f : 22f);
+                float alongClearance = Mathf.Max(minAlongFloor, Mathf.Max(Mathf.Max(steadyArrowRadiusPx, iconRadiusPx) + 3.5f, liveArrowRadiusPx));
+                float outwardClearance = Mathf.Max(isAlert ? 26f : 22f, Mathf.Max(steadyArrowRadiusPx + 3.5f, liveArrowRadiusPx));
+                float inwardClearance = hasIcon
+                    ? Mathf.Max(alongClearance, iconInwardOffsetPx + iconRadiusPx + 3.5f)
+                    : outwardClearance;
+                float effectiveSpacing = Mathf.Max(
                     projSettings.SeparationSpacingPx,
-                    unifiedPlacedPositions,
-                    layoutContext.ReservedViewportRects,
-                    hudClearance);
+                    2f * Mathf.Max(liveArrowRadiusPx, iconRadiusPx) + 8f);
 
-                // 3) Smooth per-target position, angle, phase-continuous wave accumulation, and 110ms upgrade pop.
-                UpdateTrackedState(
+                bool hasPriorSameEdge = hasPriorState && priorState.Edge == proj.Edge;
+                bool verticalEdge = proj.Edge == OffscreenEdge.Left || proj.Edge == OffscreenEdge.Right;
+
+                int candidateIndex = frameCandidates.Count;
+                frameCandidates.Add(new FrameCandidate
+                {
+                    Request = req,
+                    SubmissionSequence = queued.Sequence,
+                    Projection = proj,
+                    EffectiveAlpha = effectiveAlpha,
+                    EdgeMarginPx = projSettings.EdgeMarginPx,
+                    SpacingPx = effectiveSpacing,
+                    HudClearancePx = alongClearance,
+                    HudInwardClearancePx = inwardClearance,
+                    HudOutwardClearancePx = outwardClearance,
+                    ArrowRadiusPx = liveArrowRadiusPx,
+                    IconInwardOffsetPx = iconInwardOffsetPx,
+                    IconRadiusPx = iconRadiusPx,
+                    Weight = ResolveLayoutWeight(req.Kind),
+                    IsAlert = isAlert,
+                    HasPriorSameEdge = hasPriorSameEdge,
+                    PriorOrderRank = hasPriorSameEdge ? priorState.OrderRank : 0,
+                    PriorTargetCoord = hasPriorSameEdge
+                        ? (verticalEdge ? priorState.TargetPosition.y : priorState.TargetPosition.x)
+                        : 0f,
+                });
+
+                edgeCandidateBuckets[(int)proj.Edge].Add(candidateIndex);
+                if (isAlert) shownAlerts++;
+                else shownGuidance++;
+            }
+
+            // Stage 2: Joint order-preserving weighted PAVA layout per edge (Left/Right first, then Top/Bottom yield at corners).
+            SolveEdgeBucket(OffscreenEdge.Left, canvasSize, safeVp, cornerObstacles: null, recordVerticalObstacles: true);
+            SolveEdgeBucket(OffscreenEdge.Right, canvasSize, safeVp, cornerObstacles: null, recordVerticalObstacles: true);
+            SolveEdgeBucket(OffscreenEdge.Bottom, canvasSize, safeVp, cornerObstacles: verticalCornerObstacles, recordVerticalObstacles: false);
+            SolveEdgeBucket(OffscreenEdge.Top, canvasSize, safeVp, cornerObstacles: verticalCornerObstacles, recordVerticalObstacles: false);
+
+            // Stage 3a: Per-marker convex-segment visual damping with strict safe-area clamping (reads prior states).
+            for (int i = 0; i < frameCandidates.Count; i++)
+            {
+                var cand = frameCandidates[i];
+                var req = cand.Request;
+                var proj = cand.Projection;
+
+                ComputeRawSmoothedState(
                     req.TargetId,
-                    isAlert,
+                    cand.IsAlert,
                     req.Urgency,
                     proj.Edge,
-                    separatedPos,
+                    cand.ResolvedPosition,
+                    cand.EdgeMarginPx,
+                    cand.SegmentMinCoord,
+                    cand.SegmentMaxCoord,
                     proj.PointerAngleDegrees,
-                    dt,
-                    out Vector2 smoothedPos,
-                    out float smoothedAngle,
-                    out float wavePhase,
-                    out float upgradePopProgress);
-
-                // Final safety clamp after smoothing so damped positions never drift into HUD reserved rects.
-                smoothedPos = OffscreenMarkerProjector.AvoidReservedViewportRects(
-                    smoothedPos,
-                    proj.Edge,
                     canvasSize,
-                    projSettings.EdgeMarginPx,
-                    hudClearance,
-                    layoutContext.ReservedViewportRects);
+                    safeVp,
+                    dt,
+                    out cand.SmoothedPosition,
+                    out cand.SmoothedAngle,
+                    out cand.WavePhase,
+                    out cand.UpgradePopProgress,
+                    out cand.NextUpgradePopAge);
 
-                unifiedPlacedPositions.Add(smoothedPos);
+                frameCandidates[i] = cand;
+            }
+
+            // Stage 3b: Joint co-edge + cross-edge visual constraint projection onto Stage 2's order, HUD-free segments,
+            // spacings, and live rendered vertical-edge corner footprints. Monotone fixpoint loop peels ONLY active
+            // tightest conflicting vertical marker(s) first, escalating to the implicated vertical edge only when
+            // co-edge vertical coupling prevents an already-tried marker from reaching Stage 2, and always consuming
+            // newly exposed secondary conflicts until every edge is jointly feasible.
+            ConstrainSingleVerticalVisualBucket(OffscreenEdge.Left);
+            ConstrainSingleVerticalVisualBucket(OffscreenEdge.Right);
+            RebuildVerticalVisualObstacleList();
+
+            bool bottomConflict = !TryConstrainHorizontalVisualBucket(OffscreenEdge.Bottom, canvasSize, safeVp, verticalVisualCornerObstacles, out uint bottomConflictMask);
+            bool topConflict = !TryConstrainHorizontalVisualBucket(OffscreenEdge.Top, canvasSize, safeVp, verticalVisualCornerObstacles, out uint topConflictMask);
+
+            uint snappedVerticalCandidateMask = 0u;
+            bool snappedLeftEdge = false;
+            bool snappedRightEdge = false;
+            const int MaxFixpointIterations = PoolCapacity + 4;
+            for (int iter = 0; iter < MaxFixpointIterations && (bottomConflict || topConflict); iter++)
+            {
+                uint conflictMask = (bottomConflict ? bottomConflictMask : 0u) | (topConflict ? topConflictMask : 0u);
+                if (conflictMask == 0u)
+                    break;
+
+                bool progressed = SnapNewLaggingVerticalMaskToStage2(
+                    conflictMask,
+                    ref snappedVerticalCandidateMask,
+                    out bool stepLeft,
+                    out bool stepRight);
+
+                if (!progressed)
+                {
+                    bool snapLeftNow = stepLeft && !snappedLeftEdge;
+                    bool snapRightNow = stepRight && !snappedRightEdge;
+                    if (!snapLeftNow && !snapRightNow)
+                        break;
+
+                    snappedLeftEdge |= snapLeftNow;
+                    snappedRightEdge |= snapRightNow;
+                    progressed = SnapLaggingVerticalEdgesToStage2(snapLeftNow, snapRightNow);
+                    stepLeft = snapLeftNow;
+                    stepRight = snapRightNow;
+                    if (!progressed)
+                        break;
+                }
+
+                if (stepLeft) ConstrainSingleVerticalVisualBucket(OffscreenEdge.Left);
+                if (stepRight) ConstrainSingleVerticalVisualBucket(OffscreenEdge.Right);
+                RebuildVerticalVisualObstacleList();
+                bottomConflict = !TryConstrainHorizontalVisualBucket(OffscreenEdge.Bottom, canvasSize, safeVp, verticalVisualCornerObstacles, out bottomConflictMask);
+                topConflict = !TryConstrainHorizontalVisualBucket(OffscreenEdge.Top, canvasSize, safeVp, verticalVisualCornerObstacles, out topConflictMask);
+            }
+
+            if (bottomConflict)
+                SnapEdgeBucketToStage2(OffscreenEdge.Bottom);
+            if (topConflict)
+                SnapEdgeBucketToStage2(OffscreenEdge.Top);
+
+            if (bottomConflict || topConflict)
+            {
+                EnsureVerticalClearsStage2HorizontalFallbacks(
+                    bottomConflict,
+                    topConflict,
+                    canvasSize,
+                    safeVp,
+                    ref snappedVerticalCandidateMask,
+                    ref snappedLeftEdge,
+                    ref snappedRightEdge);
+            }
+
+            // Stage 3c: Commit bounded tracked states (keeping Stage 2 TargetPosition/OrderRank pure) & prepare render items.
+            int newTrackedIds = 0;
+            for (int i = 0; i < frameCandidates.Count; i++)
+            {
+                int id = frameCandidates[i].Request.TargetId;
+                if (id != 0 && !trackedStates.ContainsKey(id))
+                    newTrackedIds++;
+            }
+            EnsureTrackedStateBudget(newTrackedIds);
+            for (int i = 0; i < frameCandidates.Count; i++)
+            {
+                var cand = frameCandidates[i];
+                var req = cand.Request;
+                var proj = cand.Projection;
+
+                if (req.TargetId != 0)
+                {
+                    trackedStates[req.TargetId] = new TrackedMarkerState
+                    {
+                        Position = cand.SmoothedPosition,
+                        TargetPosition = cand.ResolvedPosition,
+                        AngleDegrees = cand.SmoothedAngle,
+                        Edge = proj.Edge,
+                        OrderRank = cand.AssignedOrderRank,
+                        LastSeenClock = overlayClockSeconds,
+                        WavePhase = cand.WavePhase,
+                        WasAlert = cand.IsAlert,
+                        UpgradePopAge = cand.NextUpgradePopAge,
+                    };
+                }
 
                 float focusFactor = Mathf.Lerp(1f, 1f - theme.EdgeGlowUrgencyTighten, req.Urgency);
                 float arcLengthPx = theme.EdgeGlowLengthPx * focusFactor * req.ScaleMultiplier;
 
-                if (isAlert)
-                {
-                    visibleAlertCoords.Add((smoothedPos, proj.Edge));
-                    shownAlerts++;
-                }
-                else
-                {
-                    shownGuidance++;
-                }
+                if (cand.IsAlert)
+                    visibleAlertCoords.Add((cand.SmoothedPosition, proj.Edge));
 
                 preparedItems.Add(new PreparedRenderItem
                 {
                     Request = req,
                     Edge = proj.Edge,
-                    Position = smoothedPos,
-                    AngleDegrees = smoothedAngle,
+                    Position = cand.SmoothedPosition,
+                    AngleDegrees = cand.SmoothedAngle,
                     InwardNormal = proj.InwardNormal,
-                    EffectiveAlpha = effectiveAlpha,
-                    WavePhase = wavePhase,
-                    UpgradePopProgress = upgradePopProgress,
+                    EffectiveAlpha = cand.EffectiveAlpha,
+                    WavePhase = cand.WavePhase,
+                    UpgradePopProgress = cand.UpgradePopProgress,
                     ArcLengthPx = arcLengthPx,
-                    IsAlert = isAlert,
+                    IsAlert = cand.IsAlert,
                 });
             }
 
@@ -544,7 +873,6 @@ namespace ZeroEngine.UI.Offscreen
             visibleCount = preparedItems.Count;
             visibleAlertCount = shownAlerts;
             visibleGuidanceCount = shownGuidance;
-            PruneStaleTrackedStates();
         }
 
         private OffscreenProjectionSettings ResolveProjectionSettings(OffscreenProjectionSettings themeSettings)
@@ -558,18 +886,120 @@ namespace ZeroEngine.UI.Offscreen
             return themeSettings;
         }
 
-        private void UpdateTrackedState(
+        private void SolveEdgeBucket(
+            OffscreenEdge edge,
+            Vector2 canvasSize,
+            Rect safeVp,
+            IReadOnlyList<OffscreenCornerObstacle> cornerObstacles,
+            bool recordVerticalObstacles)
+        {
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            int count = bucket.Count;
+            if (count == 0) return;
+
+            bool verticalEdge = edge == OffscreenEdge.Left || edge == OffscreenEdge.Right;
+            Span<OffscreenEdgeLayoutEntry> span = edgeLayoutScratch.AsSpan(0, count);
+
+            for (int i = 0; i < count; i++)
+            {
+                var cand = frameCandidates[bucket[i]];
+                Vector2 rawPos = cand.Projection.CanvasPosition;
+                span[i] = new OffscreenEdgeLayoutEntry
+                {
+                    TargetId = cand.Request.TargetId,
+                    SubmissionSequence = cand.SubmissionSequence,
+                    FixedCoord = verticalEdge ? rawPos.x : rawPos.y,
+                    DesiredCoord = verticalEdge ? rawPos.y : rawPos.x,
+                    EdgeMarginPx = cand.EdgeMarginPx,
+                    SpacingPx = cand.SpacingPx,
+                    HudClearancePx = cand.HudClearancePx,
+                    HudInwardClearancePx = cand.HudInwardClearancePx,
+                    HudOutwardClearancePx = cand.HudOutwardClearancePx,
+                    ArrowRadiusPx = cand.ArrowRadiusPx,
+                    IconInwardOffsetPx = cand.IconInwardOffsetPx,
+                    IconRadiusPx = cand.IconRadiusPx,
+                    Weight = cand.Weight,
+                    HasPriorSameEdge = cand.HasPriorSameEdge,
+                    PriorOrderRank = cand.PriorOrderRank,
+                    PriorTargetCoord = cand.PriorTargetCoord,
+                };
+            }
+
+            OffscreenMarkerProjector.ResolveCoEdgeLayoutWithFootprints(
+                edge,
+                canvasSize,
+                safeVp,
+                layoutContext.ReservedViewportRects,
+                span,
+                cornerObstacles);
+
+            for (int i = 0; i < count; i++)
+            {
+                int frameIdx = bucket[i];
+                var cand = frameCandidates[frameIdx];
+                cand.ResolvedPosition = span[i].ResolvedPosition;
+                cand.AssignedOrderRank = span[i].AssignedOrderRank;
+                cand.SegmentMinCoord = span[i].SegmentMinCoord;
+                cand.SegmentMaxCoord = span[i].SegmentMaxCoord;
+                frameCandidates[frameIdx] = cand;
+
+                if (recordVerticalObstacles)
+                {
+                    verticalCornerObstacles.Add(new OffscreenCornerObstacle(
+                        cand.ResolvedPosition,
+                        cand.Projection.InwardNormal,
+                        cand.SpacingPx,
+                        cand.ArrowRadiusPx,
+                        cand.IconInwardOffsetPx,
+                        cand.IconRadiusPx));
+                }
+            }
+        }
+
+        private static bool ShouldReplaceSameTarget(in OffscreenMarkerRequest incoming, in OffscreenMarkerRequest existing)
+        {
+            bool incomingAlert = OffscreenMarkerProjector.IsAlertKind(incoming.Kind);
+            bool existingAlert = OffscreenMarkerProjector.IsAlertKind(existing.Kind);
+            if (incomingAlert != existingAlert)
+                return incomingAlert;
+            if (incoming.Priority != existing.Priority)
+                return incoming.Priority > existing.Priority;
+            float incomingWeight = ResolveLayoutWeight(incoming.Kind);
+            float existingWeight = ResolveLayoutWeight(existing.Kind);
+            if (incomingWeight != existingWeight)
+                return incomingWeight > existingWeight;
+            return true;
+        }
+
+        private static float ResolveLayoutWeight(OffscreenMarkerKind kind)
+            => kind switch
+            {
+                OffscreenMarkerKind.AlertUnparryable => 10000f,
+                OffscreenMarkerKind.AlertRanged => 8000f,
+                OffscreenMarkerKind.AlertParryable => 6000f,
+                OffscreenMarkerKind.Door => 10f,
+                OffscreenMarkerKind.Guidance => 10f,
+                _ => 1f,
+            };
+
+        private void ComputeRawSmoothedState(
             int targetId,
             bool isAlert,
             float urgency,
             OffscreenEdge edge,
             Vector2 targetPos,
+            float edgeMarginPx,
+            float segmentMinCoord,
+            float segmentMaxCoord,
             float targetAngle,
+            Vector2 canvasSize,
+            Rect safeVp,
             float dt,
             out Vector2 smoothedPos,
             out float smoothedAngle,
             out float wavePhase,
-            out float upgradePopProgress)
+            out float upgradePopProgress,
+            out float nextUpgradePopAge)
         {
             float waveFreq = theme.EdgeGlowWaveSpeed * Mathf.Lerp(1.0f, 1.85f, urgency);
 
@@ -579,6 +1009,7 @@ namespace ZeroEngine.UI.Offscreen
                 smoothedAngle = targetAngle;
                 wavePhase = overlayClockSeconds * waveFreq;
                 upgradePopProgress = 1f;
+                nextUpgradePopAge = UpgradePopDurationSeconds;
                 return;
             }
 
@@ -586,22 +1017,52 @@ namespace ZeroEngine.UI.Offscreen
                 && (overlayClockSeconds - prev.LastSeenClock) <= TrackedStateExpirySeconds)
             {
                 bool sameEdge = prev.Edge == edge;
-                if (sameEdge && (theme.PositionSmoothTime > 0.0001f || theme.AngleSmoothTime > 0.0001f))
-                {
-                    float posLerp = theme.PositionSmoothTime > 0.0001f && dt > 0f
-                        ? 1f - Mathf.Exp(-dt / theme.PositionSmoothTime)
-                        : 1f;
-                    float angLerp = theme.AngleSmoothTime > 0.0001f && dt > 0f
-                        ? 1f - Mathf.Exp(-dt / theme.AngleSmoothTime)
-                        : 1f;
+                bool verticalEdge = edge == OffscreenEdge.Left || edge == OffscreenEdge.Right;
+                float prevAxis = verticalEdge ? prev.Position.y : prev.Position.x;
+                bool inSameConvexSegment = sameEdge
+                    && prevAxis >= segmentMinCoord - 0.5f
+                    && prevAxis <= segmentMaxCoord + 0.5f;
 
+                float angLerp = sameEdge && theme.AngleSmoothTime > 0.0001f && dt > 0f
+                    ? 1f - Mathf.Exp(-dt / theme.AngleSmoothTime)
+                    : 1f;
+                smoothedAngle = sameEdge ? Mathf.LerpAngle(prev.AngleDegrees, targetAngle, angLerp) : targetAngle;
+
+                if (inSameConvexSegment && theme.PositionSmoothTime > 0.0001f && dt > 0f)
+                {
+                    float posLerp = 1f - Mathf.Exp(-dt / theme.PositionSmoothTime);
                     smoothedPos = Vector2.Lerp(prev.Position, targetPos, posLerp);
-                    smoothedAngle = Mathf.LerpAngle(prev.AngleDegrees, targetAngle, angLerp);
+
+                    // Enforce safe-area bounds on BOTH axes so dynamic SetSafeViewportRect changes never render out of bounds.
+                    OffscreenMarkerProjector.ComputeEdgeBounds(
+                        canvasSize,
+                        edgeMarginPx,
+                        safeVp,
+                        out _,
+                        out _,
+                        out float minX,
+                        out float maxX,
+                        out float minY,
+                        out float maxY);
+
+                    // Lock the perpendicular rail coordinate directly to the current Stage 2 edge rail so dynamic
+                    // safe-area inset or margin changes never drift into HUD rects computed at targetPos's fixed axis.
+                    if (verticalEdge) smoothedPos.x = targetPos.x;
+                    else smoothedPos.y = targetPos.y;
+
+                    smoothedPos.x = Mathf.Clamp(smoothedPos.x, minX, maxX);
+                    smoothedPos.y = Mathf.Clamp(smoothedPos.y, minY, maxY);
+
+                    if (verticalEdge)
+                        smoothedPos.y = Mathf.Clamp(smoothedPos.y, segmentMinCoord, segmentMaxCoord);
+                    else
+                        smoothedPos.x = Mathf.Clamp(smoothedPos.x, segmentMinCoord, segmentMaxCoord);
                 }
                 else
                 {
+                    // Edge changed or target crossed a disconnected HUD obstacle: snap into the new convex segment
+                    // so smoothing never drags across a HUD rect or deadlocks against its old boundary.
                     smoothedPos = targetPos;
-                    smoothedAngle = targetAngle;
                 }
 
                 // Trigger crisp 110ms upgrade pop when the exact same target promotes from passive to alert.
@@ -615,17 +1076,7 @@ namespace ZeroEngine.UI.Offscreen
 
                 wavePhase = isAlert ? prev.WavePhase + dt * waveFreq : 0f;
                 upgradePopProgress = isAlert ? Mathf.Clamp01(popAge / UpgradePopDurationSeconds) : 1f;
-
-                trackedStates[targetId] = new TrackedMarkerState
-                {
-                    Position = smoothedPos,
-                    AngleDegrees = smoothedAngle,
-                    Edge = edge,
-                    LastSeenClock = overlayClockSeconds,
-                    WavePhase = wavePhase,
-                    WasAlert = isAlert,
-                    UpgradePopAge = popAge,
-                };
+                nextUpgradePopAge = popAge;
                 return;
             }
 
@@ -633,17 +1084,534 @@ namespace ZeroEngine.UI.Offscreen
             smoothedAngle = targetAngle;
             wavePhase = 0f;
             upgradePopProgress = isAlert ? 0f : 1f;
+            nextUpgradePopAge = isAlert ? 0f : UpgradePopDurationSeconds;
+        }
 
-            trackedStates[targetId] = new TrackedMarkerState
+        private void ConstrainSingleVerticalVisualBucket(OffscreenEdge edge)
+        {
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            int count = bucket.Count;
+            if (count == 0) return;
+
+            PopulateVisualOrderScratch(bucket, count);
+
+            if (count == 1)
             {
-                Position = smoothedPos,
-                AngleDegrees = smoothedAngle,
-                Edge = edge,
-                LastSeenClock = overlayClockSeconds,
-                WavePhase = wavePhase,
-                WasAlert = isAlert,
-                UpgradePopAge = isAlert ? 0f : UpgradePopDurationSeconds,
-            };
+                int frameIdx = visualOrderScratch[0];
+                var cand = frameCandidates[frameIdx];
+                cand.SmoothedPosition.y = Mathf.Clamp(cand.SmoothedPosition.y, cand.SegmentMinCoord, cand.SegmentMaxCoord);
+                frameCandidates[frameIdx] = cand;
+            }
+            else
+            {
+                for (int k = 0; k < count; k++)
+                {
+                    var cand = frameCandidates[visualOrderScratch[k]];
+                    visualRawAxisScratch[k] = cand.SmoothedPosition.y;
+                    visualWeightScratch[k] = cand.Weight;
+                    visualSpacingScratch[k] = cand.SpacingPx;
+                    visualSegMinScratch[k] = cand.SegmentMinCoord;
+                    visualSegMaxScratch[k] = cand.SegmentMaxCoord;
+                }
+
+                OffscreenMarkerProjector.ConstrainVisualPositionsAlongEdge(
+                    visualRawAxisScratch.AsSpan(0, count),
+                    visualWeightScratch.AsSpan(0, count),
+                    visualSpacingScratch.AsSpan(0, count),
+                    visualSegMinScratch.AsSpan(0, count),
+                    visualSegMaxScratch.AsSpan(0, count),
+                    visualOutAxisScratch.AsSpan(0, count));
+
+                for (int k = 0; k < count; k++)
+                {
+                    int frameIdx = visualOrderScratch[k];
+                    var cand = frameCandidates[frameIdx];
+                    cand.SmoothedPosition.y = visualOutAxisScratch[k];
+                    frameCandidates[frameIdx] = cand;
+                }
+            }
+        }
+
+        private void RebuildVerticalVisualObstacleList()
+        {
+            verticalVisualCornerObstacles.Clear();
+            verticalVisualObstacleCandidateIndices.Clear();
+            AppendVerticalVisualObstacles(OffscreenEdge.Left);
+            AppendVerticalVisualObstacles(OffscreenEdge.Right);
+        }
+
+        private void AppendVerticalVisualObstacles(OffscreenEdge edge)
+        {
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            int count = bucket.Count;
+            if (count == 0) return;
+
+            PopulateVisualOrderScratch(bucket, count);
+            for (int k = 0; k < count; k++)
+            {
+                int frameIdx = visualOrderScratch[k];
+                var cand = frameCandidates[frameIdx];
+                verticalVisualCornerObstacles.Add(new OffscreenCornerObstacle(
+                    cand.SmoothedPosition,
+                    cand.Projection.InwardNormal,
+                    cand.SpacingPx,
+                    cand.ArrowRadiusPx,
+                    cand.IconInwardOffsetPx,
+                    cand.IconRadiusPx));
+                verticalVisualObstacleCandidateIndices.Add(frameIdx);
+            }
+        }
+
+        private bool TryConstrainHorizontalVisualBucket(
+            OffscreenEdge edge,
+            Vector2 canvasSize,
+            Rect safeVp,
+            IReadOnlyList<OffscreenCornerObstacle> cornerObstacles,
+            out uint conflictObstacleMask)
+        {
+            conflictObstacleMask = 0u;
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            int count = bucket.Count;
+            if (count == 0) return true;
+
+            PopulateVisualOrderScratch(bucket, count);
+
+            bool hasCornerObstacles = cornerObstacles != null && cornerObstacles.Count > 0;
+            bool boundConflict = false;
+            float stage2Deficit = 0f;
+
+            for (int k = 0; k < count; k++)
+            {
+                var cand = frameCandidates[visualOrderScratch[k]];
+                visualRawAxisScratch[k] = cand.SmoothedPosition.x;
+                visualWeightScratch[k] = cand.Weight;
+                visualSpacingScratch[k] = cand.SpacingPx;
+                visualLowTouchMaskScratch[k] = 0u;
+                visualHighTouchMaskScratch[k] = 0u;
+
+                if (k > 0)
+                {
+                    var prevCand = frameCandidates[visualOrderScratch[k - 1]];
+                    float nomGap = 0.5f * (Mathf.Max(0f, prevCand.SpacingPx) + Mathf.Max(0f, cand.SpacingPx));
+                    float stage2Gap = cand.ResolvedPosition.x - prevCand.ResolvedPosition.x;
+                    if (nomGap - stage2Gap > 0f)
+                        stage2Deficit += nomGap - stage2Gap;
+                }
+
+                float segLo = cand.SegmentMinCoord;
+                float segHi = cand.SegmentMaxCoord;
+                if (hasCornerObstacles)
+                {
+                    OffscreenMarkerProjector.ComputeEdgeBounds(
+                        canvasSize,
+                        cand.EdgeMarginPx,
+                        safeVp,
+                        out _,
+                        out _,
+                        out float minX,
+                        out float maxX,
+                        out _,
+                        out _);
+                    float midC = 0.5f * (minX + maxX);
+                    float fixedCoord = cand.SmoothedPosition.y;
+                    float obsLo = segLo;
+                    float obsHi = segHi;
+                    OffscreenMarkerProjector.ApplyCornerObstacleYieldWithMasks(
+                        edge,
+                        fixedCoord,
+                        cand.SpacingPx,
+                        cand.ArrowRadiusPx,
+                        cand.IconInwardOffsetPx,
+                        cand.IconRadiusPx,
+                        midC,
+                        cornerObstacles,
+                        ref obsLo,
+                        ref obsHi,
+                        out uint lowMask,
+                        out uint highMask);
+                    visualLowTouchMaskScratch[k] = lowMask;
+                    visualHighTouchMaskScratch[k] = highMask;
+                    if (obsLo > obsHi + 0.01f)
+                    {
+                        boundConflict = true;
+                        conflictObstacleMask |= lowMask | highMask;
+                        float mid = Mathf.Clamp(0.5f * (obsLo + obsHi), cand.SegmentMinCoord, cand.SegmentMaxCoord);
+                        segLo = mid;
+                        segHi = mid;
+                    }
+                    else
+                    {
+                        segLo = obsLo;
+                        segHi = Mathf.Max(obsLo, obsHi);
+                    }
+                }
+
+                visualSegMinScratch[k] = segLo;
+                visualSegMaxScratch[k] = segHi;
+            }
+
+            if (boundConflict)
+                return false;
+
+            if (count >= 2)
+            {
+                bool chainConflict = false;
+                float runningMaxL = float.NegativeInfinity;
+                for (int k = 0; k < count; k++)
+                {
+                    if (visualSegMaxScratch[k] < runningMaxL - 0.01f)
+                    {
+                        chainConflict = true;
+                        conflictObstacleMask |= visualHighTouchMaskScratch[k];
+                        for (int a = 0; a < k; a++)
+                        {
+                            if (visualSegMinScratch[a] > visualSegMaxScratch[k] + 0.01f)
+                                conflictObstacleMask |= visualLowTouchMaskScratch[a];
+                        }
+                    }
+                    if (visualSegMinScratch[k] > runningMaxL)
+                        runningMaxL = visualSegMinScratch[k];
+                }
+                if (chainConflict)
+                    return false;
+            }
+
+            if (count == 1)
+            {
+                int frameIdx = visualOrderScratch[0];
+                var cand = frameCandidates[frameIdx];
+                cand.SmoothedPosition.x = Mathf.Clamp(visualRawAxisScratch[0], visualSegMinScratch[0], visualSegMaxScratch[0]);
+                frameCandidates[frameIdx] = cand;
+                return true;
+            }
+
+            OffscreenMarkerProjector.ConstrainVisualPositionsAlongEdge(
+                visualRawAxisScratch.AsSpan(0, count),
+                visualWeightScratch.AsSpan(0, count),
+                visualSpacingScratch.AsSpan(0, count),
+                visualSegMinScratch.AsSpan(0, count),
+                visualSegMaxScratch.AsSpan(0, count),
+                visualOutAxisScratch.AsSpan(0, count));
+
+            float stage3Deficit = 0f;
+            for (int k = 1; k < count; k++)
+            {
+                float nomGap = 0.5f * (Mathf.Max(0f, visualSpacingScratch[k - 1]) + Mathf.Max(0f, visualSpacingScratch[k]));
+                float gap = visualOutAxisScratch[k] - visualOutAxisScratch[k - 1];
+                if (nomGap - gap > 0f)
+                    stage3Deficit += nomGap - gap;
+            }
+
+            if (stage3Deficit > stage2Deficit + 0.05f)
+            {
+                // Attribute compression strictly to sub-spans (a..b) whose available span shrank below nominal spacing
+                // due to Stage 3b corner obstacles, never blaming an unrelated vertical edge on another HUD segment.
+                for (int a = 0; a < count; a++)
+                {
+                    var candA = frameCandidates[visualOrderScratch[a]];
+                    float neededSpan = 0f;
+                    for (int b = a + 1; b < count; b++)
+                    {
+                        neededSpan += 0.5f * (Mathf.Max(0f, visualSpacingScratch[b - 1]) + Mathf.Max(0f, visualSpacingScratch[b]));
+                        var candB = frameCandidates[visualOrderScratch[b]];
+                        float s3Avail = visualSegMaxScratch[b] - visualSegMinScratch[a];
+                        float s2Avail = candB.SegmentMaxCoord - candA.SegmentMinCoord;
+                        if (s3Avail < neededSpan - 0.05f && s3Avail < s2Avail - 0.05f)
+                        {
+                            if (visualSegMinScratch[a] > candA.SegmentMinCoord + 0.01f)
+                                conflictObstacleMask |= visualLowTouchMaskScratch[a];
+                            if (visualSegMaxScratch[b] < candB.SegmentMaxCoord - 0.01f)
+                                conflictObstacleMask |= visualHighTouchMaskScratch[b];
+                        }
+                    }
+                }
+
+                if (conflictObstacleMask == 0u)
+                {
+                    for (int k = 1; k < count; k++)
+                    {
+                        float nomGap = 0.5f * (Mathf.Max(0f, visualSpacingScratch[k - 1]) + Mathf.Max(0f, visualSpacingScratch[k]));
+                        float s3Gap = visualOutAxisScratch[k] - visualOutAxisScratch[k - 1];
+                        float s2Gap = frameCandidates[visualOrderScratch[k]].ResolvedPosition.x
+                            - frameCandidates[visualOrderScratch[k - 1]].ResolvedPosition.x;
+                        if (s3Gap < nomGap - 0.05f && s3Gap < s2Gap - 0.05f)
+                            conflictObstacleMask |= visualLowTouchMaskScratch[k - 1] | visualHighTouchMaskScratch[k];
+                    }
+                }
+
+                return false;
+            }
+
+            for (int k = 0; k < count; k++)
+            {
+                int frameIdx = visualOrderScratch[k];
+                var cand = frameCandidates[frameIdx];
+                cand.SmoothedPosition.x = visualOutAxisScratch[k];
+                frameCandidates[frameIdx] = cand;
+            }
+
+            return true;
+        }
+
+        private static bool ExactPositionEqual(Vector2 a, Vector2 b) => a.x == b.x && a.y == b.y;
+
+        private bool SnapNewLaggingVerticalMaskToStage2(
+            uint conflictMask,
+            ref uint snappedCandidateMask,
+            out bool touchedLeft,
+            out bool touchedRight)
+        {
+            return SnapNewLaggingMaskFromListToStage2(
+                conflictMask,
+                verticalVisualObstacleCandidateIndices,
+                ref snappedCandidateMask,
+                out touchedLeft,
+                out touchedRight);
+        }
+
+        private bool SnapNewLaggingMaskFromListToStage2(
+            uint conflictMask,
+            List<int> obstacleCandidateIndices,
+            ref uint snappedCandidateMask,
+            out bool touchedLeft,
+            out bool touchedRight)
+        {
+            touchedLeft = false;
+            touchedRight = false;
+            if (conflictMask == 0u) return false;
+
+            bool snappedAny = false;
+            int obsCount = obstacleCandidateIndices.Count;
+            for (int c = 0; c < obsCount && c < 32; c++)
+            {
+                if ((conflictMask & (1u << c)) == 0u) continue;
+                int frameIdx = obstacleCandidateIndices[c];
+                var cand = frameCandidates[frameIdx];
+                // Use exact IEEE-754 component equality (no 0.05px blind spot): even sub-pixel damping residuals
+                // can straddle a discrete AABB box boundary and mask a secondary conflict if skipped.
+                if (ExactPositionEqual(cand.SmoothedPosition, cand.ResolvedPosition))
+                    continue;
+
+                if (cand.Projection.Edge == OffscreenEdge.Left) touchedLeft = true;
+                else if (cand.Projection.Edge == OffscreenEdge.Right) touchedRight = true;
+
+                uint candBit = frameIdx < 32 ? (1u << frameIdx) : 0u;
+                if (candBit != 0u && (snappedCandidateMask & candBit) != 0u)
+                    continue;
+
+                cand.SmoothedPosition = cand.ResolvedPosition;
+                frameCandidates[frameIdx] = cand;
+                snappedCandidateMask |= candBit;
+                snappedAny = true;
+            }
+            return snappedAny;
+        }
+
+        private void EnsureVerticalClearsStage2HorizontalFallbacks(
+            bool checkBottom,
+            bool checkTop,
+            Vector2 canvasSize,
+            Rect safeVp,
+            ref uint snappedVerticalCandidateMask,
+            ref bool snappedLeftEdge,
+            ref bool snappedRightEdge)
+        {
+            const int MaxFallbackPasses = PoolCapacity + 4;
+            for (int pass = 0; pass < MaxFallbackPasses; pass++)
+            {
+                // Evaluate ONLY vertical obstacles that still differ from their Stage 2 target so an already-settled
+                // Stage 2 obstacle can never mask a lagging obstacle during final joint fallback verification.
+                laggingVerticalObstaclesScratch.Clear();
+                laggingVerticalCandidateIndicesScratch.Clear();
+                for (int c = 0; c < verticalVisualCornerObstacles.Count; c++)
+                {
+                    int frameIdx = verticalVisualObstacleCandidateIndices[c];
+                    var cand = frameCandidates[frameIdx];
+                    if (ExactPositionEqual(cand.SmoothedPosition, cand.ResolvedPosition))
+                        continue;
+                    laggingVerticalObstaclesScratch.Add(verticalVisualCornerObstacles[c]);
+                    laggingVerticalCandidateIndicesScratch.Add(frameIdx);
+                }
+
+                if (laggingVerticalObstaclesScratch.Count == 0)
+                    return;
+
+                uint violMask = 0u;
+                if (checkBottom)
+                    violMask |= CollectVerticalViolationsAgainstStage2Horizontal(OffscreenEdge.Bottom, canvasSize, safeVp, laggingVerticalObstaclesScratch);
+                if (checkTop)
+                    violMask |= CollectVerticalViolationsAgainstStage2Horizontal(OffscreenEdge.Top, canvasSize, safeVp, laggingVerticalObstaclesScratch);
+
+                if (violMask == 0u)
+                    return;
+
+                bool progressed = SnapNewLaggingMaskFromListToStage2(
+                    violMask,
+                    laggingVerticalCandidateIndicesScratch,
+                    ref snappedVerticalCandidateMask,
+                    out bool stepLeft,
+                    out bool stepRight);
+                if (!progressed)
+                {
+                    bool snapLeftNow = stepLeft && !snappedLeftEdge;
+                    bool snapRightNow = stepRight && !snappedRightEdge;
+                    if (!snapLeftNow && !snapRightNow)
+                        return;
+                    snappedLeftEdge |= snapLeftNow;
+                    snappedRightEdge |= snapRightNow;
+                    progressed = SnapLaggingVerticalEdgesToStage2(snapLeftNow, snapRightNow);
+                    stepLeft = snapLeftNow;
+                    stepRight = snapRightNow;
+                    if (!progressed)
+                        return;
+                }
+
+                if (stepLeft) ConstrainSingleVerticalVisualBucket(OffscreenEdge.Left);
+                if (stepRight) ConstrainSingleVerticalVisualBucket(OffscreenEdge.Right);
+                RebuildVerticalVisualObstacleList();
+            }
+        }
+
+        private uint CollectVerticalViolationsAgainstStage2Horizontal(
+            OffscreenEdge edge,
+            Vector2 canvasSize,
+            Rect safeVp,
+            IReadOnlyList<OffscreenCornerObstacle> laggingObstacles)
+        {
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            if (bucket.Count == 0 || laggingObstacles.Count == 0)
+                return 0u;
+
+            uint violMask = 0u;
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                var cand = frameCandidates[bucket[i]];
+                OffscreenMarkerProjector.ComputeEdgeBounds(
+                    canvasSize,
+                    cand.EdgeMarginPx,
+                    safeVp,
+                    out _,
+                    out _,
+                    out float minX,
+                    out float maxX,
+                    out _,
+                    out _);
+                float midC = 0.5f * (minX + maxX);
+                float obsLo = cand.SegmentMinCoord;
+                float obsHi = cand.SegmentMaxCoord;
+                OffscreenMarkerProjector.ApplyCornerObstacleYieldWithMasks(
+                    edge,
+                    cand.ResolvedPosition.y,
+                    cand.SpacingPx,
+                    cand.ArrowRadiusPx,
+                    cand.IconInwardOffsetPx,
+                    cand.IconRadiusPx,
+                    midC,
+                    laggingObstacles,
+                    ref obsLo,
+                    ref obsHi,
+                    out uint lowMask,
+                    out uint highMask);
+
+                if (obsLo > cand.ResolvedPosition.x + 1e-4f)
+                    violMask |= lowMask;
+                if (obsHi < cand.ResolvedPosition.x - 1e-4f)
+                    violMask |= highMask;
+            }
+            return violMask;
+        }
+
+        private bool SnapLaggingVerticalEdgesToStage2(bool snapLeft, bool snapRight)
+        {
+            bool snappedAny = false;
+            if (snapLeft) snappedAny |= SnapLaggingEdgeBucketToStage2(OffscreenEdge.Left);
+            if (snapRight) snappedAny |= SnapLaggingEdgeBucketToStage2(OffscreenEdge.Right);
+            return snappedAny;
+        }
+
+        private bool SnapLaggingEdgeBucketToStage2(OffscreenEdge edge)
+        {
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            bool snappedAny = false;
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                int frameIdx = bucket[i];
+                var cand = frameCandidates[frameIdx];
+                if (!ExactPositionEqual(cand.SmoothedPosition, cand.ResolvedPosition))
+                {
+                    cand.SmoothedPosition = cand.ResolvedPosition;
+                    frameCandidates[frameIdx] = cand;
+                    snappedAny = true;
+                }
+            }
+            return snappedAny;
+        }
+
+        private void SnapEdgeBucketToStage2(OffscreenEdge edge)
+        {
+            List<int> bucket = edgeCandidateBuckets[(int)edge];
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                int frameIdx = bucket[i];
+                var cand = frameCandidates[frameIdx];
+                cand.SmoothedPosition = cand.ResolvedPosition;
+                frameCandidates[frameIdx] = cand;
+            }
+        }
+
+        private void PopulateVisualOrderScratch(List<int> bucket, int count)
+        {
+            for (int i = 0; i < count; i++)
+                visualOrderScratch[i] = -1;
+
+            for (int i = 0; i < count; i++)
+            {
+                int frameIdx = bucket[i];
+                int rank = frameCandidates[frameIdx].AssignedOrderRank;
+                if (rank >= 0 && rank < count && visualOrderScratch[rank] < 0)
+                    visualOrderScratch[rank] = frameIdx;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (visualOrderScratch[i] < 0)
+                    visualOrderScratch[i] = bucket[i];
+            }
+        }
+
+        private void EnsureTrackedStateBudget(int incomingNewCount)
+        {
+            int maxBeforeCommit = TrackedStateCapacity - incomingNewCount;
+            if (maxBeforeCommit < 0) maxBeforeCommit = 0;
+            while (trackedStates.Count > maxBeforeCommit)
+            {
+                bool found = false;
+                int oldestKey = 0;
+                float oldestClock = float.PositiveInfinity;
+                foreach (var kv in trackedStates)
+                {
+                    if (IsActiveFrameTargetId(kv.Key))
+                        continue;
+                    if (!found || kv.Value.LastSeenClock < oldestClock)
+                    {
+                        found = true;
+                        oldestKey = kv.Key;
+                        oldestClock = kv.Value.LastSeenClock;
+                    }
+                }
+                if (!found) break;
+                trackedStates.Remove(oldestKey);
+            }
+        }
+
+        private bool IsActiveFrameTargetId(int targetId)
+        {
+            for (int i = 0; i < frameCandidates.Count; i++)
+            {
+                if (frameCandidates[i].Request.TargetId == targetId)
+                    return true;
+            }
+            return false;
         }
 
         private void PruneStaleTrackedStates()
@@ -684,6 +1652,20 @@ namespace ZeroEngine.UI.Offscreen
                     slot.EdgeGlowImage.enabled = true;
                     float halfW = canvasSize.x * 0.5f;
                     float halfH = canvasSize.y * 0.5f;
+                    float bezelMinX = -halfW;
+                    float bezelMaxX = halfW;
+                    float bezelMinY = -halfH;
+                    float bezelMaxY = halfH;
+                    if (layoutContext.ConstrainEdgeGlowToSafeArea)
+                    {
+                        Rect safeVp = layoutContext.SafeViewportRect;
+                        float sMinX = (Mathf.Clamp01(safeVp.xMin) - 0.5f) * canvasSize.x;
+                        float sMaxX = (Mathf.Clamp01(safeVp.xMax) - 0.5f) * canvasSize.x;
+                        float sMinY = (Mathf.Clamp01(safeVp.yMin) - 0.5f) * canvasSize.y;
+                        float sMaxY = (Mathf.Clamp01(safeVp.yMax) - 0.5f) * canvasSize.y;
+                        if (sMaxX > sMinX + 32f) { bezelMinX = sMinX; bezelMaxX = sMaxX; }
+                        if (sMaxY > sMinY + 32f) { bezelMinY = sMinY; bezelMaxY = sMaxY; }
+                    }
 
                     // Crisp 110ms upgrade expansion without distracting continuous whole-arc stretching.
                     float popEase = 1f - Mathf.Pow(1f - item.UpgradePopProgress, 3f);
@@ -693,15 +1675,33 @@ namespace ZeroEngine.UI.Offscreen
                     bool isVerticalEdge = item.Edge == OffscreenEdge.Left || item.Edge == OffscreenEdge.Right;
                     if (isVerticalEdge)
                     {
-                        float signX = item.Edge == OffscreenEdge.Right ? 1f : -1f;
+                        float posY = item.Position.y;
+                        if (layoutContext.ConstrainEdgeGlowToSafeArea)
+                        {
+                            arcLength = Mathf.Min(arcLength, Mathf.Max(0f, bezelMaxY - bezelMinY));
+                            arcDepth = Mathf.Min(arcDepth, Mathf.Max(0f, bezelMaxX - bezelMinX));
+                            posY = Mathf.Clamp(posY, bezelMinY + arcLength * 0.5f, bezelMaxY - arcLength * 0.5f);
+                        }
+                        float posX = item.Edge == OffscreenEdge.Right
+                            ? bezelMaxX - arcDepth * 0.5f
+                            : bezelMinX + arcDepth * 0.5f;
                         slot.EdgeGlowRect.sizeDelta = new Vector2(arcDepth, arcLength);
-                        slot.EdgeGlowRect.anchoredPosition = new Vector2(signX * (halfW - arcDepth * 0.5f), item.Position.y);
+                        slot.EdgeGlowRect.anchoredPosition = new Vector2(posX, posY);
                     }
                     else
                     {
-                        float signY = item.Edge == OffscreenEdge.Top ? 1f : -1f;
+                        float posX = item.Position.x;
+                        if (layoutContext.ConstrainEdgeGlowToSafeArea)
+                        {
+                            arcLength = Mathf.Min(arcLength, Mathf.Max(0f, bezelMaxX - bezelMinX));
+                            arcDepth = Mathf.Min(arcDepth, Mathf.Max(0f, bezelMaxY - bezelMinY));
+                            posX = Mathf.Clamp(posX, bezelMinX + arcLength * 0.5f, bezelMaxX - arcLength * 0.5f);
+                        }
+                        float posY = item.Edge == OffscreenEdge.Top
+                            ? bezelMaxY - arcDepth * 0.5f
+                            : bezelMinY + arcDepth * 0.5f;
                         slot.EdgeGlowRect.sizeDelta = new Vector2(arcLength, arcDepth);
-                        slot.EdgeGlowRect.anchoredPosition = new Vector2(item.Position.x, signY * (halfH - arcDepth * 0.5f));
+                        slot.EdgeGlowRect.anchoredPosition = new Vector2(posX, posY);
                     }
 
                     // Phase-continuous subtle luminance beat synchronized with wavePhase (zero phase jump).
@@ -850,6 +1850,7 @@ namespace ZeroEngine.UI.Offscreen
             layoutContext.ReferenceViewportPoint = source.ReferenceViewportPoint;
             layoutContext.HorizontalSnapHalfHeight = source.HorizontalSnapHalfHeight;
             layoutContext.SafeViewportRect = source.SafeViewportRect;
+            layoutContext.ConstrainEdgeGlowToSafeArea = source.ConstrainEdgeGlowToSafeArea;
             layoutContext.ReservedViewportRects.Clear();
             for (int i = 0; i < source.ReservedViewportRects.Count; i++)
                 layoutContext.ReservedViewportRects.Add(source.ReservedViewportRects[i]);
@@ -859,6 +1860,7 @@ namespace ZeroEngine.UI.Offscreen
         {
             for (int i = 0; i < slots.Count; i++)
                 SetSlotVisible(slots[i], false);
+            preparedItems.Clear();
             visibleCount = 0;
             visibleAlertCount = 0;
             visibleGuidanceCount = 0;
@@ -895,7 +1897,7 @@ namespace ZeroEngine.UI.Offscreen
 
             overlayCanvas = gameObject.AddComponent<Canvas>();
             overlayCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            overlayCanvas.sortingOrder = 140;
+            overlayCanvas.sortingOrder = configuredSortingOrder;
             overlayCanvas.pixelPerfect = false;
 
             var scaler = gameObject.AddComponent<CanvasScaler>();
@@ -1093,6 +2095,7 @@ namespace ZeroEngine.UI.Offscreen
             globalSuppressedPredicate = null;
             legacyGuidanceArrowOverride = null;
             defaultTheme = OffscreenMarkerTheme.CreatePreset(OffscreenMarkerPreset.SciFiTactical);
+            defaultSortingOrder = DefaultSortingOrder;
             DefaultLayoutContext.Reset();
         }
     }
