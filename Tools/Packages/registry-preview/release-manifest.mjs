@@ -5078,13 +5078,36 @@ export default {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.animation": "1.0.0",
             "com.unity.modules.particlesystem": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1d4fb20e-7dd365e8055d/"
+        },
+        "2.5.1": {
+          "asset": "com.zerogamestudio.zeroengine.combat-2.5.1.tgz",
+          "bytes": 142112,
+          "sha256": "f6d392b148fb22267a410928c3d88970e90d1268b570d9b1868448246cb1f8d7",
+          "sha512": "sha512-rDu79+soI3nsqZYrYL0RDzCzMYvc72pwbhEDxIqh6Ofqz74xK+vN4BfbbiDMoZhcF1h11/e1aPDD0gtSoSTZ0g==",
+          "sourceCommit": "5befd574501b17b710b22534f43525da1d2b06d0",
+          "sourceTree": "10c489976b4bfdc20166d4523c8057ecd8a45cb5",
+          "matchedSourceFiles": 194,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.8.0",
+            "com.zerogamestudio.zeroengine.data": "2.7.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1d4fb20e-7dd365e8055d/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-5befd574-19fb53af02cd/",
       "metadataAsset": "com.zerogamestudio.zeroengine.combat-registry.json",
       "tags": {
-        "latest": "2.5.0",
+        "latest": "2.5.1",
         "preview": "2.2.1-ze-core.240.1"
       },
       "summary": {
@@ -6483,5 +6506,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-18T17:00:07Z"
+  "updatedAt": "2026-12-18T17:07:49Z"
 };
