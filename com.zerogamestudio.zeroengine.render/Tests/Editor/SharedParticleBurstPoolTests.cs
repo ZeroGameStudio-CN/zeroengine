@@ -74,11 +74,12 @@ namespace ZeroEngine.Render.Tests.Editor
             Assert.That(SharedParticleBurstPool.IsEligible(looping, null, out var loopReason), Is.False);
             Assert.That(loopReason, Is.EqualTo("looping"));
 
-            var withTrails = CreateBurstPrefab("Trails");
+            var withTrails = CreateBurstPrefab("RibbonTrails");
             var trails = withTrails.GetComponent<ParticleSystem>().trails;
             trails.enabled = true;
+            trails.mode = ParticleSystemTrailMode.Ribbon;
             Assert.That(SharedParticleBurstPool.IsEligible(withTrails, null, out var trailReason), Is.False);
-            Assert.That(trailReason, Is.EqualTo("trails_enabled"));
+            Assert.That(trailReason, Is.EqualTo("trails_ribbon_mode"));
 
             var withOrbital = CreateBurstPrefab("Orbital");
             var vel = withOrbital.GetComponent<ParticleSystem>().velocityOverLifetime;
@@ -464,6 +465,73 @@ namespace ZeroEngine.Render.Tests.Editor
 
             Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(prefab, 0), Is.EqualTo(6));
             Assert.That(SharedParticleBurstPool.PendingScheduledEmitCount, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void PerParticleTrails_AreAcceptedForceWorldSpaceAndKeepEarlierBurstAnchored()
+        {
+            var prefab = CreateBurstPrefab("PerParticleTrails", burstCount: 3);
+            var ps = prefab.GetComponent<ParticleSystem>();
+            var shape = ps.shape;
+            shape.enabled = false;
+            var trails = ps.trails;
+            trails.enabled = true;
+            trails.mode = ParticleSystemTrailMode.PerParticle;
+            trails.worldSpace = false;
+            trails.ratio = 1f;
+            trails.lifetime = 0.25f;
+
+            Assert.That(SharedParticleBurstPool.IsEligible(prefab, null, out var reason), Is.True, reason);
+            Assert.That(SharedParticleBurstPool.TryEmit(prefab, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.GetHostChildTrailsWorldSpace(prefab, 0, 0), Is.True,
+                "Cloned host must force world-space trails so moving the host between bursts never shifts existing trails.");
+
+            // Emit a second burst at a distant rotated position and verify the first burst's particles remain anchored at origin.
+            Assert.That(SharedParticleBurstPool.TryEmit(prefab, 0, new Vector3(12f, 4f, 0f), Quaternion.Euler(0f, 0f, 90f), Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.ActiveHostCount, Is.EqualTo(1));
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(prefab, 0), Is.EqualTo(6));
+
+            var buf = new ParticleSystem.Particle[6];
+            int count = SharedParticleBurstPool.CopyLiveParticles(prefab, 0, 0, buf);
+            Assert.That(count, Is.EqualTo(6));
+            int nearOrigin = 0, nearTarget = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (Vector3.Distance(buf[i].position, Vector3.zero) < 0.05f) nearOrigin++;
+                else if (Vector3.Distance(buf[i].position, new Vector3(12f, 4f, 0f)) < 0.05f) nearTarget++;
+            }
+            Assert.That(nearOrigin, Is.EqualTo(3));
+            Assert.That(nearTarget, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void WorldCollisionWithoutMessages_IsAcceptedWhilePlanesAndMessagesReject()
+        {
+            var worldCol = CreateBurstPrefab("WorldCollisionBurst", burstCount: 4);
+            var col = worldCol.GetComponent<ParticleSystem>().collision;
+            col.enabled = true;
+            col.type = ParticleSystemCollisionType.World;
+            col.mode = ParticleSystemCollisionMode.Collision3D;
+            col.sendCollisionMessages = false;
+
+            Assert.That(SharedParticleBurstPool.IsEligible(worldCol, null, out var worldReason), Is.True, worldReason);
+            Assert.That(SharedParticleBurstPool.TryEmit(worldCol, 0, Vector3.zero, Quaternion.identity, Vector3.one), Is.True);
+            Assert.That(SharedParticleBurstPool.GetTotalLiveParticleCount(worldCol, 0), Is.EqualTo(4));
+
+            var planesCol = CreateBurstPrefab("PlanesCollisionBurst", burstCount: 2);
+            var pCol = planesCol.GetComponent<ParticleSystem>().collision;
+            pCol.enabled = true;
+            pCol.type = ParticleSystemCollisionType.Planes;
+            Assert.That(SharedParticleBurstPool.IsEligible(planesCol, null, out var planesReason), Is.False);
+            Assert.That(planesReason, Is.EqualTo("collision_planes_mode"));
+
+            var msgCol = CreateBurstPrefab("MessageCollisionBurst", burstCount: 2);
+            var mCol = msgCol.GetComponent<ParticleSystem>().collision;
+            mCol.enabled = true;
+            mCol.type = ParticleSystemCollisionType.World;
+            mCol.sendCollisionMessages = true;
+            Assert.That(SharedParticleBurstPool.IsEligible(msgCol, null, out var msgReason), Is.False);
+            Assert.That(msgReason, Is.EqualTo("collision_messages_enabled"));
         }
     }
 }

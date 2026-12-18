@@ -105,6 +105,7 @@ namespace ZeroEngine.Render
             public Vector3 LocalConstantVelocity;
             public bool DisableZeroForceOnHost;
             public bool DisableNullLightsOnHost;
+            public bool ForceTrailsWorldSpace;
             public int WorstCaseTotalParticles;
             public BurstSpec[] Bursts;
             public float ConstantRateOverTime;
@@ -634,6 +635,17 @@ namespace ZeroEngine.Render
             return host.Systems[childIndex].transform.rotation;
         }
 
+        internal static bool GetHostChildTrailsWorldSpace(GameObject prefab, int groupId, int childIndex, float scaleMultiplier = 1f)
+        {
+            if (!prefab) return false;
+            var host = FindHostForTests(prefab, groupId, scaleMultiplier);
+            if (host == null || !host.RootObject)
+                return false;
+            if (childIndex < 0 || childIndex >= host.Systems.Length || !host.Systems[childIndex])
+                return false;
+            return host.Systems[childIndex].trails.worldSpace;
+        }
+
         private static SharedHost FindHostForTests(GameObject prefab, int groupId, float scaleMultiplier)
         {
             ulong prefabKey = GetObjectKey(prefab);
@@ -843,6 +855,11 @@ namespace ZeroEngine.Render
                     var lights = ps.lights;
                     lights.enabled = false;
                 }
+                if (childPlan.ForceTrailsWorldSpace)
+                {
+                    var trails = ps.trails;
+                    trails.worldSpace = true;
+                }
 
                 activeSystems[i] = ps;
             }
@@ -991,7 +1008,16 @@ namespace ZeroEngine.Render
                 if (main.startDelay.mode != ParticleSystemCurveMode.Constant)
                     return PrefabPlan.Rejected("non_constant_start_delay");
 
-                if (ps.trails.enabled) return PrefabPlan.Rejected("trails_enabled");
+                bool forceTrailsWorldSpace = false;
+                var trails = ps.trails;
+                if (trails.enabled)
+                {
+                    if (trails.mode != ParticleSystemTrailMode.PerParticle)
+                        return PrefabPlan.Rejected("trails_ribbon_mode");
+                    // Shared hosts reposition between world-space burst emissions; world-space per-particle
+                    // trails match stationary prefab instances identically without shifting live trail vertices.
+                    forceTrailsWorldSpace = !trails.worldSpace;
+                }
                 if (ps.subEmitters.enabled) return PrefabPlan.Rejected("sub_emitters_enabled");
                 bool disableNullLights = false;
                 var lights = ps.lights;
@@ -1001,7 +1027,14 @@ namespace ZeroEngine.Render
                         return PrefabPlan.Rejected("lights_enabled");
                     disableNullLights = true;
                 }
-                if (ps.collision.enabled) return PrefabPlan.Rejected("collision_enabled");
+                var collision = ps.collision;
+                if (collision.enabled)
+                {
+                    if (collision.type != ParticleSystemCollisionType.World)
+                        return PrefabPlan.Rejected("collision_planes_mode");
+                    if (collision.sendCollisionMessages)
+                        return PrefabPlan.Rejected("collision_messages_enabled");
+                }
                 if (ps.trigger.enabled) return PrefabPlan.Rejected("trigger_enabled");
                 if (ps.externalForces.enabled) return PrefabPlan.Rejected("external_forces_enabled");
                 if (ps.inheritVelocity.enabled) return PrefabPlan.Rejected("inherit_velocity_enabled");
@@ -1191,6 +1224,7 @@ namespace ZeroEngine.Render
                     LocalConstantVelocity = localConstantVelocity,
                     DisableZeroForceOnHost = disableZeroForce,
                     DisableNullLightsOnHost = disableNullLights,
+                    ForceTrailsWorldSpace = forceTrailsWorldSpace,
                     WorstCaseTotalParticles = childWorstCaseParticles,
                     Bursts = burstSpecs,
                     ConstantRateOverTime = constantRate,
