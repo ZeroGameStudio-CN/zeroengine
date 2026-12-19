@@ -3,7 +3,7 @@
 持久化系统包，包含后端无关的存档槽位编排、稳定参与者合同、原子文件提升和安全截图策略；旧 Save/Settings API 仍保留用于兼容。
 
 ## 版本
-- **整合候选版本**: 2.3.0（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
+- **整合候选版本**: 2.4.0（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
 - **依赖**: ZeroEngine.Core
 - **可选依赖**: Easy Save 3 (ES3) 由 `ZeroEngine.Persistence.ES3` 在 ES3 已启用时装配。`SaveManager` 继续通过 `ISaveProvider` 选择 ES3 或 JSON。
 
@@ -158,3 +158,30 @@ direct `JsonUtility` calls. Consumers no longer need an unrelated installed
 package to supply that module. This candidate is not a published release.
 
 The Core journal writer publishes the existing encoded v1 slot journal bytes through a durable same-directory replacement. Consumer-specific validation and main-save publication remain in their existing transaction adapters.
+
+
+### 2.4.0 兼容旧日志的单槽事务与可插拔编解码层（`ISlotCodec`）
+
+已有 v1 存档的项目可以为每次操作创建独立的 `SlotTransactionProfile`。
+它提供原始日志编码、扩展元数据、归档及清理凭据。协调器和启动恢复仍由
+`SlotTransactionCoordinator` 和 `SlotTransactionRecovery` 统一驱动。
+`BeforeCandidateWrite` 在核对主档摘要后执行，`ValidateCandidateWithSha` 可复用已验证快照的摘要。
+消费方需要在调用期间持有对应槽位的排他锁（可直接使用 `IndexedSlotLocks`），共享同一份写保护门。
+
+恢复时使用 `IExtendedSlotTransactionStorage` 并传入仲裁时的主档摘要。
+目标不存在时以 `SlotTransactionPaths.MissingDigest` 和 `allowMissingLive: true` 表示只能新建。
+扩展重载中的空摘要不再允许覆盖现存文件。缺少目标校验能力时保留原始文件和日志，等待重新仲裁。
+
+#### 可插拔编解码（`ISlotCodec`）与 `TransactionalSlotStore`
+- `ZeroEngine.Persistence.Core.ISlotCodec` / `SlotCodecRegistry` / `SlotImage` / `FrozenSlotChangeSet`：
+  严格区分缺键（`Missing`）、瞬态占用（`TransientUnavailable`）、真实损坏（`Corrupt`）、未来版本（`UnsupportedFutureSchema`）与类型不匹配（`TypeMismatch`）；
+  支持未改动键的零反序列化透传与按头自动分流读取。
+- `ZeroEngine.Persistence.Core.BinarySlotCodec`（`ze-bin-v1`，纯 .NET，零引擎/零 ES3 依赖）：
+  32 字节自描述小端头 + IEEE CRC32 校验，在截断前缀下即可识别未来格式/schema 版本，支持原生标量、常用集合与可选 `ISlotValueSerializer`（Unity 项目可接入 `UnityJsonSlotValueSerializer`）。
+- `ZeroEngine.Persistence.Core.JsonEnvelopeSlotCodec`（纯 .NET，零引擎/零 ES3 依赖）：
+  纯托管 UTF-8 顶层 JSON 键索引、未改动键零反序列化透传、`\uXXXX` 转义与尾部 NUL 填充检测及截断未来版本前缀识别，通过委托接入任意单键编解码器（适用于 Asset Store 版 Easy Save 3 或自定义 JSON 后端）。
+- `ZeroEngine.Persistence.ES3.RawEs3SlotCodec`（`es3-json`，仅在启用 `ES3` 宏时编译）：
+  基于 `JsonEnvelopeSlotCodec` 的轻量原始 ES3 封装，仅用内存原始 ES3 编解码单键，禁用 ES3 自动缓存与直接改写正式档，完整保留既有 `.es3` 键结构与未知键。
+- `ZeroEngine.Persistence.TransactionalSlotStore`：
+  开箱即用的单槽事务门面，组合 `IndexedSlotLocks`、`SlotTransactionCoordinator`、`SlotTransactionRecovery`、`SlotWriteProtectionGate` 与 `SlotCodecRegistry`，默认开启瞬态锁安全延期（`DeferOnTransientIo = true`）。
+- 并发保护边界：同进程与跨进程合作写入方通过 `IndexedSlotLocks` 串行化；Windows 首建（`CreateOnly`）在单一独占句柄上完成摘要校验、刷盘与无覆盖重命名；已有槽位替换在 Windows 持有源/目标独占句柄直至 `ReplaceFileW` 前一刻，首次替换前重新探测当前源/目标文件身份（`OsFileIdentity`），瞬态锁重试回调同时复验文件身份与 `SHA-256`；在 POSIX 持有打开的 `O_NOFOLLOW` 文件描述符钉住 inode，并在原子交换前依次完成打开描述符整档摘要复核（含 `fsync`）与最终 `lstat` 路径身份核验；绕过槽位锁、在内核路径型系统调用边界竞态篡改的非合作外部进程会由发布后句柄绑定回验捕获并 fail-closed 进入 `ReadOnlyRecoveryAmbiguous`。

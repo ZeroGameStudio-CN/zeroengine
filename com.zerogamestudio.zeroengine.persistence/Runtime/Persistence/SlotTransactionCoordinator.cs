@@ -49,6 +49,10 @@ namespace ZeroEngine.Persistence
             {
                 return ExecuteLocked(request, hadAuthorizedProtection, authorizedProtectionVersion);
             }
+            catch (Exception error) when (IsTransient(request, error))
+            {
+                return Failed(SlotTransactionStatus.Deferred, error.Message, cause: error);
+            }
             finally
             {
                 Monitor.Exit(gate);
@@ -79,6 +83,13 @@ namespace ZeroEngine.Persistence
                 isProtected = _writeProtection.TryGetProtection(request.SlotId, out protection);
             }
 
+            if (request.HasExpectedInitialProtectionState &&
+                (isProtected != request.ExpectedInitialIsProtected ||
+                 authorizedProtectionVersion != request.ExpectedInitialProtectionVersion))
+            {
+                error = "Slot write protection changed before transaction authorization.";
+                return false;
+            }
             if (!isProtected)
                 return true;
 
@@ -188,11 +199,18 @@ namespace ZeroEngine.Persistence
                 return Failed(SlotTransactionStatus.ReadOnly, lockedGuardError);
             }
 
-            var journalStore = new SlotTransactionJournalStore(request.LivePath, _storage);
+            if (request.CancellationToken.IsCancellationRequested)
+                return Failed(SlotTransactionStatus.Deferred, "Slot transaction was cancelled before preparation.");
+            ISlotTransactionJournalStore journalStore = request.Profile ??
+                (ISlotTransactionJournalStore)new SlotTransactionJournalStore(request.LivePath, _storage);
             SlotTransactionJournal previous;
             try
             {
                 previous = journalStore.Read();
+            }
+            catch (Exception ex) when (IsTransient(request, ex))
+            {
+                return Failed(SlotTransactionStatus.Deferred, ex.Message, cause: ex);
             }
             catch (Exception exception)
             {
@@ -244,6 +262,13 @@ namespace ZeroEngine.Persistence
             {
                 existingArtifacts = _storage.EnumerateTransactionArtifacts(request.LivePath);
             }
+            catch (Exception exception) when (IsTransient(request, exception))
+            {
+                return Failed(
+                    SlotTransactionStatus.Deferred,
+                    $"Transaction artifacts could not be enumerated: {exception.Message}",
+                    cause: exception);
+            }
             catch (Exception exception)
             {
                 return Failed(
@@ -269,7 +294,35 @@ namespace ZeroEngine.Persistence
                     $"Transaction {previous.TransactionId} is still {previous.State}; startup recovery is required.");
             }
 
-            if (previous != null)
+            if (previous != null && request.Profile != null)
+            {
+                string prevCand;
+                string prevRb;
+                try
+                {
+                    prevCand = SlotTransactionPaths.ResolveSibling(request.LivePath, previous.CandidateFileName);
+                    prevRb = SlotTransactionPaths.ResolveSibling(request.LivePath, previous.RollbackFileName);
+                }
+                catch (Exception ex)
+                {
+                    _writeProtection.Protect(
+                        request.SlotId,
+                        SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous,
+                        $"Invalid previous journal artifact path: {ex.Message}");
+                    return Failed(SlotTransactionStatus.ReadOnly, ex.Message, cause: ex);
+                }
+
+                if (request.Profile.HasUnexpectedArtifacts(existingArtifacts, prevCand, prevRb))
+                {
+                    const string unexpectedReason = "Unexpected unjournaled transaction artifacts exist for slot.";
+                    _writeProtection.Protect(
+                        request.SlotId,
+                        SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous,
+                        unexpectedReason);
+                    return Failed(SlotTransactionStatus.ReadOnly, unexpectedReason);
+                }
+            }
+            else if (previous != null)
             {
                 string prevCandidateKnown = null;
                 string prevRollbackKnown = null;
@@ -343,6 +396,10 @@ namespace ZeroEngine.Persistence
             {
                 liveSequence = request.ReadLiveTransactionSequence?.Invoke(request.LivePath) ?? 0L;
             }
+            catch (Exception ex) when (IsTransient(request, ex))
+            {
+                return Failed(SlotTransactionStatus.Deferred, ex.Message, cause: ex);
+            }
             catch (Exception exception)
             {
                 _writeProtection.Protect(
@@ -367,6 +424,10 @@ namespace ZeroEngine.Persistence
             {
                 baseSha = _storage.ComputeSha256(request.LivePath);
             }
+            catch (Exception ex) when (IsTransient(request, ex))
+            {
+                return Failed(SlotTransactionStatus.Deferred, ex.Message, cause: ex);
+            }
             catch (Exception exception)
             {
                 return Failed(
@@ -375,9 +436,26 @@ namespace ZeroEngine.Persistence
                     cause: exception);
             }
 
+            if (!string.IsNullOrEmpty(request.ExpectedBaseLiveSha256) &&
+                !SlotTransactionPaths.DigestEquals(baseSha, request.ExpectedBaseLiveSha256))
+                return Failed(SlotTransactionStatus.Deferred,
+                    "Canonical live slot changed between snapshot capture and transaction lock acquisition.");
+
+            if (request.BeforeCandidateWrite != null)
+            {
+                if (request.CancellationToken.IsCancellationRequested)
+                    return Failed(SlotTransactionStatus.Deferred, "Slot transaction was cancelled before cold persistence.");
+                if (!ValidateWriteGuardStillAuthorized(request, hadAuthorizedProtection,
+                        authorizedProtectionVersion, out string guardError))
+                    return Failed(SlotTransactionStatus.ReadOnly, guardError);
+                string preError = request.BeforeCandidateWrite();
+                if (!string.IsNullOrEmpty(preError))
+                    return Failed(SlotTransactionStatus.Deferred, preError);
+            }
             var extendedStorage = _storage as IExtendedSlotTransactionStorage;
             bool useBoundedPosixRollback =
-                extendedStorage != null && !extendedStorage.Capabilities.SupportsExclusiveHandleBoundDeleteAndRename;
+                extendedStorage != null && !extendedStorage.Capabilities.SupportsExclusiveHandleBoundDeleteAndRename &&
+                request.Profile?.PreserveAllRollbacks != true;
 
             string transactionId = Guid.NewGuid().ToString("N");
             long sequence = highestSequence + 1L;
@@ -391,7 +469,13 @@ namespace ZeroEngine.Persistence
             string retainedRollbackSha = null;
             string supersededRollbackFileName = null;
             string supersededRollbackSha = null;
-            if (useBoundedPosixRollback)
+            if (request.Profile != null)
+            {
+                SlotTransactionResult rejection = request.Profile.PlanArtifacts(transactionId, baseSha,
+                    rollbackPath, useBoundedPosixRollback, out expectedRotatedRollbackSha);
+                if (rejection != null) return rejection;
+            }
+            else if (useBoundedPosixRollback)
             {
                 if (!TryResolveBoundedPosixRollbackPlan(
                         request.LivePath,
@@ -460,15 +544,45 @@ namespace ZeroEngine.Persistence
                 SupersededRollbackFileName = supersededRollbackFileName,
                 SupersededRollbackSha256 = supersededRollbackSha
             };
+            bool candidateOwnedByTransaction = false;
+            bool hasOwnedCandidateIdentity = false;
+            OsFileIdentity ownedCandidateIdentity = default;
+            string postWriteExpectedCandidateSha = null;
             bool publishingStarted = false;
             bool replaceAttempted = false;
             bool committedDurably = false;
+            bool postCommitFinalized = false;
 
             try
             {
                 journalStore.Write(journal);
                 request.AfterPrepared?.Invoke(journal.Copy());
-                _storage.CreateCandidateFromLive(request.LivePath, candidatePath);
+                if (_storage.FileExists(candidatePath))
+                    throw new SlotForeignArtifactException($"Unexpected existing candidate artifact at '{candidatePath}'; preserving for arbitration.");
+
+                if (request.SkipCopyLiveToCandidate)
+                {
+                    if (request.Profile != null && SlotTransactionPaths.IsMissingDigest(baseSha) && _storage.FileExists(request.LivePath))
+                        throw new SlotConflictException("Unexpected existing live file while preparing an empty slot.");
+                }
+                else if (SlotTransactionPaths.IsMissingDigest(baseSha))
+                {
+                    if (request.Profile != null && _storage.FileExists(request.LivePath))
+                        throw new SlotConflictException("Unexpected existing live file while preparing an empty slot.");
+                    if (request.Profile == null)
+                        _storage.CreateCandidateFromLive(request.LivePath, candidatePath);
+                }
+                else
+                {
+                    _storage.CreateCandidateFromLive(request.LivePath, candidatePath);
+                    VerifyAndClaimCopiedCandidate(candidatePath, baseSha, out hasOwnedCandidateIdentity, out ownedCandidateIdentity);
+                    candidateOwnedByTransaction = true;
+                    if (request.Profile != null)
+                    {
+                        journal.BaseCopyVerified = true;
+                        journalStore.Write(journal);
+                    }
+                }
 
                 var marker = new SlotTransactionMarker
                 {
@@ -480,22 +594,56 @@ namespace ZeroEngine.Persistence
                     SaveSchemaVersion = request.TargetSaveSchemaVersion,
                     MetadataTag = request.MetadataTag
                 };
+                if (!candidateOwnedByTransaction && _storage.FileExists(candidatePath))
+                    throw new SlotForeignArtifactException($"Unexpected existing candidate artifact at '{candidatePath}'; preserving for arbitration.");
                 request.WriteCandidate(candidatePath, marker);
+                candidateOwnedByTransaction = true;
+                if (!hasOwnedCandidateIdentity && _storage is FileSlotTransactionStorage &&
+                    HandleBoundFileOps.TryGetFileIdentityNoFollow(candidatePath, out OsFileIdentity writtenId, out bool writtenMissing, out _) == VerifiedFileMutationStatus.Succeeded &&
+                    !writtenMissing && writtenId.IsRegularFile)
+                {
+                    ownedCandidateIdentity = writtenId;
+                    hasOwnedCandidateIdentity = true;
+                }
+                postWriteExpectedCandidateSha = request.GetExpectedCandidateSha256?.Invoke();
+                if (!VerifiedFileIO.IsSha256Hex(postWriteExpectedCandidateSha))
+                {
+                    string postWriteSha = _storage.ComputeSha256(candidatePath);
+                    if (VerifiedFileIO.IsSha256Hex(postWriteSha)) postWriteExpectedCandidateSha = postWriteSha;
+                }
 
                 SlotStorageOperationResult candidatePersisted = _storage.PersistFile(candidatePath);
                 if (!candidatePersisted.Success)
+                    throw new IOException($"Candidate durability barrier failed: {candidatePersisted.Error}", candidatePersisted.Cause);
+
+                if (hasOwnedCandidateIdentity && _storage is FileSlotTransactionStorage)
                 {
-                    throw new IOException(
-                        $"Candidate durability barrier failed: {candidatePersisted.Error}",
-                        candidatePersisted.Cause);
+                    var preReadbackProbe = HandleBoundFileOps.TryGetFileIdentityNoFollow(candidatePath, out OsFileIdentity curCandId, out bool curCandMissing, out Exception preReadbackErr);
+                    if (preReadbackProbe == VerifiedFileMutationStatus.TransientUnavailable)
+                        throw preReadbackErr ?? new IOException($"Candidate '{candidatePath}' became temporarily unavailable before readback.");
+                    if (curCandMissing || preReadbackProbe != VerifiedFileMutationStatus.Succeeded || !curCandId.IsRegularFile || !curCandId.Equals(ownedCandidateIdentity))
+                        throw new SlotForeignArtifactException($"Candidate artifact at '{candidatePath}' was replaced before readback validation; preserving for arbitration.");
                 }
 
-                journal.CandidateSha256 = _storage.ComputeSha256(candidatePath);
+                string validatedDigest = null;
+                bool valid = request.ValidateCandidateWithSha == null ||
+                             request.ValidateCandidateWithSha(candidatePath, out validatedDigest);
+                string candidateDigest = VerifiedFileIO.IsSha256Hex(validatedDigest)
+                    ? validatedDigest
+                    : _storage.ComputeSha256(candidatePath);
+                if (SlotTransactionPaths.IsMissingDigest(candidateDigest))
+                    throw new InvalidDataException("Candidate artifact was not created by WriteCandidate.");
+                string expectedCandSha = VerifiedFileIO.IsSha256Hex(postWriteExpectedCandidateSha)
+                    ? postWriteExpectedCandidateSha
+                    : request.GetExpectedCandidateSha256?.Invoke();
+                if (!VerifiedFileIO.IsSha256Hex(expectedCandSha) || !SlotTransactionPaths.DigestEquals(candidateDigest, expectedCandSha))
+                    throw new SlotForeignArtifactException($"Candidate artifact at '{candidatePath}' digest disagreed with expected written payload; preserving for arbitration.");
+                journal.CandidateSha256 = candidateDigest;
                 journal.State = SlotTransactionState.CandidateWritten;
                 journal.LastDurableStep = "CandidateWritten";
                 journalStore.Write(journal);
 
-                if (!request.ValidateSlot(candidatePath))
+                if (!valid || (request.ValidateCandidateWithSha == null && !request.ValidateSlot(candidatePath)))
                     throw new InvalidDataException("Candidate readback validation failed.");
 
                 journal.State = SlotTransactionState.CandidateValidated;
@@ -504,16 +652,16 @@ namespace ZeroEngine.Persistence
 
                 string currentLiveSha = _storage.ComputeSha256(request.LivePath);
                 if (!SlotTransactionPaths.DigestEquals(currentLiveSha, baseSha))
-                    throw new IOException("Canonical live changed after candidate creation (stale writer conflict).");
+                    throw new SlotConflictException("Canonical live changed after candidate creation (stale writer conflict).");
 
-                EnterPublishingGuarded(
-                    request,
-                    journalStore,
-                    journal,
-                    baseSha,
-                    hadAuthorizedProtection,
-                    authorizedProtectionVersion,
-                    ref publishingStarted);
+                using (request.CancellationToken.CanBeCanceled && _writeProtection is ISlotVersionedWriteProtection gate
+                    ? request.CancellationToken.Register(() => gate.SynchronizeCancellationWithPublish(request.SlotId))
+                    : default)
+                {
+                    request.CancellationToken.ThrowIfCancellationRequested();
+                    EnterPublishingGuarded(request, journalStore, journal, baseSha,
+                        hadAuthorizedProtection, authorizedProtectionVersion, ref publishingStarted);
+                }
 
                 request.BeforePublish?.Invoke(journal.Copy());
 
@@ -530,176 +678,181 @@ namespace ZeroEngine.Persistence
 
                 string preReplaceLiveSha = _storage.ComputeSha256(request.LivePath);
                 if (!SlotTransactionPaths.DigestEquals(preReplaceLiveSha, baseSha))
-                    throw new IOException("Canonical live changed before atomic replacement (stale writer conflict).");
+                    throw new SlotConflictException("Canonical live changed before atomic replacement (stale writer conflict).");
 
                 bool baseMissing = SlotTransactionPaths.IsMissingDigest(baseSha);
                 string publishRollbackPath = baseMissing ? null : rollbackPath;
-                replaceAttempted = true;
-                if (extendedStorage != null)
+                if (!(_storage is ISlotVerifiedSourcePublisher))
                 {
-                    if (baseMissing)
+                    // Custom storage adapters without built-in handle-bound source verification: re-verify candidate digest first.
+                    if (extendedStorage != null && _storage.Capabilities.SupportsSingleHandleVerifyAndPersist)
                     {
-                        extendedStorage.PublishCandidate(
-                            candidatePath,
-                            request.LivePath,
-                            null,
-                            SlotPublishMode.CreateOnly);
+                        var candVerify = extendedStorage.TryVerifyAndPersistFile(candidatePath, journal.CandidateSha256, out Exception candTransient);
+                        if (candVerify == VerifiedFileMutationStatus.TransientUnavailable)
+                            throw candTransient ?? new IOException("Candidate became temporarily unavailable before atomic replacement.");
+                        if (candVerify != VerifiedFileMutationStatus.Succeeded)
+                            throw new SlotForeignArtifactException("Candidate artifact changed after validation; refusing to publish.");
                     }
-                    else
+                    else if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(candidatePath), journal.CandidateSha256))
                     {
-                        extendedStorage.PublishCandidate(
-                            candidatePath,
-                            request.LivePath,
-                            publishRollbackPath,
-                            SlotPublishMode.ReplaceWithBoundedBackup,
-                            expectedExistingRollbackSha256: expectedRotatedRollbackSha,
-                            expectedLiveSha256: baseSha);
+                        throw new SlotForeignArtifactException("Candidate artifact changed after validation; refusing to publish.");
                     }
+                }
+                replaceAttempted = true;
+                PublishCandidateWithGuards(_storage, candidatePath, request.LivePath, publishRollbackPath,
+                    baseMissing ? SlotPublishMode.CreateOnly : SlotPublishMode.ReplaceWithBoundedBackup,
+                    baseMissing ? null : (expectedRotatedRollbackSha ?? SlotTransactionPaths.MissingDigest),
+                    baseMissing ? null : baseSha, journal.CandidateSha256);
+
+                bool hasRollback = !SlotTransactionPaths.IsMissingDigest(journal.RollbackSha256);
+                bool verifiedInOnePass = extendedStorage != null && _storage.Capabilities.SupportsSingleHandleVerifyAndPersist;
+                if (verifiedInOnePass)
+                {
+                    var verified = extendedStorage.TryVerifyAndPersistFile(request.LivePath, journal.CandidateSha256,
+                        out Exception transient);
+                    if (verified == VerifiedFileMutationStatus.TransientUnavailable)
+                        throw transient ?? new IOException("Published live is temporarily unavailable.");
+                    if (verified != VerifiedFileMutationStatus.Succeeded)
+                        throw new InvalidDataException("Published live failed handle-bound digest or durability verification.");
                 }
                 else
                 {
-                    _storage.ReplaceLiveWithBackup(candidatePath, request.LivePath, publishRollbackPath);
+                    SlotStorageOperationResult livePersisted = _storage.PersistFile(request.LivePath);
+                    if (!livePersisted.Success)
+                        throw new IOException($"Live durability barrier failed: {livePersisted.Error}", livePersisted.Cause);
+                    if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(request.LivePath), journal.CandidateSha256))
+                        throw new InvalidDataException("Published live failed digest validation.");
                 }
-
-                SlotStorageOperationResult livePersisted = _storage.PersistFile(request.LivePath);
-                if (!livePersisted.Success)
-                {
-                    throw new IOException(
-                        $"Live durability barrier failed: {livePersisted.Error}",
-                        livePersisted.Cause);
-                }
-
-                SlotStorageOperationResult dirPersisted =
-                    _storage.PersistDirectoryIfSupported(Path.GetDirectoryName(request.LivePath));
-                if (dirPersisted.Status == SlotStorageOperationStatus.Failed)
-                {
-                    throw new IOException(
-                        $"Live directory durability barrier failed: {dirPersisted.Error}",
-                        dirPersisted.Cause);
-                }
-
-                string publishedSha = _storage.ComputeSha256(request.LivePath);
-                if (!SlotTransactionPaths.DigestEquals(publishedSha, journal.CandidateSha256) ||
+                if ((!verifiedInOnePass || request.Profile == null) &&
+                    _storage.PersistDirectoryIfSupported(Path.GetDirectoryName(request.LivePath)).Status == SlotStorageOperationStatus.Failed)
+                    throw new IOException("Live directory durability barrier failed.");
+                if ((!verifiedInOnePass || !SlotTransactionPaths.DigestEquals(validatedDigest, journal.CandidateSha256)) &&
                     !request.ValidateSlot(request.LivePath))
+                    throw new InvalidDataException("Published live failed content validation.");
+
+                // A hook may legitimately open the rollback for reading. Do not hold an
+                // exclusive handle across foreign code. Recheck both files afterwards.
+                if (request.BeforeCommit != null)
                 {
-                    throw new InvalidDataException("Published live failed digest or content validation.");
+                    if (hasRollback)
+                        HoldDurableRollback(_storage, rollbackPath, journal.RollbackSha256)?.Dispose();
+                    request.BeforeCommit(journal.Copy());
+                    if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(request.LivePath), journal.CandidateSha256))
+                        throw new InvalidDataException("Live changed during the pre-commit hook.");
                 }
 
-                bool hasRollback = !SlotTransactionPaths.IsMissingDigest(journal.RollbackSha256);
-                if (hasRollback)
+                // Retirement needs the verified rollback handle. Consumers may then
+                // reopen the file to prove which archived payloads must be retained.
+                using (hasRollback ? HoldDurableRollback(_storage, rollbackPath, journal.RollbackSha256) : null)
                 {
-                    if (extendedStorage != null)
-                    {
-                        VerifiedFileMutationStatus rbVerify = extendedStorage.TryVerifyAndPersistFile(
+                    journal.State = SlotTransactionState.Committed;
+                    journal.LastDurableStep = "Committed";
+                    journalStore.Write(journal);
+                    committedDurably = true;
+
+                    // Clean proven-owned superseded artifacts BEFORE transitioning Committed -> Cleaned
+                    // so a Cleaned journal never falsely claims cleanup completed when unexpected artifacts remain.
+                    bool cleanedAll = request.Profile != null
+                        ? request.Profile.CleanupArtifacts(journal.Copy(), candidatePath, rollbackPath)
+                        : CleanupSupersededArtifacts(
+                            request.LivePath,
+                            journalStore.JournalPath,
+                            journal,
+                            previous,
+                            candidatePath,
                             rollbackPath,
-                            journal.RollbackSha256,
-                            out Exception rbTransient);
-                        if (rbVerify == VerifiedFileMutationStatus.TransientUnavailable)
-                            throw rbTransient ?? new IOException("Published rollback verification transiently unavailable.");
-                        if (rbVerify != VerifiedFileMutationStatus.Succeeded)
-                            throw new InvalidDataException("Published rollback does not match the previous slot.");
-                    }
-                    else if (!SlotTransactionPaths.DigestEquals(
-                                 _storage.ComputeSha256(rollbackPath),
-                                 journal.RollbackSha256))
+                            hasRollback,
+                            useBoundedPosixRollback);
+
+                    if (cleanedAll)
                     {
-                        throw new InvalidDataException("Published rollback does not match the previous slot.");
+                        try
+                        {
+                            var cleanedJournal = journal.Copy();
+                            cleanedJournal.State = SlotTransactionState.Cleaned;
+                            cleanedJournal.LastDurableStep = "Cleaned";
+                            journalStore.Write(cleanedJournal);
+                            journal = cleanedJournal;
+                        }
+                        catch
+                        {
+                            // Live is durably committed; retain Committed journal for startup cleanup replay.
+                        }
                     }
                 }
 
-                request.BeforeCommit?.Invoke(journal.Copy());
-
-                journal.State = SlotTransactionState.Committed;
-                journal.LastDurableStep = "Committed";
-                journalStore.Write(journal);
-                committedDurably = true;
-
-                // Clean proven-owned superseded artifacts BEFORE transitioning Committed -> Cleaned
-                // so a Cleaned journal never falsely claims cleanup completed when unexpected artifacts remain.
-                bool cleanedAll = CleanupSupersededArtifacts(
-                    request.LivePath,
-                    journalStore.JournalPath,
+                return FinalizeCommittedResult(
+                    request,
                     journal,
-                    previous,
-                    candidatePath,
-                    rollbackPath,
-                    hasRollback,
-                    useBoundedPosixRollback);
-
-                if (cleanedAll)
+                    hadAuthorizedProtection,
+                    authorizedProtectionVersion,
+                    ref postCommitFinalized);
+            }
+            catch (SlotForeignArtifactException foreign)
+            {
+                _writeProtection.Protect(
+                    request.SlotId,
+                    SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous,
+                    foreign.Message);
+                return Failed(SlotTransactionStatus.ReadOnly, foreign.Message, journal, foreign);
+            }
+            catch (OperationCanceledException cancelled) when (!committedDurably && !replaceAttempted)
+            {
+                if (!candidateOwnedByTransaction && _storage.FileExists(candidatePath))
+                    return ProtectForeignCandidate(request.SlotId, candidatePath, cancelled.Message, journal, cancelled);
+                if (candidateOwnedByTransaction &&
+                    !TryAbortAndRetireOwnedCandidate(request, journalStore, journal, candidatePath,
+                        hasOwnedCandidateIdentity, ownedCandidateIdentity, postWriteExpectedCandidateSha, cancelled.Message, out bool foreignOnCancel))
                 {
-                    try
-                    {
-                        var cleanedJournal = journal.Copy();
-                        cleanedJournal.State = SlotTransactionState.Cleaned;
-                        cleanedJournal.LastDurableStep = "Cleaned";
-                        journalStore.Write(cleanedJournal);
-                        journal = cleanedJournal;
-                    }
-                    catch
-                    {
-                        // Live is durably committed; retain Committed journal for startup cleanup replay.
-                    }
+                    if (foreignOnCancel)
+                        return ProtectForeignCandidate(request.SlotId, candidatePath, cancelled.Message, journal, cancelled);
                 }
-
-                if (hadAuthorizedProtection)
-                {
-                    if (_writeProtection is ISlotVersionedWriteProtection versioned)
-                        versioned.ClearIfVersionMatches(request.SlotId, authorizedProtectionVersion);
-                    else
-                        _writeProtection.Clear(request.SlotId);
-                }
-
-                return new SlotTransactionResult
-                {
-                    Status = SlotTransactionStatus.Committed,
-                    Journal = journal.Copy()
-                };
+                return Failed(SlotTransactionStatus.Deferred, cancelled.Message, journal, cancelled);
             }
             catch (SlotProtectionBlockedException blocked)
             {
-                if (TryCaptureAbortedCandidateState(journal, candidatePath))
+                if (candidateOwnedByTransaction)
                 {
-                    TryTerminate(
-                        journalStore,
-                        journal,
-                        SlotTransactionState.Aborted,
-                        blocked.Message);
-                    TryRetireOwnedCandidate(request.LivePath, candidatePath, journal.CandidateSha256);
+                    TryAbortAndRetireOwnedCandidate(request, journalStore, journal, candidatePath,
+                        hasOwnedCandidateIdentity, ownedCandidateIdentity, postWriteExpectedCandidateSha, blocked.Message, out bool foreignOnBlock);
+                    if (foreignOnBlock)
+                        return ProtectForeignCandidate(request.SlotId, candidatePath, blocked.Message, journal, blocked);
                 }
                 return Failed(SlotTransactionStatus.ReadOnly, blocked.Message, journal, blocked);
             }
             catch (Exception exception)
             {
                 if (committedDurably)
+                    return FinalizeCommittedResult(request, journal, hadAuthorizedProtection, authorizedProtectionVersion, ref postCommitFinalized);
+
+                if (AtomicFileOps.IsExchangeConflict(exception))
                 {
-                    return new SlotTransactionResult
-                    {
-                        Status = SlotTransactionStatus.Committed,
-                        Journal = journal.Copy()
-                    };
+                    _writeProtection.Protect(request.SlotId, SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous, exception.Message);
+                    return Failed(SlotTransactionStatus.ReadOnly, exception.Message, journal, exception);
                 }
 
+                if (!candidateOwnedByTransaction && _storage.FileExists(candidatePath))
+                    return ProtectForeignCandidate(request.SlotId, candidatePath, exception.Message, journal, exception);
+
+                if (publishingStarted && IsTransient(request, exception))
+                    return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
                 if (!publishingStarted || !replaceAttempted)
                 {
                     string liveNow = SafeComputeSha256(request.LivePath);
-                    if (SlotTransactionPaths.DigestEquals(liveNow, journal.BaseLiveSha256))
+                    if (SlotTransactionPaths.DigestEquals(liveNow, journal.BaseLiveSha256) || !publishingStarted)
                     {
-                        if (TryCaptureAbortedCandidateState(journal, candidatePath))
+                        if (!candidateOwnedByTransaction)
                         {
+                            if (request.TryGetOwnedOrphanedStaging != null &&
+                                request.TryGetOwnedOrphanedStaging(out string stageFile, out string stageSha) &&
+                                !string.IsNullOrEmpty(stageFile) && VerifiedFileIO.IsSha256Hex(stageSha))
+                            { journal.OrphanedStagingFileName = stageFile; journal.OrphanedStagingSha256 = stageSha; }
                             TryTerminate(journalStore, journal, SlotTransactionState.Aborted, exception.Message);
-                            TryRetireOwnedCandidate(request.LivePath, candidatePath, journal.CandidateSha256);
                         }
-                        return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
-                    }
-
-                    if (!publishingStarted)
-                    {
-                        if (TryCaptureAbortedCandidateState(journal, candidatePath))
-                        {
-                            TryTerminate(journalStore, journal, SlotTransactionState.Aborted, exception.Message);
-                            TryRetireOwnedCandidate(request.LivePath, candidatePath, journal.CandidateSha256);
-                        }
+                        else if (!TryAbortAndRetireOwnedCandidate(request, journalStore, journal, candidatePath,
+                                     hasOwnedCandidateIdentity, ownedCandidateIdentity, postWriteExpectedCandidateSha, exception.Message, out bool foreignDetected) &&
+                                 foreignDetected)
+                            return ProtectForeignCandidate(request.SlotId, candidatePath, exception.Message, journal, exception);
                         return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
                     }
 
@@ -757,11 +910,12 @@ namespace ZeroEngine.Persistence
                             _storage.PersistFile(journalStore.JournalPath).Success;
                         if (barriersConfirmed)
                         {
-                            return new SlotTransactionResult
-                            {
-                                Status = SlotTransactionStatus.Committed,
-                                Journal = diskJournal.Copy()
-                            };
+                            return FinalizeCommittedResult(
+                                request,
+                                diskJournal,
+                                hadAuthorizedProtection,
+                                authorizedProtectionVersion,
+                                ref postCommitFinalized);
                         }
 
                         // Live is committed on disk but durability barrier could not be re-confirmed;
@@ -793,7 +947,8 @@ namespace ZeroEngine.Persistence
                         journal,
                         SlotTransactionState.RolledBack,
                         exception.Message);
-                    TryRetireOwnedCandidate(request.LivePath, candidatePath, journal.CandidateSha256);
+                    if (request.Profile == null)
+                        TryRetireOwnedCandidate(request.LivePath, candidatePath, journal.CandidateSha256);
                     return Failed(SlotTransactionStatus.Deferred, exception.Message, journal, exception);
                 }
 
@@ -1140,7 +1295,7 @@ namespace ZeroEngine.Persistence
 
         private void EnterPublishingGuarded(
             SlotTransactionRequest request,
-            SlotTransactionJournalStore journalStore,
+            ISlotTransactionJournalStore journalStore,
             SlotTransactionJournal journal,
             string baseSha,
             bool hadAuthorizedProtection,
@@ -1150,19 +1305,26 @@ namespace ZeroEngine.Persistence
             if (_writeProtection is ISlotVersionedWriteProtection versioned)
             {
                 string guardError = null;
-                bool entered = false;
+                bool cancelledUnderLock = false;
                 bool started = false;
-                entered = versioned.TryExecutePublishTransition(
+                bool entered = versioned.TryExecutePublishTransition(
                     request.SlotId,
                     (isProtected, currentProtection, currentVersion) =>
-                        ValidateVersionedGuardState(
+                    {
+                        if (request.CancellationToken.IsCancellationRequested)
+                        {
+                            cancelledUnderLock = true;
+                            return false;
+                        }
+                        return ValidateVersionedGuardState(
                             request,
                             isProtected,
                             currentProtection,
                             currentVersion,
                             hadAuthorizedProtection,
                             authorizedProtectionVersion,
-                            out guardError),
+                            out guardError);
+                    },
                     () =>
                     {
                         journal.RollbackSha256 = baseSha;
@@ -1172,11 +1334,14 @@ namespace ZeroEngine.Persistence
                         started = true;
                     });
                 publishingStarted = started;
+                if (cancelledUnderLock)
+                    throw new OperationCanceledException("Slot transaction was cancelled during publish authorization.", request.CancellationToken);
                 if (!entered)
                     throw new SlotProtectionBlockedException(guardError ?? "Slot write protection blocked publish.");
                 return;
             }
 
+            request.CancellationToken.ThrowIfCancellationRequested();
             if (!ValidateWriteGuardStillAuthorized(
                     request,
                     hadAuthorizedProtection,
@@ -1193,8 +1358,36 @@ namespace ZeroEngine.Persistence
             publishingStarted = true;
         }
 
+        private SlotTransactionResult FinalizeCommittedResult(
+            SlotTransactionRequest request,
+            SlotTransactionJournal journal,
+            bool hadAuthorizedProtection,
+            long authorizedProtectionVersion,
+            ref bool postCommitFinalized)
+        {
+            if (!postCommitFinalized)
+            {
+                postCommitFinalized = true;
+                try { request.AfterCommitted?.Invoke(); }
+                catch (Exception hookError) { UnityEngine.Debug.LogWarning($"Post-commit callback failed: {hookError.Message}"); }
+                if (hadAuthorizedProtection)
+                {
+                    if (_writeProtection is ISlotVersionedWriteProtection versioned)
+                        versioned.ClearIfVersionMatches(request.SlotId, authorizedProtectionVersion);
+                    else
+                        _writeProtection.Clear(request.SlotId);
+                }
+            }
+
+            return new SlotTransactionResult
+            {
+                Status = SlotTransactionStatus.Committed,
+                Journal = journal.Copy()
+            };
+        }
+
         private static bool TryReadDiskJournal(
-            SlotTransactionJournalStore store,
+            ISlotTransactionJournalStore store,
             out SlotTransactionJournal journal,
             out Exception readError)
         {
@@ -1212,46 +1405,130 @@ namespace ZeroEngine.Persistence
             }
         }
 
-        private bool TryCaptureAbortedCandidateState(SlotTransactionJournal journal, string candidatePath)
+        internal static void PublishCandidateWithGuards(
+            ISlotTransactionStorage storage, string candidatePath, string livePath, string rollbackPath,
+            SlotPublishMode mode, string expectedExistingRollbackSha256, string expectedLiveSha256, string expectedCandidateSha256)
         {
-            if (journal == null || string.IsNullOrEmpty(candidatePath))
-                return true;
+            if (storage is ISlotVerifiedSourcePublisher verifiedPublisher)
+            {
+                verifiedPublisher.PublishCandidate(candidatePath, livePath, rollbackPath, mode,
+                    expectedExistingRollbackSha256, expectedLiveSha256, expectedCandidateSha256);
+                return;
+            }
+            if (storage is IExtendedSlotTransactionStorage ext)
+            {
+                ext.PublishCandidate(candidatePath, livePath, rollbackPath, mode, expectedExistingRollbackSha256, expectedLiveSha256);
+                return;
+            }
+            storage.ReplaceLiveWithBackup(candidatePath, livePath, rollbackPath);
+        }
 
-            if (VerifiedFileIO.IsSha256Hex(journal.CandidateSha256))
+        private SlotTransactionResult ProtectForeignCandidate(string slotId, string candidatePath, string error, SlotTransactionJournal journal, Exception cause)
+        {
+            _writeProtection.Protect(slotId, SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous,
+                $"Foreign or externally modified candidate artifact at '{candidatePath}'; preserving for arbitration.");
+            return Failed(SlotTransactionStatus.ReadOnly, error, journal, cause);
+        }
+
+        private bool TryAbortAndRetireOwnedCandidate(
+            SlotTransactionRequest request, ISlotTransactionJournalStore journalStore, SlotTransactionJournal journal,
+            string candidatePath, bool hasOwnedIdentity, OsFileIdentity ownedIdentity, string postWriteExpectedCandidateSha,
+            string reason, out bool foreignDetected)
+        {
+            foreignDetected = false;
+            string expectedWrittenSha = VerifiedFileIO.IsSha256Hex(postWriteExpectedCandidateSha)
+                ? postWriteExpectedCandidateSha
+                : request.GetExpectedCandidateSha256?.Invoke();
+            bool captured = TryCaptureAbortedCandidateState(
+                journal, candidatePath, hasOwnedIdentity, ownedIdentity,
+                expectedWrittenCandidateSha: expectedWrittenSha,
+                recordDigestOnJournal: request.Profile == null, out foreignDetected);
+            if (foreignDetected || !captured) return false;
+            TryTerminate(journalStore, journal, SlotTransactionState.Aborted, reason);
+            if (request.Profile == null)
+                TryRetireOwnedCandidate(request.LivePath, candidatePath, journal.CandidateSha256,
+                    hasOwnedIdentity ? ownedIdentity : (OsFileIdentity?)null);
+            return true;
+        }
+
+        private void VerifyAndClaimCopiedCandidate(
+            string candidatePath,
+            string baseSha,
+            out bool hasIdentity,
+            out OsFileIdentity identity)
+        {
+            hasIdentity = false;
+            identity = default;
+            if (_storage is FileSlotTransactionStorage)
+            {
+                VerifiedFileMutationStatus probe = HandleBoundFileOps.TryGetFileIdentityNoFollow(
+                    candidatePath, out OsFileIdentity createdId, out bool createdMissing, out Exception probeErr);
+                if (createdMissing)
+                    throw new SlotConflictException("Candidate base copy was not created because live vanished.");
+                if (probe == VerifiedFileMutationStatus.TransientUnavailable)
+                    throw probeErr ?? new IOException($"Candidate '{candidatePath}' became temporarily unavailable after creation.");
+                if (probe != VerifiedFileMutationStatus.Succeeded || !createdId.IsRegularFile)
+                    throw new SlotForeignArtifactException($"Candidate artifact '{candidatePath}' is not a regular file after creation.");
+                if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(candidatePath), baseSha))
+                    throw new SlotForeignArtifactException("Candidate base copy digest mismatched canonical live SHA.");
+                identity = createdId;
+                hasIdentity = true;
+                return;
+            }
+
+            if (!_storage.FileExists(candidatePath))
+                throw new SlotConflictException("Candidate base copy was not created because live vanished.");
+            if (!SlotTransactionPaths.DigestEquals(_storage.ComputeSha256(candidatePath), baseSha))
+                throw new SlotForeignArtifactException("Candidate base copy digest mismatched canonical live SHA.");
+        }
+
+        private bool TryCaptureAbortedCandidateState(
+            SlotTransactionJournal journal, string candidatePath, bool hasOwnedIdentity, OsFileIdentity ownedIdentity,
+            string expectedWrittenCandidateSha, bool recordDigestOnJournal,
+            out bool foreignCandidateDetected)
+        {
+            foreignCandidateDetected = false;
+            if (journal == null || string.IsNullOrEmpty(candidatePath))
                 return true;
 
             if (_storage is FileSlotTransactionStorage)
             {
                 VerifiedFileMutationStatus probe = HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                    candidatePath,
-                    out OsFileIdentity candId,
-                    out bool candMissing,
-                    out _);
-                if (candMissing)
-                    return true;
-                if (probe != VerifiedFileMutationStatus.Succeeded || !candId.IsRegularFile)
-                    return false;
+                    candidatePath, out OsFileIdentity candId, out bool candMissing, out _);
+                if (candMissing) return true;
+                if (probe == VerifiedFileMutationStatus.TransientUnavailable) return false;
+                if (probe != VerifiedFileMutationStatus.Succeeded || !candId.IsRegularFile ||
+                    (hasOwnedIdentity && !candId.Equals(ownedIdentity)))
+                { foreignCandidateDetected = true; return false; }
             }
+
+            string authoritativeSha = VerifiedFileIO.IsSha256Hex(journal.CandidateSha256)
+                ? journal.CandidateSha256
+                : (VerifiedFileIO.IsSha256Hex(expectedWrittenCandidateSha) ? expectedWrittenCandidateSha : null);
 
             try
             {
                 string abortedSha = _storage.ComputeSha256(candidatePath);
-                if (SlotTransactionPaths.IsMissingDigest(abortedSha))
-                    return true;
-                if (VerifiedFileIO.IsSha256Hex(abortedSha))
+                if (SlotTransactionPaths.IsMissingDigest(abortedSha)) return true;
+                if (authoritativeSha != null)
                 {
-                    journal.CandidateSha256 = abortedSha;
+                    if (!SlotTransactionPaths.DigestEquals(abortedSha, authoritativeSha))
+                    { foreignCandidateDetected = true; return false; }
+                    if (recordDigestOnJournal && !VerifiedFileIO.IsSha256Hex(journal.CandidateSha256))
+                        journal.CandidateSha256 = authoritativeSha;
                     return true;
                 }
+                // Without a journaled or caller-supplied authoritative candidate SHA, ONLY an exact unmodified
+                // BaseLiveSha256 copy can be proven owned; never adopt unproven content by path alone.
+                if (VerifiedFileIO.IsSha256Hex(journal.BaseLiveSha256) && SlotTransactionPaths.DigestEquals(abortedSha, journal.BaseLiveSha256))
+                {
+                    if (recordDigestOnJournal) journal.CandidateSha256 = abortedSha;
+                    return true;
+                }
+                foreignCandidateDetected = true;
                 return false;
             }
-            catch
-            {
-                // Candidate exists or is transiently locked/unreadable: do NOT transition
-                // to Aborted without CandidateSha256; keep journal Prepared so startup
-                // recovery retries cleanly instead of stranding an unretirable artifact.
-                return false;
-            }
+            catch { return false; }
         }
 
         private bool TryEnsurePriorTerminalCandidateRetired(
@@ -1269,12 +1546,7 @@ namespace ZeroEngine.Persistence
             blockError = null;
             blockCause = null;
 
-            bool aliasesProtected =
-                HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, livePath) ||
-                HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, journalPath) ||
-                HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, prevRollbackPath) ||
-                HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, prevRetainedPath);
-            if (aliasesProtected)
+            if (AliasesAnyPath(prevCandidatePath, livePath, journalPath, prevRollbackPath, prevRetainedPath))
             {
                 blockStatus = SlotTransactionStatus.ReadOnly;
                 blockError = $"Previous candidate path '{prevCandidatePath}' aliases an active slot file.";
@@ -1415,7 +1687,7 @@ namespace ZeroEngine.Persistence
 
         private bool TryRestoreBase(
             SlotTransactionRequest request,
-            SlotTransactionJournalStore journalStore,
+            ISlotTransactionJournalStore journalStore,
             SlotTransactionJournal journal,
             string rollbackPath,
             string transactionId)
@@ -1426,16 +1698,27 @@ namespace ZeroEngine.Persistence
                 if (SlotTransactionPaths.DigestEquals(currentLiveSha, journal.BaseLiveSha256))
                     return true;
 
+                // Shared third-party guard for BOTH first-time creation and existing-slot updates:
+                // never overwrite an unarbitrated third-party digest; latch hard unknown-schema if future schema.
+                bool liveIsMissing = SlotTransactionPaths.IsMissingDigest(currentLiveSha);
+                bool liveIsOurCandidate = SlotTransactionPaths.DigestEquals(currentLiveSha, journal.CandidateSha256);
+                if (!liveIsMissing && !liveIsOurCandidate)
+                {
+                    if (InspectSlotForCompensation(request, request.LivePath) == SlotContentStatus.UnsupportedFutureSchema)
+                    {
+                        SlotWriteProtectionGate.ProtectUnknownSchema(
+                            _writeProtection,
+                            request.SlotId,
+                            "Third-party future-schema slot detected during publish compensation.");
+                    }
+                    return false;
+                }
+
                 var extendedStorage = _storage as IExtendedSlotTransactionStorage;
 
                 if (SlotTransactionPaths.IsMissingDigest(journal.BaseLiveSha256))
                 {
-                    if (string.IsNullOrEmpty(journal.CandidateSha256))
-                        return false;
-
-                    // Only quarantine and remove live if it provably matches this transaction's candidate;
-                    // never delete a foreign file written by another actor.
-                    if (!SlotTransactionPaths.DigestEquals(currentLiveSha, journal.CandidateSha256))
+                    if (string.IsNullOrEmpty(journal.CandidateSha256) || !liveIsOurCandidate)
                         return false;
 
                     if (extendedStorage != null &&
@@ -1466,19 +1749,11 @@ namespace ZeroEngine.Persistence
                     return SlotTransactionPaths.IsMissingDigest(_storage.ComputeSha256(request.LivePath));
                 }
 
-                // For existing slots, only overwrite live with rollback if live is missing, matches our
-                // candidate, or definitively fails content validation. Transient I/O unavailability and
-                // valid third-party writes must be preserved for arbitration.
-                bool liveIsMissing = SlotTransactionPaths.IsMissingDigest(currentLiveSha);
-                bool liveIsOurCandidate = SlotTransactionPaths.DigestEquals(currentLiveSha, journal.CandidateSha256);
-                SlotValidationOutcome liveValidation = liveIsMissing
-                    ? SlotValidationOutcome.InvalidContent
-                    : SafeValidate(request.ValidateSlot, request.LivePath);
-                if (liveValidation == SlotValidationOutcome.TransientUnavailable)
+                if (liveIsOurCandidate &&
+                    InspectSlotForCompensation(request, request.LivePath) == SlotContentStatus.TransientUnavailable)
+                {
                     return false;
-                bool liveIsCorrupt = !liveIsMissing && liveValidation == SlotValidationOutcome.InvalidContent;
-                if (!liveIsMissing && !liveIsOurCandidate && !liveIsCorrupt)
-                    return false;
+                }
 
                 // Record durable rollback intent before replacing live so a mid-compensation crash
                 // preserves rollback direction during startup recovery.
@@ -1495,20 +1770,8 @@ namespace ZeroEngine.Persistence
                 if (!liveIsMissing)
                     _storage.Quarantine(request.LivePath, "failed-publish-" + transactionId);
 
-                if (extendedStorage != null)
-                {
-                    return extendedStorage.RestoreVerifiedRollback(
-                        rollbackPath,
-                        request.LivePath,
-                        expectedRollbackSha256: journal.BaseLiveSha256,
-                        expectedLiveSha256: liveIsMissing ? null : currentLiveSha,
-                        allowMissingLive: liveIsMissing);
-                }
-
-                return _storage.RestoreVerifiedRollback(
-                    rollbackPath,
-                    request.LivePath,
-                    journal.BaseLiveSha256);
+                return SlotRestoreGuard.Restore(_storage, rollbackPath, request.LivePath,
+                    journal.BaseLiveSha256, currentLiveSha);
             }
             catch
             {
@@ -1516,31 +1779,26 @@ namespace ZeroEngine.Persistence
             }
         }
 
-        private enum SlotValidationOutcome
-        {
-            Valid = 0,
-            InvalidContent = 1,
-            TransientUnavailable = 2
-        }
-
-        private static SlotValidationOutcome SafeValidate(Func<string, bool> validateSlot, string path)
+        private static SlotContentStatus InspectSlotForCompensation(SlotTransactionRequest request, string path)
         {
             try
             {
-                return validateSlot(path) ? SlotValidationOutcome.Valid : SlotValidationOutcome.InvalidContent;
+                if (request.InspectSlot != null)
+                    return request.InspectSlot(path);
+                return request.ValidateSlot(path) ? SlotContentStatus.Valid : SlotContentStatus.InvalidCorrupt;
             }
             catch (Exception ex) when (VerifiedFileIO.IsTransientStorageIoException(ex))
             {
-                return SlotValidationOutcome.TransientUnavailable;
+                return SlotContentStatus.TransientUnavailable;
             }
             catch
             {
-                return SlotValidationOutcome.InvalidContent;
+                return SlotContentStatus.InvalidCorrupt;
             }
         }
 
         private static void TryTerminate(
-            SlotTransactionJournalStore store,
+            ISlotTransactionJournalStore store,
             SlotTransactionJournal journal,
             SlotTransactionState terminalState,
             string error)
@@ -1580,21 +1838,15 @@ namespace ZeroEngine.Persistence
                 }
 
                 // 2. Retire/delete journaled superseded rollback (persisted in current journal so crash recovery sees it too).
+                string currentRetainedPath = string.IsNullOrEmpty(current.RetainedRollbackFileName)
+                    ? null
+                    : SlotTransactionPaths.ResolveSibling(livePath, current.RetainedRollbackFileName);
                 if (!string.IsNullOrEmpty(current.SupersededRollbackFileName) &&
                     SlotTransactionPaths.IsValidRollbackFileName(livePath, current.SupersededRollbackFileName) &&
                     VerifiedFileIO.IsSha256Hex(current.SupersededRollbackSha256))
                 {
                     string supersededPath = SlotTransactionPaths.ResolveSibling(livePath, current.SupersededRollbackFileName);
-                    string retainedPathCheck = string.IsNullOrEmpty(current.RetainedRollbackFileName)
-                        ? null
-                        : SlotTransactionPaths.ResolveSibling(livePath, current.RetainedRollbackFileName);
-                    bool aliasesActive =
-                        HandleBoundFileOps.AreSameCanonicalFile(supersededPath, livePath) ||
-                        HandleBoundFileOps.AreSameCanonicalFile(supersededPath, journalPath) ||
-                        HandleBoundFileOps.AreSameCanonicalFile(supersededPath, currentCandidatePath) ||
-                        HandleBoundFileOps.AreSameCanonicalFile(supersededPath, currentRollbackPath) ||
-                        HandleBoundFileOps.AreSameCanonicalFile(supersededPath, retainedPathCheck);
-                    if (!aliasesActive)
+                    if (!AliasesAnyPath(supersededPath, livePath, journalPath, currentCandidatePath, currentRollbackPath, currentRetainedPath))
                     {
                         if (useBoundedPosixRollback)
                             TryRetireOwnedCandidate(livePath, supersededPath, current.SupersededRollbackSha256);
@@ -1606,21 +1858,11 @@ namespace ZeroEngine.Persistence
                 // 3. Retire/delete prior terminal transaction's proven-owned candidate/rollback if not already covered.
                 if (previous != null)
                 {
-                    string currentRetainedPath = string.IsNullOrEmpty(current.RetainedRollbackFileName)
-                        ? null
-                        : SlotTransactionPaths.ResolveSibling(livePath, current.RetainedRollbackFileName);
-
                     if (!string.IsNullOrEmpty(previous.CandidateFileName) &&
                         VerifiedFileIO.IsSha256Hex(previous.CandidateSha256))
                     {
                         string prevCandidatePath = SlotTransactionPaths.ResolveSibling(livePath, previous.CandidateFileName);
-                        bool aliasesActive =
-                            HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, livePath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, journalPath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, currentCandidatePath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, currentRollbackPath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevCandidatePath, currentRetainedPath);
-                        if (!aliasesActive)
+                        if (!AliasesAnyPath(prevCandidatePath, livePath, journalPath, currentCandidatePath, currentRollbackPath, currentRetainedPath))
                             TryRetireOwnedCandidate(livePath, prevCandidatePath, previous.CandidateSha256);
                     }
 
@@ -1629,13 +1871,7 @@ namespace ZeroEngine.Persistence
                         !string.IsNullOrEmpty(previous.RollbackFileName))
                     {
                         string prevRollbackPath = SlotTransactionPaths.ResolveSibling(livePath, previous.RollbackFileName);
-                        bool aliasesActive =
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRollbackPath, livePath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRollbackPath, journalPath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRollbackPath, currentCandidatePath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRollbackPath, currentRollbackPath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRollbackPath, currentRetainedPath);
-                        if (!aliasesActive)
+                        if (!AliasesAnyPath(prevRollbackPath, livePath, journalPath, currentCandidatePath, currentRollbackPath, currentRetainedPath))
                         {
                             string expectedPrevRbSha = VerifiedFileIO.IsSha256Hex(previous.RollbackSha256)
                                 ? previous.RollbackSha256
@@ -1650,30 +1886,19 @@ namespace ZeroEngine.Persistence
                         !string.IsNullOrEmpty(previous.RetainedRollbackFileName) &&
                         VerifiedFileIO.IsSha256Hex(previous.RetainedRollbackSha256))
                     {
-                        string prevRetainedPath = SlotTransactionPaths.ResolveSibling(
-                            livePath,
-                            previous.RetainedRollbackFileName);
-                        bool aliasesActive =
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRetainedPath, livePath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRetainedPath, journalPath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRetainedPath, currentCandidatePath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRetainedPath, currentRollbackPath) ||
-                            HandleBoundFileOps.AreSameCanonicalFile(prevRetainedPath, currentRetainedPath);
-                        if (!aliasesActive)
+                        string prevRetainedPath = SlotTransactionPaths.ResolveSibling(livePath, previous.RetainedRollbackFileName);
+                        if (!AliasesAnyPath(prevRetainedPath, livePath, journalPath, currentCandidatePath, currentRollbackPath, currentRetainedPath))
                             TryDeleteVerifiedArtifact(prevRetainedPath, previous.RetainedRollbackSha256);
                     }
                 }
 
                 // Verify that only expected journaled artifacts remain before allowing Cleaned.
-                string retainedRollbackPath = string.IsNullOrEmpty(current.RetainedRollbackFileName)
-                    ? null
-                    : SlotTransactionPaths.ResolveSibling(livePath, current.RetainedRollbackFileName);
                 IReadOnlyList<string> remaining = _storage.EnumerateTransactionArtifacts(livePath);
                 return !SlotTransactionRecovery.HasUnexpectedArtifacts(
                     remaining,
                     journalPath,
                     hasVerifiedCurrentRollback ? currentRollbackPath : null,
-                    retainedRollbackPath);
+                    currentRetainedPath);
             }
             catch
             {
@@ -1681,15 +1906,40 @@ namespace ZeroEngine.Persistence
             }
         }
 
-        private bool TryRetireOwnedCandidate(string livePath, string candidatePath, string expectedSha256) =>
-            TryRetireOwnedCandidateDetailed(livePath, candidatePath, expectedSha256, out _) ==
+        internal static bool AliasesAnyPath(string target, params string[] activePaths)
+        {
+            if (string.IsNullOrEmpty(target) || activePaths == null) return false;
+            for (int i = 0; i < activePaths.Length; i++)
+            {
+                if (!string.IsNullOrEmpty(activePaths[i]) &&
+                    HandleBoundFileOps.AreSameCanonicalFile(target, activePaths[i]))
+                    return true;
+            }
+            return false;
+        }
+
+        private bool TryRetireOwnedCandidate(
+            string livePath,
+            string candidatePath,
+            string expectedSha256,
+            OsFileIdentity? expectedIdentity = null) =>
+            TryRetireOwnedCandidateCore(_storage, livePath, candidatePath, expectedSha256, out _, expectedIdentity) ==
             VerifiedFileMutationStatus.Succeeded;
 
         private VerifiedFileMutationStatus TryRetireOwnedCandidateDetailed(
             string livePath,
             string candidatePath,
             string expectedSha256,
-            out Exception transientCause)
+            out Exception transientCause) =>
+            TryRetireOwnedCandidateCore(_storage, livePath, candidatePath, expectedSha256, out transientCause, expectedIdentity: null);
+
+        internal static VerifiedFileMutationStatus TryRetireOwnedCandidateCore(
+            ISlotTransactionStorage storage,
+            string livePath,
+            string candidatePath,
+            string expectedSha256,
+            out Exception transientCause,
+            OsFileIdentity? expectedIdentity = null)
         {
             transientCause = null;
             if (string.IsNullOrEmpty(candidatePath) || !VerifiedFileIO.IsSha256Hex(expectedSha256))
@@ -1697,28 +1947,31 @@ namespace ZeroEngine.Persistence
 
             try
             {
-                if (_storage is IExtendedSlotTransactionStorage ext)
+                if (storage is FileSlotTransactionStorage fileStorage &&
+                    fileStorage.Capabilities.SupportsExclusiveHandleBoundDeleteAndRename)
+                {
+                    return fileStorage.TryDeleteVerifiedFile(candidatePath, expectedSha256, expectedIdentity, out transientCause);
+                }
+
+                if (storage is IExtendedSlotTransactionStorage ext)
                 {
                     if (ext.Capabilities.SupportsExclusiveHandleBoundDeleteAndRename)
-                    {
                         return ext.TryDeleteVerifiedFile(candidatePath, expectedSha256, out transientCause);
-                    }
 
-                    string retiredPath = SlotTransactionPaths.PosixRetiredCandidate(livePath);
                     return ext.TryRetireVerifiedCandidateBoundedPosix(
                         candidatePath,
                         expectedSha256,
-                        retiredPath,
+                        SlotTransactionPaths.PosixRetiredCandidate(livePath),
                         out transientCause);
                 }
 
-                string actual = _storage.ComputeSha256(candidatePath);
+                string actual = storage.ComputeSha256(candidatePath);
                 if (SlotTransactionPaths.IsMissingDigest(actual))
                     return VerifiedFileMutationStatus.Succeeded;
                 if (!SlotTransactionPaths.DigestEquals(actual, expectedSha256))
                     return VerifiedFileMutationStatus.Failed;
 
-                _storage.DeleteFile(candidatePath);
+                storage.DeleteFile(candidatePath);
                 return VerifiedFileMutationStatus.Succeeded;
             }
             catch (Exception ex) when (VerifiedFileIO.IsTransientStorageIoException(ex))
@@ -1759,6 +2012,39 @@ namespace ZeroEngine.Persistence
                 return false;
             }
         }
+
+        internal static IDisposable HoldDurableRollback(ISlotTransactionStorage storage, string path, string digest)
+        {
+            if (storage is ISlotRollbackLeaseProvider leases)
+                return leases.AcquireVerifiedRollback(path, digest);
+            if (storage is IExtendedSlotTransactionStorage extended)
+            {
+                var verified = extended.TryVerifyAndPersistFile(path, digest, out Exception transient);
+                if (verified == VerifiedFileMutationStatus.TransientUnavailable)
+                    throw transient ?? new IOException("Published rollback is temporarily unavailable.");
+                if (verified != VerifiedFileMutationStatus.Succeeded)
+                    throw new InvalidDataException("Published rollback does not match the previous slot.");
+            }
+            else
+            {
+                PersistOrThrow(storage, path);
+                if (!SlotTransactionPaths.DigestEquals(storage.ComputeSha256(path), digest))
+                    throw new InvalidDataException("Published rollback does not match the previous slot.");
+            }
+            return null;
+        }
+
+        internal static void PersistOrThrow(ISlotTransactionStorage storage, string path)
+        {
+            var result = storage.PersistFile(path);
+            if (!result.Success)
+                throw result.Cause ?? new IOException($"Durability barrier failed: {result.Error}");
+        }
+
+        private static bool IsTransient(SlotTransactionRequest request, Exception exception) =>
+            request.Profile != null
+                ? request.Profile.IsTransient(exception)
+                : request.DeferOnTransientIo && VerifiedFileIO.IsTransientStorageIoException(exception);
 
         private static bool MatchesJournalSlot(
             SlotTransactionJournal journal,

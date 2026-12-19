@@ -98,6 +98,32 @@ namespace ZeroEngine.Persistence.Core.Tests
             Assert.Throws<IOException>(() => AtomicFileOps.CreateOnly(source, dest));
             Assert.That(File.ReadAllText(dest), Is.EqualTo("existing-content"));
             Assert.That(File.Exists(source), Is.True);
+
+            // C4: CreateOnly with expectedSourceSha256 rejects tampered source before creating dest and succeeds with exact SHA!
+            string freshDest = Path.Combine(_root, "dst_verified.dat");
+            string wrongSha = new string('f', 64);
+            AtomicCreateOutcome mismatch = AtomicFileOps.TryCreateOnly(source, freshDest, persistDirectory: true, forcePosixPolicyForTests: false, expectedSourceSha256: wrongSha);
+            Assert.That(mismatch.Succeeded, Is.False);
+            Assert.That(mismatch.DestinationCreated, Is.False);
+            Assert.That(mismatch.Cause, Is.InstanceOf<InvalidDataException>());
+            Assert.That(VerifiedFileIO.IsTransientStorageIoException(mismatch.Cause), Is.False);
+            Assert.That(File.Exists(freshDest), Is.False);
+            Assert.That(File.Exists(source), Is.True);
+
+            string goodSha = VerifiedFileIO.ComputeSha256OfFile(source);
+            AtomicCreateOutcome ok = AtomicFileOps.TryCreateOnly(source, freshDest, persistDirectory: true, forcePosixPolicyForTests: false, expectedSourceSha256: goodSha);
+            Assert.That(ok.Succeeded, Is.True, ok.Error);
+            Assert.That(File.ReadAllText(freshDest), Is.EqualTo("new-content"));
+
+            // I14: Directory at backup path is a non-transient structural error (never classified as transient IOException).
+            string dirBackup = Path.Combine(_root, "backup_dir");
+            Directory.CreateDirectory(dirBackup);
+            string src2 = Path.Combine(_root, "src2.dat");
+            File.WriteAllText(src2, "v2");
+            AtomicReplaceOutcome dirBackupRes = AtomicFileOps.ReplaceWithOptionalBackup(src2, freshDest, backup: dirBackup);
+            Assert.That(dirBackupRes.Succeeded, Is.False);
+            Assert.That(dirBackupRes.Cause, Is.InstanceOf<InvalidDataException>());
+            Assert.That(VerifiedFileIO.IsTransientStorageIoException(dirBackupRes.Cause), Is.False);
         }
 
         [Test]

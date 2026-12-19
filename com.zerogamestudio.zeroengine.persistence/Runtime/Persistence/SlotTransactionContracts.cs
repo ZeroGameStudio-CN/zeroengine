@@ -94,6 +94,15 @@ namespace ZeroEngine.Persistence
         ReadOnlyDeletionPending = 4
     }
 
+    public enum SlotContentStatus
+    {
+        Unspecified = 0,
+        Valid = 1,
+        InvalidCorrupt = 2,
+        UnsupportedFutureSchema = 3,
+        TransientUnavailable = 4
+    }
+
     public readonly struct SlotWriteProtection
     {
         public SlotWriteProtection(SlotWriteBlockReason reason, string details, DateTime protectedAtUtc)
@@ -183,6 +192,14 @@ namespace ZeroEngine.Persistence
             }
         }
 
+        public static void ProtectUnknownSchema(ISlotWriteProtection writeProtection, string slotId, string details)
+        {
+            if (writeProtection is SlotWriteProtectionGate gate)
+                gate.ProtectUnknownSchemaPreservingDeletionPending(slotId, details);
+            else
+                writeProtection?.Protect(slotId, SlotWriteBlockReason.ReadOnlyUnknownSchema, details);
+        }
+
         public void Protect(string slotId, SlotWriteBlockReason reason, string details)
         {
             if (string.IsNullOrWhiteSpace(slotId))
@@ -190,25 +207,36 @@ namespace ZeroEngine.Persistence
             if (reason == SlotWriteBlockReason.None)
                 throw new ArgumentOutOfRangeException(nameof(reason));
 
+            ApplyProtection(slotId, reason, details, preserveDeletionPendingOnly: false);
+        }
+
+        /// <summary>
+        /// Atomically latches <see cref="SlotWriteBlockReason.ReadOnlyUnknownSchema"/> without ever
+        /// overwriting an existing <see cref="SlotWriteBlockReason.ReadOnlyDeletionPending"/> guard.
+        /// </summary>
+        public void ProtectUnknownSchemaPreservingDeletionPending(string slotId, string details)
+        {
+            if (string.IsNullOrWhiteSpace(slotId))
+                throw new ArgumentException("Slot id cannot be empty.", nameof(slotId));
+
+            ApplyProtection(slotId, SlotWriteBlockReason.ReadOnlyUnknownSchema, details, preserveDeletionPendingOnly: true);
+        }
+
+        private void ApplyProtection(string slotId, SlotWriteBlockReason reason, string details, bool preserveDeletionPendingOnly)
+        {
             SlotGuardState state = GetOrCreateState(slotId);
             lock (state)
             {
                 ProtectionSnapshot current = state.Snapshot;
-                if (current.IsProtected &&
-                    ((IsHardReadOnlyReason(current.Protection.Reason) && !IsHardReadOnlyReason(reason)) ||
-                     (current.Protection.Reason == SlotWriteBlockReason.ReadOnlyIntegrityFailure &&
-                      reason == SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous)))
-                {
-                    state.Snapshot = new ProtectionSnapshot(
-                        true,
-                        current.Protection,
-                        System.Threading.Interlocked.Increment(ref _nextVersion));
-                    return;
-                }
+                bool keepExisting = current.IsProtected && (preserveDeletionPendingOnly
+                    ? current.Protection.Reason == SlotWriteBlockReason.ReadOnlyDeletionPending
+                    : ((IsHardReadOnlyReason(current.Protection.Reason) && !IsHardReadOnlyReason(reason)) ||
+                       (current.Protection.Reason == SlotWriteBlockReason.ReadOnlyIntegrityFailure &&
+                        reason == SlotWriteBlockReason.ReadOnlyRecoveryAmbiguous)));
 
                 state.Snapshot = new ProtectionSnapshot(
                     true,
-                    new SlotWriteProtection(reason, details, DateTime.UtcNow),
+                    keepExisting ? current.Protection : new SlotWriteProtection(reason, details, DateTime.UtcNow),
                     System.Threading.Interlocked.Increment(ref _nextVersion));
             }
         }
@@ -392,7 +420,11 @@ namespace ZeroEngine.Persistence
         public string RetainedRollbackSha256;
         public string SupersededRollbackFileName;
         public string SupersededRollbackSha256;
+        public string OrphanedStagingFileName;
+        public string OrphanedStagingSha256;
 
+        // In-memory proof only. An existing wire codec may already have a field for this.
+        [NonSerialized] public bool BaseCopyVerified;
         public SlotTransactionJournal Copy() => (SlotTransactionJournal)MemberwiseClone();
     }
 
@@ -407,7 +439,143 @@ namespace ZeroEngine.Persistence
         public string BaseLiveSha256;
         public int SaveSchemaVersion;
         public string MetadataTag;
+
+        public SlotTransactionMetadata ToCoreMetadata() =>
+            new SlotTransactionMetadata
+            {
+                MarkerSchemaVersion = MarkerSchemaVersion,
+                SlotId = SlotId,
+                LegacySlotIndex = SlotIndex,
+                TransactionId = TransactionId,
+                SlotTransactionSequence = SlotTransactionSequence,
+                BaseLiveSha256 = BaseLiveSha256,
+                SaveSchemaVersion = SaveSchemaVersion,
+                MetadataTag = MetadataTag
+            };
+
+        public static SlotTransactionMarker FromCoreMetadata(SlotTransactionMetadata meta, int fallbackSchemaVersion = 0)
+        {
+            if (meta == null) return null;
+            return new SlotTransactionMarker
+            {
+                MarkerSchemaVersion = meta.MarkerSchemaVersion,
+                SlotId = meta.SlotId,
+                SlotIndex = meta.LegacySlotIndex,
+                TransactionId = meta.TransactionId,
+                SlotTransactionSequence = meta.SlotTransactionSequence,
+                BaseLiveSha256 = meta.BaseLiveSha256,
+                SaveSchemaVersion = meta.SaveSchemaVersion > 0 ? meta.SaveSchemaVersion : fallbackSchemaVersion,
+                MetadataTag = meta.MetadataTag
+            };
+        }
     }
+
+    internal sealed class SlotConflictException : Exception
+    {
+        public SlotConflictException(string message) : base(message) { }
+    }
+
+    /// <summary>
+    /// Signals that an unowned foreign artifact was detected at a transaction candidate path.
+    /// Throw this from a custom <see cref="SlotTransactionRequest.WriteCandidate"/> callback
+    /// if an exclusive create collides with an existing file.
+    /// </summary>
+    public sealed class SlotForeignArtifactException : Exception
+    {
+        public SlotForeignArtifactException(string message, Exception inner = null) : base(message, inner) { }
+    }
+
+    internal sealed class SlotUnknownSchemaException : Exception
+    {
+        public SlotUnknownSchemaException(string message) : base(message) { }
+    }
+
+    /// <summary>Consumer-owned wire format. Transitions and write ordering are owned by the coordinator.</summary>
+    public interface ISlotTransactionJournalStore
+    {
+        string JournalPath { get; }
+        SlotTransactionJournal Read();
+        void Write(SlotTransactionJournal journal);
+        void CleanupOrphanedTemps(SlotTransactionJournal authoritativeJournal);
+    }
+
+    /// <summary>
+    /// Per-operation compatibility policy for an existing journal with custom artifact ownership.
+    /// Bind one instance to a single locked slot. Never reuse across slots or concurrent operations.
+    /// No callback may publish the canonical save or advance the transaction state.
+    /// </summary>
+    public abstract class SlotTransactionProfile : ISlotTransactionJournalStore
+    {
+        public abstract string JournalPath { get; }
+        public abstract SlotTransactionJournal Read();
+        public abstract void Write(SlotTransactionJournal journal);
+        public abstract void CleanupOrphanedTemps(SlotTransactionJournal authoritativeJournal);
+        public abstract bool HasUnexpectedArtifacts(IReadOnlyList<string> artifacts, string candidate, string rollback);
+        public virtual bool PreserveAllRollbacks => false;
+        // A non-null result stops preparation before the first journal write.
+        public abstract SlotTransactionResult PlanArtifacts(string transactionId, string baseSha256,
+            string rollbackPath, bool boundedRotation, out string expectedRotatedSha256);
+        public abstract bool CleanupArtifacts(SlotTransactionJournal journal, string candidate, string rollback);
+        public abstract void ArchiveCompletedEvidence(IReadOnlyList<string> artifacts, string liveSha256);
+        public virtual bool IsTransient(Exception error) => VerifiedFileIO.IsTransientStorageIoException(error);
+    }
+
+    /// <summary>Optional handle kept through durable commit and retirement of previous backups.</summary>
+    public interface ISlotRollbackLeaseProvider
+    {
+        IDisposable AcquireVerifiedRollback(string path, string sha256);
+    }
+
+    /// <summary>Optional publish contract binding source SHA-256 verification directly into atomic publication.</summary>
+    public interface ISlotVerifiedSourcePublisher : IExtendedSlotTransactionStorage
+    {
+        void PublishCandidate(string candidatePath, string livePath, string rollbackPath, SlotPublishMode mode,
+            string expectedExistingRollbackSha256, string expectedLiveSha256, string expectedCandidateSha256);
+    }
+
+    internal static class SlotRestoreGuard
+    {
+        // MissingDigest is an explicit create-only precondition. Never pass null as a
+        // wildcard and never fall back to an adapter that cannot enforce the expectation.
+        public static bool Restore(ISlotTransactionStorage storage, string rollback, string live,
+            string baseSha, string observedLiveSha) =>
+            RestoreDetailed(storage, rollback, live, baseSha, observedLiveSha, out _) == VerifiedFileMutationStatus.Succeeded;
+
+        public static VerifiedFileMutationStatus RestoreDetailed(ISlotTransactionStorage storage, string rollback, string live,
+            string baseSha, string observedLiveSha, out Exception transientCause)
+        {
+            transientCause = null;
+            bool missing = SlotTransactionPaths.IsMissingDigest(observedLiveSha);
+            if (!(storage is IExtendedSlotTransactionStorage guarded) ||
+                (!missing && !VerifiedFileIO.IsSha256Hex(observedLiveSha)) ||
+                !VerifiedFileIO.IsSha256Hex(baseSha))
+                return VerifiedFileMutationStatus.Failed;
+
+            string liveNow;
+            try { liveNow = storage.ComputeSha256(live); }
+            catch (Exception ex) when (VerifiedFileIO.IsTransientStorageIoException(ex))
+            {
+                transientCause = ex;
+                return VerifiedFileMutationStatus.TransientUnavailable;
+            }
+            if (!SlotTransactionPaths.DigestEquals(liveNow, observedLiveSha))
+                return VerifiedFileMutationStatus.Failed;
+
+            if (storage is FileSlotTransactionStorage fileStorage)
+            {
+                return fileStorage.TryRestoreVerifiedRollbackDetailed(
+                    rollback, live, baseSha, observedLiveSha, missing, fileStorage.PersistFile, out transientCause);
+            }
+
+            bool restored = guarded.RestoreVerifiedRollback(rollback, live, baseSha, observedLiveSha, missing) &&
+                            SlotTransactionPaths.DigestEquals(storage.ComputeSha256(live), baseSha);
+            return restored ? VerifiedFileMutationStatus.Succeeded : VerifiedFileMutationStatus.Failed;
+        }
+    }
+
+    public delegate bool SlotCandidateValidator(string path, out string validatedSha256);
+
+    public delegate bool SlotOrphanedStagingReader(out string fileName, out string sha256);
 
     public sealed class SlotTransactionRequest
     {
@@ -424,6 +592,20 @@ namespace ZeroEngine.Persistence
         public Action<SlotTransactionJournal> BeforePublish;
         public Action<SlotTransactionJournal> BeforeCommit;
         public bool AllowProtectedSlotWrite;
+        public SlotTransactionProfile Profile;
+        public string ExpectedBaseLiveSha256;
+        public bool HasExpectedInitialProtectionState;
+        public bool ExpectedInitialIsProtected;
+        public long ExpectedInitialProtectionVersion;
+        public System.Threading.CancellationToken CancellationToken;
+        public Func<string> BeforeCandidateWrite;
+        public Action AfterCommitted;
+        public SlotCandidateValidator ValidateCandidateWithSha;
+        public Func<string> GetExpectedCandidateSha256;
+        public SlotOrphanedStagingReader TryGetOwnedOrphanedStaging;
+        public Func<string, SlotContentStatus> InspectSlot;
+        public bool SkipCopyLiveToCandidate;
+        public bool DeferOnTransientIo;
     }
 
     public sealed class SlotTransactionResult
@@ -456,6 +638,9 @@ namespace ZeroEngine.Persistence
 
     public sealed class SlotRecoveryOptions
     {
+        public SlotTransactionProfile Profile { get; set; }
+        public bool DeferOnTransientIo { get; set; }
+        public Func<string, SlotContentStatus> InspectSlot { get; set; }
         public Func<int, bool> IsSchemaVersionSupported { get; set; }
         public Func<SlotTransactionMarker, SlotTransactionJournal, bool> ValidateCompletedMarker { get; set; }
         public Func<SlotTransactionMarker, bool> ValidateSupersedingMarker { get; set; }
@@ -468,6 +653,7 @@ namespace ZeroEngine.Persistence
         public SlotRecoveryDecision Decision;
         public bool Success;
         public bool IsReadOnly;
+        public bool IsTransient;
         public string Error;
     }
 

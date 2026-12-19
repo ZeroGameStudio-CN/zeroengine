@@ -114,6 +114,7 @@ namespace ZeroEngine.Persistence.Core
         private const uint GenericWrite = 0x40000000;
         private const uint DeleteAccess = 0x00010000;
         private const uint FileShareAll = 7;
+        private const uint CreateNew = 1;
         private const uint OpenExisting = 3;
         private const uint FileAttributeNormal = 0x80;
         private const uint FileAttributeDirectory = 0x00000010;
@@ -714,7 +715,126 @@ namespace ZeroEngine.Persistence.Core
                 SetHandle(new IntPtr(fd));
             }
 
+            internal int RawFd => handle.ToInt32();
+            internal bool IsDarwin => _isDarwin;
+
             protected override bool ReleaseHandle() => ClosePosixDescriptor(handle.ToInt32(), _isDarwin) == 0;
+        }
+
+        internal static VerifiedFileMutationStatus TryReverifyPosixLeaseContent(IDisposable heldLease, string expectedSha256, out Exception transientCause)
+        {
+            transientCause = null;
+            if (IsWindowsPlatform || string.IsNullOrEmpty(expectedSha256) || !(heldLease is PosixFileHandleLease posix) || posix.IsInvalid || posix.IsClosed)
+                return VerifiedFileMutationStatus.Succeeded;
+            int fd = posix.RawFd; bool isDarwin = posix.IsDarwin;
+            if ((isDarwin ? PosixLseekDarwin(fd, 0, 0) : PosixLseekLibc(fd, IntPtr.Zero, 0).ToInt64()) < 0)
+                return ClassifyPosixError(Marshal.GetLastWin32Error(), isDarwin, "lseek reverify", out transientCause);
+            if (!TryHashPosixDescriptor(fd, isDarwin, out string actualSha, out int readErr))
+                return ClassifyPosixError(readErr, isDarwin, "read reverify", out transientCause);
+            if (!VerifiedFileIO.DigestEquals(actualSha, expectedSha256)) return VerifiedFileMutationStatus.Failed;
+            if ((isDarwin ? PosixFsyncDarwin(fd) : PosixFsyncLibc(fd)) != 0)
+                return ClassifyPosixError(Marshal.GetLastWin32Error(), isDarwin, "fsync reverify", out transientCause);
+            return VerifiedFileMutationStatus.Succeeded;
+        }
+
+        private static VerifiedFileMutationStatus ClassifyPosixError(int errno, bool isDarwin, string op, out Exception transientCause)
+        {
+            transientCause = IsTransientPosixError(errno, isDarwin) ? new IOException($"POSIX {op} failed with errno {errno}.") : null;
+            return transientCause != null ? VerifiedFileMutationStatus.TransientUnavailable : VerifiedFileMutationStatus.Failed;
+        }
+
+        internal static void WriteCreateNewStagingFile(
+            string path, ArraySegment<byte> data, out bool alreadyExists, out bool partialLeftOnDisk,
+            out OsFileIdentity createdIdentity, out string partialSha256,
+            Action<Stream, ArraySegment<byte>> writeOverride = null, bool simulateCleanupFailureForTests = false)
+        {
+            alreadyExists = false; partialLeftOnDisk = false; createdIdentity = default; partialSha256 = null;
+            string accessPath = VerifiedFileIO.ToFileAccessPath(path);
+            if (IsWindowsPlatform)
+            {
+                SafeFileHandle handle = CreateFileW(accessPath, GenericRead | GenericWrite | DeleteAccess, 0, IntPtr.Zero,
+                    CreateNew, FileAttributeNormal | FileFlagOpenReparsePoint, IntPtr.Zero);
+                if (handle.IsInvalid)
+                {
+                    int err = Marshal.GetLastWin32Error(); handle.Dispose();
+                    if (err == 80 || err == 183) { alreadyExists = true; return; }
+                    throw CreateWin32IoException("Exclusive CreateNew staging open", path, err);
+                }
+                TryReadNonReparseInfo(handle, "CreateNew staging info", path, out createdIdentity, out _);
+                FileStream stream = null; bool completed = false;
+                try
+                {
+                    stream = new FileStream(handle, FileAccess.ReadWrite, 65536);
+                    if (writeOverride != null) writeOverride(stream, data);
+                    else { if (data.Count > 0) stream.Write(data.Array, data.Offset, data.Count); stream.Flush(); }
+                    stream.Dispose(); stream = null; completed = true;
+                }
+                finally
+                {
+                    if (!completed)
+                    {
+                        bool unlinked = false;
+                        if (!simulateCleanupFailureForTests)
+                        {
+                            try { var disp = new FILE_DISPOSITION_INFO { DeleteFile = 1 }; unlinked = SetFileInformationByHandle(handle, FileDispositionInfoClass, ref disp, (uint)Marshal.SizeOf<FILE_DISPOSITION_INFO>()); }
+                            catch { }
+                        }
+                        if (!unlinked)
+                        {
+                            partialLeftOnDisk = true;
+                            if (stream != null) { try { stream.Flush(); stream.Position = 0; partialSha256 = VerifiedFileIO.ComputeSha256(stream); } catch { } }
+                        }
+                        try { stream?.Dispose(); } catch { }
+                    }
+                    handle.Dispose();
+                }
+                return;
+            }
+
+            FileStream posixStream;
+            try { posixStream = new FileStream(accessPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536); }
+            catch (IOException ex) when ((ex.HResult & 0xFFFF) == 80 || (ex.HResult & 0xFFFF) == 183 || ex.HResult == 17) { alreadyExists = true; return; }
+
+            bool hasId = TryGetFileIdentityNoFollow(path, out createdIdentity, out bool missing, out _) == VerifiedFileMutationStatus.Succeeded && !missing && createdIdentity.IsRegularFile;
+            try
+            {
+                if (writeOverride != null) writeOverride(posixStream, data);
+                else { if (data.Count > 0) posixStream.Write(data.Array, data.Offset, data.Count); posixStream.Flush(); }
+                posixStream.Dispose();
+            }
+            catch
+            {
+                try { posixStream.Flush(); posixStream.Position = 0; partialSha256 = VerifiedFileIO.ComputeSha256(posixStream); } catch { }
+                try { posixStream.Dispose(); } catch { }
+                if (hasId && TryGetFileIdentityNoFollow(path, out OsFileIdentity curId, out bool curMissing, out _) == VerifiedFileMutationStatus.Succeeded && !curMissing && curId.Equals(createdIdentity))
+                {
+                    bool unlinked = false;
+                    if (!simulateCleanupFailureForTests)
+                    {
+                        try { bool isDarwin = IsDarwinPosix(); int rc = isDarwin ? PosixUnlinkDarwin(path) : PosixUnlinkLibc(path); unlinked = rc == 0 || Marshal.GetLastWin32Error() == 2; } catch { }
+                    }
+                    if (!unlinked) partialLeftOnDisk = true;
+                }
+                throw;
+            }
+        }
+
+        internal static VerifiedFileMutationStatus TryDeleteVerifiedStagingFile(string path, string expectedSha256, OsFileIdentity? expectedIdentity)
+        {
+            if (IsWindowsPlatform)
+                return TryAtomicallyDeleteVerifiedFile(path, expectedSha256, true, out _, expectedIdentity);
+            VerifiedFileMutationStatus probe = TryGetFileIdentityNoFollow(path, out OsFileIdentity id, out bool missing, out _);
+            if (missing) return VerifiedFileMutationStatus.Succeeded;
+            if (probe == VerifiedFileMutationStatus.TransientUnavailable) return probe;
+            if (probe != VerifiedFileMutationStatus.Succeeded || !id.IsRegularFile || (expectedIdentity.HasValue && !id.Equals(expectedIdentity.Value)))
+                return VerifiedFileMutationStatus.Failed;
+            if (!VerifiedFileIO.DigestEquals(VerifiedFileIO.ComputeSha256OfFile(path, "<missing>"), expectedSha256))
+                return VerifiedFileMutationStatus.Failed;
+            if (TryGetFileIdentityNoFollow(path, out OsFileIdentity cur, out bool curMissing, out _) != VerifiedFileMutationStatus.Succeeded || curMissing || !cur.Equals(id))
+                return curMissing ? VerifiedFileMutationStatus.Succeeded : VerifiedFileMutationStatus.Failed;
+            bool isDarwin = IsDarwinPosix();
+            int rc = isDarwin ? PosixUnlinkDarwin(path) : PosixUnlinkLibc(path);
+            return (rc == 0 || Marshal.GetLastWin32Error() == 2) ? VerifiedFileMutationStatus.Succeeded : VerifiedFileMutationStatus.TransientUnavailable;
         }
 
         internal static int ClosePosixDescriptor(int fd, bool isDarwin) =>
@@ -800,8 +920,17 @@ namespace ZeroEngine.Persistence.Core
             string path,
             string expectedSha256,
             out IDisposable heldHandle,
+            out Exception transientCause) =>
+            TryAcquireVerifiedDurableHandle(path, expectedSha256, out _, out heldHandle, out transientCause);
+
+        public static VerifiedFileMutationStatus TryAcquireVerifiedDurableHandle(
+            string path,
+            string expectedSha256,
+            out OsFileIdentity verifiedIdentity,
+            out IDisposable heldHandle,
             out Exception transientCause)
         {
+            verifiedIdentity = default;
             heldHandle = null;
             transientCause = null;
             if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(expectedSha256))
@@ -880,6 +1009,7 @@ namespace ZeroEngine.Persistence.Core
                         return VerifiedFileMutationStatus.Failed;
                     }
 
+                    verifiedIdentity = fstatId;
                     heldHandle = new PosixFileHandleLease(fd, isDarwin);
                     fd = -1;
                     return VerifiedFileMutationStatus.Succeeded;
@@ -927,7 +1057,7 @@ namespace ZeroEngine.Persistence.Core
             try
             {
                 VerifiedFileMutationStatus infoStatus = TryReadNonReparseInfo(
-                    handle, "GetFileInformationByHandle", path, out transientCause);
+                    handle, "GetFileInformationByHandle", path, out OsFileIdentity handleIdentity, out transientCause);
                 if (infoStatus != VerifiedFileMutationStatus.Succeeded)
                 {
                     DisposeStreamAndHandle(null, handle);
@@ -954,6 +1084,7 @@ namespace ZeroEngine.Persistence.Core
                     return VerifiedFileMutationStatus.Failed;
                 }
 
+                verifiedIdentity = handleIdentity;
                 heldHandle = new OwnedFileHandleLease(heldStream, handle);
                 return VerifiedFileMutationStatus.Succeeded;
             }
@@ -1131,19 +1262,13 @@ namespace ZeroEngine.Persistence.Core
             out Exception transientCause)
         {
             transientCause = null;
-            if (string.IsNullOrEmpty(path) ||
-                string.IsNullOrEmpty(destinationPath) ||
-                string.IsNullOrEmpty(expectedSha256))
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(destinationPath) || string.IsNullOrEmpty(expectedSha256))
                 return VerifiedFileMutationStatus.Failed;
 
-            string fullSource = Path.GetFullPath(path);
-            string fullDest = Path.GetFullPath(destinationPath);
-            string sourceDir = Path.GetDirectoryName(fullSource);
-            string destDir = Path.GetDirectoryName(fullDest);
-            if (string.IsNullOrEmpty(sourceDir) ||
-                !VerifiedFileIO.PathComparer.Equals(sourceDir, destDir))
+            string fullSource = Path.GetFullPath(path), fullDest = Path.GetFullPath(destinationPath);
+            string sourceDir = Path.GetDirectoryName(fullSource), destDir = Path.GetDirectoryName(fullDest);
+            if (string.IsNullOrEmpty(sourceDir) || !VerifiedFileIO.PathComparer.Equals(sourceDir, destDir))
                 return VerifiedFileMutationStatus.Failed;
-
             try
             {
                 if ((File.GetAttributes(VerifiedFileIO.ToFileAccessPath(sourceDir)) & FileAttributes.ReparsePoint) != 0)
@@ -1154,33 +1279,55 @@ namespace ZeroEngine.Persistence.Core
                 transientCause = ex;
                 return VerifiedFileMutationStatus.TransientUnavailable;
             }
-            catch
-            {
-                return VerifiedFileMutationStatus.Failed;
-            }
+            catch { return VerifiedFileMutationStatus.Failed; }
 
             if (!supportsHandleBoundMutation || !IsWindowsPlatform)
                 return VerifiedFileMutationStatus.Failed;
 
-            SafeFileHandle handle = CreateFileW(
-                VerifiedFileIO.ToFileAccessPath(fullSource),
-                GenericRead | GenericWrite | DeleteAccess,
-                0,
-                IntPtr.Zero,
-                OpenExisting,
-                FileAttributeNormal | FileFlagOpenReparsePoint | FileFlagWriteThrough,
-                IntPtr.Zero);
+            return TryRenameVerifiedHandleWindows(fullSource, fullDest, expectedSha256,
+                allowAlreadyPublishedAtDest: true, out _, out _, out transientCause);
+        }
+
+        internal static VerifiedFileMutationStatus TryPublishVerifiedSourceCreateOnlyWindows(
+            string source,
+            string destination,
+            string expectedSha256,
+            out bool destinationAlreadyExists,
+            out bool sourceMismatch,
+            out Exception transientCause)
+        {
+            destinationAlreadyExists = false; sourceMismatch = false; transientCause = null;
+            if (!IsWindowsPlatform || string.IsNullOrEmpty(source) || string.IsNullOrEmpty(destination) || string.IsNullOrEmpty(expectedSha256))
+                return VerifiedFileMutationStatus.Failed;
+            return TryRenameVerifiedHandleWindows(Path.GetFullPath(source), Path.GetFullPath(destination), expectedSha256,
+                allowAlreadyPublishedAtDest: false, out destinationAlreadyExists, out sourceMismatch, out transientCause);
+        }
+
+        private static VerifiedFileMutationStatus TryRenameVerifiedHandleWindows(
+            string fullSource,
+            string fullDest,
+            string expectedSha256,
+            bool allowAlreadyPublishedAtDest,
+            out bool destinationAlreadyExists,
+            out bool sourceMismatch,
+            out Exception transientCause)
+        {
+            destinationAlreadyExists = false; sourceMismatch = false; transientCause = null;
+            SafeFileHandle handle = CreateFileW(VerifiedFileIO.ToFileAccessPath(fullSource),
+                GenericRead | GenericWrite | DeleteAccess, 0, IntPtr.Zero, OpenExisting,
+                FileAttributeNormal | FileFlagOpenReparsePoint | FileFlagWriteThrough, IntPtr.Zero);
             if (handle.IsInvalid)
             {
                 int err = Marshal.GetLastWin32Error();
                 handle.Dispose();
-                if (err == 2 || err == 3)
+                if (allowAlreadyPublishedAtDest && (err == 2 || err == 3))
                     return TryVerifyAndPersistFileHandleBound(fullDest, expectedSha256, out transientCause);
                 if (IsTransientWin32FileError(err))
                 {
                     transientCause = CreateWin32IoException("Exclusive rename open", fullSource, err);
                     return VerifiedFileMutationStatus.TransientUnavailable;
                 }
+                sourceMismatch = true;
                 return VerifiedFileMutationStatus.Failed;
             }
 
@@ -1188,45 +1335,55 @@ namespace ZeroEngine.Persistence.Core
             {
                 using (handle)
                 {
-                    VerifiedFileMutationStatus infoStatus = TryReadNonReparseInfo(
-                        handle, "GetFileInformationByHandle", fullSource, out transientCause);
+                    VerifiedFileMutationStatus infoStatus = TryReadNonReparseInfo(handle, "GetFileInformationByHandle", fullSource, out transientCause);
                     if (infoStatus != VerifiedFileMutationStatus.Succeeded)
+                    {
+                        if (infoStatus != VerifiedFileMutationStatus.TransientUnavailable) sourceMismatch = true;
                         return infoStatus;
+                    }
 
                     using var sourceStream = new FileStream(handle, FileAccess.ReadWrite);
-                    string actualSha = VerifiedFileIO.ComputeSha256(sourceStream);
-                    if (!VerifiedFileIO.DigestEquals(actualSha, expectedSha256))
+                    if (!VerifiedFileIO.DigestEquals(VerifiedFileIO.ComputeSha256(sourceStream), expectedSha256))
+                    {
+                        sourceMismatch = true;
                         return VerifiedFileMutationStatus.Failed;
+                    }
 
-                    // Use extended-length path for >260 char destinations; FileRenameInfo accepts \\?\ paths on Win10+.
-                    string renameTarget = VerifiedFileIO.ToFileAccessPath(fullDest);
-                    byte[] nameBytes = System.Text.Encoding.Unicode.GetBytes(renameTarget);
-                    int headerSize = (IntPtr.Size * 2) + 4;
-                    int totalSize = headerSize + nameBytes.Length + 2;
+                    if (!FlushFileBuffers(handle))
+                    {
+                        int preFlushErr = Marshal.GetLastWin32Error();
+                        if (IsTransientWin32FileError(preFlushErr))
+                        {
+                            transientCause = CreateWin32IoException("FlushFileBuffers before rename", fullSource, preFlushErr);
+                            return VerifiedFileMutationStatus.TransientUnavailable;
+                        }
+                        return VerifiedFileMutationStatus.Failed;
+                    }
+
+                    string accessDest = VerifiedFileIO.ToFileAccessPath(fullDest);
+                    if (!allowAlreadyPublishedAtDest && (File.Exists(accessDest) || Directory.Exists(accessDest)))
+                    {
+                        destinationAlreadyExists = true;
+                        return VerifiedFileMutationStatus.Failed;
+                    }
+
+                    byte[] nameBytes = System.Text.Encoding.Unicode.GetBytes(accessDest);
+                    int headerSize = (IntPtr.Size * 2) + 4, totalSize = headerSize + nameBytes.Length + 2, renameErr = 0;
                     IntPtr buffer = Marshal.AllocHGlobal(totalSize);
                     bool renamed;
-                    int renameErr = 0;
                     try
                     {
-                        for (int i = 0; i < totalSize; i++)
-                            Marshal.WriteByte(buffer, i, 0);
+                        for (int i = 0; i < totalSize; i++) Marshal.WriteByte(buffer, i, 0);
                         Marshal.WriteInt32(buffer, IntPtr.Size * 2, nameBytes.Length);
                         Marshal.Copy(nameBytes, 0, IntPtr.Add(buffer, headerSize), nameBytes.Length);
-                        renamed = SetFileInformationByHandlePtr(
-                            handle,
-                            FileRenameInfoClass,
-                            buffer,
-                            (uint)totalSize);
-                        if (!renamed)
-                            renameErr = Marshal.GetLastWin32Error();
+                        renamed = SetFileInformationByHandlePtr(handle, FileRenameInfoClass, buffer, (uint)totalSize);
+                        if (!renamed) renameErr = Marshal.GetLastWin32Error();
                     }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(buffer);
-                    }
+                    finally { Marshal.FreeHGlobal(buffer); }
 
                     if (!renamed)
                     {
+                        if (renameErr == 183 || renameErr == 80) { destinationAlreadyExists = true; return VerifiedFileMutationStatus.Failed; }
                         if (IsTransientWin32FileError(renameErr))
                         {
                             transientCause = CreateWin32IoException("FileRenameInfo rename", fullSource, renameErr);
@@ -1235,7 +1392,7 @@ namespace ZeroEngine.Persistence.Core
                         return VerifiedFileMutationStatus.Failed;
                     }
 
-                    if (!FlushFileBuffers(handle))
+                    if (allowAlreadyPublishedAtDest && !FlushFileBuffers(handle))
                     {
                         int flushErr = Marshal.GetLastWin32Error();
                         if (IsTransientWin32FileError(flushErr))
@@ -1254,10 +1411,7 @@ namespace ZeroEngine.Persistence.Core
                 transientCause = ex;
                 return VerifiedFileMutationStatus.TransientUnavailable;
             }
-            catch
-            {
-                return VerifiedFileMutationStatus.Failed;
-            }
+            catch { return VerifiedFileMutationStatus.Failed; }
         }
 
         public static VerifiedFileMutationStatus TryQuarantineAndAtomicallyDeleteVerifiedFile(

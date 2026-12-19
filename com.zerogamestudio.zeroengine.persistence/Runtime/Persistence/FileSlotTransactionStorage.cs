@@ -7,7 +7,7 @@ using ZeroEngine.Persistence.Core;
 
 namespace ZeroEngine.Persistence
 {
-    public sealed class FileSlotTransactionStorage : IExtendedSlotTransactionStorage
+    public sealed class FileSlotTransactionStorage : IExtendedSlotTransactionStorage, ISlotRollbackLeaseProvider, ISlotVerifiedSourcePublisher
     {
         public const string MissingDigest = SlotTransactionPaths.MissingDigest;
 
@@ -54,7 +54,7 @@ namespace ZeroEngine.Persistence
             EnsureParent(candidatePath);
             string accessCandidate = SlotTransactionPaths.ToFileAccessPath(candidatePath);
             if (File.Exists(accessCandidate))
-                File.Delete(accessCandidate);
+                throw new IOException($"Unexpected existing candidate artifact at '{candidatePath}'; preserving for arbitration.");
             if (!string.IsNullOrEmpty(livePath))
             {
                 string accessLive = SlotTransactionPaths.ToFileAccessPath(livePath);
@@ -67,16 +67,12 @@ namespace ZeroEngine.Persistence
         {
             try
             {
-                using (var stream = new FileStream(
-                           SlotTransactionPaths.ToFileAccessPath(path),
-                           FileMode.Open,
-                           FileAccess.ReadWrite,
-                           FileShare.Read,
-                           4096,
-                           FileOptions.WriteThrough))
+                VerifiedFileIO.ExecuteWindowsTransientRetry(() =>
                 {
+                    using var stream = new FileStream(SlotTransactionPaths.ToFileAccessPath(path),
+                        FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
                     stream.Flush(flushToDisk: true);
-                }
+                });
 
                 return new SlotStorageOperationResult(SlotStorageOperationStatus.Supported);
             }
@@ -106,7 +102,19 @@ namespace ZeroEngine.Persistence
             }
         }
 
-        public string CreateVerifiedRollback(string livePath, string rollbackPath)
+        public IDisposable AcquireVerifiedRollback(string path, string sha256)
+        {
+            var status = HandleBoundFileOps.TryAcquireVerifiedDurableHandle(path, sha256,
+                out var held, out var error);
+            if (status == VerifiedFileMutationStatus.Succeeded) return held;
+            held?.Dispose();
+            throw error ?? new InvalidDataException("Published rollback does not match the previous slot.");
+        }
+
+        public string CreateVerifiedRollback(string livePath, string rollbackPath) =>
+            CreateVerifiedRollback(livePath, rollbackPath, replaceExisting: true);
+
+        public string CreateVerifiedRollback(string livePath, string rollbackPath, bool replaceExisting)
         {
             string liveDigest = ComputeSha256(livePath);
             if (SlotTransactionPaths.IsMissingDigest(liveDigest))
@@ -128,7 +136,7 @@ namespace ZeroEngine.Persistence
                 if (!SlotTransactionPaths.DigestEquals(liveDigest, stagingDigest))
                     throw new IOException("Rollback digest does not match the live slot.");
 
-                if (FileExists(rollbackPath))
+                if (replaceExisting && FileExists(rollbackPath))
                 {
                     AtomicReplaceOutcome rbReplace = AtomicFileOps.TryReplaceExisting(
                         staging,
@@ -207,7 +215,17 @@ namespace ZeroEngine.Persistence
             string rollbackPath,
             SlotPublishMode mode,
             string expectedExistingRollbackSha256 = null,
-            string expectedLiveSha256 = null)
+            string expectedLiveSha256 = null) =>
+            PublishCandidate(candidatePath, livePath, rollbackPath, mode, expectedExistingRollbackSha256, expectedLiveSha256, expectedCandidateSha256: null);
+
+        public void PublishCandidate(
+            string candidatePath,
+            string livePath,
+            string rollbackPath,
+            SlotPublishMode mode,
+            string expectedExistingRollbackSha256,
+            string expectedLiveSha256,
+            string expectedCandidateSha256)
         {
             if (!Capabilities.SupportsAtomicReplace)
                 throw new PlatformNotSupportedException(Capabilities.DisabledReason);
@@ -220,11 +238,19 @@ namespace ZeroEngine.Persistence
             switch (mode)
             {
                 case SlotPublishMode.CreateOnly:
-                    AtomicFileOps.CreateOnly(
-                        candidatePath,
-                        livePath,
-                        persistDirectory: true,
-                        forcePosixPolicyForTests: _forcePosixPolicyForTests);
+                    try
+                    {
+                        AtomicFileOps.CreateOnly(
+                            candidatePath,
+                            livePath,
+                            persistDirectory: true,
+                            forcePosixPolicyForTests: _forcePosixPolicyForTests,
+                            expectedSourceSha256: expectedCandidateSha256);
+                    }
+                    catch (InvalidDataException srcEx) when (AtomicFileOps.IsSourceMismatch(srcEx))
+                    {
+                        throw new SlotForeignArtifactException(srcEx.Message, srcEx);
+                    }
                     return;
 
                 case SlotPublishMode.ReplaceExisting:
@@ -235,9 +261,13 @@ namespace ZeroEngine.Persistence
                         persistDirectory: true,
                         forcePosixPolicyForTests: _forcePosixPolicyForTests,
                         expectedDestinationSha256: effectiveExpectedLiveSha,
-                        allowPosixRenameFallback: false);
+                        allowPosixRenameFallback: false,
+                        expectedDestinationIdentity: null,
+                        expectedSourceSha256: expectedCandidateSha256);
                     if (!replaceOutcome.Succeeded)
                     {
+                        if (AtomicFileOps.IsSourceMismatch(replaceOutcome.Cause) || AtomicFileOps.IsExchangeConflict(replaceOutcome.Cause))
+                            throw new SlotForeignArtifactException(replaceOutcome.Cause.Message, replaceOutcome.Cause);
                         if (replaceOutcome.Cause != null)
                             ExceptionDispatchInfo.Capture(replaceOutcome.Cause).Throw();
                         throw new IOException(replaceOutcome.Error ?? "Atomic candidate replace failed.");
@@ -257,9 +287,13 @@ namespace ZeroEngine.Persistence
                         ignoreMetadataErrors: true,
                         persistDirectory: true,
                         forcePosixPolicyForTests: _forcePosixPolicyForTests,
-                        expectedDestinationSha256: effectiveExpectedLiveSha);
+                        expectedDestinationSha256: effectiveExpectedLiveSha,
+                        allowPosixRenameFallback: false,
+                        expectedSourceSha256: expectedCandidateSha256);
                     if (!outcome.Succeeded)
                     {
+                        if (AtomicFileOps.IsSourceMismatch(outcome.Cause) || AtomicFileOps.IsExchangeConflict(outcome.Cause))
+                            throw new SlotForeignArtifactException(outcome.Cause.Message, outcome.Cause);
                         if (outcome.Cause != null)
                             ExceptionDispatchInfo.Capture(outcome.Cause).Throw();
                         throw new IOException(outcome.Error ?? "Atomic candidate publish failed.");
@@ -272,11 +306,11 @@ namespace ZeroEngine.Persistence
         }
 
         public bool RestoreVerifiedRollback(string rollbackPath, string livePath, string expectedSha256) =>
-            RestoreVerifiedRollbackInternal(
+            RestoreVerifiedRollback(
                 rollbackPath,
                 livePath,
                 expectedSha256,
-                expectedLiveSha256: null,
+                expectedLiveSha256: ComputeSha256(livePath),
                 allowMissingLive: true,
                 persistFile: PersistFile);
 
@@ -286,7 +320,7 @@ namespace ZeroEngine.Persistence
             string expectedRollbackSha256,
             string expectedLiveSha256,
             bool allowMissingLive = false) =>
-            RestoreVerifiedRollbackInternal(
+            RestoreVerifiedRollback(
                 rollbackPath,
                 livePath,
                 expectedRollbackSha256,
@@ -299,46 +333,59 @@ namespace ZeroEngine.Persistence
             string livePath,
             string expectedSha256,
             Func<string, SlotStorageOperationResult> persistFile) =>
-            RestoreVerifiedRollbackInternal(
+            RestoreVerifiedRollback(
                 rollbackPath,
                 livePath,
                 expectedSha256,
-                expectedLiveSha256: null,
+                expectedLiveSha256: ComputeSha256(livePath),
                 allowMissingLive: true,
                 persistFile: persistFile);
 
-        private bool RestoreVerifiedRollbackInternal(
+        public bool RestoreVerifiedRollback(
             string rollbackPath,
             string livePath,
             string expectedRollbackSha256,
             string expectedLiveSha256,
             bool allowMissingLive,
-            Func<string, SlotStorageOperationResult> persistFile)
+            Func<string, SlotStorageOperationResult> persistFile) =>
+            TryRestoreVerifiedRollbackDetailed(
+                rollbackPath, livePath, expectedRollbackSha256, expectedLiveSha256, allowMissingLive, persistFile, out _) ==
+            VerifiedFileMutationStatus.Succeeded;
+
+        internal VerifiedFileMutationStatus TryRestoreVerifiedRollbackDetailed(
+            string rollbackPath,
+            string livePath,
+            string expectedRollbackSha256,
+            string expectedLiveSha256,
+            bool allowMissingLive,
+            Func<string, SlotStorageOperationResult> persistFile,
+            out Exception transientCause)
         {
+            transientCause = null;
             if (persistFile == null)
                 throw new ArgumentNullException(nameof(persistFile));
             if (string.IsNullOrEmpty(rollbackPath) ||
                 string.IsNullOrEmpty(livePath) ||
                 string.IsNullOrEmpty(expectedRollbackSha256))
             {
-                return false;
+                return VerifiedFileMutationStatus.Failed;
             }
 
-            if (TryVerifyAndPersistFile(rollbackPath, expectedRollbackSha256, out _) != VerifiedFileMutationStatus.Succeeded)
-                return false;
+            VerifiedFileMutationStatus rbStatus = TryVerifyAndPersistFile(rollbackPath, expectedRollbackSha256, out transientCause);
+            if (rbStatus != VerifiedFileMutationStatus.Succeeded)
+                return rbStatus;
 
             string currentLiveSha;
-            try
+            try { currentLiveSha = ComputeSha256(livePath); }
+            catch (Exception ex) when (VerifiedFileIO.IsTransientStorageIoException(ex))
             {
-                currentLiveSha = ComputeSha256(livePath);
+                transientCause = ex;
+                return VerifiedFileMutationStatus.TransientUnavailable;
             }
-            catch
-            {
-                return false;
-            }
+            catch { return VerifiedFileMutationStatus.Failed; }
 
             if (!IsAllowedRestoreTargetLive(currentLiveSha, expectedLiveSha256, allowMissingLive))
-                return false;
+                return VerifiedFileMutationStatus.Failed;
 
             string restoreCandidate = livePath + ".restore." + Guid.NewGuid().ToString("N");
             try
@@ -350,13 +397,21 @@ namespace ZeroEngine.Persistence
                     overwrite: false);
                 SlotStorageOperationResult persisted = persistFile(restoreCandidate);
                 if (!persisted.Success)
-                    return false;
-                if (TryVerifyAndPersistFile(restoreCandidate, expectedRollbackSha256, out _) != VerifiedFileMutationStatus.Succeeded)
-                    return false;
+                {
+                    if (VerifiedFileIO.IsTransientStorageIoException(persisted.Cause))
+                    {
+                        transientCause = persisted.Cause;
+                        return VerifiedFileMutationStatus.TransientUnavailable;
+                    }
+                    return VerifiedFileMutationStatus.Failed;
+                }
+                VerifiedFileMutationStatus candStatus = TryVerifyAndPersistFile(restoreCandidate, expectedRollbackSha256, out transientCause);
+                if (candStatus != VerifiedFileMutationStatus.Succeeded)
+                    return candStatus;
 
                 string liveBeforeSwapSha = ComputeSha256(livePath);
                 if (!IsAllowedRestoreTargetLive(liveBeforeSwapSha, expectedLiveSha256, allowMissingLive))
-                    return false;
+                    return VerifiedFileMutationStatus.Failed;
 
                 if (!SlotTransactionPaths.IsMissingDigest(liveBeforeSwapSha))
                 {
@@ -370,11 +425,20 @@ namespace ZeroEngine.Persistence
                         ignoreMetadataErrors: true,
                         persistDirectory: true,
                         forcePosixPolicyForTests: _forcePosixPolicyForTests,
-                        expectedDestinationSha256: liveBeforeSwapSha);
+                        expectedDestinationSha256: liveBeforeSwapSha,
+                        allowPosixRenameFallback: false,
+                        expectedSourceSha256: expectedRollbackSha256);
                     if (outcome.DestinationReplaced)
                         restoreCandidate = null;
                     if (!outcome.Succeeded)
-                        return false;
+                    {
+                        if (VerifiedFileIO.IsTransientStorageIoException(outcome.Cause))
+                        {
+                            transientCause = outcome.Cause;
+                            return VerifiedFileMutationStatus.TransientUnavailable;
+                        }
+                        return VerifiedFileMutationStatus.Failed;
+                    }
                 }
                 else
                 {
@@ -382,23 +446,45 @@ namespace ZeroEngine.Persistence
                         restoreCandidate,
                         livePath,
                         persistDirectory: true,
-                        forcePosixPolicyForTests: _forcePosixPolicyForTests);
+                        forcePosixPolicyForTests: _forcePosixPolicyForTests,
+                        expectedSourceSha256: expectedRollbackSha256);
                     if (createOutcome.DestinationCreated)
                         restoreCandidate = null;
                     if (!createOutcome.Succeeded)
-                        return false;
+                    {
+                        if (VerifiedFileIO.IsTransientStorageIoException(createOutcome.Cause))
+                        {
+                            transientCause = createOutcome.Cause;
+                            return VerifiedFileMutationStatus.TransientUnavailable;
+                        }
+                        return VerifiedFileMutationStatus.Failed;
+                    }
                 }
 
                 restoreCandidate = null;
                 persisted = persistFile(livePath);
                 if (!persisted.Success)
-                    return false;
+                {
+                    if (VerifiedFileIO.IsTransientStorageIoException(persisted.Cause))
+                    {
+                        transientCause = persisted.Cause;
+                        return VerifiedFileMutationStatus.TransientUnavailable;
+                    }
+                    return VerifiedFileMutationStatus.Failed;
+                }
 
-                return SlotTransactionPaths.DigestEquals(ComputeSha256(livePath), expectedRollbackSha256);
+                return SlotTransactionPaths.DigestEquals(ComputeSha256(livePath), expectedRollbackSha256)
+                    ? VerifiedFileMutationStatus.Succeeded
+                    : VerifiedFileMutationStatus.Failed;
+            }
+            catch (Exception ex) when (VerifiedFileIO.IsTransientStorageIoException(ex))
+            {
+                transientCause = ex;
+                return VerifiedFileMutationStatus.TransientUnavailable;
             }
             catch
             {
-                return false;
+                return VerifiedFileMutationStatus.Failed;
             }
             finally
             {
@@ -416,12 +502,10 @@ namespace ZeroEngine.Persistence
             bool allowMissingLive)
         {
             if (SlotTransactionPaths.IsMissingDigest(currentLiveSha))
-                return allowMissingLive;
-
-            if (string.IsNullOrEmpty(expectedLiveSha256))
-                return true;
-
-            return SlotTransactionPaths.DigestEquals(currentLiveSha, expectedLiveSha256);
+                return allowMissingLive && (string.IsNullOrEmpty(expectedLiveSha256) ||
+                                            SlotTransactionPaths.IsMissingDigest(expectedLiveSha256));
+            return VerifiedFileIO.IsSha256Hex(expectedLiveSha256) &&
+                   SlotTransactionPaths.DigestEquals(currentLiveSha, expectedLiveSha256);
         }
 
         public VerifiedFileMutationStatus TryVerifyAndPersistFile(
@@ -439,6 +523,18 @@ namespace ZeroEngine.Persistence
                 expectedSha256,
                 Capabilities.SupportsExclusiveHandleBoundDeleteAndRename,
                 out transientCause);
+
+        internal VerifiedFileMutationStatus TryDeleteVerifiedFile(
+            string path,
+            string expectedSha256,
+            OsFileIdentity? expectedIdentity,
+            out Exception transientCause) =>
+            HandleBoundFileOps.TryAtomicallyDeleteVerifiedFile(
+                path,
+                expectedSha256,
+                Capabilities.SupportsExclusiveHandleBoundDeleteAndRename,
+                out transientCause,
+                expectedIdentity);
 
         public VerifiedFileMutationStatus TryRetireVerifiedCandidateBoundedPosix(
             string sourcePath,

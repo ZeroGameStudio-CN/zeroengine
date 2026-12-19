@@ -68,7 +68,39 @@ namespace ZeroEngine.Persistence.Core
     public static class AtomicFileOps
     {
         private const int CopyBufferSize = 65536;
+        private const string SourceMismatchDataKey = "ZeroEngine.Persistence.AtomicSourceMismatch";
+        private const string ExchangeConflictDataKey = "ZeroEngine.Persistence.AtomicExchangeConflict";
         public const string ExchangeConflictInfix = ".exchange-conflict.";
+
+        internal static bool IsSourceMismatch(Exception ex)
+        {
+            for (Exception cur = ex; cur != null; cur = cur.InnerException)
+                if (cur is InvalidDataException && cur.Data.Contains(SourceMismatchDataKey))
+                    return true;
+            return false;
+        }
+
+        internal static bool IsExchangeConflict(Exception ex)
+        {
+            for (Exception cur = ex; cur != null; cur = cur.InnerException)
+                if (cur is InvalidDataException && cur.Data.Contains(ExchangeConflictDataKey))
+                    return true;
+            return false;
+        }
+
+        internal static InvalidDataException CreateSourceMismatchException(string message)
+        {
+            var ex = new InvalidDataException(message);
+            ex.Data[SourceMismatchDataKey] = true;
+            return ex;
+        }
+
+        private static InvalidDataException CreateExchangeConflictException(string message)
+        {
+            var ex = new InvalidDataException(message);
+            ex.Data[ExchangeConflictDataKey] = true;
+            return ex;
+        }
 
         public static AtomicFileCapabilities GetCapabilities(bool? supportsAtomicPublishOverride = null)
         {
@@ -257,11 +289,14 @@ namespace ZeroEngine.Persistence.Core
         /// Separates directory-entry creation, source retirement, and durability barrier
         /// outcomes so callers never misclassify a post-publish barrier failure as uncreated.
         /// </summary>
-        public static AtomicCreateOutcome TryCreateOnly(
-            string source,
-            string destination,
-            bool persistDirectory = true,
-            bool forcePosixPolicyForTests = false)
+        public static AtomicCreateOutcome TryCreateOnly(string source, string destination, bool persistDirectory = true, bool forcePosixPolicyForTests = false) =>
+            TryCreateOnlyCore(source, destination, persistDirectory, forcePosixPolicyForTests, null, null);
+
+        public static AtomicCreateOutcome TryCreateOnly(string source, string destination, bool persistDirectory, bool forcePosixPolicyForTests, string expectedSourceSha256) =>
+            TryCreateOnlyCore(source, destination, persistDirectory, forcePosixPolicyForTests, expectedSourceSha256, null);
+
+        private static AtomicCreateOutcome TryCreateOnlyCore(string source, string destination, bool persistDirectory,
+            bool forcePosixPolicyForTests, string expectedSourceSha256, OsFileIdentity? preHeldSourceIdentity)
         {
             if (string.IsNullOrEmpty(source))
             {
@@ -277,22 +312,43 @@ namespace ZeroEngine.Persistence.Core
             bool destinationCreated = false;
             bool sourceRemoved = false;
             DirectoryBarrierStatus barrierStatus = DirectoryBarrierStatus.Unsupported;
+            IDisposable heldSource = null;
             try
             {
-                RejectDirectoryOrReparsePoint(source, "source");
+                RejectDirectoryOrReparsePoint(source, "source", isSourceWithExpectedDigest: !string.IsNullOrEmpty(expectedSourceSha256) || preHeldSourceIdentity.HasValue);
                 RejectDirectoryOrReparsePoint(destination, "destination");
                 if (HandleBoundFileOps.AreSameCanonicalFile(source, destination))
                 {
-                    var aliasEx = new IOException($"Source and destination refer to the same file: '{destination}'.");
+                    var aliasEx = new InvalidDataException($"Source and destination refer to the same file: '{destination}'.");
                     return new AtomicCreateOutcome(false, false, false, DirectoryBarrierStatus.Unsupported, aliasEx.Message, aliasEx);
                 }
 
                 if (HandleBoundFileOps.IsWindowsPlatform)
                 {
+                    if (!string.IsNullOrEmpty(expectedSourceSha256))
+                    {
+                        VerifiedFileMutationStatus publishStatus = HandleBoundFileOps.TryPublishVerifiedSourceCreateOnlyWindows(
+                            source,
+                            destination,
+                            expectedSourceSha256,
+                            out bool destAlreadyExists,
+                            out bool sourceMismatch,
+                            out Exception winTransient);
+                        if (publishStatus == VerifiedFileMutationStatus.Succeeded)
+                            return new AtomicCreateOutcome(true, true, true, DirectoryBarrierStatus.Unsupported);
+                        if (publishStatus == VerifiedFileMutationStatus.TransientUnavailable)
+                            throw winTransient ?? new IOException($"Transient error during handle-bound CreateOnly for '{destination}'.");
+                        if (destAlreadyExists)
+                            throw CreateAlreadyExistsException(destination);
+                        if (sourceMismatch)
+                            throw CreateSourceMismatchException($"Source '{source}' failed expected SHA-256 verification before CreateOnly.");
+                        throw new IOException($"Handle-bound CreateOnly failed for '{destination}'.");
+                    }
+
                     string accessDest = VerifiedFileIO.ToFileAccessPath(destination);
                     if (File.Exists(accessDest) || Directory.Exists(accessDest))
                     {
-                        var existsEx = new IOException($"CreateOnly destination already exists: '{destination}'.");
+                        IOException existsEx = CreateAlreadyExistsException(destination);
                         return new AtomicCreateOutcome(false, false, false, DirectoryBarrierStatus.Unsupported, existsEx.Message, existsEx);
                     }
 
@@ -302,6 +358,11 @@ namespace ZeroEngine.Persistence.Core
                     return new AtomicCreateOutcome(true, true, true, DirectoryBarrierStatus.Unsupported);
                 }
 
+                OsFileIdentity? effectiveSourceId = preHeldSourceIdentity;
+                if (!effectiveSourceId.HasValue && !string.IsNullOrEmpty(expectedSourceSha256))
+                    heldSource = AcquireVerifiedSourceLease(source, expectedSourceSha256, out effectiveSourceId);
+
+                VerifySourceIdentityAndContentOrThrow(source, effectiveSourceId, heldSource, expectedSourceSha256);
                 PosixCreateOnlyTracked(source, destination, out destinationCreated, out sourceRemoved, out Exception posixError);
                 if (!destinationCreated || posixError != null)
                 {
@@ -352,6 +413,10 @@ namespace ZeroEngine.Persistence.Core
                     error: ex.Message,
                     cause: ex);
             }
+            finally
+            {
+                heldSource?.Dispose();
+            }
         }
 
         /// <summary>
@@ -359,36 +424,35 @@ namespace ZeroEngine.Persistence.Core
         /// <paramref name="destination"/> does not already exist (refusing regular files,
         /// directories, and symlinks/reparse points, including dangling POSIX symlinks).
         /// </summary>
-        public static DirectoryBarrierStatus CreateOnly(
-            string source,
-            string destination,
-            bool persistDirectory = true,
-            bool forcePosixPolicyForTests = false)
+        public static DirectoryBarrierStatus CreateOnly(string source, string destination, bool persistDirectory = true, bool forcePosixPolicyForTests = false) =>
+            CreateOnly(source, destination, persistDirectory, forcePosixPolicyForTests, expectedSourceSha256: null);
+
+        public static DirectoryBarrierStatus CreateOnly(string source, string destination, bool persistDirectory, bool forcePosixPolicyForTests, string expectedSourceSha256)
         {
-            AtomicCreateOutcome outcome = TryCreateOnly(source, destination, persistDirectory, forcePosixPolicyForTests);
+            AtomicCreateOutcome outcome = TryCreateOnly(source, destination, persistDirectory, forcePosixPolicyForTests, expectedSourceSha256);
             if (!outcome.Succeeded)
                 throw outcome.Cause ?? new IOException(outcome.Error ?? $"CreateOnly failed for '{destination}'.");
             return outcome.DirectoryBarrier;
         }
 
-        /// <summary>
-        /// Atomically replaces an EXISTING <paramref name="destination"/> with <paramref name="source"/>
-        /// without rotating a backup. Refuses if destination does not already exist, if source and
-        /// destination refer to the same file/inode, or if destination digest differs from
-        /// <paramref name="expectedDestinationSha256"/>. On POSIX, enforces existing-only via kernel
-        /// RENAME_EXCHANGE/RENAME_SWAP and verifies the swapped-out old object before unlinking it;
-        /// fails closed with PlatformNotSupportedException if exchange is unsupported unless
-        /// <paramref name="allowPosixRenameFallback"/> is explicitly enabled.
-        /// </summary>
-        public static AtomicReplaceOutcome TryReplaceExisting(
-            string source,
-            string destination,
-            bool ignoreMetadataErrors = true,
-            bool persistDirectory = true,
-            bool forcePosixPolicyForTests = false,
-            string expectedDestinationSha256 = null,
-            bool allowPosixRenameFallback = false,
-            OsFileIdentity? expectedDestinationIdentity = null)
+        public static AtomicReplaceOutcome TryReplaceExisting(string source, string destination, bool ignoreMetadataErrors = true,
+            bool persistDirectory = true, bool forcePosixPolicyForTests = false, string expectedDestinationSha256 = null,
+            bool allowPosixRenameFallback = false, OsFileIdentity? expectedDestinationIdentity = null) =>
+            TryReplaceExisting(source, destination, ignoreMetadataErrors, persistDirectory, forcePosixPolicyForTests,
+                expectedDestinationSha256, allowPosixRenameFallback, expectedDestinationIdentity, expectedSourceSha256: null);
+
+        public static AtomicReplaceOutcome TryReplaceExisting(string source, string destination, bool ignoreMetadataErrors,
+            bool persistDirectory, bool forcePosixPolicyForTests, string expectedDestinationSha256,
+            bool allowPosixRenameFallback, OsFileIdentity? expectedDestinationIdentity, string expectedSourceSha256)
+        {
+            IDisposable noPreHeld = null;
+            return TryReplaceExistingCore(source, destination, ignoreMetadataErrors, persistDirectory, forcePosixPolicyForTests,
+                expectedDestinationSha256, allowPosixRenameFallback, expectedDestinationIdentity, expectedSourceSha256, ref noPreHeld, null);
+        }
+
+        private static AtomicReplaceOutcome TryReplaceExistingCore(string source, string destination, bool ignoreMetadataErrors,
+            bool persistDirectory, bool forcePosixPolicyForTests, string expectedDestinationSha256, bool allowPosixRenameFallback,
+            OsFileIdentity? expectedDestinationIdentity, string expectedSourceSha256, ref IDisposable preHeldSourceLease, OsFileIdentity? preHeldSourceIdentity)
         {
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(destination))
             {
@@ -404,13 +468,20 @@ namespace ZeroEngine.Persistence.Core
 
             bool destinationReplaced = false;
             DirectoryBarrierStatus barrierStatus = DirectoryBarrierStatus.Unsupported;
+            IDisposable ownedSourceLease = null;
             try
             {
-                RejectDirectoryOrReparsePoint(source, "source");
+                bool enforceSourceDigest = !string.IsNullOrEmpty(expectedSourceSha256) || preHeldSourceIdentity.HasValue;
+                RejectDirectoryOrReparsePoint(source, "source", isSourceWithExpectedDigest: enforceSourceDigest);
                 RejectDirectoryOrReparsePoint(destination, "destination");
+
+                OsFileIdentity? effectiveSourceId = preHeldSourceIdentity;
+                if (preHeldSourceLease == null && !effectiveSourceId.HasValue && !string.IsNullOrEmpty(expectedSourceSha256))
+                    ownedSourceLease = AcquireVerifiedSourceLease(source, expectedSourceSha256, out effectiveSourceId);
+
                 if (HandleBoundFileOps.AreSameCanonicalFile(source, destination))
                 {
-                    var aliasEx = new IOException($"Refusing ReplaceExisting where source and destination alias: '{destination}'.");
+                    var aliasEx = new InvalidDataException($"Refusing ReplaceExisting where source and destination alias: '{destination}'.");
                     return new AtomicReplaceOutcome(false, false, false, DirectoryBarrierStatus.Unsupported, aliasEx.Message, aliasEx);
                 }
 
@@ -433,14 +504,14 @@ namespace ZeroEngine.Persistence.Core
                 }
                 if (destProbe != VerifiedFileMutationStatus.Succeeded || !destId.IsRegularFile)
                 {
-                    var invalidEx = new IOException($"ReplaceExisting destination is not a regular file: '{destination}'.");
+                    var invalidEx = new InvalidDataException($"ReplaceExisting destination is not a regular file: '{destination}'.");
                     return new AtomicReplaceOutcome(false, false, false, DirectoryBarrierStatus.Unsupported, invalidEx.Message, invalidEx);
                 }
 
                 OsFileIdentity effectiveExpectedDestId = expectedDestinationIdentity ?? destId;
                 if (expectedDestinationIdentity.HasValue && !destId.Equals(expectedDestinationIdentity.Value))
                 {
-                    var idMismatchEx = new IOException(
+                    var idMismatchEx = new InvalidDataException(
                         $"ReplaceExisting destination '{destination}' OS file identity changed before replace.");
                     return new AtomicReplaceOutcome(false, false, false, DirectoryBarrierStatus.Unsupported, idMismatchEx.Message, idMismatchEx);
                 }
@@ -466,7 +537,20 @@ namespace ZeroEngine.Persistence.Core
 
                 if (HandleBoundFileOps.IsWindowsPlatform)
                 {
-                    VerifiedFileIO.ReplaceFileWithWindowsRetry(source, destination, null, ignoreMetadataErrors);
+                    // Release exclusive source handle ONLY on the line directly preceding File.Replace.
+                    ownedSourceLease?.Dispose();
+                    ownedSourceLease = null;
+                    preHeldSourceLease?.Dispose();
+                    preHeldSourceLease = null;
+                    VerifiedFileIO.ReplaceFileWithWindowsRetry(
+                        source,
+                        destination,
+                        null,
+                        ignoreMetadataErrors,
+                        effectiveSourceId,
+                        expectedSourceSha256,
+                        effectiveExpectedDestId,
+                        expectedDestinationSha256);
                     return new AtomicReplaceOutcome(true, false, true, DirectoryBarrierStatus.Unsupported);
                 }
 
@@ -475,6 +559,10 @@ namespace ZeroEngine.Persistence.Core
                 const int eInval = 22;
                 int eNotSup = isDarwin ? 45 : 95;
                 int eNoSys = isDarwin ? 78 : 38;
+
+                // Keep verified source fd open pinning the inode and re-verify BOTH lstat identity and
+                // open-descriptor SHA-256 right before swap (defending against POSIX in-place inode overwrite).
+                VerifySourceIdentityAndContentOrThrow(source, effectiveSourceId, preHeldSourceLease ?? ownedSourceLease, expectedSourceSha256);
 
                 // Prefer kernel-enforced existing-only swap (RENAME_EXCHANGE / RENAME_SWAP),
                 // which fails atomically with ENOENT if destination vanished concurrently.
@@ -537,7 +625,7 @@ namespace ZeroEngine.Persistence.Core
 
                         if (persistDirectory)
                             barrierStatus = PersistDirectoryIfSupported(Path.GetDirectoryName(destination), out _, out _);
-                        var unexpectedEx = new IOException(
+                        var unexpectedEx = CreateExchangeConflictException(
                             swappedMissing
                                 ? $"Swapped-out destination at '{source}' vanished before post-exchange verification; preserving conflict state for arbitration."
                                 : $"Swapped-out destination did not match pre-exchange identity/digest; preserved conflict artifact at '{preservedLocation}'.");
@@ -633,6 +721,7 @@ namespace ZeroEngine.Persistence.Core
                         }
                     }
 
+                    VerifySourceIdentityAndContentOrThrow(source, effectiveSourceId, preHeldSourceLease ?? ownedSourceLease, expectedSourceSha256);
                     PosixAtomicRename(source, destination);
                     destinationReplaced = true;
                 }
@@ -670,6 +759,10 @@ namespace ZeroEngine.Persistence.Core
                     error: ex.Message,
                     cause: ex);
             }
+            finally
+            {
+                ownedSourceLease?.Dispose();
+            }
         }
 
         /// <summary>
@@ -700,17 +793,16 @@ namespace ZeroEngine.Persistence.Core
         /// Separates backup rotation, destination publish, and durability barriers so callers
         /// always receive truthful BackupRotated and DestinationReplaced flags even on barrier failure.
         /// </summary>
-        public static AtomicReplaceOutcome ReplaceWithOptionalBackup(
-            string source,
-            string destination,
-            string backup = null,
-            bool allowReplaceBackup = true,
-            string expectedExistingBackupSha256 = null,
-            bool ignoreMetadataErrors = true,
-            bool persistDirectory = true,
-            bool forcePosixPolicyForTests = false,
-            string expectedDestinationSha256 = null,
-            bool allowPosixRenameFallback = false)
+        public static AtomicReplaceOutcome ReplaceWithOptionalBackup(string source, string destination, string backup = null,
+            bool allowReplaceBackup = true, string expectedExistingBackupSha256 = null, bool ignoreMetadataErrors = true,
+            bool persistDirectory = true, bool forcePosixPolicyForTests = false, string expectedDestinationSha256 = null,
+            bool allowPosixRenameFallback = false) =>
+            ReplaceWithOptionalBackup(source, destination, backup, allowReplaceBackup, expectedExistingBackupSha256,
+                ignoreMetadataErrors, persistDirectory, forcePosixPolicyForTests, expectedDestinationSha256, allowPosixRenameFallback, null);
+
+        public static AtomicReplaceOutcome ReplaceWithOptionalBackup(string source, string destination, string backup,
+            bool allowReplaceBackup, string expectedExistingBackupSha256, bool ignoreMetadataErrors, bool persistDirectory,
+            bool forcePosixPolicyForTests, string expectedDestinationSha256, bool allowPosixRenameFallback, string expectedSourceSha256)
         {
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(destination))
             {
@@ -727,19 +819,21 @@ namespace ZeroEngine.Persistence.Core
             bool destinationReplaced = false;
             DirectoryBarrierStatus dirBarrier = DirectoryBarrierStatus.Unsupported;
             string backupStaging = null;
+            IDisposable heldSource = null, heldDest = null;
             try
             {
-                RejectDirectoryOrReparsePoint(source, "source");
+                RejectDirectoryOrReparsePoint(source, "source", isSourceWithExpectedDigest: !string.IsNullOrEmpty(expectedSourceSha256));
                 RejectDirectoryOrReparsePoint(destination, "destination");
+                heldSource = AcquireVerifiedSourceLease(source, expectedSourceSha256, out OsFileIdentity? sourceId);
                 if (HandleBoundFileOps.AreSameCanonicalFile(source, destination))
-                    throw new IOException($"Source and destination must not alias: '{destination}'.");
+                    throw new InvalidDataException($"Source and destination must not alias: '{destination}'.");
                 if (!string.IsNullOrEmpty(backup))
                 {
                     RejectDirectoryOrReparsePoint(backup, "backup");
                     if (HandleBoundFileOps.AreSameCanonicalFile(backup, destination) ||
                         HandleBoundFileOps.AreSameCanonicalFile(backup, source))
                     {
-                        throw new IOException("Backup path must not alias source or destination.");
+                        throw new InvalidDataException("Backup path must not alias source or destination.");
                     }
                 }
 
@@ -754,7 +848,7 @@ namespace ZeroEngine.Persistence.Core
                 }
                 if (!destNotFound && (destProbe != VerifiedFileMutationStatus.Succeeded || !destIdentity.IsRegularFile))
                 {
-                    throw new IOException($"Destination '{destination}' is not a regular file.");
+                    throw new InvalidDataException($"Destination '{destination}' is not a regular file.");
                 }
 
                 if (destNotFound)
@@ -766,11 +860,28 @@ namespace ZeroEngine.Persistence.Core
                             destination);
                     }
 
-                    AtomicCreateOutcome createOutcome = TryCreateOnly(
-                        source,
-                        destination,
-                        persistDirectory,
-                        forcePosixPolicyForTests);
+                    AtomicCreateOutcome createOutcome;
+                    if (HandleBoundFileOps.IsWindowsPlatform)
+                    {
+                        heldSource?.Dispose();
+                        heldSource = null;
+                        createOutcome = TryCreateOnly(
+                            source,
+                            destination,
+                            persistDirectory,
+                            forcePosixPolicyForTests,
+                            expectedSourceSha256);
+                    }
+                    else
+                    {
+                        createOutcome = TryCreateOnlyCore(
+                            source,
+                            destination,
+                            persistDirectory,
+                            forcePosixPolicyForTests,
+                            expectedSourceSha256: null,
+                            preHeldSourceIdentity: sourceId);
+                    }
                     destinationReplaced = createOutcome.DestinationCreated;
                     dirBarrier = createOutcome.DirectoryBarrier;
                     return new AtomicReplaceOutcome(
@@ -782,22 +893,16 @@ namespace ZeroEngine.Persistence.Core
                         cause: createOutcome.Cause);
                 }
 
+                bool useNativeWindows = HandleBoundFileOps.IsWindowsPlatform && !forcePosixPolicyForTests;
                 if (!string.IsNullOrEmpty(expectedDestinationSha256))
                 {
-                    VerifiedFileMutationStatus verifyDest = HandleBoundFileOps.TryVerifyAndPersistFileHandleBound(
-                        destination,
-                        expectedDestinationSha256,
-                        out Exception destTransient);
+                    VerifiedFileMutationStatus verifyDest = useNativeWindows
+                        ? HandleBoundFileOps.TryAcquireVerifiedDurableHandle(destination, expectedDestinationSha256, out destIdentity, out heldDest, out Exception destTransient)
+                        : HandleBoundFileOps.TryVerifyAndPersistFileHandleBound(destination, expectedDestinationSha256, out destTransient);
                     if (verifyDest == VerifiedFileMutationStatus.TransientUnavailable)
-                    {
-                        throw destTransient ?? new IOException(
-                            $"Transient I/O error verifying destination '{destination}'.");
-                    }
+                        throw destTransient ?? new IOException($"Transient I/O error verifying destination '{destination}'.");
                     if (verifyDest != VerifiedFileMutationStatus.Succeeded)
-                    {
-                        throw new InvalidDataException(
-                            $"Destination '{destination}' failed expected SHA-256 verification before replace.");
-                    }
+                        throw new InvalidDataException($"Destination '{destination}' failed expected SHA-256 verification before replace.");
                 }
 
                 bool hasBackup = !string.IsNullOrEmpty(backup);
@@ -814,7 +919,7 @@ namespace ZeroEngine.Persistence.Core
                     if (!backupNotFound)
                     {
                         if (backupProbe != VerifiedFileMutationStatus.Succeeded || !backupIdentity.IsRegularFile)
-                            throw new IOException($"Backup '{backup}' is not a regular file.");
+                            throw new InvalidDataException($"Backup '{backup}' is not a regular file.");
                         backupExists = true;
                     }
                 }
@@ -822,7 +927,7 @@ namespace ZeroEngine.Persistence.Core
                 if (backupExists)
                 {
                     if (!allowReplaceBackup)
-                        throw new IOException($"Refusing to overwrite existing backup '{backup}'.");
+                        throw new InvalidDataException($"Refusing to overwrite existing backup '{backup}'.");
 
                     if (!string.IsNullOrEmpty(expectedExistingBackupSha256))
                     {
@@ -843,14 +948,14 @@ namespace ZeroEngine.Persistence.Core
                     }
                 }
 
-                bool useNativeWindows = HandleBoundFileOps.IsWindowsPlatform && !forcePosixPolicyForTests;
                 if (useNativeWindows)
                 {
+                    // Release exclusive source + destination handles ONLY immediately before Win32 ReplaceFileW.
+                    heldDest?.Dispose(); heldDest = null;
+                    heldSource?.Dispose(); heldSource = null;
                     VerifiedFileIO.ReplaceFileWithWindowsRetry(
-                        source,
-                        destination,
-                        hasBackup ? backup : null,
-                        ignoreMetadataErrors);
+                        source, destination, hasBackup ? backup : null, ignoreMetadataErrors,
+                        sourceId, expectedSourceSha256, destIdentity, expectedDestinationSha256);
                     return new AtomicReplaceOutcome(
                         succeeded: true,
                         backupRotated: hasBackup,
@@ -882,11 +987,11 @@ namespace ZeroEngine.Persistence.Core
                     if (stagingVerify == VerifiedFileMutationStatus.TransientUnavailable)
                         throw stagingTransient ?? new IOException($"Transient error verifying backup staging '{backupStaging}'.");
                     if (stagingVerify != VerifiedFileMutationStatus.Succeeded)
-                        throw new IOException($"Backup staging verification failed for '{backupStaging}'.");
+                        throw new InvalidDataException($"Backup staging verification failed for '{backupStaging}'.");
 
                     string currentDestSha = VerifiedFileIO.ComputeSha256OfFile(destination);
                     if (!VerifiedFileIO.DigestEquals(currentDestSha, copiedSha))
-                        throw new IOException($"Destination '{destination}' changed while staging backup.");
+                        throw new InvalidDataException($"Destination '{destination}' changed while staging backup.");
 
                     if (backupExists)
                     {
@@ -937,15 +1042,20 @@ namespace ZeroEngine.Persistence.Core
                     }
                 }
 
-                // Re-verify destination still matches the exact authorized/backed-up digest right up to final replace/swap.
-                AtomicReplaceOutcome liveOutcome = TryReplaceExisting(
+                // Re-verify destination still matches the exact authorized/backed-up digest right up to final replace/swap
+                // while keeping heldSource locked (Windows) or pinned (POSIX) without redundant source re-hashing.
+                AtomicReplaceOutcome liveOutcome = TryReplaceExistingCore(
                     source,
                     destination,
                     ignoreMetadataErrors,
                     persistDirectory,
                     forcePosixPolicyForTests,
                     expectedDestinationSha256: effectiveExpectedDestSha,
-                    allowPosixRenameFallback: allowPosixRenameFallback);
+                    allowPosixRenameFallback: allowPosixRenameFallback,
+                    expectedDestinationIdentity: destIdentity,
+                    expectedSourceSha256: expectedSourceSha256,
+                    preHeldSourceLease: ref heldSource,
+                    preHeldSourceIdentity: sourceId);
                 destinationReplaced = liveOutcome.DestinationReplaced;
                 dirBarrier = liveOutcome.DirectoryBarrier;
                 return new AtomicReplaceOutcome(
@@ -968,6 +1078,8 @@ namespace ZeroEngine.Persistence.Core
             }
             finally
             {
+                heldDest?.Dispose();
+                heldSource?.Dispose();
                 if (!string.IsNullOrEmpty(backupStaging))
                 {
                     try
@@ -983,6 +1095,69 @@ namespace ZeroEngine.Persistence.Core
                 }
             }
         }
+
+        private static IDisposable AcquireVerifiedSourceLease(string source, string expectedSourceSha256, out OsFileIdentity? verifiedSourceIdentity)
+        {
+            verifiedSourceIdentity = null;
+            if (string.IsNullOrEmpty(expectedSourceSha256)) return null;
+
+            var verifySrc = HandleBoundFileOps.TryAcquireVerifiedDurableHandle(source, expectedSourceSha256,
+                out OsFileIdentity handleId, out IDisposable lease, out Exception srcTransient);
+            if (verifySrc == VerifiedFileMutationStatus.TransientUnavailable)
+            {
+                lease?.Dispose();
+                throw srcTransient ?? new IOException($"Transient I/O error verifying source '{source}'.");
+            }
+            if (verifySrc != VerifiedFileMutationStatus.Succeeded || lease == null || !handleId.IsValid || !handleId.IsRegularFile)
+            {
+                lease?.Dispose();
+                throw CreateSourceMismatchException($"Source '{source}' failed expected SHA-256 verification before publish.");
+            }
+
+            var pathProbe = HandleBoundFileOps.TryGetFileIdentityNoFollow(source, out OsFileIdentity pathId, out bool pathMissing, out Exception probeTransient);
+            if (pathProbe == VerifiedFileMutationStatus.TransientUnavailable)
+            {
+                lease.Dispose();
+                throw probeTransient ?? new IOException($"Transient I/O error probing source '{source}'.");
+            }
+            if (pathMissing || pathProbe != VerifiedFileMutationStatus.Succeeded || !pathId.Equals(handleId))
+            {
+                lease.Dispose();
+                throw CreateSourceMismatchException($"Source '{source}' identity changed during verification.");
+            }
+
+            verifiedSourceIdentity = handleId;
+            return lease;
+        }
+
+        private static void VerifySourceIdentityAndContentOrThrow(
+            string source, OsFileIdentity? expectedSourceIdentity, IDisposable heldSourceLease, string expectedSourceSha256)
+        {
+            // POSIX order: re-verify full open-descriptor SHA + fsync FIRST, then perform the final
+            // path lstat identity check immediately before the atomic link/exchange/rename syscall so
+            // a directory-entry swap during the full-file hash scan cannot slip through.
+            if (!HandleBoundFileOps.IsWindowsPlatform && !string.IsNullOrEmpty(expectedSourceSha256))
+            {
+                var recheck = heldSourceLease != null
+                    ? HandleBoundFileOps.TryReverifyPosixLeaseContent(heldSourceLease, expectedSourceSha256, out Exception recheckErr)
+                    : HandleBoundFileOps.TryVerifyAndPersistFileHandleBound(source, expectedSourceSha256, out recheckErr);
+                if (recheck == VerifiedFileMutationStatus.TransientUnavailable)
+                    throw recheckErr ?? new IOException($"Transient I/O error re-verifying source '{source}'.");
+                if (recheck != VerifiedFileMutationStatus.Succeeded)
+                    throw CreateSourceMismatchException($"Source '{source}' content changed in-place before atomic publish.");
+            }
+            if (expectedSourceIdentity.HasValue)
+            {
+                var probe = HandleBoundFileOps.TryGetFileIdentityNoFollow(source, out OsFileIdentity curId, out bool missing, out Exception transient);
+                if (probe == VerifiedFileMutationStatus.TransientUnavailable)
+                    throw transient ?? new IOException($"Transient I/O error re-probing source '{source}'.");
+                if (missing || probe != VerifiedFileMutationStatus.Succeeded || !curId.IsRegularFile || !curId.Equals(expectedSourceIdentity.Value))
+                    throw CreateSourceMismatchException($"Source '{source}' identity changed before atomic publish.");
+            }
+        }
+
+        private static IOException CreateAlreadyExistsException(string destination) =>
+            new IOException($"CreateOnly destination already exists: '{destination}'.", unchecked((int)0x800700B7));
 
         private static string CopyAndHashDurable(string sourcePath, string stagingPath)
         {
@@ -1071,7 +1246,7 @@ namespace ZeroEngine.Persistence.Core
             int linkErr = Marshal.GetLastWin32Error();
             if (linkErr == eExist)
             {
-                error = new IOException($"CreateOnly destination already exists: '{destination}'.");
+                error = CreateAlreadyExistsException(destination);
                 return;
             }
 
@@ -1095,7 +1270,7 @@ namespace ZeroEngine.Persistence.Core
 
                 if (nrErr == eExist)
                 {
-                    error = new IOException($"CreateOnly destination already exists: '{destination}'.");
+                    error = CreateAlreadyExistsException(destination);
                     return;
                 }
 
@@ -1114,13 +1289,16 @@ namespace ZeroEngine.Persistence.Core
             error = new IOException($"POSIX link('{source}', '{destination}') failed with errno {linkErr}.");
         }
 
-        private static void RejectDirectoryOrReparsePoint(string path, string role)
+        private static void RejectDirectoryOrReparsePoint(string path, string role, bool isSourceWithExpectedDigest = false)
         {
             if (HandleBoundFileOps.IsDirectoryOrReparsePoint(path, out Exception transientCause))
             {
                 if (transientCause != null)
                     throw transientCause;
-                throw new IOException($"Refusing atomic file operation on directory or reparse point ({role}): '{path}'.");
+                string message = $"Refusing atomic file operation on directory or reparse point ({role}): '{path}'.";
+                if (isSourceWithExpectedDigest)
+                    throw CreateSourceMismatchException(message);
+                throw new InvalidDataException(message);
             }
         }
     }

@@ -34,6 +34,65 @@ namespace ZeroEngine.Persistence.Tests
         }
 
         [Test]
+        public void AfterCommitted_CanReadRetainedRollbackBeforeLeavingSlotGate()
+        {
+            string live = Path.Combine(_temporaryRoot, "post-hook.sav");
+            var coordinator = new SlotTransactionCoordinator(_storage);
+            var request = new SlotTransactionRequest
+            {
+                SlotId = "post-hook", LivePath = live,
+                WriteCandidate = (path, marker) => WriteDocument(path, "v1", marker),
+                ValidateSlot = ValidateDocument
+            };
+            Assert.That(coordinator.Execute(request).Success, Is.True);
+            byte[] expected = File.ReadAllBytes(live);
+            byte[] observed = null;
+            request.WriteCandidate = (path, marker) => WriteDocument(path, "v2", marker);
+            request.AfterCommitted = () =>
+            {
+                var latest = new SlotTransactionJournalStore(live, _storage).Read();
+                observed = File.ReadAllBytes(SlotTransactionPaths.ResolveSibling(live, latest.RollbackFileName));
+            };
+            Assert.That(coordinator.Execute(request).Success, Is.True);
+            CollectionAssert.AreEqual(expected, observed);
+        }
+
+        [Test]
+        public void IndexedLocks_RejectDifferentTargetsAndReleaseNestedOwnership()
+        {
+            var locks = new Core.IndexedSlotLocks(".fixture-");
+            string first = Path.Combine(_temporaryRoot, "first");
+            string other = Path.Combine(_temporaryRoot, "second");
+            File.WriteAllText(first, "base");
+            File.WriteAllText(other, "other");
+            Assert.That(locks.TryAcquireSlotExclusiveLock(1, first, false, out var outer), Is.True);
+            using (outer)
+            {
+                Assert.That(outer.HasCrossProcessExclusiveLock, Is.True);
+                Assert.That(locks.TryAcquireSlotExclusiveLock(1, first, true, out var nested), Is.True);
+                using (nested) Assert.That(nested.HasCrossProcessExclusiveLock, Is.True);
+                Assert.That(locks.TryAcquireSlotExclusiveLock(1, other, true, out var denied), Is.True);
+                using (denied) Assert.That(denied.HasCrossProcessExclusiveLock, Is.False);
+                Assert.That(locks.IsCurrentThreadHoldingCrossProcessLock(1, first), Is.True);
+            }
+            Assert.That(locks.IsCurrentThreadHoldingCrossProcessLock(1, first), Is.False);
+            using (File.Open(Path.Combine(_temporaryRoot, ".fixture-1.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        }
+
+        [Test]
+        public void CreateCandidate_ExistingUnknownArtifactIsPreserved()
+        {
+            string live = Path.Combine(_temporaryRoot, "slot");
+            File.WriteAllText(live, "base");
+            string candidate = live + ".candidate";
+            File.WriteAllText(candidate, "foreign");
+            Assert.Throws<IOException>(() => _storage.CreateCandidateFromLive(live, candidate));
+            Assert.That(File.ReadAllText(candidate), Is.EqualTo("foreign"));
+            Assert.Throws<IOException>(() => _storage.CreateVerifiedRollback(live, candidate, replaceExisting: false));
+            Assert.That(File.ReadAllText(candidate), Is.EqualTo("foreign"));
+        }
+
+        [Test]
         public void Coordinator_InitialAndSubsequentPublishes_VerifyDigestsIncrementSequenceAndPreserveRollback()
         {
             string livePath = Path.Combine(_temporaryRoot, "slot-0.sav");
@@ -203,7 +262,7 @@ namespace ZeroEngine.Persistence.Tests
             var gate = new SlotWriteProtectionGate();
             var recovery = new SlotTransactionRecovery(_storage, gate);
 
-            SlotTransactionRecoveryResult first = recovery.Recover(slotId, livePath, ValidateDocument);
+            SlotTransactionRecoveryResult first = recovery.Recover(slotId, livePath, ValidateDocument, ReadDocumentMarker);
             Assert.That(first.Success, Is.True, first.Error);
             Assert.That(first.Decision.Action, Is.EqualTo(SlotRecoveryAction.AbortCandidateKeepLive));
             Assert.That(store.Read().State, Is.EqualTo(SlotTransactionState.Aborted));
@@ -1196,6 +1255,364 @@ namespace ZeroEngine.Persistence.Tests
             store.Write(journal);
         }
 
+        [Test]
+        public void CoordinatorAndRecovery_C3_ForeignFileAtCandidatePath_IsPreservedAndProtectedReadOnly()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-c3-foreign.sav");
+            var gate = new SlotWriteProtectionGate();
+            var coordinator = new SlotTransactionCoordinator(_storage, gate);
+            Assert.That(coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3",
+                LivePath = livePath,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+
+            string foreignPath = null;
+            byte[] foreignBytes = Encoding.UTF8.GetBytes("foreign-actor-precious-data");
+            SlotTransactionResult res = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3",
+                LivePath = livePath,
+                AfterPrepared = j =>
+                {
+                    foreignPath = SlotTransactionPaths.ResolveSibling(livePath, j.CandidateFileName);
+                    File.WriteAllBytes(foreignPath, foreignBytes);
+                },
+                WriteCandidate = (p, m) => WriteDocument(p, "v2", m),
+                ValidateSlot = ValidateDocument
+            });
+
+            Assert.That(res.Success, Is.False);
+            Assert.That(res.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(File.Exists(foreignPath), Is.True, "Coordinator must never delete a pre-existing foreign file at candidatePath.");
+            CollectionAssert.AreEqual(foreignBytes, File.ReadAllBytes(foreignPath));
+
+            // Restart recovery must ALSO refuse to adopt/delete the foreign file!
+            var recovery = new SlotTransactionRecovery(_storage, new SlotWriteProtectionGate());
+            SlotTransactionRecoveryResult rec = recovery.Recover("slot-c3", livePath, ValidateDocument, ReadDocumentMarker);
+            Assert.That(rec.Success, Is.False);
+            Assert.That(rec.IsReadOnly, Is.True);
+            // C3-R1: Race AFTER FileExists check (external WriteCandidate using FileMode.CreateNew throws ordinary IOException!)
+            // Coordinator must NOT claim ownership or delete the raced foreign file!
+            string raceLive = Path.Combine(_temporaryRoot, "slot-c3-race.sav");
+            var raceGate = new SlotWriteProtectionGate();
+            var raceCoord = new SlotTransactionCoordinator(_storage, raceGate);
+            string racedForeignPath = null;
+            byte[] racedBytes = Encoding.UTF8.GetBytes("raced-foreign-file");
+            SlotTransactionResult raceRes = raceCoord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3-race",
+                LivePath = raceLive,
+                SkipCopyLiveToCandidate = true,
+                WriteCandidate = (p, m) =>
+                {
+                    racedForeignPath = p;
+                    File.WriteAllBytes(p, racedBytes); // simulates another actor racing before CreateNew
+                    using var fs = new FileStream(p, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                },
+                ValidateSlot = ValidateDocument
+            });
+            Assert.That(raceRes.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(File.Exists(racedForeignPath), Is.True, "Raced foreign file colliding with CreateNew must NEVER be deleted.");
+            CollectionAssert.AreEqual(racedBytes, File.ReadAllBytes(racedForeignPath));
+
+            // C4: Candidate replaced during BeforePublish must NOT be promoted to live!
+            string c4Live = Path.Combine(_temporaryRoot, "slot-c4-tamper.sav");
+            var c4Gate = new SlotWriteProtectionGate();
+            var c4Coord = new SlotTransactionCoordinator(_storage, c4Gate);
+            Assert.That(c4Coord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c4",
+                LivePath = c4Live,
+                WriteCandidate = (p, m) => WriteDocument(p, "original-v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+            byte[] originalV1Bytes = File.ReadAllBytes(c4Live);
+            string tamperedCandPath = null;
+            byte[] rogueCandBytes = null;
+            SlotTransactionResult c4Res = c4Coord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c4",
+                LivePath = c4Live,
+                WriteCandidate = (p, m) => WriteDocument(p, "valid-v2", m),
+                ValidateSlot = ValidateDocument,
+                BeforePublish = j =>
+                {
+                    tamperedCandPath = SlotTransactionPaths.ResolveSibling(c4Live, j.CandidateFileName);
+                    WriteDocument(tamperedCandPath, "rogue-unvalidated-B", null);
+                    rogueCandBytes = File.ReadAllBytes(tamperedCandPath);
+                }
+            });
+            Assert.That(c4Res.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            CollectionAssert.AreEqual(originalV1Bytes, File.ReadAllBytes(c4Live), "Live must remain original v1; rogue candidate B must NEVER be promoted.");
+            CollectionAssert.AreEqual(rogueCandBytes, File.ReadAllBytes(tamperedCandPath), "Rogue candidate B must be preserved for arbitration.");
+        }
+
+        [Test]
+        public void Coordinator_I3_ExternalLiveChangeDuringBeforePublishWithDeferOnTransientIo_ProtectsReadOnly()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-i3-conflict.sav");
+            var gate = new SlotWriteProtectionGate();
+            var coordinator = new SlotTransactionCoordinator(_storage, gate);
+            Assert.That(coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i3",
+                LivePath = livePath,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+
+            byte[] externalBytes = null;
+            SlotTransactionResult res = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i3",
+                LivePath = livePath,
+                DeferOnTransientIo = true,
+                WriteCandidate = (p, m) => WriteDocument(p, "v2", m),
+                ValidateSlot = ValidateDocument,
+                BeforePublish = _ =>
+                {
+                    WriteDocument(livePath, "external-v99", null);
+                    externalBytes = File.ReadAllBytes(livePath);
+                }
+            });
+
+            Assert.That(res.Success, Is.False);
+            Assert.That(res.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly), "Stale writer conflict after Publishing must NOT be misclassified as transient Deferred.");
+            CollectionAssert.AreEqual(externalBytes, File.ReadAllBytes(livePath));
+        }
+
+        [Test]
+        public void Recovery_I2_DefaultFinalizePublishedLive_VerifiesRollbackBeforeCleaned()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-i2-rb.sav");
+            var coordinator = new SlotTransactionCoordinator(_storage);
+            Assert.That(coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i2",
+                LivePath = livePath,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+
+            byte[] snapLive = null, snapJournal = null;
+            string rbName = null;
+            Assert.That(coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i2",
+                LivePath = livePath,
+                WriteCandidate = (p, m) => WriteDocument(p, "v2", m),
+                ValidateSlot = ValidateDocument,
+                BeforeCommit = j =>
+                {
+                    rbName = j.RollbackFileName;
+                    snapLive = File.ReadAllBytes(livePath);
+                    snapJournal = File.ReadAllBytes(SlotTransactionPaths.Journal(livePath));
+                }
+            }).Success, Is.True);
+
+            // Crash state: keep exact filename slot-i2-rb.sav so journal role validation passes and genuinely hits FinalizePublishedLive!
+            string crashDir = Path.Combine(_temporaryRoot, "i2-crash");
+            Directory.CreateDirectory(crashDir);
+            string crashLive = Path.Combine(crashDir, "slot-i2-rb.sav");
+            File.WriteAllBytes(crashLive, snapLive);
+            File.WriteAllBytes(SlotTransactionPaths.Journal(crashLive), snapJournal);
+
+            var recovery = new SlotTransactionRecovery(_storage, new SlotWriteProtectionGate());
+            SlotTransactionRecoveryResult res = recovery.Recover("slot-i2", crashLive, ValidateDocument);
+            Assert.That(res.Success, Is.False, "Default FinalizePublishedLive must verify rollback before advancing to Cleaned.");
+            Assert.That(res.Decision.Action, Is.EqualTo(SlotRecoveryAction.FinalizePublishedLive));
+            Assert.That(res.IsReadOnly, Is.True);
+            Assert.That(new SlotTransactionJournalStore(crashLive, _storage).Read().State, Is.EqualTo(SlotTransactionState.Publishing));
+        }
+
+        [Test]
+        public void Recovery_I3_TransientValidationErrorAfterRetryPublish_DefersInsteadOfLockingReadOnly()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-i3-retry.sav");
+            WriteDocument(livePath, "v1", null);
+            string baseSha = _storage.ComputeSha256(livePath);
+            string txId = "i3retry01";
+            string candPath = SlotTransactionPaths.Candidate(livePath, txId);
+            WriteDocument(candPath, "v2", null);
+            string candSha = _storage.ComputeSha256(candPath);
+
+            var store = new SlotTransactionJournalStore(livePath, _storage);
+            var j = new SlotTransactionJournal
+            {
+                SlotId = "slot-i3-r", TransactionId = txId, SlotTransactionSequence = 1, State = SlotTransactionState.Prepared,
+                BaseLiveSha256 = baseSha, TargetSaveSchemaVersion = 1, LastDurableStep = "Prepared",
+                CandidateFileName = Path.GetFileName(candPath), RollbackFileName = Path.GetFileName(SlotTransactionPaths.Rollback(livePath, txId))
+            };
+            store.Write(j);
+            j.CandidateSha256 = candSha; j.State = SlotTransactionState.CandidateWritten; store.Write(j);
+            j.State = SlotTransactionState.CandidateValidated; store.Write(j);
+            j.RollbackSha256 = baseSha; j.State = SlotTransactionState.Publishing; store.Write(j);
+
+            int liveValidateCalls = 0;
+            var gate = new SlotWriteProtectionGate();
+            var recovery = new SlotTransactionRecovery(_storage, gate, new SlotRecoveryOptions { DeferOnTransientIo = true });
+            SlotTransactionRecoveryResult res = recovery.Recover("slot-i3-r", livePath, path =>
+            {
+                if (SlotTransactionPaths.PathComparer.Equals(path, livePath) && ++liveValidateCalls == 2)
+                    throw new IOException("Transient AV scan lock after publish");
+                return ValidateDocument(path);
+            });
+
+            Assert.That(res.Success, Is.False);
+            Assert.That(res.IsTransient, Is.True);
+            Assert.That(res.IsReadOnly, Is.False);
+            Assert.That(gate.IsWriteAllowed("slot-i3-r"), Is.True);
+        }
+
+        [Test]
+        public void Coordinator_I7I8M1_ProfileUnexpectedArtifactCleanupFailureAfterCommittedAndCancelDuringPublish()
+        {
+            string livePath = Path.Combine(_temporaryRoot, "slot-profile.sav");
+            var gate = new SlotWriteProtectionGate();
+            var coordinator = new SlotTransactionCoordinator(_storage, gate);
+            var profile = new TestProfile(livePath, _storage);
+
+            // I8: CleanupArtifacts throws after durable Committed write -> AfterCommitted still fires once & protection clears!
+            gate.Protect("slot-prof", SlotWriteBlockReason.ReadOnlyIntegrityFailure, "authorized recovery");
+            int afterCommittedCount = 0;
+            profile.ThrowOnCleanup = true;
+            SlotTransactionResult res = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-prof",
+                LivePath = livePath,
+                AllowProtectedSlotWrite = true,
+                Profile = profile,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument,
+                AfterCommitted = () => afterCommittedCount++
+            });
+            Assert.That(res.Success, Is.True, res.Error);
+            Assert.That(afterCommittedCount, Is.EqualTo(1), "AfterCommitted must still execute once when CleanupArtifacts throws after durable commit.");
+            Assert.That(gate.IsWriteAllowed("slot-prof"), Is.True, "Authorized protection must clear on durable commit.");
+
+            // Advance to Cleaned via a normal commit, then test I7: Profile Commit rejects unexpected artifact before Prepared!
+            profile.ThrowOnCleanup = false;
+            var recoveryForClean = new SlotTransactionRecovery(_storage, gate, new SlotRecoveryOptions { Profile = profile });
+            Assert.That(recoveryForClean.Recover("slot-prof", livePath, ValidateDocument).Success, Is.True);
+            Assert.That(profile.Read().State, Is.EqualTo(SlotTransactionState.Cleaned));
+
+            profile.ForceUnexpectedArtifacts = true;
+            string prevTxId = profile.Read().TransactionId;
+            SlotTransactionResult rejected = coordinator.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-prof",
+                LivePath = livePath,
+                Profile = profile,
+                WriteCandidate = (p, m) => WriteDocument(p, "v2", m),
+                ValidateSlot = ValidateDocument
+            });
+            Assert.That(rejected.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(profile.Read().TransactionId, Is.EqualTo(prevTxId), "Previous journal must not be overwritten.");
+
+            // M1: Cancellation occurring inside TryExecutePublishTransition returns Deferred (never ReadOnly).
+            string cancelLive = Path.Combine(_temporaryRoot, "slot-cancel.sav");
+            using var cts = new System.Threading.CancellationTokenSource();
+            var cancelGate = new CancelDuringPublishGate(new SlotWriteProtectionGate(), cts);
+            var cancelCoord = new SlotTransactionCoordinator(_storage, cancelGate);
+            SlotTransactionResult cancelled = cancelCoord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-cancel",
+                LivePath = cancelLive,
+                CancellationToken = cts.Token,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            });
+            Assert.That(cancelled.Status, Is.EqualTo(SlotTransactionStatus.Deferred));
+            Assert.That(cancelGate.IsWriteAllowed("slot-cancel"), Is.True);
+
+            // I11: OperationCanceledException thrown AFTER durable Committed (in Profile.CleanupArtifacts) still runs AfterCommitted & returns Committed!
+            string postCancelLive = Path.Combine(_temporaryRoot, "slot-i11-postcancel.sav");
+            var i11Gate = new SlotWriteProtectionGate();
+            i11Gate.Protect("slot-i11", SlotWriteBlockReason.ReadOnlyIntegrityFailure, "authorized");
+            var i11Profile = new TestProfile(postCancelLive, _storage) { ThrowCancelOnCleanup = true };
+            int i11AfterCount = 0;
+            SlotTransactionResult i11Res = new SlotTransactionCoordinator(_storage, i11Gate).Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i11",
+                LivePath = postCancelLive,
+                AllowProtectedSlotWrite = true,
+                Profile = i11Profile,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument,
+                AfterCommitted = () => i11AfterCount++
+            });
+            Assert.That(i11Res.Status, Is.EqualTo(SlotTransactionStatus.Committed));
+            Assert.That(i11AfterCount, Is.EqualTo(1));
+            Assert.That(i11Gate.IsWriteAllowed("slot-i11"), Is.True);
+
+            // I11: OperationCanceledException thrown in BeforeCommit (after replaceAttempted) must NOT mark Publishing -> Aborted!
+            string beforeCommitCancelLive = Path.Combine(_temporaryRoot, "slot-i11-bc.sav");
+            var bcCoord = new SlotTransactionCoordinator(_storage, new SlotWriteProtectionGate());
+            Assert.That(bcCoord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i11-bc",
+                LivePath = beforeCommitCancelLive,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+            SlotTransactionResult bcRes = bcCoord.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-i11-bc",
+                LivePath = beforeCommitCancelLive,
+                WriteCandidate = (p, m) => WriteDocument(p, "v2", m),
+                ValidateSlot = ValidateDocument,
+                BeforeCommit = _ => throw new OperationCanceledException("Cancelled after live replacement")
+            });
+            Assert.That(bcRes.Success, Is.False);
+            Assert.That(new SlotTransactionJournalStore(beforeCommitCancelLive, _storage).Read().State, Is.EqualTo(SlotTransactionState.RolledBack));
+            Assert.That(ReadDocument(beforeCommitCancelLive).Payload, Is.EqualTo("v1"));
+        }
+
+        private sealed class CancelDuringPublishGate : ISlotVersionedWriteProtection
+        {
+            private readonly SlotWriteProtectionGate _inner;
+            private readonly System.Threading.CancellationTokenSource _cts;
+            public CancelDuringPublishGate(SlotWriteProtectionGate inner, System.Threading.CancellationTokenSource cts) { _inner = inner; _cts = cts; }
+            public void Protect(string slotId, SlotWriteBlockReason reason, string details) => _inner.Protect(slotId, reason, details);
+            public bool IsWriteAllowed(string slotId) => _inner.IsWriteAllowed(slotId);
+            public bool TryGetProtection(string slotId, out SlotWriteProtection protection) => _inner.TryGetProtection(slotId, out protection);
+            public void Clear(string slotId) => _inner.Clear(slotId);
+            public bool TryGetProtectionWithVersion(string slotId, out SlotWriteProtection protection, out long version) => _inner.TryGetProtectionWithVersion(slotId, out protection, out version);
+            public bool ClearIfVersionMatches(string slotId, long expectedVersion) => _inner.ClearIfVersionMatches(slotId, expectedVersion);
+            public void SynchronizeCancellationWithPublish(string slotId) => _inner.SynchronizeCancellationWithPublish(slotId);
+            public bool TryExecutePublishTransition(string slotId, Func<bool, SlotWriteProtection, long, bool> authorizeUnderLock, Action enterPublishing)
+            {
+                _cts.Cancel();
+                return _inner.TryExecutePublishTransition(slotId, authorizeUnderLock, enterPublishing);
+            }
+        }
+
+        private sealed class TestProfile : SlotTransactionProfile
+        {
+            private readonly SlotTransactionJournalStore _inner;
+            public bool ThrowOnCleanup;
+            public bool ThrowCancelOnCleanup;
+            public bool ForceUnexpectedArtifacts;
+            public TestProfile(string livePath, ISlotTransactionStorage storage) => _inner = new SlotTransactionJournalStore(livePath, storage);
+            public override string JournalPath => _inner.JournalPath;
+            public override SlotTransactionJournal Read() => _inner.Read();
+            public override void Write(SlotTransactionJournal journal) => _inner.Write(journal);
+            public override void CleanupOrphanedTemps(SlotTransactionJournal j) => _inner.CleanupOrphanedTemps(j);
+            public override bool HasUnexpectedArtifacts(IReadOnlyList<string> artifacts, string cand, string rb) => ForceUnexpectedArtifacts;
+            public override SlotTransactionResult PlanArtifacts(string txId, string baseSha, string rbPath, bool bounded, out string expectedRotated)
+            { expectedRotated = null; return null; }
+            public override bool CleanupArtifacts(SlotTransactionJournal journal, string cand, string rb)
+            {
+                if (ThrowCancelOnCleanup) throw new OperationCanceledException("Simulated post-commit cancel");
+                if (ThrowOnCleanup) throw new InvalidOperationException("Simulated cleanup throw");
+                return true;
+            }
+            public override void ArchiveCompletedEvidence(IReadOnlyList<string> artifacts, string liveSha) { }
+        }
+
         private static void WriteDocument(string path, string payload, SlotTransactionMarker marker)
         {
             string directory = Path.GetDirectoryName(path);
@@ -1215,6 +1632,8 @@ namespace ZeroEngine.Persistence.Tests
             SampleSlotDocument doc = ReadDocument(path);
             return doc != null && doc.Version > 0 && !string.IsNullOrEmpty(doc.Payload);
         }
+
+        private static SlotTransactionMarker ReadDocumentMarker(string path) => ReadDocument(path)?.Marker;
 
         private static SampleSlotDocument ReadDocument(string path)
         {
@@ -1351,6 +1770,51 @@ namespace ZeroEngine.Persistence.Tests
             Assert.That(result.Status, Is.EqualTo(SlotTransactionStatus.Committed));
             Assert.That(result.Journal.State, Is.EqualTo(SlotTransactionState.Committed));
             Assert.That(File.Exists(foreignArtifact), Is.True, "Unowned foreign artifact must never be blind-deleted.");
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void Restore_LiveReplacedDuringStaging_RefusesNewTarget(bool absent, bool posix)
+        {
+            var storage = new FileSlotTransactionStorage(true, true, posix);
+            string live = Path.Combine(_temporaryRoot, "live.sav");
+            string rollback = live + ".rollback";
+            File.WriteAllText(rollback, "rollback");
+            if (!absent) File.WriteAllText(live, "faulty");
+            string observed = storage.ComputeSha256(live);
+            string baseSha = storage.ComputeSha256(rollback);
+            bool injected = false;
+            bool restored = storage.RestoreVerifiedRollback(rollback, live, baseSha, observed, absent, path =>
+            {
+                var persisted = storage.PersistFile(path);
+                if (!injected)
+                {
+                    injected = true;
+                    File.WriteAllText(live, "newer");
+                }
+                return persisted;
+            });
+            Assert.That(injected, Is.True);
+            Assert.That(restored, Is.False);
+            Assert.That(File.ReadAllText(live), Is.EqualTo("newer"));
+            Assert.That(File.ReadAllText(rollback), Is.EqualTo("rollback"));
+            Assert.That(Directory.GetFiles(_temporaryRoot, "*.restore.*"), Is.Empty);
+        }
+
+        [Test]
+        public void Restore_MissingExpectationNeverAdoptsExistingLive()
+        {
+            string live = Path.Combine(_temporaryRoot, "newer.sav");
+            string rollback = live + ".rollback";
+            File.WriteAllText(rollback, "rollback");
+            string baseSha = _storage.ComputeSha256(rollback);
+            string missing = _storage.ComputeSha256(live);
+            File.WriteAllText(live, "created later");
+            Assert.That(_storage.RestoreVerifiedRollback(rollback, live, baseSha, missing, true), Is.False);
+            Assert.That(_storage.RestoreVerifiedRollback(rollback, live, baseSha, null, true), Is.False);
+            Assert.That(File.ReadAllText(live), Is.EqualTo("created later"));
         }
 
         [Test]
@@ -2648,6 +3112,379 @@ namespace ZeroEngine.Persistence.Tests
             Assert.That(File.Exists(conflictsBeforeRecover[0]), Is.True,
                 "Relocated delegated exchange conflict must survive restart recovery cleanup.");
             Assert.That(File.ReadAllText(conflictsBeforeRecover[0]), Is.EqualTo("{\"v\":\"third-party-swapped\"}"));
+        }
+
+        [Test]
+        public void Coordinator_C3R1_CopyPathCandidateReplacedOrOverwrittenBeforeWriteThrows_ProtectsReadOnlyAndPreservesForeignFile()
+        {
+            // Case A: Copy path succeeds, external writer replaces candidate with a new file (different identity), WriteCandidate throws IOException.
+            string liveA = Path.Combine(_temporaryRoot, "slot-c3r1-copy-replace.sav");
+            var coordA = new SlotTransactionCoordinator(_storage, new SlotWriteProtectionGate());
+            Assert.That(coordA.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3r1-a",
+                LivePath = liveA,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+
+            string replacedPath = null;
+            byte[] foreignBytes = Encoding.UTF8.GetBytes("foreign-replaced-file-identity");
+            SlotTransactionResult resA = coordA.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3r1-a",
+                LivePath = liveA,
+                WriteCandidate = (p, m) =>
+                {
+                    replacedPath = p;
+                    string tempForeign = p + ".ext";
+                    File.WriteAllBytes(tempForeign, foreignBytes);
+                    File.Delete(p);
+                    File.Move(tempForeign, p);
+                    throw new IOException("Simulated failure after external candidate replacement");
+                },
+                ValidateSlot = ValidateDocument
+            });
+            Assert.That(resA.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(File.Exists(replacedPath), Is.True, "Foreign file replacing copied candidate must NOT be adopted or deleted.");
+            CollectionAssert.AreEqual(foreignBytes, File.ReadAllBytes(replacedPath));
+            Assert.That(new SlotTransactionJournalStore(liveA, _storage).Read().State, Is.EqualTo(SlotTransactionState.Prepared));
+
+            // Case B: Copy path succeeds, external writer overwrites candidate in-place (same identity, different bytes), WriteCandidate throws IOException.
+            string liveB = Path.Combine(_temporaryRoot, "slot-c3r1-copy-inplace.sav");
+            var coordB = new SlotTransactionCoordinator(_storage, new SlotWriteProtectionGate());
+            Assert.That(coordB.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3r1-b",
+                LivePath = liveB,
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+
+            string overwrittenPath = null;
+            byte[] inPlaceForeign = Encoding.UTF8.GetBytes("foreign-inplace-overwrite");
+            SlotTransactionResult resB = coordB.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3r1-b",
+                LivePath = liveB,
+                WriteCandidate = (p, m) =>
+                {
+                    overwrittenPath = p;
+                    using (var fs = new FileStream(p, FileMode.Truncate, FileAccess.Write, FileShare.None))
+                        fs.Write(inPlaceForeign, 0, inPlaceForeign.Length);
+                    throw new IOException("Simulated failure after external in-place overwrite");
+                },
+                ValidateSlot = ValidateDocument
+            });
+            Assert.That(resB.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(File.Exists(overwrittenPath), Is.True, "In-place overwritten candidate must NOT be adopted or deleted.");
+            CollectionAssert.AreEqual(inPlaceForeign, File.ReadAllBytes(overwrittenPath));
+            Assert.That(new SlotTransactionJournalStore(liveB, _storage).Read().State, Is.EqualTo(SlotTransactionState.Prepared));
+
+            // Case C (I20): Profile path must NOT bypass candidate ownership / in-place overwrite check on abort!
+            string liveC = Path.Combine(_temporaryRoot, "slot-c3r1-copy-profile.sav");
+            var coordC = new SlotTransactionCoordinator(_storage, new SlotWriteProtectionGate());
+            Assert.That(coordC.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3r1-c",
+                LivePath = liveC,
+                Profile = new TestProfile(liveC, _storage),
+                WriteCandidate = (p, m) => WriteDocument(p, "v1", m),
+                ValidateSlot = ValidateDocument
+            }).Success, Is.True);
+
+            string profileOverwrittenPath = null;
+            byte[] profileForeign = Encoding.UTF8.GetBytes("profile-foreign-inplace-overwrite");
+            SlotTransactionResult resC = coordC.Execute(new SlotTransactionRequest
+            {
+                SlotId = "slot-c3r1-c",
+                LivePath = liveC,
+                Profile = new TestProfile(liveC, _storage),
+                WriteCandidate = (p, m) =>
+                {
+                    profileOverwrittenPath = p;
+                    using (var fs = new FileStream(p, FileMode.Truncate, FileAccess.Write, FileShare.None))
+                        fs.Write(profileForeign, 0, profileForeign.Length);
+                    throw new IOException("Simulated profile failure after external overwrite");
+                },
+                ValidateSlot = ValidateDocument
+            });
+            Assert.That(resC.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly));
+            Assert.That(File.Exists(profileOverwrittenPath), Is.True, "Profile abort must NOT adopt/delete foreign candidate.");
+            CollectionAssert.AreEqual(profileForeign, File.ReadAllBytes(profileOverwrittenPath));
+            Assert.That(new SlotTransactionJournalStore(liveC, _storage).Read().State, Is.EqualTo(SlotTransactionState.Prepared));
+        }
+
+        [Test]
+        public void Recovery_C4_I14_I19_RetryPublishRejectsTamperedCandidate_TransientRollbackDefers_UnspecifiedNeverRollsBack()
+        {
+            // 1. C4: End-to-end Recovery RetryCandidatePublish must bind expectedCandidateSha256 so a candidate swap
+            // occurring AFTER L323 (during rollback verification inside RetryCandidatePublish) is rejected BEFORE live changes!
+            string c4Live = Path.Combine(_temporaryRoot, "slot-rec-c4.sav");
+            WriteDocument(c4Live, "v1-safe", null);
+            string baseSha = _storage.ComputeSha256(c4Live);
+            byte[] origV1 = File.ReadAllBytes(c4Live);
+            string txId = "recc4tx01";
+            string candPath = SlotTransactionPaths.Candidate(c4Live, txId);
+            string rbPath = SlotTransactionPaths.Rollback(c4Live, SlotTransactionPaths.PosixRollbackSlotToken(2));
+            WriteDocument(candPath, "v2-good", new SlotTransactionMarker { SlotId = "slot-rec-c4", TransactionId = txId, SlotTransactionSequence = 2, BaseLiveSha256 = baseSha, SaveSchemaVersion = 1 });
+            File.Copy(c4Live, rbPath, overwrite: false); // pre-rotated rollback so RetryCandidatePublish runs TryVerifyAndPersistFile(rbPath) after L323
+            string goodCandSha = _storage.ComputeSha256(candPath);
+            WritePublishingCrashJournal(c4Live, "slot-rec-c4", txId, 2, baseSha, goodCandSha, Path.GetFileName(candPath), Path.GetFileName(rbPath));
+            byte[] rogueBytes = Encoding.UTF8.GetBytes("rogue-late-candidate-after-l323");
+            var lateTamperStorage = new InterceptRollbackVerifyStorage(_storage, rbPath, onVerifyRollback: () =>
+            {
+                File.WriteAllBytes(candPath, rogueBytes);
+                return null; // delegate normal rollback verification so RetryCandidatePublish reaches PublishCandidate!
+            });
+            var c4Gate = new SlotWriteProtectionGate();
+            SlotTransactionRecoveryResult c4Rec = new SlotTransactionRecovery(lateTamperStorage, c4Gate).Recover("slot-rec-c4", c4Live, ValidateDocument);
+            Assert.That(c4Rec.Success, Is.False);
+            Assert.That(c4Rec.IsReadOnly, Is.True);
+            CollectionAssert.AreEqual(origV1, File.ReadAllBytes(c4Live), "Live must remain untouched when candidate is replaced mid-RetryCandidatePublish.");
+            CollectionAssert.AreEqual(rogueBytes, File.ReadAllBytes(candPath), "Rogue candidate must be preserved for arbitration.");
+
+            // 2. I14: Transient rollback lock during RetryCandidatePublish must defer (IsTransient=true, IsReadOnly=false) instead of locking ReadOnly.
+            string i14Live = Path.Combine(_temporaryRoot, "slot-rec-i14.sav");
+            WriteDocument(i14Live, "v1-i14", null);
+            string i14BaseSha = _storage.ComputeSha256(i14Live);
+            string i14Tx = "reci14tx01";
+            string i14Cand = SlotTransactionPaths.Candidate(i14Live, i14Tx);
+            string i14Rb = SlotTransactionPaths.Rollback(i14Live, SlotTransactionPaths.PosixRollbackSlotToken(2));
+            WriteDocument(i14Cand, "v2-i14", new SlotTransactionMarker { SlotId = "slot-rec-i14", TransactionId = i14Tx, SlotTransactionSequence = 2, BaseLiveSha256 = i14BaseSha, SaveSchemaVersion = 1 });
+            File.Copy(i14Live, i14Rb, overwrite: false); // already rotated rollback matching baseSha
+            string i14CandSha = _storage.ComputeSha256(i14Cand);
+            WritePublishingCrashJournal(i14Live, "slot-rec-i14", i14Tx, 2, i14BaseSha, i14CandSha, Path.GetFileName(i14Cand), Path.GetFileName(i14Rb));
+            var transientRbStorage = new InterceptRollbackVerifyStorage(_storage, i14Rb, onVerifyRollback: () =>
+                new IOException("Simulated sharing violation on rotated rollback", unchecked((int)0x80070020)));
+            var i14Gate = new SlotWriteProtectionGate();
+            var i14Recovery = new SlotTransactionRecovery(transientRbStorage, i14Gate, new SlotRecoveryOptions { DeferOnTransientIo = true });
+            SlotTransactionRecoveryResult i14Res = i14Recovery.Recover("slot-rec-i14", i14Live, ValidateDocument);
+            Assert.That(i14Res.Success, Is.False);
+            Assert.That(i14Res.IsTransient, Is.True, "Transient rollback lock in RetryCandidatePublish must defer instead of hitting backup conflict.");
+            Assert.That(i14Res.IsReadOnly, Is.False);
+            Assert.That(i14Gate.IsWriteAllowed("slot-rec-i14"), Is.True);
+
+            // 3. I19: Custom InspectSlot returning Unspecified ONLY for live (while rollback genuinely returns Valid!)
+            // must protect ReadOnly and NEVER trigger RestoreRollback!
+            string i19Live = Path.Combine(_temporaryRoot, "slot-rec-i19.sav");
+            WriteDocument(i19Live, "v2-live-unverified", null);
+            byte[] i19LiveBytes = File.ReadAllBytes(i19Live);
+            string i19Tx = "reci19tx01";
+            string i19Rb = SlotTransactionPaths.Rollback(i19Live, i19Tx);
+            WriteDocument(i19Rb, "v1-rollback", null);
+            string i19BaseSha = _storage.ComputeSha256(i19Rb);
+            WritePublishingCrashJournal(i19Live, "slot-rec-i19", i19Tx, 2, i19BaseSha, new string('c', 64),
+                Path.GetFileName(SlotTransactionPaths.Candidate(i19Live, i19Tx)), Path.GetFileName(i19Rb));
+            var i19Gate = new SlotWriteProtectionGate();
+            var i19Recovery = new SlotTransactionRecovery(_storage, i19Gate, new SlotRecoveryOptions
+            {
+                InspectSlot = p => SlotTransactionPaths.PathComparer.Equals(Path.GetFullPath(p), Path.GetFullPath(i19Live))
+                    ? default(SlotContentStatus)
+                    : (ValidateDocument(p) ? SlotContentStatus.Valid : SlotContentStatus.InvalidCorrupt)
+            });
+            SlotTransactionRecoveryResult i19Res = i19Recovery.Recover("slot-rec-i19", i19Live, ValidateDocument);
+            Assert.That(i19Res.Success, Is.False);
+            Assert.That(i19Res.IsReadOnly, Is.True);
+            Assert.That(i19Res.Decision.Action, Is.EqualTo(SlotRecoveryAction.ProtectReadOnly));
+            CollectionAssert.AreEqual(i19LiveBytes, File.ReadAllBytes(i19Live), "Unspecified live status must NEVER trigger RestoreRollback even when rollback is Valid.");
+
+            // 4. I14 v6+v7: Post-exchange conflict (direct, wrapped in IOException, OR wrapped in InvalidOperationException)
+            // after live was swapped must immediately protect ReadOnly (NEVER defer or run TryRestoreBase -> RolledBack)!
+            var exchangeWrapModes = new Func<Exception, Exception>[]
+            {
+                ex => ex,
+                ex => new IOException("Wrapped exchange conflict IO", ex),
+                ex => new InvalidOperationException("Wrapped exchange conflict Op", ex)
+            };
+            for (int w = 0; w < exchangeWrapModes.Length; w++)
+            {
+                string exSlotId = "slot-ex-" + w;
+                string exLive = Path.Combine(_temporaryRoot, $"slot-ex-conflict-{w}.sav");
+                var exGate = new SlotWriteProtectionGate();
+                var exSeedCoord = new SlotTransactionCoordinator(_storage, exGate);
+                Assert.That(exSeedCoord.Execute(new SlotTransactionRequest
+                {
+                    SlotId = exSlotId, LivePath = exLive,
+                    WriteCandidate = (p, m) => WriteDocument(p, "v1-base", m), ValidateSlot = ValidateDocument
+                }).Success, Is.True);
+                byte[] v1BaseBytes = File.ReadAllBytes(exLive);
+                var exStorage = new PostExchangeConflictStorage(_storage, exchangeWrapModes[w]);
+                var exCoord = new SlotTransactionCoordinator(exStorage, exGate);
+                SlotTransactionResult exRes = exCoord.Execute(new SlotTransactionRequest
+                {
+                    SlotId = exSlotId, LivePath = exLive, DeferOnTransientIo = true,
+                    WriteCandidate = (p, m) => WriteDocument(p, "v2-published", m), ValidateSlot = ValidateDocument
+                });
+                Assert.That(exRes.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly), $"Post-exchange conflict (mode {w}) must immediately protect ReadOnly, never Defer or compensate to RolledBack.");
+                Assert.That(exGate.IsWriteAllowed(exSlotId), Is.False);
+                Assert.That(File.Exists(exStorage.ConflictPath), Is.True, "Relocated exchange conflict artifact must be preserved.");
+                Assert.That(new SlotTransactionJournalStore(exLive, _storage).Read().State, Is.EqualTo(SlotTransactionState.Publishing));
+                Assert.That(ReadDocument(exLive).Payload, Is.EqualTo("v2-published"), "Coordinator must not run TryRestoreBase on exchange conflict.");
+                Assert.That(File.ReadAllBytes(exStorage.ConflictPath), Is.EqualTo(v1BaseBytes));
+            }
+
+            // 5. C4-A + C1 v8: Direct legacy Coordinator caller omitting GetExpectedCandidateSha256 where candidate is overwritten
+            // in-place with foreign bytes B during PersistFile (both when PersistFile fails AND when PersistFile succeeds with either
+            // rejecting or accepting ValidateSlot) must protect ReadOnly, keep Prepared with empty CandidateSha256, and preserve B!
+            var c1Modes = new (bool failPersist, Func<string, bool> validator)[]
+            {
+                (true, ValidateDocument),
+                (false, _ => false),
+                (false, ValidateDocument)
+            };
+            for (int m = 0; m < c1Modes.Length; m++)
+            {
+                string c4aSlotId = "slot-c4a-legacy-" + m;
+                string c4aLive = Path.Combine(_temporaryRoot, $"slot-c4a-legacy-coord-{m}.sav");
+                var c4aGate = new SlotWriteProtectionGate();
+                Assert.That(new SlotTransactionCoordinator(_storage, c4aGate).Execute(new SlotTransactionRequest
+                {
+                    SlotId = c4aSlotId, LivePath = c4aLive,
+                    WriteCandidate = (p, mk) => WriteDocument(p, "v1-safe", mk), ValidateSlot = ValidateDocument
+                }).Success, Is.True);
+                byte[] c4aOrigLive = File.ReadAllBytes(c4aLive);
+                byte[] c4aRogueB = Encoding.UTF8.GetBytes("{\"Version\":1,\"Payload\":\"rogue-foreign-B\"}");
+                var c4aStorage = new FailCandidatePersistAfterOverwriteStorage(_storage, c4aRogueB, c1Modes[m].failPersist);
+                SlotTransactionResult c4aRes = new SlotTransactionCoordinator(c4aStorage, c4aGate).Execute(new SlotTransactionRequest
+                {
+                    SlotId = c4aSlotId, LivePath = c4aLive, DeferOnTransientIo = true,
+                    WriteCandidate = (p, mk) => WriteDocument(p, "v2-legit", mk), ValidateSlot = c1Modes[m].validator
+                });
+                Assert.That(c4aRes.Status, Is.EqualTo(SlotTransactionStatus.ReadOnly), $"Legacy Coordinator mode {m} must protect ReadOnly on in-place overwrite during PersistFile.");
+                Assert.That(c4aGate.IsWriteAllowed(c4aSlotId), Is.False);
+                CollectionAssert.AreEqual(c4aOrigLive, File.ReadAllBytes(c4aLive));
+                Assert.That(File.Exists(c4aStorage.TamperedCandidatePath), Is.True);
+                CollectionAssert.AreEqual(c4aRogueB, File.ReadAllBytes(c4aStorage.TamperedCandidatePath));
+                SlotTransactionJournal c4aJournal = new SlotTransactionJournalStore(c4aLive, _storage).Read();
+                Assert.That(c4aJournal.State, Is.EqualTo(SlotTransactionState.Prepared));
+                Assert.That(string.IsNullOrEmpty(c4aJournal.CandidateSha256), Is.True);
+            }
+        }
+
+        private sealed class FailCandidatePersistAfterOverwriteStorage : ISlotTransactionStorage
+        {
+            private readonly FileSlotTransactionStorage _inner;
+            private readonly byte[] _rogueBytes;
+            private readonly bool _failPersist;
+            public string TamperedCandidatePath { get; private set; }
+            public FailCandidatePersistAfterOverwriteStorage(FileSlotTransactionStorage inner, byte[] rogueBytes, bool failPersist = true) { _inner = inner; _rogueBytes = rogueBytes; _failPersist = failPersist; }
+            public SlotStorageCapabilities Capabilities => _inner.Capabilities;
+            public void CreateCandidateFromLive(string livePath, string candidatePath) => _inner.CreateCandidateFromLive(livePath, candidatePath);
+            public SlotStorageOperationResult PersistDirectoryIfSupported(string dir) => _inner.PersistDirectoryIfSupported(dir);
+            public string CreateVerifiedRollback(string livePath, string rollbackPath) => _inner.CreateVerifiedRollback(livePath, rollbackPath);
+            public void ReplaceLiveWithBackup(string cand, string live, string rb) => _inner.ReplaceLiveWithBackup(cand, live, rb);
+            public bool RestoreVerifiedRollback(string rb, string live, string sha) => _inner.RestoreVerifiedRollback(rb, live, sha);
+            public string ComputeSha256(string path) => _inner.ComputeSha256(path);
+            public Stream OpenReadback(string path) => _inner.OpenReadback(path);
+            public string Quarantine(string path, string reason) => _inner.Quarantine(path, reason);
+            public IReadOnlyList<string> EnumerateTransactionArtifacts(string livePath) => _inner.EnumerateTransactionArtifacts(livePath);
+            public bool FileExists(string path) => _inner.FileExists(path);
+            public void DeleteFile(string path) => _inner.DeleteFile(path);
+            public SlotStorageOperationResult PersistFile(string path)
+            {
+                if (TamperedCandidatePath == null && path != null && path.EndsWith(".candidate", StringComparison.Ordinal))
+                {
+                    TamperedCandidatePath = path;
+                    using (var fs = new FileStream(path, FileMode.Truncate, FileAccess.Write, FileShare.None))
+                        fs.Write(_rogueBytes, 0, _rogueBytes.Length);
+                    if (_failPersist)
+                        return new SlotStorageOperationResult(SlotStorageOperationStatus.Failed, "Injected persist failure after in-place overwrite", new IOException("Simulated persist failure"));
+                }
+                return _inner.PersistFile(path);
+            }
+        }
+
+        private sealed class PostExchangeConflictStorage : ISlotVerifiedSourcePublisher
+        {
+            private readonly FileSlotTransactionStorage _inner;
+            private readonly Func<Exception, Exception> _wrapper;
+            public string ConflictPath { get; private set; }
+            public PostExchangeConflictStorage(FileSlotTransactionStorage inner, Func<Exception, Exception> wrapper = null) { _inner = inner; _wrapper = wrapper; }
+            public SlotStorageCapabilities Capabilities => _inner.Capabilities;
+            public void CreateCandidateFromLive(string livePath, string candidatePath) => _inner.CreateCandidateFromLive(livePath, candidatePath);
+            public SlotStorageOperationResult PersistFile(string path) => _inner.PersistFile(path);
+            public SlotStorageOperationResult PersistDirectoryIfSupported(string dir) => _inner.PersistDirectoryIfSupported(dir);
+            public string CreateVerifiedRollback(string livePath, string rollbackPath) => _inner.CreateVerifiedRollback(livePath, rollbackPath);
+            public void ReplaceLiveWithBackup(string cand, string live, string rb) => _inner.ReplaceLiveWithBackup(cand, live, rb);
+            public bool RestoreVerifiedRollback(string rb, string live, string sha) => _inner.RestoreVerifiedRollback(rb, live, sha);
+            public bool RestoreVerifiedRollback(string rb, string live, string expectedRb, string expectedLive, bool allowMissing = false) => _inner.RestoreVerifiedRollback(rb, live, expectedRb, expectedLive, allowMissing);
+            public string ComputeSha256(string path) => _inner.ComputeSha256(path);
+            public Stream OpenReadback(string path) => _inner.OpenReadback(path);
+            public string Quarantine(string path, string reason) => _inner.Quarantine(path, reason);
+            public IReadOnlyList<string> EnumerateTransactionArtifacts(string livePath) => _inner.EnumerateTransactionArtifacts(livePath);
+            public bool FileExists(string path) => _inner.FileExists(path);
+            public void DeleteFile(string path) => _inner.DeleteFile(path);
+            public ZeroEngine.Persistence.Core.VerifiedFileMutationStatus TryVerifyAndPersistFile(string path, string sha, out Exception ex) => _inner.TryVerifyAndPersistFile(path, sha, out ex);
+            public ZeroEngine.Persistence.Core.VerifiedFileMutationStatus TryDeleteVerifiedFile(string path, string sha, out Exception ex) => _inner.TryDeleteVerifiedFile(path, sha, out ex);
+            public ZeroEngine.Persistence.Core.VerifiedFileMutationStatus TryRetireVerifiedCandidateBoundedPosix(string src, string sha, string retired, out Exception ex) => _inner.TryRetireVerifiedCandidateBoundedPosix(src, sha, retired, out ex);
+            public void PublishCandidate(string cand, string live, string rb, SlotPublishMode mode, string expectedRb = null, string expectedLive = null) =>
+                PublishCandidate(cand, live, rb, mode, expectedRb, expectedLive, null);
+            public void PublishCandidate(string cand, string live, string rb, SlotPublishMode mode, string expectedRb, string expectedLive, string expectedCand)
+            {
+                // Simulate POSIX RENAME_EXCHANGE having already swapped candidate->live & rotated rollback,
+                // relocating the mismatched old destination to .exchange-conflict.* and signaling an exchange conflict!
+                byte[] oldLive = File.ReadAllBytes(live);
+                _inner.PublishCandidate(cand, live, rb, mode, expectedRb, expectedLive, expectedCand);
+                ConflictPath = live + ZeroEngine.Persistence.Core.AtomicFileOps.ExchangeConflictInfix + "test";
+                File.WriteAllBytes(ConflictPath, oldLive);
+                var ex = new InvalidDataException("Swapped-out destination did not match pre-exchange identity/digest.");
+                ex.Data["ZeroEngine.Persistence.AtomicExchangeConflict"] = true;
+                throw _wrapper != null ? _wrapper(ex) : ex;
+            }
+        }
+
+        private void WritePublishingCrashJournal(string livePath, string slotId, string txId, long seq, string baseSha, string candSha, string candName, string rbName)
+        {
+            var js = new SlotTransactionJournalStore(livePath, _storage);
+            var j = new SlotTransactionJournal
+            {
+                JournalSchemaVersion = 1, SlotId = slotId, TransactionId = txId, SlotTransactionSequence = seq,
+                State = SlotTransactionState.Prepared, BaseLiveSha256 = baseSha, TargetSaveSchemaVersion = 1,
+                LastDurableStep = "Prepared", CandidateFileName = candName, RollbackFileName = rbName
+            };
+            js.Write(j);
+            j.CandidateSha256 = candSha; j.State = SlotTransactionState.CandidateWritten; j.LastDurableStep = "CandidateWritten"; js.Write(j);
+            j.State = SlotTransactionState.CandidateValidated; j.LastDurableStep = "CandidateValidated"; js.Write(j);
+            j.RollbackSha256 = baseSha; j.State = SlotTransactionState.Publishing; j.LastDurableStep = "Publishing"; js.Write(j);
+        }
+
+        private sealed class InterceptRollbackVerifyStorage : IExtendedSlotTransactionStorage, ISlotVerifiedSourcePublisher
+        {
+            private readonly FileSlotTransactionStorage _inner;
+            private readonly string _rollbackPath;
+            private readonly Func<Exception> _onVerifyRollback;
+            public InterceptRollbackVerifyStorage(FileSlotTransactionStorage inner, string rollbackPath, Func<Exception> onVerifyRollback)
+            { _inner = inner; _rollbackPath = rollbackPath; _onVerifyRollback = onVerifyRollback; }
+            public SlotStorageCapabilities Capabilities => _inner.Capabilities;
+            public void CreateCandidateFromLive(string livePath, string candidatePath) => _inner.CreateCandidateFromLive(livePath, candidatePath);
+            public SlotStorageOperationResult PersistFile(string path) => _inner.PersistFile(path);
+            public SlotStorageOperationResult PersistDirectoryIfSupported(string dir) => _inner.PersistDirectoryIfSupported(dir);
+            public string CreateVerifiedRollback(string livePath, string rollbackPath) => _inner.CreateVerifiedRollback(livePath, rollbackPath);
+            public void ReplaceLiveWithBackup(string cand, string live, string rb) => _inner.ReplaceLiveWithBackup(cand, live, rb);
+            public bool RestoreVerifiedRollback(string rb, string live, string sha) => _inner.RestoreVerifiedRollback(rb, live, sha);
+            public bool RestoreVerifiedRollback(string rb, string live, string expectedRb, string expectedLive, bool allowMissing = false) => _inner.RestoreVerifiedRollback(rb, live, expectedRb, expectedLive, allowMissing);
+            public string ComputeSha256(string path) => _inner.ComputeSha256(path);
+            public Stream OpenReadback(string path) => _inner.OpenReadback(path);
+            public string Quarantine(string path, string reason) => _inner.Quarantine(path, reason);
+            public IReadOnlyList<string> EnumerateTransactionArtifacts(string livePath) => _inner.EnumerateTransactionArtifacts(livePath);
+            public bool FileExists(string path) => _inner.FileExists(path);
+            public void DeleteFile(string path) => _inner.DeleteFile(path);
+            public void PublishCandidate(string cand, string live, string rb, SlotPublishMode mode, string expectedRb = null, string expectedLive = null) =>
+                _inner.PublishCandidate(cand, live, rb, mode, expectedRb, expectedLive);
+            public void PublishCandidate(string cand, string live, string rb, SlotPublishMode mode, string expectedRb, string expectedLive, string expectedCand) =>
+                _inner.PublishCandidate(cand, live, rb, mode, expectedRb, expectedLive, expectedCand);
+            public ZeroEngine.Persistence.Core.VerifiedFileMutationStatus TryDeleteVerifiedFile(string path, string sha, out Exception ex) => _inner.TryDeleteVerifiedFile(path, sha, out ex);
+            public ZeroEngine.Persistence.Core.VerifiedFileMutationStatus TryRetireVerifiedCandidateBoundedPosix(string src, string sha, string retired, out Exception ex) => _inner.TryRetireVerifiedCandidateBoundedPosix(src, sha, retired, out ex);
+            public ZeroEngine.Persistence.Core.VerifiedFileMutationStatus TryVerifyAndPersistFile(string path, string expectedSha256, out Exception transientCause)
+            {
+                if (SlotTransactionPaths.PathComparer.Equals(Path.GetFullPath(path), Path.GetFullPath(_rollbackPath)))
+                {
+                    Exception injected = _onVerifyRollback();
+                    if (injected != null) { transientCause = injected; return ZeroEngine.Persistence.Core.VerifiedFileMutationStatus.TransientUnavailable; }
+                }
+                return _inner.TryVerifyAndPersistFile(path, expectedSha256, out transientCause);
+            }
         }
 
         private static SlotTransactionMarker ReadLiveMarker(string path)

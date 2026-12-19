@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace ZeroEngine.Persistence
 {
-    public sealed class SlotTransactionJournalStore
+    public sealed class SlotTransactionJournalStore : ISlotTransactionJournalStore
     {
         private readonly string _journalPath;
         private readonly string _livePath;

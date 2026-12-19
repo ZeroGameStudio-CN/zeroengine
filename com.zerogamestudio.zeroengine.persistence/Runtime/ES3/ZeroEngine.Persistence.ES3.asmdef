@@ -3,6 +3,7 @@
     "rootNamespace": "ZeroEngine.Save",
     "references": [
         "ZeroEngine.Persistence",
+        "ZeroEngine.Persistence.Core",
         "ES3"
     ],
     "includePlatforms": [],

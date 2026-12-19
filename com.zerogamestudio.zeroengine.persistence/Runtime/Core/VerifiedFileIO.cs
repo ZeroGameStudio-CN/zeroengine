@@ -16,7 +16,9 @@ namespace ZeroEngine.Persistence.Core
         private const int HrSharingViolation = unchecked((int)0x80070020);
         private const int HrLockViolation = unchecked((int)0x80070021);
         private const int HrHandleDiskFull = unchecked((int)0x80070027);
+        private const int HrFileExists = unchecked((int)0x80070050);
         private const int HrDiskFull = unchecked((int)0x80070070);
+        private const int HrAlreadyExists = unchecked((int)0x800700B7);
         private const int HrUnableToRemoveReplaced = unchecked((int)0x80070497);
         private const int HrUnableToMoveReplacement = unchecked((int)0x80070498);
 
@@ -181,6 +183,8 @@ namespace ZeroEngine.Persistence.Core
         /// </summary>
         public static bool IsTransientStorageIoException(Exception exception)
         {
+            if (AtomicFileOps.IsExchangeConflict(exception))
+                return false;
             for (Exception current = exception; current != null; current = current.InnerException)
             {
                 if (current is InvalidDataException || current is EndOfStreamException)
@@ -188,7 +192,11 @@ namespace ZeroEngine.Persistence.Core
                 if (current is UnauthorizedAccessException)
                     return true;
                 if (current is IOException)
+                {
+                    if (current.HResult == HrFileExists || current.HResult == HrAlreadyExists)
+                        return false;
                     return true;
+                }
             }
             return false;
         }
@@ -262,74 +270,65 @@ namespace ZeroEngine.Persistence.Core
             }
         }
 
-        public static void ReplaceFileWithWindowsRetry(
-            string source,
-            string destination,
-            string backup,
-            bool ignoreMetadataErrors = true)
-        {
-            string accessSource = ToFileAccessPath(source);
-            string accessDestination = ToFileAccessPath(destination);
-            string accessBackup = string.IsNullOrEmpty(backup) ? null : ToFileAccessPath(backup);
+        public static void ReplaceFileWithWindowsRetry(string source, string destination, string backup, bool ignoreMetadataErrors = true) =>
+            ReplaceFileWithWindowsRetry(source, destination, backup, ignoreMetadataErrors, null, null, null, null);
 
-            bool hasSrcId = HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                source, out OsFileIdentity preSrcId, out _, out _) == VerifiedFileMutationStatus.Succeeded && preSrcId.IsRegularFile;
-            bool hasDstId = HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                destination, out OsFileIdentity preDstId, out _, out _) == VerifiedFileMutationStatus.Succeeded && preDstId.IsRegularFile;
-            bool hasBackupPath = !string.IsNullOrEmpty(backup);
-            bool backupInitiallyMissing = false;
-            bool hasBackupId = false;
+        internal static void ReplaceFileWithWindowsRetry(
+            string source, string destination, string backup, bool ignoreMetadataErrors,
+            OsFileIdentity? expectedSourceIdentity, string expectedSourceSha256,
+            OsFileIdentity? expectedDestinationIdentity, string expectedDestinationSha256)
+        {
+            string accessSource = ToFileAccessPath(source), accessDestination = ToFileAccessPath(destination);
+            string accessBackup = string.IsNullOrEmpty(backup) ? null : ToFileAccessPath(backup);
+            bool hasSrcId = TryVerifyAndCaptureIdentity(source, expectedSourceIdentity, isSource: true, out OsFileIdentity preSrcId);
+            bool hasDstId = TryVerifyAndCaptureIdentity(destination, expectedDestinationIdentity, isSource: false, out OsFileIdentity preDstId);
+            bool hasBackupPath = !string.IsNullOrEmpty(backup), backupInitiallyMissing = false, backupIdentityKnown = true;
             OsFileIdentity preBackupId = default;
-            bool backupIdentityKnown = true;
             if (hasBackupPath)
             {
-                VerifiedFileMutationStatus bakStatus = HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                    backup, out preBackupId, out backupInitiallyMissing, out _);
-                hasBackupId = bakStatus == VerifiedFileMutationStatus.Succeeded && preBackupId.IsRegularFile;
-                backupIdentityKnown = backupInitiallyMissing || hasBackupId;
+                var bakStatus = HandleBoundFileOps.TryGetFileIdentityNoFollow(backup, out preBackupId, out backupInitiallyMissing, out _);
+                backupIdentityKnown = backupInitiallyMissing || (bakStatus == VerifiedFileMutationStatus.Succeeded && preBackupId.IsRegularFile);
             }
-
             bool preIdentitiesKnown = hasSrcId && hasDstId && backupIdentityKnown;
 
             ExecuteWindowsTransientRetry(
                 () => File.Replace(accessSource, accessDestination, accessBackup, ignoreMetadataErrors),
                 canSafelyRetry: () =>
                 {
-                    if (!preIdentitiesKnown)
+                    if (!preIdentitiesKnown) return false;
+                    if (!MatchesIdentityAndDigest(source, preSrcId, expectedSourceSha256) ||
+                        !MatchesIdentityAndDigest(destination, preDstId, expectedDestinationSha256))
                         return false;
-
-                    if (HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                            source, out OsFileIdentity curSrcId, out _, out _) != VerifiedFileMutationStatus.Succeeded ||
-                        !curSrcId.Equals(preSrcId))
-                    {
-                        return false;
-                    }
-
-                    if (HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                            destination, out OsFileIdentity curDstId, out _, out _) != VerifiedFileMutationStatus.Succeeded ||
-                        !curDstId.Equals(preDstId))
-                    {
-                        return false;
-                    }
-
                     if (hasBackupPath)
                     {
-                        VerifiedFileMutationStatus curBakStatus = HandleBoundFileOps.TryGetFileIdentityNoFollow(
-                            backup, out OsFileIdentity curBakId, out bool curBakMissing, out _);
-                        if (backupInitiallyMissing)
-                        {
-                            if (!curBakMissing)
-                                return false;
-                        }
-                        else if (curBakStatus != VerifiedFileMutationStatus.Succeeded || !curBakId.Equals(preBackupId))
-                        {
+                        var curBakStatus = HandleBoundFileOps.TryGetFileIdentityNoFollow(backup, out OsFileIdentity curBakId, out bool curBakMissing, out _);
+                        if (backupInitiallyMissing ? !curBakMissing : (curBakStatus != VerifiedFileMutationStatus.Succeeded || !curBakId.Equals(preBackupId)))
                             return false;
-                        }
                     }
-
                     return true;
                 });
         }
+
+        private static bool TryVerifyAndCaptureIdentity(string path, OsFileIdentity? expected, bool isSource, out OsFileIdentity actualId)
+        {
+            var status = HandleBoundFileOps.TryGetFileIdentityNoFollow(path, out actualId, out bool missing, out Exception transient);
+            if (expected.HasValue)
+            {
+                if (status == VerifiedFileMutationStatus.TransientUnavailable)
+                    throw transient ?? new IOException($"Transient error re-probing '{path}' before replace.");
+                if (missing || status != VerifiedFileMutationStatus.Succeeded || !actualId.IsRegularFile || !actualId.Equals(expected.Value))
+                    throw isSource
+                        ? AtomicFileOps.CreateSourceMismatchException($"Source '{path}' identity changed immediately before replace.")
+                        : new InvalidDataException($"Destination '{path}' identity changed immediately before replace.");
+                return true;
+            }
+            return status == VerifiedFileMutationStatus.Succeeded && !missing && actualId.IsRegularFile;
+        }
+
+        private static bool MatchesIdentityAndDigest(string path, OsFileIdentity expectedId, string expectedSha256) =>
+            HandleBoundFileOps.TryGetFileIdentityNoFollow(path, out OsFileIdentity curId, out _, out _) == VerifiedFileMutationStatus.Succeeded &&
+            curId.Equals(expectedId) &&
+            (string.IsNullOrEmpty(expectedSha256) || HandleBoundFileOps.TryVerifyAndPersistFileHandleBound(path, expectedSha256, out _) == VerifiedFileMutationStatus.Succeeded);
 
         public static void MoveFileWithWindowsRetry(string source, string destination)
         {
