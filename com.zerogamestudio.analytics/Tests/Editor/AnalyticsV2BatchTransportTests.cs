@@ -53,6 +53,104 @@ namespace ZGS.Analytics.Tests.Editor
         private static string V2Id(char fill) => "POB:" + new string(fill, 32);
 
         [Test]
+        public void FileStore_IndependentEventAndDiagnosticWriters_DrainAndReopen()
+        {
+            // Exercise the two independent stores created by the Player provider.
+            for (int i = 0; i < 4; i++)
+            {
+                using var events = OpenStore("events");
+                using var diagnostics = OpenStore("diagnostics");
+                Assert.That(events.Count, Is.EqualTo(i));
+                Assert.That(diagnostics.Count, Is.EqualTo(i));
+                Assert.That(events.Enqueue(V2Id((char)('a' + i)), "{}", durable: false), Is.True);
+                Assert.That(diagnostics.Enqueue(V2Id((char)('a' + i)), "{}", durable: true), Is.True);
+                // No explicit flush. A wake sent before the writer waits must survive.
+                events.Dispose();
+                events.Dispose();
+                Assert.That(events.Enqueue(V2Id('e'), "{}", durable: false), Is.False);
+            }
+
+            using var reopenedEvents = OpenStore("events");
+            using var reopenedDiagnostics = OpenStore("diagnostics");
+            Assert.That(reopenedEvents.Count, Is.EqualTo(4));
+            Assert.That(reopenedDiagnostics.Count, Is.EqualTo(4));
+        }
+
+        [Test]
+        public void FileStore_ConcurrentDurableWaiters_OnlyCompleteAfterTheirOwnIo()
+        {
+            using var entered = new ManualResetEvent(false);
+            using var release = new ManualResetEvent(false);
+            using var store = OpenStore("concurrent");
+            store.DurableWaitTimeoutMs = 10000;
+            int writes = 0;
+            store.TestSegmentWriteHook = (stream, bytes) =>
+            {
+                if (Interlocked.Increment(ref writes) == 1)
+                {
+                    entered.Set();
+                    if (!release.WaitOne(10000)) throw new IOException("Gate timeout");
+                }
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            };
+
+            var first = Task.Run(() => store.Enqueue(V2Id('1'), "{}", true));
+            try
+            {
+                Assert.IsTrue(entered.WaitOne(4000));
+                var second = Task.Run(() => store.Enqueue(V2Id('2'), "{}", true));
+                Assert.IsTrue(SpinWait.SpinUntil(() => store.Count == 2, 4000));
+                Assert.That(first.IsCompleted, Is.False, "A pulse for another request cannot complete this append.");
+                Assert.That(second.IsCompleted, Is.False);
+                release.Set();
+                Assert.IsTrue(Task.WaitAll(new Task[] { first, second }, 6000));
+                Assert.IsTrue(first.Result && second.Result);
+                Assert.AreEqual(2, writes, "A wake sent while the writer was busy must survive.");
+            }
+            finally { release.Set(); }
+
+            var batch = store.PeekBatch(10, 4096);
+            Assert.AreEqual(2, batch.Count);
+            Assert.IsTrue(store.TryQuarantine(batch[1].SequenceId, 400, "test"));
+            store.MarkAcknowledged(new[] { batch[0].SequenceId });
+            store.FlushPersistence();
+            store.Dispose();
+            using var reopened = OpenStore("concurrent");
+            Assert.AreEqual(0, reopened.Count);
+            StringAssert.Contains(V2Id('2'), reopened.GetQuarantineSnapshot());
+        }
+
+        [Test]
+        public void FileStore_QueuedTimeout_DoesNotWriteAfterBlockedWriterResumes()
+        {
+            using var entered = new ManualResetEvent(false);
+            using var release = new ManualResetEvent(false);
+            using var store = OpenStore("pending_timeout");
+            store.TestSegmentWriteHook = (stream, bytes) =>
+            {
+                entered.Set();
+                if (!release.WaitOne(10000)) throw new IOException("Gate timeout");
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            };
+            Assert.IsTrue(store.Enqueue(V2Id('b'), "{\"keep\":1}", false));
+            try
+            {
+                Assert.IsTrue(entered.WaitOne(5000), "A lone buffered event must flush even without a pulse.");
+                store.DurableWaitTimeoutMs = 100;
+                Assert.IsFalse(store.Enqueue(V2Id('d'), "{\"late\":1}", true));
+                Assert.AreEqual(1, store.Count);
+            }
+            finally { release.Set(); }
+
+            store.FlushPersistence();
+            store.Dispose();
+            using var reopened = OpenStore("pending_timeout");
+            CollectionAssert.AreEqual(new[] { "{\"keep\":1}" }, reopened.GetPendingJsonSnapshot());
+        }
+
+        [Test]
         public void FileStore_RecoversFromCrashTailTruncationAndMidSegmentCorruption()
         {
             string dir = Path.Combine(_tempDir, "crash_recovery");

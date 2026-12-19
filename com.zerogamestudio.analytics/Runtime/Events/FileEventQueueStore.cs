@@ -184,7 +184,7 @@ namespace ZGS.Analytics
 
             lock (_lock)
             {
-                if (_disposed)
+                if (_disposed || _writerExited)
                     return false;
 
                 // Pre-compute full eviction plan BEFORE mutating so we never partially evict
@@ -333,7 +333,7 @@ namespace ZGS.Analytics
 
             lock (_lock)
             {
-                if (_disposed || _pending.Count == 0)
+                if (_disposed || _writerExited || _pending.Count == 0)
                     return Array.Empty<EventQueueRecord>();
 
                 var batch = new List<EventQueueRecord>(Math.Min(maxItems, _pending.Count));
@@ -359,7 +359,7 @@ namespace ZGS.Analytics
             var matched = new List<long>(sequenceIds.Count);
             lock (_lock)
             {
-                if (_disposed) return;
+                if (_disposed || _writerExited) return;
                 for (int i = _pending.Count - 1; i >= 0; i--)
                 {
                     long seq = _pending[i].Record.SequenceId;
@@ -392,7 +392,7 @@ namespace ZGS.Analytics
 
             lock (_lock)
             {
-                if (_disposed) return false;
+                if (_disposed || _writerExited) return false;
                 capturedClearEpoch = _clearEpoch;
                 for (int r = 0; r < requests.Count; r++)
                 {
@@ -446,7 +446,7 @@ namespace ZGS.Analytics
             WriteOp op;
             lock (_lock)
             {
-                if (_disposed) return;
+                if (_disposed || _writerExited) return;
                 if (_writeQueue.Count == 0 && !_writerBusy)
                     return;
                 barrier = new ManualResetEventSlim(false);
@@ -477,7 +477,7 @@ namespace ZGS.Analytics
                 _clearEpoch++;
                 _pending.Clear();
                 _totalBytes = 0;
-                if (_disposed) return;
+                if (_disposed || _writerExited) return;
 
                 // Cancel and immediately wake every queued barrier so concurrent durable/quarantine
                 // callers never block for 5s or resurrect cleared events.
@@ -630,50 +630,10 @@ namespace ZGS.Analytics
         {
             try
             {
-                while (true)
-                {
-                    _writerWake.Wait(BufferedFlushDelayMs);
-                    _writerWake.Reset();
-
-                    List<WriteOp> batch;
-                    bool shuttingDown;
-                    lock (_lock)
-                    {
-                        shuttingDown = _disposed;
-                        if (_writeQueue.Count == 0)
-                        {
-                            _writerBusy = false;
-                            if (shuttingDown) return;
-                            continue;
-                        }
-                        batch = new List<WriteOp>(_writeQueue.Count);
-                        for (int i = 0; i < _writeQueue.Count; i++)
-                        {
-                            WriteOp op = _writeQueue[i];
-                            if (op.State == OpState.Cancelled) continue;
-                            op.State = OpState.InProgress;
-                            batch.Add(op);
-                        }
-                        _writeQueue.Clear();
-                        _bufferedPendingWriteCount = 0;
-                        if (batch.Count == 0)
-                        {
-                            _writerBusy = false;
-                            if (shuttingDown) return;
-                            continue;
-                        }
-                        _writerBusy = true;
-                    }
-
-                    ProcessWriteBatch(batch);
-
-                    lock (_lock)
-                    {
-                        _writerBusy = false;
-                        if (_disposed && _writeQueue.Count == 0)
-                            return;
-                    }
-                }
+                // Keep the idle/empty batch path out of this try/finally. In IL2CPP an
+                // early continue across the nested lock could run shutdown cleanup
+                // while this thread was still polling the queue.
+                while (ProcessNextBatch()) { }
             }
             finally
             {
@@ -692,6 +652,41 @@ namespace ZGS.Analytics
                 }
                 try { _writerWake.Dispose(); } catch { }
                 ReleaseDirectoryLock();
+            }
+        }
+
+        private bool ProcessNextBatch()
+        {
+            _writerWake.Wait(BufferedFlushDelayMs);
+            _writerWake.Reset();
+
+            List<WriteOp> batch;
+            lock (_lock)
+            {
+                if (_writeQueue.Count == 0)
+                    return !_disposed;
+
+                batch = new List<WriteOp>(_writeQueue.Count);
+                for (int i = 0; i < _writeQueue.Count; i++)
+                {
+                    WriteOp op = _writeQueue[i];
+                    if (op.State == OpState.Cancelled) continue;
+                    op.State = OpState.InProgress;
+                    batch.Add(op);
+                }
+                _writeQueue.Clear();
+                _bufferedPendingWriteCount = 0;
+                if (batch.Count == 0)
+                    return !_disposed;
+                _writerBusy = true;
+            }
+
+            ProcessWriteBatch(batch);
+
+            lock (_lock)
+            {
+                _writerBusy = false;
+                return !_disposed || _writeQueue.Count != 0;
             }
         }
 

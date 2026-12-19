@@ -5,6 +5,8 @@ ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 **版本**: 3.0.0
 **Unity**: 6000.6+
 
+事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
+
 3.0.0 全面升级为规范 Events v2 客户端架构：彻底移除基于 `PlayerPrefs` 的 `OfflineQueue`，改用可插拔 `IAnalyticsEventStore`（默认单写者分段 CRC32 持久化 `FileEventQueueStore` + 显式有损 `MemoryOnlyEventStore`）与 `BatchEventTransport`（gzip 批量发送至 `POST /events/v2/batch`、`X-Analytics-Secret` Header 鉴权、稀疏逐项 ACK、HTML 安全 `401/403` 暂停与 `413` 拆分、遵循 `Retry-After` 下限的 Full Jitter 退避、批量永久隔离与主线程静态设备快照）。保留 `AnalyticsRouteAdapter` 双线路由。
 
 2.7.0 接入 `com.zerogamestudio.zeroengine.player-routing@0.1.0`，支持在 `ZGSAnalyticsConfig` 中配置可选双线入口（`zgsDirectOrigin` / `zgsEdgeOrigin`），保持逻辑 `zgsServerUrl` 与 COS v2 预签名上传地址不变，在事件上报、反馈/v2 预签提交与回执查询路径提供地区初选、60 秒单调冷却与有界单次切线。

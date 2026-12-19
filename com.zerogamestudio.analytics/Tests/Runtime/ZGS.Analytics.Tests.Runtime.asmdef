@@ -1,0 +1,10 @@
+{
+  "name": "ZGS.Analytics.Tests.Runtime",
+  "rootNamespace": "ZGS.Analytics.Tests.Runtime",
+  "references": ["ZGS.Analytics", "UnityEngine.TestRunner"],
+  "excludePlatforms": ["WebGL"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll"],
+  "autoReferenced": false,
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"]
+}
