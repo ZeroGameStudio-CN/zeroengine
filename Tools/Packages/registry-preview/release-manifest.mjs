@@ -4458,13 +4458,36 @@ export default {
             "com.unity.modules.physics2d": "1.0.0",
             "com.unity.modules.tilemap": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-219126c8-52aa0828f7de/"
+        },
+        "0.15.0": {
+          "asset": "com.zerogamestudio.zeroengine.render-0.15.0.tgz",
+          "bytes": 279234,
+          "sha256": "f74aa898d590678f6990b0b3613e55e2565b0ba2ebe3c744e0f277b31a89c89f",
+          "sha512": "sha512-OE5H8V7yosjE/rNNwlZ+tV8gWIRDDdAcequ02aJ6RPDeBLCMQgfLYDVM/sD6Y3eMUKz6gR+T9EepzNKPFm2ZXQ==",
+          "sourceCommit": "f23f75802c381b64f9073b30f6cc64e0e82041e8",
+          "sourceTree": "b34b36ef504acd89bd5c8ead0d83e149b74b1655",
+          "matchedSourceFiles": 201,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-219126c8-52aa0828f7de/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f23f7580-49b9fc57284f/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render-registry.json",
       "tags": {
-        "latest": "0.14.6"
+        "latest": "0.15.0"
       },
       "summary": {
         "displayName": "ZeroEngine Render",
@@ -4771,18 +4794,38 @@ export default {
             "com.unity.render-pipelines.universal": "17.6.0",
             "com.zerogamestudio.zeroengine.render": "0.14.5",
             "com.unity.modules.terrain": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1d4fb20e-7dd365e8055d/"
+        },
+        "0.12.0": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-0.12.0.tgz",
+          "bytes": 270114,
+          "sha256": "c49c1285d3aa46c5340f3ecd29ac7fbf2ac05d218983d48eb54eb4008fb9b5db",
+          "sha512": "sha512-Avxx91NFH0pM/zzNglXk4Kjp7MPdHqab3UcBCJgcHyyxB5MvWCpLWhaEvYzjf/UcpL6h9zicYHkzI78oZ1xqOg==",
+          "sourceCommit": "f23f75802c381b64f9073b30f6cc64e0e82041e8",
+          "sourceTree": "804f8c3e445cfb54cb2a338fbbef5d60be445922",
+          "matchedSourceFiles": 227,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "0.15.0",
+            "com.unity.modules.terrain": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1d4fb20e-7dd365e8055d/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f23f7580-49b9fc57284f/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "tags": {
-        "latest": "0.11.0",
+        "latest": "0.12.0",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "summary": {
         "displayName": "ZeroEngine Render URP",
-        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, HD-2D cutaway transition/shader contracts, pixel character layout, RenderGraph cinematic impact features, and portable 2D beam/contact/afterimage VFX shaders.",
+        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, HD-2D cutaway transition/shader contracts, pixel character layout, RenderGraph cinematic impact features, and portable 2D beam/contact/afterimage/entry VFX shaders.",
         "unity": "6000.6"
       }
     },
@@ -6671,5 +6714,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-19T15:37:19Z"
+  "updatedAt": "2026-12-19T15:47:35Z"
 };
