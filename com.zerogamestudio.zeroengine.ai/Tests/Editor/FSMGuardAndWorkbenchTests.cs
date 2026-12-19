@@ -52,6 +52,18 @@ namespace ZeroEngine.AI.Tests
             Assert.That(profile.EvaluateTransition("Idle", "Death", 0f, out _), Is.True);
         }
 
+        private enum SampleStateEnum { Idle = 0, Attack = 1, Death = 2 }
+
+        [Test]
+        public void StateTransitionGuardProfile_SupportsEnumKeysDirectly()
+        {
+            var enumProfile = new StateTransitionGuardProfile<SampleStateEnum>(strictMode: true, s => s == SampleStateEnum.Death);
+            enumProfile.AddRule(new StateTransitionGuardRule<SampleStateEnum>(SampleStateEnum.Idle, SampleStateEnum.Attack));
+            Assert.That(enumProfile.EvaluateTransition(SampleStateEnum.Idle, SampleStateEnum.Attack, 0f, out _), Is.True);
+            Assert.That(enumProfile.EvaluateTransition(SampleStateEnum.Attack, SampleStateEnum.Idle, 0f, out _), Is.False);
+            Assert.That(enumProfile.EvaluateTransition(SampleStateEnum.Attack, SampleStateEnum.Death, 0f, out _), Is.True);
+        }
+
         [Test]
         public void WorkbenchModel_MergesBidirectionalEdgesValidatesUnreachableSimulatesAndFingerprints()
         {

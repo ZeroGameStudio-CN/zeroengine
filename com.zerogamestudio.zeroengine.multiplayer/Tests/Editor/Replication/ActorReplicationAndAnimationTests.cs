@@ -47,6 +47,13 @@ namespace ZeroEngine.Multiplayer.Tests.Replication
             // Stale revision rejected
             var stale = MakeSnapshot(rev: 3u, epoch: 1u, actionSeq: 0u, hash: runHash, normTime: 0f, loop: true);
             Assert.That(ctrl.Evaluate(in stale, attackHash, 0.5f).Action, Is.EqualTo(AnimationSyncAction.IgnoreStale));
+
+            // Epoch change with ActionTriggerSeq=0 resets old action trigger watermark so next epoch action 1 fires.
+            var newEpochIdle = MakeSnapshot(rev: 1u, epoch: 2u, actionSeq: 0u, hash: runHash, normTime: 0f, loop: true);
+            Assert.That(ctrl.Evaluate(in newEpochIdle, attackHash, 0.5f).TriggerOneShotAction, Is.False);
+            Assert.That(ctrl.LastActionTriggerSeq, Is.EqualTo(0u));
+            var newEpochAction1 = MakeSnapshot(rev: 2u, epoch: 2u, actionSeq: 1u, hash: attackHash, normTime: 0f, loop: false);
+            Assert.That(ctrl.Evaluate(in newEpochAction1, runHash, 0f).TriggerOneShotAction, Is.True);
         }
 
         [Test]

@@ -17,6 +17,7 @@ namespace ZeroEngine.Multiplayer.Motion
 
         private readonly Entry[] slots;
         private uint latestSequence;
+        private bool hasLatest;
         private int count;
 
         public InputRingBuffer(int capacity = 128)
@@ -29,10 +30,13 @@ namespace ZeroEngine.Multiplayer.Motion
         public int Count => count;
         public uint LatestSequence => latestSequence;
 
+        private static bool IsNewer(uint a, uint b) => unchecked((int)(a - b)) > 0;
+
         public void Clear()
         {
             Array.Clear(slots, 0, slots.Length);
             latestSequence = 0u;
+            hasLatest = false;
             count = 0;
         }
 
@@ -40,9 +44,15 @@ namespace ZeroEngine.Multiplayer.Motion
         {
             if (sequence == 0u) throw new ArgumentOutOfRangeException(nameof(sequence), "Input sequence must be >= 1.");
             int index = (int)(sequence % (uint)slots.Length);
+            if (slots[index].Occupied && IsNewer(slots[index].Sequence, sequence))
+                return; // Reject stale write that would overwrite a newer unacked input.
             if (!slots[index].Occupied) count++;
             slots[index] = new Entry { Occupied = true, Sequence = sequence, Payload = input };
-            if (sequence > latestSequence) latestSequence = sequence;
+            if (!hasLatest || IsNewer(sequence, latestSequence))
+            {
+                latestSequence = sequence;
+                hasLatest = true;
+            }
         }
 
         public bool TryGet(uint sequence, out TInput input)
@@ -67,32 +77,36 @@ namespace ZeroEngine.Multiplayer.Motion
             int removed = 0;
             for (int i = 0; i < slots.Length; i++)
             {
-                if (slots[i].Occupied && slots[i].Sequence <= acknowledgedSequence)
+                if (slots[i].Occupied && !IsNewer(slots[i].Sequence, acknowledgedSequence))
                 {
                     slots[i] = default;
                     count--;
                     removed++;
                 }
             }
+            if (count == 0) hasLatest = false;
             return removed;
         }
 
         /// <summary>
-        /// Copies all stored inputs with sequence strictly greater than <paramref name="afterSequence"/> in ascending order.
+        /// Copies all stored inputs with sequence strictly newer than <paramref name="afterSequence"/> in ascending sequence order.
         /// </summary>
         public int CopyAfter(uint afterSequence, List<TInput> destination)
         {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             destination.Clear();
-            if (count == 0 || latestSequence <= afterSequence) return 0;
+            if (count == 0 || !hasLatest || !IsNewer(latestSequence, afterSequence)) return 0;
 
-            uint minWindow = latestSequence >= (uint)slots.Length ? latestSequence - (uint)slots.Length + 1u : 1u;
-            uint start = afterSequence + 1u;
-            if (start < minWindow) start = minWindow;
+            uint span = unchecked(latestSequence - afterSequence);
+            uint window = (uint)slots.Length;
+            uint steps = span < window ? span : window;
+            uint start = unchecked(latestSequence - steps + 1u);
 
             int copied = 0;
-            for (uint seq = start; seq <= latestSequence; seq++)
+            for (uint offset = 0u; offset < steps; offset++)
             {
+                uint seq = unchecked(start + offset);
+                if (seq == 0u) continue;
                 if (TryGet(seq, out var payload))
                 {
                     destination.Add(payload);

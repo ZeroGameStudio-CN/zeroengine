@@ -71,6 +71,11 @@ namespace ZeroEngine.Multiplayer.Tests.Motion
             Assert.That(ring.TryGet(5u, out int v5), Is.True);
             Assert.That(v5, Is.EqualTo(105));
 
+            // Stale write must NOT overwrite newer unacked input at same ring slot (1 % 4 == 5 % 4).
+            ring.Record(1u, 999);
+            Assert.That(ring.TryGet(5u, out int v5Still), Is.True);
+            Assert.That(v5Still, Is.EqualTo(105));
+
             var replay = new List<int>();
             int copied = ring.CopyAfter(2u, replay);
             Assert.That(copied, Is.EqualTo(3));
@@ -79,6 +84,17 @@ namespace ZeroEngine.Multiplayer.Tests.Motion
             int pruned = ring.PruneUpTo(3u);
             Assert.That(pruned, Is.EqualTo(2)); // seq 2 and 3
             Assert.That(ring.Count, Is.EqualTo(2));
+
+            // Wraparound across uint.MaxValue -> 1u preserves ordering & replay
+            ring.Clear();
+            ring.Record(uint.MaxValue - 1u, 10);
+            ring.Record(uint.MaxValue, 20);
+            ring.Record(1u, 30);
+            Assert.That(ring.LatestSequence, Is.EqualTo(1u));
+            Assert.That(ring.CopyAfter(uint.MaxValue - 1u, replay), Is.EqualTo(2));
+            Assert.That(replay, Is.EqualTo(new[] { 20, 30 }));
+            Assert.That(ring.PruneUpTo(uint.MaxValue), Is.EqualTo(2));
+            Assert.That(ring.Count, Is.EqualTo(1));
         }
 
         [Test]

@@ -168,7 +168,8 @@ namespace ZeroEngine.Multiplayer.Replication
 
             lastEpoch = incoming.Epoch;
             lastStateRevision = incoming.StateRevision;
-            if (triggerAction) lastActionTriggerSeq = incoming.ActionTriggerSeq;
+            if (epochChanged) lastActionTriggerSeq = incoming.ActionTriggerSeq;
+            else if (triggerAction) lastActionTriggerSeq = incoming.ActionTriggerSeq;
 
             int targetHash = incoming.PrimaryTrack.StateOrClipHash;
             float baseSpeed = incoming.PrimaryTrack.PlaybackSpeed;

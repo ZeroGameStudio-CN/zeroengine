@@ -60,7 +60,7 @@ namespace ZeroEngine.FSM
     /// Supports permissive (block only disabled/early edges) and strict whitelist modes, per-state minimum dwell time,
     /// forced interrupt bypass, and per-edge cancel windows with zero Odin or Unity ScriptableObject coupling.
     /// </summary>
-    public sealed class StateTransitionGuardProfile<TKey> where TKey : IEquatable<TKey>
+    public sealed class StateTransitionGuardProfile<TKey>
     {
         private readonly Dictionary<TKey, StateGuardNode<TKey>> nodes;
         private readonly Dictionary<(TKey From, TKey To), List<StateTransitionGuardRule<TKey>>> rules;
