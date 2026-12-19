@@ -119,3 +119,5 @@ var force = (float)fsm.GetBlackboardValue("JumpForce");
 
 进入和退出同步执行。默认的 `NestedTransitionMode.DeferLatest` 在生命周期回调结束后处理末次请求。需要维持同步调用栈的既有宿主可选择 `Immediate`，此时嵌套请求在调用方继续执行前完成。两种模式都共享同一轮 64 次切换上限。合法的同态重入也产生新执行 ID，回执分别记录本次请求的执行 ID 和返回时仍在运行的执行 ID。
 入态失败清理期间会拒绝重入。清理结束后，两种嵌套模式都可在同一实例上再次切换，后续成功的入态继续分配新的执行 ID。
+
+2.4.0 新增 `ResetCurrentState(bool exitCurrentState = true)`、`StateTransitionStatus.Cancelled`、单次 `ExitState` 契约以及跨 `_authorize` / `IsTransitionBlocked` / `ExitState` / `OnEntering` 的实际转换所有权校验，并提供 `EntityLifecycleStateMachineBridge` 统一对接 `ZeroEngine.Entity.IEntityLifecycleHost` 的启停、濒死中止恢复与两段换命切权。

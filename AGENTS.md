@@ -43,6 +43,16 @@ owns admitted versions and the release workflow.
 - Preserve UPM package boundaries: each top-level `com.zerogamestudio.*`
   directory is its own package with its own `package.json`, `.asmdef` files,
   `README.md`, and `.meta` files.
+- Keep cross-package and multiplayer boundaries strictly decoupled: domain
+  packages (`core`, `ai`, `interaction`, `combat`, etc.) stay single-player and
+  transport-SDK neutral with zero dependency on `multiplayer` or transport SDKs,
+  and `com.zerogamestudio.zeroengine.multiplayer` must never add hard domain
+  dependencies to `package.json`. Put lightweight presentation/policy bridges
+  and transport/platform SDK adapters in `multiplayer` as optional assemblies
+  gated by `versionDefines` + `defineConstraints`; put heavy domain-protocol or
+  authoritative-lifecycle bridges in SDK-neutral companion packages
+  (`<domain>.multiplayer`, such as `interaction.multiplayer`) targeting
+  `ZeroEngine.Multiplayer.Replication`.
 - Use `ZeroGameStudio` for `author.name` and `ZeroEngine <Module>` for ZE package
   display names. Display metadata is versioned with the release archive.
 - When changing package dependencies, update the relevant `package.json`,

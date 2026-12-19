@@ -280,6 +280,7 @@ namespace ZeroEngine.AI.Tests
             var middle = new TestState("middle");
             var last = new TestState("last");
             pump.ChangeState(first);
+            host.Events.Clear();
             host.Exiting = _ =>
             {
                 host.Exiting = null;
@@ -287,8 +288,11 @@ namespace ZeroEngine.AI.Tests
                 Assert.That(pump.CurrentState, Is.SameAs(middle));
             };
             var outer = pump.ChangeState(last);
-            Assert.That(outer.CurrentExecutionId, Is.EqualTo(3));
-            Assert.That(pump.CurrentState, Is.SameAs(last));
+            Assert.That(outer.Status, Is.EqualTo(StateTransitionStatus.Blocked));
+            Assert.That(outer.EnteredExecutionId, Is.Zero);
+            Assert.That(outer.CurrentExecutionId, Is.EqualTo(2));
+            Assert.That(pump.CurrentState, Is.SameAs(middle));
+            CollectionAssert.AreEqual(new[] { "exit first", "enter middle", "settle middle" }, host.Events);
         }
 
         private sealed class TestState

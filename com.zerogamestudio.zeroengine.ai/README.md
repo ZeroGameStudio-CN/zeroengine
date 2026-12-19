@@ -3,8 +3,8 @@
 AI 决策系统包，包含 FSM、行为树、效用 AI、GOAP 和 NPC 日程系统。
 
 ## 版本
-- **当前版本**: 2.3.1
-- **依赖**: ZeroEngine.Core 2.2.2 及以上
+- **当前版本**: 2.4.0
+- **依赖**: ZeroEngine.Core 2.9.0 及以上
 - **可选依赖**: crashkonijn/GOAP
 
 ## 包含模块
@@ -13,6 +13,8 @@ AI 决策系统包，包含 FSM、行为树、效用 AI、GOAP 和 NPC 日程系
 - `StateMachine` - 状态机
 - `IState` - 状态接口
 - `StateBase` - 状态基类
+- `StateTransitionPump<TState>` - 支持取消、单次 Exit 与实际转换所有权保护的同步切态泵 (2.4.0)
+- `EntityLifecycleStateMachineBridge` - 连接 `IEntityLifecycleHost` 与状态机的生命周期桥接器 (2.4.0)
 
 ### BehaviorTree (行为树)
 - `BehaviorTree` - 行为树

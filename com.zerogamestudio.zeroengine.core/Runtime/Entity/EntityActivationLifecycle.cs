@@ -11,7 +11,22 @@ namespace ZeroEngine.Entity
     /// </summary>
     public sealed class EntityActivationLifecycle
     {
-        private readonly List<Action> _teardowns = new List<Action>();
+        private struct TeardownEntry
+        {
+            public Action Callback;
+            public IDisposable Resource;
+
+            public void Invoke()
+            {
+                if (Callback != null)
+                    Callback();
+                else
+                    Resource?.Dispose();
+            }
+        }
+
+        private readonly List<TeardownEntry> _teardowns = new List<TeardownEntry>();
+        private readonly List<TeardownEntry> _teardownScratch = new List<TeardownEntry>();
         private bool _isDeactivating;
 
         public bool IsActive { get; private set; }
@@ -47,7 +62,19 @@ namespace ZeroEngine.Entity
         /// </summary>
         public bool Deactivate()
         {
+            return DeactivateCore(null, null, null);
+        }
+
+        internal bool DeactivateWithHook(uint? expectedGeneration, Action beforeTeardowns, Action<Exception> onError)
+        {
+            return DeactivateCore(expectedGeneration, beforeTeardowns, onError);
+        }
+
+        private bool DeactivateCore(uint? expectedGeneration, Action beforeTeardowns, Action<Exception> onError)
+        {
             if (_isDeactivating)
+                return false;
+            if (expectedGeneration.HasValue && (expectedGeneration.Value == 0u || !IsCurrent(expectedGeneration.Value)))
                 return false;
             if (!IsActive && _teardowns.Count == 0)
                 return false;
@@ -58,29 +85,54 @@ namespace ZeroEngine.Entity
             if (Generation == 0u) Generation = 1u;
 
             int count = _teardowns.Count;
-            if (count == 0) return true;
+            if (count == 0 && beforeTeardowns == null)
+                return true;
 
-            var snapshot = _teardowns.ToArray();
-            _teardowns.Clear();
+            _teardownScratch.Clear();
+            if (count > 0)
+            {
+                for (int i = 0; i < count; i++)
+                    _teardownScratch.Add(_teardowns[i]);
+                _teardowns.Clear();
+            }
 
             _isDeactivating = true;
             List<Exception> errors = null;
             try
             {
-                for (int i = snapshot.Length - 1; i >= 0; i--)
+                if (beforeTeardowns != null)
                 {
                     try
                     {
-                        snapshot[i]?.Invoke();
+                        beforeTeardowns();
                     }
                     catch (Exception ex)
                     {
-                        (errors ??= new List<Exception>()).Add(ex);
+                        if (onError != null)
+                            SafeReportError(onError, ex);
+                        else
+                            (errors ??= new List<Exception>()).Add(ex);
+                    }
+                }
+
+                for (int i = _teardownScratch.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        _teardownScratch[i].Invoke();
+                    }
+                    catch (Exception ex)
+                    {
+                        if (onError != null)
+                            SafeReportError(onError, ex);
+                        else
+                            (errors ??= new List<Exception>()).Add(ex);
                     }
                 }
             }
             finally
             {
+                _teardownScratch.Clear();
                 _isDeactivating = false;
             }
 
@@ -105,13 +157,30 @@ namespace ZeroEngine.Entity
                 callback();
                 return;
             }
-            _teardowns.Add(callback);
+            _teardowns.Add(new TeardownEntry { Callback = callback });
         }
 
         public void RegisterTeardown(IDisposable resource)
         {
             if (resource == null) throw new ArgumentNullException(nameof(resource));
-            RegisterTeardown(resource.Dispose);
+            if (!IsActive)
+            {
+                resource.Dispose();
+                return;
+            }
+            _teardowns.Add(new TeardownEntry { Resource = resource });
+        }
+
+        private static void SafeReportError(Action<Exception> onError, Exception ex)
+        {
+            try
+            {
+                onError(ex);
+            }
+            catch
+            {
+                // Error sink must never destabilize lifecycle teardown.
+            }
         }
     }
 }

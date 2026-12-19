@@ -149,7 +149,8 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 ### Core Contracts (2.7.0)
 - `IFocusNavigationHost` - 跨包焦点导航挂起/恢复抽象契约（解耦 `InputHints` 与 `UI` 焦点域）。
 
-### Entity Lifecycle & Death Pipeline (2.8.0)
-- `ZeroEngine.Entity.EntityComponentRegistry<TBase>` / `IEntityTickableComponent` - 按类型与接口能力查询的实体组件容器及确定性 `LogicUpdate`/`PhysicUpdate` 调度。
-- `ZeroEngine.Entity.EntityActivationLifecycle` - 单调激活代次与先失效代次再 LIFO 幂等清理的失活生命周期。
-- `ZeroEngine.Entity.DeathLifecyclePipeline<TContext>` / `DeathRecoveryToken` - 重入保护的 4 阶段濒死拦截/同步恢复窗/复活复检/单次确认死亡状态机，统一提供 `AllowRevive` 门控。
+### Entity Lifecycle & Death Pipeline (2.8.0 / 2.9.0)
+- `ZeroEngine.Entity.EntityHost<TComponent, TDeathContext>` / `IEntityLifecycleHost` / `IEntityLifecycleListener` / `IEntityDeathCallbacks<TContext>` (2.9.0) - 纯 C# 组合的实体生命周期与组件唯一写权宿主，提供 `EntityLifecyclePhase`、8B `EntityLifecycleIdentity(ActivationGeneration, LifeEpoch)`、`EntityHostSnapshot`、单调 `HostInstanceId`、隔离监听派发、防重入 `TickLogic/TickPhysics`（支持 `IEntityTickableComponent` 及零分配 `Action<TComponent>` 委托重载，含存活过滤双索引清理）及零 GC 池化循环。
+- `ZeroEngine.Entity.EntityComponentRegistry<TBase>` / `IEntityTickableComponent` - 按类型与接口能力查询的实体组件容器及确定性 `LogicUpdate`/`PhysicUpdate` 调度；2.9.0 `ByType` 返回缓存只读视图，迭代期同类型替换延后下轮生效。
+- `ZeroEngine.Entity.EntityActivationLifecycle` - 单调激活代次与先失效代次再 LIFO 幂等清理的失活生命周期；2.9.0 复用内部暂存列表消除池化循环拆箱/数组分配。
+- `ZeroEngine.Entity.DeathLifecyclePipeline<TContext>` / `DeathRecoveryToken` - 重入保护的 4 阶段濒死拦截/同步恢复窗/复活复检/单次确认死亡状态机，2.9.0 新增 `DeathLifecycleOutcome.Cancelled` 与代次夹心保护的可选 `isExecutionValid` 归属复验。

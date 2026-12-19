@@ -12,7 +12,8 @@ namespace ZeroEngine.Entity
         RecoveredBeforeDeath = 2,
         ConfirmedDeath = 3,
         ForcedSilentDeath = 4,
-        SupersededByReactivation = 5
+        SupersededByReactivation = 5,
+        Cancelled = 6
     }
 
     /// <summary>
@@ -62,14 +63,10 @@ namespace ZeroEngine.Entity
     ///    issued only when <c>triggerDeathEvents</c> and frozen <see cref="AllowRevive"/> are true
     /// 4. Revival check — aborts death only when frozen <see cref="AllowRevive"/> is true and target recovered
     /// 5. Single-shot life termination (confirmed or silent) + guaranteed post-death cleanup for the same life.
-    ///
-    /// Silent deaths (<c>triggerDeathEvents == false</c>) execute <c>invokeBeforeDeath</c> (with null token),
-    /// <c>onPresentationBeforeConfirmation</c>, and <c>onPostDeathCleanup</c> without invoking prevention,
-    /// revival abort, or <c>onConfirmedDeath</c>, returning <see cref="DeathLifecycleOutcome.ForcedSilentDeath"/>
-    /// while still marking <see cref="HasTerminatedCurrentLife"/> so duplicate cleanup cannot run in the same life.
     /// </summary>
     public sealed class DeathLifecyclePipeline<TContext>
     {
+        private readonly Func<DeathRecoveryToken, uint, bool> _tokenCheckDelegate;
         private bool _allowRevive = true;
         private bool _hasActivationGeneration;
         private bool _hasExecutingLife;
@@ -81,6 +78,11 @@ namespace ZeroEngine.Entity
         private uint _recoveryEpoch;
         private object _activeRecoveryTarget;
         private DeathRecoveryToken _currentRecoveryToken;
+
+        public DeathLifecyclePipeline()
+        {
+            _tokenCheckDelegate = IsRecoveryTokenActive;
+        }
 
         public bool IsDying { get; private set; }
         public bool HasTerminatedCurrentLife { get; private set; }
@@ -188,6 +190,86 @@ namespace ZeroEngine.Entity
             Action<TContext> onPostDeathCleanup = null,
             Func<TContext, bool> canOpenRecoveryWindow = null)
         {
+            return ExecuteCore(
+                context,
+                recoveryTarget,
+                triggerDeathEvents,
+                tryPreventDeath,
+                invokeBeforeDeath,
+                isAliveAfterBeforeDeath,
+                onPresentationBeforeConfirmation,
+                onConfirmedDeath,
+                onPostDeathCleanup,
+                canOpenRecoveryWindow,
+                null,
+                null);
+        }
+
+        public DeathLifecycleOutcome Execute(
+            TContext context,
+            object recoveryTarget,
+            bool triggerDeathEvents,
+            Func<TContext, bool> tryPreventDeath,
+            Action<TContext, DeathRecoveryToken> invokeBeforeDeath,
+            Func<TContext, bool> isAliveAfterBeforeDeath,
+            Action<TContext> onPresentationBeforeConfirmation,
+            Action<TContext> onConfirmedDeath,
+            Action<TContext> onPostDeathCleanup,
+            Func<TContext, bool> canOpenRecoveryWindow,
+            Func<TContext, bool> isExecutionValid)
+        {
+            return ExecuteCore(
+                context,
+                recoveryTarget,
+                triggerDeathEvents,
+                tryPreventDeath,
+                invokeBeforeDeath,
+                isAliveAfterBeforeDeath,
+                onPresentationBeforeConfirmation,
+                onConfirmedDeath,
+                onPostDeathCleanup,
+                canOpenRecoveryWindow,
+                isExecutionValid,
+                null);
+        }
+
+        internal DeathLifecycleOutcome ExecuteWithCallbacks(
+            TContext context,
+            object recoveryTarget,
+            bool triggerDeathEvents,
+            IEntityDeathCallbacks<TContext> callbacks,
+            Action<TContext> onConfirmedDeath,
+            Action<TContext> onPostDeathCleanup)
+        {
+            return ExecuteCore(
+                context,
+                recoveryTarget,
+                triggerDeathEvents,
+                null,
+                null,
+                null,
+                null,
+                onConfirmedDeath,
+                onPostDeathCleanup,
+                null,
+                null,
+                callbacks);
+        }
+
+        private DeathLifecycleOutcome ExecuteCore(
+            TContext context,
+            object recoveryTarget,
+            bool triggerDeathEvents,
+            Func<TContext, bool> tryPreventDeath,
+            Action<TContext, DeathRecoveryToken> invokeBeforeDeath,
+            Func<TContext, bool> isAliveAfterBeforeDeath,
+            Action<TContext> onPresentationBeforeConfirmation,
+            Action<TContext> onConfirmedDeath,
+            Action<TContext> onPostDeathCleanup,
+            Func<TContext, bool> canOpenRecoveryWindow,
+            Func<TContext, bool> isExecutionValid,
+            IEntityDeathCallbacks<TContext> callbacks)
+        {
             if (IsDying || HasTerminatedCurrentLife || (_hasExecutingLife && _executingLifeEpoch == _lifeEpoch))
                 return DeathLifecycleOutcome.AlreadyDying;
 
@@ -207,25 +289,43 @@ namespace ZeroEngine.Entity
 
             try
             {
-                if (triggerDeathEvents && effectiveAllowRevive && tryPreventDeath != null && tryPreventDeath(context))
+                if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out var abortOutcome))
+                    return abortOutcome;
+
+                if (triggerDeathEvents && effectiveAllowRevive && (callbacks != null || tryPreventDeath != null))
                 {
-                    if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                        return DeathLifecycleOutcome.SupersededByReactivation;
-                    IsDying = false;
-                    return DeathLifecycleOutcome.Prevented;
+                    bool prevented = callbacks != null ? callbacks.TryPreventDeath(context) : tryPreventDeath(context);
+                    if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                        return abortOutcome;
+                    if (prevented)
+                    {
+                        IsDying = false;
+                        return DeathLifecycleOutcome.Prevented;
+                    }
                 }
 
-                if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                    return DeathLifecycleOutcome.SupersededByReactivation;
-
-                if (invokeBeforeDeath != null)
+                if (callbacks != null || invokeBeforeDeath != null)
                 {
-                    bool canRecover = triggerDeathEvents && effectiveAllowRevive &&
-                        (canOpenRecoveryWindow == null || canOpenRecoveryWindow(context));
-
-                    // Re-check epochs immediately after canOpenRecoveryWindow so a resetting callback cannot be issued a token.
-                    if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                        return DeathLifecycleOutcome.SupersededByReactivation;
+                    bool canRecover = false;
+                    if (triggerDeathEvents && effectiveAllowRevive)
+                    {
+                        if (callbacks != null)
+                        {
+                            canRecover = callbacks.CanOpenRecoveryWindow(context);
+                            if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                                return abortOutcome;
+                        }
+                        else if (canOpenRecoveryWindow != null)
+                        {
+                            canRecover = canOpenRecoveryWindow(context);
+                            if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                                return abortOutcome;
+                        }
+                        else
+                        {
+                            canRecover = true;
+                        }
+                    }
 
                     DeathRecoveryToken token = null;
                     if (canRecover && recoveryTarget != null)
@@ -238,44 +338,54 @@ namespace ZeroEngine.Entity
                             this,
                             recoveryTarget,
                             capturedEpoch,
-                            (candidate, epoch) =>
-                                _mayRecoverBeforeDeath &&
-                                epoch == _recoveryEpoch &&
-                                ReferenceEquals(_currentRecoveryToken, candidate));
+                            _tokenCheckDelegate);
                         _currentRecoveryToken = token;
                     }
 
                     try
                     {
-                        invokeBeforeDeath(context, token);
+                        if (callbacks != null)
+                            callbacks.InvokeBeforeDeath(context, token);
+                        else
+                            invokeBeforeDeath(context, token);
                     }
                     finally
                     {
                         CloseRecoveryWindow();
                     }
+
+                    if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                        return abortOutcome;
                 }
 
-                if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                    return DeathLifecycleOutcome.SupersededByReactivation;
-
-                onPresentationBeforeConfirmation?.Invoke(context);
-
-                if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                    return DeathLifecycleOutcome.SupersededByReactivation;
+                if (callbacks != null)
+                {
+                    callbacks.OnPresentationBeforeConfirmation(context);
+                    if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                        return abortOutcome;
+                }
+                else if (onPresentationBeforeConfirmation != null)
+                {
+                    onPresentationBeforeConfirmation(context);
+                    if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                        return abortOutcome;
+                }
 
                 if (triggerDeathEvents)
                 {
-                    if (effectiveAllowRevive && isAliveAfterBeforeDeath != null && isAliveAfterBeforeDeath(context))
+                    if (effectiveAllowRevive && (callbacks != null || isAliveAfterBeforeDeath != null))
                     {
-                        if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                            return DeathLifecycleOutcome.SupersededByReactivation;
-                        IsDying = false;
-                        return DeathLifecycleOutcome.RecoveredBeforeDeath;
+                        bool alive = callbacks != null ? callbacks.IsAliveAfterBeforeDeath(context) : isAliveAfterBeforeDeath(context);
+                        if (!TryValidateExecution(context, startActivationEpoch, startLifeEpoch, isExecutionValid, callbacks, out abortOutcome))
+                            return abortOutcome;
+                        if (alive)
+                        {
+                            IsDying = false;
+                            return DeathLifecycleOutcome.RecoveredBeforeDeath;
+                        }
                     }
 
-                    if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
-                        return DeathLifecycleOutcome.SupersededByReactivation;
-
+                    // No external calls between the last epoch/validity check above and committing terminal state.
                     lifeTerminated = true;
                     HasTerminatedCurrentLife = true;
                     HasConfirmedDeathInCurrentLife = true;
@@ -296,6 +406,7 @@ namespace ZeroEngine.Entity
                     return DeathLifecycleOutcome.ConfirmedDeath;
                 }
 
+                // No external calls between the last epoch/validity check above and committing silent terminal state.
                 lifeTerminated = true;
                 HasTerminatedCurrentLife = true;
                 onPostDeathCleanup?.Invoke(context);
@@ -314,6 +425,53 @@ namespace ZeroEngine.Entity
                 _executingLifeEpoch = prevExecutingLifeEpoch;
                 _frozenDisallowReviveInFlight = prevFrozenDisallow;
             }
+        }
+
+        private bool TryValidateExecution(
+            TContext context,
+            uint startActivationEpoch,
+            uint startLifeEpoch,
+            Func<TContext, bool> isExecutionValid,
+            IEntityDeathCallbacks<TContext> callbacks,
+            out DeathLifecycleOutcome abortOutcome)
+        {
+            if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
+            {
+                abortOutcome = DeathLifecycleOutcome.SupersededByReactivation;
+                return false;
+            }
+
+            bool valid = true;
+            if (callbacks != null)
+                valid = callbacks.IsExecutionStillValid(context);
+            else if (isExecutionValid != null)
+                valid = isExecutionValid(context);
+
+            // Re-verify epochs immediately after invoking the external predicate so reactivation inside
+            // the predicate always supersedes cleanly and never touches the new generation's IsDying.
+            if (_activationEpoch != startActivationEpoch || _lifeEpoch != startLifeEpoch)
+            {
+                abortOutcome = DeathLifecycleOutcome.SupersededByReactivation;
+                return false;
+            }
+
+            if (!valid)
+            {
+                CloseRecoveryWindow();
+                IsDying = false;
+                abortOutcome = DeathLifecycleOutcome.Cancelled;
+                return false;
+            }
+
+            abortOutcome = default;
+            return true;
+        }
+
+        private bool IsRecoveryTokenActive(DeathRecoveryToken candidate, uint epoch)
+        {
+            return _mayRecoverBeforeDeath &&
+                   epoch == _recoveryEpoch &&
+                   ReferenceEquals(_currentRecoveryToken, candidate);
         }
 
         private void CloseRecoveryWindow()

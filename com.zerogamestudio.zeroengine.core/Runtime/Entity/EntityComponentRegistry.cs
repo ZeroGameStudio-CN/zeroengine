@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace ZeroEngine.Entity
 {
@@ -21,6 +22,7 @@ namespace ZeroEngine.Entity
     public sealed class EntityComponentRegistry<TBase> where TBase : class
     {
         private readonly Dictionary<Type, TBase> _byType = new Dictionary<Type, TBase>();
+        private readonly ReadOnlyDictionary<Type, TBase> _readOnlyByType;
         private readonly List<TBase> _ordered = new List<TBase>();
         private readonly LiveComponentView _allView;
         private int _iterationDepth;
@@ -28,12 +30,13 @@ namespace ZeroEngine.Entity
 
         public EntityComponentRegistry()
         {
+            _readOnlyByType = new ReadOnlyDictionary<Type, TBase>(_byType);
             _allView = new LiveComponentView(this);
         }
 
         public int Count => _byType.Count;
         public IReadOnlyList<TBase> All => _allView;
-        public IReadOnlyDictionary<Type, TBase> ByType => _byType;
+        public IReadOnlyDictionary<Type, TBase> ByType => _readOnlyByType;
 
         public bool Add(TBase component)
         {
@@ -44,8 +47,20 @@ namespace ZeroEngine.Entity
                 if (ReferenceEquals(existing, component)) return false;
                 _byType[type] = component;
                 int index = IndexOfReference(existing);
-                if (index >= 0) _ordered[index] = component;
-                else _ordered.Add(component);
+                if (_iterationDepth > 0)
+                {
+                    if (index >= 0)
+                    {
+                        _ordered[index] = null;
+                        _hasTombstones = true;
+                    }
+                    _ordered.Add(component);
+                }
+                else
+                {
+                    if (index >= 0) _ordered[index] = component;
+                    else _ordered.Add(component);
+                }
                 return true;
             }
 
@@ -161,13 +176,81 @@ namespace ZeroEngine.Entity
 
         public void LogicUpdateAll()
         {
+            LogicUpdateFiltered(null, null);
+        }
+
+        public void PhysicUpdateAll()
+        {
+            PhysicUpdateFiltered(null, null);
+        }
+
+        internal void UpdateFiltered(Action<TBase> updateAction, Func<bool> shouldContinue, Func<TBase, bool> isAliveFilter)
+        {
+            if (updateAction == null) throw new ArgumentNullException(nameof(updateAction));
             int count = _ordered.Count;
             _iterationDepth++;
             try
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (_ordered[i] is IEntityTickableComponent tickable)
+                    if (shouldContinue != null && !shouldContinue())
+                        break;
+
+                    var item = _ordered[i];
+                    if (item == null) continue;
+
+                    if (isAliveFilter != null)
+                    {
+                        bool alive = isAliveFilter(item);
+                        if (shouldContinue != null && !shouldContinue())
+                            break;
+                        if (!ReferenceEquals(_ordered[i], item))
+                            continue;
+                        if (!alive)
+                        {
+                            Remove(item);
+                            continue;
+                        }
+                    }
+
+                    updateAction(item);
+                }
+            }
+            finally
+            {
+                EndIteration();
+            }
+        }
+
+        internal void LogicUpdateFiltered(Func<bool> shouldContinue, Func<TBase, bool> isAliveFilter)
+        {
+            int count = _ordered.Count;
+            _iterationDepth++;
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (shouldContinue != null && !shouldContinue())
+                        break;
+
+                    var item = _ordered[i];
+                    if (item == null) continue;
+
+                    if (isAliveFilter != null)
+                    {
+                        bool alive = isAliveFilter(item);
+                        if (shouldContinue != null && !shouldContinue())
+                            break;
+                        if (!ReferenceEquals(_ordered[i], item))
+                            continue;
+                        if (!alive)
+                        {
+                            Remove(item);
+                            continue;
+                        }
+                    }
+
+                    if (item is IEntityTickableComponent tickable)
                         tickable.LogicUpdate();
                 }
             }
@@ -177,7 +260,7 @@ namespace ZeroEngine.Entity
             }
         }
 
-        public void PhysicUpdateAll()
+        internal void PhysicUpdateFiltered(Func<bool> shouldContinue, Func<TBase, bool> isAliveFilter)
         {
             int count = _ordered.Count;
             _iterationDepth++;
@@ -185,7 +268,27 @@ namespace ZeroEngine.Entity
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (_ordered[i] is IEntityTickableComponent tickable)
+                    if (shouldContinue != null && !shouldContinue())
+                        break;
+
+                    var item = _ordered[i];
+                    if (item == null) continue;
+
+                    if (isAliveFilter != null)
+                    {
+                        bool alive = isAliveFilter(item);
+                        if (shouldContinue != null && !shouldContinue())
+                            break;
+                        if (!ReferenceEquals(_ordered[i], item))
+                            continue;
+                        if (!alive)
+                        {
+                            Remove(item);
+                            continue;
+                        }
+                    }
+
+                    if (item is IEntityTickableComponent tickable)
                         tickable.PhysicUpdate();
                 }
             }
