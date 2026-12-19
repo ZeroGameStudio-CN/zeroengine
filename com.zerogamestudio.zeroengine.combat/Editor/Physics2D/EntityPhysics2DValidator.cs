@@ -41,6 +41,13 @@ namespace ZeroEngine.Combat.Editor
         public IReadOnlyList<MultiPartColliderDescriptor> Colliders { get; set; }
 
         public bool IsRuntimeInstance { get; set; }
+
+        /// <summary>
+        /// When true (default) and <see cref="IsRuntimeInstance"/> is false, evaluates collider active state
+        /// assuming <see cref="Root"/> itself will be activated when spawned (common for pooled or staged
+        /// prefabs authored with root m_IsActive=0). Inactive descendants below Root are still flagged.
+        /// </summary>
+        public bool AllowInactivePrefabRoot { get; set; } = true;
     }
 
     /// <summary>
@@ -51,13 +58,18 @@ namespace ZeroEngine.Combat.Editor
     {
         public static bool IsActiveRelativeToRoot(Transform node, Transform root)
         {
+            return IsActiveRelativeToRoot(node, root, requireRootActive: true);
+        }
+
+        public static bool IsActiveRelativeToRoot(Transform node, Transform root, bool requireRootActive)
+        {
             if (!node) return false;
             for (Transform cur = node; cur != null; cur = cur.parent)
             {
+                if (root && cur == root)
+                    return !requireRootActive || cur.gameObject.activeSelf;
                 if (!cur.gameObject.activeSelf)
                     return false;
-                if (root && cur == root)
-                    return true;
             }
             return root == null;
         }
@@ -122,6 +134,7 @@ namespace ZeroEngine.Combat.Editor
 
             var explicitlyCovered = new HashSet<Collider2D>();
             int reachableColliderCount = 0;
+            bool requireRootActive = !request.AllowInactivePrefabRoot;
 
             if (request.Colliders != null)
             {
@@ -154,7 +167,7 @@ namespace ZeroEngine.Combat.Editor
 
                     bool isExplicitActive = colTf && (request.IsRuntimeInstance
                         ? colTf.gameObject.activeInHierarchy
-                        : IsActiveRelativeToRoot(colTf, rootTf));
+                        : IsActiveRelativeToRoot(colTf, rootTf, requireRootActive));
                     if (!request.IsRuntimeInstance && !desc.DisabledByDefault && colTf && colTf.IsChildOf(rootTf) && !isExplicitActive)
                     {
                         string inactivePath = MultiPartRigValidator.BuildHierarchyPath(colTf, rootTf);
@@ -187,7 +200,7 @@ namespace ZeroEngine.Combat.Editor
 
                     bool isActive = request.IsRuntimeInstance
                         ? col.gameObject.activeInHierarchy
-                        : IsActiveRelativeToRoot(col.transform, rootTf);
+                        : IsActiveRelativeToRoot(col.transform, rootTf, requireRootActive);
                     if (!isActive || !col.enabled)
                         continue;
 

@@ -327,6 +327,112 @@ namespace ZeroEngine.Combat.Tests.Editor
             mid.SetActive(true);
             root.SetActive(false);
             Assert.That(EntityPhysics2DValidator.IsActiveRelativeToRoot(leaf.transform, root.transform), Is.False);
+            Assert.That(EntityPhysics2DValidator.IsActiveRelativeToRoot(leaf.transform, root.transform, requireRootActive: false), Is.True);
+            Assert.That(EntityPhysics2DValidator.IsActiveRelativeToRoot(root.transform, root.transform, requireRootActive: false), Is.True);
+            Assert.That(EntityPhysics2DValidator.IsActiveRelativeToRoot(outside.transform, root.transform, requireRootActive: false), Is.False);
+
+            mid.SetActive(false);
+            Assert.That(EntityPhysics2DValidator.IsActiveRelativeToRoot(leaf.transform, root.transform, requireRootActive: false), Is.False);
+        }
+
+        [Test]
+        public void ValidateEntity2D_InactivePrefabRoot_ValidatesDescendantsWhenAllowed_AndStillCatchesInactiveChildrenAndRuntimeInactiveRoot()
+        {
+            var root = CreateGo("PooledPrefabRoot");
+            var rb = root.AddComponent<Rigidbody2D>();
+            rb.bodyType = RigidbodyType2D.Kinematic;
+            rb.simulated = true;
+            var rootBox = root.AddComponent<BoxCollider2D>();
+            rootBox.size = new Vector2(1f, 2f);
+
+            var core = CreateGo("Core", root.transform);
+            var combat = CreateGo("Combat", core.transform);
+            root.SetActive(false);
+
+            var explicitHurtbox = new[]
+            {
+                new MultiPartColliderDescriptor(
+                    combat.transform,
+                    collider: null,
+                    createdAtRuntime: true,
+                    disabledByDefault: false,
+                    hasValidAuthoredSize: true,
+                    purpose: "DamageReceiver")
+            };
+
+            // 1. Default AllowInactivePrefabRoot=true on prefab asset passes when root RB is simulated and descendants are active.
+            var allowedIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                IncludeAutoDiscoveredColliders = true,
+                IsRuntimeInstance = false,
+                Colliders = explicitHurtbox
+            });
+            Assert.That(allowedIssues, Is.Empty);
+
+            // 2. Degenerate collider on an inactive prefab root is still validated rather than silently skipped.
+            var badRootPoly = root.AddComponent<PolygonCollider2D>();
+            badRootPoly.SetPath(0, new[] { Vector2.zero, new Vector2(1f, 0f), new Vector2(2f, 0f) });
+            var badRootBoxIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                IncludeAutoDiscoveredColliders = true,
+                IsRuntimeInstance = false,
+                Colliders = explicitHurtbox
+            });
+            Assert.That(badRootBoxIssues.Select(i => i.Code), Contains.Item("COLLIDER_ZERO_SIZE"));
+            Object.DestroyImmediate(badRootPoly);
+
+            // 3. Inactive descendant below inactive prefab root is STILL caught with COLLIDER_INACTIVE_IN_HIERARCHY.
+            core.SetActive(false);
+            var inactiveChildIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                IncludeAutoDiscoveredColliders = true,
+                IsRuntimeInstance = false,
+                Colliders = explicitHurtbox
+            });
+            Assert.That(inactiveChildIssues.Select(i => i.Code), Contains.Item("COLLIDER_INACTIVE_IN_HIERARCHY"));
+            core.SetActive(true);
+
+            // 4. Opting out via AllowInactivePrefabRoot=false enforces strict root-active prefab semantics.
+            var strictIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                IncludeAutoDiscoveredColliders = true,
+                AllowInactivePrefabRoot = false,
+                IsRuntimeInstance = false,
+                Colliders = explicitHurtbox
+            });
+            Assert.That(strictIssues.Select(i => i.Code), Contains.Item("COLLIDER_INACTIVE_IN_HIERARCHY"));
+            Assert.That(strictIssues.Select(i => i.Code), Contains.Item("ENTITY_NO_REACHABLE_COLLIDER"));
+
+            // 5. Runtime instances ALWAYS enforce activeInHierarchy regardless of AllowInactivePrefabRoot.
+            var runtimeIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                IncludeAutoDiscoveredColliders = true,
+                AllowInactivePrefabRoot = true,
+                IsRuntimeInstance = true,
+                Colliders = explicitHurtbox
+            });
+            Assert.That(runtimeIssues.Select(i => i.Code), Contains.Item("COLLIDER_INACTIVE_IN_HIERARCHY"));
+            Assert.That(runtimeIssues.Select(i => i.Code), Contains.Item("ENTITY_NO_REACHABLE_COLLIDER"));
         }
 
         [Test]
