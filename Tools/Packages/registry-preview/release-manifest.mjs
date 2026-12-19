@@ -5354,18 +5354,42 @@ export default {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.animation": "1.0.0",
             "com.unity.modules.particlesystem": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-006fb418-5a3fdeb4dea2/"
+        },
+        "3.0.0": {
+          "asset": "com.zerogamestudio.zeroengine.combat-3.0.0.tgz",
+          "bytes": 206511,
+          "sha256": "68450fd1c5025256d3d1d76a30be41d82c4e72db1e78e5692a6bfed1d28e3ae5",
+          "sha512": "sha512-z/CM1wlZJjZshx11nWz4gw3Pi8In3rqHc9O7nHRU3yBMGfFjzJhil096+17M98V+/KAD/RHugxMak3a246T7ww==",
+          "sourceCommit": "ecda79f247455abf3161215e06312822e55f3aab",
+          "sourceTree": "da4fdf31f8ab6cab74b7a50f59d13a437cb0cc83",
+          "matchedSourceFiles": 260,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.9.0",
+            "com.zerogamestudio.zeroengine.data": "2.8.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-006fb418-5a3fdeb4dea2/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-ecda79f2-08ad03be4b70/",
       "metadataAsset": "com.zerogamestudio.zeroengine.combat-registry.json",
       "tags": {
-        "latest": "2.6.1",
+        "latest": "3.0.0",
         "preview": "2.2.1-ze-core.240.1"
       },
       "summary": {
         "displayName": "ZeroEngine Combat",
-        "description": "Combat framework for ZeroEngine. Includes Combat Core (CombatManager, team relations), Damage System (types, calculators), Targeting (selectors, filters, range), Health System, AbilitySystem (TCE pattern), Projectile, Spawner, and MultiPart (roster, choreography, combat cues).",
+        "description": "Combat framework for ZeroEngine. Includes pure C# dimension-agnostic Combat Core (DamagePipeline, KnockBack/SuperArmor, Poise, Parry, Hitbox, multiplayer receipts & snapshots), optional Physics2D/Physics3D drivers, Combat Core/Health/Targeting/Threat, AbilitySystem (TCE), Projectile, Spawner, and MultiPart.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -6811,5 +6835,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-19T16:10:43Z"
+  "updatedAt": "2026-12-19T16:45:58Z"
 };
