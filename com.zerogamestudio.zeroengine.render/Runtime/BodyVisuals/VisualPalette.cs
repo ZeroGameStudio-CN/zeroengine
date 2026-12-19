@@ -17,6 +17,13 @@ namespace ZeroEngine.Render
             return new Color(value * Ink.r, value * Ink.g, value * Ink.b, source.a);
         }
 
+        public void Apply(MaterialPropertyBlock properties)
+        {
+            if (properties == null) return;
+            properties.SetFloat(ModeId, Monochrome ? 1f : 0f);
+            properties.SetVector(InkId, new Vector4(Ink.r, Ink.g, Ink.b, Ink.a));
+        }
+
         internal void Apply(Material material)
         {
             if (!material) return;

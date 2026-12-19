@@ -12,11 +12,13 @@ namespace ZeroEngine.Render.Urp
         public const string CrossCoreFlarePath = "ZeroEngine/VFX/ZeroEngineCrossCoreFlare";
         public const string PixelSparkPath = "ZeroEngine/VFX/ZeroEnginePixelSpark";
         public const string SpriteAfterimagePath = "ZeroEngine/VFX/ZeroEngineSpriteAfterimage";
+        public const string SpriteEntryGatherPath = "ZeroEngine/VFX/ZeroEngineSpriteEntryGather";
 
         public static Shader LoadEnergyBeam() => Resources.Load<Shader>(EnergyBeamPath);
         public static Shader LoadBeamContactFlare() => Resources.Load<Shader>(BeamContactFlarePath);
         public static Shader LoadCrossCoreFlare() => Resources.Load<Shader>(CrossCoreFlarePath);
         public static Shader LoadPixelSpark() => Resources.Load<Shader>(PixelSparkPath);
         public static Shader LoadSpriteAfterimage() => Resources.Load<Shader>(SpriteAfterimagePath);
+        public static Shader LoadSpriteEntryGather() => Resources.Load<Shader>(SpriteEntryGatherPath);
     }
 }

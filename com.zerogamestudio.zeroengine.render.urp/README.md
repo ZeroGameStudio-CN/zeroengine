@@ -1,13 +1,13 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-Version 0.11.0 requires `com.zerogamestudio.zeroengine.render` 0.11.0.
+Version 0.12.0 requires `com.zerogamestudio.zeroengine.render` 0.15.0.
 Gameplay classes, actor discovery, configuration and project assets stay in
 the consumer. The underlying Render package remains independent of URP.
 
-## Portable 2D Beam, Contact & Afterimage VFX Shaders
+## Portable 2D Beam, Contact, Afterimage & Entry VFX Shaders
 
-`VfxShaderResourcesLoader` loads five portable URP 2D shaders packaged under
+`VfxShaderResourcesLoader` loads six portable URP 2D shaders packaged under
 `Runtime/Resources/ZeroEngine/VFX/`:
 
 - `ZeroEngine/VFX/EnergyBeam2D` (`LoadEnergyBeam`) — premultiplied HDR energy beam with caller-clocked `_FlowTime`, surface-clipped endpoint thermal flare (`_StartHit`/`_EndHit`), ignition, and pinch extinguish (`_Extinguish`).
@@ -15,6 +15,9 @@ the consumer. The underlying Render package remains independent of URP.
 - `ZeroEngine/VFX/CrossCoreFlare2D` (`LoadCrossCoreFlare`) — collapsing lock-on charge ring (`_ChargeMode=1`) and compact active origin star glint (`_ChargeMode=0`).
 - `ZeroEngine/VFX/PixelSpark2D` (`LoadPixelSpark`) — crisp premultiplied pixel-art square ember and stretched streak particle shader.
 - `ZeroEngine/VFX/SpriteAfterimage2D` (`LoadSpriteAfterimage`) — silhouette-tinted sprite afterimage shader.
+- `ZeroEngine/VFX/SpriteEntryGather` (`LoadSpriteEntryGather`, named pass `ENTRYGATHER`) — 100% material-property-driven sprite/mesh entry gather shader supporting `0=Legacy`, `1=OverlaySlashRift` (reveals the entity's real lit/fogged body directly behind the convergence impact flash at `_BodyRevealAt` with zero lighting/fog color shift, overlaying only flash/glitch-slash/X-slash/deterministic scan-cut accents), and `2=OpaqueShellSlashRift`, with optional `VisualPalette.hlsl` remapping and `Interleaved`/`CenterOutward`/`BottomToTop` deterministic finisher patterns.
+
+Focused verification: `ZeroEngine.Render.Tests.SpriteEntryGatherShaderTests`.
 
 ## Blood presentation
 

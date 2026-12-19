@@ -278,3 +278,16 @@ Focused verification: `ZeroEngine.Render.Tests.Editor.DynamicBatchingTests`.
 
 Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTests`, `ZeroEngine.Render.Tests.Editor.BodyVisualSilhouetteCacheTests`, `ZeroEngine.Render.Tests.Runtime.SharedParticleBurstPoolPlayModeTests`.
 
+## Portable Sprite & Mesh Entry Presentation in 0.15.0
+
+`ZeroEngine.Render.Entry` provides pipeline-agnostic, zero-gameplay-dependency entry presentation primitives for sprites, Spine meshes, and skinned meshes:
+
+- `EntryPresentationShaderIds`: canonical shader property IDs and material-driven contract readers (`ReadEntryMode`, `UsesFastBodyReveal`, `ReadBodyRevealAt`, `ReadSettleAt`, `ReadDuration`). No hardcoded reveal timings or project palette names.
+- `SpriteEntryFragments`: builds and caches clipped sprite fragment meshes for `Simple` `SpriteRenderer`s with optional pooled retention via `ISpriteEntryFragmentHost` and `VisualPalette` property-block binding. In fast-reveal mode (`_EntryMode > 0`), skips per-frame CPU `OverrideGeometry` uploads and native sprite cloning, revealing the authored lit/fogged sprite directly at `_BodyRevealAt` with foreground sorting (`sortingOrder + 1`) and `SetDepthOffset(float)`.
+- `MeshPoseProjection`: captures `MeshRenderer`/`SkinnedMeshRenderer` poses onto an orthographic `SpriteRenderer` projection with optional GPU `CopyTexture` fast path, isolated `_ProjectionParams`/`unity_OrthoParams` and global `FOG_LINEAR`/`FOG_EXP`/`FOG_EXP2` state restoration, `WorldBounds`, and `ComputeForegroundDepthOffset`.
+- `MeshEntryReconstruction`: reveals live mesh/skinned-mesh bodies using their original materials. Fast-reveal mode (`prepareCellCut: false`) skips triangle cell-cutting and per-frame CPU vertex uploads completely, revealing the authored mesh directly at `revealAt` while keeping lazy cell-cut fallback for legacy scan or front-driven animations (`ApplyCellFront`, `ApplyCoverage`).
+- `VisualPalette.Apply(MaterialPropertyBlock)`: binds `_VisualPaletteMode` and `_VisualPaletteInk` directly onto renderer property blocks without mutating shared materials.
+
+Focused verification: `ZeroEngine.Render.Tests.Editor.EntryPresentationTests`.
+
+
