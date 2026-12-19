@@ -1,0 +1,32 @@
+{
+  "name": "ZeroEngine.Combat.Physics2D.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Combat.Tests.Physics2D",
+  "references": [
+    "ZeroEngine.Combat.Core",
+    "ZeroEngine.Combat.Physics2D",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZEROENGINE_PHYSICS2D"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.modules.physics2d",
+      "expression": "",
+      "define": "ZEROENGINE_PHYSICS2D"
+    }
+  ],
+  "noEngineReferences": false
+}

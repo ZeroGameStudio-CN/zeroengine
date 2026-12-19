@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.combat",
-  "version": "2.6.1",
+  "version": "3.0.0",
   "displayName": "ZeroEngine Combat",
-  "description": "Combat framework for ZeroEngine. Includes Combat Core (CombatManager, team relations), Damage System (types, calculators), Targeting (selectors, filters, range), Health System, AbilitySystem (TCE pattern), Projectile, Spawner, and MultiPart (roster, choreography, combat cues).",
+  "description": "Combat framework for ZeroEngine. Includes pure C# dimension-agnostic Combat Core (DamagePipeline, KnockBack/SuperArmor, Poise, Parry, Hitbox, multiplayer receipts & snapshots), optional Physics2D/Physics3D drivers, Combat Core/Health/Targeting/Threat, AbilitySystem (TCE), Projectile, Spawner, and MultiPart.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {

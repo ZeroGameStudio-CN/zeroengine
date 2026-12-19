@@ -3,12 +3,22 @@
 战斗系统框架包。
 
 ## 版本
-- **当前版本**: 2.6.1
+- **当前版本**: 3.0.0
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Physics2D、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
 
 ## 包含模块
+
+### Combat.Core 与 2D/3D 驱动（3.0.0 新增）
+- `ZeroEngine.Combat.Core`（纯 C#，`noEngineReferences: true`，零 Unity/Odin/网络 SDK 依赖）：
+  - `DodgeOwnershipLedger`、`DamageImmunityLedger`、`SuperArmorLedger<TLevel>`（多来源所有权与周期挂靠自动失效账本）。
+  - `DamagePipeline`（支持嵌套重入差值精确记账、护盾/血量结算、破坏物规则、免疫与闪避门控、不可变 `CombatHitReceipt` 权威回执）。
+  - `KnockBackStateMachine`（2D/3D 维度中立击退反应、连续衰减、空中保护计数、墙角滞空恢复、联机预测快照 `CapturePredictionSnapshot / RestorePredictionSnapshot`）。
+  - `PoiseStateMachine`（独立或外接 `IPoiseVitalSink` 的韧性削减与破防回执）、`ParryWindowState`（按窗口版本去重的弹反匹配）、`HitboxActivationState` 与 `AttackAnticipationVolume`（2D/3D 攻击窗口、持续伤害节拍、预警体积）。
+  - 联机回执与快照：`CombatHitReceipt`、`CombatKnockBackReceipt`、`CombatPoiseReceipt`、`CombatParryReceipt`、`CombatActorSnapshot`。
+- `ZeroEngine.Combat.Physics2D`（`defineConstraints: ["ZEROENGINE_PHYSICS2D"]` 自动跟随 `com.unity.modules.physics2d` 门控）：`HurtboxDriver2D`、`ParryDriver2D`、`HitboxDriver2D`。
+- `ZeroEngine.Combat.Physics3D`（`defineConstraints: ["ZEROENGINE_PHYSICS3D"]` 自动跟随 `com.unity.modules.physics` 门控）：`HurtboxDriver3D`、`ParryDriver3D`、`HitboxDriver3D`（保留既有 `ZeroEngine.Combat.DamageReceiver` 3D 兼容壳）。
 
 ### Combat (战斗核心)
 - `CombatManager` - 战斗管理器

@@ -4,6 +4,7 @@
     "references": [
         "ZeroEngine.Core",
         "ZeroEngine.Data",
+        "ZeroEngine.Combat.Core",
         "ZeroEngine.Combat.MultiPart"
     ],
     "includePlatforms": [],

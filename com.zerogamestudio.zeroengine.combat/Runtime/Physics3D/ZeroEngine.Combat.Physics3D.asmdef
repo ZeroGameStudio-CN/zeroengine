@@ -1,0 +1,24 @@
+{
+  "name": "ZeroEngine.Combat.Physics3D",
+  "rootNamespace": "ZeroEngine.Combat.Physics3D",
+  "references": [
+    "ZeroEngine.Combat.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZEROENGINE_PHYSICS3D"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.modules.physics",
+      "expression": "",
+      "define": "ZEROENGINE_PHYSICS3D"
+    }
+  ],
+  "noEngineReferences": false
+}
