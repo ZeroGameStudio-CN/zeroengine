@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.TCE.Tests.Data.Editor",
+  "rootNamespace": "ZeroEngine.TCE.Tests.Data.Editor",
+  "references": [
+    "ZeroEngine.TCE",
+    "ZeroEngine.TCE.Data",
+    "ZeroEngine.Data",
+    "ZeroEngine.BuffSystem.Core",
+    "ZeroEngine.StatSystem.Core",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_TCE_HAS_DATA"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.data",
+      "expression": "2.8.0",
+      "define": "ZE_TCE_HAS_DATA"
+    }
+  ],
+  "noEngineReferences": false
+}

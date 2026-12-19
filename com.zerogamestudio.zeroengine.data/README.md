@@ -93,3 +93,8 @@ handler.RemoveStacks(1);
 
 - `ZeroEngine.StatSystem.Core` 新增无引擎依赖的 `DefinitionModifierToken`、`DefinitionModifierScope`（LIFO `IDisposable` 租约作用域，0 次执行不删、N 次执行全部撤销、同定义多实例不串扰）与 `DefinitionStatModifierStore<TKey, TStatType, TModifier, TSource, TAdapter>`（按需合并定义级与全局修饰器）。
 - `ZeroEngine.StatSystem` 新增 `DefinitionModifierRegistry<TKey, TStatType>`，同步已注册实时 `Stat` 并在未注册属性上自动回退到存储求值（避免未注册属性静默丢修饰器）。
+
+## 授予时长覆写与合并策略（2.8.0）
+
+- `ZeroEngine.BuffSystem.Core` 新增 `BuffDurationPolicy`（`Default` / `Extend` / `Max` / `Replace`）、`BuffGrantDurationSpec` 与 `BuffClock.ResolveDuration` / `TryResolveDuration`：宿主先对本次传入时长执行单次修饰器结算，再与已有单倒计时 Buff 的剩余时长合并（绝不二次放大已结算剩余时间），`Default=0` 保持旧序列化与原有宿主刷新语义完全兼容。
+- `BuffHandler` 新增 `EffectiveDuration`、`HasFiniteDuration`、`TotalDuration`、`Generation`、`DurationRevision` 与 `ApplyDurationPolicy`（覆写永久 Buff 的持续时间后同样正常推进过期）；`BuffReceiver` 新增 `AddBuff(BuffData, int, BuffGrantDurationSpec)` 重载，在触发 `OnBuffApplied`/`OnBuffChanged` 前原子完成到期结算并在异常前校验溢出与非法策略。

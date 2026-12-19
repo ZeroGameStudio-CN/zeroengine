@@ -23,7 +23,10 @@ namespace ZeroEngine.TCE
 
         public event Action<ITceActor, object> Executed;
 
-        public void Install(object source, ITceActor owner, TceGraph graph, ITceClock clock = null)
+        public void Install(object source, ITceActor owner, TceGraph graph, ITceClock clock = null) =>
+            Install(source, owner, graph, clock, lifetime: null);
+
+        public void Install(object source, ITceActor owner, TceGraph graph, ITceClock clock, ITceLifetimeProvider lifetime)
         {
             if (owner == null) throw new ArgumentNullException(nameof(owner));
             if (graph == null) throw new ArgumentNullException(nameof(graph));
@@ -37,7 +40,7 @@ namespace ZeroEngine.TCE
                 Release(previous);
                 if (!IsCurrent(installation)) return;
 
-                var context = new TceComponentContext(this, graph, owner, source, clock);
+                var context = new TceComponentContext(this, graph, owner, source, clock, lifetime);
                 if (!CreateComponents(graph.Conditions, context, installation, installation.Conditions)
                     || !CreateComponents(graph.Effects, context, installation, installation.Effects)
                     || !CreateComponents(graph.Triggers.OrderByDescending(item => item.Order), context,

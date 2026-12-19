@@ -1,0 +1,27 @@
+{
+  "name": "ZeroEngine.TCE.Data",
+  "rootNamespace": "ZeroEngine.TCE.Data",
+  "references": [
+    "ZeroEngine.TCE",
+    "ZeroEngine.Data",
+    "ZeroEngine.BuffSystem.Core",
+    "ZeroEngine.StatSystem.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_TCE_HAS_DATA"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.data",
+      "expression": "2.8.0",
+      "define": "ZE_TCE_HAS_DATA"
+    }
+  ],
+  "noEngineReferences": false
+}

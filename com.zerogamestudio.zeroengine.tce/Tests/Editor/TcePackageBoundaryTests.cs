@@ -35,5 +35,47 @@ namespace ZeroEngine.TCE.Tests.Editor
                 StringAssert.DoesNotContain("CoreSystem", source, file);
             }
         }
+
+        [Test]
+        public void BaseRuntimeAsmdef_RemainsZeroDependency_AndOptionalBridgesAreVersionGated()
+        {
+            string baseAsmdef = File.ReadAllText($"{PackagePath}/Runtime/ZeroEngine.TCE.asmdef");
+            StringAssert.Contains(@"""references"": []", baseAsmdef);
+
+            string packageJson = File.ReadAllText($"{PackagePath}/package.json");
+            StringAssert.DoesNotContain("com.zerogamestudio.zeroengine.data", packageJson);
+            StringAssert.DoesNotContain("com.zerogamestudio.zeroengine.core", packageJson);
+            StringAssert.DoesNotContain("com.zerogamestudio.zeroengine.multiplayer", packageJson);
+
+            AssertVersionGate(
+                $"{PackagePath}/Runtime/Bridges/Data/ZeroEngine.TCE.Data.asmdef",
+                "com.zerogamestudio.zeroengine.data",
+                "2.8.0",
+                "ZE_TCE_HAS_DATA");
+            AssertVersionGate(
+                $"{PackagePath}/Runtime/Bridges/Timing/ZeroEngine.TCE.Timing.asmdef",
+                "com.zerogamestudio.zeroengine.core",
+                "2.9.0",
+                "ZE_TCE_HAS_CORE");
+            AssertVersionGate(
+                $"{PackagePath}/Tests/Editor/Bridges/Data/ZeroEngine.TCE.Tests.Data.Editor.asmdef",
+                "com.zerogamestudio.zeroengine.data",
+                "2.8.0",
+                "ZE_TCE_HAS_DATA");
+            AssertVersionGate(
+                $"{PackagePath}/Tests/Editor/Bridges/Timing/ZeroEngine.TCE.Tests.Timing.Editor.asmdef",
+                "com.zerogamestudio.zeroengine.core",
+                "2.9.0",
+                "ZE_TCE_HAS_CORE");
+        }
+
+        private static void AssertVersionGate(string asmdefPath, string packageName, string expression, string define)
+        {
+            Assert.IsTrue(File.Exists(asmdefPath), asmdefPath);
+            string text = File.ReadAllText(asmdefPath);
+            StringAssert.Contains($@"""{define}""", text, asmdefPath);
+            StringAssert.Contains($@"""name"": ""{packageName}""", text, asmdefPath);
+            StringAssert.Contains($@"""expression"": ""{expression}""", text, asmdefPath);
+        }
     }
 }

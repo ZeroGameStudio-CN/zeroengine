@@ -1,0 +1,31 @@
+{
+  "name": "ZeroEngine.TCE.Tests.Timing.Editor",
+  "rootNamespace": "ZeroEngine.TCE.Tests.Timing.Editor",
+  "references": [
+    "ZeroEngine.TCE",
+    "ZeroEngine.TCE.Timing",
+    "ZeroEngine.Core",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_TCE_HAS_CORE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.core",
+      "expression": "2.9.0",
+      "define": "ZE_TCE_HAS_CORE"
+    }
+  ],
+  "noEngineReferences": false
+}

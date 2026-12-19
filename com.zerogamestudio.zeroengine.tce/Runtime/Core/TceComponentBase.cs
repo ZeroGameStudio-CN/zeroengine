@@ -5,12 +5,19 @@ namespace ZeroEngine.TCE
     public sealed class TceComponentContext
     {
         public TceComponentContext(TceRuntime runtime, TceGraph graph, ITceActor owner, object installSource, ITceClock clock)
+            : this(runtime, graph, owner, installSource, clock, null)
+        {
+        }
+
+        public TceComponentContext(TceRuntime runtime, TceGraph graph, ITceActor owner, object installSource,
+            ITceClock clock, ITceLifetimeProvider lifetime)
         {
             Runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
             Graph = graph ?? throw new ArgumentNullException(nameof(graph));
             Owner = owner ?? throw new ArgumentNullException(nameof(owner));
             InstallSource = installSource;
             Clock = clock ?? new TceActorClock(owner);
+            Lifetime = lifetime;
         }
 
         public TceRuntime Runtime { get; }
@@ -18,7 +25,16 @@ namespace ZeroEngine.TCE
         public ITceActor Owner { get; }
         public object InstallSource { get; }
         public ITceClock Clock { get; }
+        public ITceLifetimeProvider Lifetime { get; }
         public ITceStateStore State => (InstallSource as ITceStateSource)?.State ?? (Owner as ITceStateSource)?.State;
+
+        public bool TryGetLifetimeSnapshot(out TceLifetimeSnapshot snapshot)
+        {
+            if (Lifetime != null && Lifetime.TryGetSnapshot(out snapshot))
+                return true;
+            snapshot = default;
+            return false;
+        }
     }
 
     public interface ITceComponent

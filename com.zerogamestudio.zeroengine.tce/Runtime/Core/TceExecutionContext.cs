@@ -54,6 +54,12 @@ namespace ZeroEngine.TCE
     {
         public TceInstallationContext(object definition, TceObjectRef host, TceObjectRef grantor,
             ITceClock clock, object source, object instanceKey)
+            : this(definition, host, grantor, clock, source, instanceKey, null)
+        {
+        }
+
+        public TceInstallationContext(object definition, TceObjectRef host, TceObjectRef grantor,
+            ITceClock clock, object source, object instanceKey, ITceLifetimeProvider lifetime)
         {
             Definition = definition;
             Host = host;
@@ -61,6 +67,7 @@ namespace ZeroEngine.TCE
             Clock = clock ?? throw new ArgumentNullException(nameof(clock));
             Source = source;
             InstanceKey = instanceKey ?? throw new ArgumentNullException(nameof(instanceKey));
+            Lifetime = lifetime;
         }
 
         public object Definition { get; }
@@ -69,6 +76,15 @@ namespace ZeroEngine.TCE
         public ITceClock Clock { get; }
         public object Source { get; }
         public object InstanceKey { get; }
+        public ITceLifetimeProvider Lifetime { get; }
+
+        public bool TryGetLifetimeSnapshot(out TceLifetimeSnapshot snapshot)
+        {
+            if (Lifetime != null && Lifetime.TryGetSnapshot(out snapshot))
+                return true;
+            snapshot = default;
+            return false;
+        }
     }
 
     /// <summary>Immutable event facts. Live write capabilities belong to the owning adapter's synchronous window.</summary>
@@ -143,6 +159,8 @@ namespace ZeroEngine.TCE
         public long ParentExecutionId { get; }
         public TceInstallationContext Installation { get; }
         public TceEventContext Event { get; }
+        public ITceLifetimeProvider Lifetime => Installation.Lifetime;
+        public bool TryGetLifetimeSnapshot(out TceLifetimeSnapshot snapshot) => Installation.TryGetLifetimeSnapshot(out snapshot);
         public bool IsCurrent => !completed && (isCurrent?.Invoke() ?? true);
         public bool IsCommitted { get; private set; }
         public void DeferCommitNotification(Action notification)

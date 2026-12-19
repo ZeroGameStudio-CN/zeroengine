@@ -78,56 +78,128 @@ namespace ZeroEngine.BuffSystem
         /// <summary>
         /// 添加 Buff
         /// </summary>
-        public BuffHandler AddBuff(BuffData data, int stacks = 1)
+        public BuffHandler AddBuff(BuffData data, int stacks = 1) =>
+            AddBuff(data, stacks, BuffGrantDurationSpec.Default);
+
+        /// <summary>
+        /// 添加 Buff，并按指定时长覆写与合并策略原子结算到期时间（在发布 Applied/Changed 事件之前完成）。
+        /// 任意参数/策略/溢出校验都在修改活跃集合与层数之前完成，失败不残留半状态。
+        /// </summary>
+        public BuffHandler AddBuff(BuffData data, int stacks, BuffGrantDurationSpec durationSpec)
         {
             if (data == null) return null;
 
             bool isNewBuff = !_activeBuffs.TryGetValue(data.BuffId, out var handler);
+            float incoming = durationSpec.HasDurationOverride ? durationSpec.DurationOverride : data.Duration;
+
+            if (!durationSpec.IsDefault)
+            {
+                if (!float.IsFinite(incoming) || incoming < 0f)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(durationSpec), "Resolved incoming Buff duration must be finite and non-negative.");
+                }
+            }
+
+            if (!isNewBuff && durationSpec.Policy != BuffDurationPolicy.Default)
+            {
+                if (!handler.HasFiniteDuration || incoming <= 0f)
+                {
+                    throw new InvalidOperationException("Explicit BuffDurationPolicy requires a finite positive Buff duration and incoming duration.");
+                }
+
+                // Validate merge arithmetic (including overflow) once before mutating stacks or modifiers.
+                BuffClock.ResolveDuration(Math.Max(0f, handler.RemainingTime), incoming, hasExisting: true, durationSpec.Policy);
+            }
 
             if (isNewBuff)
             {
-                handler = new BuffHandler(data, _statController);
-                handler.OnExpired += OnBuffExpiredInternal;
-                _activeBuffs.Add(data.BuffId, handler);
+                var created = new BuffHandler(data, _statController);
+                if (!durationSpec.IsDefault)
+                {
+                    created.ApplyDurationPolicy(durationSpec, hasExisting: false, settledIncomingDuration: incoming);
+                }
+
+                created.AddStacksWithoutDurationRefresh(stacks);
+                created.OnExpired += OnBuffExpiredInternal;
+                _activeBuffs.Add(data.BuffId, created);
+
+                OnBuffApplied?.Invoke(created);
+                OnBuffChanged?.Invoke(new BuffEventArgs(created, BuffEventType.Applied, 0, created.CurrentStacks));
+                return created;
             }
 
             int oldStacks = handler.CurrentStacks;
+            bool durationUpdated = false;
 
-            // 根据 StackMode 处理
-            switch (data.StackMode)
+            if (durationSpec.Policy == BuffDurationPolicy.Default)
             {
-                case BuffStackMode.Stack:
-                    handler.AddStacks(stacks);
-                    break;
-
-                case BuffStackMode.Refresh:
-                    if (isNewBuff)
+                if (durationSpec.HasDurationOverride)
+                {
+                    bool willRefreshDuration = data.StackMode == BuffStackMode.Refresh
+                        || (handler.Data != null && handler.Data.RefreshOnAddStack);
+                    if (willRefreshDuration || handler.HasFiniteDuration)
                     {
+                        handler.SetBaseDurationOverride(incoming);
+                    }
+                }
+
+                // 根据 StackMode 处理
+                switch (data.StackMode)
+                {
+                    case BuffStackMode.Stack:
                         handler.AddStacks(stacks);
-                    }
-                    else
-                    {
-                        handler.RefreshDuration();
-                    }
-                    break;
+                        break;
 
-                case BuffStackMode.Replace:
-                    if (!isNewBuff)
-                    {
+                    case BuffStackMode.Refresh:
+                        handler.RefreshDuration();
+                        durationUpdated = true;
+                        break;
+
+                    case BuffStackMode.Replace:
                         handler.ClearModifiers();
                         handler.ResetStacks();
-                    }
-                    handler.AddStacks(stacks);
-                    break;
+                        handler.AddStacks(stacks);
+                        break;
+                }
+            }
+            else
+            {
+                switch (data.StackMode)
+                {
+                    case BuffStackMode.Stack:
+                        handler.AddStacksWithoutDurationRefresh(stacks);
+                        break;
+
+                    case BuffStackMode.Refresh:
+                        break;
+
+                    case BuffStackMode.Replace:
+                        handler.ClearModifiers();
+                        handler.ResetStacks();
+                        handler.AddStacksWithoutDurationRefresh(stacks);
+                        break;
+                }
+
+                durationUpdated = handler.ApplyDurationPolicy(durationSpec, hasExisting: true, settledIncomingDuration: incoming);
             }
 
             int newStacks = handler.CurrentStacks;
 
             // 触发事件
-            if (isNewBuff)
+            if (durationSpec.Policy != BuffDurationPolicy.Default)
             {
-                OnBuffApplied?.Invoke(handler);
-                OnBuffChanged?.Invoke(new BuffEventArgs(handler, BuffEventType.Applied, 0, newStacks));
+                if (newStacks > oldStacks)
+                {
+                    OnBuffChanged?.Invoke(new BuffEventArgs(handler, BuffEventType.Stacked, oldStacks, newStacks));
+                }
+                else if (newStacks < oldStacks)
+                {
+                    OnBuffChanged?.Invoke(new BuffEventArgs(handler, BuffEventType.Unstacked, oldStacks, newStacks));
+                }
+                else if (durationUpdated)
+                {
+                    OnBuffChanged?.Invoke(new BuffEventArgs(handler, BuffEventType.Refreshed, oldStacks, newStacks));
+                }
             }
             else if (data.StackMode == BuffStackMode.Refresh)
             {
@@ -136,6 +208,10 @@ namespace ZeroEngine.BuffSystem
             else if (newStacks > oldStacks)
             {
                 OnBuffChanged?.Invoke(new BuffEventArgs(handler, BuffEventType.Stacked, oldStacks, newStacks));
+            }
+            else if (newStacks < oldStacks)
+            {
+                OnBuffChanged?.Invoke(new BuffEventArgs(handler, BuffEventType.Unstacked, oldStacks, newStacks));
             }
 
             return handler;

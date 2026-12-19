@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.TCE.Timing",
+  "rootNamespace": "ZeroEngine.TCE.Timing",
+  "references": [
+    "ZeroEngine.TCE",
+    "ZeroEngine.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_TCE_HAS_CORE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.core",
+      "expression": "2.9.0",
+      "define": "ZE_TCE_HAS_CORE"
+    }
+  ],
+  "noEngineReferences": false
+}
