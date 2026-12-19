@@ -5101,13 +5101,37 @@ export default {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.animation": "1.0.0",
             "com.unity.modules.particlesystem": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-5befd574-19fb53af02cd/"
+        },
+        "2.5.2": {
+          "asset": "com.zerogamestudio.zeroengine.combat-2.5.2.tgz",
+          "bytes": 151139,
+          "sha256": "cb1be70f94a6c7c4c66e7fbe6831529a354d78be4c79faf0185f969e64eb2c5a",
+          "sha512": "sha512-1+W4YTKxyDSL5uDd5KnPYNN+Xgxu3gFc7uFak+bYxikP14VajcsMjjfFAjZ+phMMV0rt09CvJvrfJ0+rC8u3YQ==",
+          "sourceCommit": "10f1536a649f3a22abc0fbd65372bddb54e49cd7",
+          "sourceTree": "45886d62bc5fc577b58f5bd88bc11f74a08df712",
+          "matchedSourceFiles": 198,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.8.0",
+            "com.zerogamestudio.zeroengine.data": "2.7.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-5befd574-19fb53af02cd/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-10f1536a-7d4b00934a6e/",
       "metadataAsset": "com.zerogamestudio.zeroengine.combat-registry.json",
       "tags": {
-        "latest": "2.5.1",
+        "latest": "2.5.2",
         "preview": "2.2.1-ze-core.240.1"
       },
       "summary": {
@@ -6524,5 +6548,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-18T20:23:44Z"
+  "updatedAt": "2026-12-19T07:43:05Z"
 };
