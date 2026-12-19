@@ -567,16 +567,34 @@ export default {
           "packageJsonReformatted": false,
           "omittedGitIgnore": [],
           "signingOrganizationId": "16767998560366",
+          "dependencies": {},
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-independent-d194ba36-20261118/"
+        },
+        "0.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.interaction-0.3.0.tgz",
+          "bytes": 51192,
+          "sha256": "1463dd28ae3e24a90bec157734f2e17c23adef9a52e526d74bba62ec6a643ac2",
+          "sha512": "sha512-Gl+hHiL/LVh1Zs3UbOeTmCsPTuB2M2j3PQ6M/ttMOuOGMzmIYiBBAXpMiSmQ7HzJHowkD4dxVv/SP2dsXYUvEQ==",
+          "sourceCommit": "d719c57cdd4eaea45e1bc59a05e29b7b6a82fffd",
+          "sourceTree": "50709af3fb5b6c4b3c53ad64c6b1501e685e3980",
+          "matchedSourceFiles": 89,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/ExternalModuleExample/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
           "dependencies": {}
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-registry-independent-d194ba36-20261118/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d719c57c-3218456020de/",
       "metadataAsset": "com.zerogamestudio.zeroengine.interaction-registry.json",
       "tags": {
-        "latest": "0.2.0"
+        "latest": "0.3.0"
       },
       "summary": {
-        "displayName": "ZeroEngine.Interaction",
+        "displayName": "ZeroEngine Interaction",
         "description": "Scoped interaction focus, tap/hold/repeat sessions and guarded delayed commits with caller-owned input, clocks and business rules.",
         "unity": "6000.6"
       }
@@ -3589,13 +3607,34 @@ export default {
           "dependencies": {
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.zerogamestudio.zeroengine.editor-ui": "1.5.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-81cefb73-b1a347b8141a/"
+        },
+        "0.8.0": {
+          "asset": "com.zerogamestudio.zeroengine.multiplayer-0.8.0.tgz",
+          "bytes": 201840,
+          "sha256": "bfbff48bd43fb47cd220c3eca5236be04464b2eaf8798243217dcb14f9aea151",
+          "sha512": "sha512-FnNbh54X84i7mRVeLCq/PLBtGyCFh8RUWlVJpnnJ+HiB3Qk1i7Per8stlhY5/tKi6Fue9Qs2Nm5DIeE4z+CMLw==",
+          "sourceCommit": "d719c57cdd4eaea45e1bc59a05e29b7b6a82fffd",
+          "sourceTree": "9c1131eb493da863524f7a5349fedd10b0af013f",
+          "matchedSourceFiles": 392,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/Motion.Tests/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-81cefb73-b1a347b8141a/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d719c57c-3218456020de/",
       "metadataAsset": "com.zerogamestudio.zeroengine.multiplayer-registry.json",
       "tags": {
-        "latest": "0.7.0",
+        "latest": "0.8.0",
         "preview": "0.5.2-ze-pob.create-menus.1"
       },
       "summary": {
@@ -6712,7 +6751,41 @@ export default {
         "description": "Engine-agnostic Playtest Protocol v1 contracts, session runner, low-allocation event-window telemetry, watchdog, and IL2CPP-safe deduplicated error journal for automated real-gameplay soak testing.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.interaction.multiplayer": {
+      "versions": {
+        "0.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.interaction.multiplayer-0.2.0.tgz",
+          "bytes": 38008,
+          "sha256": "c873ba9e0b66e5442792bcd1dec43cdcf2c1a88776c785b19f344cdcdad3de9d",
+          "sha512": "sha512-NQWXexh3n9eiwgGFsIWaW48Ngrck74SDwA2nbhgS8BVnW5D9Aa4uWMEFPhC302bOPrsoTRaMOLqXm7PG8j5Bvg==",
+          "sourceCommit": "d719c57cdd4eaea45e1bc59a05e29b7b6a82fffd",
+          "sourceTree": "60717a538f8c9bb7ed20f00ad46cc60c98a3dbaf",
+          "matchedSourceFiles": 48,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/AuthorityDemo/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.interaction": "0.3.0",
+            "com.zerogamestudio.zeroengine.multiplayer": "0.8.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d719c57c-3218456020de/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.interaction.multiplayer-registry.json",
+      "tags": {
+        "latest": "0.2.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Interaction Multiplayer",
+        "description": "Transport-neutral binding of interaction authority to ZE replication identities, with an isolated offline/host/client example.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-19T15:47:35Z"
+  "updatedAt": "2026-12-19T15:59:14Z"
 };
