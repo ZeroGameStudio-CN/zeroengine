@@ -73,20 +73,17 @@ namespace ZGS.Analytics
             onComplete?.Invoke(ReadCompletedHttpTask(task, spec.LogicalUrl));
         }
 
-        internal static bool IsHtmlResponse(PlayerRouteHttpResponse response)
+        internal static bool IsInterceptionPage(string contentType, string body, string mitigation)
         {
-            if (response == null)
-            {
-                return false;
-            }
+            if (string.Equals(mitigation?.Trim(), "challenge", StringComparison.OrdinalIgnoreCase))
+                return true;
 
-            string body = response.BodyText;
             if (body != null && body.Length > 512)
             {
                 body = body.Substring(0, 512);
             }
 
-            return PlayerRouteHttpOutcomeClassifier.IsHtmlResponse(response.GetHeader("Content-Type"), body);
+            return PlayerRouteHttpOutcomeClassifier.IsHtmlResponse(contentType, body);
         }
 
         internal static string SelectAndResolveUrl(

@@ -67,9 +67,33 @@ namespace ZGS.Analytics
 
     internal sealed class RoutedUnityBatchHttpClient : IEventBatchHttpClient
     {
-        public async Task<BatchHttpResult> SendAsync(BatchHttpRequest request, CancellationToken cancellationToken = default)
+        private static PlayerRouteOutcome ClassifyBatchAttempt(PlayerRouteHttpAttemptSnapshot attempt)
         {
-            var spec = new PlayerRouteHttpRequestSpec
+            var outcome = UnityPlayerRouteHttpExecutor.ClassifyDefault(attempt);
+            if (outcome.Kind == PlayerRouteOutcomeKind.Succeeded &&
+                attempt.HttpStatusCode >= 200 && attempt.HttpStatusCode < 300 &&
+                AnalyticsRouteAdapter.IsInterceptionPage(
+                    attempt.GetHeader("Content-Type"), attempt.BodyText, attempt.GetHeader("cf-mitigated")))
+            {
+                // The origin may have accepted this batch. Only this idempotent write
+                // can replay the same bytes and event IDs on the alternate lane.
+                outcome = PlayerRouteOutcome.EdgeFault(attempt.HttpStatusCode, confirmedUnsent: false);
+            }
+
+            // Honor a server wait before considering another physical attempt.
+            // Use the selector's throttle policy while preserving the wire status.
+            if ((outcome.Kind == PlayerRouteOutcomeKind.EdgeFault ||
+                 outcome.Kind == PlayerRouteOutcomeKind.EdgeChallenge ||
+                 outcome.Kind == PlayerRouteOutcomeKind.Timeout) &&
+                BatchEventTransport.ParseRetryAfterSeconds(attempt.GetHeader("Retry-After"), DateTimeOffset.UtcNow) > 0)
+                return new PlayerRouteOutcome(PlayerRouteOutcomeKind.RateLimited429, httpStatusCode: attempt.HttpStatusCode);
+
+            return outcome;
+        }
+
+        internal static PlayerRouteHttpRequestSpec CreateRequestSpec(BatchHttpRequest request)
+        {
+            return new PlayerRouteHttpRequestSpec
             {
                 Mode = PlayerRouteMode.Routed,
                 Service = AnalyticsRouteAdapter.EventsServiceName,
@@ -79,6 +103,8 @@ namespace ZGS.Analytics
                 TotalBudget = TimeSpan.FromSeconds(15),
                 MinAttemptTimeoutSeconds = 2,
                 MaxAttemptTimeoutSeconds = 10,
+                CaptureResponseHeaders = new[] { "Retry-After" },
+                OutcomeClassifier = ClassifyBatchAttempt,
                 RequestFactory = ctx =>
                 {
                     var req = new UnityWebRequest(ctx.ResolvedUrl, "POST");
@@ -92,14 +118,19 @@ namespace ZGS.Analytics
                     return req;
                 }
             };
+        }
 
+        public async Task<BatchHttpResult> SendAsync(BatchHttpRequest request, CancellationToken cancellationToken = default)
+        {
+            var spec = CreateRequestSpec(request);
             PlayerRouteHttpResponse response = await AnalyticsRouteAdapter.StartHttpTask(spec, cancellationToken);
             if (response == null)
                 return new BatchHttpResult(true, 0, null, null, false);
 
             long statusCode = response.HttpStatusCode;
             bool isNetworkError = statusCode <= 0;
-            bool isHtml = AnalyticsRouteAdapter.IsHtmlResponse(response);
+            bool isHtml = AnalyticsRouteAdapter.IsInterceptionPage(
+                response.GetHeader("Content-Type"), response.BodyText, response.GetHeader("cf-mitigated"));
             string retryAfter = response.GetHeader("Retry-After");
             return new BatchHttpResult(isNetworkError, statusCode, response.BodyText, retryAfter, isHtml);
         }
