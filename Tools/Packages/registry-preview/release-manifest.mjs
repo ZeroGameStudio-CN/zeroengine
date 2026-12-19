@@ -2030,13 +2030,35 @@ export default {
             "com.unity.modules.screencapture": "1.0.0",
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d54711e4-07832220ef9f/"
+        },
+        "2.4.0": {
+          "asset": "com.zerogamestudio.zeroengine.persistence-2.4.0.tgz",
+          "bytes": 213008,
+          "sha256": "2b5483ba0a3b272d8357e038f7eb90bb16c10be4f83b996cb97ece0f693ac80a",
+          "sha512": "sha512-BRhTnzCZDJy2QmUN1QigL4DuwVVobEVeuKuVCP4KDtqTyB2aYvaUxpfXs6uKjb9wXZW7uTAwGAqxgfEc8hl3dw==",
+          "sourceCommit": "dd0e04d1de3ec796a2ba940b75b4fbdb68c0413a",
+          "sourceTree": "0b49ea25b87fd9bb385d3841e3ea25c1e5c356e1",
+          "matchedSourceFiles": 121,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.9.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d54711e4-07832220ef9f/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-dd0e04d1-01364b6fb4ab/",
       "metadataAsset": "com.zerogamestudio.zeroengine.persistence-registry.json",
       "tags": {
-        "latest": "2.3.0",
+        "latest": "2.4.0",
         "preview": "2.2.2-ze-core.240.1"
       },
       "summary": {
@@ -6858,5 +6880,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-19T17:07:36Z"
+  "updatedAt": "2026-12-19T18:02:17Z"
 };
