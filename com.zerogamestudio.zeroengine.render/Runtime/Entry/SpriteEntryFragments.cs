@@ -320,6 +320,7 @@ namespace ZeroEngine.Render.Entry
         public static SpriteEntryFragments TryCreate(SpriteRenderer source, Material material, Material originalBody = null, ISpriteEntryFragmentHost cacheHost = null)
         {
             using var profilerSample = FragmentCreateMarker.Auto();
+            if (preparedInstances.Count > 0) PruneDestroyedPrepared();
             if (!source || !material) return null;
             Sprite sprite = source.sprite;
             if (!sprite || !sprite.texture || source.drawMode != SpriteDrawMode.Simple) return null;
@@ -345,6 +346,7 @@ namespace ZeroEngine.Render.Entry
 
         public static bool PrepareInstance(SpriteRenderer source, Material material, ISpriteEntryFragmentHost cacheHost)
         {
+            if (preparedInstances.Count > 0) PruneDestroyedPrepared();
             if (cacheHost == null || !source || source.gameObject.activeInHierarchy ||
                 !source.gameObject.scene.IsValid() || !source.sprite || !source.sprite.texture ||
                 source.drawMode != SpriteDrawMode.Simple ||
@@ -402,12 +404,12 @@ namespace ZeroEngine.Render.Entry
         }
 
         public bool IsInactiveOwnedRenderer(Renderer candidate) =>
-            disposed && (ReferenceEquals(candidate, renderer) || ReferenceEquals(candidate, nativeBody));
+            !resourcesReleased && disposed && (ReferenceEquals(candidate, renderer) || ReferenceEquals(candidate, nativeBody));
 
         public void Apply(float progress, VisualPalette palette = default)
         {
             using var profilerSample = ApplyMarker.Auto();
-            if (!renderer) return;
+            if (resourcesReleased || !renderer) return;
             renderer.enabled = source && source.enabled && !source.forceRenderingOff;
             if (nativeBody) nativeBody.enabled = renderer.enabled;
             if (!renderer.enabled) return;
@@ -994,6 +996,31 @@ namespace ZeroEngine.Render.Entry
                 return;
             }
             ReleaseResources();
+        }
+
+        /// <summary>
+        /// Proactively releases a retained fragment cache (including while parked/disposed),
+        /// destroying hidden views, any cloned native sprite, and shared mesh leases. Idempotent.
+        /// </summary>
+        public void ReleaseRetained() => ReleaseResources();
+
+        /// <summary>
+        /// Releases any retained fragment instances whose host SpriteRenderer was destroyed without firing
+        /// MonoBehaviour.OnDestroy (for example, an inactive pooled GameObject destroyed before first activation).
+        /// </summary>
+        public static int PruneDestroyedPrepared()
+        {
+            int pruned = 0;
+            for (int i = preparedInstances.Count - 1; i >= 0; i--)
+            {
+                var entry = preparedInstances[i];
+                if (!entry.source)
+                {
+                    entry.ReleaseResources();
+                    pruned++;
+                }
+            }
+            return pruned;
         }
 
         private void ReleaseResources()

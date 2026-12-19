@@ -172,6 +172,107 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         }
 
         [Test]
+        public void SpriteEntryFragments_ReleaseRetainedDestroysParkedViewsAndAllowsRepeatedPrepare()
+        {
+            var shader = CreateSyntheticEntryShader();
+            var entryMat = Track(new Material(shader));
+            entryMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            var bodyMat = Track(new Material(Shader.Find("Sprites/Default")));
+
+            var go = Track(new GameObject("RepeatablePooledHost"));
+            go.SetActive(false);
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = CreateSprite();
+            sr.sharedMaterial = bodyMat;
+
+            var host = new FakeHost();
+            Assert.That(SpriteEntryFragments.PrepareInstance(sr, entryMat, host), Is.True);
+            var first = host.RetainedEntryFragments;
+            Assert.That(first, Is.Not.Null);
+            var firstFrag = first.FragmentRenderer;
+            var firstBody = first.NativeBodyRenderer;
+            var firstNativeSprite = firstBody.sprite;
+            Assert.That(firstFrag, Is.Not.Null);
+            Assert.That(firstBody, Is.Not.Null);
+            Assert.That(firstNativeSprite, Is.Not.SameAs(sr.sprite));
+
+            first.ReleaseRetained();
+            first.ReleaseRetained(); // Idempotent
+            Assert.That(host.RetainedEntryFragments, Is.Null);
+            Assert.That(firstFrag == null, Is.True, "Hidden fragment view must be destroyed immediately on ReleaseRetained.");
+            Assert.That(firstBody == null, Is.True, "Hidden native body view must be destroyed immediately on ReleaseRetained.");
+            Assert.That(firstNativeSprite == null, Is.True, "Cloned native sprite must be destroyed immediately on ReleaseRetained.");
+
+            Assert.That(SpriteEntryFragments.PrepareInstance(sr, entryMat, host), Is.True);
+            var second = host.RetainedEntryFragments;
+            Assert.That(second, Is.Not.Null);
+            Assert.That(second, Is.Not.SameAs(first));
+            second.ReleaseRetained();
+            Assert.That(host.RetainedEntryFragments, Is.Null);
+        }
+
+        [Test]
+        public void SpriteEntryFragments_NeverActivatedDestroyedHostIsPrunedCleanly()
+        {
+            var shader = CreateSyntheticEntryShader();
+            var entryMat = Track(new Material(shader));
+            entryMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            var bodyMat = Track(new Material(Shader.Find("Sprites/Default")));
+
+            var go = new GameObject("NeverActivatedPooledHost");
+            go.SetActive(false);
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = CreateSprite();
+            sr.sharedMaterial = bodyMat;
+
+            var host = new FakeHost();
+            Assert.That(SpriteEntryFragments.PrepareInstance(sr, entryMat, host), Is.True);
+            var prepared = host.RetainedEntryFragments;
+            var clonedSprite = prepared.NativeBodyRenderer.sprite;
+            Assert.That(clonedSprite, Is.Not.SameAs(sr.sprite));
+
+            Object.DestroyImmediate(go); // Never activated -> Unity does not invoke OnDestroy on MonoBehaviours.
+            int pruned = SpriteEntryFragments.PruneDestroyedPrepared();
+            Assert.That(pruned, Is.GreaterThanOrEqualTo(1));
+            Assert.That(host.RetainedEntryFragments, Is.Null);
+            Assert.That(clonedSprite == null, Is.True, "Cloned native sprite of never-activated destroyed host must be freed.");
+        }
+
+        [Test]
+        public void SpriteEntryFragments_ReusedCacheResetsVisualPaletteToDefaultWithoutResidue()
+        {
+            var shader = CreateSyntheticEntryShader();
+            var entryMat = Track(new Material(shader));
+            var bodyMat = Track(new Material(Shader.Find("Sprites/Default")));
+
+            var go = Track(new GameObject("PaletteReuseHost"));
+            go.SetActive(false);
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = CreateSprite();
+            sr.sharedMaterial = bodyMat;
+
+            var host = new FakeHost();
+            Assert.That(SpriteEntryFragments.PrepareInstance(sr, entryMat, host), Is.True);
+            go.SetActive(true);
+
+            var block = new MaterialPropertyBlock();
+            using (var first = SpriteEntryFragments.TryCreate(sr, entryMat, bodyMat, host))
+            {
+                first.Apply(0.25f, new VisualPalette(true, new Color(0.15f, 0.17f, 0.2f, 1f)));
+                first.FragmentRenderer.GetPropertyBlock(block);
+                Assert.That(block.GetFloat("_VisualPaletteMode"), Is.EqualTo(1f).Within(0.0001f));
+            }
+
+            using (var second = SpriteEntryFragments.TryCreate(sr, entryMat, bodyMat, host))
+            {
+                Assert.That(second, Is.SameAs(host.RetainedEntryFragments));
+                second.Apply(0.25f, default);
+                second.FragmentRenderer.GetPropertyBlock(block);
+                Assert.That(block.GetFloat("_VisualPaletteMode"), Is.EqualTo(0f).Within(0.0001f));
+            }
+        }
+
+        [Test]
         public void MeshEntryReconstruction_FastRevealSkipsCellCuttingAndRevealsOriginalMeshAtConfiguredThreshold()
         {
             var go = Track(new GameObject("MeshHost"));
