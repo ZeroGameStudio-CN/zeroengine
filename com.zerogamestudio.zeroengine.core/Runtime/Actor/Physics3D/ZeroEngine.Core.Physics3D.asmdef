@@ -1,0 +1,25 @@
+{
+    "name": "ZeroEngine.Core.Physics3D",
+    "rootNamespace": "ZeroEngine.Actor.Physics3D",
+    "references": [
+        "ZeroEngine.Actor.Core",
+        "ZeroEngine.Core"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZEROENGINE_PHYSICS3D"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.modules.physics",
+            "expression": "",
+            "define": "ZEROENGINE_PHYSICS3D"
+        }
+    ],
+    "noEngineReferences": false
+}

@@ -3,6 +3,7 @@
   "rootNamespace": "ZeroEngine.AI.Tests",
   "references": [
     "ZeroEngine.AI",
+    "ZeroEngine.AI.Editor",
     "ZeroEngine.Core",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"

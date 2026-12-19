@@ -1,0 +1,29 @@
+{
+  "name": "ZeroEngine.Multiplayer.Animation",
+  "rootNamespace": "ZeroEngine.Multiplayer.Animation",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZEROENGINE_ANIMATION"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.modules.animation",
+      "expression": "",
+      "define": "ZEROENGINE_ANIMATION"
+    },
+    {
+      "name": "com.esotericsoftware.spine.spine-unity",
+      "expression": "",
+      "define": "ZEROENGINE_SPINE"
+    }
+  ],
+  "noEngineReferences": false
+}

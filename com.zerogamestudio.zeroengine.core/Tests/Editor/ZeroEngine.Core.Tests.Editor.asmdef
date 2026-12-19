@@ -3,6 +3,9 @@
     "rootNamespace": "ZeroEngine",
     "references": [
         "ZeroEngine.Core",
+        "ZeroEngine.Actor.Core",
+        "ZeroEngine.Core.Physics2D",
+        "ZeroEngine.Core.Physics3D",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],
@@ -19,6 +22,17 @@
     "defineConstraints": [
         "UNITY_INCLUDE_TESTS"
     ],
-    "versionDefines": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.modules.physics2d",
+            "expression": "",
+            "define": "ZEROENGINE_PHYSICS2D"
+        },
+        {
+            "name": "com.unity.modules.physics",
+            "expression": "",
+            "define": "ZEROENGINE_PHYSICS3D"
+        }
+    ],
     "noEngineReferences": false
 }
