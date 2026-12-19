@@ -571,7 +571,7 @@ namespace ZeroEngine.Combat.Editor
             }
         }
 
-        private static void ValidateColliderDescriptor(
+        internal static void ValidateColliderDescriptor(
             string slotId,
             MultiPartColliderDescriptor desc,
             Transform rootTf,
@@ -711,7 +711,7 @@ namespace ZeroEngine.Combat.Editor
 
         private static bool IsPositiveFinite(float value) => float.IsFinite(value) && value > 0f;
 
-        private static bool HasPositiveColliderSize(Collider2D col)
+        internal static bool HasPositiveColliderSize(Collider2D col)
         {
             if (col is BoxCollider2D box)
                 return HasValidSize2D(box.size);
