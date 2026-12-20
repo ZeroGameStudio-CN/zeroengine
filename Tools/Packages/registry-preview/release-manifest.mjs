@@ -1133,13 +1133,35 @@ export default {
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.unitywebrequest": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f61e043-0992a3e1247b/"
+        },
+        "3.1.0": {
+          "asset": "com.zerogamestudio.analytics-3.1.0.tgz",
+          "bytes": 211192,
+          "sha256": "53e26663e9176ec0fa8b172a774059a437bc2d0f873c26560c2b6f2831144830",
+          "sha512": "sha512-VU+W5oZE9+EoR/VimYd/M+XEnXY14pVlAtKT4P4xPRrTyBgSr6nHRcV1sWJ4a55dNpYrz5NTH4/RYMYuE8DZfQ==",
+          "sourceCommit": "0251413ca32460658ce9075fd51b16a2b8837c5f",
+          "sourceTree": "06b7266591fb4470beb6c4038ca723241ea93f03",
+          "matchedSourceFiles": 157,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.player-routing": "0.3.2",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f61e043-0992a3e1247b/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0251413c-a763808b037e/",
       "metadataAsset": "com.zerogamestudio.analytics-registry.json",
       "tags": {
-        "latest": "3.0.1",
+        "latest": "3.1.0",
         "preview": "2.9.1-ze-routing.1"
       },
       "summary": {
@@ -6983,5 +7005,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-19T19:15:32Z"
+  "updatedAt": "2026-12-20T07:25:41Z"
 };
