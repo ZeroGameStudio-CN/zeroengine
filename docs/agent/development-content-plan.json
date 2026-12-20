@@ -891,10 +891,10 @@
       "title": "跨平台校时与共享节日日历",
       "stage": "Ready",
       "targetReleaseId": "",
-      "availability": "DevelopmentOnly",
+      "availability": "Released",
       "responsibleChat": "01a279ec-4a6d-75a3-a142-e64fafe65901",
       "chatUrl": "thread://01a279ec-4a6d-75a3-a142-e64fafe65901?hostId=local",
-      "nextAction": "发布两份签名包并由消费项目分别验收。游戏内节日仍由项目开关控制。",
+      "nextAction": "由各消费项目按目标平台验证联网与离线校时。节日入口由游戏项目单独控制。",
       "entrance": "UnityUtcSynchronizer.ForApplication 提供共享时间。FestivalRuntime.InitializeWithClock 接入节日日历。",
       "resourcePath": "com.zerogamestudio.zeroengine.clock/Runtime/Core/TrustedUtcClock.cs",
       "revision": "统一平台时间、HTTPS 校时、离线回退和回拨检测，日历按配置解释日期。",
@@ -907,7 +907,7 @@
         "com.zerogamestudio.zeroengine.festival/Tests/Editor/FestivalTrustedClockTests.cs"
       ],
       "verificationScope": "Unity 6000.7.0f1 原生测试结果为时钟 30 项、节日 19 项通过。POB 合并候选在 EditMode 通过 69 项。",
-      "releaseEvidence": ""
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-e56d63d6-d075fd6ae460"
     }
   ]
 }
