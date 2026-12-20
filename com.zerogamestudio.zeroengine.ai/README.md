@@ -3,13 +3,16 @@
 AI 决策系统包，包含 FSM、行为树、效用 AI、GOAP 和 NPC 日程系统。
 
 ## 版本
-- **当前版本**: 2.4.0
+- **当前版本**: 2.5.2
 - **依赖**: ZeroEngine.Core 2.9.0 及以上
 - **可选依赖**: crashkonijn/GOAP
 
 ## 包含模块
 
 ### FSM (有限状态机)
+
+编辑器扩展依赖 `com.zerogamestudio.zeroengine.editor-ui` 1.5.0 及以上。安装 Dashboard 后，从 `ZGS/工作台 → AI 决策 → FSM 工作台` 点击「打开 FSM 工作台」。项目工具也可直接调用 `FSMWorkbenchWindow.OpenWindow()`。使用 Git UPM 时，将 editor-ui 与 AI、Core 固定到同一测试提交。
+
 - `StateMachine` - 状态机
 - `IState` - 状态接口
 - `StateBase` - 状态基类

@@ -2,6 +2,7 @@
   "name": "ZeroEngine.Combat.Editor",
   "rootNamespace": "ZeroEngine.Combat.Editor",
   "references": [
+    "ZeroEngine.EditorUI.Editor",
     "ZeroEngine.Combat",
     "ZeroEngine.Combat.MultiPart"
   ],

@@ -1,6 +1,6 @@
 # ZeroEngine Dashboard
 
-ZeroEngine Dashboard 4.7.0 是一个可选、仅限 Unity Editor 的简体中文工作台。它从已注册 UPM 包以及项目 `Assets/**/Editor/` 中读取 `ZeroEngineDashboardModule.json`，以左侧工作区呈现所有者明确声明的内嵌面板。
+ZeroEngine Dashboard 4.7.2 是一个可选、仅限 Unity Editor 的简体中文工作台。它从已注册 UPM 包以及项目 `Assets/**/Editor/` 中读取 `ZeroEngineDashboardModule.json`，以左侧工作区呈现所有者明确声明的内嵌面板。
 
 ## 特性
 
@@ -28,6 +28,10 @@ ZeroEngine Dashboard 4.7.0 是一个可选、仅限 Unity Editor 的简体中文
 - 固定 label、状态、安全提示与可操作控件 tooltip 使用简体中文；品牌缩写和技术标识保持原值。
 - 不清理 PlayerPrefs/存档，不写项目资源；只有用户确认系统页中的安装或卸载时，才通过 Unity Package Manager 改写 Packages manifest 与 lock。
 
+## 模块入口
+
+在 `ZGS/工作台` 左侧选择「AI 决策 → FSM 工作台」（AI 2.5.2 起）或「战斗 → 2D 预制体检查」（Combat 3.0.1 起）。仅安装对应模块时显示入口，打开面板不会触发项目扫描。
+
 ## 安装
 
 在消费项目的 `Packages/manifest.json` 中添加 Git UPM 依赖，并与其他 ZeroEngine 包固定到同一个测试提交：
@@ -41,7 +45,7 @@ ZeroEngine Dashboard 4.7.0 是一个可选、仅限 Unity Editor 的简体中文
 }
 ```
 
-Git UPM 依赖不会自动解析同仓 editor-ui；两项必须直接 pin 到同一提交。4.7.0 要求 editor-ui 1.5.0。
+Dashboard 依赖 editor-ui 1.5.0 及以上。使用 Git UPM 时，请将两者显式固定到同一测试提交。
 
 本地 `file:` 依赖只用于临时联调，不应进入共享分支。
 

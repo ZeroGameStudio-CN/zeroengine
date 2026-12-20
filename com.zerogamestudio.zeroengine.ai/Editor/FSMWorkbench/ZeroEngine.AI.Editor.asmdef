@@ -2,6 +2,7 @@
   "name": "ZeroEngine.AI.Editor",
   "rootNamespace": "ZeroEngine.AI.Editor",
   "references": [
+    "ZeroEngine.EditorUI.Editor",
     "ZeroEngine.AI",
     "ZeroEngine.Core"
   ],

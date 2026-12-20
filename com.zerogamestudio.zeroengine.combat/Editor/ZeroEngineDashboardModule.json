@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "moduleId": "com.zerogamestudio.zeroengine.combat",
+  "displayName": "战斗",
+  "description": "检查项目中 2D 实体和多部件预制体的物理配置。",
+  "order": 420,
+  "scope": "universal",
+  "documentationPath": "README.md",
+  "entries": [],
+  "panels": [
+    {
+      "id": "physics2d-prefab-audit",
+      "providerId": "zeroengine.combat",
+      "displayName": "2D 预制体检查",
+      "description": "检查项目中 2D 实体和多部件预制体的物理配置。",
+      "usage": "使用项目适配器扫描预制体，在控制台查看结果。",
+      "section": "质量与性能",
+      "order": 10,
+      "safety": "read-only",
+      "availability": "edit-mode"
+    }
+  ]
+}

@@ -449,7 +449,6 @@ namespace ZeroEngine.Combat.Editor
                 entries);
         }
 
-        [MenuItem("Tools/ZeroEngine/Combat/Validate Project 2D Entity & MultiPart Prefabs")]
         public static void RunProjectAuditFromMenu()
         {
             var report = ValidateProjectPrefabs();

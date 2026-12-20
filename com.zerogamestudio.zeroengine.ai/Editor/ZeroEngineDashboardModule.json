@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "moduleId": "com.zerogamestudio.zeroengine.ai",
+  "displayName": "AI 决策",
+  "description": "编辑状态机，查看转换关系并模拟切换。",
+  "order": 410,
+  "scope": "universal",
+  "documentationPath": "README.md",
+  "entries": [],
+  "panels": [
+    {
+      "id": "fsm-workbench",
+      "providerId": "zeroengine.ai",
+      "displayName": "FSM 工作台",
+      "description": "编辑状态机，查看转换关系并模拟切换。",
+      "usage": "在独立窗口中查看状态图、转换矩阵和模拟结果。",
+      "section": "内容创作",
+      "order": 10,
+      "safety": "navigation",
+      "availability": "always"
+    }
+  ]
+}

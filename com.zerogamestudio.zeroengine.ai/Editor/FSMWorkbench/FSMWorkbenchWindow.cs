@@ -29,7 +29,6 @@ namespace ZeroEngine.AI.Editor
         private Label diagnosticsLabel;
         private Label simulatorStatusLabel;
 
-        [MenuItem("Tools/ZeroEngine/AI/FSM Workbench")]
         public static void OpenWindow()
         {
             var window = GetWindow<FSMWorkbenchWindow>();

@@ -3,10 +3,14 @@
 战斗系统框架包。
 
 ## 版本
-- **当前版本**: 3.0.0
+- **当前版本**: 3.0.1
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Physics2D、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
+
+## 2D 预制体检查
+
+编辑器扩展依赖 `com.zerogamestudio.zeroengine.editor-ui` 1.5.0 及以上。安装 Dashboard 后，在编辑模式打开 `ZGS/工作台 → 战斗 → 2D 预制体检查`，点击「检查项目预制体」并在控制台查看结果。项目须提供 `IPrefabPhysics2DValidationAdapter`。使用 Git UPM 时，将 editor-ui 与 Combat 及其依赖固定到同一测试提交。
 
 ## 包含模块
 
@@ -47,7 +51,7 @@
 ### MultiPart (多部件配置与编排)
 - `ZeroEngine.Combat.MultiPart`（纯 C# 无引擎依赖内核）：`PartRosterRuntime`（部件槽位、分组存活/破坏计数、出生代次单次破坏事件账本、确定性洗牌与中断规则求值）、`ChoreographyRunner`（扁平多轨时钟编排、齐射/错峰/扫射弹幕、取消与完成状态机）、`IChoreographyHost`、`CombatCue`（与特效/表现解耦的事件契约）。
 - `ZeroEngine.Combat`（Unity 原生配置资产与表现驱动，零 Odin/DOTween 依赖）：`MultiPartRosterConfig`、`PartChoreographyAsset`、`ICombatCueSource`、`PartVisualCueProfile`、`PartCueVisualRunner`（2.5.0 新增，2.5.1 修复宿主先销毁时的静态字典泄漏与同帧回池 Profile 复位：通用多部件事件驱动残影与光束源头锁定/星芒运行时，自托管于 `HideFlags.DontSave` 临时宿主并随宿主停用/销毁自动清理）。
-- `ZeroEngine.Combat.Editor`：`MultiPartConfigValidator`（静态 Slot/Group/时序/条件校验）、`MultiPartRigValidator`（2.5.2 新增：Prefab 与运行态 Rig 绑定完整性、能力声明与最近归属 `Rigidbody2D.simulated` 物理可达性校验）、`EntityPhysics2DValidator` 与 `Physics2DPrefabAuditRunner`（2.6.0 新增：通用 2D 实体物理可达性校验、基于 `TypeCache` 自动发现的 `IPrefabPhysics2DValidationAdapter` 业务适配契约、全工程 Prefab 体检与 Unity 菜单入口；2.6.1 补齐 `AllowInactivePrefabRoot` 与 `IsActiveRelativeToRoot(..., requireRootActive)`，使根物体以失活态落盘的对象池/过场 Prefab 也能完整校验子树碰撞体且仍拦住失活子节点）。
+- `ZeroEngine.Combat.Editor`：`MultiPartConfigValidator`（静态 Slot/Group/时序/条件校验）、`MultiPartRigValidator`（2.5.2 新增：Prefab 与运行态 Rig 绑定完整性、能力声明与最近归属 `Rigidbody2D.simulated` 物理可达性校验）、`EntityPhysics2DValidator` 与 `Physics2DPrefabAuditRunner`（2.6.0 新增：通用 2D 实体物理可达性校验、基于 `TypeCache` 自动发现的 `IPrefabPhysics2DValidationAdapter` 业务适配契约、全工程 Prefab 体检与工作台入口；2.6.1 补齐 `AllowInactivePrefabRoot` 与 `IsActiveRelativeToRoot(..., requireRootActive)`，使根物体以失活态落盘的对象池/过场 Prefab 也能完整校验子树碰撞体且仍拦住失活子节点）。
 
 ## 快速使用
 

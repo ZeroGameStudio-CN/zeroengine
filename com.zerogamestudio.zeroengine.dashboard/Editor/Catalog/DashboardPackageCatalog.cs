@@ -51,12 +51,12 @@ namespace ZeroEngine.Editor.Dashboard
         private static readonly DashboardKnownPackage[] KnownPackageArray =
         {
             new DashboardKnownPackage("com.zerogamestudio.analytics", "分析与反馈", "玩家反馈、问题追踪与项目分析。", true, true, EditorUiPackageName),
-            new DashboardKnownPackage("com.zerogamestudio.zeroengine.ai", "AI 决策", "行为树、GOAP 与 Utility AI 决策能力。", false, true, "com.zerogamestudio.zeroengine.core"),
+            new DashboardKnownPackage("com.zerogamestudio.zeroengine.ai", "AI 决策", "FSM 工作台、行为树、GOAP 与 Utility AI 决策能力。", true, true, "com.zerogamestudio.zeroengine.core", EditorUiPackageName),
             new DashboardKnownPackage("com.zerogamestudio.zeroengine.asset-catalog", "资产目录", "资产目录契约、离线快照与分类交换。", false, true),
             new DashboardKnownPackage("com.zerogamestudio.zeroengine.audio", "音频", "音频事件、音效池、音乐与混音支持。", false, true, "com.zerogamestudio.zeroengine.core", "com.zerogamestudio.zeroengine.persistence"),
             new DashboardKnownPackage("com.zerogamestudio.zeroengine.autobattle", "自动战斗", "无引擎依赖的格子可达性与确定性自动战斗决策内核。", false, true),
             new DashboardKnownPackage("com.zerogamestudio.zeroengine.character", "角色成长", "装备、天赋、队伍与职业成长能力。", false, true, "com.zerogamestudio.zeroengine.core", "com.zerogamestudio.zeroengine.data", "com.zerogamestudio.zeroengine.persistence"),
-            new DashboardKnownPackage("com.zerogamestudio.zeroengine.combat", "战斗", "伤害、目标选择与战斗关系基础。", false, true, "com.zerogamestudio.zeroengine.core", "com.zerogamestudio.zeroengine.data"),
+            new DashboardKnownPackage("com.zerogamestudio.zeroengine.combat", "战斗", "伤害、目标选择与 2D 预制体检查。", true, true, "com.zerogamestudio.zeroengine.core", "com.zerogamestudio.zeroengine.data", EditorUiPackageName),
             new DashboardKnownPackage("com.zerogamestudio.zeroengine.config-pipeline", "配置管线", "Schema 优先的配置校验、生成与加载。", true, true, EditorUiPackageName),
             new DashboardKnownPackage("com.zerogamestudio.zeroengine.core", "核心基础", "对象池、事件、日志与通用基础设施。", false, true),
             new DashboardKnownPackage(DashboardPackageName, "工作台", "声明式发现与嵌入式编辑器工作台框架。", false, true, EditorUiPackageName),

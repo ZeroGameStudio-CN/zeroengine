@@ -412,6 +412,15 @@ namespace ZeroEngine.Dashboard.Tests.Editor
                 Is.EqualTo("已安装 · 2 个工具 · 1 个面板 · 3 份资料"));
         }
 
+        [TestCase("com.zerogamestudio.zeroengine.ai")]
+        [TestCase("com.zerogamestudio.zeroengine.combat")]
+        public void PackageCatalog_WorkspaceModulesIncludeEditorUI(string packageName)
+        {
+            Assert.That(DashboardPackageCatalog.TryGet(packageName, out var package), Is.True);
+            Assert.That(package.AutomaticallyConnects, Is.True);
+            Assert.That(package.Dependencies, Does.Contain("com.zerogamestudio.zeroengine.editor-ui"));
+        }
+
         [Test]
         public void PackageCatalog_InstallPlan_UsesDashboardGitPinAndDependencyClosure()
         {
