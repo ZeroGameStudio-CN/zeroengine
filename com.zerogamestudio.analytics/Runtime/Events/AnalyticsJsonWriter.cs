@@ -341,6 +341,22 @@ namespace ZGS.Analytics
             }
         }
 
+        // Only used for authentication errors and recovery of pre-partitioned Editor records.
+        internal static bool HasRootField(string json, string key, object expected)
+        {
+            if (string.IsNullOrEmpty(json)) return false;
+            try
+            {
+                var parser = new MiniJsonParser(json);
+                var root = parser.ParseValue() as Dictionary<string, object>;
+                parser.SkipWhitespace();
+                return parser.IsAtEnd && root != null && root.TryGetValue(key, out var value)
+                    && Equals(value, expected);
+            }
+            catch (FormatException) { return false; }
+            catch (OverflowException) { return false; }
+        }
+
         private static bool TryGetInt(Dictionary<string, object> dict, string key, out int value)
         {
             value = 0;

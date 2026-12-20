@@ -173,6 +173,7 @@ namespace ZGS.Analytics
         private double _notBefore;
         private int _effectiveBatchCap;
         private bool _authPaused;
+        private bool _previousUnauthorized;
 
         public bool IsAuthPaused { get { lock (_stateLock) return _authPaused; } }
         public double NotBeforeSeconds { get { lock (_stateLock) return _notBefore; } }
@@ -344,6 +345,10 @@ namespace ZGS.Analytics
                 return false;
 
             double headerRetryAfter = ParseRetryAfterSeconds(response.RetryAfterHeader, _utcNow());
+            bool confirmed = response.HttpStatusCode == 401 && !response.IsNetworkError && !response.IsHtml
+                && headerRetryAfter == 0 && AnalyticsJsonWriter.HasRootField(response.BodyText, "detail", "unauthorized");
+            bool stopForCredential = confirmed && _previousUnauthorized;
+            _previousUnauthorized = confirmed;
 
             if (response.IsNetworkError)
             {
@@ -358,7 +363,17 @@ namespace ZGS.Analytics
             // error pages still trigger auth pause and payload bisection properly.
             if (status == 401 || status == 403)
             {
-                lock (_stateLock) _authPaused = true;
+                lock (_stateLock)
+                {
+                    _authPaused = true;
+                    if (stopForCredential) _notBefore = double.PositiveInfinity;
+                }
+                if (stopForCredential)
+                {
+                    // Credentials are immutable for this transport. Reinitialization installs a new one.
+                    AnalyticsLog.LogWarning("[ZGS.Analytics] Repeated 401. Delivery paused until reinitialization.");
+                    return false;
+                }
                 EnterBackoff(Math.Max(AuthFailureMinPauseSeconds, headerRetryAfter));
                 AnalyticsLog.LogWarning(
                     $"[ZGS.Analytics] Analytics auth rejected (HTTP {status}); paused delivery and retained {_store.Count} queued event(s).");

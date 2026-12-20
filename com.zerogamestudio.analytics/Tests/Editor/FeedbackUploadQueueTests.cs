@@ -50,6 +50,44 @@ namespace ZGS.Analytics.Tests.Editor
             FeedbackUploadQueue.Initialize();
         }
 
+        [Test]
+        public void EventStoreInUse_DoesNotBlockFeedbackOrCrashInitialization()
+        {
+            using var empty = new AnalyticsV2BatchTransportTests.EmptyEditorStores();
+            string app = empty.AppId;
+            var config = ScriptableObject.CreateInstance<ZGSAnalyticsConfig>();
+            config.appId = app;
+            config.zgsSecret = "synthetic-events";
+            config.zgsUploadSecret = "synthetic-upload";
+            config.zgsServerUrl = "https://example.invalid";
+            config.debugMode = false;
+            var uploader = typeof(CrashReporter).GetField("_attachmentUploader", BindingFlags.NonPublic | BindingFlags.Static);
+            var previous = uploader.GetValue(null);
+            var previousApp = AnalyticsConfig.AppId;
+            var previousDebug = AnalyticsConfig.DebugMode;
+            try
+            {
+                // The real host is an Editor even when testing the player bootstrap policy.
+                using var held = new ZGSServerProvider(config.zgsServerUrl, config.zgsSecret, app, useMemoryOnlyStore: false);
+                CrashReporter.RegisterAttachmentUploader(null);
+                AnalyticsBootstrap.Initialize(config, false);
+                Assert.IsFalse(AnalyticsConfig.IsConfigured);
+                Assert.IsTrue(AnalyticsConfig.IsUploadConfigured);
+                Assert.IsInstanceOf<ZipAttachmentUploader>(uploader.GetValue(null));
+                Assert.IsTrue(AnalyticsService.IsInitialized);
+                Assert.AreEqual(0, FeedbackUploadQueue.PendingCount);
+            }
+            finally
+            {
+                Application.quitting -= AnalyticsService.Shutdown;
+                AnalyticsService.Shutdown();
+                CrashReporter.RegisterAttachmentUploader((IAttachmentUploader)previous);
+                AnalyticsConfig.AppId = previousApp;
+                AnalyticsConfig.DebugMode = previousDebug;
+                UnityEngine.Object.DestroyImmediate(config);
+            }
+        }
+
         [TearDown]
         public void TearDown()
         {

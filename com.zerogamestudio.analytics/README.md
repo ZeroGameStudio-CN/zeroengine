@@ -2,7 +2,7 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 3.0.1
+**版本** 3.1.0
 **Unity**: 6000.6+
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
@@ -84,8 +84,16 @@ Windows 的 `os_version` 是系统 API 报告的数字版本，可能受兼容�
    - `Store Channel` - 可选分发渠道（`steam`/`epic`/`appstore`/`googleplay`/`taptap`/`nintendo`/`psn`/`xbox`/`direct`/`editor`/`other`，留空自动推导）
    - `Batch Flush Interval Seconds` - 批量上报刷新周期（默认 10 秒）
    - `Use Memory Only Event Store` - 显式有损内存存储开关（仅用于禁止本地缓存写入的主机受限环境，进程退出将丢失未发事件）
-   - `ZGS Upload Secret` - 反馈上传认证密钥；为空时兼容使用事件密钥
+   - `ZGS Upload Secret` - 独立反馈上传凭据。升级前为使用反馈的项目单独配置，留空将禁用附件上传。
    - `Debug Mode` - 编辑器日志开关
+
+### 事件启动与队列隔离
+
+普通编辑器默认只允许本地调试。玩家包继续使用项目提供的 v2 事件凭据。需要在编辑器联调、给非开发构建指定测试分区或由构建系统提供凭据时，可在 `BeforeSplashScreen` 调用一次 `AnalyticsBootstrap.ConfigureEventDelivery(credential, development: true)`。传入空值即关闭远端事件。不要在源码中存储凭据。原有自动化隔离和全局关闭优先。
+
+编辑器和开发包在 `zgs_analytics` 下分别使用 `editor`、`development` 子目录。正式包沿用原事件和诊断目录。旧文件中标记为编辑器的记录原样保留，正式包跳过这些记录。SDK 不读取、改写或删除 v1 的 PlayerPrefs 离线队列，也不会把旧记录换编号重发。
+
+事件与反馈独立。事件配置缺失或队列目录被占用时，仍初始化崩溃日志和已配置的反馈上传。连续两次收到明确的 `401 unauthorized` 且没有有效等待指示时，当前发送器保留队列并暂停到下次初始化。普通 403、拦截页、网络故障和服务端等待指示继续走原有重试策略。
 
 ## 自动采集
 
@@ -259,7 +267,7 @@ FeedbackSubmissionService.UploadSucceeded += completion =>
 │  Core 模块                                       │
 │  ├── SessionInfo      会话/用户管理              │
 │  ├── DeviceInfo       设备信息采集               │
-│  ├── OfflineQueue     离线队列 (防抖批量保存)    │
+│  ├── FileEventQueueStore  分段持久化事件队列    │
 │  ├── TimelineLogger   流水日志                   │
 │  ├── CrashReporter    崩溃/Bug 报告             │
 │  └── IdentityManager  多平台身份                 │
@@ -295,6 +303,10 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v3.1.0
+- [启动] 统一事件配置与队列分区。反馈上传要求独立凭据，事件发送失败时保留反馈能力。
+- [重试] 暂停连续被拒的凭据，保留事件等待下次启动。
 
 ### v3.0.0
 - Events: 移除 `OfflineQueue`（zero `PlayerPrefs`），新增 `IAnalyticsEventStore`、`FileEventQueueStore`（单写者 CRC32 分段存储、`seq_hwm.txt`、CRC `acked.log`、`.store.lock` 目录独占、原子淘汰与批量隔离）及显式有损 `MemoryOnlyEventStore`。

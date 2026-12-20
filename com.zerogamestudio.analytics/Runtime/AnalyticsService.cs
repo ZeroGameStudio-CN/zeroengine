@@ -77,7 +77,7 @@ namespace ZGS.Analytics
             foreach (var provider in providers)
                 provider.Initialize(SessionInfo.UserId);
             
-            AnalyticsLog.Log($"[ZGS.Analytics] Initialized with {providers.Length} provider(s), user={UserId.Substring(0, 8)}...");
+            AnalyticsLog.Log($"[ZGS.Analytics] Initialized with {providers.Length} provider(s).");
         }
 
         /// <summary>

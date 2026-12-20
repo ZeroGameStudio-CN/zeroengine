@@ -225,7 +225,7 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
-        public void AnalyticsConfig_UploadSecret_WhenUnset_FallsBackToEventSecret()
+        public void AnalyticsConfig_UploadSecret_WhenUnset_NeverSendsEventCredential()
         {
             PropertyInfo uploadSecretProperty = typeof(AnalyticsConfig).GetProperty(
                 "UploadSecret",
@@ -240,7 +240,8 @@ namespace ZGS.Analytics.Tests.Editor
                 AnalyticsConfig.Secret = "event-secret";
                 uploadSecretProperty.SetValue(null, string.Empty);
 
-                Assert.AreEqual("event-secret", uploadSecretProperty.GetValue(null));
+                Assert.IsEmpty(AnalyticsConfig.UploadSecret);
+                Assert.IsFalse(AnalyticsConfig.IsUploadConfigured);
             }
             finally
             {

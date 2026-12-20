@@ -52,6 +52,105 @@ namespace ZGS.Analytics.Tests.Editor
 
         private static string V2Id(char fill) => "POB:" + new string(fill, 32);
 
+        // Only for the uniquely named, empty stores opened by the constructor tests.
+        internal sealed class EmptyEditorStores : IDisposable
+        {
+            internal readonly string AppId = "TST" + Guid.NewGuid().ToString("N").ToUpperInvariant();
+
+            public void Dispose()
+            {
+                foreach (string queue in new[] { "events_v2", "diagnostics_v2" })
+                {
+                    string dir = Path.Combine(UnityEngine.Application.persistentDataPath, "zgs_analytics", "editor", queue, AppId);
+                    if (!Directory.Exists(dir)) continue;
+                    File.Delete(Path.Combine(dir, ".store.lock"));
+                    Directory.Delete(dir);
+                }
+            }
+        }
+
+        [Test]
+        public void ExistingMixedStore_PlayerLeavesEditorRowsOnDiskWithoutSendingOrAcknowledging()
+        {
+            string dir = Path.Combine(_tempDir, "mixed");
+            using (var old = new FileEventQueueStore(dir, minFreeDiskBytes: 0))
+            {
+                Assert.IsTrue(old.Enqueue(V2Id('a'), "{\"is_editor\":true}", true));
+                Assert.IsTrue(old.Enqueue(V2Id('b'), "{\"is_editor\":false,\"props\":{\"is_editor\":true}}", true));
+            }
+            var mixedSegment = Directory.GetFiles(dir, "seg_*.jsonl")[0];
+            byte[] before = File.ReadAllBytes(mixedSegment);
+            using (var player = new FileEventQueueStore(dir, 100, 65536, preserveEditorRows: true, minFreeDiskBytes: 0))
+            {
+                var batch = player.PeekBatch(25, 65536);
+                Assert.AreEqual(1, batch.Count);
+                Assert.AreEqual(V2Id('b'), batch[0].EventId);
+                Assert.IsTrue(player.Enqueue(V2Id('c'), "{\"is_editor\":false}", true));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(mixedSegment));
+                var both = player.PeekBatch(25, 65536);
+                Assert.AreEqual(2, both.Count);
+                player.MarkAcknowledged(new[] { both[0].SequenceId, both[1].SequenceId });
+                player.FlushPersistence();
+            }
+            Assert.AreEqual(1, Directory.GetFiles(dir, "seg_*.jsonl").Length);
+            using var original = new FileEventQueueStore(dir, minFreeDiskBytes: 0);
+            Assert.AreEqual(1, original.Count);
+            Assert.AreEqual(V2Id('a'), original.PeekBatch(25, 65536)[0].EventId);
+        }
+
+        private static readonly BatchHttpResult Unauthorized =
+            new(false, 401, "{\"detail\":\"unauthorized\"}", null, false);
+
+        [Test]
+        public void ConsecutiveCredentialRejections_PauseUntilReinitialized_AndKeepTheSameEvent()
+        {
+            var store = OpenStore("auth_stop");
+            string id = V2Id('c');
+            Assert.IsTrue(store.Enqueue(id, "{\"event_id\":\"" + id + "\"}", true));
+            double now = 5;
+            var http = new FakeHttpClient(Unauthorized, Unauthorized);
+            using var old = new BatchEventTransport("https://example.invalid", "invalid", "POB", store,
+                http, nowSeconds: () => now, nextRandomUnit: () => 0);
+            Assert.AreEqual(1, old.FlushOnceAsyncForTests().GetAwaiter().GetResult());
+            now += 61;
+            Assert.AreEqual(1, old.FlushOnceAsyncForTests().GetAwaiter().GetResult());
+            now += 86400;
+            Assert.AreEqual(0, old.FlushOnceAsyncForTests().GetAwaiter().GetResult());
+            Assert.AreEqual(2, http.CapturedRequests.Count);
+            Assert.AreEqual(id, store.PeekBatch(1, 4096)[0].EventId);
+            string ok = "{\"schema_version\":2,\"ok\":true,\"total\":1,\"results\":[{\"index\":0,\"event_id\":\"" +
+                        id + "\",\"status\":\"accepted\",\"http_status\":200}]}";
+            using var next = new BatchEventTransport("https://example.invalid", "updated", "POB", store,
+                new FakeHttpClient(new BatchHttpResult(false, 200, ok, null, false)), nowSeconds: () => now);
+            Assert.AreEqual(1, next.FlushOnceAsyncForTests().GetAwaiter().GetResult());
+            Assert.AreEqual(0, store.Count);
+        }
+
+        [TestCase(401, true, null)]
+        [TestCase(401, false, "600")]
+        [TestCase(403, false, null)]
+        [TestCase(503, false, null)]
+        [TestCase(0, false, null)]
+        [TestCase(401, false, null, "{\"detail\":\"temporary\"}")]
+        public void TransientFailureBreaksTheUnauthorizedStreak(int status, bool html, string retryAfter, string body = null)
+        {
+            var store = OpenStore("auth_transient");
+            Assert.IsTrue(store.Enqueue(V2Id('c'), "{}", true));
+            double now = 1;
+            var transient = new BatchHttpResult(status == 0, status, body ?? Unauthorized.BodyText, retryAfter, html);
+            var http = new FakeHttpClient(Unauthorized, transient, Unauthorized);
+            using var sender = new BatchEventTransport("https://example.invalid", "bad", "POB",
+                store, http, nowSeconds: () => now, nextRandomUnit: () => 0);
+            for (int i = 0; i < 3; i++)
+            {
+                sender.FlushOnceAsyncForTests().GetAwaiter().GetResult();
+                Assert.IsFalse(double.IsInfinity(sender.NotBeforeSeconds));
+                now += 601;
+            }
+            Assert.AreEqual(3, http.CapturedRequests.Count);
+            Assert.AreEqual(1, store.Count);
+        }
+
         [Test]
         public void FileStore_IndependentEventAndDiagnosticWriters_DrainAndReopen()
         {
@@ -551,7 +650,8 @@ namespace ZGS.Analytics.Tests.Editor
         [Test]
         public void ZgsServerProvider_InvalidConstructorInputs_DoesNotLeakFileStoreLock()
         {
-            string uniqueApp = "TST" + Guid.NewGuid().ToString("N").Substring(0, 6).ToUpperInvariant();
+            using var empty = new EmptyEditorStores();
+            string uniqueApp = empty.AppId;
             Assert.Throws<ArgumentException>(() => new ZGSServerProvider("", "sec-1234", uniqueApp, useMemoryOnlyStore: false));
             Assert.Throws<ArgumentException>(() => new ZGSServerProvider("   ", "sec-1234", uniqueApp, useMemoryOnlyStore: false));
             // Same process retrying with a valid URL must acquire the file queue lock cleanly (no leaked thread/lock).

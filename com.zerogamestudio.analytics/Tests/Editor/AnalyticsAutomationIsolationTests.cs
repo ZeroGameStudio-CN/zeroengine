@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using NUnit.Framework;
+using UnityEngine;
 
 namespace ZGS.Analytics.Tests.Editor
 {
@@ -13,11 +14,29 @@ namespace ZGS.Analytics.Tests.Editor
                 BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
         }
 
+        private ZGSAnalyticsConfig config;
+
         [SetUp]
-        public void SetUp() => InvokeStartup("ResetStartup");
+        public void SetUp()
+        {
+            InvokeStartup("ResetStartup");
+            config = ScriptableObject.CreateInstance<ZGSAnalyticsConfig>();
+            config.appId = "TEST";
+            config.zgsServerUrl = "https://example.invalid";
+            config.zgsSecret = "synthetic-legacy";
+            config.zgsUploadSecret = "synthetic-upload";
+            config.debugMode = false;
+        }
 
         [TearDown]
-        public void TearDown() => InvokeStartup("ResetStartup");
+        public void TearDown()
+        {
+            Application.quitting -= AnalyticsService.Shutdown;
+            AnalyticsService.Shutdown();
+            InvokeStartup("ResetStartup");
+            AnalyticsConfig.ServerUrl = null;
+            UnityEngine.Object.DestroyImmediate(config);
+        }
 
         [Test]
         public void Isolation_DefaultsOffAndLatchesBeforeBootstrap()
@@ -27,6 +46,69 @@ namespace ZGS.Analytics.Tests.Editor
             InvokeStartup("AutoInitialize");
             Assert.IsTrue(AnalyticsBootstrap.IsAutomationIsolated);
             Assert.Throws<InvalidOperationException>(AnalyticsBootstrap.DisableForAutomation);
+            Assert.Throws<InvalidOperationException>(() => AnalyticsBootstrap.ConfigureEventDelivery("late"));
+        }
+
+        [Test]
+        public void Editor_DefaultIsLocalOnly_ExplicitOptInNeverMutatesTheAsset()
+        {
+            AnalyticsBootstrap.ConfigureServer(config, true);
+            Assert.IsFalse(AnalyticsConfig.IsConfigured);
+            Assert.IsTrue(AnalyticsConfig.IsUploadConfigured);
+            AnalyticsBootstrap.ConfigureEventDelivery("synthetic-editor");
+            AnalyticsBootstrap.ConfigureServer(config, true);
+            Assert.AreEqual("synthetic-editor", AnalyticsConfig.Secret);
+            Assert.AreEqual("synthetic-upload", AnalyticsConfig.UploadSecret);
+            Assert.AreEqual("synthetic-legacy", config.zgsSecret);
+            Assert.AreEqual("editor", AnalyticsBootstrap.QueuePartition(true, true));
+        }
+
+        [Test]
+        public void Player_KeepsItsOriginalDirectory_AndOptionalDevelopmentOverrideResets()
+        {
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.AreEqual(config.zgsSecret, AnalyticsConfig.Secret);
+            Assert.IsEmpty(AnalyticsBootstrap.QueuePartition(false, false));
+            Assert.AreEqual("development", AnalyticsBootstrap.QueuePartition(false, true));
+            AnalyticsBootstrap.ConfigureEventDelivery("synthetic-dev", development: true);
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.AreEqual("synthetic-dev", AnalyticsConfig.Secret);
+            Assert.AreEqual("development", AnalyticsBootstrap.QueuePartition(false, false));
+            InvokeStartup("ResetStartup");
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.AreEqual(config.zgsSecret, AnalyticsConfig.Secret);
+            Assert.IsEmpty(AnalyticsBootstrap.QueuePartition(false, false));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("  ")]
+        [TestCase("short")]
+        [TestCase("invalid key")]
+        [TestCase("invalid\n")]
+        public void ExplicitOptOut_DoesNotUseAssetCredentialOrDisableAttachments(string credential)
+        {
+            AnalyticsBootstrap.ConfigureEventDelivery(credential);
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.IsFalse(AnalyticsConfig.IsConfigured);
+            Assert.IsTrue(AnalyticsConfig.IsUploadConfigured);
+            Assert.AreEqual("synthetic-upload", AnalyticsConfig.UploadSecret);
+        }
+
+        [Test]
+        public void LocalOnlyAndFailedRemoteInitialization_StillInitializeTheService()
+        {
+            // No user queues, network, or persisted session state.
+            config.zgsUploadSecret = string.Empty;
+            AnalyticsBootstrap.Initialize(config, true);
+            Assert.IsTrue(AnalyticsService.IsInitialized);
+            Assert.IsFalse(AnalyticsConfig.IsConfigured);
+            AnalyticsService.Shutdown();
+            config.appId = "../invalid";
+            AnalyticsBootstrap.Initialize(config, false);
+            Assert.IsTrue(AnalyticsService.IsInitialized);
+            Assert.IsFalse(AnalyticsConfig.IsConfigured);
+            Assert.IsFalse(AnalyticsConfig.IsUploadConfigured);
         }
 
         [Test]

@@ -7,7 +7,6 @@ namespace ZGS.Analytics
     /// <summary>SDK 全局配置</summary>
     public static class AnalyticsConfig
     {
-        private static string _uploadSecret;
         private static PlayerRouteSelector _routeSelectorOverride;
 
         /// <summary>是否启用 Debug 日志</summary>
@@ -114,21 +113,17 @@ namespace ZGS.Analytics
         /// <summary>认证密钥</summary>
         public static string Secret { get; set; }
 
-        /// <summary>反馈上传密钥；未单独配置时兼容使用事件密钥</summary>
-        public static string UploadSecret
-        {
-            get => string.IsNullOrEmpty(_uploadSecret) ? Secret : _uploadSecret;
-            set => _uploadSecret = value;
-        }
+        /// <summary>反馈上传使用独立凭据。</summary>
+        public static string UploadSecret { get; set; }
 
         /// <summary>是否已配置服务器</summary>
         public static bool IsConfigured =>
             !AnalyticsBootstrap.IsAutomationIsolated &&
-            !string.IsNullOrEmpty(ServerUrl) && !string.IsNullOrEmpty(Secret);
+            !string.IsNullOrWhiteSpace(ServerUrl) && !string.IsNullOrWhiteSpace(Secret);
 
         /// <summary>是否已配置反馈上传</summary>
         public static bool IsUploadConfigured =>
             !AnalyticsBootstrap.IsAutomationIsolated &&
-            !string.IsNullOrEmpty(ServerUrl) && !string.IsNullOrEmpty(UploadSecret);
+            !string.IsNullOrWhiteSpace(ServerUrl) && !string.IsNullOrWhiteSpace(UploadSecret);
     }
 }

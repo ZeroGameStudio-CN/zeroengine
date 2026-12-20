@@ -355,7 +355,7 @@ namespace ZGS.Analytics
         }
 
         private static IAnalyticsEventStore CreateDefaultStore(
-            string rawAppId,
+            string canonicalAppId,
             string subdir,
             int maxEvents,
             long maxBytes,
@@ -364,11 +364,9 @@ namespace ZGS.Analytics
             if (useMemoryOnly)
                 return new MemoryOnlyEventStore(maxEvents, maxBytes);
 
-            string safeApp = AnalyticsEventOptions.TryNormalizeCanonicalAppId(rawAppId, out string canonical)
-                ? canonical
-                : "DEFAULT";
-            string root = Path.Combine(Application.persistentDataPath, "zgs_analytics", subdir, safeApp);
-            return new FileEventQueueStore(root, maxEvents: maxEvents, maxBytes: maxBytes);
+            string partition = AnalyticsBootstrap.QueuePartition(Application.isEditor, UnityEngine.Debug.isDebugBuild);
+            string root = Path.Combine(Application.persistentDataPath, "zgs_analytics", partition, subdir, canonicalAppId);
+            return new FileEventQueueStore(root, maxEvents, maxBytes, preserveEditorRows: partition.Length == 0);
         }
 
         private static string ResolveStoreChannel(string explicitChannel)

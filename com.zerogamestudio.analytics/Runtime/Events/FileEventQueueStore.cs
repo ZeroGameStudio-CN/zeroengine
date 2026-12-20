@@ -91,6 +91,15 @@ namespace ZGS.Analytics
             int maxSegmentBytes = DefaultMaxSegmentBytes,
             long minFreeDiskBytes = DefaultMinFreeDiskBytes,
             Func<string, long> freeDiskBytesProvider = null)
+            : this(rootDirectory, maxEvents, maxBytes, false, maxSegmentBytes, minFreeDiskBytes, freeDiskBytesProvider)
+        {
+        }
+
+        internal FileEventQueueStore(
+            string rootDirectory, int maxEvents, long maxBytes, bool preserveEditorRows,
+            int maxSegmentBytes = DefaultMaxSegmentBytes,
+            long minFreeDiskBytes = DefaultMinFreeDiskBytes,
+            Func<string, long> freeDiskBytesProvider = null)
         {
             if (string.IsNullOrWhiteSpace(rootDirectory))
                 throw new ArgumentException("rootDirectory is required", nameof(rootDirectory));
@@ -109,7 +118,7 @@ namespace ZGS.Analytics
             AcquireDirectoryLock();
             try
             {
-                LoadExistingFromDisk();
+                LoadExistingFromDisk(preserveEditorRows);
                 StartWriterThread();
             }
             catch
@@ -1211,7 +1220,7 @@ namespace ZGS.Analytics
             catch { }
         }
 
-        private void LoadExistingFromDisk()
+        private void LoadExistingFromDisk(bool preserveEditorRows)
         {
             string ackPath = Path.Combine(_rootDir, AckLogFileName);
             string hwmPath = Path.Combine(_rootDir, SeqHwmFileName);
@@ -1297,6 +1306,7 @@ namespace ZGS.Analytics
 
             long maxSegSeq = 0;
             long maxSegId = 0;
+            long lastPreservedSegment = 0;
             var emptyOrDoneSegments = new List<SegmentTracker>();
 
             for (int i = 0; i < segmentFiles.Count; i++)
@@ -1342,6 +1352,14 @@ namespace ZGS.Analytics
                         continue;
                     }
                     hasUnacked = true;
+                    // Older versions mixed Editor and Player data. Keep the segment and sequence
+                    // alive without acknowledging or uploading Editor records as player traffic.
+                    if (preserveEditorRows && rec.EventJson.IndexOf("\"is_editor\":true", StringComparison.Ordinal) >= 0 &&
+                        AnalyticsJsonWriter.HasRootField(rec.EventJson, "is_editor", true))
+                    {
+                        lastPreservedSegment = segId;
+                        continue;
+                    }
                     _pending.Add(new PendingEntry(rec));
                     _totalBytes += rec.Utf8Bytes;
                 }
@@ -1363,6 +1381,12 @@ namespace ZGS.Analytics
             _persistedHwmSegId = combinedMaxSegId;
             _nextSeq = Math.Max(1, combinedMaxSeq + 1);
             _activeSegmentId = combinedMaxSegId > 0 ? combinedMaxSegId : 1;
+            // Do not pin new player ACKs to a segment retained for the Editor.
+            if (_activeSegmentId == lastPreservedSegment)
+            {
+                _activeSegmentId++;
+                _activeSegmentBytes = 0;
+            }
 
             bool needCompactAck = false;
             if (emptyOrDoneSegments.Count > 0)

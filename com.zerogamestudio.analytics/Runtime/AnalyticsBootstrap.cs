@@ -9,6 +9,23 @@ namespace ZGS.Analytics
         public static bool IsAutomationIsolated { get; private set; }
         private static bool started;
         private static Func<string, IReadOnlyDictionary<string, object>> eventPropertyProvider;
+        private static string eventCredential;
+        private static bool forceDevelopment;
+
+        /// <summary>
+        /// Supply the app's v2 credential before BeforeSceneLoad. Pass null or empty to opt out.
+        /// Editor sessions require an explicit opt-in. For release-mode test players set development.
+        /// </summary>
+        public static void ConfigureEventDelivery(string credential, bool development = false)
+        {
+            if (started)
+                throw new InvalidOperationException("Event delivery must be configured before initialization.");
+            eventCredential = credential ?? string.Empty;
+            forceDevelopment = development;
+        }
+
+        internal static string QueuePartition(bool editor, bool debugBuild) =>
+            editor ? "editor" : debugBuild || forceDevelopment ? "development" : string.Empty;
 
         /// <summary>Registers optional event properties before SDK startup.</summary>
         public static void ConfigureEventProperties(Func<string, IReadOnlyDictionary<string, object>> provider)
@@ -50,7 +67,11 @@ namespace ZGS.Analytics
             IsAutomationIsolated = false;
             started = false;
             eventPropertyProvider = null;
+            eventCredential = null;
+            forceDevelopment = false;
             AnalyticsConfig.RouteSelector = null;
+            AnalyticsConfig.Secret = null;
+            AnalyticsConfig.UploadSecret = null;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -65,9 +86,12 @@ namespace ZGS.Analytics
                 return;
             }
 
-            if (!config.EnableAnalytics) return;
+            Initialize(config, Application.isEditor);
+        }
 
-            // 设置 Debug 模式
+        internal static void Initialize(ZGSAnalyticsConfig config, bool editor)
+        {
+            if (IsAutomationIsolated || !config.EnableAnalytics) return;
             AnalyticsConfig.DebugMode = config.debugMode;
             AnalyticsConfig.AppId = config.appId;
             AnalyticsConfig.StoreChannel = config.storeChannel;
@@ -76,34 +100,26 @@ namespace ZGS.Analytics
                 : 10.0;
             AnalyticsConfig.UseMemoryOnlyEventStore = config.useMemoryOnlyEventStore;
 
-            // ZGS Server Provider
-            if (!string.IsNullOrEmpty(config.zgsServerUrl))
+            ConfigureServer(config, editor);
+            if (AnalyticsConfig.IsConfigured)
             {
-                AnalyticsConfig.ServerUrl = config.zgsServerUrl;
-                AnalyticsConfig.Secret = config.zgsSecret;
-                AnalyticsConfig.UploadSecret = config.zgsUploadSecret;
-                AnalyticsConfig.EnableDirectUploadV2 = config.enableDirectUploadV2;
-                if (!string.IsNullOrWhiteSpace(config.expectedCosBucketAppId))
-                    AnalyticsConfig.ExpectedCosBucketAppId = config.expectedCosBucketAppId.Trim();
-                if (!string.IsNullOrWhiteSpace(config.artifactUploadDomain))
-                    AnalyticsConfig.ArtifactUploadDomain = config.artifactUploadDomain.Trim();
-                if (!string.IsNullOrWhiteSpace(config.canaryUploadSecret))
-                    AnalyticsConfig.CanaryUploadSecret = config.canaryUploadSecret;
-                AnalyticsConfig.ConfigureDualEntryRouting(
-                    config.zgsDirectOrigin,
-                    config.zgsEdgeOrigin,
-                    config.zgsServerUrl);
-                var zgsProvider = new ZGSServerProvider(
-                    config.zgsServerUrl,
-                    config.zgsSecret,
-                    config.appId,
-                    storeChannel: config.storeChannel,
-                    useMemoryOnlyStore: config.useMemoryOnlyEventStore);
-                AnalyticsService.AddProvider(zgsProvider);
-                SessionManager.Instance.StartSession(zgsProvider);
+                ZGSServerProvider provider = null;
+                try
+                {
+                    provider = new ZGSServerProvider(config.zgsServerUrl, AnalyticsConfig.Secret, config.appId);
+                    AnalyticsService.AddProvider(provider);
+                    SessionManager.Instance.StartSession(provider);
+                }
+                catch (Exception error)
+                {
+                    // A busy, unwritable or damaged event store must not disable feedback.
+                    AnalyticsConfig.Secret = null;
+                    provider?.Dispose();
+                    Debug.LogWarning("[ZGS.Analytics] Event delivery unavailable: " + error.GetType().Name);
+                }
             }
 
-            if (Application.isEditor && config.debugMode)
+            if (editor && config.debugMode)
             {
                 AnalyticsService.AddProvider(new DebugProvider());
             }
@@ -123,19 +139,42 @@ namespace ZGS.Analytics
 
             if (uploadConfigured)
             {
-                // 初始化反馈上传队列并处理待上传文件
                 FeedbackUploadQueue.Initialize();
+                // TryEnqueue starts the sender when a new report arrives.
                 if (FeedbackUploadQueue.PendingCount > 0)
-                {
-                    AnalyticsLog.Log($"[ZGS.Analytics] 发现 {FeedbackUploadQueue.PendingCount} 个待上传的反馈文件");
-                }
-                FeedbackUploadQueue.StartBackgroundProcessing();
+                    FeedbackUploadQueue.StartBackgroundProcessing();
             }
 
             AnalyticsService.Flush();
 
             // 监听退出事件以释放资源
             Application.quitting += AnalyticsService.Shutdown;
+        }
+
+        internal static void ConfigureServer(ZGSAnalyticsConfig config, bool editor)
+        {
+            AnalyticsConfig.ServerUrl = config.zgsServerUrl;
+            string credential = eventCredential ?? (editor ? null : config.zgsSecret);
+            AnalyticsConfig.Secret = IsEventCredential(credential) ? credential : null;
+            if (AnalyticsConfig.Secret == null && !string.IsNullOrWhiteSpace(credential))
+                Debug.LogWarning("[ZGS.Analytics] Invalid event credential format. Event delivery disabled.");
+            AnalyticsConfig.UploadSecret = config.zgsUploadSecret;
+            AnalyticsConfig.EnableDirectUploadV2 = config.enableDirectUploadV2;
+            AnalyticsConfig.ExpectedCosBucketAppId = config.expectedCosBucketAppId?.Trim();
+            AnalyticsConfig.ArtifactUploadDomain = string.IsNullOrWhiteSpace(config.artifactUploadDomain)
+                ? "prod" : config.artifactUploadDomain.Trim();
+            AnalyticsConfig.CanaryUploadSecret = config.canaryUploadSecret;
+            if (!string.IsNullOrWhiteSpace(config.zgsServerUrl))
+                AnalyticsConfig.ConfigureDualEntryRouting(config.zgsDirectOrigin, config.zgsEdgeOrigin, config.zgsServerUrl);
+        }
+
+        private static bool IsEventCredential(string value)
+        {
+            // Match the receiver's printable ASCII header contract. Never trim or log a key.
+            if (string.IsNullOrEmpty(value) || value.Length < 8 || value.Length > 256) return false;
+            foreach (char c in value)
+                if (c < '!' || c > '~') return false;
+            return true;
         }
     }
 }

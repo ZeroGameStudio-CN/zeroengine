@@ -27,10 +27,10 @@ namespace ZGS.Analytics
         [Header("ZGS Server Settings")]
         [Tooltip("Your FastAPI analytics server URL (events + uploads)")]
         public string zgsServerUrl = "";
-        [Tooltip("Secret key for authentication")]
+        [Tooltip("App-specific v2 event credential for players. Editor delivery requires explicit opt-in.")]
         public string zgsSecret = "";
 
-        [Tooltip("Optional feedback upload secret. Falls back to the event secret when empty.")]
+        [Tooltip("Independent feedback upload credential. Leave empty to disable attachment uploads.")]
         public string zgsUploadSecret = "";
 
         [Header("Dual-Entry Player Routing (Optional)")]
