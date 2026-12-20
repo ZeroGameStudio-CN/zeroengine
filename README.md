@@ -25,6 +25,8 @@ mixing in game-specific content.
 
 | Package | Purpose |
 | --- | --- |
+| `com.zerogamestudio.zeroengine.clock` | Shared UTC estimates, platform and HTTPS calibration, offline guards and Unity transport. |
+| `com.zerogamestudio.zeroengine.festival` | Calendar rules, holiday presentation, claims and previews backed by a shared UTC clock. |
 | `com.zerogamestudio.zeroengine.core` | Core helpers, logging, pooling, singleton patterns, performance utilities, and device profiles. |
 | `com.zerogamestudio.zeroengine.data` | Data and stat systems for game configuration and runtime values. |
 | `com.zerogamestudio.zeroengine.data-toolkit` | Editor tooling for browsing, inspecting, and validating project data assets. |

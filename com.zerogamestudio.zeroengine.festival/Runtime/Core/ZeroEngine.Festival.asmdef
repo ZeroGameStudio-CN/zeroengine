@@ -1,7 +1,9 @@
 {
   "name": "ZeroEngine.Festival",
   "rootNamespace": "ZeroEngine.Festival",
-  "references": [],
+  "references": [
+    "ZeroEngine.Clock"
+  ],
   "autoReferenced": true,
   "noEngineReferences": true
 }

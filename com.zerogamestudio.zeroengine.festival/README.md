@@ -2,14 +2,14 @@
 
 Game-independent festival calendar, priority arbitration, player preference, per-year claim ledger, on-demand standalone prefab mount points, and non-destructive Editor/PlayMode preview.
 
-Requires Unity 6000.6 or later and `com.zerogamestudio.zeroengine.editor-ui` 1.5.0+. No POB, Odin, Addressables, URP, or Console dependency.
+Requires Unity 6000.6 or later, ZeroEngine Clock 1.0.0 and Editor UI 1.6.0. The shared clock has no dependency on this festival package.
 
 ## Architecture
 
 - **`ZeroEngine.Festival` (`Runtime/Core/`, `noEngineReferences: true`)**:
   - `ChineseLunarCalendarTable`: built-in 2020–2060 lunar table (zero reliance on `System.Globalization.ChineseLunisolarCalendar`, safe under IL2CPP stripping).
   - `IFestivalDateRule`: `FixedGregorianRule` (supports year wrap such as Dec 28–Jan 3), `ChineseLunarRule`, `NthWeekdayRule`, or custom host rules.
-  - `TrustedFestivalClock`: cross-platform 3-tier anti-tamper clock (`IFestivalPlatformTimeProvider` → asynchronous HTTP `Date` + monotonic `Stopwatch` → SHA-256 signed high-water-mark anti-rollback & in-session OS jump detection), with configurable `OfflinePolicy` (`AllowOfflineWithAntiTamper` / `RequireVerifiedOnly`) and `TimezonePolicy` (`LocalTime` / `FixedUtcOffset`).
+  - `TrustedFestivalClock` adapts a [shared UTC clock](../com.zerogamestudio.zeroengine.clock/README.md) to the selected calendar timezone. The legacy constructor, local anchor record and offline policies remain available.
   - `FestivalService`: priority arbitration (`PrimaryFestival` + coexisting `ActiveFestivals`), player preference (`Auto` / `Off` / `Force`), isolated debug overrides, `OnChanged` hot-refresh event, and `InspectYear(year)` schedule/conflict inspection.
   - `FestivalClaimLedger`: `PerFestivalYear`, `OnceEver`, and `Daily` claim scopes over host `IFestivalClaimStore`.
 - **`ZeroEngine.Festival.Unity` (`Runtime/Unity/`)**:
@@ -28,3 +28,15 @@ Requires Unity 6000.6 or later and `com.zerogamestudio.zeroengine.editor-ui` 1.5
 2. Call `FestivalRuntime.Initialize(catalog, clock, preferenceStore, claimStore, assetLoader)` at startup (or drop `FestivalRuntimeHost` into your bootstrap scene for zero-code defaults).
 3. Place `FestivalMountPoint` anchors in your hub/rooms and assign standalone prefabs or Addressables keys; attach `FestivalActiveToggle` to existing in-prefab seasonal nodes if any.
 4. Optional: implement `IFestivalEditorPreviewHook` and `FestivalEditorExtensions.SetEditorPrefabResolver` in an Editor script so EditMode preview also renders Addressables-only mounts and game-specific lighting.
+
+## Shared time in 0.2
+
+Pass the application clock to the calendar, including when it is backed by the Unity synchronizer.
+
+```csharp
+FestivalRuntime.InitializeWithClock(catalog, utcClock, preferenceStore, claimStore, assetLoader);
+```
+
+The calendar reads the shared time, applies its timezone and offline policies and observes calibration notifications. It skips its own endpoint list and rejects attempts to calibrate through that shared view. A festival debug date stays scoped to the calendar. For pure C# use `TrustedFestivalClock.FromShared(utcClock, options)`.
+
+To migrate existing festival anchors keep the previous storage keys and the configured salt (default `ZeroEngine.Festival.Clock.v1`). Only the application sets the shared sampling, rollback and freshness policy. Standalone initialization remains supported with the original constructor. The standalone Unity calibrator accepts HTTPS endpoints only and rejects redirects and error-page dates.

@@ -29,7 +29,10 @@ namespace ZeroEngine.Festival.Unity
         private static void ResetStaticState()
         {
             if (_service != null)
+            {
                 _service.OnChanged -= HandleServiceChanged;
+                _service.SetClock(null, refresh: false);
+            }
 
             UnityHttpFestivalTimeCalibrator.CancelAll();
             _service = null;
@@ -47,6 +50,7 @@ namespace ZeroEngine.Festival.Unity
             IFestivalClaimStore claimStore = null,
             IFestivalAssetLoader assetLoader = null)
         {
+            UnityHttpFestivalTimeCalibrator.CancelAll();
             _catalog = catalog;
             _assetLoader = assetLoader ?? DefaultPrefabFestivalAssetLoader.Instance;
             _clock = clock ?? new TrustedFestivalClock(
@@ -73,6 +77,17 @@ namespace ZeroEngine.Festival.Unity
             service.Refresh(forceNotify: true);
 
             TryStartAutoHttpCalibration();
+        }
+
+        /// <summary>Use the game's UTC source. Only the calendar owns timezone and holiday policy.</summary>
+        public static void InitializeWithClock(
+            FestivalCatalogAsset catalog, ZeroEngine.Clock.IUtcClock clock,
+            IFestivalPreferenceStore preferenceStore = null,
+            IFestivalClaimStore claimStore = null,
+            IFestivalAssetLoader assetLoader = null)
+        {
+            var view = TrustedFestivalClock.FromShared(clock, catalog ? catalog.ToClockOptions() : null);
+            Initialize(catalog, view, preferenceStore, claimStore, assetLoader);
         }
 
         /// <summary>
@@ -108,7 +123,7 @@ namespace ZeroEngine.Festival.Unity
                 || _catalog.HttpDateEndpoints == null
                 || _catalog.HttpDateEndpoints.Count == 0
                 || !(_clock is TrustedFestivalClock trusted)
-                || trusted.HasVerifiedAnchor)
+                || trusted.UsesSharedClock || trusted.HasVerifiedAnchor)
             {
                 return false;
             }

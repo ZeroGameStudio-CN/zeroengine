@@ -5,6 +5,44 @@ namespace ZeroEngine.Festival.Tests
 {
     public sealed class FestivalTrustedClockTests
     {
+        [Test]
+        public void SharedUtcRetainsCalendarPolicyAndDoesNotOwnTheHostClock()
+        {
+            DateTime now = new DateTime(2026, 12, 24, 18, 0, 0, DateTimeKind.Utc);
+            var shared = new ZeroEngine.Clock.TrustedUtcClock(deviceUtc: () => now);
+            var options = new FestivalClockOptions
+            {
+                TimezonePolicy = FestivalTimezonePolicy.FixedUtcOffset,
+                FixedUtcOffsetMinutes = 480
+            };
+            var calendar = TrustedFestivalClock.FromShared(shared, options);
+            int changes = 0;
+            calendar.OnClockUpdated += () => changes++;
+            Assert.AreSame(shared, calendar.UtcClock);
+            Assert.IsTrue(calendar.UsesSharedClock);
+            Assert.IsFalse(calendar.ApplyNetworkUtcCalibration(now.AddDays(7)));
+            Assert.IsFalse(calendar.GetReading().IsVerified);
+            Assert.IsTrue(shared.ApplyNetworkUtcCalibration(now));
+            Assert.IsTrue(calendar.GetReading().IsVerified);
+            Assert.AreEqual(new DateTime(2026, 12, 25), calendar.GetCurrentLocalDate());
+            Assert.AreEqual(24, shared.UtcNow.Day);
+            Assert.AreEqual(1, changes);
+        }
+
+        [Test]
+        public void LegacySaltAndKeysKeepTheExistingHighWaterMark()
+        {
+            var utc = new DateTime(2026, 12, 24, 18, 0, 0, DateTimeKind.Utc);
+            const string salt = "ZeroEngine.Festival.Clock.v1";
+            var old = FestivalTimeAnchorRecord.CreateSigned(utc, utc, salt);
+            var persisted = new ZeroEngine.Clock.UtcAnchor(old.HighWaterUtcTicks, old.LastVerifiedUtcTicks, old.Signature);
+            Assert.IsTrue(persisted.VerifySignature(salt));
+            var store = new InMemoryFestivalTimeAnchorStore();
+            store.Save(old);
+            var view = new TrustedFestivalClock(anchorStore: store, systemUtcProvider: () => utc.AddDays(-2));
+            Assert.IsTrue(view.GetReading().IsTampered);
+        }
+
         private sealed class FakePlatformTime : IFestivalPlatformTimeProvider
         {
             public bool Available;

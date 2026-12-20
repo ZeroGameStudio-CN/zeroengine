@@ -2,7 +2,9 @@
   "name": "ZeroEngine.Festival.Unity",
   "rootNamespace": "ZeroEngine.Festival.Unity",
   "references": [
-    "ZeroEngine.Festival"
+    "ZeroEngine.Festival",
+    "ZeroEngine.Clock",
+    "ZeroEngine.Clock.Unity"
   ],
   "autoReferenced": true,
   "noEngineReferences": false

@@ -885,6 +885,29 @@
       ],
       "verificationScope": "POB /main cs:20314 的独立录制副本临时接入，Unity 6000.7.0f1 Windows PlayMode。NPC 图鉴 32 次移动、433 张卡牌零预取虚拟列表 22 次移动、两次确认弹窗返回、交换键位与隔离存档重新加载、手柄及键盘提示切换。采用模拟设备和 uGUI 事件，主区尚未采用。",
       "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-6cba1027-718a920b9fe9 · Input 2.2.1 https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-eca40c11-6e5cc53168ee"
+    },
+    {
+      "id": "ze.clock.festival",
+      "title": "跨平台校时与共享节日日历",
+      "stage": "Ready",
+      "targetReleaseId": "",
+      "availability": "DevelopmentOnly",
+      "responsibleChat": "01a279ec-4a6d-75a3-a142-e64fafe65901",
+      "chatUrl": "thread://01a279ec-4a6d-75a3-a142-e64fafe65901?hostId=local",
+      "nextAction": "发布两份签名包并由消费项目分别验收。游戏内节日仍由项目开关控制。",
+      "entrance": "UnityUtcSynchronizer.ForApplication 提供共享时间。FestivalRuntime.InitializeWithClock 接入节日日历。",
+      "resourcePath": "com.zerogamestudio.zeroengine.clock/Runtime/Core/TrustedUtcClock.cs",
+      "revision": "统一平台时间、HTTPS 校时、离线回退和回拨检测，日历按配置解释日期。",
+      "packageVersions": {
+        "clock": "1.0.0",
+        "festival": "0.2.0"
+      },
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.clock/Tests/Editor/TrustedUtcClockTests.cs",
+        "com.zerogamestudio.zeroengine.festival/Tests/Editor/FestivalTrustedClockTests.cs"
+      ],
+      "verificationScope": "Unity 6000.7.0f1 原生测试结果为时钟 30 项、节日 19 项通过。POB 合并候选在 EditMode 通过 69 项。",
+      "releaseEvidence": ""
     }
   ]
 }

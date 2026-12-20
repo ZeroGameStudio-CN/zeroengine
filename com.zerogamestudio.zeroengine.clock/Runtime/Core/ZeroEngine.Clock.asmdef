@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.Clock",
+  "rootNamespace": "ZeroEngine.Clock",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}

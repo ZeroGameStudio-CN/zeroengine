@@ -1,8 +1,6 @@
 using System;
 using System.Diagnostics;
-using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
+using ZeroEngine.Clock;
 
 namespace ZeroEngine.Festival
 {
@@ -150,34 +148,14 @@ namespace ZeroEngine.Festival
         }
 
         public static FestivalTimeAnchorRecord CreateSigned(DateTime highWaterUtc, DateTime lastVerifiedUtc, string salt)
-        {
-            long hw = highWaterUtc > DateTime.MinValue ? DateTime.SpecifyKind(highWaterUtc, DateTimeKind.Utc).Ticks : 0L;
-            long lv = lastVerifiedUtc > DateTime.MinValue ? DateTime.SpecifyKind(lastVerifiedUtc, DateTimeKind.Utc).Ticks : 0L;
-            string sig = ComputeSignature(hw, lv, salt);
-            return new FestivalTimeAnchorRecord(hw, lv, sig);
-        }
+            => From(UtcAnchor.CreateSigned(highWaterUtc, lastVerifiedUtc, salt));
 
-        public bool VerifySignature(string salt)
-        {
-            if (string.IsNullOrEmpty(Signature))
-                return false;
+        public bool VerifySignature(string salt) => ToAnchor().VerifySignature(salt);
 
-            string expected = ComputeSignature(HighWaterUtcTicks, LastVerifiedUtcTicks, salt);
-            return string.Equals(Signature, expected, StringComparison.OrdinalIgnoreCase);
-        }
+        internal UtcAnchor ToAnchor() => new UtcAnchor(HighWaterUtcTicks, LastVerifiedUtcTicks, Signature);
 
-        private static string ComputeSignature(long highWaterTicks, long lastVerifiedTicks, string salt)
-        {
-            string payload = $"{highWaterTicks}|{lastVerifiedTicks}|{salt ?? string.Empty}";
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(payload));
-                var sb = new StringBuilder(hash.Length * 2);
-                for (int i = 0; i < hash.Length; i++)
-                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
-                return sb.ToString();
-            }
-        }
+        internal static FestivalTimeAnchorRecord From(UtcAnchor record) =>
+            new FestivalTimeAnchorRecord(record.HighWaterUtcTicks, record.LastVerifiedUtcTicks, record.Signature);
     }
 
     /// <summary>
@@ -238,41 +216,22 @@ namespace ZeroEngine.Festival
         }
     }
 
-    /// <summary>
-    /// Cross-platform, anti-tamper festival clock combining:
-    /// 1) Optional platform server time (Steam / WeGame / Epic / console SDK),
-    /// 2) Generic asynchronous HTTPS Date calibration + monotonic Stopwatch progression,
-    /// 3) Signed persistent high-water-mark anti-rollback & in-session OS jump detection.
-    /// </summary>
+    /// <summary>Calendar view of a shared UTC clock. The legacy constructor owns a private clock.</summary>
     public sealed class TrustedFestivalClock : IFestivalTrustedClock
     {
-        private const int MinSaneYear = 2020;
-        private const int MaxSaneYear = 2099;
+        private readonly Func<DateTime, DateTime> localTime;
+        // A shared calendar is a read-only view. Only the owner may calibrate its clock.
+        public IUtcClock UtcClock { get; }
+        public bool UsesSharedClock { get; }
+        public TrustedUtcClock OwnedClock => UsesSharedClock ? null : (TrustedUtcClock)UtcClock;
+        public FestivalClockOptions Options { get; }
+        public bool HasVerifiedAnchor => OwnedClock?.HasFreshAnchor ?? UtcClock.TryGetVerifiedUtc(out _);
 
-        private readonly IFestivalPlatformTimeProvider _platformTime;
-        private readonly IFestivalTimeAnchorStore _anchorStore;
-        private readonly FestivalClockOptions _options;
-        private readonly Func<DateTime> _systemUtcProvider;
-        private readonly IFestivalMonotonicClock _monotonic;
-        private readonly Func<DateTime, DateTime> _localTimeConverter;
-
-        private readonly DateTime _sessionStartSystemUtc;
-        private readonly TimeSpan _sessionStartMono;
-
-        private bool _hasVerifiedAnchor;
-        private DateTime _verifiedAnchorUtc;
-        private TimeSpan _verifiedAnchorMono;
-        private FestivalClockSource _verifiedSource;
-
-        private DateTime _highWaterUtc = DateTime.MinValue;
-        private DateTime _lastVerifiedUtc = DateTime.MinValue;
-        private DateTime _lastPersistedHighWaterUtc = DateTime.MinValue;
-        private bool _anchorTampered;
-
-        public FestivalClockOptions Options => _options;
-        public bool HasVerifiedAnchor => _hasVerifiedAnchor;
-
-        public event Action OnClockUpdated;
+        public event Action OnClockUpdated
+        {
+            add => UtcClock.Calibrated += value;
+            remove => UtcClock.Calibrated -= value;
+        }
 
         public TrustedFestivalClock(
             IFestivalPlatformTimeProvider platformTime = null,
@@ -282,260 +241,71 @@ namespace ZeroEngine.Festival
             IFestivalMonotonicClock monotonicClock = null,
             Func<DateTime, DateTime> localTimeConverter = null)
         {
-            _platformTime = platformTime;
-            _anchorStore = anchorStore;
-            _options = options != null ? options.Clone() : new FestivalClockOptions();
-            _systemUtcProvider = systemUtcProvider ?? (() => DateTime.UtcNow);
-            _monotonic = monotonicClock ?? new StopwatchMonotonicClock();
-            _localTimeConverter = localTimeConverter ?? (utc => utc.ToLocalTime());
-
-            _sessionStartMono = _monotonic.Elapsed;
-            _sessionStartSystemUtc = NormalizeUtc(_systemUtcProvider());
-
-            LoadAnchor();
+            Options = options?.Clone() ?? new FestivalClockOptions();
+            localTime = localTimeConverter ?? (utc => utc.ToLocalTime());
+            DateTime? ReadPlatform() => platformTime.TryGetServerUtcNow(out var now) ? now : (DateTime?)null;
+            UtcClock = new TrustedUtcClock(platformTime == null ? null : (Func<DateTime?>)ReadPlatform,
+                anchorStore == null ? null : new AnchorStore(anchorStore),
+                new UtcClockOptions
+                {
+                    RollbackTolerance = Options.RollbackTolerance,
+                    InSessionDriftTolerance = Options.InSessionDriftTolerance,
+                    AnchorPersistInterval = Options.AnchorPersistInterval,
+                    AnchorSalt = Options.AnchorSalt
+                }, systemUtcProvider, monotonicClock == null ? null : (Func<TimeSpan>)(() => monotonicClock.Elapsed));
         }
+
+        private TrustedFestivalClock(IUtcClock shared, FestivalClockOptions options)
+        {
+            UtcClock = shared ?? throw new ArgumentNullException(nameof(shared));
+            UsesSharedClock = true;
+            Options = options?.Clone() ?? new FestivalClockOptions();
+            localTime = utc => utc.ToLocalTime();
+        }
+
+        public static TrustedFestivalClock FromShared(IUtcClock shared, FestivalClockOptions options = null)
+            => new TrustedFestivalClock(shared, options);
 
         public DateTime GetCurrentLocalDate() => GetReading().ResolvedDate;
 
         public FestivalClockReading GetReading()
         {
-            // Tier 1: Synchronous platform server time (e.g. Steam / WeGame / Epic / console SDK).
-            if (_platformTime != null && _platformTime.TryGetServerUtcNow(out DateTime platUtc))
+            var reading = UtcClock.GetReading();
+            var date = Options.TimezonePolicy == FestivalTimezonePolicy.FixedUtcOffset
+                ? reading.UtcNow.AddMinutes(Options.FixedUtcOffsetMinutes)
+                : localTime(reading.UtcNow);
+            var source = reading.Source switch
             {
-                platUtc = NormalizeUtc(platUtc);
-                if (IsSaneUtc(platUtc))
-                {
-                    SetVerifiedAnchor(platUtc, FestivalClockSource.PlatformServer, persistImmediately: false);
-                    return new FestivalClockReading(
-                        ResolveCalendarDate(platUtc),
-                        platUtc,
-                        FestivalClockSource.PlatformServer,
-                        FestivalClockTrust.Verified,
-                        "PlatformServer");
-                }
-            }
-
-            // Tier 2: Verified monotonic anchor (from HTTPS Date calibration or earlier platform sync).
-            // Never reads OS wall clock once verified, so changing OS time mid-session has zero effect.
-            if (_hasVerifiedAnchor)
+                UtcSource.Platform => FestivalClockSource.PlatformServer,
+                UtcSource.Https => FestivalClockSource.NetworkHttp,
+                UtcSource.Device => FestivalClockSource.OfflineLocal,
+                _ => FestivalClockSource.OfflineClamped
+            };
+            var trust = reading.Trust switch
             {
-                TimeSpan delta = _monotonic.Elapsed - _verifiedAnchorMono;
-                if (delta < TimeSpan.Zero)
-                    delta = TimeSpan.Zero;
-
-                DateTime utcNow = _verifiedAnchorUtc + delta;
-                AdvanceHighWater(utcNow, isVerified: true, forcePersist: false);
-                return new FestivalClockReading(
-                    ResolveCalendarDate(utcNow),
-                    utcNow,
-                    _verifiedSource,
-                    FestivalClockTrust.Verified,
-                    _verifiedSource == FestivalClockSource.NetworkHttp ? "HttpDateMonotonic" : "PlatformAnchorMonotonic");
-            }
-
-            // Tier 3: Offline local fallback with anti-tamper guards.
-            DateTime sysUtc = NormalizeUtc(_systemUtcProvider());
-
-            if (_anchorTampered)
-            {
-                DateTime clamped = _highWaterUtc > DateTime.MinValue ? _highWaterUtc : sysUtc;
-                return new FestivalClockReading(
-                    ResolveCalendarDate(clamped),
-                    clamped,
-                    FestivalClockSource.OfflineClamped,
-                    FestivalClockTrust.Tampered,
-                    "AnchorSignatureTampered");
-            }
-
-            if (!IsSaneUtc(sysUtc))
-            {
-                DateTime clamped = _highWaterUtc > DateTime.MinValue ? _highWaterUtc : new DateTime(MinSaneYear, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-                return new FestivalClockReading(
-                    ResolveCalendarDate(clamped),
-                    clamped,
-                    FestivalClockSource.OfflineClamped,
-                    FestivalClockTrust.Tampered,
-                    "SystemDateOutOfRange");
-            }
-
-            // Guard A: Cross-session rollback against persisted high-water mark.
-            TimeSpan rollbackTol = _options.RollbackTolerance < TimeSpan.Zero ? TimeSpan.Zero : _options.RollbackTolerance;
-            if (_highWaterUtc > DateTime.MinValue && sysUtc + rollbackTol < _highWaterUtc)
-            {
-                return new FestivalClockReading(
-                    ResolveCalendarDate(_highWaterUtc),
-                    _highWaterUtc,
-                    FestivalClockSource.OfflineClamped,
-                    FestivalClockTrust.Tampered,
-                    "ClockRollbackDetected");
-            }
-
-            // Guard B: In-session wall-clock jump (forward or backward) compared against monotonic Stopwatch.
-            TimeSpan monoElapsed = _monotonic.Elapsed - _sessionStartMono;
-            if (monoElapsed < TimeSpan.Zero)
-                monoElapsed = TimeSpan.Zero;
-
-            DateTime expectedSysUtc = _sessionStartSystemUtc + monoElapsed;
-            TimeSpan drift = (sysUtc - expectedSysUtc).Duration();
-            TimeSpan driftTol = _options.InSessionDriftTolerance < TimeSpan.Zero ? TimeSpan.Zero : _options.InSessionDriftTolerance;
-            if (drift > driftTol)
-            {
-                return new FestivalClockReading(
-                    ResolveCalendarDate(expectedSysUtc),
-                    expectedSysUtc,
-                    FestivalClockSource.OfflineClamped,
-                    FestivalClockTrust.Tampered,
-                    "InSessionClockJumpDetected");
-            }
-
-            AdvanceHighWater(sysUtc, isVerified: false, forcePersist: false);
-            return new FestivalClockReading(
-                ResolveCalendarDate(sysUtc),
-                sysUtc,
-                FestivalClockSource.OfflineLocal,
-                FestivalClockTrust.UnverifiedOffline,
-                "OfflineLocal");
+                UtcTrust.Verified => FestivalClockTrust.Verified,
+                UtcTrust.Suspicious => FestivalClockTrust.Tampered,
+                _ => FestivalClockTrust.UnverifiedOffline
+            };
+            return new FestivalClockReading(date, reading.UtcNow, source, trust, reading.Reason);
         }
 
-        /// <summary>
-        /// Applies an authoritative UTC timestamp obtained asynchronously from an HTTPS Date header or custom server.
-        /// Clears any offline tamper state and fires <see cref="OnClockUpdated"/>.
-        /// </summary>
-        public bool ApplyNetworkUtcCalibration(DateTime serverUtc)
-        {
-            serverUtc = NormalizeUtc(serverUtc);
-            if (!IsSaneUtc(serverUtc))
-                return false;
-
-            SetVerifiedAnchor(serverUtc, FestivalClockSource.NetworkHttp, persistImmediately: true);
-            OnClockUpdated?.Invoke();
-            return true;
-        }
-
-        /// <summary>
-        /// Parses a standard HTTP "Date" response header (RFC 1123 / IMF-fixdate) into a UTC <see cref="DateTime"/>.
-        /// </summary>
+        public bool ApplyNetworkUtcCalibration(DateTime serverUtc) => OwnedClock?.ApplyNetworkUtcCalibration(serverUtc) == true;
         public static bool TryParseHttpDateHeader(string headerValue, out DateTime utcNow)
+            => TrustedUtcClock.TryParseHttpDate(headerValue, out utcNow);
+
+        private sealed class AnchorStore : IUtcAnchorStore
         {
-            utcNow = DateTime.MinValue;
-            if (string.IsNullOrWhiteSpace(headerValue))
-                return false;
-
-            if (!DateTimeOffset.TryParse(
-                    headerValue.Trim(),
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                    out DateTimeOffset dto))
+            private readonly IFestivalTimeAnchorStore storage;
+            internal AnchorStore(IFestivalTimeAnchorStore storage) => this.storage = storage;
+            public bool TryLoad(out UtcAnchor record)
             {
-                return false;
+                bool loaded = storage.TryLoad(out var value);
+                record = value.ToAnchor();
+                return loaded;
             }
 
-            DateTime candidate = DateTime.SpecifyKind(dto.UtcDateTime, DateTimeKind.Utc);
-            if (!IsSaneUtc(candidate))
-                return false;
-
-            utcNow = candidate;
-            return true;
+            public void Save(UtcAnchor record) => storage.Save(FestivalTimeAnchorRecord.From(record));
         }
-
-        private void SetVerifiedAnchor(DateTime utcNow, FestivalClockSource source, bool persistImmediately)
-        {
-            _hasVerifiedAnchor = true;
-            _verifiedAnchorUtc = utcNow;
-            _verifiedAnchorMono = _monotonic.Elapsed;
-            _verifiedSource = source;
-            _anchorTampered = false;
-
-            AdvanceHighWater(utcNow, isVerified: true, forcePersist: persistImmediately);
-        }
-
-        private void LoadAnchor()
-        {
-            if (_anchorStore == null)
-                return;
-
-            try
-            {
-                if (!_anchorStore.TryLoad(out FestivalTimeAnchorRecord record))
-                    return;
-
-                if (!record.VerifySignature(_options.AnchorSalt))
-                {
-                    _anchorTampered = true;
-                    return;
-                }
-
-                if (record.HasHighWater && IsSaneUtc(record.HighWaterUtc))
-                {
-                    _highWaterUtc = record.HighWaterUtc;
-                    _lastPersistedHighWaterUtc = record.HighWaterUtc;
-                }
-
-                if (record.HasVerified && IsSaneUtc(record.LastVerifiedUtc))
-                    _lastVerifiedUtc = record.LastVerifiedUtc;
-            }
-            catch
-            {
-                // Corrupt storage payload is treated conservatively as tampered until online calibration succeeds.
-                _anchorTampered = true;
-            }
-        }
-
-        private void AdvanceHighWater(DateTime utcNow, bool isVerified, bool forcePersist)
-        {
-            bool changed = false;
-            if (utcNow > _highWaterUtc)
-            {
-                _highWaterUtc = utcNow;
-                changed = true;
-            }
-
-            if (isVerified && utcNow > _lastVerifiedUtc)
-            {
-                _lastVerifiedUtc = utcNow;
-                changed = true;
-            }
-
-            if (_anchorStore == null || (!changed && !forcePersist))
-                return;
-
-            TimeSpan interval = _options.AnchorPersistInterval < TimeSpan.Zero ? TimeSpan.Zero : _options.AnchorPersistInterval;
-            bool shouldPersist = forcePersist
-                || _lastPersistedHighWaterUtc == DateTime.MinValue
-                || (_highWaterUtc - _lastPersistedHighWaterUtc) >= interval;
-
-            if (!shouldPersist)
-                return;
-
-            try
-            {
-                var record = FestivalTimeAnchorRecord.CreateSigned(_highWaterUtc, _lastVerifiedUtc, _options.AnchorSalt);
-                _anchorStore.Save(record);
-                _lastPersistedHighWaterUtc = _highWaterUtc;
-            }
-            catch
-            {
-                // Never break gameplay if storage is temporarily write-protected.
-            }
-        }
-
-        private DateTime ResolveCalendarDate(DateTime utcNow)
-        {
-            if (_options.TimezonePolicy == FestivalTimezonePolicy.FixedUtcOffset)
-                return utcNow.AddMinutes(_options.FixedUtcOffsetMinutes).Date;
-
-            return _localTimeConverter(utcNow).Date;
-        }
-
-        private static DateTime NormalizeUtc(DateTime value)
-        {
-            if (value.Kind == DateTimeKind.Utc)
-                return value;
-            if (value.Kind == DateTimeKind.Local)
-                return value.ToUniversalTime();
-            return DateTime.SpecifyKind(value, DateTimeKind.Utc);
-        }
-
-        private static bool IsSaneUtc(DateTime utc) => utc.Year >= MinSaneYear && utc.Year <= MaxSaneYear;
     }
 }
