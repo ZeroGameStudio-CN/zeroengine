@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.10.4
+- **当前版本** 2.11.0
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -60,6 +60,46 @@ action/动画异常和对象销毁都会清理动画、恢复透明状态并释�
 固定侧栏与浮动说明可以复用 `DescriptionCardView`。用 `DescriptionCardView.Create(body, scrollRect)` 接入已有侧栏正文，或用 `DescriptionCardView.Create(style)` 在给定的 TMP 节点内创建浮窗内容。用 `DescriptionContent(title, summary, details)` 保存本地化内容，调用 `Bind(page, content)` 传入同一页的阅读偏好。换条目时从顶部开始读，动态数值或语言刷新时可传 `resetScroll: false` 保留阅读位置。
 
 `SetPrompt(expandCaption, collapseCaption, inputAvailable, glyphVisible)` 配置透明的按键提示，项目把当前设备的图标绘制到 `Glyph`，并把当前焦点收到的切换动作交给 `TryToggle()`。没有当前设备的可用输入时，卡片直接显示全文。标题和提示固定在顶部，浮窗按屏幕安全区定宽增高，只有正文超高时启用滚动。`Rendered` 可用于更新行内图标或重新定位浮窗，离开条目时用 `Hide()` 释放布局。
+
+### 富文本内联装饰与滚动提示（2.11.0）
+
+`InlineMarkup`、`InlineTheme`、`InlineChrome`、`OverflowChrome` 与 `CardAppearance` 为任意 `TMP_Text` 或 `DescriptionCardView` 提供项目无关的胶囊标签底板（9 宫格程序化/自定义贴图、自动跨行分段、背景层与 `LayoutGroup`/Layer 跟随）、标题/章节分隔线、作用域隔离的 `TMP_SpriteAsset` fallback 包装与恢复，以及 Canvas 重建安全延迟刷新；只观测主动绑定的文本，全部绑定 `Dispose()` 后自动解绑全局事件并释放共享纹理与包装图集。
+
+```csharp
+using ZeroEngine.UI;
+
+// 非 Buff 示例：技能/装备说明卡片
+using var icons = InlineProceduralSpriteAssets.CreateBuiltInTelemetryIcons(
+    stacksName: "skill_charges", timerName: "skill_cd", pulseName: "skill_tick");
+var theme = new InlineTheme(
+    pillStyles: new Dictionary<string, InlinePillStyle>
+    {
+        ["tag"] = new InlinePillStyle(new Color32(28, 36, 48, 226), new Color32(108, 198, 238, 160)),
+        ["cost"] = new InlinePillStyle(new Color32(42, 26, 22, 226), new Color32(236, 152, 92, 160)),
+    },
+    spriteAsset: icons.Asset,
+    spriteNamePrefix: "skill_");
+
+string summary = InlineMarkup.Pill("cost", InlineMarkup.Icon("skill_cd", 0.2f) + "6s")
+    + " " + InlineMarkup.Pill("tag", "Fire")
+    + "\n" + InlineMarkup.Divider(InlineDividerKind.Header)
+    + "\nDeals 120 fire damage to targets in a 3m radius.";
+
+// 独立 TMP 文本
+using var chrome = InlineChrome.Attach(label, theme);
+chrome.Prepare(summary);
+label.text = summary;
+chrome.Refresh(forceMeshUpdate: true);
+
+// 或通过 DescriptionCardView 可选样式重载（零业务字符串推断，强调色由宿主显式传入）
+card.Bind(page, new DescriptionContent("Fireball", summary),
+    width: 420f, screenPadding: 12f, resetScroll: true,
+    new CardAppearance(theme, accentColor: new Color32(236, 152, 92, 224), showOverflowChrome: true));
+```
+
+- 胶囊、分隔线与卡片强调条全部零运行时 `Instantiate`；反复 `Hide()` / `Refresh()` 复用池化节点，资源数保持恒定。
+- `InlineProceduralSpriteAssets` 为显式可选工具：宿主可直接传入美术制作好的 `TMP_SpriteAsset`，或通过 `Create(...)` / `CreateBuiltInTelemetryIcons(...)` 按自定义图标名构建可释放的程序化 SDF 图集。
+- `OverflowChrome.Attach(scrollRect, style)` 可独立挂接到任意竖向 `ScrollRect`，提供聚焦/失焦滚动条与底部渐隐提示。
 
 ### UI.Core
 - `UIManager` - UI 管理器 (7 层级系统、窗口栈、遮罩和资源生命周期)

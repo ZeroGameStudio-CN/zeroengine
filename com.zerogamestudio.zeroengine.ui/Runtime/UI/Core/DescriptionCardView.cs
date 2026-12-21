@@ -15,6 +15,7 @@ namespace ZeroEngine.UI
         public Image Glyph { get; private set; }
         public TextMeshProUGUI Body { get; private set; }
         public ScrollRect Scroll { get; private set; }
+        public RectTransform AccentBar => accentBar;
         public bool Expanded => state.HasDetails && (!hasInput || state.DetailsVisible);
         public bool Overflows { get; private set; }
         public event Action Rendered;
@@ -22,6 +23,12 @@ namespace ZeroEngine.UI
         DescriptionDisclosureView state;
         TextMeshProUGUI source, heading, caption;
         DescriptionContent content;
+        CardAppearance appearance;
+        bool hasAppearance;
+        InlineChromeBinding headingChrome, bodyChrome;
+        OverflowChrome overflowChrome;
+        RectTransform accentBar;
+        Image accentBarImage;
         string expandCaption, collapseCaption;
         bool embedded, bound, binding, hasInput, showGlyph, reservedTop;
         bool layoutPending, resetScrollPending, ownsEmbeddedText;
@@ -71,10 +78,24 @@ namespace ZeroEngine.UI
             Bind(page, new DescriptionContent(title, summaryText, detailText), width, screenPadding, resetScroll);
 
         public void Bind(DescriptionDisclosure page, DescriptionContent description,
-            float width = 400f, float screenPadding = 10f, bool resetScroll = true)
+            float width = 400f, float screenPadding = 10f, bool resetScroll = true) =>
+            BindInternal(page, description, width, screenPadding, resetScroll, default, hasCustomAppearance: false);
+
+        public void Bind(DescriptionDisclosure page, DescriptionContent description,
+            float width, float screenPadding, bool resetScroll, CardAppearance cardAppearance) =>
+            BindInternal(page, description, width, screenPadding, resetScroll, cardAppearance, hasCustomAppearance: true);
+
+        public void SetOverflowFocused(bool focused) => overflowChrome?.SetFocused(focused);
+
+        void BindInternal(DescriptionDisclosure page, DescriptionContent description,
+            float width, float screenPadding, bool resetScroll, CardAppearance cardAppearance, bool hasCustomAppearance)
         {
             if (page == null) throw new ArgumentNullException(nameof(page));
             content = description;
+            appearance = cardAppearance;
+            hasAppearance = hasCustomAppearance;
+            SyncInlineChromeBindings();
+            headingChrome?.Prepare(content.Title);
             heading.text = content.Title;
             preferredWidth = Mathf.Max(1f, width);
             edgePadding = Mathf.Max(0f, screenPadding);
@@ -96,6 +117,7 @@ namespace ZeroEngine.UI
             bound = false;
             Overflows = false;
             layoutPending = resetScrollPending = false;
+            HideChrome();
             RestorePanelContent();
             gameObject.SetActive(false);
         }
@@ -116,11 +138,13 @@ namespace ZeroEngine.UI
         void OnDestroy()
         {
             if (state) state.RenderRequested -= OnModeChanged;
+            DisposeChrome();
             RestorePanelContent();
         }
 
         void OnDisable()
         {
+            HideChrome();
             RestorePanelContent();
             layoutPending = bound;
         }
@@ -177,11 +201,16 @@ namespace ZeroEngine.UI
                 previousEmbeddedText = Body.text;
                 ownsEmbeddedText = true;
             }
+            SyncInlineChromeBindings();
             bool showPrompt = state.HasDetails && hasInput;
             Prompt.gameObject.SetActive(showPrompt);
             Glyph.gameObject.SetActive(showGlyph);
             caption.text = state.DetailsVisible ? collapseCaption : expandCaption;
-            Body.text = content.Body(Expanded);
+            string nextBody = content.Body(Expanded);
+            headingChrome?.Prepare(content.Title);
+            bodyChrome?.Prepare(nextBody);
+            heading.text = content.Title;
+            Body.text = nextBody;
 
             var margin = embedded ? Vector4.zero : source.margin;
             float width = embedded ? available.x : Mathf.Min(preferredWidth, available.x);
@@ -223,8 +252,111 @@ namespace ZeroEngine.UI
             Scroll.verticalNormalizedPosition = Overflows ? 1f - Mathf.Clamp01(readOffset / overflow) : 1f;
             if (resetScroll || !Overflows) Scroll.StopMovement();
             else Scroll.velocity = velocity;
+            SyncAccentBar();
+            SyncOverflowChrome();
+            headingChrome?.Refresh(forceMeshUpdate: true);
+            bodyChrome?.Refresh(forceMeshUpdate: true);
+            if (bodyChrome != null && (InlineMarkup.ContainsDividers(nextBody) || InlineMarkup.ContainsPills(nextBody)))
+                bodyChrome.ScheduleRefresh();
             if (!TryGetAvailableSize(out lastAvailable)) layoutPending = true;
             Rendered?.Invoke();
+        }
+
+        void SyncInlineChromeBindings()
+        {
+            var theme = hasAppearance ? appearance.Theme : null;
+            if (theme == null)
+            {
+                headingChrome?.Dispose();
+                headingChrome = null;
+                bodyChrome?.Dispose();
+                bodyChrome = null;
+                return;
+            }
+            if (heading)
+            {
+                if (headingChrome == null || headingChrome.IsDisposed || headingChrome.Target != heading)
+                    headingChrome = InlineChrome.Attach(heading, theme);
+                else
+                    headingChrome.SetTheme(theme);
+            }
+            if (Body)
+            {
+                if (bodyChrome == null || bodyChrome.IsDisposed || bodyChrome.Target != Body)
+                    bodyChrome = InlineChrome.Attach(Body, theme);
+                else
+                    bodyChrome.SetTheme(theme);
+            }
+        }
+
+        void SyncAccentBar()
+        {
+            if (!hasAppearance || !appearance.AccentColor.HasValue || !Surface)
+            {
+                if (accentBar && accentBar.gameObject.activeSelf)
+                    accentBar.gameObject.SetActive(false);
+                return;
+            }
+            if (!accentBar)
+            {
+                var go = new GameObject("Card Accent", typeof(RectTransform), typeof(Image), typeof(LayoutElement))
+                {
+                    layer = Surface.gameObject.layer,
+                    hideFlags = HideFlags.DontSave
+                };
+                accentBar = (RectTransform)go.transform;
+                accentBar.SetParent(Surface, false);
+                accentBar.anchorMin = new Vector2(0f, 0f);
+                accentBar.anchorMax = new Vector2(0f, 1f);
+                accentBar.pivot = new Vector2(0f, 0.5f);
+                go.GetComponent<LayoutElement>().ignoreLayout = true;
+                accentBarImage = go.GetComponent<Image>();
+                accentBarImage.raycastTarget = false;
+            }
+            int surfaceLayer = Surface.gameObject.layer;
+            if (accentBar.gameObject.layer != surfaceLayer)
+                accentBar.gameObject.layer = surfaceLayer;
+            float inset = appearance.AccentVerticalInset;
+            accentBar.offsetMin = new Vector2(0f, inset);
+            accentBar.offsetMax = new Vector2(appearance.AccentWidth, -inset);
+            accentBarImage.color = appearance.AccentColor.Value;
+            accentBar.SetAsLastSibling();
+            if (!accentBar.gameObject.activeSelf)
+                accentBar.gameObject.SetActive(true);
+        }
+
+        void SyncOverflowChrome()
+        {
+            if (!hasAppearance || !appearance.ShowOverflowChrome || !Scroll)
+            {
+                overflowChrome?.Hide();
+                return;
+            }
+            var style = appearance.OverflowStyle ?? appearance.Theme?.OverflowStyle ?? OverflowChromeStyle.Default;
+            if (overflowChrome == null || overflowChrome.IsDisposed)
+                overflowChrome = OverflowChrome.Attach(Scroll, style);
+            else
+                overflowChrome.SetStyle(style);
+            overflowChrome?.Sync(Overflows);
+        }
+
+        void HideChrome()
+        {
+            headingChrome?.Hide();
+            bodyChrome?.Hide();
+            overflowChrome?.Hide();
+            if (accentBar && accentBar.gameObject.activeSelf)
+                accentBar.gameObject.SetActive(false);
+        }
+
+        void DisposeChrome()
+        {
+            headingChrome?.Dispose();
+            headingChrome = null;
+            bodyChrome?.Dispose();
+            bodyChrome = null;
+            overflowChrome?.Dispose();
+            overflowChrome = null;
         }
 
         void ReserveHeader(float height)
