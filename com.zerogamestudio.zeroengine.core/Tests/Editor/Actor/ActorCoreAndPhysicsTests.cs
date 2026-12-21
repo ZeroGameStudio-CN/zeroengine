@@ -34,6 +34,92 @@ namespace ZeroEngine.Tests.Actor
             Assert.That(auth.NetworkActorId, Is.EqualTo(0UL));
         }
 
+        [TestCase(0f, 21f, 0f)]
+        [TestCase(5f, 21f, 5f)]
+        [TestCase(-5f, -21f, -5f)]
+        [TestCase(-5f, 21f, 0f)]
+        [TestCase(5f, 2f, 2f)]
+        [TestCase(-5f, 0f, 0f)]
+        public void DrivenX_RetainsOnlyUnblockedDrive(float drive, float contact, float expected)
+        {
+            var state = new ActorMotionState { MotorDrivenX = true };
+            state.WriteVelocity(new ActorVector3(drive, 1f), .5f);
+            state.ObserveBodyVelocity(new ActorVector3(contact * .5f, -3f), .5f, true);
+            Assert.That(state.WorkspaceVelocity, Is.EqualTo(new ActorVector3(expected, -6f)));
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(expected * .5f));
+            state.ObserveBodyVelocity(state.CurrentVelocity, .5f, true);
+            Assert.That(state.ApplyImpulse(new ActorVector3(-12f, 0f), .5f).X, Is.EqualTo((expected - 12f) * .5f));
+        }
+
+        [Test]
+        public void DrivenX_SpeedChangesAndSleepCannotAdoptAnUnobservedPush()
+        {
+            var state = new ActorMotionState { MotorDrivenX = true };
+            state.WriteVelocity(new ActorVector3(4f, 0f), 1f);
+            var push = new ActorVector3(20f, 0f);
+            state.HandleTimeScaleChanged(.5f, push, 5f, false, true, out var slow, out _);
+            Assert.That(slow.X, Is.EqualTo(2f));
+            state.HandleTimeScaleChanged(0f, push, 5f, false, true, out _, out _);
+            state.HandleTimeScaleChanged(1f, push, 5f, false, true, out var thaw, out _);
+            Assert.That(thaw.X, Is.EqualTo(4f));
+            var token = new object();
+            Assert.That(state.TrySuspendActivity(token, push, 0f, 1f, false, true), Is.True);
+            Assert.That(state.ResumeActivity(token, push, 0f, 1f, out var woke, out _), Is.True);
+            Assert.That(woke.X, Is.EqualTo(4f));
+            state.HandleTimeScaleChanged(0f, woke, 5f, false, true, out _, out _);
+            state.WriteVelocity(new ActorVector3(-8, 3), 0f);
+            state.HandleTimeScaleChanged(1f, push, 5f, false, true, out var command, out _);
+            Assert.That(command, Is.EqualTo(new ActorVector3(-8, 3)));
+        }
+
+        [Test]
+        public void DrivenX_IsOptInAndDoesNotAffectSpatialBodies()
+        {
+            var velocity = new ActorVector3(22, -9);
+            var raw = new ActorMotionState();
+            var spatial = new ActorMotionState(PhysicsSpaceMode.Spatial3D) { MotorDrivenX = true };
+            raw.ObserveBodyVelocity(velocity, 1f, true);
+            spatial.ObserveBodyVelocity(velocity, 1f, true);
+            Assert.That(raw.CurrentVelocity, Is.EqualTo(velocity));
+            Assert.That(spatial.CurrentVelocity, Is.EqualTo(velocity));
+            Assert.That(raw.ShouldWriteHorizontalVelocity(velocity.X), Is.False);
+            Assert.That(spatial.ShouldWriteHorizontalVelocity(velocity.X), Is.False);
+        }
+
+        [Test]
+        public void DrivenX_FrozenObservationClearsPushWithoutMutatingWorkspace()
+        {
+            var state = new ActorMotionState { MotorDrivenX = true };
+            state.WriteVelocity(new ActorVector3(4f, -2f), 1f);
+            state.HandleTimeScaleChanged(0f, new ActorVector3(4f, -2f), 5f, false, true, out _, out _);
+
+            // External collider pushes the frozen body horizontally.
+            state.ObserveBodyVelocity(new ActorVector3(25f, 0f), 0f, syncWorkspace: false);
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(0f));
+            Assert.That(state.ShouldWriteHorizontalVelocity(25f), Is.True);
+            Assert.That(state.ShouldWriteHorizontalVelocity(0f), Is.False);
+            Assert.That(state.WorkspaceVelocity, Is.EqualTo(new ActorVector3(4f, -2f)));
+
+            // Thawing restores the saved pre-freeze drive cleanly.
+            state.HandleTimeScaleChanged(1f, new ActorVector3(4f, -2f), 5f, false, true, out var thawed, out _);
+            Assert.That(thawed, Is.EqualTo(new ActorVector3(4f, -2f)));
+        }
+
+        [Test]
+        public void DrivenX_WritebackToleranceSkipsSubEpsilonRoundingJitter()
+        {
+            var state = new ActorMotionState { MotorDrivenX = true };
+            const float slowScale = 0.3f;
+            state.WriteVelocity(new ActorVector3(5f, 0f), slowScale);
+            float tinyExcess = state.CurrentVelocity.X + 5e-5f;
+            state.ObserveBodyVelocity(new ActorVector3(tinyExcess, 0f), slowScale, syncWorkspace: true);
+            Assert.That(state.ShouldWriteHorizontalVelocity(tinyExcess), Is.False);
+
+            float realPush = state.CurrentVelocity.X + 0.05f;
+            state.ObserveBodyVelocity(new ActorVector3(realPush, 0f), slowScale, syncWorkspace: true);
+            Assert.That(state.ShouldWriteHorizontalVelocity(realPush), Is.True);
+        }
+
         [Test]
         public void ActorMotionState_VelocityAndGravityLeasesEnforceExclusiveOwnership()
         {

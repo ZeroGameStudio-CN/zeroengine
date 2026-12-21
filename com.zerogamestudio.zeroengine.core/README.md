@@ -9,6 +9,12 @@ ZeroEngine 框架的核心基础设施包。
 
 ## 包含模块
 
+### 受控角色的横向运动
+
+2D 角色可设置 `ActorMotionState.MotorDrivenX = true`，由角色指令、技能和显式冲量决定可延续的横向速度。碰撞产生的位移保持不变，墙面可以减速或挡停角色。物理求解后的横速不能超过原有同向速度，也不会反向弹出；时间缩放为 `0` 时冻结态同样会清零受推横速且保留 `WorkspaceVelocity`。默认关闭，空间模式和纵向速度保持原有行为。
+
+使用 `ActorMotor2D` 时调用 `SyncFromBody()`。自定义驱动需要在下一次物理步前调用 `ObserveBodyVelocity`，仅当 `ShouldWriteHorizontalVelocity(observedX)` 为真时将修正后的 `CurrentVelocity.X` 写回刚体（内置 `1e-4` 浮点容差，未受推零写回）。只在控制端使用。解冻调用 `HandleTimeScaleChanged` 时遵循既有契约：由宿主按冻结前时域传入恢复后的观测速度。需要保留的冲量通过运动内核输入，自然滑行的刚体继续使用默认模式。
+
 ### Core (核心)
 - `Singleton<T>` - 非持久单例基类
 - `MonoSingleton<T>` - Singleton 别名

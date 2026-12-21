@@ -40,6 +40,7 @@ namespace ZeroEngine.Actor
         private const float SleepSpeedSqThreshold = 1e-6f;
         private const float SleepAngularThreshold = 1e-3f;
         private const float MinPositiveScale = 1e-6f;
+        private const float DriveCorrectionEpsilon = 1e-4f;
 
         private readonly PhysicsSpaceMode spaceMode;
         private ActorVector3 workspaceVelocity;
@@ -73,6 +74,12 @@ namespace ZeroEngine.Actor
         public PhysicsSpaceMode SpaceMode => spaceMode;
         public ActorVector3 WorkspaceVelocity => workspaceVelocity;
         public ActorVector3 CurrentVelocity => currentVelocity;
+        /// <summary>
+        /// For motor-driven 2D actors, contacts can move the body and slow or stop its drive.
+        /// Only motor commands (including explicit impulses) can add persistent horizontal speed.
+        /// The caller must apply a corrected CurrentVelocity.X to the body before the next solve.
+        /// </summary>
+        public bool MotorDrivenX { get; set; }
         public int FacingDirection => facingDirection;
         public ActorVector3 FacingForward => facingForward;
         public float LastTimeScale => lastTimeScale;
@@ -129,9 +136,26 @@ namespace ZeroEngine.Actor
         {
             if (!bodyVelocity.IsFinite) return;
             currentVelocity = SanitizeVector(bodyVelocity);
+            if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
+                currentVelocity.X = LimitDrive(currentVelocity.X, workspaceVelocity.X * SanitizeScale(timeScale));
             if (syncWorkspace)
                 SyncWorkspaceFromCurrentVelocity(timeScale);
         }
+
+        /// <summary>
+        /// True when a motor-driven 2D body's observed horizontal velocity exceeds the allowed drive
+        /// beyond floating-point tolerance and should be written back before the next physics step.
+        /// Works at zero time scale as well: ObserveBodyVelocity clamps CurrentVelocity.X to zero
+        /// without altering WorkspaceVelocity so frozen bodies do not skate after being pushed.
+        /// </summary>
+        public bool ShouldWriteHorizontalVelocity(float observedX) =>
+            MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D &&
+            Math.Abs(currentVelocity.X - observedX) > DriveCorrectionEpsilon;
+
+        // A blocking contact is allowed to consume all motion. Restoring the old drive
+        // unconditionally would launch the actor again when a wall moves away.
+        private static float LimitDrive(float observed, float drive) =>
+            Math.Clamp(observed, Math.Min(0f, drive), Math.Max(0f, drive));
 
         public void SyncWorkspaceFromCurrentVelocity(float timeScale)
         {
@@ -378,6 +402,8 @@ namespace ZeroEngine.Actor
                 ActorVector3 observed = SanitizeVector(observedBodyVelocity);
                 if (lastTimeScale > 0f)
                 {
+                    if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
+                        observed.X = LimitDrive(observed.X, workspaceVelocity.X * lastTimeScale);
                     workspaceVelocity = observed / lastTimeScale;
                     updatedVelocity = workspaceVelocity * speed;
                 }
@@ -387,6 +413,12 @@ namespace ZeroEngine.Actor
                         ? ActorVector3.Zero
                         : observed - workspaceVelocity * lastPositiveTimeScale;
                     updatedVelocity = workspaceVelocity * speed + accumulated;
+                    if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D && !workspaceChangedWhileFrozen)
+                    {
+                        // The host restores the saved velocity in the pre-freeze time domain.
+                        workspaceVelocity.X = LimitDrive(observed.X / lastPositiveTimeScale, workspaceVelocity.X);
+                        updatedVelocity.X = workspaceVelocity.X * speed;
+                    }
                 }
 
                 currentVelocity = updatedVelocity;
@@ -424,6 +456,8 @@ namespace ZeroEngine.Actor
 
             float scale = SanitizeScale(timeScale);
             activityVelocity = SanitizeVector(observedBodyVelocity) / scale;
+            if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
+                activityVelocity.X = LimitDrive(activityVelocity.X, workspaceVelocity.X);
             activityOwner = owner;
             currentVelocity = ActorVector3.Zero;
             return true;
@@ -467,6 +501,8 @@ namespace ZeroEngine.Actor
             workspaceVelocity = observed.SqrMagnitude >= SleepSpeedSqThreshold
                 ? observed / divisor
                 : activityVelocity;
+            if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
+                workspaceVelocity.X = LimitDrive(workspaceVelocity.X, activityVelocity.X);
             activityVelocity = ActorVector3.Zero;
 
             if (ActorVector3.IsFiniteScalar(observedBodyGravityScale) && observedBodyGravityScale != 0f)

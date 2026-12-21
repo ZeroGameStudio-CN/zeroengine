@@ -44,7 +44,10 @@ namespace ZeroEngine.Actor.Physics2D
         public void SyncFromBody()
         {
             if (isStatic || !body) return;
-            motionState.ObserveBodyVelocity(ToActorVector(body.linearVelocity), localTimeScale, syncWorkspace: true);
+            Vector2 observed = body.linearVelocity;
+            motionState.ObserveBodyVelocity(ToActorVector(observed), localTimeScale, syncWorkspace: true);
+            if (motionState.ShouldWriteHorizontalVelocity(observed.x))
+                body.linearVelocityX = motionState.CurrentVelocity.X;
             visualSmoother.CommitPhysicsStep(ToActorVector(body.position));
         }
 
