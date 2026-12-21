@@ -8,6 +8,8 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [Enum(Legacy,0,OverlaySlashRift,1,OpaqueShellSlashRift,2)] _EntryMode ("Entry Mode", Float) = 1
         [Enum(Original,0,Scan,1,Glitch,2)] _ReconstructStyle ("Reconstruction Style", Float) = 1
         [Toggle] _FlowGather ("Curved Flow Fragments (Legacy)", Float) = 1
+        [Toggle] _FlowCraft ("Crisp Pixel Flow Craft", Float) = 0
+        _FlowTiming ("Flow Timing (Base,Span,Jitter,Outer)", Vector) = (0.42,0.39,0.05,0.12)
 
         _ShadowColor ("Shadow / Void Slice Color", Color) = (0.02,0.008,0.018,1)
         [HDR] _PrimaryColor ("Primary Shard Color", Color) = (0.42,0.008,0.022,1)
@@ -89,6 +91,8 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float _Fade;
                 float _ReconstructStyle;
                 float _FlowGather;
+                float _FlowCraft;
+                float4 _FlowTiming;
                 float _EntryMode;
                 float _GatherChunks;
                 float _GatherProgress;
@@ -185,7 +189,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 }
                 else if ((_GatherChunks <= .5 && _Fade <= 0) ||
                     (_GatherChunks > .5 && _ReconstructStyle > .5 &&
-                     (_GatherProgress <= input.tech.y || _GatherProgress >= input.tech.x + .010)))
+                     (_GatherProgress <= input.tech.y || _GatherProgress >= input.tech.x + (_FlowCraft > .5 ? .028 : .010))))
                 {
                     output.positionCS = float4(0, 0, 0, 1);
                     return output;
@@ -286,16 +290,48 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     else if (_ReconstructStyle > .5)
                     {
                         float arrival = input.tech.x, launch = input.tech.y;
-                        float travel = smoothstep(0, 1, saturate((_GatherProgress - launch) / max(.05, arrival - launch)));
+                        float rawTravel = saturate((_GatherProgress - launch) / max(.05, arrival - launch));
+                        float travel = _FlowCraft > .5
+                            ? lerp(rawTravel * rawTravel, smoothstep(0, 1, rawTravel), .30)
+                            : smoothstep(0, 1, rawTravel);
                         float height = _GatherSpriteRect.w - _GatherSpriteRect.y;
                         float reach = min(height * max(.1, _GatherSpread), max(.5, _GatherMaxWorldSpread) / max(.0001, _GatherWorldScale));
                         float seed = input.piece.w, secondary = input.tech.z;
                         float side = secondary < .5 ? -1.0 : 1.0;
+                        float unit = max(.0001, _GatherPixelUnit);
                         float2 chip = (position.xy - input.piece.xy) * lerp(max(.4, _GatherPacketScale), 1, travel);
                         float2 offset;
                         if (_ReconstructStyle < 1.5)
                         {
-                            if (_FlowGather > .5)
+                            if (_FlowGather > .5 && _FlowCraft > .5)
+                            {
+                                float2 C = input.piece.xy;
+                                float t = travel;
+                                float r = frac(seed * 31.71 + secondary);
+                                float w = frac(seed * 23.17 + secondary * 3.71);
+                                float ang = frac(seed * 17.13 + secondary * 7.31) * 6.2831853;
+                                float sn, cs;
+                                sincos(ang, sn, cs);
+                                float outerThreshold = 1.0 - saturate(_FlowTiming.w);
+                                float outer = step(outerThreshold, frac(seed * 11.71 + secondary));
+                                float radius = lerp(lerp(.16, .39, r), lerp(.68, 1.00, r), outer);
+                                float2 D = reach * radius * float2(cs, sn * .58);
+                                float low = min(0.0, _GatherSpriteRect.y + .5 * unit - C.y);
+                                D.y = low + abs(D.y - low);
+                                float hand = 2.0 * step(.5, w) - 1.0;
+                                float2 B = .40 * D + hand * float2(-D.y, D.x) * lerp(.20, .38, outer);
+                                B.y = max(low, B.y);
+                                float u = 1.0 - t;
+                                offset = u * u * D + 2.0 * u * t * B;
+
+                                float k = frac(seed * 37.17 + secondary);
+                                float2 size = float2(1.0 + step(.64, k), 1.0 + step(.92, k));
+                                float cLen = length(input.corner - .5);
+                                float tile = cLen > .001 ? length(position.xy - C) / cLen : unit;
+                                float shardUnit = max(unit, tile * .5) * max(.4, _GatherPacketScale);
+                                chip = (input.corner - .5) * size * shardUnit;
+                            }
+                            else if (_FlowGather > .5)
                             {
                                 float angle = frac(seed * 17.13 + secondary * 7.31) * 6.2831853;
                                 float radius = lerp(.56, 1.12, frac(seed * 31.71 + secondary));
@@ -335,7 +371,6 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             offset = float2(side * reach * .15 * (1 - travel) + glitch * reach * .06 * (1 - travel),
                                 (secondary - .5) * reach * .18 * (1 - travel));
                         }
-                        float unit = max(.0001, _GatherPixelUnit);
                         offset = floor(offset / unit + .5) * unit;
                         position.xy = input.piece.xy + chip + offset;
                         if (_FlowGather > .5 && _ReconstructStyle < 1.5)
@@ -559,29 +594,60 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     }
                     else if (_ReconstructStyle > .5)
                     {
-                        float arrival = input.tech.x, launch = input.tech.y;
-                        float fadeIn = smoothstep(launch, launch + .055, _GatherProgress);
-                        float handoff = 1 - smoothstep(arrival - .045, arrival + .010, _GatherProgress);
-                        float white = 1 - saturate(abs(_GatherProgress - (arrival - .025)) * 28);
-                        sprite.a *= fadeIn * handoff;
-                        if (_ReconstructStyle > 1.5)
-                        {
-                            float diagonal = (input.tech.z < .5 ? input.corner.x : 1 - input.corner.x) + input.corner.y;
-                            sprite.a *= step(diagonal, lerp(1.05, 1.85, input.gather.x));
-                        }
                         half paletteActive = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
-                        half3 edgeRgb = ZEVisualColor(_EdgeColor.rgb, paletteActive, _VisualPaletteInk.rgb);
-                        sprite.rgb = lerp(edgeRgb * .85h, half3(1.35, 1.65, 1.9), white * .75);
-                        if (_FlowGather > .5 && _ReconstructStyle < 1.5)
+                        if (_FlowGather > .5 && _ReconstructStyle < 1.5 && _FlowCraft > .5)
                         {
-                            float prominent = step(.50, frac(input.gather.z * 37.17 + input.tech.z));
-                            float2 corner = input.corner * 2 - 1;
-                            float width = lerp(.10, .82, smoothstep(-1, .25, corner.x)) * (1 - smoothstep(.48, 1, corner.x));
-                            float kite = smoothstep(-.07, .07, width - abs(corner.y));
-                            float grain = smoothstep(-.05, .05, 1.25 - abs(corner.x) - abs(corner.y));
-                            sprite.a *= lerp(grain * .58, kite * .88, prominent) * _EdgeColor.a;
-                            float head = prominent * smoothstep(.05, .6, corner.x) * (1 - input.gather.x);
-                            sprite.rgb = lerp(edgeRgb * .82h, half3(1.65, 1.45, 1.3), saturate(white * .65 + head * .28));
+                            float a = input.tech.x;
+                            float l = input.tech.y;
+                            float p = _GatherProgress;
+                            float k = frac(input.gather.z * 37.17 + input.tech.z);
+                            float2 size = float2(1.0 + step(.64, k), 1.0 + step(.92, k));
+                            float2 ij = min(floor(saturate(input.corner) * size), size - 1.0);
+                            float shape = 1.0 - (1.0 - ij.x) * ij.y;
+                            float ink = (size.x - 1.0) * (1.0 - ij.x) * (1.0 - ij.y);
+
+                            float h = frac(input.gather.z * 19.73 + input.tech.z * 13.17);
+                            half3 c = lerp(_PrimaryColor.rgb, _EdgeColor.rgb, (half)step(.22, h));
+                            c = lerp(c, _AccentColor.rgb, (half)step(.80, h));
+
+                            float crest = smoothstep(a - .076, a - .024, p)
+                                        * (1.0 - smoothstep(a - .014, a + .018, p));
+                            float hot = crest * step(.84, h);
+
+                            c = lerp(c, _FlashColor.rgb, (half)hot);
+                            c = lerp(c, _ShadowColor.rgb, (half)ink);
+
+                            float fadeIn = smoothstep(l, l + .032, p);
+                            float handoff = 1.0 - smoothstep(a - .012, a + .025, p);
+
+                            sprite.a = saturate(sprite.a * 1.4h) * (half)(shape * fadeIn * handoff) * _EdgeColor.a;
+                            sprite.rgb = ZEVisualColor(c, paletteActive, _VisualPaletteInk.rgb);
+                        }
+                        else
+                        {
+                            float arrival = input.tech.x, launch = input.tech.y;
+                            float fadeIn = smoothstep(launch, launch + .055, _GatherProgress);
+                            float handoff = 1 - smoothstep(arrival - .045, arrival + .010, _GatherProgress);
+                            float white = 1 - saturate(abs(_GatherProgress - (arrival - .025)) * 28);
+                            sprite.a *= fadeIn * handoff;
+                            if (_ReconstructStyle > 1.5)
+                            {
+                                float diagonal = (input.tech.z < .5 ? input.corner.x : 1 - input.corner.x) + input.corner.y;
+                                sprite.a *= step(diagonal, lerp(1.05, 1.85, input.gather.x));
+                            }
+                            half3 edgeRgb = ZEVisualColor(_EdgeColor.rgb, paletteActive, _VisualPaletteInk.rgb);
+                            sprite.rgb = lerp(edgeRgb * .85h, half3(1.35, 1.65, 1.9), white * .75);
+                            if (_FlowGather > .5 && _ReconstructStyle < 1.5)
+                            {
+                                float prominent = step(.50, frac(input.gather.z * 37.17 + input.tech.z));
+                                float2 corner = input.corner * 2 - 1;
+                                float width = lerp(.10, .82, smoothstep(-1, .25, corner.x)) * (1 - smoothstep(.48, 1, corner.x));
+                                float kite = smoothstep(-.07, .07, width - abs(corner.y));
+                                float grain = smoothstep(-.05, .05, 1.25 - abs(corner.x) - abs(corner.y));
+                                sprite.a *= lerp(grain * .58, kite * .88, prominent) * _EdgeColor.a;
+                                float head = prominent * smoothstep(.05, .6, corner.x) * (1 - input.gather.x);
+                                sprite.rgb = lerp(edgeRgb * .82h, half3(1.65, 1.45, 1.3), saturate(white * .65 + head * .28));
+                            }
                         }
                     }
                     else

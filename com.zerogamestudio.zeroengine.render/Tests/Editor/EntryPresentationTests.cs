@@ -48,6 +48,9 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         _MainTex (""Tex"", 2D) = ""white"" {}
         _EntryMode (""Entry Mode"", Float) = 1
         _ReconstructStyle (""Style"", Float) = 1
+        _FlowGather (""Flow Gather"", Float) = 1
+        _FlowCraft (""Flow Craft"", Float) = 0
+        _FlowTiming (""Flow Timing"", Vector) = (0.42, 0.39, 0.05, 0.12)
         _GatherChunks (""Chunks"", Float) = 0
         _GatherProgress (""Progress"", Float) = 0
         _GatherSeconds (""Seconds"", Float) = 0.56
@@ -356,6 +359,162 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
                 Shader.SetGlobalVector(projId, prevProj);
                 Shader.SetGlobalVector(orthoId, prevOrtho);
             }
+        }
+
+        [Test]
+        public void EntryPresentationShaderIds_ReadsFlowCraftAndTimingContract()
+        {
+            var shader = CreateSyntheticEntryShader();
+            var mat = Track(new Material(shader));
+
+            Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.False);
+            Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultLegacyFlowTiming));
+
+            mat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            mat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+            mat.SetVector(EntryPresentationShaderIds.FlowTiming, EntryPresentationShaderIds.DefaultFlowCraftTiming);
+
+            Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.True);
+            Assert.That(EntryPresentationShaderIds.UsesFastBodyReveal(mat), Is.False);
+            Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultFlowCraftTiming));
+
+            float arrival = EntryPresentationShaderIds.ComputeFlowArrival(0f, 0f, EntryPresentationShaderIds.DefaultFlowCraftTiming);
+            Assert.That(arrival, Is.EqualTo(0.22f).Within(0.0001f));
+            float launch = EntryPresentationShaderIds.ComputeFlowLaunch(arrival, 0f, 0.1f, 0.2f, true, EntryPresentationShaderIds.DefaultFlowCraftTiming);
+            Assert.That(launch, Is.LessThan(arrival));
+        }
+
+        [Test]
+        public void MeshEntryReconstruction_TwoStreamPartialUploadMatchesExactFormulaForwardBackwardAndCustomTiming()
+        {
+            var go = Track(new GameObject("StreamedMeshHost"));
+            var filter = go.AddComponent<MeshFilter>();
+            var mesh = Track(new Mesh());
+            mesh.vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, 0f),
+                new Vector3(-0.5f, 0.5f, 0f),
+                new Vector3(0.5f, 0.5f, 0f),
+                new Vector3(0.5f, -0.5f, 0f)
+            };
+            mesh.normals = new[] { Vector3.back, Vector3.back, Vector3.back, Vector3.back };
+            mesh.tangents = new[] { new Vector4(1, 0, 0, -1), new Vector4(1, 0, 0, -1), new Vector4(1, 0, 0, -1), new Vector4(1, 0, 0, -1) };
+            mesh.colors = new[] { Color.red, Color.green, Color.blue, Color.white };
+            mesh.SetUVs(0, new List<Vector4> { new(0, 0, 1, 2), new(0, 1, 1, 2), new(1, 1, 1, 2), new(1, 0, 1, 2) });
+            mesh.SetUVs(3, new List<Vector4> { new(0, 0, 3, 5), new(0, 1, 3, 5), new(1, 1, 3, 5), new(1, 0, 3, 5) });
+            mesh.subMeshCount = 2;
+            mesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+            mesh.SetTriangles(new[] { 0, 2, 3 }, 1);
+            mesh.RecalculateBounds();
+            filter.sharedMesh = mesh;
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = Track(new Material(Shader.Find("Sprites/Default")));
+
+            var timing = EntryPresentationShaderIds.DefaultFlowCraftTiming;
+            using var recon = MeshEntryReconstruction.TryCreate(renderer, prepareCellCut: true);
+            Assert.That(recon, Is.Not.Null);
+            Assert.That(recon.CellCount, Is.GreaterThan(10));
+
+            // Early lead-in (< 0.20) is hidden; 0.28 already reveals bottom cells under R8 timing (unlike legacy 0.42).
+            recon.Apply(0.18f, style: 1, fastReveal: false, revealAt: 0.365f, flowTiming: timing);
+            Assert.That(recon.Renderer.enabled, Is.False);
+
+            float[] sequence = { 0.28f, 0.45f, 0.62f, 0.78f, 0.50f, 0.35f, 0.72f };
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var centers = (List<Vector3>)typeof(MeshEntryReconstruction).GetField("cellCenters", flags).GetValue(recon);
+            var ends = (List<int>)typeof(MeshEntryReconstruction).GetField("cellVertexEnds", flags).GetValue(recon);
+            var rest = (List<Vector3>)typeof(MeshEntryReconstruction).GetField("restPositions", flags).GetValue(recon);
+            var worldBounds = recon.WorldBounds;
+
+            foreach (float p in sequence)
+            {
+                recon.Apply(p, style: 1, fastReveal: false, revealAt: 0.365f, flowTiming: timing);
+                Assert.That(recon.Renderer.enabled, Is.True);
+                var rendered = recon.Renderer.GetComponent<MeshFilter>().sharedMesh;
+                Assert.That(rendered, Is.Not.SameAs(mesh));
+                Assert.That(rendered.vertexBufferCount, Is.EqualTo(2), "Position stream 0 and static attributes stream 1 must remain split.");
+                Assert.That(rendered.HasVertexAttribute(VertexAttribute.TexCoord1), Is.False);
+                Assert.That(rendered.HasVertexAttribute(VertexAttribute.TexCoord3), Is.True);
+                var uv3 = new List<Vector4>();
+                rendered.GetUVs(3, uv3);
+                Assert.That(uv3.Count, Is.EqualTo(rest.Count));
+                Assert.That(uv3[0].z, Is.EqualTo(3f).Within(0.0001f));
+
+                var actual = rendered.vertices;
+                int cell = 0;
+                for (int i = 0; i < rest.Count; i++)
+                {
+                    while (i >= ends[cell]) cell++;
+                    Vector3 center = centers[cell];
+                    float row = Mathf.Clamp01((renderer.transform.TransformPoint(center).y - worldBounds.min.y) / Mathf.Max(0.001f, worldBounds.size.y));
+                    float seed = Mathf.Repeat(Mathf.Sin(center.x * 127.1f + center.y * 311.7f) * 43758.5453f, 1f);
+                    float arrival = timing.x + row * timing.y + seed * timing.z;
+                    float landed = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(arrival - 0.02f, arrival + 0.025f, p));
+                    Vector3 expected = Vector3.LerpUnclamped(center, rest[i], landed);
+                    Assert.That(System.BitConverter.SingleToInt32Bits(actual[i].x), Is.EqualTo(System.BitConverter.SingleToInt32Bits(expected.x)), $"x mismatch at p={p}, i={i}");
+                    Assert.That(System.BitConverter.SingleToInt32Bits(actual[i].y), Is.EqualTo(System.BitConverter.SingleToInt32Bits(expected.y)), $"y mismatch at p={p}, i={i}");
+                    Assert.That(System.BitConverter.SingleToInt32Bits(actual[i].z), Is.EqualTo(System.BitConverter.SingleToInt32Bits(expected.z)), $"z mismatch at p={p}, i={i}");
+                }
+            }
+
+            recon.Apply(0.88f, style: 1, fastReveal: false, revealAt: 0.365f, flowTiming: timing);
+            Assert.That(recon.BodySettled, Is.True);
+            Assert.That(recon.Renderer.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
+        }
+
+        [Test]
+        public void SpriteEntryFragments_FlowCraftTimingSeparatesCacheKeysAndInterleavedMultiInstancePosesStayExact()
+        {
+            var shader = CreateSyntheticEntryShader();
+            var r8Mat = Track(new Material(shader));
+            r8Mat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            r8Mat.SetFloat(EntryPresentationShaderIds.FlowGather, 1f);
+            r8Mat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+            r8Mat.SetVector(EntryPresentationShaderIds.FlowTiming, EntryPresentationShaderIds.DefaultFlowCraftTiming);
+
+            var legacyMat = Track(new Material(shader));
+            legacyMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            legacyMat.SetFloat(EntryPresentationShaderIds.FlowGather, 1f);
+            legacyMat.SetFloat(EntryPresentationShaderIds.FlowCraft, 0f);
+            legacyMat.SetVector(EntryPresentationShaderIds.FlowTiming, EntryPresentationShaderIds.DefaultLegacyFlowTiming);
+
+            var bodyMat = Track(new Material(Shader.Find("Universal Render Pipeline/2D/Sprite-Unlit-Default") ?? Shader.Find("Sprites/Default")));
+            var sprite = CreateSprite(16);
+
+            var goA = Track(new GameObject("FlowCraftA"));
+            var srA = goA.AddComponent<SpriteRenderer>();
+            srA.sprite = sprite;
+            srA.sharedMaterial = bodyMat;
+
+            var goB = Track(new GameObject("FlowCraftB"));
+            var srB = goB.AddComponent<SpriteRenderer>();
+            srB.sprite = sprite;
+            srB.sharedMaterial = bodyMat;
+
+            var goLegacy = Track(new GameObject("LegacySprite"));
+            var srLegacy = goLegacy.AddComponent<SpriteRenderer>();
+            srLegacy.sprite = sprite;
+            srLegacy.sharedMaterial = bodyMat;
+
+            using var fragA = SpriteEntryFragments.TryCreate(srA, r8Mat, bodyMat);
+            using var fragB = SpriteEntryFragments.TryCreate(srB, r8Mat, bodyMat);
+            using var fragLegacy = SpriteEntryFragments.TryCreate(srLegacy, legacyMat, bodyMat);
+            Assert.That(fragA.UsesFastBodyReveal, Is.False);
+            Assert.That(fragA.BodySettled(0.87f), Is.True);
+            Assert.That(fragLegacy.BodySettled(0.87f), Is.False, "Legacy timing settles later than R8 FlowCraft timing.");
+
+            // Interleave forward/backward phases across two instances sharing PreparedCells.
+            fragA.Apply(0.55f);
+            fragB.Apply(0.32f);
+            fragA.Apply(0.62f);
+            fragB.Apply(0.40f);
+            Assert.That(fragA.NativeBodyRenderer.enabled, Is.True);
+            Assert.That(fragB.NativeBodyRenderer.enabled, Is.True);
+            Assert.That(fragA.NativeBodyRenderer.sprite, Is.Not.SameAs(sprite));
+            Assert.That(fragB.NativeBodyRenderer.sprite, Is.Not.SameAs(sprite));
+
+            fragA.Apply(0.90f);
+            Assert.That(fragA.NativeBodyRenderer.sprite, Is.SameAs(sprite));
         }
     }
 }

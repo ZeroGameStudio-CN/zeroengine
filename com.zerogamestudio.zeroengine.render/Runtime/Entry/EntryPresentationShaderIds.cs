@@ -17,12 +17,17 @@ namespace ZeroEngine.Render.Entry
         public const float DefaultOpaqueShellRevealAt = 0.60f;
         public const float DefaultOverlaySettleAt = 0.90f;
         public const float DefaultOpaqueShellSettleAt = 0.94f;
+        public static readonly Vector4 DefaultLegacyFlowTiming = new Vector4(0.42f, 0.39f, 0.05f, 0.12f);
+        public static readonly Vector4 DefaultFlowCraftTiming = new Vector4(0.22f, 0.56f, 0.06f, 0.36f);
 
         public static readonly int MainTex = Shader.PropertyToID("_MainTex");
         public static readonly int Fade = Shader.PropertyToID("_Fade");
         public static readonly int ChunkMode = Shader.PropertyToID("_GatherChunks");
         public static readonly int Progress = Shader.PropertyToID("_GatherProgress");
         public static readonly int TechStyle = Shader.PropertyToID("_ReconstructStyle");
+        public static readonly int FlowGather = Shader.PropertyToID("_FlowGather");
+        public static readonly int FlowCraft = Shader.PropertyToID("_FlowCraft");
+        public static readonly int FlowTiming = Shader.PropertyToID("_FlowTiming");
         public static readonly int EntryMode = Shader.PropertyToID("_EntryMode");
         public static readonly int LegacyBloodEntryMode = Shader.PropertyToID("_BloodEntryMode");
         public static readonly int BodyRevealAt = Shader.PropertyToID("_BodyRevealAt");
@@ -64,6 +69,41 @@ namespace ZeroEngine.Render.Entry
 
         public static bool UsesForegroundOverlay(Material material) =>
             UsesFastBodyReveal(material);
+
+        public static bool UsesFlowCraft(Material material) =>
+            material && ReadEntryMode(material) == ModeLegacy && ReadTechStyle(material) == 1 &&
+            material.HasProperty(FlowGather) && material.GetFloat(FlowGather) > 0.5f &&
+            material.HasProperty(FlowCraft) && material.GetFloat(FlowCraft) > 0.5f;
+
+        public static Vector4 ReadFlowTiming(Material material)
+        {
+            bool flowCraft = UsesFlowCraft(material);
+            Vector4 fallback = flowCraft ? DefaultFlowCraftTiming : DefaultLegacyFlowTiming;
+            if (!material || !material.HasProperty(FlowTiming)) return fallback;
+            Vector4 raw = material.GetVector(FlowTiming);
+            if (!float.IsFinite(raw.x) || !float.IsFinite(raw.y) || !float.IsFinite(raw.z) || !float.IsFinite(raw.w))
+                return fallback;
+            if (raw.x <= 0.0001f && raw.y <= 0.0001f && raw.z <= 0.0001f && raw.w <= 0.0001f)
+                return fallback;
+            return new Vector4(
+                Mathf.Clamp(raw.x, 0.05f, 0.85f),
+                Mathf.Clamp(raw.y, 0.05f, 0.90f),
+                Mathf.Clamp(raw.z, 0f, 0.30f),
+                Mathf.Clamp(raw.w, 0f, 0.95f));
+        }
+
+        public static float ComputeFlowArrival(float row, float seed, Vector4 flowTiming) =>
+            flowTiming.x + Mathf.Clamp01(row) * flowTiming.y + seed * flowTiming.z;
+
+        public static float ComputeFlowLaunch(float arrival, float row, float seed, float secondary, bool flowCraft, Vector4 flowTiming)
+        {
+            if (!flowCraft)
+                return 0.01f + Mathf.Clamp01(row) * 0.08f + secondary * 0.03f;
+            float outerThreshold = 1f - Mathf.Clamp01(flowTiming.w);
+            float outer = Mathf.Repeat(seed * 11.71f + secondary, 1f) >= outerThreshold ? 1f : 0f;
+            float j = Mathf.Repeat(seed * 7.13f + secondary * 5.31f, 1f);
+            return Mathf.Max(0.055f * j, arrival - Mathf.Lerp(0.28f, 0.44f, outer) - 0.06f * j);
+        }
 
         public static float ReadBodyRevealAt(Material material)
         {

@@ -37,6 +37,17 @@ namespace ZeroEngine.Render.Tests
                 Assert.That(mat.HasProperty("_PeelPattern"), Is.True);
                 Assert.That(mat.HasProperty("_GlitchBands"), Is.True);
                 Assert.That(mat.HasProperty("_GlitchMaxPixels"), Is.True);
+                Assert.That(mat.HasProperty("_FlowCraft"), Is.True);
+                Assert.That(mat.HasProperty("_FlowTiming"), Is.True);
+                Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.False);
+                Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultLegacyFlowTiming));
+
+                mat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+                mat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+                mat.SetVector(EntryPresentationShaderIds.FlowTiming, EntryPresentationShaderIds.DefaultFlowCraftTiming);
+                Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.True);
+                Assert.That(EntryPresentationShaderIds.UsesFastBodyReveal(mat), Is.False);
+                Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultFlowCraftTiming));
             }
             finally
             {
