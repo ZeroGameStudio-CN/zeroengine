@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.Render",
+  "rootNamespace": "ZeroEngine.Multiplayer.Render",
+  "references": [
+    "ZeroEngine.Multiplayer.Presentation",
+    "ZeroEngine.Render"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_RENDER"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.render",
+      "expression": "0.15.0",
+      "define": "ZE_MULTIPLAYER_HAS_RENDER"
+    }
+  ],
+  "noEngineReferences": false
+}

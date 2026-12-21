@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.Render.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.Render",
+  "references": [
+    "ZeroEngine.Multiplayer.Presentation",
+    "ZeroEngine.Multiplayer.Render",
+    "ZeroEngine.Render",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_RENDER"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.render",
+      "expression": "0.15.0",
+      "define": "ZE_MULTIPLAYER_HAS_RENDER"
+    }
+  ],
+  "noEngineReferences": false
+}

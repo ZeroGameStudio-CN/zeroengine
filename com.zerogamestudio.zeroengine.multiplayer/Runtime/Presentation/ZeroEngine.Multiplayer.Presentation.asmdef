@@ -2,7 +2,8 @@
   "name": "ZeroEngine.Multiplayer.Presentation",
   "rootNamespace": "ZeroEngine.Multiplayer.Presentation",
   "references": [
-    "ZeroEngine.Multiplayer.Core"
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Replication"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],
