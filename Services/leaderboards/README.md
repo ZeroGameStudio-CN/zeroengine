@@ -141,6 +141,20 @@ private because they contain keys. Game adapters own layout paths, CLI defaults
 and systemd units. Offsite replication and mobile ranking storage remain
 separate planned work.
 
+### Bounded online backup
+
+WAL databases use one read transaction across all copy steps. The read mark
+is released before the integrity check or compression. Copying aborts on a
+restart, a five-minute deadline or 128 MiB of additional WAL. At admission,
+allow 2.1 times the ledger size plus WAL headroom and leave 20% free on the
+backup volume. Keep the service-level I/O limits and overall timeout in the
+host unit. A failed copy does not rotate any sealed bundles.
+
+On POSIX the writer takes a nonblocking lock on the private output directory.
+It reserves one scratch pair, `.ze-ledger.partial` (and SQLite sidecars)
+and `.ze-bundle.partial`. Only these owned files are reclaimed after an
+interruption. Keep operator holds and unrelated files outside this namespace.
+
 ## Verification
 
 Run `python -B -m unittest discover -s tests` here. The independent synthetic

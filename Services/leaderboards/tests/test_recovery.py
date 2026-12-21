@@ -2,6 +2,7 @@
 import hashlib
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -13,6 +14,7 @@ import tracemalloc
 import unittest
 from unittest.mock import patch
 
+from ze_leaderboards import recovery
 from ze_leaderboards.recovery import backup, verify_bundle, CHUNK
 
 
@@ -146,6 +148,76 @@ class RecoveryTests(unittest.TestCase):
         bundle.write_bytes(bundle.read_bytes()[:-8])
         with self.assertRaises(EOFError):
             verify_bundle(bundle)
+
+    def _copy_while_writing(self):
+        connect = sqlite3.connect
+        progress = []
+
+        class Interleaved(sqlite3.Connection):
+            def backup(self, target, **kwargs):
+                check = kwargs.pop("progress")
+
+                def step(status, left, total):
+                    progress.append(total - left)
+                    if len(progress) > 32:
+                        raise AssertionError("copy failed to advance under live writes")
+                    if left:
+                        with writer:
+                            writer.execute("UPDATE scores SET score=score+1 WHERE id=1")
+                    check(status, left, total)
+                return super().backup(target, progress=step, **kwargs)
+
+        with closing(connect(self.db, timeout=0)) as writer:
+            self.assertEqual("wal", writer.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+            writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            with patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, **kw, factory=Interleaved)):
+                result = backup(self.layout, self.output, "20261112T000000Z")
+            self.assertGreater(writer.execute("SELECT score FROM scores").fetchone()[0], 42)
+            self.assertEqual(0, writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0])
+        return result, progress
+
+    def test_wal_copy_is_a_single_read_snapshot_while_scores_change(self):
+        result, copied = self._copy_while_writing()
+        self.assertGreater(len(copied), 1)
+        self.assertEqual(copied, sorted(set(copied)))
+        with closing(sqlite3.connect(self.output/result["database"])) as restored:
+            self.assertEqual(42, restored.execute("SELECT score FROM scores").fetchone()[0])
+        verify_bundle(self.output/result["bundle"])
+
+    def test_growth_deadline_and_capacity_fail_without_rotation(self):
+        good = backup(self.layout, self.output, "20261111T000000Z", keep_sqlite_snapshot=False)
+        with patch.object(recovery, "WAL_GROWTH_LIMIT", 0), self.assertRaises(TimeoutError):
+            self._copy_while_writing()
+        with patch.object(recovery, "SNAPSHOT_SECONDS", 0), self.assertRaises(TimeoutError):
+            backup(self.layout, self.output, "20261112T000000Z")
+        with patch.object(shutil, "disk_usage") as space:
+            space.return_value.total, space.return_value.free = 1024*CHUNK, 200*CHUNK
+            with self.assertRaisesRegex(OSError, "headroom"):
+                backup(self.layout, self.output, "20261112T000000Z")
+        self.assertEqual([good["bundle"]], [p.name for p in self.output.iterdir()])
+        verify_bundle(self.output/good["bundle"])
+
+    @unittest.skipUnless(os.name == "posix", "Linux service locking")
+    def test_single_scratch_slot_and_stale_copy_recovery(self):
+        self.output.mkdir(mode=0o700)
+        hold = self.output/".manual.partial"
+        hold.write_bytes(b"keep")
+        with recovery._workspace(self.output) as (temp, archive):
+            temp.write_bytes(b"busy")
+            with self.assertRaises(BlockingIOError):
+                backup(self.layout, self.output, "20261112T000000Z")
+            self.assertEqual(temp.read_bytes(), b"busy")
+        temp.symlink_to(hold)
+        with self.assertRaisesRegex(ValueError, "Unsafe backup scratch"):
+            backup(self.layout, self.output, "20261112T000000Z")
+        temp.unlink()
+        temp.write_bytes(b"interrupted")
+        archive.write_bytes(b"interrupted")
+        Path(str(temp)+"-wal").write_bytes(b"interrupted")
+        result = backup(self.layout, self.output, "20261112T000000Z", keep_sqlite_snapshot=False)
+        self.assertEqual(b"keep", hold.read_bytes())
+        self.assertEqual({hold.name, result["bundle"]}, {p.name for p in self.output.iterdir()})
+        verify_bundle(self.output/result["bundle"])
 
 
 if __name__ == "__main__":

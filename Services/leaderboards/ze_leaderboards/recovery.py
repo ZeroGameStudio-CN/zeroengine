@@ -6,13 +6,19 @@ import gzip
 import io
 import json
 import os
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import sqlite3
+import stat
 import tarfile
+import tempfile
+import time
 
 CHUNK = 1024 * 1024
+SNAPSHOT_SECONDS = 300
+WAL_GROWTH_LIMIT = 128 * CHUNK
 
 
 def _signature(path):
@@ -105,6 +111,84 @@ def verify_bundle(path):
     return manifest
 
 
+@contextmanager
+def _workspace(root):
+    """One private scratch slot per backup root, including after a process kill."""
+    if os.name != "posix":
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            yield Path(work)/"ledger", Path(work)/"archive"
+        return
+
+    import fcntl
+
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("Unsafe backup workspace")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ledger, archive = ".ze-ledger.partial", ".ze-bundle.partial"
+
+        def clear():
+            # Reclaim only this writer's disposable files. No globs over backups.
+            for name in (ledger, ledger+"-wal", ledger+"-shm", ledger+"-journal", archive):
+                try:
+                    entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1 or entry.st_uid != info.st_uid:
+                    raise ValueError("Unsafe backup scratch entry")
+                os.unlink(name, dir_fd=fd)
+
+        clear()
+        try:
+            yield root/ledger, root/archive
+        finally:
+            clear()
+    finally:
+        os.close(fd)
+
+
+def _snapshot(ledger, target, root):
+    wal = Path(str(ledger) + "-wal")
+
+    def wal_size():
+        try:
+            return wal.stat().st_size
+        except FileNotFoundError:
+            return 0
+
+    deadline = time.monotonic() + SNAPSHOT_SECONDS
+    with closing(sqlite3.connect(ledger.as_uri()+"?mode=ro", uri=True, timeout=5)) as source:
+        pinned = source.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        if pinned:
+            # Keep the same WAL read mark across backup_step calls. Otherwise
+            # unrelated commits can make each step copy page one again.
+            source.execute("BEGIN")
+            source.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+        size = source.execute("PRAGMA page_count").fetchone()[0] * source.execute("PRAGMA page_size").fetchone()[0]
+        disk = shutil.disk_usage(root)
+        # Allow a database copy, incompressible archive, WAL growth and metadata.
+        if disk.free - (size * 21 // 10 + WAL_GROWTH_LIMIT) < disk.total // 5:
+            raise OSError("Insufficient backup headroom")
+        wal_limit = wal_size() + WAL_GROWTH_LIMIT
+        previous = 0
+
+        def check(status, remaining, total):
+            nonlocal previous
+            if time.monotonic() >= deadline or (pinned and wal_size() > wal_limit):
+                raise TimeoutError("Leaderboard snapshot exceeded its time or WAL budget")
+            if status == sqlite3.SQLITE_OK:
+                if total - remaining <= previous:
+                    raise RuntimeError("Leaderboard snapshot restarted")
+                previous = total - remaining
+
+        source.backup(target, pages=256, progress=check, sleep=0.05)
+    # Release the read mark before validation, compression and verification.
+    if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise ValueError("Snapshot integrity failed")
+
+
 def backup(layout, root, stamp, *, manifest_schema="zeroengine-leaderboard-recovery-v1",
            keep_sqlite_snapshot=True):
     if not re.fullmatch(r"\d{8}T\d{6}Z", stamp):
@@ -114,15 +198,12 @@ def backup(layout, root, stamp, *, manifest_schema="zeroengine-leaderboard-recov
     if root.is_symlink() or (os.name == "posix" and root.stat().st_mode & 0o077):
         raise ValueError("Backup directory must remain private")
     database, bundle = root/f"runs-{stamp}.sqlite3", root/f"recovery-{stamp}.tar.gz"
-    temporary, archive = root/f".runs-{stamp}.partial", root/f".recovery-{stamp}.partial"
-    if any(os.path.lexists(path) for path in (database, bundle, temporary, archive)):
-        raise ValueError("Snapshot already exists or is unfinished")
-    try:
-        with closing(sqlite3.connect(Path(layout["ledger"]).resolve().as_uri()+"?mode=ro", uri=True, timeout=30)) as source, \
-                closing(sqlite3.connect(temporary)) as target:
-            source.backup(target, pages=256, sleep=0.05)
-            if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise ValueError("Snapshot integrity failed")
+    with _workspace(root) as (temporary, archive):
+        if any(os.path.lexists(path) for path in (database, bundle, root/f".runs-{stamp}.partial",
+                                                   root/f".recovery-{stamp}.partial")):
+            raise ValueError("Snapshot already exists or is unfinished")
+        with closing(sqlite3.connect(temporary)) as target:
+            _snapshot(Path(layout["ledger"]).resolve(strict=True), target, root)
         temporary.chmod(0o600)
         files, expected = _runtime_files(Path(layout["app"]).resolve(strict=True))
         files["state/runs.sqlite3"] = temporary
@@ -134,7 +215,7 @@ def backup(layout, root, stamp, *, manifest_schema="zeroengine-leaderboard-recov
             files["systemd/"+name] = Path(path)
         signatures = {name: _signature(path) for name, path in files.items()}
         manifest = {"schema": manifest_schema, "createdUtc": stamp, "files": {}}
-        with tarfile.open(archive, "w:gz") as output:
+        with tarfile.open(archive, "w:gz", compresslevel=3) as output:
             archive.chmod(0o600)
             for name, path in files.items():
                 with path.open("rb") as stream:
@@ -179,10 +260,6 @@ def backup(layout, root, stamp, *, manifest_schema="zeroengine-leaderboard-recov
         return {"database": database.name if keep_sqlite_snapshot else None,
                 "bundle": bundle.name, "bytes": bundle.stat().st_size,
                 "sha256": _hash_file(bundle)}
-    finally:
-        for path in (temporary, archive):
-            if path.is_file() and not path.is_symlink():
-                path.unlink()
 
 
 def run_recovery_drill(bundle_path, *, verify_fn=None) -> dict:
@@ -193,7 +270,6 @@ def run_recovery_drill(bundle_path, *, verify_fn=None) -> dict:
     and invokes optional `verify_fn(extract_dir, manifest)` without ever
     touching live ledgers or external publishers.
     """
-    import tempfile
     bundle = Path(bundle_path)
     manifest = verify_bundle(bundle)
     with tempfile.TemporaryDirectory(prefix="ze-lb-recovery-drill-") as tmp:
