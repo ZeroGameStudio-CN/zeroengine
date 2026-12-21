@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.1] - 2026-12-21
+### Fixed
+- **ZeroEngine.Multiplayer.Render**: Relax `com.zerogamestudio.zeroengine.render` optional `versionDefines` floor from `0.15.0` to `0.14.0` so consumers pinned on `render@0.14.6+` (which already ships `SharedParticleBurstPool.TryEmit`) enable `ZE_MULTIPLAYER_HAS_RENDER` without requiring an unrelated Render upgrade.
+
 ## [0.10.0] - 2026-12-21
 
 - Expand `ZeroEngine.Multiplayer.Presentation` (engine-free) with transport-neutral world presentation replication (`WorldPresentationContracts`, `WorldPresentationDiagnostics`, `WorldPresentationPredictionTracker`, `WorldPresentationReplicator`): separates StateDerived / fire-and-forget Cues (split Reliable/Unreliable channels, priority budget eviction, never replayed in baselines) from persistent Leases (Begin/Change/End, per-instance revision ordering, late-join baseline recovery, newer-delta protection, anchor wait queue, and fine-grained per-reason telemetry).
