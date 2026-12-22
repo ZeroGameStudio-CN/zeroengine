@@ -22,13 +22,61 @@ namespace ZeroEngine.HubDecoration
         All = Slot | Track | Zone | AttachedSurface
     }
 
+    public enum HubAssetRefKind : byte
+    {
+        /// <summary>Asset resolved from <c>HubDecorationCatalog</c> by <c>DecorationId</c>.</summary>
+        Catalog = 0,
+        /// <summary>Seasonal/theme-exclusive prefab resolved from <c>IHubFestivalEntryAssetResolver</c> by stable key <c>festival:&lt;festivalId&gt;:&lt;entryId&gt;</c>.</summary>
+        FestivalPrefab = 1
+    }
+
+    /// <summary>
+    /// Engine-independent typed asset reference preventing silent fallback between catalog items and festival-exclusive prefabs.
+    /// </summary>
+    public readonly struct HubAssetRef : IEquatable<HubAssetRef>
+    {
+        public HubAssetRefKind Kind { get; }
+        public string AssetId { get; }
+        public bool IsValid => !string.IsNullOrWhiteSpace(AssetId);
+
+        public HubAssetRef(HubAssetRefKind kind, string assetId)
+        {
+            Kind = kind;
+            AssetId = (assetId ?? string.Empty).Trim();
+        }
+
+        public static HubAssetRef Catalog(string decorationId) => new HubAssetRef(HubAssetRefKind.Catalog, decorationId);
+
+        public static HubAssetRef FestivalPrefab(string festivalId, string entryId)
+        {
+            string f = (festivalId ?? string.Empty).Trim();
+            string e = (entryId ?? string.Empty).Trim();
+            string key = string.IsNullOrEmpty(f) || string.IsNullOrEmpty(e) ? string.Empty : $"festival:{f}:{e}";
+            return new HubAssetRef(HubAssetRefKind.FestivalPrefab, key);
+        }
+
+        public bool Equals(HubAssetRef other) =>
+            Kind == other.Kind && string.Equals(AssetId, other.AssetId, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object obj) => obj is HubAssetRef other && Equals(other);
+
+        public override int GetHashCode() =>
+            unchecked(((int)Kind * 397) ^ StringComparer.OrdinalIgnoreCase.GetHashCode(AssetId ?? string.Empty));
+
+        public static bool operator ==(HubAssetRef a, HubAssetRef b) => a.Equals(b);
+        public static bool operator !=(HubAssetRef a, HubAssetRef b) => !a.Equals(b);
+        public override string ToString() => $"{Kind}:{AssetId}";
+    }
+
     public enum HubRotationMode : byte
     {
         Locked = 0,
         Step90Yaw = 1,
         Step45Yaw = 2,
         FreeYaw = 3,
-        Free3D = 4
+        Free3D = 4,
+        Step90RollZ = 5,
+        FreeRollZ = 6
     }
 
     public enum HubZoneOrientation : byte

@@ -1,0 +1,27 @@
+{
+  "name": "ZeroEngine.HubDecoration.UI",
+  "rootNamespace": "ZeroEngine.HubDecoration.UI",
+  "references": [
+    "ZeroEngine.HubDecoration.Core",
+    "ZeroEngine.HubDecoration.Unity",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_HUBDECOR_HAS_UGUI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "ZE_HUBDECOR_HAS_UGUI"
+    }
+  ],
+  "noEngineReferences": false
+}

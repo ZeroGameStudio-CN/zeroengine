@@ -12,6 +12,11 @@ namespace ZeroEngine.HubDecoration.Unity
 
         public static void ApplyLocalPose(Transform target, HubLocalPose pose, Vector3 baseLocalOffset)
         {
+            ApplyLocalPose(target, pose, baseLocalOffset, HubZoneOrientation.FloorXZ);
+        }
+
+        public static void ApplyLocalPose(Transform target, HubLocalPose pose, Vector3 baseLocalOffset, HubZoneOrientation orientation)
+        {
             if (target == null)
                 return;
 
@@ -20,10 +25,15 @@ namespace ZeroEngine.HubDecoration.Unity
             Vector3 scale = pose.Scale.ToUnity();
             if (scale.sqrMagnitude < 1e-6f)
                 scale = Vector3.one;
-            if (pose.FlipX)
-                scale.x = -Mathf.Abs(scale.x);
-            else
+            if (orientation == HubZoneOrientation.WallZY)
+            {
                 scale.x = Mathf.Abs(scale.x);
+                scale.z = pose.FlipX ? -Mathf.Abs(scale.z) : Mathf.Abs(scale.z);
+            }
+            else
+            {
+                scale.x = pose.FlipX ? -Mathf.Abs(scale.x) : Mathf.Abs(scale.x);
+            }
             target.localScale = scale;
         }
     }

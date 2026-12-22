@@ -6,6 +6,9 @@ using NUnit.Framework;
 using UnityEngine;
 using ZeroEngine.HubDecoration;
 using ZeroEngine.HubDecoration.Unity;
+#if ZE_HUBDECOR_HAS_UGUI
+using ZeroEngine.HubDecoration.UI;
+#endif
 #if ZE_HUBDECOR_HAS_FESTIVAL
 using ZeroEngine.Festival;
 using ZeroEngine.Festival.Unity;
@@ -155,8 +158,8 @@ namespace ZeroEngine.HubDecoration.Tests
                 GameObject tableGo = session.MountedInstances["p_table"];
                 GameObject trophyGo = session.MountedInstances["p_trophy"];
                 Assert.That(lanternGo.GetComponent<FakeVariantReceiver>().LastVariant, Is.EqualTo("warm"));
-                Assert.That(trophyGo.transform.parent, Is.SameAs(tableGo.transform), "Stacked child should parent under table.");
-                Assert.That(trophyGo.transform.localPosition.y, Is.EqualTo(1.2f).Within(0.01f));
+                Assert.That(trophyGo.transform.parent.parent, Is.SameAs(tableGo.transform.parent), "Stacked child PoseRoot should parent under table PoseRoot.");
+                Assert.That(trophyGo.transform.position.y, Is.EqualTo(1.2f).Within(0.01f));
 
                 // Diff update: flip lantern + switch variant to "frost" -> MUST update in-place without remounting!
                 var comp2 = new ResolvedHubComposition(
@@ -173,7 +176,8 @@ namespace ZeroEngine.HubDecoration.Tests
                 Assert.That(session.MountedInstances["p1"], Is.SameAs(lanternGo), "In-place pose/variant edit must not recreate GameObject.");
                 Assert.That(session.MountCallCount, Is.EqualTo(3));
                 Assert.That(session.InPlaceUpdateCount, Is.EqualTo(1));
-                Assert.That(lanternGo.transform.localScale.x, Is.LessThan(0f));
+                Assert.That(lanternGo.transform.lossyScale.x, Is.LessThan(0f), "PoseRoot FlipX should flip world X scale while keeping prefab localScale intact.");
+                Assert.That(lanternGo.transform.localScale.x, Is.GreaterThan(0f), "Prefab authored localScale must not be overwritten.");
                 Assert.That(lanternGo.GetComponent<FakeVariantReceiver>().LastVariant, Is.EqualTo("frost"));
                 Assert.That(contributor.LastFestivalId, Is.EqualTo("christmas"));
 
@@ -453,6 +457,119 @@ namespace ZeroEngine.HubDecoration.Tests
             Assert.IsFalse(guestCoord.IsGuestViewingHost);
             Assert.That(guestAuthority.Mode, Is.EqualTo(HubAuthorityMode.LocalOwned));
             Assert.IsNull(guestAuthority.RemoteSnapshot);
+        }
+#endif
+
+#if ZE_HUBDECOR_HAS_FESTIVAL
+        [Test]
+        public void FestivalPrefabResolver_MountsDirectSeasonalPrefab_PreservesScale_AndEmitsMountFailureWhenMissing()
+        {
+            var roomGo = new GameObject("FestPrefabRoom");
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("baseship_main", new[] { "MainBase" }, new[]
+            {
+                new HubRoomAnchorBinding.SlotAuthoring { slotId = "hero_center", scaleMin = 1f, scaleMax = 1f }
+            });
+
+            var treePrefab = new GameObject("ChristmasTreePrefab");
+            treePrefab.transform.localScale = new Vector3(0.65f, 0.65f, 0.65f);
+
+            var catalog = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalog.SetDefinitionsForScript(Array.Empty<HubDecorationDefinitionAsset>());
+
+            var resolver = new FestivalCatalogEntryAssetResolver();
+            resolver.RegisterRuntimePrefab("christmas", "evergreen", treePrefab);
+
+            var session = new HubDecorationSession(binding, catalog, festivalAssetResolver: resolver);
+            string lastFailure = null;
+            session.OnEntryMountFailed += (_, err) => lastFailure = err;
+
+            try
+            {
+                var comp = new ResolvedHubComposition(
+                    "baseship_main", "default", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry(
+                            "fest:christmas:evergreen", HubEntrySourceLayer.Festival, HubPlacementKind.Slot,
+                            "hero_center", string.Empty, "festival:christmas:evergreen", string.Empty,
+                            HubLocalPose.Identity.WithFlipX(true), HubAssetRefKind.FestivalPrefab),
+                        new ResolvedDecorationEntry(
+                            "fest:christmas:missing", HubEntrySourceLayer.Festival, HubPlacementKind.Slot,
+                            "hero_center", string.Empty, "festival:christmas:missing", string.Empty,
+                            HubLocalPose.Identity, HubAssetRefKind.FestivalPrefab)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>(),
+                    suppressedLegacyLayerIds: new[] { "evergreen" });
+
+                session.ApplyComposition(comp);
+                Assert.That(session.MountedInstances.Count, Is.EqualTo(1));
+                var mountedTree = session.MountedInstances["fest:christmas:evergreen"];
+                Assert.That(mountedTree.transform.localScale.x, Is.EqualTo(0.65f).Within(0.001f), "Authored prefab scale must survive PoseRoot FlipX.");
+                Assert.That(mountedTree.transform.lossyScale.x, Is.EqualTo(-0.65f).Within(0.001f));
+                Assert.IsNotNull(lastFailure);
+                Assert.That(lastFailure, Does.Contain("festival:christmas:missing"));
+            }
+            finally
+            {
+                session.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(treePrefab);
+                UnityEngine.Object.DestroyImmediate(catalog);
+            }
+        }
+#endif
+
+#if ZE_HUBDECOR_HAS_UGUI
+        [Test]
+        public void EditorPanel_SupportsEditorialAndDockedCardThemes_AndReleasesAllRuntimeAssetsOnDestroy()
+        {
+            var roomGo = new GameObject("UiTestRoom");
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("ui_room", new[] { "MainBase" }, new[]
+            {
+                new HubRoomAnchorBinding.SlotAuthoring { slotId = "slot_a", displayName = "主位", allowedTags = new[] { "floor" }, scaleMin = 1f, scaleMax = 1f },
+                new HubRoomAnchorBinding.SlotAuthoring { slotId = "slot_b", displayName = "侧位", allowedTags = new[] { "floor" }, scaleMin = 1f, scaleMax = 1f }
+            });
+
+            var catalog = new HubDecorationCatalog(new[]
+            {
+                new DecorationSpec("lamp_a", "星灯", "lighting", new[] { "floor" }, HubPlacementMask.Slot, supportedVariants: new[] { "warm", "frost" })
+            });
+            var roomDesc = binding.BuildRoomDescriptor();
+            var authority = new HubPresentationAuthorityController();
+            var editSession = new HubEditSession(new[] { roomDesc }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument(), authorityReader: () => authority.Mode);
+            var vm = new HubDecorationEditorViewModel(roomDesc, editSession, catalog, UnlockAllDecorationOwnershipProvider.Instance);
+
+            var panel = HubDecorationEditorPanel.CreateRuntimeInstance(HubDecorationEditorTheme.CreateEditorialPreset(), ownsTheme: true);
+            try
+            {
+                panel.Open(vm, binding);
+                Assert.IsTrue(panel.IsOpen);
+                Assert.That(panel.ActiveLayoutStyle, Is.EqualTo(HubEditorLayoutStyle.EditorialLeftScrim));
+                Assert.That(panel.OwnedRuntimeAssetCount, Is.GreaterThanOrEqualTo(3));
+
+                panel.PlaceDecorationInSelectedSlot("lamp_a");
+                Assert.That(editSession.WorkingDocument.Rooms["ui_room"].Placements.Count, Is.EqualTo(1));
+
+                // Switch live to DockedCard skeleton and verify re-open & ReadOnly mode
+                panel.ApplyTheme(HubDecorationEditorTheme.CreateDockedCardPreset(), ownsTheme: true);
+                Assert.That(panel.ActiveLayoutStyle, Is.EqualTo(HubEditorLayoutStyle.DockedCard));
+
+                panel.Close();
+                Assert.IsFalse(panel.IsOpen);
+
+                authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", string.Empty, false, Array.Empty<HubRoomSnapshot>()));
+                vm.Refresh();
+                panel.Open(vm, binding);
+                Assert.IsTrue(panel.ViewModel.State.IsReadOnly);
+                panel.Close();
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                UnityEngine.Object.DestroyImmediate(roomGo);
+            }
         }
 #endif
     }

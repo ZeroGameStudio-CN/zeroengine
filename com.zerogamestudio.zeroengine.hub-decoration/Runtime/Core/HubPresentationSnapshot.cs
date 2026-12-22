@@ -14,6 +14,7 @@ namespace ZeroEngine.HubDecoration
         public HubPlacementKind Kind { get; }
         public string TargetId { get; }
         public string ParentInstanceKey { get; }
+        public HubAssetRefKind AssetRefKind { get; }
         public string DecorationId { get; }
         public string VariantId { get; }
         public HubLocalPose LocalPose { get; }
@@ -27,12 +28,14 @@ namespace ZeroEngine.HubDecoration
             string decorationId,
             string variantId,
             HubLocalPose localPose,
-            HubEntrySourceLayer sourceLayer)
+            HubEntrySourceLayer sourceLayer,
+            HubAssetRefKind assetRefKind = HubAssetRefKind.Catalog)
         {
             InstanceKey = (instanceKey ?? string.Empty).Trim();
             Kind = kind;
             TargetId = (targetId ?? string.Empty).Trim();
             ParentInstanceKey = (parentInstanceKey ?? string.Empty).Trim();
+            AssetRefKind = assetRefKind;
             DecorationId = (decorationId ?? string.Empty).Trim();
             VariantId = (variantId ?? string.Empty).Trim();
             LocalPose = localPose;
@@ -40,30 +43,39 @@ namespace ZeroEngine.HubDecoration
         }
 
         public ResolvedDecorationEntry ToResolvedEntry() =>
-            new ResolvedDecorationEntry(InstanceKey, SourceLayer, Kind, TargetId, ParentInstanceKey, DecorationId, VariantId, LocalPose);
+            new ResolvedDecorationEntry(InstanceKey, SourceLayer, Kind, TargetId, ParentInstanceKey, DecorationId, VariantId, LocalPose, AssetRefKind);
     }
 
     public sealed class HubRoomSnapshot
     {
         public string RoomBindingId { get; }
         public string BaseThemeId { get; }
+        public HubFestivalOverlayMode OverlayMode { get; }
+        public IReadOnlyList<string> SuppressedLegacyLayerIds { get; }
         public IReadOnlyList<HubSnapshotEntry> Entries { get; }
 
-        public HubRoomSnapshot(string roomBindingId, string baseThemeId, IReadOnlyList<HubSnapshotEntry> entries)
+        public HubRoomSnapshot(
+            string roomBindingId,
+            string baseThemeId,
+            IReadOnlyList<HubSnapshotEntry> entries,
+            HubFestivalOverlayMode overlayMode = HubFestivalOverlayMode.BlendWithPolicy,
+            IReadOnlyList<string> suppressedLegacyLayerIds = null)
         {
             RoomBindingId = (roomBindingId ?? string.Empty).Trim();
             BaseThemeId = (baseThemeId ?? string.Empty).Trim();
+            OverlayMode = overlayMode;
+            SuppressedLegacyLayerIds = suppressedLegacyLayerIds ?? Array.Empty<string>();
             Entries = entries ?? Array.Empty<HubSnapshotEntry>();
         }
     }
 
     /// <summary>
     /// Immutable, transport-agnostic, pure-C# read-only presentation snapshot describing a host's
-    /// active base festival state and resolved room decorations across all hub rooms.
+    /// active base festival state, overlay mode, suppressed legacy layers, and resolved room decorations.
     /// </summary>
     public sealed class HubPresentationSnapshot
     {
-        public const ushort CurrentSchemaVersion = 1;
+        public const ushort CurrentSchemaVersion = 2;
 
         public ushort SchemaVersion { get; }
         public uint Revision { get; }
@@ -126,9 +138,15 @@ namespace ZeroEngine.HubDecoration
                             e.DecorationId,
                             e.VariantId,
                             e.LocalPose,
-                            e.SourceLayer));
+                            e.SourceLayer,
+                            e.AssetRefKind));
                     }
-                    rooms.Add(new HubRoomSnapshot(comp.RoomBindingId, comp.EffectiveBaseThemeId, entries));
+                    rooms.Add(new HubRoomSnapshot(
+                        comp.RoomBindingId,
+                        comp.EffectiveBaseThemeId,
+                        entries,
+                        comp.OverlayMode,
+                        comp.SuppressedLegacyLayerIds));
                 }
             }
 
@@ -175,9 +193,10 @@ namespace ZeroEngine.HubDecoration
                 room.BaseThemeId,
                 ActiveFestivalId,
                 IsFestivalPeakDay,
-                string.IsNullOrEmpty(ActiveFestivalId) ? HubFestivalOverlayMode.Off : HubFestivalOverlayMode.BlendWithPolicy,
+                room.OverlayMode,
                 resolved,
-                Array.Empty<SuspendedPersonalEntry>());
+                Array.Empty<SuspendedPersonalEntry>(),
+                room.SuppressedLegacyLayerIds);
         }
 
         private ulong ComputeContentHash()
@@ -193,6 +212,10 @@ namespace ZeroEngine.HubDecoration
                 var room = Rooms[r];
                 h = HubHashUtility.CombineString(h, room.RoomBindingId);
                 h = HubHashUtility.CombineString(h, room.BaseThemeId);
+                h = HubHashUtility.CombineByte(h, (byte)room.OverlayMode);
+                h = HubHashUtility.CombineInt32(h, room.SuppressedLegacyLayerIds.Count);
+                for (int s = 0; s < room.SuppressedLegacyLayerIds.Count; s++)
+                    h = HubHashUtility.CombineString(h, room.SuppressedLegacyLayerIds[s]);
                 h = HubHashUtility.CombineInt32(h, room.Entries.Count);
                 for (int e = 0; e < room.Entries.Count; e++)
                 {
@@ -201,6 +224,7 @@ namespace ZeroEngine.HubDecoration
                     h = HubHashUtility.CombineByte(h, (byte)item.Kind);
                     h = HubHashUtility.CombineString(h, item.TargetId);
                     h = HubHashUtility.CombineString(h, item.ParentInstanceKey);
+                    h = HubHashUtility.CombineByte(h, (byte)item.AssetRefKind);
                     h = HubHashUtility.CombineString(h, item.DecorationId);
                     h = HubHashUtility.CombineString(h, item.VariantId);
                     h = HubHashUtility.CombinePose(h, item.LocalPose);
@@ -221,6 +245,7 @@ namespace ZeroEngine.HubDecoration
         public const int MaxPayloadBytes = 32 * 1024;
         public const int MaxRooms = 16;
         public const int MaxEntriesPerRoom = 128;
+        public const int MaxSuppressedLayersPerRoom = 32;
         public const int MaxStringUtf8Bytes = 128;
 
         private static readonly byte[] MagicSnapshot = { (byte)'Z', (byte)'H', (byte)'D', (byte)'S' };
@@ -252,6 +277,12 @@ namespace ZeroEngine.HubDecoration
 
                     WriteBoundedString(w, room.RoomBindingId);
                     WriteBoundedString(w, room.BaseThemeId);
+                    w.Write((byte)room.OverlayMode);
+                    if (room.SuppressedLegacyLayerIds.Count > MaxSuppressedLayersPerRoom)
+                        throw new InvalidOperationException($"Room '{room.RoomBindingId}' exceeds MaxSuppressedLayersPerRoom ({MaxSuppressedLayersPerRoom}).");
+                    w.Write((ushort)room.SuppressedLegacyLayerIds.Count);
+                    for (int s = 0; s < room.SuppressedLegacyLayerIds.Count; s++)
+                        WriteBoundedString(w, room.SuppressedLegacyLayerIds[s]);
                     w.Write((ushort)room.Entries.Count);
 
                     for (int i = 0; i < room.Entries.Count; i++)
@@ -264,6 +295,7 @@ namespace ZeroEngine.HubDecoration
                         w.Write((byte)e.Kind);
                         WriteBoundedString(w, e.TargetId);
                         WriteBoundedString(w, e.ParentInstanceKey);
+                        w.Write((byte)e.AssetRefKind);
                         WriteBoundedString(w, e.DecorationId);
                         WriteBoundedString(w, e.VariantId);
                         WritePose(w, e.LocalPose);
@@ -341,6 +373,27 @@ namespace ZeroEngine.HubDecoration
                         return false;
                     }
 
+                    byte overlayByte = r.ReadByte();
+                    if (overlayByte > (byte)HubFestivalOverlayMode.Off)
+                    {
+                        error = $"Invalid HubFestivalOverlayMode {overlayByte}.";
+                        return false;
+                    }
+                    ushort suppressedCount = r.ReadUInt16();
+                    if (suppressedCount > MaxSuppressedLayersPerRoom)
+                    {
+                        error = $"Suppressed layer count {suppressedCount} exceeds limit {MaxSuppressedLayersPerRoom}.";
+                        return false;
+                    }
+                    var suppressedLayers = new List<string>(suppressedCount);
+                    for (int si = 0; si < suppressedCount; si++)
+                    {
+                        if (!TryReadBoundedString(r, out string layerId, out error))
+                            return false;
+                        if (!string.IsNullOrEmpty(layerId))
+                            suppressedLayers.Add(layerId);
+                    }
+
                     ushort entryCount = r.ReadUInt16();
                     if (entryCount > MaxEntriesPerRoom)
                     {
@@ -359,8 +412,17 @@ namespace ZeroEngine.HubDecoration
                             return false;
                         }
                         if (!TryReadBoundedString(r, out string targetId, out error) ||
-                            !TryReadBoundedString(r, out string parentKey, out error) ||
-                            !TryReadBoundedString(r, out string decoId, out error) ||
+                            !TryReadBoundedString(r, out string parentKey, out error))
+                            return false;
+
+                        byte assetRefByte = r.ReadByte();
+                        if (assetRefByte > (byte)HubAssetRefKind.FestivalPrefab)
+                        {
+                            error = $"Invalid HubAssetRefKind {assetRefByte}.";
+                            return false;
+                        }
+
+                        if (!TryReadBoundedString(r, out string decoId, out error) ||
                             !TryReadBoundedString(r, out string variantId, out error))
                             return false;
 
@@ -382,10 +444,11 @@ namespace ZeroEngine.HubDecoration
                             decoId,
                             variantId,
                             pose,
-                            (HubEntrySourceLayer)sourceByte));
+                            (HubEntrySourceLayer)sourceByte,
+                            (HubAssetRefKind)assetRefByte));
                     }
 
-                    rooms.Add(new HubRoomSnapshot(roomBindingId, baseThemeId, entries));
+                    rooms.Add(new HubRoomSnapshot(roomBindingId, baseThemeId, entries, (HubFestivalOverlayMode)overlayByte, suppressedLayers));
                 }
 
                 ulong wireHash = r.ReadUInt64();

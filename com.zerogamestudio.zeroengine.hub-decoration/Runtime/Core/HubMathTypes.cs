@@ -186,27 +186,80 @@ namespace ZeroEngine.HubDecoration
 
         /// <summary>
         /// Computes a conservative axis-aligned footprint box for a decoration placed at <paramref name="pose"/>.
-        /// Footprints are anchored at local bottom-center (Y spans [pos.Y, pos.Y + height], X/Z centered on pos).
+        /// Uses exact Unity Z-X-Y 3D rotation matrix <c>h' = abs(R) * (abs(scale) ⊙ h)</c> around the bottom-center
+        /// pivot so FloorXZ, WallXY, WallZY, and Volume3D rotations are all geometrically exact.
         /// </summary>
-        public static HubBounds3 ComputeFootprint(HubLocalPose pose, HubVec3 baseFootprintSize, float clearanceMargin = 0f)
+        public static HubBounds3 ComputeFootprint(HubLocalPose pose, HubVec3 baseFootprintSize, float clearanceMargin = 0f) =>
+            ComputeFootprint(pose, baseFootprintSize, HubZoneOrientation.FloorXZ, clearanceMargin);
+
+        public static HubBounds3 ComputeFootprint(
+            HubLocalPose pose,
+            HubVec3 baseFootprintSize,
+            HubZoneOrientation orientation,
+            float clearanceMargin = 0f)
         {
-            float sx = Math.Max(0.01f, Math.Abs(baseFootprintSize.X * pose.Scale.X));
-            float sy = Math.Max(0.01f, Math.Abs(baseFootprintSize.Y * pose.Scale.Y));
-            float sz = Math.Max(0.01f, Math.Abs(baseFootprintSize.Z * pose.Scale.Z));
+            float hx = Math.Max(0.005f, Math.Abs(baseFootprintSize.X * pose.Scale.X) * 0.5f);
+            float hy = Math.Max(0.005f, Math.Abs(baseFootprintSize.Y * pose.Scale.Y) * 0.5f);
+            float hz = Math.Max(0.005f, Math.Abs(baseFootprintSize.Z * pose.Scale.Z) * 0.5f);
 
-            // Project yaw rotation conservatively onto XZ.
-            double yawRad = pose.EulerAngles.Y * (Math.PI / 180.0);
-            float c = (float)Math.Abs(Math.Cos(yawRad));
-            float s = (float)Math.Abs(Math.Sin(yawRad));
-            float rotX = sx * c + sz * s;
-            float rotZ = sx * s + sz * c;
+            const double degToRad = Math.PI / 180.0;
+            double rx = pose.EulerAngles.X * degToRad;
+            double ry = pose.EulerAngles.Y * degToRad;
+            double rz = pose.EulerAngles.Z * degToRad;
 
+            float cx = (float)Math.Cos(rx), sx = (float)Math.Sin(rx);
+            float cy = (float)Math.Cos(ry), sy = (float)Math.Sin(ry);
+            float cz = (float)Math.Cos(rz), sz = (float)Math.Sin(rz);
+
+            // Unity Quaternion.Euler(x, y, z) applies R = Ry * Rx * Rz.
+            float r00 = cy * cz + sy * sx * sz;
+            float r01 = -cy * sz + sy * sx * cz;
+            float r02 = sy * cx;
+
+            float r10 = cx * sz;
+            float r11 = cx * cz;
+            float r12 = -sx;
+
+            float r20 = -sy * cz + cy * sx * sz;
+            float r21 = sy * sz + cy * sx * cz;
+            float r22 = cy * cx;
+
+            // Transform bottom-center pivot's local center (0, hy, 0) by R.
+            float centerX = pose.Position.X + r01 * hy;
+            float centerY = pose.Position.Y + r11 * hy;
+            float centerZ = pose.Position.Z + r21 * hy;
+
+            // Rotated AABB half-extents: h' = abs(R) * h.
+            float extX = Math.Abs(r00) * hx + Math.Abs(r01) * hy + Math.Abs(r02) * hz;
+            float extY = Math.Abs(r10) * hx + Math.Abs(r11) * hy + Math.Abs(r12) * hz;
+            float extZ = Math.Abs(r20) * hx + Math.Abs(r21) * hy + Math.Abs(r22) * hz;
+
+            // Apply clearance only along the active placement plane axes (do not bloat wall thickness).
             float pad = Math.Max(0f, clearanceMargin);
-            float halfX = rotX * 0.5f + pad;
-            float halfZ = rotZ * 0.5f + pad;
+            switch (orientation)
+            {
+                case HubZoneOrientation.FloorXZ:
+                    extX += pad;
+                    extZ += pad;
+                    break;
+                case HubZoneOrientation.WallXY:
+                    extX += pad;
+                    extY += pad;
+                    break;
+                case HubZoneOrientation.WallZY:
+                    extZ += pad;
+                    extY += pad;
+                    break;
+                case HubZoneOrientation.Volume3D:
+                default:
+                    extX += pad;
+                    extY += pad;
+                    extZ += pad;
+                    break;
+            }
 
-            var min = new HubVec3(pose.Position.X - halfX, pose.Position.Y, pose.Position.Z - halfZ);
-            var max = new HubVec3(pose.Position.X + halfX, pose.Position.Y + sy, pose.Position.Z + halfZ);
+            var min = new HubVec3(centerX - extX, centerY - extY, centerZ - extZ);
+            var max = new HubVec3(centerX + extX, centerY + extY, centerZ + extZ);
             return new HubBounds3(min, max);
         }
 

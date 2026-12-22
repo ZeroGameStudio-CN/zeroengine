@@ -51,11 +51,14 @@ namespace ZeroEngine.HubDecoration.Unity
         private sealed class MountedRecord
         {
             public ResolvedDecorationEntry Entry;
+            public GameObject PoseRoot;
             public IHubDecorationHandle Handle;
             public CancellationTokenSource LoadCts;
             public int MountGeneration;
             public Transform AnchorParent;
             public Vector3 BaseLocalOffset;
+            public Vector3 SurfaceLocalOffset;
+            public HubZoneOrientation Orientation;
         }
 
         private static int _nextSessionToken = 1;
@@ -64,6 +67,7 @@ namespace ZeroEngine.HubDecoration.Unity
         private readonly IHubRoomBinding _roomBinding;
         private readonly HubDecorationCatalogAsset _catalog;
         private readonly IHubDecorationAssetLoader _assetLoader;
+        private readonly IHubFestivalEntryAssetResolver _festivalAssetResolver;
         private readonly bool _markDontSavePreview;
         private readonly List<IHubPresentationContributor> _contributors = new List<IHubPresentationContributor>();
         private readonly Dictionary<string, MountedRecord> _mountedByKey = new Dictionary<string, MountedRecord>(StringComparer.OrdinalIgnoreCase);
@@ -74,6 +78,8 @@ namespace ZeroEngine.HubDecoration.Unity
         private ResolvedHubComposition _currentComposition;
         private HubAuthorityMode _currentAuthorityMode;
         private bool _disposed;
+
+        public event Action<ResolvedDecorationEntry, string> OnEntryMountFailed;
 
         public int SessionToken => _sessionToken;
         public IHubRoomBinding RoomBinding => _roomBinding;
@@ -93,12 +99,14 @@ namespace ZeroEngine.HubDecoration.Unity
             HubDecorationCatalogAsset catalog,
             IHubDecorationAssetLoader assetLoader = null,
             IEnumerable<IHubPresentationContributor> contributors = null,
-            bool markDontSavePreview = false)
+            bool markDontSavePreview = false,
+            IHubFestivalEntryAssetResolver festivalAssetResolver = null)
         {
             _sessionToken = _nextSessionToken++;
             _roomBinding = roomBinding ?? throw new ArgumentNullException(nameof(roomBinding));
             _catalog = catalog;
             _assetLoader = assetLoader ?? DefaultPrefabHubDecorationAssetLoader.Instance;
+            _festivalAssetResolver = festivalAssetResolver ?? HubDecorationRuntime.FestivalAssetResolver;
             _markDontSavePreview = markDontSavePreview;
             if (contributors != null)
             {
@@ -172,31 +180,43 @@ namespace ZeroEngine.HubDecoration.Unity
                     if (existing.Entry.VisualFingerprint != entry.VisualFingerprint)
                     {
                         existing.Entry = entry;
-                        if (existing.Handle != null && existing.Handle.Instance != null)
+                        if (existing.PoseRoot != null)
                         {
-                            ApplyEntryVisuals(existing.Handle.Instance, entry, existing.BaseLocalOffset);
+                            ApplyEntryPoseAndVariant(existing.PoseRoot, existing.Handle?.Instance, entry, existing.BaseLocalOffset, existing.Orientation);
                             InPlaceUpdateCount++;
                         }
                     }
                     continue;
                 }
 
-                if (_catalog == null || !_catalog.TryGetDefinition(entry.DecorationId, out HubDecorationDefinitionAsset def) || def == null)
+                if (!TryResolveEntryAsset(entry, out string assetKey, out GameObject directPrefab, out Vector3 surfaceOffset, out string resolveErr))
                 {
                     if (_skippedUnknownIds.Add(entry.DecorationId))
-                        Debug.LogWarning($"[HubDecorationSession] Unknown decorationId '{entry.DecorationId}' skipped cleanly (room={composition.RoomBindingId}).");
+                        Debug.LogWarning($"[HubDecorationSession] {resolveErr} (room={composition.RoomBindingId}, key={entry.InstanceKey}).");
+                    OnEntryMountFailed?.Invoke(entry, resolveErr);
                     continue;
                 }
 
                 if (!TryResolveMountParent(entry, out Transform parentTf, out Vector3 baseOffset))
                     continue;
 
+                // Dedicated pose pivot preserves prefab authoring scale/hierarchy when FlipX or uniform scale is applied.
+                HubZoneOrientation orientation = ResolveEntryOrientation(entry);
+                var poseRoot = new GameObject($"[HubDecor:{entry.SourceLayer}] {entry.DecorationId}");
+                poseRoot.transform.SetParent(parentTf, false);
+                HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
+                if (_markDontSavePreview)
+                    poseRoot.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable;
+
                 var record = new MountedRecord
                 {
                     Entry = entry,
+                    PoseRoot = poseRoot,
                     MountGeneration = 1,
                     AnchorParent = parentTf,
                     BaseLocalOffset = baseOffset,
+                    SurfaceLocalOffset = surfaceOffset,
+                    Orientation = orientation,
                     LoadCts = new CancellationTokenSource()
                 };
                 _mountedByKey[entry.InstanceKey] = record;
@@ -204,9 +224,9 @@ namespace ZeroEngine.HubDecoration.Unity
                 MountCallCount++;
 
                 Task<IHubDecorationHandle> mountTask = _assetLoader.MountAsync(
-                    def.AssetKey,
-                    def.DirectPrefab,
-                    parentTf,
+                    assetKey,
+                    directPrefab,
+                    poseRoot.transform,
                     record.LoadCts.Token);
 
                 if (mountTask.IsCompleted)
@@ -237,6 +257,13 @@ namespace ZeroEngine.HubDecoration.Unity
             catch (Exception ex)
             {
                 Debug.LogWarning($"[HubDecorationSession] Async mount failed for '{record.Entry.DecorationId}': {ex.Message}");
+                OnEntryMountFailed?.Invoke(record.Entry, ex.Message);
+                return;
+            }
+
+            if (handle == null || handle.Instance == null)
+            {
+                OnEntryMountFailed?.Invoke(record.Entry, $"MountAsync returned null for '{record.Entry.DecorationId}'.");
                 return;
             }
 
@@ -248,14 +275,18 @@ namespace ZeroEngine.HubDecoration.Unity
         private void FinalizeMountedHandle(string key, MountedRecord record, int generation, IHubDecorationHandle handle)
         {
             if (handle == null)
+            {
+                OnEntryMountFailed?.Invoke(record.Entry, $"Mount returned null handle for '{record.Entry.DecorationId}'.");
                 return;
+            }
 
             // Fence late completions after Dispose, removal, or replacement
             if (_disposed ||
                 generation != record.MountGeneration ||
                 !_mountedByKey.TryGetValue(key, out MountedRecord active) ||
                 !ReferenceEquals(active, record) ||
-                record.AnchorParent == null)
+                record.AnchorParent == null ||
+                record.PoseRoot == null)
             {
                 handle.Release();
                 return;
@@ -264,12 +295,55 @@ namespace ZeroEngine.HubDecoration.Unity
             record.Handle = handle;
             if (handle.Instance != null)
             {
-                handle.Instance.name = $"[HubDecor:{record.Entry.SourceLayer}] {record.Entry.DecorationId}";
-                ApplyEntryVisuals(handle.Instance, record.Entry, record.BaseLocalOffset);
+                // Preserve the prefab's own authored local transform under PoseRoot.
+                if (handle.Instance.transform.parent != record.PoseRoot.transform)
+                    handle.Instance.transform.SetParent(record.PoseRoot.transform, false);
+                ApplyEntryPoseAndVariant(record.PoseRoot, handle.Instance, record.Entry, record.BaseLocalOffset, record.Orientation);
                 if (_markDontSavePreview)
-                    SetHideFlagsRecursive(handle.Instance, HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable);
+                    SetHideFlagsRecursive(record.PoseRoot, HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable);
                 _liveInstancesView[key] = handle.Instance;
             }
+        }
+
+        private bool TryResolveEntryAsset(
+            ResolvedDecorationEntry entry,
+            out string assetKey,
+            out GameObject directPrefab,
+            out Vector3 surfaceLocalOffset,
+            out string error)
+        {
+            assetKey = null;
+            directPrefab = null;
+            surfaceLocalOffset = Vector3.zero;
+            error = null;
+
+            if (entry.AssetRefKind == HubAssetRefKind.FestivalPrefab)
+            {
+                IHubFestivalEntryAssetResolver resolver = _festivalAssetResolver ?? HubDecorationRuntime.FestivalAssetResolver;
+                if (resolver != null &&
+                    resolver.TryResolveFestivalAsset(entry.DecorationId, out HubFestivalResolvedAsset resolved) &&
+                    resolved.IsValid)
+                {
+                    assetKey = resolved.AssetKey;
+                    directPrefab = resolved.DirectPrefab;
+                    surfaceLocalOffset = resolved.SurfaceLocalOffset;
+                    return true;
+                }
+
+                error = $"Unresolved FestivalPrefab asset '{entry.DecorationId}'";
+                return false;
+            }
+
+            if (_catalog != null && _catalog.TryGetDefinition(entry.DecorationId, out HubDecorationDefinitionAsset def) && def != null)
+            {
+                assetKey = def.AssetKey;
+                directPrefab = def.DirectPrefab;
+                surfaceLocalOffset = def.SurfaceLocalOffset;
+                return true;
+            }
+
+            error = $"Unknown catalog decorationId '{entry.DecorationId}'";
+            return false;
         }
 
         private bool TryResolveMountParent(ResolvedDecorationEntry entry, out Transform parentTf, out Vector3 baseOffset)
@@ -288,10 +362,8 @@ namespace ZeroEngine.HubDecoration.Unity
                         return true;
                     }
 
-                    parentTf = parentGo.transform;
-                    baseOffset = _catalog != null && _catalog.TryGetDefinition(parentRec.Entry.DecorationId, out var pDef)
-                        ? pDef.SurfaceLocalOffset
-                        : Vector3.zero;
+                    parentTf = parentRec.PoseRoot != null ? parentRec.PoseRoot.transform : parentGo.transform;
+                    baseOffset = parentRec.SurfaceLocalOffset;
                     return true;
                 }
 
@@ -303,10 +375,33 @@ namespace ZeroEngine.HubDecoration.Unity
             return _roomBinding.TryResolveTargetAnchor(entry.Kind, entry.TargetId, out parentTf, out baseOffset);
         }
 
-        private static void ApplyEntryVisuals(GameObject instance, ResolvedDecorationEntry entry, Vector3 baseOffset)
+        private HubRoomDescriptor _cachedDescriptor;
+
+        private HubZoneOrientation ResolveEntryOrientation(ResolvedDecorationEntry entry)
         {
-            HubUnityMathExtensions.ApplyLocalPose(instance.transform, entry.LocalPose, baseOffset);
-            if (!string.IsNullOrEmpty(entry.VariantId))
+            if (entry.Kind != HubPlacementKind.Zone || _roomBinding == null)
+                return HubZoneOrientation.FloorXZ;
+
+            _cachedDescriptor ??= _roomBinding.BuildRoomDescriptor();
+            if (_cachedDescriptor != null &&
+                _cachedDescriptor.TryGetZone(entry.TargetId, out HubZoneDescriptor zone) &&
+                zone != null)
+            {
+                return zone.Orientation;
+            }
+            return HubZoneOrientation.FloorXZ;
+        }
+
+        private static void ApplyEntryPoseAndVariant(
+            GameObject poseRoot,
+            GameObject instance,
+            ResolvedDecorationEntry entry,
+            Vector3 baseOffset,
+            HubZoneOrientation orientation)
+        {
+            if (poseRoot != null)
+                HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
+            if (instance != null && !string.IsNullOrEmpty(entry.VariantId))
             {
                 var receivers = instance.GetComponentsInChildren<IHubDecorationVariantReceiver>(true);
                 for (int i = 0; i < receivers.Length; i++)
@@ -347,6 +442,15 @@ namespace ZeroEngine.HubDecoration.Unity
                 record.Handle = null;
                 UnmountCallCount++;
             }
+
+            if (record.PoseRoot != null)
+            {
+                GameObject root = record.PoseRoot;
+                record.PoseRoot = null;
+                root.SetActive(false);
+                if (Application.isPlaying) UnityEngine.Object.Destroy(root);
+                else UnityEngine.Object.DestroyImmediate(root);
+            }
         }
 
         public void Dispose()
@@ -374,6 +478,7 @@ namespace ZeroEngine.HubDecoration.Unity
         private static bool IsStructurallySame(ResolvedDecorationEntry a, ResolvedDecorationEntry b) =>
             a.Kind == b.Kind &&
             a.SourceLayer == b.SourceLayer &&
+            a.AssetRefKind == b.AssetRefKind &&
             string.Equals(a.DecorationId, b.DecorationId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(a.TargetId, b.TargetId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(a.ParentInstanceKey, b.ParentInstanceKey, StringComparison.OrdinalIgnoreCase);

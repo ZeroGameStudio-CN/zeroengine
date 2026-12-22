@@ -17,10 +17,17 @@ namespace ZeroEngine.HubDecoration
         public string EntryId { get; }
         public HubPlacementKind Kind { get; }
         public string TargetId { get; }
-        public string DecorationId { get; }
+        public HubAssetRef AssetRef { get; }
+        public HubAssetRefKind AssetRefKind => AssetRef.Kind;
+        public string DecorationId => AssetRef.AssetId;
         public string VariantId { get; }
         public HubLocalPose LocalPose { get; }
         public HubSlotFestivalPolicy? ExplicitPolicyOverride { get; }
+        /// <summary>
+        /// Optional legacy theme scene-dressing layer ID superseded by this unified HubDecoration entry
+        /// (ensuring single-owner mounting with zero double-spawning).
+        /// </summary>
+        public string SourceLegacyLayerId { get; }
 
         public HubFestivalDecorationEntry(
             string entryId,
@@ -29,20 +36,35 @@ namespace ZeroEngine.HubDecoration
             string decorationId,
             HubLocalPose localPose,
             string variantId = null,
-            HubSlotFestivalPolicy? explicitPolicyOverride = null)
+            HubSlotFestivalPolicy? explicitPolicyOverride = null,
+            string sourceLegacyLayerId = null)
+            : this(entryId, kind, targetId, HubAssetRef.Catalog(decorationId), localPose, variantId, explicitPolicyOverride, sourceLegacyLayerId)
+        {
+        }
+
+        public HubFestivalDecorationEntry(
+            string entryId,
+            HubPlacementKind kind,
+            string targetId,
+            HubAssetRef assetRef,
+            HubLocalPose localPose,
+            string variantId = null,
+            HubSlotFestivalPolicy? explicitPolicyOverride = null,
+            string sourceLegacyLayerId = null)
         {
             if (string.IsNullOrWhiteSpace(entryId))
-                throw new ArgumentException("EntryId is required.", nameof(entryId));
-            if (string.IsNullOrWhiteSpace(decorationId))
-                throw new ArgumentException("DecorationId is required.", nameof(decorationId));
+                throw new ArgumentException("EntryId is required and must be a stable unique identifier.", nameof(entryId));
+            if (!assetRef.IsValid)
+                throw new ArgumentException("A valid HubAssetRef (Catalog or FestivalPrefab) is required.", nameof(assetRef));
 
             EntryId = entryId.Trim();
             Kind = kind;
             TargetId = (targetId ?? string.Empty).Trim();
-            DecorationId = decorationId.Trim();
+            AssetRef = assetRef;
             VariantId = (variantId ?? string.Empty).Trim();
             LocalPose = localPose;
             ExplicitPolicyOverride = explicitPolicyOverride;
+            SourceLegacyLayerId = (sourceLegacyLayerId ?? string.Empty).Trim();
         }
     }
 
@@ -65,6 +87,7 @@ namespace ZeroEngine.HubDecoration
         public string ThemeId { get; }
         public IReadOnlyList<HubFestivalDecorationEntry> Entries { get; }
         public IReadOnlyList<HubFestivalExclusionVolume> ExclusionVolumes { get; }
+        public IReadOnlyList<string> SuppressedLegacyLayerIds { get; }
 
         public bool HasFestival => !string.IsNullOrEmpty(FestivalId);
 
@@ -73,13 +96,35 @@ namespace ZeroEngine.HubDecoration
             bool isPeakDay = false,
             string themeId = null,
             IReadOnlyList<HubFestivalDecorationEntry> entries = null,
-            IReadOnlyList<HubFestivalExclusionVolume> exclusionVolumes = null)
+            IReadOnlyList<HubFestivalExclusionVolume> exclusionVolumes = null,
+            IReadOnlyList<string> suppressedLegacyLayerIds = null)
         {
             FestivalId = (festivalId ?? string.Empty).Trim();
             IsPeakDay = isPeakDay;
             ThemeId = (themeId ?? string.Empty).Trim();
             Entries = entries ?? Array.Empty<HubFestivalDecorationEntry>();
             ExclusionVolumes = exclusionVolumes ?? Array.Empty<HubFestivalExclusionVolume>();
+
+            // Automatically derive complete legacy-layer ownership set from both explicit IDs and matched entries.
+            var merged = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (suppressedLegacyLayerIds != null)
+            {
+                for (int i = 0; i < suppressedLegacyLayerIds.Count; i++)
+                {
+                    string id = (suppressedLegacyLayerIds[i] ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                        merged.Add(id);
+                }
+            }
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                string id = Entries[i]?.SourceLegacyLayerId;
+                if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                    merged.Add(id);
+            }
+            merged.Sort(StringComparer.OrdinalIgnoreCase);
+            SuppressedLegacyLayerIds = merged;
         }
     }
 
@@ -93,7 +138,9 @@ namespace ZeroEngine.HubDecoration
         public HubPlacementKind Kind { get; }
         public string TargetId { get; }
         public string ParentInstanceKey { get; }
+        public HubAssetRefKind AssetRefKind { get; }
         public string DecorationId { get; }
+        public HubAssetRef AssetRef => new HubAssetRef(AssetRefKind, DecorationId);
         public string VariantId { get; }
         public HubLocalPose LocalPose { get; }
         public ulong VisualFingerprint { get; }
@@ -106,17 +153,19 @@ namespace ZeroEngine.HubDecoration
             string parentInstanceKey,
             string decorationId,
             string variantId,
-            HubLocalPose localPose)
+            HubLocalPose localPose,
+            HubAssetRefKind assetRefKind = HubAssetRefKind.Catalog)
         {
             InstanceKey = (instanceKey ?? string.Empty).Trim();
             SourceLayer = sourceLayer;
             Kind = kind;
             TargetId = (targetId ?? string.Empty).Trim();
             ParentInstanceKey = (parentInstanceKey ?? string.Empty).Trim();
+            AssetRefKind = assetRefKind;
             DecorationId = (decorationId ?? string.Empty).Trim();
             VariantId = (variantId ?? string.Empty).Trim();
             LocalPose = localPose;
-            VisualFingerprint = ComputeFingerprint(sourceLayer, kind, TargetId, ParentInstanceKey, DecorationId, VariantId, localPose);
+            VisualFingerprint = ComputeFingerprint(sourceLayer, kind, TargetId, ParentInstanceKey, assetRefKind, DecorationId, VariantId, localPose);
         }
 
         private static ulong ComputeFingerprint(
@@ -124,6 +173,7 @@ namespace ZeroEngine.HubDecoration
             HubPlacementKind kind,
             string targetId,
             string parentKey,
+            HubAssetRefKind assetRefKind,
             string decoId,
             string variantId,
             HubLocalPose pose)
@@ -131,6 +181,7 @@ namespace ZeroEngine.HubDecoration
             ulong h = HubHashUtility.FnvOffsetBasis;
             h = HubHashUtility.CombineByte(h, (byte)layer);
             h = HubHashUtility.CombineByte(h, (byte)kind);
+            h = HubHashUtility.CombineByte(h, (byte)assetRefKind);
             h = HubHashUtility.CombineString(h, targetId);
             h = HubHashUtility.CombineString(h, parentKey);
             h = HubHashUtility.CombineString(h, decoId);
@@ -178,6 +229,12 @@ namespace ZeroEngine.HubDecoration
         public HubFestivalOverlayMode OverlayMode { get; }
         public IReadOnlyList<ResolvedDecorationEntry> Entries { get; }
         public IReadOnlyList<SuspendedPersonalEntry> SuspendedPersonalEntries { get; }
+        /// <summary>
+        /// Legacy theme scene-dressing layer IDs whose spatial ownership is claimed by HubDecoration for this room
+        /// (whether currently shown or intentionally hidden via PersonalOverridesFestival / AtmosphereOnly / Off).
+        /// Legacy theme sessions must skip these IDs so seasonal props never double-spawn or leak back.
+        /// </summary>
+        public IReadOnlyList<string> SuppressedLegacyLayerIds { get; }
         public ulong ContentHash { get; }
 
         public ResolvedHubComposition(
@@ -187,7 +244,8 @@ namespace ZeroEngine.HubDecoration
             bool isFestivalPeakDay,
             HubFestivalOverlayMode overlayMode,
             IReadOnlyList<ResolvedDecorationEntry> entries,
-            IReadOnlyList<SuspendedPersonalEntry> suspendedPersonalEntries)
+            IReadOnlyList<SuspendedPersonalEntry> suspendedPersonalEntries,
+            IReadOnlyList<string> suppressedLegacyLayerIds = null)
         {
             RoomBindingId = (roomBindingId ?? string.Empty).Trim();
             EffectiveBaseThemeId = (effectiveBaseThemeId ?? string.Empty).Trim();
@@ -196,6 +254,7 @@ namespace ZeroEngine.HubDecoration
             OverlayMode = overlayMode;
             Entries = entries ?? Array.Empty<ResolvedDecorationEntry>();
             SuspendedPersonalEntries = suspendedPersonalEntries ?? Array.Empty<SuspendedPersonalEntry>();
+            SuppressedLegacyLayerIds = suppressedLegacyLayerIds ?? Array.Empty<string>();
             ContentHash = ComputeHash();
         }
 
@@ -231,6 +290,9 @@ namespace ZeroEngine.HubDecoration
                 h = HubHashUtility.CombineUInt32(h, (uint)(Entries[i].VisualFingerprint & 0xFFFFFFFFUL));
                 h = HubHashUtility.CombineUInt32(h, (uint)(Entries[i].VisualFingerprint >> 32));
             }
+            h = HubHashUtility.CombineInt32(h, SuppressedLegacyLayerIds.Count);
+            for (int i = 0; i < SuppressedLegacyLayerIds.Count; i++)
+                h = HubHashUtility.CombineString(h, SuppressedLegacyLayerIds[i]);
             return h;
         }
     }
@@ -412,9 +474,10 @@ namespace ZeroEngine.HubDecoration
                     kind: fe.Kind,
                     targetId: fe.TargetId,
                     parentInstanceKey: string.Empty,
-                    decorationId: fe.DecorationId,
+                    decorationId: fe.AssetRef.AssetId,
                     variantId: fe.VariantId,
-                    localPose: fe.LocalPose));
+                    localPose: fe.LocalPose,
+                    assetRefKind: fe.AssetRefKind));
             }
 
             // Default slot fallback items for still-unoccupied slots
@@ -432,8 +495,15 @@ namespace ZeroEngine.HubDecoration
                     parentInstanceKey: string.Empty,
                     decorationId: slot.DefaultDecorationId,
                     variantId: slot.DefaultVariantId,
-                    localPose: HubLocalPose.Identity));
+                    localPose: HubLocalPose.Identity,
+                    assetRefKind: HubAssetRefKind.Catalog));
             }
+
+            // Ownership of matched legacy layers stays claimed across BlendWithPolicy / AtmosphereOnly / Off / PersonalOverridesFestival
+            // so the legacy theme session never re-spawns a seasonal prop that HubDecoration intentionally owns or hides.
+            IReadOnlyList<string> suppressedLegacy = festivalLayer != null && festivalLayer.HasFestival
+                ? festivalLayer.SuppressedLegacyLayerIds
+                : Array.Empty<string>();
 
             return new ResolvedHubComposition(
                 room.RoomBindingId,
@@ -442,7 +512,8 @@ namespace ZeroEngine.HubDecoration
                 effectivePeak,
                 overlayMode,
                 resolved,
-                suspendedList);
+                suspendedList,
+                suppressedLegacy);
         }
 
         private static bool IsOverlappingExclusionVolume(

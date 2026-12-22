@@ -9,8 +9,9 @@ namespace ZeroEngine.HubDecoration.Festival
 {
     /// <summary>
     /// Optional extension attachable to a <see cref="FestivalDefinitionAsset"/> so any ZeroEngine game
-    /// can declare seasonal slot/track/zone decorations and festival exclusion volumes that blend cleanly
-    /// with personal hub decorations via <see cref="HubLayerComposer"/>.
+    /// can declare seasonal slot/track/zone decorations (backed by EITHER a personal catalog <c>decorationId</c>
+    /// OR a festival-exclusive <c>directPrefab</c>), festival exclusion volumes, and legacy scene-dressing layer
+    /// handoff IDs (<c>sourceLegacyLayerId</c>) so seasonal props have a single spatial owner with zero double-spawning.
     /// </summary>
     [CreateAssetMenu(fileName = "FestivalHubDecorationLayer", menuName = "ZeroEngine/Hub Decoration/Festival Layer Extension")]
     public sealed class FestivalHubLayerExtension : ScriptableObject
@@ -18,11 +19,15 @@ namespace ZeroEngine.HubDecoration.Festival
         [Serializable]
         public struct FestivalDecorationRule
         {
+            [Tooltip("Required stable, unique identifier used for deterministic diffs and Host->Guest snapshot resolution.")]
             public string entryId;
             public string requiredRoomTag;
             public HubPlacementKind kind;
             public string targetId;
+            [Tooltip("Catalog decorationId (mutually exclusive with directPrefab).")]
             public string decorationId;
+            [Tooltip("Festival-exclusive prefab (mutually exclusive with decorationId; resolved via festival:<festivalId>:<entryId>).")]
+            public GameObject directPrefab;
             public string variantId;
             public Vector3 localPosition;
             public Vector3 localEulerAngles;
@@ -30,6 +35,8 @@ namespace ZeroEngine.HubDecoration.Festival
             public bool flipX;
             public bool overrideSlotPolicy;
             public HubSlotFestivalPolicy explicitPolicy;
+            [Tooltip("Optional legacy theme scene-dressing layer ID superseded by this rule (automatically suppressed in legacy theme sessions).")]
+            public string sourceLegacyLayerId;
         }
 
         [Serializable]
@@ -52,25 +59,57 @@ namespace ZeroEngine.HubDecoration.Festival
         public HubFestivalLayerInput BuildLayerInput(string festivalId, bool isPeakDay, IHubRoomBinding roomBinding)
         {
             var entries = new List<HubFestivalDecorationEntry>();
+            var suppressedLegacy = new List<string>();
+            var seenEntryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             if (decorationRules != null)
             {
                 for (int i = 0; i < decorationRules.Length; i++)
                 {
                     var rule = decorationRules[i];
-                    if (string.IsNullOrWhiteSpace(rule.decorationId)) continue;
                     if (!MatchesRoom(roomBinding, rule.requiredRoomTag)) continue;
 
-                    string id = string.IsNullOrWhiteSpace(rule.entryId) ? $"entry_{i}" : rule.entryId.Trim();
+                    // Network-visible rules require an explicit stable entryId (never array-index fabricated IDs).
+                    if (string.IsNullOrWhiteSpace(rule.entryId))
+                    {
+                        Debug.LogWarning($"[FestivalHubLayerExtension] Skipping rule #{i} on '{name}' because entryId is empty.");
+                        continue;
+                    }
+
+                    string id = rule.entryId.Trim();
+                    if (!seenEntryIds.Add(id))
+                    {
+                        Debug.LogWarning($"[FestivalHubLayerExtension] Duplicate entryId '{id}' on '{name}' skipped.");
+                        continue;
+                    }
+
+                    bool hasCatalogId = !string.IsNullOrWhiteSpace(rule.decorationId);
+                    bool hasDirectPrefab = rule.directPrefab != null;
+                    if (hasCatalogId == hasDirectPrefab)
+                    {
+                        Debug.LogWarning($"[FestivalHubLayerExtension] Rule '{id}' on '{name}' must specify EITHER decorationId OR directPrefab (not both/neither).");
+                        continue;
+                    }
+
+                    HubAssetRef assetRef = hasDirectPrefab
+                        ? HubAssetRef.FestivalPrefab(festivalId, id)
+                        : HubAssetRef.Catalog(rule.decorationId);
+
                     Vector3 scale = rule.localScale.sqrMagnitude > 1e-5f ? rule.localScale : Vector3.one;
                     var pose = new HubLocalPose(rule.localPosition.ToHub(), rule.localEulerAngles.ToHub(), scale.ToHub(), rule.flipX);
+
                     entries.Add(new HubFestivalDecorationEntry(
                         id,
                         rule.kind,
                         rule.targetId,
-                        rule.decorationId,
+                        assetRef,
                         pose,
                         rule.variantId,
-                        rule.overrideSlotPolicy ? rule.explicitPolicy : (HubSlotFestivalPolicy?)null));
+                        rule.overrideSlotPolicy ? rule.explicitPolicy : (HubSlotFestivalPolicy?)null,
+                        rule.sourceLegacyLayerId));
+
+                    if (!string.IsNullOrWhiteSpace(rule.sourceLegacyLayerId))
+                        suppressedLegacy.Add(rule.sourceLegacyLayerId.Trim());
                 }
             }
 
@@ -87,7 +126,28 @@ namespace ZeroEngine.HubDecoration.Festival
                 }
             }
 
-            return new HubFestivalLayerInput(festivalId, isPeakDay, ThemeId, entries, exclusions);
+            return new HubFestivalLayerInput(festivalId, isPeakDay, ThemeId, entries, exclusions, suppressedLegacy);
+        }
+
+        public bool TryResolveDirectPrefab(string entryId, out GameObject prefab)
+        {
+            prefab = null;
+            if (string.IsNullOrWhiteSpace(entryId) || decorationRules == null)
+                return false;
+
+            string trimmed = entryId.Trim();
+            for (int i = 0; i < decorationRules.Length; i++)
+            {
+                var rule = decorationRules[i];
+                if (rule.directPrefab != null &&
+                    !string.IsNullOrWhiteSpace(rule.entryId) &&
+                    string.Equals(rule.entryId.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    prefab = rule.directPrefab;
+                    return true;
+                }
+            }
+            return false;
         }
 
         public void ConfigureForScript(
@@ -114,6 +174,82 @@ namespace ZeroEngine.HubDecoration.Festival
                     return true;
             }
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Resolves <see cref="HubAssetRefKind.FestivalPrefab"/> keys (<c>festival:&lt;festivalId&gt;:&lt;entryId&gt;</c>)
+    /// from authored <see cref="FestivalCatalogAsset"/> extensions and optional programmatic runtime entries
+    /// so both Host and Guest reconstruct seasonal prefabs deterministically without duplicating them into personal catalogs.
+    /// </summary>
+    public sealed class FestivalCatalogEntryAssetResolver : IHubFestivalEntryAssetResolver
+    {
+        private readonly Func<FestivalCatalogAsset> _catalogAccessor;
+        private readonly Dictionary<string, HubFestivalResolvedAsset> _runtimePrefabs =
+            new Dictionary<string, HubFestivalResolvedAsset>(StringComparer.OrdinalIgnoreCase);
+
+        public FestivalCatalogEntryAssetResolver(Func<FestivalCatalogAsset> catalogAccessor = null)
+        {
+            _catalogAccessor = catalogAccessor ?? (() => FestivalRuntime.IsInitialized ? FestivalRuntime.Catalog : null);
+        }
+
+        public void RegisterRuntimePrefab(string festivalId, string entryId, GameObject prefab, Vector3 surfaceLocalOffset = default)
+        {
+            var assetRef = HubAssetRef.FestivalPrefab(festivalId, entryId);
+            if (!assetRef.IsValid || prefab == null)
+                return;
+            _runtimePrefabs[assetRef.AssetId] = new HubFestivalResolvedAsset(prefab, null, surfaceLocalOffset);
+        }
+
+        public void ClearRuntimePrefabs() => _runtimePrefabs.Clear();
+
+        public bool TryResolveFestivalAsset(string festivalAssetKey, out HubFestivalResolvedAsset resolved)
+        {
+            resolved = default;
+            if (string.IsNullOrWhiteSpace(festivalAssetKey))
+                return false;
+
+            string key = festivalAssetKey.Trim();
+            if (_runtimePrefabs.TryGetValue(key, out resolved) && resolved.IsValid)
+                return true;
+
+            if (!TryParseFestivalAssetKey(key, out string festivalId, out string entryId))
+                return false;
+
+            FestivalCatalogAsset catalog = _catalogAccessor?.Invoke();
+            if (catalog != null &&
+                catalog.TryGetDefinition(festivalId, out FestivalDefinitionAsset def) &&
+                def != null &&
+                def.TryGetExtension<FestivalHubLayerExtension>(out var ext) &&
+                ext != null &&
+                ext.TryResolveDirectPrefab(entryId, out GameObject prefab) &&
+                prefab != null)
+            {
+                resolved = new HubFestivalResolvedAsset(prefab);
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool TryParseFestivalAssetKey(string key, out string festivalId, out string entryId)
+        {
+            festivalId = string.Empty;
+            entryId = string.Empty;
+            if (string.IsNullOrWhiteSpace(key))
+                return false;
+
+            const string prefix = "festival:";
+            if (!key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            int secondColon = key.IndexOf(':', prefix.Length);
+            if (secondColon <= prefix.Length || secondColon >= key.Length - 1)
+                return false;
+
+            festivalId = key.Substring(prefix.Length, secondColon - prefix.Length).Trim();
+            entryId = key.Substring(secondColon + 1).Trim();
+            return !string.IsNullOrEmpty(festivalId) && !string.IsNullOrEmpty(entryId);
         }
     }
 

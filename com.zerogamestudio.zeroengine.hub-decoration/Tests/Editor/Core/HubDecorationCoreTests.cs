@@ -350,5 +350,167 @@ namespace ZeroEngine.HubDecoration.Tests
             Assert.That(restored.EffectiveFestivalId, Is.EqualTo(string.Empty));
             Assert.That(restored.Entries[0].DecorationId, Is.EqualTo("blood_banner"));
         }
+
+        [Test]
+        public void SpatialMathAndValidator_Handles3DRotatedAABB_WallXYRollZ_AndOrientationClearance()
+        {
+            var pitched = HubBounds3.ComputeFootprint(
+                new HubLocalPose(HubVec3.Zero, new HubVec3(90f, 0f, 0f), HubVec3.One),
+                new HubVec3(2f, 1f, 4f),
+                clearanceMargin: 0f,
+                orientation: HubZoneOrientation.Volume3D);
+            Assert.That(pitched.Size.X, Is.EqualTo(2f).Within(0.02f));
+            Assert.That(pitched.Size.Y, Is.EqualTo(4f).Within(0.02f));
+            Assert.That(pitched.Size.Z, Is.EqualTo(1f).Within(0.02f));
+
+            var wall2d = HubBounds3.ComputeFootprint(
+                new HubLocalPose(new HubVec3(3f, 2f, 0f), new HubVec3(0f, 0f, 90f), HubVec3.One),
+                new HubVec3(2f, 1f, 0.2f),
+                clearanceMargin: 0.25f,
+                orientation: HubZoneOrientation.WallXY);
+            Assert.That(wall2d.Size.X, Is.EqualTo(1.5f).Within(0.02f));
+            Assert.That(wall2d.Size.Y, Is.EqualTo(2.5f).Within(0.02f));
+            Assert.That(wall2d.Size.Z, Is.EqualTo(0.2f).Within(0.02f), "WallXY clearance must not bloat Z depth.");
+
+            var wallRoom = new HubRoomDescriptor(
+                "room_2d",
+                zones: new[]
+                {
+                    new HubZoneDescriptor(
+                        "canvas_wall",
+                        new HubBounds3(new HubVec3(-10f, 0f, -1f), new HubVec3(10f, 10f, 1f)),
+                        HubZoneOrientation.WallXY,
+                        allowedTags: new[] { "poster" },
+                        gridCellSize: 0.5f,
+                        rotationMode: HubRotationMode.Step90RollZ,
+                        allowFlipX: true)
+                });
+            var posterCatalog = new HubDecorationCatalog(new[]
+            {
+                new DecorationSpec("poster_a", "海报", "wall", new[] { "poster" }, HubPlacementMask.Zone,
+                    footprintSize: new HubVec3(2f, 1f, 0.1f))
+            });
+
+            var session = new HubEditSession(new[] { wallRoom }, posterCatalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+            Assert.IsTrue(session.TryPlace("room_2d", HubPlacementKind.Zone, "canvas_wall", "poster_a",
+                new HubLocalPose(new HubVec3(0f, 3f, 0f), new HubVec3(0f, 0f, 90f), HubVec3.One), out _).IsValid);
+            var badRoll = session.TryPlace("room_2d", HubPlacementKind.Zone, "canvas_wall", "poster_a",
+                new HubLocalPose(new HubVec3(4f, 3f, 0f), new HubVec3(0f, 0f, 45f), HubVec3.One), out _);
+            Assert.IsFalse(badRoll.IsValid);
+            Assert.That(badRoll.Reason, Is.EqualTo(PlacementFailureReason.RotationNotAllowed));
+        }
+
+        [Test]
+        public void FestivalPrefabAssetRef_AndSuppressedLegacyLayers_RoundTripAcrossV2SnapshotAndModes()
+        {
+            var (room, catalog) = CreateSampleSetup();
+            var personal = new HubRoomLayout("baseship_main");
+            personal.Placements.Add(new DecorationPlacement("p_hero", HubPlacementKind.Slot, "hero_center", "star_lantern", HubLocalPose.Identity));
+            personal.Placements.Add(new DecorationPlacement("p_trophy", HubPlacementKind.Slot, "trophy_pedestal", "boss_trophy", HubLocalPose.Identity));
+
+            var festInput = new HubFestivalLayerInput(
+                festivalId: "christmas",
+                isPeakDay: true,
+                themeId: "Theme_Christmas",
+                entries: new[]
+                {
+                    new HubFestivalDecorationEntry(
+                        "evergreen",
+                        HubPlacementKind.Slot,
+                        "hero_center",
+                        HubAssetRef.FestivalPrefab("christmas", "evergreen"),
+                        HubLocalPose.Identity,
+                        sourceLegacyLayerId: "evergreen"),
+                    new HubFestivalDecorationEntry(
+                        "trophy_garland",
+                        HubPlacementKind.Slot,
+                        "trophy_pedestal",
+                        HubAssetRef.FestivalPrefab("christmas", "trophy_garland"),
+                        HubLocalPose.Identity,
+                        sourceLegacyLayerId: "trophy_garland")
+                });
+
+            var blend = HubLayerComposer.Compose(room, personal, festInput, HubFestivalOverlayMode.BlendWithPolicy, catalog);
+            Assert.That(blend.SuppressedLegacyLayerIds, Does.Contain("evergreen"));
+            Assert.That(blend.SuppressedLegacyLayerIds, Does.Contain("trophy_garland"));
+            bool foundFestTree = false;
+            foreach (var e in blend.Entries)
+            {
+                if (e.AssetRefKind == HubAssetRefKind.FestivalPrefab && e.DecorationId == "festival:christmas:evergreen")
+                    foundFestTree = true;
+            }
+            Assert.IsTrue(foundFestTree);
+
+            var atmosOnly = HubLayerComposer.Compose(room, personal, festInput, HubFestivalOverlayMode.AtmosphereOnly, catalog);
+            Assert.That(atmosOnly.SuppressedLegacyLayerIds, Does.Contain("evergreen"));
+            Assert.That(atmosOnly.Entries.Count, Is.EqualTo(2));
+
+            var off = HubLayerComposer.Compose(room, personal, festInput, HubFestivalOverlayMode.Off, catalog);
+            Assert.That(off.SuppressedLegacyLayerIds, Does.Contain("evergreen"));
+            Assert.That(off.EffectiveFestivalId, Is.EqualTo(string.Empty));
+
+            var snap = HubPresentationSnapshot.FromCompositions(5, "host", "christmas", true, new[] { blend });
+            byte[] wire = HubPresentationSnapshotCodec.Encode(snap);
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryDecode(wire, out var decoded, out var err), err);
+            Assert.That(decoded.SchemaVersion, Is.EqualTo(HubPresentationSnapshot.CurrentSchemaVersion));
+
+            var guestAuthority = new HubPresentationAuthorityController();
+            Assert.That(guestAuthority.ApplyRemoteSnapshot(1, decoded), Is.EqualTo(HubSnapshotApplyOutcome.Applied));
+            var guestView = guestAuthority.ResolveRoomComposition(room, new HubRoomLayout("baseship_main"), null, HubFestivalOverlayMode.Off, catalog);
+            Assert.That(guestView.OverlayMode, Is.EqualTo(HubFestivalOverlayMode.BlendWithPolicy));
+            Assert.That(guestView.SuppressedLegacyLayerIds, Does.Contain("evergreen"));
+            bool guestSawFestTree = false;
+            bool guestSawTrophy = false;
+            foreach (var e in guestView.Entries)
+            {
+                if (e.AssetRefKind == HubAssetRefKind.FestivalPrefab && e.DecorationId == "festival:christmas:evergreen")
+                    guestSawFestTree = true;
+                if (e.AssetRefKind == HubAssetRefKind.Catalog && e.DecorationId == "boss_trophy")
+                    guestSawTrophy = true;
+            }
+            Assert.IsTrue(guestSawFestTree, "Guest must restore FestivalPrefab AssetRefKind from v2 snapshot.");
+            Assert.IsTrue(guestSawTrophy, "Guest must restore personal trophy from v2 snapshot.");
+        }
+
+        [Test]
+        public void EditorViewModel_DrivesFullFlow_AndEnforcesRemoteReadOnlyAtCommandLayer()
+        {
+            var (room, catalog) = CreateSampleSetup();
+            var authority = new HubPresentationAuthorityController();
+            var store = new InMemoryHubLayoutStore();
+            var session = new HubEditSession(new[] { room }, catalog, UnlockAllDecorationOwnershipProvider.Instance, store, new HubLayoutDocument(), authorityReader: () => authority.Mode);
+
+            bool closed = false;
+            bool quickRan = false;
+            var vm = new HubDecorationEditorViewModel(
+                room, session, catalog, UnlockAllDecorationOwnershipProvider.Instance,
+                onRequestClose: _ => closed = true,
+                quickActions: new[] { new HubEditorQuickAction("warm", "暖灯方案", () => quickRan = true) });
+
+            Assert.That(vm.State.IsReadOnly, Is.False);
+            Assert.That(vm.PlaceInSelectedSlot("star_lantern").IsValid, Is.True);
+            Assert.That(vm.FlipSelected().IsValid, Is.True);
+            Assert.That(vm.CycleVariantSelected().IsValid, Is.True);
+            Assert.That(vm.Undo(), Is.True);
+            Assert.That(vm.Redo(), Is.True);
+            Assert.That(vm.CycleFestivalOverlayMode().IsValid, Is.True);
+            Assert.That(vm.ExecuteQuickAction("warm"), Is.True);
+            Assert.IsTrue(quickRan);
+            Assert.That(vm.CommitAndClose(), Is.True);
+            Assert.IsTrue(closed);
+            Assert.That(store.SaveCount, Is.EqualTo(1));
+
+            authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", string.Empty, false, Array.Empty<HubRoomSnapshot>()));
+            vm.Refresh();
+            Assert.IsTrue(vm.State.IsReadOnly);
+            Assert.IsFalse(vm.State.CanCommit);
+            Assert.That(vm.PlaceInSelectedSlot("star_lantern").Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+            Assert.That(vm.FlipSelected().Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+            Assert.That(vm.RemoveSelected().Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+            Assert.IsFalse(vm.Undo());
+            Assert.IsFalse(vm.ExecuteQuickAction("warm"));
+            Assert.IsFalse(vm.CommitAndClose());
+            Assert.That(store.SaveCount, Is.EqualTo(1));
+        }
     }
 }

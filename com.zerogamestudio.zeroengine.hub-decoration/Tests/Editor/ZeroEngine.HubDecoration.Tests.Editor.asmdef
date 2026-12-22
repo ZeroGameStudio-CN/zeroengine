@@ -4,6 +4,7 @@
   "references": [
     "ZeroEngine.HubDecoration.Core",
     "ZeroEngine.HubDecoration.Unity",
+    "ZeroEngine.HubDecoration.UI",
     "ZeroEngine.HubDecoration.Editor",
     "ZeroEngine.HubDecoration.Festival",
     "ZeroEngine.HubDecoration.RenderUrp",
@@ -12,6 +13,8 @@
     "ZeroEngine.Festival.Unity",
     "ZeroEngine.Render.Urp",
     "ZeroEngine.Multiplayer.Replication",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],
@@ -43,6 +46,11 @@
       "name": "com.zerogamestudio.zeroengine.multiplayer",
       "expression": "0.10.0",
       "define": "ZE_HUBDECOR_HAS_MULTIPLAYER"
+    },
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "ZE_HUBDECOR_HAS_UGUI"
     }
   ],
   "noEngineReferences": false

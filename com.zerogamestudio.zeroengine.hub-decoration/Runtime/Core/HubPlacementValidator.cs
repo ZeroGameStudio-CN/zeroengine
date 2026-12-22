@@ -312,7 +312,7 @@ namespace ZeroEngine.HubDecoration
             if (!rotCheck.IsValid)
                 return rotCheck;
 
-            HubBounds3 candBox = HubBounds3.ComputeFootprint(candidate.LocalPose, spec.FootprintSize, spec.ClearanceMargin);
+            HubBounds3 candBox = HubBounds3.ComputeFootprint(candidate.LocalPose, spec.FootprintSize, zone.Orientation, spec.ClearanceMargin);
             if (!IsFootprintInsideZone(zone, candBox))
                 return PlacementValidationResult.Fail(PlacementFailureReason.OutOfBounds, $"Placement footprint escapes zone '{zone.ZoneId}'.");
 
@@ -328,7 +328,7 @@ namespace ZeroEngine.HubDecoration
 
                     HubVec3 otherSize = catalog.TryGet(p.DecorationId, out DecorationSpec otherSpec) ? otherSpec.FootprintSize : HubVec3.One;
                     float otherMargin = otherSpec != null ? otherSpec.ClearanceMargin : 0f;
-                    HubBounds3 otherBox = HubBounds3.ComputeFootprint(p.LocalPose, otherSize, otherMargin);
+                    HubBounds3 otherBox = HubBounds3.ComputeFootprint(p.LocalPose, otherSize, zone.Orientation, otherMargin);
                     if (candBox.Intersects(otherBox))
                         return PlacementValidationResult.Fail(PlacementFailureReason.FootprintCollision, $"Overlaps zone placement '{p.PlacementId}'.", p.PlacementId);
                 }
@@ -448,6 +448,16 @@ namespace ZeroEngine.HubDecoration
                 case HubRotationMode.FreeYaw:
                     if (Math.Abs(NormalizeAngle(euler.X)) > eps || Math.Abs(NormalizeAngle(euler.Z)) > eps)
                         return PlacementValidationResult.Fail(PlacementFailureReason.RotationNotAllowed, "Only yaw rotation is allowed.");
+                    return PlacementValidationResult.Valid;
+
+                case HubRotationMode.Step90RollZ:
+                    if (Math.Abs(NormalizeAngle(euler.X)) > eps || Math.Abs(NormalizeAngle(euler.Y)) > eps || !IsMultipleOf(euler.Z, 90f, eps))
+                        return PlacementValidationResult.Fail(PlacementFailureReason.RotationNotAllowed, "Only 90-degree Z-roll steps are allowed.");
+                    return PlacementValidationResult.Valid;
+
+                case HubRotationMode.FreeRollZ:
+                    if (Math.Abs(NormalizeAngle(euler.X)) > eps || Math.Abs(NormalizeAngle(euler.Y)) > eps)
+                        return PlacementValidationResult.Fail(PlacementFailureReason.RotationNotAllowed, "Only Z-roll rotation is allowed.");
                     return PlacementValidationResult.Valid;
 
                 case HubRotationMode.Free3D:

@@ -13,6 +13,7 @@ namespace ZeroEngine.HubDecoration.Unity
         private static HubDecorationCatalogAsset _catalogAsset;
         private static HubDecorationCatalog _catalog;
         private static IHubDecorationAssetLoader _assetLoader;
+        private static IHubFestivalEntryAssetResolver _festivalAssetResolver;
         private static IHubLayoutStore _layoutStore;
         private static IDecorationOwnershipProvider _ownership;
         private static HubLayoutDocument _localDocument;
@@ -21,6 +22,11 @@ namespace ZeroEngine.HubDecoration.Unity
         public static HubDecorationCatalogAsset CatalogAsset => _catalogAsset;
         public static HubDecorationCatalog Catalog => _catalog;
         public static IHubDecorationAssetLoader AssetLoader => _assetLoader ?? DefaultPrefabHubDecorationAssetLoader.Instance;
+        public static IHubFestivalEntryAssetResolver FestivalAssetResolver
+        {
+            get => _festivalAssetResolver;
+            set => _festivalAssetResolver = value;
+        }
         public static IHubLayoutStore LayoutStore => _layoutStore;
         public static IDecorationOwnershipProvider Ownership => _ownership ?? UnlockAllDecorationOwnershipProvider.Instance;
         public static HubLayoutDocument LocalDocument => _localDocument ??= new HubLayoutDocument();
@@ -35,6 +41,7 @@ namespace ZeroEngine.HubDecoration.Unity
             _catalogAsset = null;
             _catalog = null;
             _assetLoader = null;
+            _festivalAssetResolver = null;
             _layoutStore = null;
             _ownership = null;
             _localDocument = null;

@@ -76,6 +76,8 @@ namespace ZeroEngine.HubDecoration.RenderUrp
             for (int i = 0; i < composition.Entries.Count; i++)
             {
                 ResolvedDecorationEntry entry = composition.Entries[i];
+                if (entry.AssetRefKind != HubAssetRefKind.Catalog)
+                    continue;
                 if (!catalog.TryGetDefinition(entry.DecorationId, out HubDecorationDefinitionAsset def) || def == null)
                     continue;
                 if (!def.TryGetExtension<HubSurfaceInfluenceExtension>(out var ext) || ext == null)
