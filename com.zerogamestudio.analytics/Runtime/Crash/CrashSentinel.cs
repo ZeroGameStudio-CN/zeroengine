@@ -121,15 +121,31 @@ namespace ZGS.Analytics
         internal static void SetGameInstallDirForTests(string path) =>
             gameInstallDirOverrideForTests = path;
 
+        internal static bool ShouldAutoInitialize(
+            bool alreadyInitialized,
+            bool isEditor,
+            bool isAutomationIsolated,
+            bool autoInitialize,
+            bool serviceInitialized,
+            bool analyticsConfigured) =>
+            !alreadyInitialized &&
+            !isEditor &&
+            !isAutomationIsolated &&
+            autoInitialize &&
+            serviceInitialized &&
+            analyticsConfigured;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoInitialize()
         {
             CrashSentinelOptions options = ActiveOptions;
-            if (initialized ||
-                Application.isEditor ||
-                AnalyticsBootstrap.IsAutomationIsolated ||
-                !options.AutoInitialize ||
-                !AnalyticsService.IsInitialized)
+            if (!ShouldAutoInitialize(
+                    initialized,
+                    Application.isEditor,
+                    AnalyticsBootstrap.IsAutomationIsolated,
+                    options.AutoInitialize,
+                    AnalyticsService.IsInitialized,
+                    AnalyticsConfig.IsConfigured))
             {
                 return;
             }

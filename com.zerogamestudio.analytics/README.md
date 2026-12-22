@@ -2,7 +2,7 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.2.0
+**版本** 3.3.0
 **Unity**: 6000.6+
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
@@ -304,6 +304,10 @@ Streamlit Dashboard (可视化)
 
 ## 更新日志
 
+### v3.3.0
+- [构建与启动] 新增 `AnalyticsBuildPurpose`（`Off` / `AdvisoryOnly` / `Release`，默认 `Off`）、`AnalyticsBuildDelivery` 与 `ZGS.Analytics.Editor.AnalyticsBuildPurposeBuildProcessor`：每次 Player 构建自动写入 `StreamingAssets/zgs-analytics/build-purpose.txt`，仅在非 Development 的 `AdvisoryOnly` / `Release` 构建打包并校验独立凭据 `~/.config/zerogamestudio/<appId>/analytics-v2.key`；运行期由 `AnalyticsBootstrap.AutoInitialize()` 统一执行 fail-closed 门控（非 `Release` 不回退资产旧密钥），并暴露 `AnalyticsBootstrap.RuntimeBuildPurpose`、`AnalyticsBootstrap.IsEventDeliveryEnabled` 与通用隔离巡检入口 `AnalyticsBuildDelivery.CreateAdvisoryBatch`。
+- [CrashSentinel] `CrashSentinel.AutoInitialize()` 新增 `AnalyticsConfig.IsConfigured` 门控，事件上报未启用（`Off` / `AdvisoryOnly` / `Development` / 显式关闭）时自动跳过共享磁盘哨兵写入与历史崩溃收割，避免非正式包污染同机正式包诊断目录。
+
 ### v3.2.0
 - [启动] 新增 `AnalyticsBootstrap.ConfigureUploadDelivery(string uploadSecret, string canaryUploadSecret = null)`，支持在 `BeforeSceneLoad` 前以外置构建凭据覆写上传/金丝雀密钥而不修改 `ZGSAnalyticsConfig` 资产；显式传空或非法格式时拒绝回退至资产旧值。
 - [CrashSentinel] `CrashSentinel.Tick` 增加 1 Hz 被动上下文轮询节流，稳态帧零分配跳过重复采样，同时保留 `NotifyContextChanged`、瞬态阶段过期、心跳到期与时钟回拨时的即时刷新与心跳窗口钳制。
@@ -451,6 +455,14 @@ Each new observation uses a fresh envelope, even after returning to the same roo
 Retain the original envelope for transport retries. Keep existing durable checkpoint
 and settlement contracts in the game. When migrating a producer, replace the
 corresponding local emission in the same change to avoid double counting.
+
+## Build-purpose gating and packaged credentials (3.3.0)
+
+Every Player build receives an explicit single-build `AnalyticsBuildPurpose` (`Off`, `AdvisoryOnly`, `Release`), defaulting fail-closed to `Off`.
+
+- **Build-time**: Wrap `BuildPipeline.BuildPlayer` in `using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(purpose))` (or parse standard `-analyticsPurpose=Off|AdvisoryOnly|Release` CLI args via `AnalyticsBuildDelivery.ResolvePurposeFromArgs(args, isDevelopment)`). Manual Editor builds and undeclared CI builds default to `Off`, stamp `StreamingAssets/zgs-analytics/build-purpose.txt`, and never read or package `~/.config/zerogamestudio/<appId>/analytics-v2.key`. `Development` builds fail closed when `AdvisoryOnly` or `Release` is requested. `AdvisoryOnly` and `Release` require a valid dedicated printable-ASCII credential distinct from `zgsSecret` and `zgsUploadSecret`.
+- **Runtime**: `AnalyticsBootstrap.AutoInitialize()` reads the packaged purpose before provider startup unless the project explicitly called `ConfigureEventDelivery`. Only `Release` (in non-Editor, non-Debug builds) loads `<appId>/analytics-v2.key` and enables normal event delivery (`AnalyticsBootstrap.IsEventDeliveryEnabled`). `Off` and `AdvisoryOnly` opt out without falling back to `ZGSAnalyticsConfig.zgsSecret`, while preserving `FeedbackUploadQueue` if an upload credential is configured. `CrashSentinel.AutoInitialize()` also requires `AnalyticsConfig.IsConfigured`, preventing non-Release builds from writing or harvesting shared-disk sentinels.
+- **Advisory checks**: Isolated non-debug automation can call `AnalyticsBuildDelivery.CreateAdvisoryBatch(config, body, expectedOrigin)` on `AdvisoryOnly` or `Release` builds without enabling normal SDK queues.
 
 ## Cross-session Crash Sentinel
 
