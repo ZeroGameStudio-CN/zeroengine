@@ -44,6 +44,8 @@ namespace ZeroEngine.UI.Offscreen
 
         private static OffscreenMarkerOverlay host;
         private static Func<bool> globalSuppressedPredicate;
+        private static readonly List<Action<OffscreenMarkerOverlay, Camera>> sharedContributors = new(4);
+        private static readonly List<Action<OffscreenMarkerOverlay, Camera>> contributorInvocationScratch = new(4);
         private static OffscreenMarkerTheme defaultTheme = OffscreenMarkerTheme.CreatePreset(OffscreenMarkerPreset.SciFiTactical);
         private static readonly OffscreenLayoutContext DefaultLayoutContext = new();
         private static int defaultSortingOrder = DefaultSortingOrder;
@@ -240,6 +242,23 @@ namespace ZeroEngine.UI.Offscreen
         public static void SetSuppressedPredicate(Func<bool> predicate)
         {
             globalSuppressedPredicate = predicate;
+        }
+
+        /// <summary>
+        /// Registers an optional supplemental marker contributor (for example an off-screen multiplayer teammate bridge)
+        /// that runs automatically on the shared singleton overlay before each non-suppressed render pass.
+        /// Standalone overlays remain completely isolated from shared contributors.
+        /// </summary>
+        public static void RegisterSharedContributor(Action<OffscreenMarkerOverlay, Camera> contributor)
+        {
+            if (contributor == null || sharedContributors.Contains(contributor)) return;
+            sharedContributors.Add(contributor);
+        }
+
+        public static void UnregisterSharedContributor(Action<OffscreenMarkerOverlay, Camera> contributor)
+        {
+            if (contributor == null) return;
+            sharedContributors.Remove(contributor);
         }
 
         /// <summary>Configures shared host-level side-scroller projection independent of theme/preset switches.</summary>
@@ -547,6 +566,24 @@ namespace ZeroEngine.UI.Offscreen
             dt = Mathf.Min(dt, 0.25f);
             overlayClockSeconds += dt;
             PruneStaleTrackedStates();
+
+            if (isSharedSingleton && sharedContributors.Count > 0)
+            {
+                contributorInvocationScratch.Clear();
+                contributorInvocationScratch.AddRange(sharedContributors);
+                for (int i = 0; i < contributorInvocationScratch.Count; i++)
+                {
+                    try
+                    {
+                        contributorInvocationScratch[i]?.Invoke(this, targetCamera);
+                    }
+                    catch (Exception error)
+                    {
+                        Debug.LogException(error);
+                    }
+                }
+                contributorInvocationScratch.Clear();
+            }
 
             if (pendingRequests.Count == 0)
             {
@@ -977,6 +1014,8 @@ namespace ZeroEngine.UI.Offscreen
                 OffscreenMarkerKind.AlertUnparryable => 10000f,
                 OffscreenMarkerKind.AlertRanged => 8000f,
                 OffscreenMarkerKind.AlertParryable => 6000f,
+                OffscreenMarkerKind.TeammateDowned => 1500f,
+                OffscreenMarkerKind.Teammate => 40f,
                 OffscreenMarkerKind.Door => 10f,
                 OffscreenMarkerKind.Guidance => 10f,
                 _ => 1f,
@@ -1764,25 +1803,53 @@ namespace ZeroEngine.UI.Offscreen
             }
             else
             {
-                // Passive Guidance / Door / Idle Enemy
+                // Passive Guidance / Door / Idle Enemy / Teammate / TeammateDowned (keeps CenterIcon upright & distinct from enemy attack bezel arcs)
                 slot.EdgeGlowImage.enabled = false;
 
-                // Keep doors rock-steady in scale (whisper-subtle luminance breath only) so alerts command motion attention.
-                float alphaBreath = theme.ShowPassiveBreath
-                    ? Mathf.Lerp(0.93f, 1.0f, 0.5f + 0.5f * Mathf.Sin(overlayClockSeconds * 2.2f + req.TargetId * 0.37f))
-                    : 1f;
+                bool isDownedTeammate = req.Kind == OffscreenMarkerKind.TeammateDowned;
+                float alphaBreath;
+                float pulseScale = 1f;
+                Color arrowColor = accentColor;
+                if (isDownedTeammate)
+                {
+                    float pulseRate = Mathf.Lerp(4.2f, 7.2f, urgency);
+                    float pulse = 0.5f + 0.5f * Mathf.Sin(overlayClockSeconds * pulseRate + req.TargetId * 0.5f);
+                    alphaBreath = Mathf.Lerp(0.84f, 1.0f, pulse);
+                    pulseScale = Mathf.Lerp(1.0f, 1.14f, pulse * Mathf.Max(0.45f, urgency));
+                    arrowColor = Color.Lerp(accentColor, Color.white, 0.16f * pulse);
+                }
+                else
+                {
+                    // Keep doors rock-steady in scale (whisper-subtle luminance breath only) so alerts command motion attention.
+                    alphaBreath = theme.ShowPassiveBreath
+                        ? Mathf.Lerp(0.93f, 1.0f, 0.5f + 0.5f * Mathf.Sin(overlayClockSeconds * 2.2f + req.TargetId * 0.37f))
+                        : 1f;
+                }
 
                 slot.PointerGroup.alpha = Mathf.Clamp01(item.EffectiveAlpha * alphaBreath);
                 slot.PointerRoot.anchoredPosition = item.Position;
-                slot.PointerRoot.localScale = Vector3.one * baseScale;
+                slot.PointerRoot.localScale = Vector3.one * (baseScale * pulseScale);
 
-                Sprite guideSprite = theme.GuidanceArrowSpriteOverride;
+                Sprite guideSprite = req.Kind switch
+                {
+                    OffscreenMarkerKind.TeammateDowned => theme.TeammateDownedArrowSpriteOverride,
+                    OffscreenMarkerKind.Teammate => theme.TeammateArrowSpriteOverride,
+                    _ => theme.GuidanceArrowSpriteOverride,
+                };
                 if (!guideSprite)
                 {
-                    // Doors/markers carrying an icon and CleanMinimal use the pure single wing so no trailing pip crowds the icon.
-                    OffscreenArrowVariant variant = req.Icon || theme.Preset == OffscreenMarkerPreset.CleanMinimal
-                        ? OffscreenArrowVariant.SingleWing
-                        : OffscreenArrowVariant.SingleWingWithPip;
+                    OffscreenArrowVariant variant;
+                    if (isDownedTeammate)
+                    {
+                        variant = OffscreenArrowVariant.DoubleWingAlert;
+                    }
+                    else
+                    {
+                        // Doors/markers carrying an icon and CleanMinimal use the pure single wing so no trailing pip crowds the icon.
+                        variant = req.Icon || theme.Preset == OffscreenMarkerPreset.CleanMinimal
+                            ? OffscreenArrowVariant.SingleWing
+                            : OffscreenArrowVariant.SingleWingWithPip;
+                    }
                     guideSprite = spriteLibrary.GetOrCreateArrow(theme.Preset, variant);
                 }
 
@@ -1799,7 +1866,7 @@ namespace ZeroEngine.UI.Offscreen
                 slot.ArrowImage.enabled = true;
                 slot.ArrowImage.sprite = guideSprite;
                 slot.ArrowRect.sizeDelta = new Vector2(arrowSize, arrowSize);
-                slot.ArrowImage.color = accentColor;
+                slot.ArrowImage.color = arrowColor;
 
                 if (req.Icon)
                 {
@@ -2093,6 +2160,8 @@ namespace ZeroEngine.UI.Offscreen
         {
             host = null;
             globalSuppressedPredicate = null;
+            sharedContributors.Clear();
+            contributorInvocationScratch.Clear();
             legacyGuidanceArrowOverride = null;
             defaultTheme = OffscreenMarkerTheme.CreatePreset(OffscreenMarkerPreset.SciFiTactical);
             defaultSortingOrder = DefaultSortingOrder;

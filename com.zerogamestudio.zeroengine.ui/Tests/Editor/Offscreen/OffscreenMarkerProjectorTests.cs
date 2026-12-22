@@ -2090,5 +2090,52 @@ namespace ZeroEngine.UI.Tests.Editor.Offscreen
             Assert.AreEqual(maxX - 1f, releaseEntries[0].ResolvedPosition.x, 0.05f,
                 "Top marker did not release after Right cleared the 16px hysteresis band.");
         }
+
+        [Test]
+        public void TeammateKinds_HaveDistinctColorsAndSizes_AndStayOutOfEnemyAlertLane()
+        {
+            Assert.IsTrue(OffscreenMarkerProjector.IsTeammateKind(OffscreenMarkerKind.Teammate));
+            Assert.IsTrue(OffscreenMarkerProjector.IsTeammateKind(OffscreenMarkerKind.TeammateDowned));
+            Assert.IsFalse(OffscreenMarkerProjector.IsAlertKind(OffscreenMarkerKind.Teammate));
+            Assert.IsFalse(OffscreenMarkerProjector.IsAlertKind(OffscreenMarkerKind.TeammateDowned));
+
+            var scifi = OffscreenMarkerTheme.CreatePreset(OffscreenMarkerPreset.SciFiTactical);
+            var clean = OffscreenMarkerTheme.CreatePreset(OffscreenMarkerPreset.CleanMinimal);
+
+            Assert.AreEqual(scifi.TeammateColor, scifi.ResolveColor(OffscreenMarkerKind.Teammate));
+            Assert.AreEqual(scifi.TeammateDownedColor, scifi.ResolveColor(OffscreenMarkerKind.TeammateDowned));
+            Assert.Greater(scifi.TeammateColor.b, scifi.TeammateColor.r, "Teammate default should be distinct cool cyan/blue.");
+            Assert.Greater(scifi.TeammateDownedColor.r, scifi.TeammateDownedColor.g, "Downed teammate should be vivid red/coral.");
+            Assert.Greater(scifi.ResolveArrowSize(OffscreenMarkerKind.TeammateDowned), scifi.ResolveArrowSize(OffscreenMarkerKind.Teammate));
+            Assert.Greater(clean.ResolveArrowSize(OffscreenMarkerKind.TeammateDowned), clean.ResolveArrowSize(OffscreenMarkerKind.Teammate));
+        }
+
+        [Test]
+        public void StandaloneOverlay_DoesNotInvokeSharedContributors_WhileRegisterAndUnregisterStaySafe()
+        {
+            int calls = 0;
+            Action<OffscreenMarkerOverlay, Camera> contributor = (_, __) => calls++;
+            OffscreenMarkerOverlay.RegisterSharedContributor(contributor);
+
+            var camGo = new GameObject("OffscreenTestCam");
+            var overlay = OffscreenMarkerOverlay.CreateStandalone();
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.orthographic = true;
+                cam.orthographicSize = 5f;
+                cam.transform.position = new Vector3(0f, 0f, -10f);
+
+                overlay.BeginFrame();
+                overlay.EndFrameAndRender(cam);
+                Assert.AreEqual(0, calls, "Standalone overlay must remain isolated from shared singleton contributors.");
+            }
+            finally
+            {
+                OffscreenMarkerOverlay.UnregisterSharedContributor(contributor);
+                UnityEngine.Object.DestroyImmediate(overlay.gameObject);
+                UnityEngine.Object.DestroyImmediate(camGo);
+            }
+        }
     }
 }

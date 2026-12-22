@@ -47,6 +47,8 @@ namespace ZeroEngine.UI.Offscreen
             {
                 // Keep explicit sprite overrides when switching base preset, re-basing style parameters cleanly.
                 var guideOverride = customTheme.GuidanceArrowSpriteOverride;
+                var teammateOverride = customTheme.TeammateArrowSpriteOverride;
+                var teammateDownedOverride = customTheme.TeammateDownedArrowSpriteOverride;
                 var alertOverride = customTheme.AlertArrowSpriteOverride;
                 var parryOverride = customTheme.AlertParryableSpriteOverride;
                 var unparryOverride = customTheme.AlertUnparryableSpriteOverride;
@@ -56,6 +58,8 @@ namespace ZeroEngine.UI.Offscreen
 
                 customTheme = OffscreenMarkerTheme.CreatePreset(preset);
                 customTheme.GuidanceArrowSpriteOverride = guideOverride;
+                customTheme.TeammateArrowSpriteOverride = teammateOverride;
+                customTheme.TeammateDownedArrowSpriteOverride = teammateDownedOverride;
                 customTheme.AlertArrowSpriteOverride = alertOverride;
                 customTheme.AlertParryableSpriteOverride = parryOverride;
                 customTheme.AlertUnparryableSpriteOverride = unparryOverride;

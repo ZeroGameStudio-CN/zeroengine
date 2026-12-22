@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.11.0] - 2026-12-22
+### Added
+- **ZeroEngine.Multiplayer.UI**: Add `MultiplayerOffscreenTeammateMarker` and `MultiplayerOffscreenTeammateBridge` (`Submit` + zero-allocation `BindSharedOverlay` lease) linking remote living/downed teammates directly onto `ZeroEngine.UI.Offscreen.OffscreenMarkerOverlay` (`Teammate` & `TeammateDowned` semantics on `ZE.UI >= 2.12.0`, graceful color-override fallback on `2.10–2.11`).
+
 ## [0.10.1] - 2026-12-21
 ### Fixed
 - **ZeroEngine.Multiplayer.Render**: Relax `com.zerogamestudio.zeroengine.render` optional `versionDefines` floor from `0.15.0` to `0.14.0` so consumers pinned on `render@0.14.6+` (which already ships `SharedParticleBurstPool.TryEmit`) enable `ZE_MULTIPLAYER_HAS_RENDER` without requiring an unrelated Render upgrade.

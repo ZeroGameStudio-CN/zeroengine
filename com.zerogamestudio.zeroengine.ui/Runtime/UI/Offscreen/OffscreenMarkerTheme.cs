@@ -21,6 +21,8 @@ namespace ZeroEngine.UI.Offscreen
         public Color GuidanceColor = new(0.90f, 0.94f, 0.98f, 0.92f);
         public Color DoorColor = new(0.95f, 0.98f, 1.00f, 0.98f);
         public Color EnemyIdleColor = new(0.82f, 0.86f, 0.90f, 0.72f);
+        public Color TeammateColor = new(0.32f, 0.78f, 1.00f, 0.94f);
+        public Color TeammateDownedColor = new(1.00f, 0.24f, 0.30f, 1.00f);
         // Single unified high-contrast crimson for all active off-screen attacks; projects may still customize per kind or via ColorOverride.
         public Color AlertParryableColor = new(1.00f, 0.14f, 0.22f, 1.00f);
         public Color AlertUnparryableColor = new(1.00f, 0.14f, 0.22f, 1.00f);
@@ -31,6 +33,8 @@ namespace ZeroEngine.UI.Offscreen
         [Header("Pointer & Icon Tray Layout (1080p Reference)")]
         [Min(12f)] public float GuidanceArrowSizePx = 38f;
         [Min(12f)] public float EnemyIdleArrowSizePx = 30f;
+        [Min(12f)] public float TeammateArrowSizePx = 36f;
+        [Min(12f)] public float TeammateDownedArrowSizePx = 40f;
         [Min(12f)] public float AlertArrowSizePx = 36f;
         public bool ShowIconFrame = false;
         [Min(16f)] public float IconFrameSizePx = 54f;
@@ -62,6 +66,8 @@ namespace ZeroEngine.UI.Offscreen
 
         [Header("Optional Artist Sprite Overrides")]
         public Sprite GuidanceArrowSpriteOverride;
+        public Sprite TeammateArrowSpriteOverride;
+        public Sprite TeammateDownedArrowSpriteOverride;
         public Sprite AlertArrowSpriteOverride;
         public Sprite AlertParryableSpriteOverride;
         public Sprite AlertUnparryableSpriteOverride;
@@ -81,6 +87,8 @@ namespace ZeroEngine.UI.Offscreen
                         GuidanceColor = new Color(0.90f, 0.94f, 0.98f, 0.92f),
                         DoorColor = new Color(0.95f, 0.98f, 1.00f, 0.98f),
                         EnemyIdleColor = new Color(0.82f, 0.86f, 0.90f, 0.70f),
+                        TeammateColor = new Color(0.32f, 0.78f, 1.00f, 0.94f),
+                        TeammateDownedColor = new Color(1.00f, 0.24f, 0.30f, 1.00f),
                         AlertParryableColor = new Color(1.00f, 0.14f, 0.22f, 1.00f),
                         AlertUnparryableColor = new Color(1.00f, 0.14f, 0.22f, 1.00f),
                         AlertRangedColor = new Color(1.00f, 0.14f, 0.22f, 1.00f),
@@ -88,6 +96,8 @@ namespace ZeroEngine.UI.Offscreen
                         ShadowTint = new Color(0.02f, 0.03f, 0.05f, 0.64f),
                         GuidanceArrowSizePx = 36f,
                         EnemyIdleArrowSizePx = 28f,
+                        TeammateArrowSizePx = 34f,
+                        TeammateDownedArrowSizePx = 38f,
                         AlertArrowSizePx = 34f,
                         ShowIconFrame = false,
                         IconFrameSizePx = 46f,
@@ -128,6 +138,8 @@ namespace ZeroEngine.UI.Offscreen
                         GuidanceColor = new Color(0.90f, 0.94f, 0.98f, 0.92f),
                         DoorColor = new Color(0.95f, 0.98f, 1.00f, 0.98f),
                         EnemyIdleColor = new Color(0.82f, 0.86f, 0.90f, 0.72f),
+                        TeammateColor = new Color(0.32f, 0.78f, 1.00f, 0.94f),
+                        TeammateDownedColor = new Color(1.00f, 0.24f, 0.30f, 1.00f),
                         AlertParryableColor = new Color(1.00f, 0.14f, 0.22f, 1.00f),
                         AlertUnparryableColor = new Color(1.00f, 0.14f, 0.22f, 1.00f),
                         AlertRangedColor = new Color(1.00f, 0.14f, 0.22f, 1.00f),
@@ -135,6 +147,8 @@ namespace ZeroEngine.UI.Offscreen
                         ShadowTint = new Color(0.02f, 0.03f, 0.06f, 0.68f),
                         GuidanceArrowSizePx = 38f,
                         EnemyIdleArrowSizePx = 30f,
+                        TeammateArrowSizePx = 36f,
+                        TeammateDownedArrowSizePx = 40f,
                         AlertArrowSizePx = 36f,
                         ShowIconFrame = false,
                         IconFrameSizePx = 54f,
@@ -189,6 +203,8 @@ namespace ZeroEngine.UI.Offscreen
             {
                 OffscreenMarkerKind.Door => DoorColor,
                 OffscreenMarkerKind.EnemyIdle => EnemyIdleColor,
+                OffscreenMarkerKind.Teammate => TeammateColor,
+                OffscreenMarkerKind.TeammateDowned => TeammateDownedColor,
                 OffscreenMarkerKind.AlertParryable => AlertParryableColor,
                 OffscreenMarkerKind.AlertUnparryable => AlertUnparryableColor,
                 OffscreenMarkerKind.AlertRanged => AlertRangedColor,
@@ -211,7 +227,13 @@ namespace ZeroEngine.UI.Offscreen
         {
             if (OffscreenMarkerProjector.IsAlertKind(kind))
                 return AlertArrowSizePx;
-            return kind == OffscreenMarkerKind.EnemyIdle ? EnemyIdleArrowSizePx : GuidanceArrowSizePx;
+            return kind switch
+            {
+                OffscreenMarkerKind.EnemyIdle => EnemyIdleArrowSizePx,
+                OffscreenMarkerKind.Teammate => TeammateArrowSizePx,
+                OffscreenMarkerKind.TeammateDowned => TeammateDownedArrowSizePx,
+                _ => GuidanceArrowSizePx,
+            };
         }
 
         public float ResolveIconInwardOffsetPx(OffscreenMarkerKind kind)

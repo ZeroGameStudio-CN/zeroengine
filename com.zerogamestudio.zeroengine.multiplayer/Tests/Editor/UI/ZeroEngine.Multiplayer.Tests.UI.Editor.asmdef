@@ -29,6 +29,11 @@
       "name": "com.zerogamestudio.zeroengine.ui",
       "expression": "2.10.0",
       "define": "ZE_MULTIPLAYER_HAS_UI"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.ui",
+      "expression": "2.12.0",
+      "define": "ZE_MULTIPLAYER_HAS_UI_OFFSCREEN_TEAMMATE"
     }
   ],
   "noEngineReferences": false
