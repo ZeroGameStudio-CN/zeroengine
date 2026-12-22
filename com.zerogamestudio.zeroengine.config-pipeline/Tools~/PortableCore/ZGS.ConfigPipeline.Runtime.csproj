@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZGS.ConfigPipeline.Runtime</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Artifacts/ConfigArtifactContract.cs" />
+    <Compile Include="../../Runtime/Artifacts/ConfigArtifactReader.cs" />
+    <Compile Include="../../Runtime/Artifacts/ConfigManifest.cs" />
+    <Compile Include="../../Runtime/Contracts/ConfigPipelineInterfaces.cs" />
+    <Compile Include="../../Runtime/Diagnostics/ConfigDiagnostic.cs" />
+    <Compile Include="../../Runtime/Hashing/ConfigHash.cs" />
+    <Compile Include="../../Runtime/Import/ConfigImportConflictResolver.cs" />
+    <Compile Include="../../Runtime/Migrations/ConfigMigrationRegistry.cs" />
+    <Compile Include="../../Runtime/Model/ConfigDocument.cs" />
+    <Compile Include="../../Runtime/Model/ConfigNode.cs" />
+    <Compile Include="../../Runtime/Schema/ConfigNormalizationResult.cs" />
+    <Compile Include="../../Runtime/Schema/ConfigSchema.cs" />
+    <Compile Include="../../Runtime/Schema/ConfigSchemaNormalizer.cs" />
+    <Compile Include="../../Runtime/Schema/ConfigSchemaParser.cs" />
+    <Compile Include="../../Runtime/Schema/ConfigSchemaParser.ValidationAndPrimitives.cs" />
+    <Compile Include="../../Runtime/Serialization/CanonicalJsonWriter.cs" />
+    <Compile Include="../../Runtime/Serialization/CanonicalNumberWriter.cs" />
+    <Compile Include="../../Runtime/Serialization/ConfigJsonParser.cs" />
+    <Compile Include="../../Runtime/Validation/ConfigReferenceValidator.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>

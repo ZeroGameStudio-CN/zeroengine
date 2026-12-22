@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Interaction.Multiplayer</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/IdempotentInteractionClaimTracker.cs" />
+    <Compile Include="../../Runtime/InteractionReplicationBindings.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.interaction/Tools~/PortableCore/ZeroEngine.Interaction.Core.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.multiplayer/Tools~/PortableCore/ZeroEngine.Multiplayer.Replication.csproj" />
+  </ItemGroup>
+</Project>

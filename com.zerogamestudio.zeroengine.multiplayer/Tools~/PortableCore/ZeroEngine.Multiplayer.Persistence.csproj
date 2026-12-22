@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Persistence</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Persistence/AtomicMultiplayerPersistenceBridge.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Recovery.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.persistence/Tools~/PortableCore/ZeroEngine.Persistence.Core.csproj" />
+  </ItemGroup>
+</Project>

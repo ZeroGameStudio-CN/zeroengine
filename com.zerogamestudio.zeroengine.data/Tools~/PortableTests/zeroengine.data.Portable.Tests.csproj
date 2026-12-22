@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.Data.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZeroEngine.BuffSystem.Core.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.StatSystem.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Editor/BuffChargeStateTests.cs" />
+    <Compile Include="../../Tests/Editor/BuffKernelTests.cs" />
+    <Compile Include="../../Tests/Editor/StatKernelTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

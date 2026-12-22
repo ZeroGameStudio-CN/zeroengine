@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Combat.MultiPart</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/MultiPart/Core/ChoreographyDefinition.cs" />
+    <Compile Include="../../Runtime/MultiPart/Core/ChoreographyRunner.cs" />
+    <Compile Include="../../Runtime/MultiPart/Core/IChoreographyHost.cs" />
+    <Compile Include="../../Runtime/MultiPart/Core/MultiPartTypes.cs" />
+    <Compile Include="../../Runtime/MultiPart/Core/PartRosterRuntime.cs" />
+  </ItemGroup>
+</Project>

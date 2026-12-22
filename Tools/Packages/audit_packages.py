@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 from unity_baseline import MINIMUM_UNITY, unity_version
 
@@ -181,6 +182,72 @@ def inspect(root):
         visit(name)
     for cycle in sorted(cycles):
         finding("assembly.cycle", None, None, list(cycle))
+
+    # Guard Portable .NET core/test csproj contracts against .asmdef drift and direct-runtime test compiles.
+    for manifest_path in sorted(root.glob("com.zerogamestudio.*/package.json")):
+        pkg_dir = manifest_path.parent
+        pkg_name = pkg_dir.name
+        tools_dir = pkg_dir / "Tools~"
+        if not tools_dir.is_dir():
+            continue
+        pkg_asmdefs = {}
+        for af in sorted((pkg_dir / "Runtime").rglob("*.asmdef")) if (pkg_dir / "Runtime").is_dir() else ():
+            ad = load_json(af)
+            if ad.get("name"):
+                pkg_asmdefs[ad["name"]] = af
+        for csproj in sorted(tools_dir.rglob("*.csproj")):
+            rel = csproj.relative_to(root).as_posix()
+            is_core = "/Tools~/PortableCore/" in f"/{rel}"
+            is_test = "/Tools~/PortableTests/" in f"/{rel}" or "Motion.Tests" in rel
+            if not is_core and not is_test:
+                continue
+            try:
+                xml_root = ET.fromstring(csproj.read_text(encoding="utf-8-sig"))
+            except ET.ParseError as exc:
+                finding("portable.invalid-csproj", pkg_name, rel, str(exc))
+                continue
+            tfms = [e.text.strip() for e in xml_root.findall(".//TargetFramework") if e.text and e.text.strip()]
+            lang = next((e.text.strip() for e in xml_root.findall(".//LangVersion") if e.text and e.text.strip()), None)
+            asm_name = next((e.text.strip() for e in xml_root.findall(".//AssemblyName") if e.text and e.text.strip()), csproj.stem)
+            compiles = [e.attrib["Include"].replace("\\", "/") for e in xml_root.findall(".//Compile") if e.attrib.get("Include")]
+            proj_refs = [e.attrib["Include"].replace("\\", "/") for e in xml_root.findall(".//ProjectReference") if e.attrib.get("Include")]
+            for ref in proj_refs:
+                if not (csproj.parent / ref).resolve().is_file():
+                    finding("portable.missing-project-ref", pkg_name, rel, ref)
+            if is_test:
+                direct_rt = [c for c in compiles if "/runtime/" in f"/{c.lower()}" or c.lower().startswith("../runtime/")]
+                if direct_rt and not proj_refs:
+                    finding("portable.test-direct-runtime", pkg_name, rel, direct_rt)
+            if is_core:
+                if "netstandard2.1" not in tfms:
+                    finding("portable.core-target", pkg_name, rel, tfms)
+                if lang and lang not in ("9.0", "9", "8.0", "8", "7.3"):
+                    finding("portable.core-langversion", pkg_name, rel, lang)
+                if asm_name in pkg_asmdefs:
+                    af = pkg_asmdefs[asm_name]
+                    child_roots = {p.parent.resolve() for p in af.parent.rglob("*.asmdef") if p.resolve() != af.resolve()}
+                    owned = {
+                        c.resolve() for c in af.parent.rglob("*.cs")
+                        if not any(c.parent.resolve() == cr or cr in c.parent.resolve().parents for cr in child_roots)
+                    }
+                    actual = set()
+                    for pat in compiles:
+                        parts = pat.split("/")
+                        up = 0
+                        while up < len(parts) and parts[up] == "..":
+                            up += 1
+                        anchor = csproj.parent
+                        for _ in range(up):
+                            anchor = anchor.parent
+                        rem = "/".join(parts[up:])
+                        if not rem:
+                            continue
+                        matches = list(anchor.glob(rem)) if any(ch in rem for ch in "*?[") else ([anchor / rem] if (anchor / rem).is_file() else [])
+                        for m in matches:
+                            if m.is_file() and m.suffix.lower() == ".cs":
+                                actual.add(m.resolve())
+                    if owned != actual:
+                        finding("portable.core-asmdef-drift", pkg_name, rel, dict(missing=len(owned - actual), extra=len(actual - owned)))
     return dict(schemaVersion=1, packages=packages, findings=findings)
 
 

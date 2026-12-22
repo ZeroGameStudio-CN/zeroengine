@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.StatSystem.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/StatSystem/Core/DefinitionModifierScope.cs" />
+    <Compile Include="../../Runtime/StatSystem/Core/DefinitionStatModifierStore.cs" />
+    <Compile Include="../../Runtime/StatSystem/Core/StatCalculationVersion.cs" />
+    <Compile Include="../../Runtime/StatSystem/Core/StatCurrentValue.cs" />
+    <Compile Include="../../Runtime/StatSystem/Core/StatKernel.cs" />
+    <Compile Include="../../Runtime/StatSystem/Core/StatValueRules.cs" />
+  </ItemGroup>
+</Project>
