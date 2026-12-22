@@ -32,6 +32,7 @@ namespace ZGS.Analytics.Tests.Editor
             config.zgsServerUrl = "https://upload.zerogamestudio.com/";
             config.zgsSecret = "synthetic-legacy";
             config.zgsUploadSecret = "synthetic-upload";
+            config.canaryUploadSecret = "synthetic-canary";
             config.debugMode = false;
             tempDir = Path.Combine(Path.GetTempPath(), "ZGSAnalyticsBuildDeliveryTest-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -42,6 +43,7 @@ namespace ZGS.Analytics.Tests.Editor
         {
             Application.quitting -= AnalyticsService.Shutdown;
             AnalyticsService.Shutdown();
+            AnalyticsBuildDelivery.SetActiveBuildEventCredential(null);
             InvokeBootstrap("ResetStartup");
             AnalyticsConfig.ServerUrl = null;
             UnityEngine.Object.DestroyImmediate(config);
@@ -118,9 +120,12 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
-        public void BuildProcessor_DefaultsOffStampsPurposeAndValidatesDedicatedCredential()
+        public void BuildProcessor_DefaultsOffStampsIsolatedSnapshotsAndValidatesDedicatedCredential()
         {
             Assert.AreEqual(AnalyticsBuildPurpose.Off, AnalyticsBuildPurposeBuildProcessor.ActiveBuildPurpose);
+            Assert.AreEqual(-10, new AnalyticsBuildPurposeBuildProcessor().callbackOrder);
+
+            // Normal LIFO nested scopes restore cleanly.
             using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(AnalyticsBuildPurpose.Release))
             {
                 Assert.AreEqual(AnalyticsBuildPurpose.Release, AnalyticsBuildPurposeBuildProcessor.ActiveBuildPurpose);
@@ -132,60 +137,136 @@ namespace ZGS.Analytics.Tests.Editor
             }
             Assert.AreEqual(AnalyticsBuildPurpose.Off, AnalyticsBuildPurposeBuildProcessor.ActiveBuildPurpose);
 
-            string purposeOut = Path.Combine(tempDir, "build-purpose.txt");
+            // Out-of-order disposal must fail closed to Off (never leak Release).
+            var outer = AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(AnalyticsBuildPurpose.Release);
+            var inner = AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(AnalyticsBuildPurpose.Off);
+            outer.Dispose();
+            Assert.AreEqual(AnalyticsBuildPurpose.Off, AnalyticsBuildPurposeBuildProcessor.ActiveBuildPurpose);
+            inner.Dispose();
+            Assert.AreEqual(AnalyticsBuildPurpose.Off, AnalyticsBuildPurposeBuildProcessor.ActiveBuildPurpose);
+
+            // Disposing a nested inner Release scope must immediately scrub its snapshot and clear active credential even while outer Off scope remains open.
+            string nestedSnap = Path.Combine(tempDir, "nested-inner-snap");
+            Directory.CreateDirectory(nestedSnap);
+            File.WriteAllBytes(Path.Combine(nestedSnap, "analytics-v2.key"), Encoding.ASCII.GetBytes("synthetic-nested-secret"));
+            using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(AnalyticsBuildPurpose.Off))
+            {
+                using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(AnalyticsBuildPurpose.Release))
+                {
+                    AnalyticsBuildPurposeBuildProcessor.RegisterSnapshotForCurrentScope(nestedSnap, "synthetic-nested-secret");
+                    Assert.IsTrue(AnalyticsBuildDelivery.HasActiveBuildEventCredential);
+                }
+                Assert.IsFalse(AnalyticsBuildDelivery.HasActiveBuildEventCredential);
+                Assert.IsFalse(Directory.Exists(nestedSnap));
+                Assert.AreEqual(AnalyticsBuildPurpose.Off, AnalyticsBuildPurposeBuildProcessor.ActiveBuildPurpose);
+            }
+
+            string streamingAssetsDir = Path.Combine(tempDir, "StreamingAssets");
             string validKey = Path.Combine(tempDir, "valid.key");
             File.WriteAllBytes(validKey, Encoding.ASCII.GetBytes("synthetic-dedicated-v2"));
             string legacyKey = Path.Combine(tempDir, "legacy.key");
             File.WriteAllBytes(legacyKey, Encoding.ASCII.GetBytes(config.zgsSecret));
             string uploadKey = Path.Combine(tempDir, "upload.key");
             File.WriteAllBytes(uploadKey, Encoding.ASCII.GetBytes(config.zgsUploadSecret));
+            string canaryKey = Path.Combine(tempDir, "canary.key");
+            File.WriteAllBytes(canaryKey, Encoding.ASCII.GetBytes(config.canaryUploadSecret));
             string badKey = Path.Combine(tempDir, "bad.key");
             File.WriteAllBytes(badKey, Encoding.ASCII.GetBytes("bad key\n"));
             string missingKey = Path.Combine(tempDir, "missing.key");
 
-            // Off stamps "Off" and skips reading/embedding key even when a valid key exists.
+            // Off stamps "Off" into isolated snapshot and skips reading/embedding key even when a valid key exists.
+            string offSnap = Path.Combine(tempDir, "snap-off");
             AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                config, AnalyticsBuildPurpose.Off, isDevelopmentBuild: false, validKey, purposeOut,
-                out string outPurpose, out string outKey, out string outAsset);
-            Assert.AreEqual(purposeOut, outPurpose);
-            Assert.AreEqual("Off", File.ReadAllText(purposeOut, Encoding.UTF8));
+                config, AnalyticsBuildPurpose.Off, isDevelopmentBuild: false, validKey, offSnap, streamingAssetsDir,
+                out string outPurpose, out string outKey, out string outAsset, out string validated);
+            Assert.AreEqual(Path.Combine(offSnap, "build-purpose.txt"), outPurpose);
+            Assert.AreEqual("Off", File.ReadAllText(outPurpose, Encoding.UTF8));
             Assert.IsNull(outKey);
             Assert.IsNull(outAsset);
+            Assert.IsNull(validated);
 
             // Off succeeds even when key file does not exist.
+            string devSnap = Path.Combine(tempDir, "snap-dev");
             AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                config, AnalyticsBuildPurpose.Off, isDevelopmentBuild: true, missingKey, purposeOut,
-                out outPurpose, out outKey, out outAsset);
-            Assert.AreEqual("Off", File.ReadAllText(purposeOut, Encoding.UTF8));
+                config, AnalyticsBuildPurpose.Off, isDevelopmentBuild: true, missingKey, devSnap, streamingAssetsDir,
+                out outPurpose, out outKey, out outAsset, out validated);
+            Assert.AreEqual("Off", File.ReadAllText(outPurpose, Encoding.UTF8));
             Assert.IsNull(outKey);
+
+            // Checked-in StreamingAssets key is blocked on Off / Development builds even if config is null or appId differs.
+            string checkedInKey = Path.Combine(streamingAssetsDir, "old_app", "analytics-v2.key");
+            Directory.CreateDirectory(Path.GetDirectoryName(checkedInKey));
+            File.WriteAllBytes(checkedInKey, Encoding.ASCII.GetBytes("leaked-key-value"));
+            Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
+                null, AnalyticsBuildPurpose.Off, isDevelopmentBuild: false, missingKey, Path.Combine(tempDir, "snap-leak"), streamingAssetsDir,
+                out _, out _, out _, out _));
+            File.Delete(checkedInKey);
 
             // Development builds fail closed for AdvisoryOnly and Release.
             Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                config, AnalyticsBuildPurpose.AdvisoryOnly, isDevelopmentBuild: true, validKey, purposeOut,
-                out _, out _, out _));
+                config, AnalyticsBuildPurpose.AdvisoryOnly, isDevelopmentBuild: true, validKey, Path.Combine(tempDir, "snap-dev-adv"), streamingAssetsDir,
+                out _, out _, out _, out _));
             Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                config, AnalyticsBuildPurpose.Release, isDevelopmentBuild: true, validKey, purposeOut,
-                out _, out _, out _));
+                config, AnalyticsBuildPurpose.Release, isDevelopmentBuild: true, validKey, Path.Combine(tempDir, "snap-dev-rel"), streamingAssetsDir,
+                out _, out _, out _, out _));
 
-            // AdvisoryOnly and Release stamp purpose and enforce dedicated key.
+            // AdvisoryOnly and Release write isolated validated snapshots (immune to host TOCTOU) and reject legacy/upload/canary reuse.
             foreach (var active in new[] { AnalyticsBuildPurpose.AdvisoryOnly, AnalyticsBuildPurpose.Release })
             {
+                string activeSnap = Path.Combine(tempDir, "snap-" + active);
                 AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                    config, active, isDevelopmentBuild: false, validKey, purposeOut,
-                    out outPurpose, out outKey, out outAsset);
-                Assert.AreEqual(active.ToString(), File.ReadAllText(purposeOut, Encoding.UTF8));
-                Assert.AreEqual(validKey, outKey);
+                    config, active, isDevelopmentBuild: false, validKey, activeSnap, streamingAssetsDir,
+                    out outPurpose, out outKey, out outAsset, out validated);
+                Assert.AreEqual(active.ToString(), File.ReadAllText(outPurpose, Encoding.UTF8));
+                Assert.AreEqual(Path.Combine(activeSnap, "analytics-v2.key"), outKey);
+                Assert.AreNotEqual(validKey, outKey, "Unity must package the isolated validated snapshot, not the raw host path.");
                 Assert.AreEqual("pob/analytics-v2.key", outAsset);
+                Assert.AreEqual("synthetic-dedicated-v2", validated);
+
+                // Mutating host file after validation does not alter the snapshotted bytes.
+                File.WriteAllBytes(validKey, Encoding.ASCII.GetBytes("mutated-after-validation"));
+                Assert.AreEqual("synthetic-dedicated-v2", File.ReadAllText(outKey, Encoding.ASCII));
+                File.WriteAllBytes(validKey, Encoding.ASCII.GetBytes("synthetic-dedicated-v2"));
+
+                // Active validated event credential matcher compares without exposing raw secrets.
+                AnalyticsBuildDelivery.SetActiveBuildEventCredential(validated);
+                Assert.IsTrue(AnalyticsBuildDelivery.HasActiveBuildEventCredential);
+                Assert.IsTrue(AnalyticsBuildDelivery.MatchesActiveBuildEventCredential("synthetic-dedicated-v2"));
+                Assert.IsFalse(AnalyticsBuildDelivery.MatchesActiveBuildEventCredential("other-upload-secret"));
+                AnalyticsBuildDelivery.SetActiveBuildEventCredential(null);
+                Assert.IsFalse(AnalyticsBuildDelivery.HasActiveBuildEventCredential);
 
                 Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                    config, active, isDevelopmentBuild: false, missingKey, purposeOut, out _, out _, out _));
+                    config, active, isDevelopmentBuild: false, missingKey, Path.Combine(tempDir, "snap-miss-" + active), streamingAssetsDir, out _, out _, out _, out _));
                 Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                    config, active, isDevelopmentBuild: false, badKey, purposeOut, out _, out _, out _));
+                    config, active, isDevelopmentBuild: false, badKey, Path.Combine(tempDir, "snap-bad-" + active), streamingAssetsDir, out _, out _, out _, out _));
                 Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                    config, active, isDevelopmentBuild: false, legacyKey, purposeOut, out _, out _, out _));
+                    config, active, isDevelopmentBuild: false, legacyKey, Path.Combine(tempDir, "snap-leg-" + active), streamingAssetsDir, out _, out _, out _, out _));
                 Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
-                    config, active, isDevelopmentBuild: false, uploadKey, purposeOut, out _, out _, out _));
+                    config, active, isDevelopmentBuild: false, uploadKey, Path.Combine(tempDir, "snap-up-" + active), streamingAssetsDir, out _, out _, out _, out _));
+                Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
+                    config, active, isDevelopmentBuild: false, canaryKey, Path.Combine(tempDir, "snap-can-" + active), streamingAssetsDir, out _, out _, out _, out _));
             }
+
+            // Orphaned snapshot sweep scrubs only exact p<pid>-<32hex> dirs with allowlisted files; skips unrelated/non-hex/unexpected files.
+            string orphanRoot = Path.Combine(tempDir, "orphan-root");
+            string deadDir = Path.Combine(orphanRoot, "p999991-0123456789abcdef0123456789abcdef");
+            string liveDir = Path.Combine(orphanRoot, "p999992-fedcba9876543210fedcba9876543210");
+            string badNameDir = Path.Combine(orphanRoot, "p999991-not-a-guid");
+            string unexpectedFileDir = Path.Combine(orphanRoot, "p999991-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            Directory.CreateDirectory(deadDir);
+            Directory.CreateDirectory(liveDir);
+            Directory.CreateDirectory(badNameDir);
+            Directory.CreateDirectory(unexpectedFileDir);
+            File.WriteAllBytes(Path.Combine(deadDir, "analytics-v2.key"), Encoding.ASCII.GetBytes("dead-secret-value"));
+            File.WriteAllBytes(Path.Combine(liveDir, "analytics-v2.key"), Encoding.ASCII.GetBytes("live-secret-value"));
+            File.WriteAllBytes(Path.Combine(badNameDir, "analytics-v2.key"), Encoding.ASCII.GetBytes("keep-non-guid"));
+            File.WriteAllBytes(Path.Combine(unexpectedFileDir, "notes.txt"), Encoding.ASCII.GetBytes("keep-unrelated"));
+            AnalyticsBuildPurposeBuildProcessor.SweepOrphanedSnapshotDirs(orphanRoot, pid => pid == 999992);
+            Assert.IsFalse(Directory.Exists(deadDir));
+            Assert.IsTrue(Directory.Exists(liveDir));
+            Assert.IsTrue(Directory.Exists(badNameDir));
+            Assert.IsTrue(Directory.Exists(unexpectedFileDir));
         }
 
         [Test]
@@ -289,10 +370,20 @@ namespace ZGS.Analytics.Tests.Editor
                 config, AnalyticsBuildPurpose.Release, isAutomationIsolated: true, isDebugBuild: false, reader, body,
                 expectedOrigin: "https://other.invalid"));
 
-            // Non-HTTPS default server URL fails closed.
+            // Non-HTTPS server URL fails closed both with and without matching expectedOrigin.
             config.zgsServerUrl = "http://upload.zerogamestudio.com";
             Assert.IsNull(AnalyticsBuildDelivery.CreateAdvisoryBatchForPurpose(
                 config, AnalyticsBuildPurpose.Release, isAutomationIsolated: true, isDebugBuild: false, reader, body));
+            Assert.IsNull(AnalyticsBuildDelivery.CreateAdvisoryBatchForPurpose(
+                config, AnalyticsBuildPurpose.Release, isAutomationIsolated: true, isDebugBuild: false, reader, body,
+                expectedOrigin: "http://upload.zerogamestudio.com"));
+
+            // Canary upload secret cannot be reused as event credential.
+            config.zgsServerUrl = "https://upload.zerogamestudio.com";
+            Assert.IsFalse(AnalyticsBuildDelivery.IsDedicatedEventCredential(config, config.canaryUploadSecret));
+            Assert.IsNull(AnalyticsBuildDelivery.CreateAdvisoryBatchForPurpose(
+                config, AnalyticsBuildPurpose.Release, isAutomationIsolated: true, isDebugBuild: false,
+                () => config.canaryUploadSecret, body, expectedOrigin: "https://upload.zerogamestudio.com"));
         }
 
         [Test]

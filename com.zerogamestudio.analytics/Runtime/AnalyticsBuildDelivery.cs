@@ -170,7 +170,34 @@ namespace ZGS.Analytics
             && NormalizeAppIdForPath(config.appId) != null
             && IsValidCredential(value)
             && !string.Equals(value, config.zgsSecret, StringComparison.Ordinal)
-            && !string.Equals(value, config.zgsUploadSecret, StringComparison.Ordinal);
+            && !string.Equals(value, config.zgsUploadSecret, StringComparison.Ordinal)
+            && !string.Equals(value, config.canaryUploadSecret, StringComparison.Ordinal);
+
+#if UNITY_EDITOR
+        private static string activeBuildEventCredential;
+
+        /// <summary>
+        /// True while <c>AnalyticsBuildPurposeBuildProcessor</c> holds a validated, snapshotted
+        /// v2 event credential for the active Player build.
+        /// </summary>
+        public static bool HasActiveBuildEventCredential => !string.IsNullOrEmpty(activeBuildEventCredential);
+
+        /// <summary>
+        /// Compares a candidate secret (such as a game upload credential) against the exact
+        /// immutable event credential snapshotted for the active Player build without exposing the raw secret.
+        /// </summary>
+        public static bool MatchesActiveBuildEventCredential(string candidate)
+        {
+            if (string.IsNullOrEmpty(activeBuildEventCredential) || string.IsNullOrEmpty(candidate))
+                return false;
+            return string.Equals(activeBuildEventCredential, candidate, StringComparison.Ordinal);
+        }
+
+        internal static void SetActiveBuildEventCredential(string credential)
+        {
+            activeBuildEventCredential = string.IsNullOrEmpty(credential) ? null : credential;
+        }
+#endif
 
         internal static string ReadBoundedAscii(Stream input, int maxBytes)
         {
@@ -298,16 +325,17 @@ namespace ZGS.Analytics
             if (string.IsNullOrEmpty(normalizedServer))
                 return null;
 
+            if (!Uri.TryCreate(normalizedServer, UriKind.Absolute, out Uri parsed)
+                || !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
             if (!string.IsNullOrWhiteSpace(expectedOrigin))
             {
                 string normalizedExpected = expectedOrigin.Trim().TrimEnd('/');
                 if (!string.Equals(normalizedServer, normalizedExpected, StringComparison.OrdinalIgnoreCase))
                     return null;
-            }
-            else if (!Uri.TryCreate(normalizedServer, UriKind.Absolute, out Uri parsed)
-                     || !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
             }
 
             return new BatchHttpRequest(normalizedServer + "/events/v2/batch", credential, body, false, body.Length);

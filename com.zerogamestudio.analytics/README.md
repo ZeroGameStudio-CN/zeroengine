@@ -2,7 +2,7 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.3.0
+**版本** 3.3.1
 **Unity**: 6000.6+
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
@@ -456,13 +456,13 @@ Retain the original envelope for transport retries. Keep existing durable checkp
 and settlement contracts in the game. When migrating a producer, replace the
 corresponding local emission in the same change to avoid double counting.
 
-## Build-purpose gating and packaged credentials (3.3.0)
+## Build-purpose gating and packaged credentials (3.3.0 / 3.3.1)
 
 Every Player build receives an explicit single-build `AnalyticsBuildPurpose` (`Off`, `AdvisoryOnly`, `Release`), defaulting fail-closed to `Off`.
 
-- **Build-time**: Wrap `BuildPipeline.BuildPlayer` in `using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(purpose))` (or parse standard `-analyticsPurpose=Off|AdvisoryOnly|Release` CLI args via `AnalyticsBuildDelivery.ResolvePurposeFromArgs(args, isDevelopment)`). Manual Editor builds and undeclared CI builds default to `Off`, stamp `StreamingAssets/zgs-analytics/build-purpose.txt`, and never read or package `~/.config/zerogamestudio/<appId>/analytics-v2.key`. `Development` builds fail closed when `AdvisoryOnly` or `Release` is requested. `AdvisoryOnly` and `Release` require a valid dedicated printable-ASCII credential distinct from `zgsSecret` and `zgsUploadSecret`.
+- **Build-time**: Parse standard `-analyticsPurpose=Off|AdvisoryOnly|Release` CLI args via `AnalyticsBuildDelivery.ResolvePurposeFromArgs(args, isDevelopment)` and pass the returned value into `using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(purpose))` around `BuildPipeline.BuildPlayer` (parsing CLI args alone does not change processor state). Out-of-order scope disposal fails closed back to `Off`. `AnalyticsBuildPurposeBuildProcessor` runs at `callbackOrder = -10` (ahead of game-specific `BuildPlayerProcessor`s), writes isolated per-build temporary snapshots scrubbed on `OnPostprocessBuild` / scope exit / `ProcessExit` (with dead-PID orphan directory unlinking), rejects any checked-in `Assets/StreamingAssets/**/analytics-v2.key` on `Off` or `Development` builds, and never reads or packages host keys on `Off` builds. When `ZGSAnalyticsConfig` is present with `EnableAnalytics = true`, `AdvisoryOnly` and `Release` require a valid dedicated printable-ASCII credential distinct from `zgsSecret`, `zgsUploadSecret`, and `canaryUploadSecret`, and expose `AnalyticsBuildDelivery.HasActiveBuildEventCredential` / `MatchesActiveBuildEventCredential(candidate)` for downstream upload-credential distinctness checks without exposing raw secrets or re-reading host files.
 - **Runtime**: `AnalyticsBootstrap.AutoInitialize()` reads the packaged purpose before provider startup unless the project explicitly called `ConfigureEventDelivery`. Only `Release` (in non-Editor, non-Debug builds) loads `<appId>/analytics-v2.key` and enables normal event delivery (`AnalyticsBootstrap.IsEventDeliveryEnabled`). `Off` and `AdvisoryOnly` opt out without falling back to `ZGSAnalyticsConfig.zgsSecret`, while preserving `FeedbackUploadQueue` if an upload credential is configured. `CrashSentinel.AutoInitialize()` also requires `AnalyticsConfig.IsConfigured`, preventing non-Release builds from writing or harvesting shared-disk sentinels.
-- **Advisory checks**: Isolated non-debug automation can call `AnalyticsBuildDelivery.CreateAdvisoryBatch(config, body, expectedOrigin)` on `AdvisoryOnly` or `Release` builds without enabling normal SDK queues.
+- **Advisory checks**: Isolated non-debug automation can call `AnalyticsBuildDelivery.CreateAdvisoryBatch(config, body, expectedOrigin)` on `AdvisoryOnly` or `Release` builds without enabling normal SDK queues; HTTPS is enforced unconditionally before origin matching.
 
 ## Cross-session Crash Sentinel
 
