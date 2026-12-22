@@ -47,6 +47,7 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.IsTrue(AnalyticsBootstrap.IsAutomationIsolated);
             Assert.Throws<InvalidOperationException>(AnalyticsBootstrap.DisableForAutomation);
             Assert.Throws<InvalidOperationException>(() => AnalyticsBootstrap.ConfigureEventDelivery("late"));
+            Assert.Throws<InvalidOperationException>(() => AnalyticsBootstrap.ConfigureUploadDelivery("late-upload"));
         }
 
         [Test]
@@ -93,6 +94,44 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.IsFalse(AnalyticsConfig.IsConfigured);
             Assert.IsTrue(AnalyticsConfig.IsUploadConfigured);
             Assert.AreEqual("synthetic-upload", AnalyticsConfig.UploadSecret);
+        }
+
+        [Test]
+        public void UploadDelivery_OverrideValidatesAndNeverMutatesTheAsset()
+        {
+            config.canaryUploadSecret = "synthetic-canary-asset";
+            AnalyticsBootstrap.ConfigureUploadDelivery("synthetic-upload-v2", "synthetic-canary-v2");
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.IsTrue(AnalyticsConfig.IsUploadConfigured);
+            Assert.AreEqual("synthetic-upload-v2", AnalyticsConfig.UploadSecret);
+            Assert.AreEqual("synthetic-canary-v2", AnalyticsConfig.CanaryUploadSecret);
+            Assert.AreEqual("synthetic-upload", config.zgsUploadSecret);
+            Assert.AreEqual("synthetic-canary-asset", config.canaryUploadSecret);
+
+            InvokeStartup("ResetStartup");
+            Assert.IsNull(AnalyticsConfig.UploadSecret);
+            Assert.IsNull(AnalyticsConfig.CanaryUploadSecret);
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.AreEqual("synthetic-upload", AnalyticsConfig.UploadSecret);
+            Assert.AreEqual("synthetic-canary-asset", AnalyticsConfig.CanaryUploadSecret);
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("  ")]
+        [TestCase("short")]
+        [TestCase("invalid upload")]
+        [TestCase("invalid\n")]
+        public void UploadDelivery_ExplicitOptOutOrInvalidFormat_DoesNotFallBackToAsset(string credential)
+        {
+            config.canaryUploadSecret = "synthetic-canary-asset";
+            AnalyticsBootstrap.ConfigureUploadDelivery(credential, credential);
+            AnalyticsBootstrap.ConfigureServer(config, false);
+            Assert.IsFalse(AnalyticsConfig.IsUploadConfigured);
+            Assert.IsNull(AnalyticsConfig.UploadSecret);
+            Assert.IsNull(AnalyticsConfig.CanaryUploadSecret);
+            Assert.AreEqual("synthetic-upload", config.zgsUploadSecret);
+            Assert.AreEqual("synthetic-canary-asset", config.canaryUploadSecret);
         }
 
         [Test]

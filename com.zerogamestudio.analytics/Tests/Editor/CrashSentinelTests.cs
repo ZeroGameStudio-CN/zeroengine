@@ -453,6 +453,92 @@ namespace ZGS.Analytics.Tests.Editor
                 "FeedbackSubmissionService finally block must clear feedback-submit phase");
         }
 
+        [Test]
+        public void Tick_ThrottlesPassiveContextPollingToOneHzWhileHonoringDirtyAndHeartbeat()
+        {
+            int providerCalls = 0;
+            string currentRoom = "Hub";
+            CrashSentinel.Configure(new CrashSentinelOptions
+            {
+                HeartbeatSeconds = 5,
+                ContextProvider = () =>
+                {
+                    providerCalls++;
+                    return new CrashSentinelContext(
+                        "Game",
+                        "gameplay",
+                        new[] { CrashSentinelCustomField.String("previous_room", currentRoom) });
+                }
+            });
+
+            string diagRoot = Path.Combine(tempDir, "diag-tick");
+            string crashRoot = Directory.CreateDirectory(Path.Combine(tempDir, "crashes-tick")).FullName;
+            DateTime t1 = new DateTime(2025, 6, 1, 18, 0, 0, DateTimeKind.Utc);
+
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1, new CrashSentinelContext("Game", "gameplay"),
+                "session-tick-1", DefaultBuild(), (7001, 7001L), ExitedProbe, out _);
+
+            string sentinelPath = Path.Combine(diagRoot, "sentinels", "session-session-tick-1.v1.json");
+            Assert.That(providerCalls, Is.EqualTo(0));
+
+            // First tick initializes poll and heartbeat windows.
+            CrashSentinel.Tick(10.0d);
+            Assert.That(providerCalls, Is.EqualTo(1));
+
+            // Non-finite values must be ignored without poisoning subsequent ticks.
+            CrashSentinel.Tick(double.NaN);
+            CrashSentinel.Tick(double.PositiveInfinity);
+            CrashSentinel.Tick(double.NegativeInfinity);
+            Assert.That(providerCalls, Is.EqualTo(1));
+
+            // 120 rapid frames within < 1.0s skip passive ContextProvider polling completely.
+            for (int i = 1; i <= 120; i++)
+                CrashSentinel.Tick(10.0d + (i * 0.008d));
+            Assert.That(providerCalls, Is.EqualTo(1));
+
+            // NotifyContextChanged(persistImmediately: false) flushes on the very next sub-second tick.
+            currentRoom = "Room_Dirty";
+            CrashSentinel.NotifyContextChanged(persistImmediately: false);
+            CrashSentinel.Tick(10.97d);
+            Assert.That(providerCalls, Is.EqualTo(2));
+            var afterDirty = JsonUtility.FromJson<CrashSentinel.SessionSentinelRecord>(File.ReadAllText(sentinelPath));
+            Assert.That(afterDirty.customFields.Single(f => f.key == "previous_room").stringValue, Is.EqualTo("Room_Dirty"));
+
+            // Sub-second ticks after dirty flush stay throttled.
+            CrashSentinel.Tick(11.50d);
+            Assert.That(providerCalls, Is.EqualTo(2));
+
+            // Passive change without NotifyContextChanged is picked up once >= 1.0s elapses.
+            currentRoom = "Room_Passive";
+            CrashSentinel.Tick(11.98d);
+            Assert.That(providerCalls, Is.EqualTo(3));
+            var afterPassive = JsonUtility.FromJson<CrashSentinel.SessionSentinelRecord>(File.ReadAllText(sentinelPath));
+            Assert.That(afterPassive.customFields.Single(f => f.key == "previous_room").stringValue, Is.EqualTo("Room_Passive"));
+
+            // Non-monotonic clock reset polls cleanly and clamps nextHeartbeat so heartbeats do not starve.
+            CrashSentinel.Tick(5.0d);
+            Assert.That(providerCalls, Is.EqualTo(4));
+            // Clamped nextHeartbeat is 5.0 + 5 = 10.0 (not stale 16.98); sub-second tick at 10.1 after 9.7 must fire heartbeat.
+            CrashSentinel.Tick(9.7d);
+            Assert.That(providerCalls, Is.EqualTo(5));
+            CrashSentinel.Tick(10.1d);
+            Assert.That(providerCalls, Is.EqualTo(6));
+
+            // EnterTransientPhase(persistImmediately: false) also wakes on the next sub-second tick.
+            CrashSentinel.EnterTransientPhase("feedback-submit", persistImmediately: false);
+            CrashSentinel.Tick(10.2d);
+            Assert.That(providerCalls, Is.EqualTo(7));
+            var afterTransient = JsonUtility.FromJson<CrashSentinel.SessionSentinelRecord>(File.ReadAllText(sentinelPath));
+            Assert.That(afterTransient.lastPhase, Is.EqualTo("feedback-submit"));
+
+            // Heartbeat expiry (10.2 + 5 = 15.2) bypasses the 1 Hz poll gate even < 1.0s after a poll at 14.8s.
+            CrashSentinel.Tick(14.8d);
+            Assert.That(providerCalls, Is.EqualTo(8));
+            CrashSentinel.Tick(15.3d);
+            Assert.That(providerCalls, Is.EqualTo(9));
+        }
+
         private sealed class PhaseInspectingContributor : IFeedbackPackageContributor
         {
             private readonly Action onCollect;

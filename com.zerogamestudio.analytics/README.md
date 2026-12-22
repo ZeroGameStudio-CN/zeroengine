@@ -2,7 +2,7 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.1.0
+**版本** 3.2.0
 **Unity**: 6000.6+
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
@@ -303,6 +303,10 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v3.2.0
+- [启动] 新增 `AnalyticsBootstrap.ConfigureUploadDelivery(string uploadSecret, string canaryUploadSecret = null)`，支持在 `BeforeSceneLoad` 前以外置构建凭据覆写上传/金丝雀密钥而不修改 `ZGSAnalyticsConfig` 资产；显式传空或非法格式时拒绝回退至资产旧值。
+- [CrashSentinel] `CrashSentinel.Tick` 增加 1 Hz 被动上下文轮询节流，稳态帧零分配跳过重复采样，同时保留 `NotifyContextChanged`、瞬态阶段过期、心跳到期与时钟回拨时的即时刷新与心跳窗口钳制。
 
 ### v3.1.0
 - [启动] 统一事件配置与队列分区。反馈上传要求独立凭据，事件发送失败时保留反馈能力。

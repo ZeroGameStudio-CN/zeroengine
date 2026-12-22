@@ -11,6 +11,8 @@ namespace ZGS.Analytics
         private static Func<string, IReadOnlyDictionary<string, object>> eventPropertyProvider;
         private static string eventCredential;
         private static bool forceDevelopment;
+        private static string uploadCredential;
+        private static string canaryUploadCredential;
 
         /// <summary>
         /// Supply the app's v2 credential before BeforeSceneLoad. Pass null or empty to opt out.
@@ -22,6 +24,19 @@ namespace ZGS.Analytics
                 throw new InvalidOperationException("Event delivery must be configured before initialization.");
             eventCredential = credential ?? string.Empty;
             forceDevelopment = development;
+        }
+
+        /// <summary>
+        /// Supply the app's upload credential(s) after SubsystemRegistration (e.g. AfterAssembliesLoaded
+        /// or BeforeSplashScreen) and before BeforeSceneLoad. Pass null or empty to opt out
+        /// (overrides the serialized asset value and prevents legacy asset fallback).
+        /// </summary>
+        public static void ConfigureUploadDelivery(string uploadSecret, string canaryUploadSecret = null)
+        {
+            if (started)
+                throw new InvalidOperationException("Upload delivery must be configured before initialization.");
+            uploadCredential = uploadSecret ?? string.Empty;
+            canaryUploadCredential = canaryUploadSecret ?? string.Empty;
         }
 
         internal static string QueuePartition(bool editor, bool debugBuild) =>
@@ -69,9 +84,12 @@ namespace ZGS.Analytics
             eventPropertyProvider = null;
             eventCredential = null;
             forceDevelopment = false;
+            uploadCredential = null;
+            canaryUploadCredential = null;
             AnalyticsConfig.RouteSelector = null;
             AnalyticsConfig.Secret = null;
             AnalyticsConfig.UploadSecret = null;
+            AnalyticsConfig.CanaryUploadSecret = null;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -158,12 +176,32 @@ namespace ZGS.Analytics
             AnalyticsConfig.Secret = IsEventCredential(credential) ? credential : null;
             if (AnalyticsConfig.Secret == null && !string.IsNullOrWhiteSpace(credential))
                 Debug.LogWarning("[ZGS.Analytics] Invalid event credential format. Event delivery disabled.");
-            AnalyticsConfig.UploadSecret = config.zgsUploadSecret;
+            string resolvedUpload = uploadCredential ?? config.zgsUploadSecret;
+            if (uploadCredential != null)
+            {
+                AnalyticsConfig.UploadSecret = IsEventCredential(resolvedUpload) ? resolvedUpload : null;
+                if (AnalyticsConfig.UploadSecret == null && !string.IsNullOrWhiteSpace(resolvedUpload))
+                    Debug.LogWarning("[ZGS.Analytics] Invalid upload credential format. Attachment upload disabled.");
+            }
+            else
+            {
+                AnalyticsConfig.UploadSecret = resolvedUpload;
+            }
             AnalyticsConfig.EnableDirectUploadV2 = config.enableDirectUploadV2;
             AnalyticsConfig.ExpectedCosBucketAppId = config.expectedCosBucketAppId?.Trim();
             AnalyticsConfig.ArtifactUploadDomain = string.IsNullOrWhiteSpace(config.artifactUploadDomain)
                 ? "prod" : config.artifactUploadDomain.Trim();
-            AnalyticsConfig.CanaryUploadSecret = config.canaryUploadSecret;
+            string resolvedCanary = canaryUploadCredential ?? config.canaryUploadSecret;
+            if (canaryUploadCredential != null)
+            {
+                AnalyticsConfig.CanaryUploadSecret = IsEventCredential(resolvedCanary) ? resolvedCanary : null;
+                if (AnalyticsConfig.CanaryUploadSecret == null && !string.IsNullOrWhiteSpace(resolvedCanary))
+                    Debug.LogWarning("[ZGS.Analytics] Invalid canary upload credential format. Canary upload disabled.");
+            }
+            else
+            {
+                AnalyticsConfig.CanaryUploadSecret = resolvedCanary;
+            }
             if (!string.IsNullOrWhiteSpace(config.zgsServerUrl))
                 AnalyticsConfig.ConfigureDualEntryRouting(config.zgsDirectOrigin, config.zgsEdgeOrigin, config.zgsServerUrl);
         }
