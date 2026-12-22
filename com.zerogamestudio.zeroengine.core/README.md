@@ -162,3 +162,6 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 - `ZeroEngine.Entity.EntityComponentRegistry<TBase>` / `IEntityTickableComponent` - 按类型与接口能力查询的实体组件容器及确定性 `LogicUpdate`/`PhysicUpdate` 调度；2.9.0 `ByType` 返回缓存只读视图，迭代期同类型替换延后下轮生效。
 - `ZeroEngine.Entity.EntityActivationLifecycle` - 单调激活代次与先失效代次再 LIFO 幂等清理的失活生命周期；2.9.0 复用内部暂存列表消除池化循环拆箱/数组分配。
 - `ZeroEngine.Entity.DeathLifecyclePipeline<TContext>` / `DeathRecoveryToken` - 重入保护的 4 阶段濒死拦截/同步恢复窗/复活复检/单次确认死亡状态机，2.9.0 新增 `DeathLifecycleOutcome.Cancelled` 与代次夹心保护的可选 `isExecutionValid` 归属复验。
+
+### Throttled Resource Cleanup Gate (2.13.0)
+- `ZeroEngine.Performance.ThrottledResourceCleanupGate` - 纯 C# 单调时钟清理门控（`Request` / `TryBegin` / `Complete` / `Reset`）：合并重复的 `UnloadUnusedAssets` 等清理请求，强制单次在途、成功后冷却、最大延期兜底与紧急内存压力放行，失败时保留待处理状态。单测：`ZeroEngine.Tests.Editor.ThrottledResourceCleanupGateTests`。

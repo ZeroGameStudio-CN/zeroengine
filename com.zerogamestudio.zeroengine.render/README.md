@@ -291,3 +291,10 @@ Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTes
 Focused verification: `ZeroEngine.Render.Tests.Editor.EntryPresentationTests`.
 
 
+
+## Portable budgeted shader/SVC/PSO warmup in 0.16.0
+
+- `ZeroEngine.Render.Warmup.ShaderWarmupScheduler<TJob>`, `WarmupBudget`, `WarmupProgress`: zero-Unity pure C# budgeted scheduler handling variant key deduplication, first-frame/boot-preload gating (`CanDispatch`), fair SVC/material interleaving (`ShouldStepCollection`), in-flight async head retention, explicit SVC failure terminal state (`WarmupCollectionStatus.Failed`), and isolated boot vs runtime batch drain state.
+- `ZeroEngine.Render.Warmup.RuntimeShaderPrewarmer` and `GraphicsStateWarmupBackend`: Unity main-thread executor and Unity 6000.x `GraphicsStateCollection` parallel PSO backend with declaration-order async shader drain, automatic full-pass offscreen 4x4 LDR/HDR fallback on PSO failure, consumer hook injection (no Addressables/URP dependency), and safe `JobHandle.Complete()` before resource disposal on reset.
+
+Focused verification: `ZeroEngine.Render.Tests.Editor.ShaderWarmupSchedulerTests`, `ZeroEngine.Render.Tests.Editor.RuntimeShaderPrewarmerTests`.

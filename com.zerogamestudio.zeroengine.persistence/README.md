@@ -3,7 +3,7 @@
 持久化系统包，包含后端无关的存档槽位编排、稳定参与者合同、原子文件提升和安全截图策略；旧 Save/Settings API 仍保留用于兼容。
 
 ## 版本
-- **整合候选版本**: 2.4.0（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
+- **整合候选版本**: 2.5.0（含纯 .NET `ZeroEngine.Persistence.Core` 与可选 `ZeroEngine.Persistence.ES3`）
 - **依赖**: ZeroEngine.Core
 - **可选依赖**: Easy Save 3 (ES3) 由 `ZeroEngine.Persistence.ES3` 在 ES3 已启用时装配。`SaveManager` 继续通过 `ISaveProvider` 选择 ES3 或 JSON。
 
@@ -15,7 +15,9 @@
 - `ZeroEngine.Persistence.Core.AtomicFileOps` / `HandleBoundFileOps` / `VerifiedFileIO` - 跨平台单文件原子发布（`CreateOnly`、`ReplaceExisting`、`ReplaceWithOptionalBackup`）、POSIX 原生 `rename(2)` / `link(2)` / 目录 `fsync` 屏障、Win32/POSIX 单句柄摘要校验+落盘、Windows 长路径 `\\?\` 与受控锁重试、池化流式 SHA-256
 - `ZeroEngine.Persistence.Core.AtomicSnapshotFile.Publish` / `AtomicSlotJournalFile.Publish` - 底层统一路由至 `AtomicFileOps`（保留自定义委托重载用于兼容与测试）
 - `ZeroEngine.Persistence.AtomicFilePromotion` - 多文件临时文件提升（统一接入 `AtomicFileOps.CreateOnly`、长路径访问与 Windows 瞬时锁重试；跨重启崩溃原子性需配合日志或单文件清单）
-- `ZeroEngine.Persistence.SlotTransactionCoordinator` / `IExtendedSlotTransactionStorage` - 单槽单主档日志化事务写入、WriteThrough 落盘、不可逆 `Committed -> 校验归属清理 -> Cleaned` 顺序、POSIX 有界双槽回滚轮换与信任链校验、发布后异常回读磁盘状态与防覆盖第三方新主档回滚恢复
+- `ZeroEngine.Persistence.SlotTransactionCoordinator` / `IExtendedSlotTransactionStorage` - 单槽单主档日志化事务写入、WriteThrough 落盘、持久 `BaseCopyVerified` 副本归属证明（禁止仅凭内容相等追认未验证外来候选）、`CandidateWritten -> Publishing` 直连发布（默认原生路径启用，自定义 Profile 通过 `SupportsDirectPublishFromWritten` 显式接入，保留旧 `CandidateValidated` v1 兼容）、发布屏障不确定时回读权威磁盘日志、不可逆 `Committed -> 校验归属清理 -> Cleaned` 顺序与防覆盖第三方新主档回滚恢复
+- `ZeroEngine.Persistence.Core.SnapshotBatchStore<TView, TEdit>` / `SnapshotRevision` - 单次锁内快照解析多键投影 + 原子批量提交（显式区分无条件替换与有条件 CAS、`.writer.lock` 历史防覆盖、损坏主档保护、只读验证备份回退与发布不确定态分类）
+- `ZeroEngine.Persistence.Core.SnapshotBootstrapParticipant<TView, TPatch>` / `CommitHandle<TResult>` - 固定快照只读参与者委托与可多方等待且取消解耦的提交句柄
 - `ZeroEngine.Persistence.SlotTransactionRecovery` / `SlotTransactionRecoveryResolver` / `SlotTransactionJournalValidator` - 前置日志结构与摘要校验、`Cleaned` 态未知残片保护优先、重放发布双验 live 与 rollback、中断回滚意图恢复（`RollbackIntentSha256`）、大小写无关 SHA-256 摘要比对、已完成事务证据校验及归档
 - 直接调用恢复判定器和从磁盘启动恢复都只接受 v1 事务日志。遇到其他日志版本时会进入只读保护，即使主档、候选或回滚副本的摘要吻合。
 - `ZeroEngine.Persistence.SlotTransactionJournalStore` / `SlotTransactionPaths` / `FileSlotTransactionStorage` - `.txn.journal.json` 状态机原子持久化、统一路径常量与 Windows 长路径访问边界（`\\?\`）、无 `File.Exists` 遮蔽的流式 SHA-256 与跨平台替换存储适配器
