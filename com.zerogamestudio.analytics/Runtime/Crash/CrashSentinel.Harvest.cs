@@ -37,7 +37,12 @@ namespace ZGS.Analytics
             "native_crash_module",
             "native_crash_module_origin",
             "native_crash_module_hash",
-            "native_crash_reason"
+            "native_crash_reason",
+            "native_crash_summary_source",
+            "native_crash_parse_status",
+            "native_crash_access_kind",
+            "native_crash_module_version",
+            "native_crash_module_rva"
         };
 
         private enum FileReadStatus
@@ -94,6 +99,11 @@ namespace ZGS.Analytics
             public string nativeCrashModuleOrigin;
             public string nativeCrashModuleHash;
             public string nativeCrashReason;
+            public string nativeCrashSummarySource;
+            public string nativeCrashParseStatus;
+            public string nativeCrashAccessKind;
+            public string nativeCrashModuleVersion;
+            public string nativeCrashModuleRva;
             public CrashSentinelCustomField[] customFields;
         }
 
@@ -428,6 +438,11 @@ namespace ZGS.Analytics
                 nativeCrashModuleOrigin = nativeCrash.Found ? nativeCrash.ModuleOrigin : string.Empty,
                 nativeCrashModuleHash = nativeCrash.Found ? nativeCrash.ModuleHash : string.Empty,
                 nativeCrashReason = nativeCrash.Found ? nativeCrash.CrashReason : string.Empty,
+                nativeCrashSummarySource = nativeCrash.Found ? nativeCrash.SummarySource : string.Empty,
+                nativeCrashParseStatus = nativeCrash.Found ? nativeCrash.ParseStatus : string.Empty,
+                nativeCrashAccessKind = nativeCrash.Found ? nativeCrash.AccessKind : string.Empty,
+                nativeCrashModuleVersion = nativeCrash.Found ? nativeCrash.ModuleVersion : string.Empty,
+                nativeCrashModuleRva = nativeCrash.Found ? nativeCrash.ModuleRva : string.Empty,
                 customFields = SanitizeCustomFields(previous.customFields)
             };
         }
@@ -469,6 +484,11 @@ namespace ZGS.Analytics
                     properties["native_crash_module_origin"] = normalizedOrigin;
                     properties["native_crash_module_hash"] = NormalizeStrictModuleHash(item.nativeCrashModuleHash);
                     properties["native_crash_reason"] = NormalizeCrashReasonForReplay(item.nativeCrashReason, normalizedCode);
+                    properties["native_crash_summary_source"] = NormalizeSummarySource(item.nativeCrashSummarySource);
+                    properties["native_crash_parse_status"] = NormalizeParseStatus(item.nativeCrashParseStatus);
+                    properties["native_crash_access_kind"] = NormalizeAccessKind(item.nativeCrashAccessKind);
+                    properties["native_crash_module_version"] = NormalizeStrictModuleVersion(item.nativeCrashModuleVersion);
+                    properties["native_crash_module_rva"] = NormalizeStrictModuleRva(item.nativeCrashModuleRva);
                 }
 
                 return AnalyticsService.TryLogEvent(
