@@ -1155,13 +1155,35 @@ export default {
             "com.unity.modules.imageconversion": "1.0.0",
             "com.unity.modules.unitywebrequest": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0251413c-a763808b037e/"
+        },
+        "3.2.0": {
+          "asset": "com.zerogamestudio.analytics-3.2.0.tgz",
+          "bytes": 213471,
+          "sha256": "ed834af84c166f31fb2e9e1d2320186226e94b2dd6a8eac1d2cf3b3934ce325b",
+          "sha512": "sha512-XFTVQP46DgpTyPiyU1A+GqAPRMv8uVg90pGi25zPehLBLxi2Ch1s4tVy7prrafdBXFtjVSWN18tbdWYxdses3g==",
+          "sourceCommit": "b4c2956c58e366020b66b2dc2b0ec34950dea793",
+          "sourceTree": "ddc06a0c5c9490e504497ff54c806d3967f09899",
+          "matchedSourceFiles": 157,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.player-routing": "0.3.2",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0251413c-a763808b037e/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b4c2956c-5b7b07025555/",
       "metadataAsset": "com.zerogamestudio.analytics-registry.json",
       "tags": {
-        "latest": "3.1.0",
+        "latest": "3.2.0",
         "preview": "2.9.1-ze-routing.1"
       },
       "summary": {
@@ -7286,5 +7308,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-22T08:37:14Z"
+  "updatedAt": "2026-12-22T10:23:24Z"
 };
