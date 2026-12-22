@@ -492,13 +492,29 @@ export default {
           "packageJsonReformatted": false,
           "omittedGitIgnore": [],
           "signingOrganizationId": "16767998560366",
+          "dependencies": {},
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f53b610e-7294ad427110/"
+        },
+        "0.16.0": {
+          "asset": "com.zerogamestudio.zeroengine.gamefeel-0.16.0.tgz",
+          "bytes": 129011,
+          "sha256": "3fff3b9bd4cf4b5243ae75e19c0135a5db370fb79af21a31293059a7691f0f7f",
+          "sha512": "sha512-YWpyCQ6T68KRzMTwZNF3MidWy2me6FehIuSrESLcYCArCBVzxovvzBWdyXkxkWnWqnIuk+QuYuvkWiG0/kJOXA==",
+          "sourceCommit": "deb560d31bfdad9204036f66287cd7ace991214a",
+          "sourceTree": "7e5587b7d28330060d196124bc28ba45469a46c1",
+          "matchedSourceFiles": 132,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
           "dependencies": {}
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f53b610e-7294ad427110/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-deb560d3-7c297e4823bd/",
       "metadataAsset": "com.zerogamestudio.zeroengine.gamefeel-registry.json",
       "tags": {
-        "latest": "0.15.0"
+        "latest": "0.16.0"
       },
       "summary": {
         "displayName": "ZeroEngine Game Feel",
@@ -7394,7 +7410,40 @@ export default {
         "description": "Shared UTC readings with platform, HTTPS and offline fallbacks. Monotonic holdover, rollback detection and injectable persistence.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.floatingtext": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.floatingtext-0.1.0.tgz",
+          "bytes": 56318,
+          "sha256": "ba822765a8fedb6b022584b9450c21e214818b7ebdcd4650130a1cd649340d95",
+          "sha512": "sha512-mVbgP0eOi1gmcgTcIhHkXPVZFwmXlGETn64Es3y7GO8ltnOF3vz2laodBG8+vqOg8YU8PhXUmDRYf+2/XUYBhQ==",
+          "sourceCommit": "deb560d31bfdad9204036f66287cd7ace991214a",
+          "sourceTree": "8a438d626cf9d7d09be99316941edfd9045948f3",
+          "matchedSourceFiles": 40,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.ugui": "2.0.0",
+            "com.zerogamestudio.zeroengine.gamefeel": "0.16.0",
+            "com.zerogamestudio.zeroengine.render": "0.16.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-deb560d3-7c297e4823bd/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.floatingtext-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Floating Text",
+        "description": "Batched, layout-aware floating text and damage numbers: style assets with composable motion modules, shared TMP geometry, deterministic screen layout and an Inspector live preview.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-22T16:18:47Z"
+  "updatedAt": "2026-12-22T17:19:03Z"
 };
