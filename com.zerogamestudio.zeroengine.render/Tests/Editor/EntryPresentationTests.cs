@@ -23,6 +23,7 @@ namespace ZeroEngine.Render.Tests.Editor
             SpriteEntryFragments.ResetGeometryCache();
             MeshPoseProjection.ClearPersistentCache();
             MeshEntryReconstruction.ClearPersistentCache();
+            EntryGridShardView.ResetSharedMeshes();
             for (int i = created.Count - 1; i >= 0; i--)
                 if (created[i]) Object.DestroyImmediate(created[i]);
             created.Clear();
@@ -515,6 +516,168 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
 
             fragA.Apply(0.90f);
             Assert.That(fragA.NativeBodyRenderer.sprite, Is.SameAs(sprite));
+        }
+
+        private Shader CreateSyntheticGpuGridBodyShader()
+        {
+            const string code = @"
+Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
+{
+    Properties
+    {
+        _MainTex (""Tex"", 2D) = ""white"" {}
+        _AlphaClip (""Alpha Clip"", Float) = 1
+        _OutlineThickness (""Outline"", Float) = 0
+        _EntryGridState (""Grid State"", Vector) = (0,0,0,0)
+        _EntryGridBounds (""Grid Bounds"", Vector) = (0,0,0,0)
+        _EntryGridTiming (""Grid Timing"", Vector) = (0,0,0,0)
+        _EntryGridPrimaryColor (""Grid Primary"", Vector) = (0,0,0,0)
+        _EntryGridHotColor (""Grid Hot"", Vector) = (0,0,0,0)
+    }
+    SubShader
+    {
+        Pass
+        {
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include ""Packages/com.unity.render-pipelines.core/ShaderLibrary/Common.hlsl""
+            #include ""Packages/com.zerogamestudio.zeroengine.render/Runtime/Shaders/EntryGridReconstruction.hlsl""
+            float4 _EntryGridState, _EntryGridBounds, _EntryGridTiming, _EntryGridPrimaryColor, _EntryGridHotColor;
+            struct appdata { float4 pos : POSITION; };
+            struct v2f { float4 pos : SV_POSITION; float3 wp : TEXCOORD0; };
+            v2f vert(appdata v)
+            {
+                v2f o;
+                o.wp = v.pos.xyz;
+                o.pos = v.pos;
+                return o;
+            }
+            half4 frag(v2f i) : SV_Target
+            {
+                float3 ob, oe;
+                float oa;
+                ZEApplyEntryGrid_float(float3(1,1,1), float3(0,0,0), 1.0, i.wp.xy,
+                    _EntryGridState, _EntryGridBounds, _EntryGridTiming, _EntryGridPrimaryColor, _EntryGridHotColor,
+                    ob, oe, oa);
+                clip(oa - 0.01);
+                return half4(ob + oe, oa);
+            }
+            ENDHLSL
+        }
+    }
+}";
+            return Track(UnityEditor.ShaderUtil.CreateShaderAsset(code, false));
+        }
+
+        [Test]
+        public void EntryGridBodyDriver_DetectsCapabilityMergesAndRestoresMpbAndTracksFlipAndInkPalette()
+        {
+            var bodyShader = CreateSyntheticGpuGridBodyShader();
+            Assert.That(UnityEditor.ShaderUtil.ShaderHasError(bodyShader), Is.False,
+                "EntryGridReconstruction.hlsl must compile cleanly inside a consumer shader.");
+            var gridBodyMat = Track(new Material(bodyShader));
+            var legacyBodyMat = Track(new Material(Shader.Find("Sprites/Default")));
+            var styleShader = CreateSyntheticEntryShader();
+            var styleMat = Track(new Material(styleShader));
+            styleMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowGather, 1f);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+
+            Assert.That(EntryPresentationShaderIds.SupportsGpuEntryGrid(gridBodyMat), Is.True);
+            Assert.That(EntryPresentationShaderIds.SupportsGpuEntryGrid(legacyBodyMat), Is.False);
+            gridBodyMat.SetFloat("_AlphaClip", 0f);
+            Assert.That(EntryPresentationShaderIds.SupportsGpuEntryGrid(gridBodyMat), Is.False,
+                "Material with AlphaClip disabled must fall back out of GPU Entry Grid.");
+            gridBodyMat.SetFloat("_AlphaClip", 1f);
+
+            var go = Track(new GameObject("GpuGridSprite"));
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = CreateSprite(64);
+            sr.sharedMaterial = gridBodyMat;
+
+            // Pre-existing outline property on renderer MPB must survive render-window apply + restore.
+            var outlineBlock = new MaterialPropertyBlock();
+            outlineBlock.SetFloat("_OutlineThickness", 2.5f);
+            sr.SetPropertyBlock(outlineBlock);
+
+            Assert.That(EntryPresentationShaderIds.UsesGpuEntryGrid(styleMat, sr), Is.True);
+
+            using var driver = EntryGridBodyDriver.TryCreate(sr, styleMat);
+            Assert.That(driver, Is.Not.Null);
+            Assert.That(driver.HasLockedGeometry, Is.True);
+            Assert.That(driver.FacingSign, Is.EqualTo(1f));
+
+            var inkPalette = new VisualPalette(true, new Color(0.2f, 0.22f, 0.25f, 1f));
+            driver.Update(0.45f, inkPalette);
+            Assert.That(driver.CurrentPrimaryColor.z, Is.LessThanOrEqualTo(0.016f),
+                "InkBlack entry glow must respect linear blue channel cap.");
+            Assert.That(driver.CurrentHotColor.z, Is.LessThanOrEqualTo(0.016f));
+
+            driver.ApplyToRenderWindow();
+            Assert.That(driver.IsWindowApplied, Is.True);
+            var activeBlock = new MaterialPropertyBlock();
+            sr.GetPropertyBlock(activeBlock);
+            Assert.That(activeBlock.GetFloat("_OutlineThickness"), Is.EqualTo(2.5f).Within(0.0001f));
+            Assert.That(activeBlock.GetVector(EntryPresentationShaderIds.EntryGridState).x, Is.EqualTo(1f).Within(0.0001f));
+            Assert.That(activeBlock.GetVector(EntryPresentationShaderIds.EntryGridState).y, Is.EqualTo(0.45f).Within(0.0001f));
+
+            driver.RestoreFromRenderWindow();
+            Assert.That(driver.IsWindowApplied, Is.False);
+            var restoredBlock = new MaterialPropertyBlock();
+            sr.GetPropertyBlock(restoredBlock);
+            Assert.That(restoredBlock.GetFloat("_OutlineThickness"), Is.EqualTo(2.5f).Within(0.0001f));
+            Assert.That(restoredBlock.HasVector(EntryPresentationShaderIds.EntryGridState), Is.False,
+                "Restored MPB must not retain transient _EntryGridState keys.");
+
+            // Flip facing and verify mirror sign + origin shift.
+            float unflippedOriginX = driver.OriginWorld.x;
+            sr.flipX = true;
+            driver.Update(0.50f);
+            Assert.That(driver.FacingSign, Is.EqualTo(-1f));
+            Assert.That(driver.OriginWorld.x, Is.GreaterThan(unflippedOriginX));
+
+            // Cleared SpriteRenderer MPB must not retain any transient _EntryGridState keys after restore.
+            sr.SetPropertyBlock(null);
+            driver.ApplyToRenderWindow();
+            driver.RestoreFromRenderWindow();
+            var spriteEmptyCheck = new MaterialPropertyBlock();
+            sr.GetPropertyBlock(spriteEmptyCheck);
+            Assert.That(spriteEmptyCheck.HasVector(EntryPresentationShaderIds.EntryGridState), Is.False);
+            Assert.That(spriteEmptyCheck.HasFloat("_OutlineThickness"), Is.False);
+
+            // MeshRenderer with originally empty MPB must restore via SetPropertyBlock(null) (SRP Batcher clean).
+            var meshGo = Track(GameObject.CreatePrimitive(PrimitiveType.Quad));
+            var mr = meshGo.GetComponent<MeshRenderer>();
+            mr.sharedMaterial = gridBodyMat;
+            mr.SetPropertyBlock(null);
+            Assert.That(mr.HasPropertyBlock(), Is.False);
+            using (var meshDriver = EntryGridBodyDriver.TryCreate(mr, styleMat))
+            {
+                Assert.That(meshDriver, Is.Not.Null);
+                meshDriver.Update(0.40f);
+                meshDriver.ApplyToRenderWindow();
+                Assert.That(mr.HasPropertyBlock(), Is.True);
+                meshDriver.RestoreFromRenderWindow();
+                Assert.That(mr.HasPropertyBlock(), Is.False, "MeshRenderer with originally empty MPB must restore via SetPropertyBlock(null).");
+            }
+
+            // Shard view uses static resident grid + 48 procedural particle quads (zero CPU cut / zero ParticleSystem),
+            // stays active past ShardCutoff (.68) for rising embers & crown burst sparks, and turns off cleanly at SettleAt (.94).
+            using var shards = EntryGridShardView.TryCreate(sr, driver, styleMat);
+            Assert.That(shards, Is.Not.Null);
+            var sharedMesh = shards.ShardRenderer.GetComponent<MeshFilter>().sharedMesh;
+            Assert.That(sharedMesh.vertexCount, Is.EqualTo((32 * 32 + EntryGridShardView.ProceduralParticleQuadCount) * 4));
+            shards.Apply(0.30f, inkPalette);
+            Assert.That(shards.ShardRenderer.enabled, Is.True);
+            var shardBlock = new MaterialPropertyBlock();
+            shards.ShardRenderer.GetPropertyBlock(shardBlock);
+            Assert.That(shardBlock.GetVector(EntryPresentationShaderIds.GridFx).x, Is.LessThan(0f),
+                "_GridFx.x must carry negative dZ placing front procedural particles in front of the opaque body.");
+            shards.Apply(0.84f, inkPalette);
+            Assert.That(shards.ShardRenderer.enabled, Is.True, "Procedural crown sparks & embers must stay active through 0.84.");
+            shards.Apply(driver.SettleAt, inkPalette);
+            Assert.That(shards.ShardRenderer.enabled, Is.False, "Shard/particle view must stop drawing once settled at 0.94.");
         }
     }
 }

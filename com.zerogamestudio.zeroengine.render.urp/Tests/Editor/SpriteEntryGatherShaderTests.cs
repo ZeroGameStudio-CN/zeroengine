@@ -39,6 +39,11 @@ namespace ZeroEngine.Render.Tests
                 Assert.That(mat.HasProperty("_GlitchMaxPixels"), Is.True);
                 Assert.That(mat.HasProperty("_FlowCraft"), Is.True);
                 Assert.That(mat.HasProperty("_FlowTiming"), Is.True);
+                Assert.That(mat.HasProperty("_EntryGridState"), Is.True);
+                Assert.That(mat.HasProperty("_EntryGridBounds"), Is.True);
+                Assert.That(mat.HasProperty("_EntryGridTiming"), Is.True);
+                Assert.That(mat.HasProperty("_GridBoss"), Is.True);
+                Assert.That(mat.HasProperty("_GridFx"), Is.True);
                 Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.False);
                 Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultLegacyFlowTiming));
 

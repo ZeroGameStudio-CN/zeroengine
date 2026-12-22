@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ZeroEngine.Render.Entry
@@ -17,11 +18,25 @@ namespace ZeroEngine.Render.Entry
         public const float DefaultOpaqueShellRevealAt = 0.60f;
         public const float DefaultOverlaySettleAt = 0.90f;
         public const float DefaultOpaqueShellSettleAt = 0.94f;
+        public const float DefaultGpuGridSettleAt = 0.94f;
         public static readonly Vector4 DefaultLegacyFlowTiming = new Vector4(0.42f, 0.39f, 0.05f, 0.12f);
         public static readonly Vector4 DefaultFlowCraftTiming = new Vector4(0.22f, 0.56f, 0.06f, 0.36f);
+        public static readonly Vector4 DefaultGpuGridTiming = new Vector4(0.16f, 0.68f, 0.14f, 0.12f);
+        public static readonly Vector4 DefaultGpuGridPrimaryLinear = new Vector4(1.35f, 0.018f, 0.004f, 1f);
+        public static readonly Vector4 DefaultGpuGridHotLinear = new Vector4(3.10f, 0.72f, 0.008f, 1f);
 
         public static readonly int MainTex = Shader.PropertyToID("_MainTex");
         public static readonly int Fade = Shader.PropertyToID("_Fade");
+        public static readonly int AlphaClip = Shader.PropertyToID("_AlphaClip");
+        public static readonly int EdgeColor = Shader.PropertyToID("_EdgeColor");
+        public static readonly int FlashColor = Shader.PropertyToID("_FlashColor");
+        public static readonly int EntryGridState = Shader.PropertyToID("_EntryGridState");
+        public static readonly int EntryGridBounds = Shader.PropertyToID("_EntryGridBounds");
+        public static readonly int EntryGridTiming = Shader.PropertyToID("_EntryGridTiming");
+        public static readonly int EntryGridPrimaryColor = Shader.PropertyToID("_EntryGridPrimaryColor");
+        public static readonly int EntryGridHotColor = Shader.PropertyToID("_EntryGridHotColor");
+        public static readonly int GridFx = Shader.PropertyToID("_GridFx");
+        public static readonly int GridBoss = Shader.PropertyToID("_GridBoss");
         public static readonly int ChunkMode = Shader.PropertyToID("_GatherChunks");
         public static readonly int Progress = Shader.PropertyToID("_GatherProgress");
         public static readonly int TechStyle = Shader.PropertyToID("_ReconstructStyle");
@@ -44,8 +59,84 @@ namespace ZeroEngine.Render.Entry
         public static readonly int RendererColor = Shader.PropertyToID("_RendererColor");
         public static readonly int Flip = Shader.PropertyToID("_Flip");
 
+        private static readonly List<Material> SharedMaterialsProbe = new(4);
+
         public static bool SupportsFragments(Material material) =>
             material && material.HasProperty(ChunkMode);
+
+        public static bool SupportsGpuEntryGrid(Material bodyMaterial)
+        {
+            if (!bodyMaterial || !bodyMaterial.HasProperty(EntryGridState)) return false;
+            if (bodyMaterial.HasProperty(AlphaClip) && bodyMaterial.GetFloat(AlphaClip) < 0.5f) return false;
+            return true;
+        }
+
+        public static bool SupportsGpuEntryGrid(Renderer renderer)
+        {
+            if (!renderer) return false;
+            SharedMaterialsProbe.Clear();
+            renderer.GetSharedMaterials(SharedMaterialsProbe);
+            bool hasAny = false;
+            for (int i = 0; i < SharedMaterialsProbe.Count; i++)
+            {
+                var mat = SharedMaterialsProbe[i];
+                if (!mat) continue;
+                hasAny = true;
+                if (!SupportsGpuEntryGrid(mat))
+                {
+                    SharedMaterialsProbe.Clear();
+                    return false;
+                }
+            }
+            SharedMaterialsProbe.Clear();
+            return hasAny;
+        }
+
+        public static bool UsesGpuEntryGrid(Material styleMaterial, Renderer renderer) =>
+            UsesFlowCraft(styleMaterial) && SupportsGpuEntryGrid(renderer);
+
+        public static void ReadGpuGridColors(Material styleMaterial, VisualPalette palette, out Vector4 primaryLinear, out Vector4 hotLinear)
+        {
+            primaryLinear = styleMaterial && styleMaterial.HasProperty(EdgeColor)
+                ? styleMaterial.GetVector(EdgeColor)
+                : DefaultGpuGridPrimaryLinear;
+            hotLinear = styleMaterial && styleMaterial.HasProperty(FlashColor)
+                ? styleMaterial.GetVector(FlashColor)
+                : DefaultGpuGridHotLinear;
+            primaryLinear.w = 1f;
+            hotLinear.w = 1f;
+
+            if (!palette.Monochrome)
+            {
+                primaryLinear.z = Mathf.Min(primaryLinear.z, 0.0119f);
+                hotLinear.z = Mathf.Min(hotLinear.z, 0.0119f);
+                return;
+            }
+            Vector3 ink = ComputeBlueCappedEntryInk(palette.Ink);
+            float pEnergy = Mathf.Max(0f, Mathf.Max(primaryLinear.x, Mathf.Max(primaryLinear.y, primaryLinear.z)));
+            float kEnergy = Mathf.Max(0f, Mathf.Max(hotLinear.x, Mathf.Max(hotLinear.y, hotLinear.z)));
+            primaryLinear = new Vector4(pEnergy * ink.x, pEnergy * ink.y, Mathf.Min(0.0119f, pEnergy * ink.z), 1f);
+            hotLinear = new Vector4(kEnergy * ink.x, kEnergy * ink.y, Mathf.Min(0.0119f, kEnergy * ink.z), 1f);
+        }
+
+        public static void ApplyPaletteWithBlueCap(MaterialPropertyBlock properties, VisualPalette palette)
+        {
+            if (properties == null) return;
+            if (!palette.Monochrome)
+            {
+                palette.Apply(properties);
+                return;
+            }
+            Vector3 ink = ComputeBlueCappedEntryInk(palette.Ink);
+            new VisualPalette(true, new Color(ink.x, ink.y, ink.z, 1f)).Apply(properties);
+        }
+
+        private static Vector3 ComputeBlueCappedEntryInk(Color rawInk)
+        {
+            float inkB = Mathf.Max(0.00001f, rawInk.b);
+            float scale = Mathf.Min(1f, 0.0119f / (3.10f * inkB));
+            return new Vector3(Mathf.Max(0f, rawInk.r) * scale, Mathf.Max(0f, rawInk.g) * scale, Mathf.Max(0f, rawInk.b) * scale);
+        }
 
         public static int ReadTechStyle(Material material) =>
             material && material.HasProperty(TechStyle) ? Mathf.RoundToInt(material.GetFloat(TechStyle)) : 0;

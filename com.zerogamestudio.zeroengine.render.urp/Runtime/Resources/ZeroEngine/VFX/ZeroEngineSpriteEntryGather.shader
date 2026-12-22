@@ -53,6 +53,11 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [HideInInspector][PerRendererData] _GatherSpriteRect ("Sprite Local Rect", Vector) = (0,0,0,0)
         [HideInInspector][PerRendererData] _GatherBodyRect ("Opaque Body Local Rect", Vector) = (0,0,0,0)
         [HideInInspector][PerRendererData] _GatherPixelUnit ("Pixel Local Size", Float) = 0
+        [HideInInspector][PerRendererData] _EntryGridState ("Entry Grid State", Vector) = (0,0,0,0)
+        [HideInInspector][PerRendererData] _EntryGridBounds ("Entry Grid Bounds", Vector) = (0,0,0,0)
+        [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.16,0.68,0.14,0.12)
+        [Toggle] _GridBoss ("Entry Grid Boss Tier", Float) = 0
+        [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (dZ, AnchorX, HeightCells, Seed)", Vector) = (0,0,1,0)
     }
 
     SubShader
@@ -73,6 +78,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
             #pragma multi_compile_instancing
             #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/Core2D.hlsl"
             #include "Packages/com.zerogamestudio.zeroengine.render/Runtime/Shaders/VisualPalette.hlsl"
+            #include "Packages/com.zerogamestudio.zeroengine.render/Runtime/Shaders/EntryGridReconstruction.hlsl"
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
@@ -106,6 +112,11 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float4 _GatherSpriteRect;
                 float4 _GatherBodyRect;
                 float _GatherPixelUnit;
+                float4 _EntryGridState;
+                float4 _EntryGridBounds;
+                float4 _EntryGridTiming;
+                float _GridBoss;
+                float4 _GridFx;
             CBUFFER_END
 
             struct Attributes
@@ -176,6 +187,150 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 UNITY_SETUP_INSTANCE_ID(input);
                 Varyings output = (Varyings)0;
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
+
+                if (_EntryGridState.x > .5)
+                {
+                    float4 S = _EntryGridState;
+                    float4 B = _EntryGridBounds;
+                    float4 T = _EntryGridTiming;
+                    float p = S.y;
+
+                    // R10 procedural zero-CPU entry particles baked into the same static resident mesh:
+                    // piece = (pairIndex, side [-1/+1], role [1=ground rift, 2=rising embers, 3=crown sparks], front [0/1]).
+                    [branch] if (input.piece.z > .5)
+                    {
+                        float j = input.piece.x;
+                        float s = input.piece.y;
+                        float r = input.piece.z;
+                        float F = input.piece.w;
+                        float big = step(.5, _GridBoss);
+                        float X = _GridFx.y;
+                        float H = max(1.0, _GridFx.z);
+                        float R = min(.43 * B.z, (.235 + .025 * big) * H);
+                        float h = EntryHash21(float2(j + 13.0 * r, s + 7.0 * _GridFx.w));
+                        float g = frac(17.17 * h + .31);
+                        float2 q = float2(X, 0.0);
+                        float2 n = float2(1.0, 1.0);
+                        float A = 0.0;
+                        float hot = 0.0;
+                        float len = 0.0;
+                        float E = T.y + T.z + T.w;
+                        output.positionCS = float4(0, 0, 0, 1);
+
+                        if (r < 1.5) // Ground ignition rift
+                        {
+                            float u = smoothstep(0.0, .15, p);
+                            float v = smoothstep(.19, .39, p);
+                            float inner = lerp(.23, 0.0, F);
+                            float outer = lerp(1.0, .72, F);
+                            q.x += s * R * u * lerp(inner, outer, v);
+                            len = R * u * (outer - inner) * (1.0 - v);
+                            A = (.62 + .36 * F) * smoothstep(0.0, .04, p) * (1.0 - v);
+                            hot = F * (1.0 - smoothstep(.14, .24, p));
+                            n.y = 2.0;
+                        }
+                        else if (r < 2.5) // Rising silhouette embers
+                        {
+                            float lane = step(7.5, j);
+                            if (lane > big) return output;
+                            float b = j - 8.0 * lane;
+                            float start = lerp(T.x, T.y, b / 7.0) + .018 + .028 * h + .03 * lane;
+                            float life = (b > 6.5 && lane < .5) ? max(.05, E - start) : (.135 + .025 * g);
+                            if (p < start || p >= start + life) return output;
+                            float t = saturate((p - start) / max(.001, life));
+                            float u = t * (2.0 - t);
+                            float drift = (.035 + .045 * g) * u + .018 * (2.0 * h - 1.0) * 4.0 * t * (1.0 - t);
+                            q.x += s * (R * (.68 + .38 * h) + H * drift);
+                            q.y = H * ((b + .45) * .125 + (.10 + .10 * g) * u);
+                            n = float2(1.0, 2.0 + floor(2.0 * h) + big);
+                            A = (.70 + .16 * F) * smoothstep(0.0, .12, t) * (1.0 - smoothstep(.42, 1.0, t));
+                            hot = step(.82, g) * (1.0 - t);
+                        }
+                        else // Crown lock-in burst sparks
+                        {
+                            float pairs = 3.0 + 3.0 * big;
+                            float start = T.y + T.z + .010 * h;
+                            if (j >= pairs || p < start || p >= E) return output;
+                            float t = saturate((p - start) / max(.001, E - start));
+                            float k = (j + .5) / pairs;
+                            float2 D = normalize(float2(1.0 - k, .18 + k));
+                            float u = 1.0 - (1.0 - t) * (1.0 - t);
+                            float reach = H * (.14 + .05 * g + .025 * big);
+                            q += H * float2(s * .085, .90) + float2(s, 1.0) * D * reach * u;
+                            n = 1.0 + round(D * (3.0 + big - 2.0 * t));
+                            A = .96 * (1.0 - smoothstep(.24, 1.0, t));
+                            hot = (1.0 - step(.5, j)) * (1.0 - t);
+                        }
+
+                        if (A < .004) return output;
+
+                        float4 C = TransformObjectToHClip(float3(q, F * _GridFx.x));
+                        if (C.w <= .0001) return output;
+
+                        // Pixel-exact render-target alignment (works cleanly on D3D11 RT Y-flip and ortho/persp cameras).
+                        float2 res = _ScaledScreenParams.xy;
+                        float py = UNITY_MATRIX_P[1][1];
+                        float ppc = abs(py) * res.y / max(.0001, 2.0 * C.w * abs(S.z));
+                        if (r < 1.5)
+                        {
+                            n.x = round(len * ppc);
+                            if (n.x < 1.0) return output;
+                        }
+
+                        float2 px = round((C.xy / C.w * .5 + .5) * res);
+                        float2 off = input.corner * n;
+                        if (r < 1.5) off.y += 2.0 * (1.0 - F);
+                        off *= float2(s * sign(S.z), sign(py));
+                        C.xy = ((px + off) * 2.0 / res - 1.0) * C.w;
+
+                        output.positionCS = C;
+                        output.corner = input.corner;
+                        output.tech = float4(r, n, A);
+                        output.gather = float3(hot, h, F);
+                        return output;
+                    }
+
+                    // Early-cull all silhouette cell shards once crown ignites (p >= T.y).
+                    if (p >= T.y)
+                    {
+                        output.positionCS = float4(0, 0, 0, 1);
+                        return output;
+                    }
+
+                    float2 i = input.piece.xy;
+                    float a = ZEGridAt(i, B, T);
+                    float h = frac(dot(i, float2(.75488, .56984)) + .13);
+                    float o = step(1.0 - saturate(_FlowTiming.w), frac(11.0 * h + .37));
+                    float l = max(0.0, a - lerp(.21, .32, o));
+                    float2 uv = _GatherSpriteRect.xy + LocalUvOffset(i + .5);
+                    if (any(i >= B.zw) || p < l || p >= a ||
+                        any(uv < _GatherBodyRect.xy) || any(uv >= _GatherBodyRect.zw))
+                    {
+                        output.positionCS = float4(0, 0, 0, 1);
+                        return output;
+                    }
+
+                    float arriveAt = max(l + .001, a - .06);
+                    float t = saturate((p - l) / max(.001, arriveAt - l));
+                    float u = 1.0 - t * t;
+                    float s = h < .5 ? -1.0 : 1.0;
+                    float R = min(_GatherMaxWorldSpread * abs(S.z), B.w * max(.1, _GatherSpread));
+                    float2 D = R * lerp(.26, .90, o) * float2(s, .10 + .25 * h);
+                    float2 C = .38 * D + .28 * s * float2(-D.y, D.x);
+                    float2 offset = u * u * D + 2.0 * u * (1.0 - u) * C;
+
+                    float packetScale = clamp(_GatherPacketScale, .75, 1.8);
+                    float2 size = lerp(float2(3.2, 1.4), float2(2.2, 2.2), step(a - .06, p)) * packetScale;
+                    float pxStep = max(.05, S.w);
+                    float2 q = i + .5 + (round(offset / pxStep) + (input.corner - .5) * size) * pxStep;
+
+                    output.positionCS = TransformObjectToHClip(float3(q, 0));
+                    output.bodyPos = q;
+                    output.uv = uv;
+                    output.gather = float3(a, l, h);
+                    output.color = _GatherTint * _Color;
+                    return output;
+                }
 
                 bool slashRift = _GatherChunks > .5 && _ReconstructStyle > .5 && _ReconstructStyle < 1.5 && _EntryMode > .5;
                 if (slashRift)
@@ -423,6 +578,74 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
             half4 GatherFragment(Varyings input) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                if (_EntryGridState.x > .5)
+                {
+                    // R10 procedural GPU entry particles: zero texture samples, integer pixel staircase, InkBlack safe.
+                    [branch] if (input.tech.x > .5)
+                    {
+                        float r = input.tech.x;
+                        float2 n = max(float2(1.0, 1.0), round(input.tech.yz));
+                        float2 ij = min(floor(saturate(input.corner) * n), n - 1.0);
+                        half hot = (half)saturate(input.gather.x);
+                        half3 c;
+
+                        if (r < 1.5)
+                        {
+                            // Ground rift: obsidian ink base line, vivid crimson upper blade, molten-gold outer tip.
+                            c = ij.y < .5 ? _ShadowColor.rgb : _EdgeColor.rgb;
+                            if (ij.y > .5 && ij.x >= n.x - 2.0)
+                                c = lerp(_EdgeColor.rgb, _FlashColor.rgb, hot);
+                        }
+                        else
+                        {
+                            // Integer Bresenham-like staircase spark along major axis.
+                            bool wide = n.x > n.y;
+                            float2 v = wide ? ij : ij.yx;
+                            float2 d = (wide ? n : n.yx) - 1.0;
+                            float minor = round(v.x * d.y / max(1.0, d.x));
+                            clip(.49 - abs(v.y - minor));
+
+                            c = v.x < .5 ? _PrimaryColor.rgb : _EdgeColor.rgb;
+                            if (v.x >= d.x - .5)
+                                c = lerp(_AccentColor.rgb, _FlashColor.rgb, hot);
+                        }
+
+                        half mode = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
+                        c = ZEVisualColor(c, mode, _VisualPaletteInk.rgb);
+                        c.b = min(c.b, .0119h);
+                        half alpha = (half)input.tech.w * _EdgeColor.a;
+                        clip(alpha - (1.0h / 255.0h));
+                        return half4(c, alpha);
+                    }
+
+                    float4 B = _EntryGridBounds;
+                    float4 T = _EntryGridTiming;
+                    float p = _EntryGridState.y;
+                    float a = input.gather.x;
+                    float l = input.gather.y;
+                    float h = input.gather.z;
+
+                    if (p >= a)
+                        discard;
+                    if (all(input.bodyPos >= 0.0) && all(input.bodyPos < B.zw) && p >= ZEGridAt(floor(input.bodyPos), B, T))
+                        discard;
+
+                    clip(SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, input.uv, 0).a - .25);
+
+                    half3 c = h < .20 ? _ShadowColor.rgb
+                            : (h < .68 ? _PrimaryColor.rgb : _EdgeColor.rgb);
+                    if (p >= a - .06)
+                        c = h > .94 ? _FlashColor.rgb : lerp(_EdgeColor.rgb, _AccentColor.rgb, .45h);
+
+                    half paletteActive = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
+                    c = ZEVisualColor(c, paletteActive, _VisualPaletteInk.rgb);
+                    c.b = min(c.b, .0119h);
+
+                    half alpha = _EdgeColor.a * (half)smoothstep(l, l + .025, p);
+                    clip(alpha - (1.0 / 255.0));
+                    return half4(c, alpha);
+                }
+
                 half4 sprite = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv) * input.color;
 
                 if (_GatherChunks > .5)
