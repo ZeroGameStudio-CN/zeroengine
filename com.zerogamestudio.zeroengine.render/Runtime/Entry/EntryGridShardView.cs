@@ -236,7 +236,7 @@ namespace ZeroEngine.Render.Entry
             float sigma = driver.FacingSign;
             Bounds bodyBounds = driver.BodyBoundsWorld;
             float zBack = bodyBounds.max.z + 0.015f;
-            float zFront = bodyBounds.min.z - 0.015f;
+            float zFront = bodyBounds.min.z - 0.045f;
             float dz = zFront - zBack; // Strictly negative: puts front particles in front of body, back particles behind.
 
             float anchorCellX = Mathf.Clamp(

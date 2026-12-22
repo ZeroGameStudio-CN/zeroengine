@@ -206,7 +206,8 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         float big = step(.5, _GridBoss);
                         float X = _GridFx.y;
                         float H = max(1.0, _GridFx.z);
-                        float R = min(.43 * B.z, (.235 + .025 * big) * H);
+                        float artPerCell = max(1.0, 48.0 / max(.0001, abs(S.z)));
+                        float R = min(.56 * B.z, (.34 + .07 * big) * H);
                         float h = EntryHash21(float2(j + 13.0 * r, s + 7.0 * _GridFx.w));
                         float g = frac(17.17 * h + .31);
                         float2 q = float2(X, 0.0);
@@ -217,49 +218,50 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         float E = T.y + T.z + T.w;
                         output.positionCS = float4(0, 0, 0, 1);
 
-                        if (r < 1.5) // Ground ignition rift
+                        if (r < 1.5) // Ground ignition rift (bidirectional forge fissure at feet)
                         {
-                            float u = smoothstep(0.0, .15, p);
-                            float v = smoothstep(.19, .39, p);
-                            float inner = lerp(.23, 0.0, F);
-                            float outer = lerp(1.0, .72, F);
+                            float u = smoothstep(0.0, .14, p);
+                            float v = smoothstep(.22, .46, p);
+                            float inner = lerp(.18, 0.0, F);
+                            float outer = lerp(1.08, .78, F);
                             q.x += s * R * u * lerp(inner, outer, v);
+                            q.y = .32; // Clears ankle grass seam cleanly in HD-2D ground scenes.
                             len = R * u * (outer - inner) * (1.0 - v);
-                            A = (.62 + .36 * F) * smoothstep(0.0, .04, p) * (1.0 - v);
-                            hot = F * (1.0 - smoothstep(.14, .24, p));
-                            n.y = 2.0;
+                            A = (.76 + .24 * F) * smoothstep(0.0, .035, p) * (1.0 - v);
+                            hot = (.35 + .65 * F) * (1.0 - smoothstep(.18, .36, p));
+                            n.y = 2.0 + big * F;
                         }
-                        else if (r < 2.5) // Rising silhouette embers
+                        else if (r < 2.5) // Rising silhouette embers (24 Enemy / 32 Boss across 8 vertical bands)
                         {
                             float lane = step(7.5, j);
-                            if (lane > big) return output;
                             float b = j - 8.0 * lane;
-                            float start = lerp(T.x, T.y, b / 7.0) + .018 + .028 * h + .03 * lane;
-                            float life = (b > 6.5 && lane < .5) ? max(.05, E - start) : (.135 + .025 * g);
+                            if (lane > big && fmod(b, 2.0) > .5) return output;
+                            float start = lerp(T.x * .65, T.y * .92, b / 7.0) + .015 + .035 * h + .04 * lane;
+                            float life = (b > 6.5 && lane < .5) ? max(.10, E - start) : (.22 + .08 * g);
                             if (p < start || p >= start + life) return output;
                             float t = saturate((p - start) / max(.001, life));
                             float u = t * (2.0 - t);
-                            float drift = (.035 + .045 * g) * u + .018 * (2.0 * h - 1.0) * 4.0 * t * (1.0 - t);
-                            q.x += s * (R * (.68 + .38 * h) + H * drift);
-                            q.y = H * ((b + .45) * .125 + (.10 + .10 * g) * u);
-                            n = float2(1.0, 2.0 + floor(2.0 * h) + big);
-                            A = (.70 + .16 * F) * smoothstep(0.0, .12, t) * (1.0 - smoothstep(.42, 1.0, t));
-                            hot = step(.82, g) * (1.0 - t);
+                            float drift = (.055 + .075 * g) * u + .028 * (2.0 * h - 1.0) * 4.0 * t * (1.0 - t);
+                            q.x += s * (R * (.66 + .48 * h) + H * drift);
+                            q.y = H * ((b + .35) * .125 + (.16 + .14 * g) * u);
+                            n = float2(1.0 + step(.70, g), 2.0 + floor(2.5 * h) + big);
+                            A = (.82 + .18 * F) * smoothstep(0.0, .10, t) * (1.0 - smoothstep(.48, 1.0, t));
+                            hot = step(.45, g) * (1.0 - .45 * t);
                         }
-                        else // Crown lock-in burst sparks
+                        else // Crown lock-in radial burst sparks (8 Enemy / 12 Boss)
                         {
-                            float pairs = 3.0 + 3.0 * big;
-                            float start = T.y + T.z + .010 * h;
+                            float pairs = 4.0 + 2.0 * big;
+                            float start = T.y + T.z * .35 + .018 * h;
                             if (j >= pairs || p < start || p >= E) return output;
                             float t = saturate((p - start) / max(.001, E - start));
                             float k = (j + .5) / pairs;
-                            float2 D = normalize(float2(1.0 - k, .18 + k));
+                            float2 D = normalize(float2(1.05 - k * .85, .24 + k * .95));
                             float u = 1.0 - (1.0 - t) * (1.0 - t);
-                            float reach = H * (.14 + .05 * g + .025 * big);
-                            q += H * float2(s * .085, .90) + float2(s, 1.0) * D * reach * u;
-                            n = 1.0 + round(D * (3.0 + big - 2.0 * t));
-                            A = .96 * (1.0 - smoothstep(.24, 1.0, t));
-                            hot = (1.0 - step(.5, j)) * (1.0 - t);
+                            float reach = H * (.24 + .10 * g + .06 * big);
+                            q += H * float2(s * .14, .88) + float2(s, 1.0) * D * reach * u;
+                            n = 1.0 + round(D * (3.4 + big - 1.8 * t));
+                            A = 1.0 * (1.0 - smoothstep(.30, 1.0, t));
+                            hot = (1.0 - .35 * step(1.5, j)) * (1.0 - .5 * t);
                         }
 
                         if (A < .004) return output;
@@ -267,20 +269,21 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         float4 C = TransformObjectToHClip(float3(q, F * _GridFx.x));
                         if (C.w <= .0001) return output;
 
-                        // Pixel-exact render-target alignment (works cleanly on D3D11 RT Y-flip and ortho/persp cameras).
+                        // Art-pixel-locked screen alignment (crisp pixel-art blocks matching sprite PPU across 720p/1080p/4K).
                         float2 res = _ScaledScreenParams.xy;
                         float py = UNITY_MATRIX_P[1][1];
                         float ppc = abs(py) * res.y / max(.0001, 2.0 * C.w * abs(S.z));
+                        float pxPerArt = max(2.0, round(ppc / artPerCell));
                         if (r < 1.5)
                         {
-                            n.x = round(len * ppc);
+                            n.x = round(len * artPerCell);
                             if (n.x < 1.0) return output;
                         }
 
                         float2 px = round((C.xy / C.w * .5 + .5) * res);
                         float2 off = input.corner * n;
-                        if (r < 1.5) off.y += 2.0 * (1.0 - F);
-                        off *= float2(s * sign(S.z), sign(py));
+                        if (r < 1.5) off.y += 1.0 * (1.0 - F);
+                        off *= pxPerArt * float2(s * sign(S.z), sign(py));
                         C.xy = ((px + off) * 2.0 / res - 1.0) * C.w;
 
                         output.positionCS = C;
@@ -591,10 +594,11 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
 
                         if (r < 1.5)
                         {
-                            // Ground rift: obsidian ink base line, vivid crimson upper blade, molten-gold outer tip.
-                            c = ij.y < .5 ? _ShadowColor.rgb : _EdgeColor.rgb;
-                            if (ij.y > .5 && ij.x >= n.x - 2.0)
-                                c = lerp(_EdgeColor.rgb, _FlashColor.rgb, hot);
+                            // Ground rift: obsidian ink base row, vivid crimson blade, molten-gold outer spearhead tip.
+                            c = ij.y < .5 ? _ShadowColor.rgb
+                                : (ij.y > 1.5 ? lerp(_EdgeColor.rgb, _AccentColor.rgb, .60h) : _EdgeColor.rgb);
+                            if (ij.y > .5 && ij.x >= n.x - 3.0)
+                                c = lerp(_AccentColor.rgb, _FlashColor.rgb, hot);
                         }
                         else
                         {
