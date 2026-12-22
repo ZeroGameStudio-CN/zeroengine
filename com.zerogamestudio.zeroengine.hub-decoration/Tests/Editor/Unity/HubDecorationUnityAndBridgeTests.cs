@@ -1,0 +1,459 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using NUnit.Framework;
+using UnityEngine;
+using ZeroEngine.HubDecoration;
+using ZeroEngine.HubDecoration.Unity;
+#if ZE_HUBDECOR_HAS_FESTIVAL
+using ZeroEngine.Festival;
+using ZeroEngine.Festival.Unity;
+using ZeroEngine.HubDecoration.Festival;
+#endif
+#if ZE_HUBDECOR_HAS_RENDER_URP
+using ZeroEngine.Render.Urp;
+using ZeroEngine.HubDecoration.RenderUrp;
+#endif
+#if ZE_HUBDECOR_HAS_MULTIPLAYER
+using ZeroEngine.HubDecoration.Multiplayer;
+#endif
+
+namespace ZeroEngine.HubDecoration.Tests
+{
+    public sealed class HubDecorationUnityAndBridgeTests
+    {
+        private sealed class FakeVariantReceiver : MonoBehaviour, IHubDecorationVariantReceiver
+        {
+            public string LastVariant;
+            public void ApplyHubDecorationVariant(string variantId) => LastVariant = variantId;
+        }
+
+        private sealed class TrackingContributor : IHubPresentationContributor
+        {
+            public int ApplyCount;
+            public int DisposeCount;
+            public string LastFestivalId;
+            public HubAuthorityMode LastAuthorityMode;
+
+            public void Apply(in HubPresentationApplyContext context)
+            {
+                ApplyCount++;
+                LastFestivalId = context.Composition.EffectiveFestivalId;
+                LastAuthorityMode = context.AuthorityMode;
+            }
+
+            public void Dispose() => DisposeCount++;
+        }
+
+        private sealed class DeferredAssetLoader : IHubDecorationAssetLoader
+        {
+            public readonly List<TaskCompletionSource<IHubDecorationHandle>> Pending = new List<TaskCompletionSource<IHubDecorationHandle>>();
+
+            public Task<IHubDecorationHandle> MountAsync(string assetKey, GameObject directPrefab, Transform parent, CancellationToken cancellationToken)
+            {
+                var tcs = new TaskCompletionSource<IHubDecorationHandle>();
+                Pending.Add(tcs);
+                return tcs.Task;
+            }
+        }
+
+        private sealed class CountingHandle : IHubDecorationHandle
+        {
+            public GameObject Instance { get; private set; }
+            public int ReleaseCount { get; private set; }
+            public CountingHandle(GameObject go) => Instance = go;
+            public void Release()
+            {
+                ReleaseCount++;
+                if (Instance != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(Instance);
+                    Instance = null;
+                }
+            }
+        }
+
+        [Test]
+        public void HubDecorationSession_DiffUpdatesInPlace_SkipsUnknownIds_AndDisposesZeroResidue()
+        {
+            var roomGo = new GameObject("TestHubRoom");
+            var slotAnchorGo = new GameObject("SlotA");
+            slotAnchorGo.transform.SetParent(roomGo.transform, false);
+            slotAnchorGo.transform.localPosition = new Vector3(3f, 0f, 2f);
+
+            var prefabA = new GameObject("PrefabLantern");
+            prefabA.AddComponent<FakeVariantReceiver>();
+            var prefabTable = new GameObject("PrefabTable");
+            var prefabTrophy = new GameObject("PrefabTrophy");
+
+            var defLantern = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defLantern.ConfigureForScript("lantern", "星灯", "lighting", new[] { "floor" }, prefabA,
+                mask: HubPlacementMask.Slot | HubPlacementMask.Zone, variants: new[] { "warm", "frost" });
+
+            var defTable = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defTable.ConfigureForScript("table", "展示桌", "furniture", new[] { "furniture" }, prefabTable,
+                mask: HubPlacementMask.Zone, providedSurface: "top", surfaceOffset: new Vector3(0f, 1.2f, 0f), surfaceBounds: new Vector3(2f, 1f, 2f));
+
+            var defTrophy = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defTrophy.ConfigureForScript("trophy", "奖杯", "trophy", new[] { "small" }, prefabTrophy,
+                mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" });
+
+            var catalog = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalog.SetDefinitionsForScript(new[] { defLantern, defTable, defTrophy });
+
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript(
+                "test_room",
+                new[] { "MainBase" },
+                slotList: new[]
+                {
+                    new HubRoomAnchorBinding.SlotAuthoring
+                    {
+                        slotId = "slot_a",
+                        allowedTags = new[] { "floor" },
+                        anchorTransform = slotAnchorGo.transform,
+                        allowFlipX = true,
+                        scaleMin = 1f,
+                        scaleMax = 1f
+                    }
+                },
+                zoneList: new[]
+                {
+                    new HubRoomAnchorBinding.ZoneAuthoring
+                    {
+                        zoneId = "zone_1",
+                        allowedTags = new[] { "furniture" },
+                        boundsMin = new Vector3(-5f, 0f, -5f),
+                        boundsMax = new Vector3(5f, 4f, 5f),
+                        allowStacking = true
+                    }
+                });
+
+            var contributor = new TrackingContributor();
+            var session = new HubDecorationSession(binding, catalog, contributors: new[] { contributor });
+
+            try
+            {
+                var comp1 = new ResolvedHubComposition(
+                    "test_room", "default", string.Empty, false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("p1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "slot_a", string.Empty, "lantern", "warm", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("p_table", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "zone_1", string.Empty, "table", string.Empty, new HubLocalPose(new HubVec3(1f, 0f, 1f))),
+                        new ResolvedDecorationEntry("p_trophy", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, string.Empty, "p_table", "trophy", string.Empty, new HubLocalPose(new HubVec3(0.2f, 0f, 0f))),
+                        new ResolvedDecorationEntry("p_missing", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "slot_a", string.Empty, "unknown_future_dlc", string.Empty, HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+
+                session.ApplyComposition(comp1);
+                Assert.That(session.MountedInstances.Count, Is.EqualTo(3));
+                Assert.That(session.MountCallCount, Is.EqualTo(3));
+                Assert.That(session.SkippedUnknownDecorationIds, Does.Contain("unknown_future_dlc"));
+
+                GameObject lanternGo = session.MountedInstances["p1"];
+                GameObject tableGo = session.MountedInstances["p_table"];
+                GameObject trophyGo = session.MountedInstances["p_trophy"];
+                Assert.That(lanternGo.GetComponent<FakeVariantReceiver>().LastVariant, Is.EqualTo("warm"));
+                Assert.That(trophyGo.transform.parent, Is.SameAs(tableGo.transform), "Stacked child should parent under table.");
+                Assert.That(trophyGo.transform.localPosition.y, Is.EqualTo(1.2f).Within(0.01f));
+
+                // Diff update: flip lantern + switch variant to "frost" -> MUST update in-place without remounting!
+                var comp2 = new ResolvedHubComposition(
+                    "test_room", "default", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("p1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "slot_a", string.Empty, "lantern", "frost", HubLocalPose.Identity.WithFlipX(true)),
+                        new ResolvedDecorationEntry("p_table", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "zone_1", string.Empty, "table", string.Empty, new HubLocalPose(new HubVec3(1f, 0f, 1f))),
+                        new ResolvedDecorationEntry("p_trophy", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, string.Empty, "p_table", "trophy", string.Empty, new HubLocalPose(new HubVec3(0.2f, 0f, 0f)))
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+
+                session.ApplyComposition(comp2);
+                Assert.That(session.MountedInstances["p1"], Is.SameAs(lanternGo), "In-place pose/variant edit must not recreate GameObject.");
+                Assert.That(session.MountCallCount, Is.EqualTo(3));
+                Assert.That(session.InPlaceUpdateCount, Is.EqualTo(1));
+                Assert.That(lanternGo.transform.localScale.x, Is.LessThan(0f));
+                Assert.That(lanternGo.GetComponent<FakeVariantReceiver>().LastVariant, Is.EqualTo("frost"));
+                Assert.That(contributor.LastFestivalId, Is.EqualTo("christmas"));
+
+                // Dispose -> zero residue on room hierarchy and contributor disposed once
+                session.Dispose();
+                session.Dispose();
+                Assert.That(session.MountedInstances.Count, Is.EqualTo(0));
+                Assert.That(slotAnchorGo.transform.childCount, Is.EqualTo(0));
+                Assert.That(contributor.DisposeCount, Is.EqualTo(1));
+            }
+            finally
+            {
+                session.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(prefabA);
+                UnityEngine.Object.DestroyImmediate(prefabTable);
+                UnityEngine.Object.DestroyImmediate(prefabTrophy);
+                UnityEngine.Object.DestroyImmediate(defLantern);
+                UnityEngine.Object.DestroyImmediate(defTable);
+                UnityEngine.Object.DestroyImmediate(defTrophy);
+                UnityEngine.Object.DestroyImmediate(catalog);
+            }
+        }
+
+        [Test]
+        public void HubDecorationSession_FencesLateAsyncCompletionAfterDispose()
+        {
+            var roomGo = new GameObject("AsyncRoom");
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("async_room", null, new[]
+            {
+                new HubRoomAnchorBinding.SlotAuthoring { slotId = "s1", scaleMin = 1f, scaleMax = 1f }
+            });
+            var def = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            def.ConfigureForScript("async_lamp", "异步灯", "lighting", null, null, key: "addr/lamp");
+            var catalog = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalog.SetDefinitionsForScript(new[] { def });
+
+            var loader = new DeferredAssetLoader();
+            var session = new HubDecorationSession(binding, catalog, loader);
+            CountingHandle lateHandle = null;
+            try
+            {
+                session.ApplyComposition(new ResolvedHubComposition(
+                    "async_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[] { new ResolvedDecorationEntry("p1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "s1", "", "async_lamp", "", HubLocalPose.Identity) },
+                    Array.Empty<SuspendedPersonalEntry>()));
+
+                Assert.That(loader.Pending.Count, Is.EqualTo(1));
+                session.Dispose();
+
+                // Simulate late async load completing AFTER Dispose -> must immediately release handle!
+                lateHandle = new CountingHandle(new GameObject("LateLoaded"));
+                loader.Pending[0].SetResult(lateHandle);
+                Assert.That(lateHandle.ReleaseCount, Is.EqualTo(1));
+            }
+            finally
+            {
+                session.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(def);
+                UnityEngine.Object.DestroyImmediate(catalog);
+            }
+        }
+
+#if ZE_HUBDECOR_HAS_FESTIVAL
+        [Test]
+        public void FestivalBridge_BuildsLayerInputInLocalMode_AndReturnsNullInRemoteReadOnlyMode()
+        {
+            var roomGo = new GameObject("FestRoom");
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("baseship_main", new[] { "MainBase" }, new[]
+            {
+                new HubRoomAnchorBinding.SlotAuthoring { slotId = "hero_center", festivalPolicy = HubSlotFestivalPolicy.FestivalOverridesPersonal, scaleMin = 1f, scaleMax = 1f }
+            });
+
+            var ext = ScriptableObject.CreateInstance<FestivalHubLayerExtension>();
+            ext.ConfigureForScript(
+                "christmas_theme",
+                rules: new[]
+                {
+                    new FestivalHubLayerExtension.FestivalDecorationRule
+                    {
+                        entryId = "tree_main",
+                        requiredRoomTag = "MainBase",
+                        kind = HubPlacementKind.Slot,
+                        targetId = "hero_center",
+                        decorationId = "xmas_tree"
+                    },
+                    new FestivalHubLayerExtension.FestivalDecorationRule
+                    {
+                        entryId = "catbar_only",
+                        requiredRoomTag = "CatBar",
+                        kind = HubPlacementKind.Slot,
+                        targetId = "catbar_slot",
+                        decorationId = "xmas_wreath"
+                    }
+                });
+
+            var def = ScriptableObject.CreateInstance<FestivalDefinitionAsset>();
+            def.ConfigureForScript("christmas", "圣诞节", 100, true, Array.Empty<FestivalDateRuleConfig>(), new[] { ext });
+            var catalog = ScriptableObject.CreateInstance<FestivalCatalogAsset>();
+            catalog.SetFestivalsForScript(new[] { def });
+
+            try
+            {
+                var snap = new FestivalSnapshot(
+                    new DateTime(2026, 12, 25),
+                    FestivalPreferenceMode.Auto,
+                    false,
+                    new FestivalActiveEntry("christmas", "圣诞节", 100, true, 2026, new DateTime(2026, 12, 20), new DateTime(2026, 12, 30), new DateTime(2026, 12, 25), true, false),
+                    new[] { new FestivalActiveEntry("christmas", "圣诞节", 100, true, 2026, new DateTime(2026, 12, 20), new DateTime(2026, 12, 30), new DateTime(2026, 12, 25), true, false) });
+
+                var input = FestivalHubLayerBridge.BuildFromSnapshot(snap, catalog, binding);
+                Assert.IsNotNull(input);
+                Assert.That(input.FestivalId, Is.EqualTo("christmas"));
+                Assert.IsTrue(input.IsPeakDay);
+                Assert.That(input.Entries.Count, Is.EqualTo(1));
+                Assert.That(input.Entries[0].DecorationId, Is.EqualTo("xmas_tree"));
+
+                // RemoteReadOnly MUST suppress local festival bleeding
+                var authority = new HubPresentationAuthorityController();
+                authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", string.Empty, false, Array.Empty<HubRoomSnapshot>()));
+                Assert.IsNull(FestivalHubLayerBridge.BuildLocalOrNull(authority, catalog, binding));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(ext);
+                UnityEngine.Object.DestroyImmediate(def);
+                UnityEngine.Object.DestroyImmediate(catalog);
+            }
+        }
+#endif
+
+#if ZE_HUBDECOR_HAS_RENDER_URP
+        [Test]
+        public void RenderUrpBridge_CollectsPersonalDecorationSurfaceInfluence_AndBakesIntoInfluenceMap()
+        {
+            var roomGo = new GameObject("UrpHubRoom");
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("urp_room", new[] { "MainBase" }, new[]
+            {
+                new HubRoomAnchorBinding.SlotAuthoring
+                {
+                    slotId = "hearth_slot",
+                    localOffset = new Vector3(4f, 0f, 2f),
+                    scaleMin = 1f,
+                    scaleMax = 1f
+                }
+            });
+
+            var ext = ScriptableObject.CreateInstance<HubSurfaceInfluenceExtension>();
+            ext.contactAO = 0.7f;
+            ext.aoRadiusXZ = new Vector2(1.5f, 1.5f);
+            ext.coverageRemoval = 0.95f;
+            ext.removalRadiusXZ = new Vector2(2.2f, 2.2f);
+            ext.bounceIntensity = 1.1f;
+
+            var prefab = new GameObject("HearthPrefab");
+            var def = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            def.ConfigureForScript("hearth_lamp", "暖光灯", "lighting", new[] { "floor" }, prefab, extensionAssets: new[] { ext });
+
+            var catalog = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalog.SetDefinitionsForScript(new[] { def });
+
+            var session = new HubDecorationSession(binding, catalog);
+            try
+            {
+                var comp = new ResolvedHubComposition(
+                    "urp_room", "", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                    new[] { new ResolvedDecorationEntry("p1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "hearth_slot", "", "hearth_lamp", "", HubLocalPose.Identity) },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(comp);
+
+                var emitters = new List<SurfaceInfluenceEmitter>();
+                HubUrpSurfaceInfluenceCollector.CollectWorldEmitters(comp, catalog, binding, session.MountedInstances, emitters);
+                Assert.That(emitters.Count, Is.EqualTo(1));
+                Assert.That(emitters[0].positionXZ.x, Is.EqualTo(4f).Within(0.01f));
+
+                using var map = SurfaceInfluenceMap.Bake(
+                    new Rect(-10f, -10f, 30f, 20f),
+                    Array.Empty<SurfaceInfluenceAnchor>(),
+                    Array.Empty<SurfaceInfluenceRule>(),
+                    Array.Empty<SurfaceInfluenceEmitter>(),
+                    emitters,
+                    SurfaceInfluenceBakeSettings.Default,
+                    roomGo.transform);
+
+                Assert.That(map.SampleCoverageRemoval(4f, 2f), Is.GreaterThan(0.8f));
+                Assert.That(map.SampleContactAO(4f, 2f), Is.GreaterThan(0.55f));
+            }
+            finally
+            {
+                session.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(prefab);
+                UnityEngine.Object.DestroyImmediate(ext);
+                UnityEngine.Object.DestroyImmediate(def);
+                UnityEngine.Object.DestroyImmediate(catalog);
+            }
+        }
+#endif
+
+#if ZE_HUBDECOR_HAS_MULTIPLAYER
+        private sealed class LoopbackHubTransport : IHubSnapshotTransport
+        {
+            public HubMultiplayerSyncCoordinator Guest;
+            public int SendToPeerCount;
+            public int BroadcastCount;
+            public HubRemoteSnapshotReceipt LastReceipt;
+
+            public void SendToPeer(string peerId, uint stateEpoch, uint revision, byte[] payload)
+            {
+                SendToPeerCount++;
+                if (Guest != null)
+                    LastReceipt = Guest.ReceiveRemoteSnapshot(stateEpoch, revision, payload);
+            }
+
+            public void BroadcastToPeers(uint stateEpoch, uint revision, byte[] payload)
+            {
+                BroadcastCount++;
+                if (Guest != null)
+                    LastReceipt = Guest.ReceiveRemoteSnapshot(stateEpoch, revision, payload);
+            }
+        }
+
+        [Test]
+        public void MultiplayerBridge_SyncsHostSnapshotToGuest_HotUpdates_AndRevertsCleanlyOnLeave()
+        {
+            var hostAuthority = new HubPresentationAuthorityController();
+            var guestAuthority = new HubPresentationAuthorityController();
+            var transport = new LoopbackHubTransport();
+            var hostCoord = new HubMultiplayerSyncCoordinator(hostAuthority, transport);
+            var guestCoord = new HubMultiplayerSyncCoordinator(guestAuthority, null);
+            transport.Guest = guestCoord;
+
+            var room = new HubRoomDescriptor("baseship_main", slots: new[]
+            {
+                new HubSlotDescriptor("hero_center", festivalPolicy: HubSlotFestivalPolicy.FestivalOverridesPersonal)
+            });
+
+            var hostSnap1 = HubPresentationSnapshot.FromCompositions(1, "host_user", "christmas", true, new[]
+            {
+                new ResolvedHubComposition("baseship_main", "warm_ship", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                    new[] { new ResolvedDecorationEntry("h1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "hero_center", "", "star_lantern", "warm", HubLocalPose.Identity) },
+                    Array.Empty<SuspendedPersonalEntry>())
+            });
+
+            // 1. Host begins session and syncs joining guest
+            hostCoord.BeginHostSession(stateEpoch: 3, hostSnap1);
+            Assert.IsTrue(hostCoord.SynchronizePeer("guest_1"));
+            Assert.That(transport.SendToPeerCount, Is.EqualTo(1));
+            Assert.IsTrue(transport.LastReceipt.Accepted);
+            Assert.IsTrue(guestCoord.IsGuestViewingHost);
+            Assert.That(guestAuthority.RemoteSnapshot.ActiveFestivalId, Is.EqualTo("christmas"));
+            Assert.That(guestAuthority.RemoteSnapshot.Rooms[0].Entries[0].DecorationId, Is.EqualTo("star_lantern"));
+
+            // 2. Host live-edits decoration -> broadcasts Rev 2
+            var hostSnap2 = HubPresentationSnapshot.FromCompositions(2, "host_user", "christmas", true, new[]
+            {
+                new ResolvedHubComposition("baseship_main", "warm_ship", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                    new[] { new ResolvedDecorationEntry("h1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "hero_center", "", "star_lantern", "frost", HubLocalPose.Identity.WithFlipX(true)) },
+                    Array.Empty<SuspendedPersonalEntry>())
+            });
+            Assert.IsTrue(hostCoord.TryPublishHostUpdate(hostSnap2));
+            Assert.That(transport.BroadcastCount, Is.EqualTo(1));
+            Assert.That(guestAuthority.RemoteRevision, Is.EqualTo(2u));
+            Assert.That(guestAuthority.RemoteSnapshot.Rooms[0].Entries[0].VariantId, Is.EqualTo("frost"));
+
+            // 3. Duplicate publish is deduplicated (zero network traffic)
+            Assert.IsFalse(hostCoord.TryPublishHostUpdate(hostSnap2));
+            Assert.That(transport.BroadcastCount, Is.EqualTo(1));
+
+            // 4. Guest leaves -> exits RemoteReadOnly cleanly
+            guestCoord.EndSession();
+            Assert.IsFalse(guestCoord.IsGuestViewingHost);
+            Assert.That(guestAuthority.Mode, Is.EqualTo(HubAuthorityMode.LocalOwned));
+            Assert.IsNull(guestAuthority.RemoteSnapshot);
+        }
+#endif
+    }
+}

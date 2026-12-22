@@ -1,0 +1,519 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZeroEngine.HubDecoration
+{
+    public enum HubSuspensionReason : byte
+    {
+        None = 0,
+        SlotOverriddenByFestival = 1,
+        ExclusiveGroupOverriddenByFestival = 2,
+        OverlappedFestivalExclusionVolume = 3,
+        ParentSuspendedByFestival = 4
+    }
+
+    public sealed class HubFestivalDecorationEntry
+    {
+        public string EntryId { get; }
+        public HubPlacementKind Kind { get; }
+        public string TargetId { get; }
+        public string DecorationId { get; }
+        public string VariantId { get; }
+        public HubLocalPose LocalPose { get; }
+        public HubSlotFestivalPolicy? ExplicitPolicyOverride { get; }
+
+        public HubFestivalDecorationEntry(
+            string entryId,
+            HubPlacementKind kind,
+            string targetId,
+            string decorationId,
+            HubLocalPose localPose,
+            string variantId = null,
+            HubSlotFestivalPolicy? explicitPolicyOverride = null)
+        {
+            if (string.IsNullOrWhiteSpace(entryId))
+                throw new ArgumentException("EntryId is required.", nameof(entryId));
+            if (string.IsNullOrWhiteSpace(decorationId))
+                throw new ArgumentException("DecorationId is required.", nameof(decorationId));
+
+            EntryId = entryId.Trim();
+            Kind = kind;
+            TargetId = (targetId ?? string.Empty).Trim();
+            DecorationId = decorationId.Trim();
+            VariantId = (variantId ?? string.Empty).Trim();
+            LocalPose = localPose;
+            ExplicitPolicyOverride = explicitPolicyOverride;
+        }
+    }
+
+    public readonly struct HubFestivalExclusionVolume
+    {
+        public string VolumeId { get; }
+        public HubBounds3 Bounds { get; }
+
+        public HubFestivalExclusionVolume(string volumeId, HubBounds3 bounds)
+        {
+            VolumeId = (volumeId ?? string.Empty).Trim();
+            Bounds = bounds;
+        }
+    }
+
+    public sealed class HubFestivalLayerInput
+    {
+        public string FestivalId { get; }
+        public bool IsPeakDay { get; }
+        public string ThemeId { get; }
+        public IReadOnlyList<HubFestivalDecorationEntry> Entries { get; }
+        public IReadOnlyList<HubFestivalExclusionVolume> ExclusionVolumes { get; }
+
+        public bool HasFestival => !string.IsNullOrEmpty(FestivalId);
+
+        public HubFestivalLayerInput(
+            string festivalId,
+            bool isPeakDay = false,
+            string themeId = null,
+            IReadOnlyList<HubFestivalDecorationEntry> entries = null,
+            IReadOnlyList<HubFestivalExclusionVolume> exclusionVolumes = null)
+        {
+            FestivalId = (festivalId ?? string.Empty).Trim();
+            IsPeakDay = isPeakDay;
+            ThemeId = (themeId ?? string.Empty).Trim();
+            Entries = entries ?? Array.Empty<HubFestivalDecorationEntry>();
+            ExclusionVolumes = exclusionVolumes ?? Array.Empty<HubFestivalExclusionVolume>();
+        }
+    }
+
+    /// <summary>
+    /// Final resolved entry ready to mount in Unity or serialize into a <see cref="HubPresentationSnapshot"/>.
+    /// </summary>
+    public sealed class ResolvedDecorationEntry
+    {
+        public string InstanceKey { get; }
+        public HubEntrySourceLayer SourceLayer { get; }
+        public HubPlacementKind Kind { get; }
+        public string TargetId { get; }
+        public string ParentInstanceKey { get; }
+        public string DecorationId { get; }
+        public string VariantId { get; }
+        public HubLocalPose LocalPose { get; }
+        public ulong VisualFingerprint { get; }
+
+        public ResolvedDecorationEntry(
+            string instanceKey,
+            HubEntrySourceLayer sourceLayer,
+            HubPlacementKind kind,
+            string targetId,
+            string parentInstanceKey,
+            string decorationId,
+            string variantId,
+            HubLocalPose localPose)
+        {
+            InstanceKey = (instanceKey ?? string.Empty).Trim();
+            SourceLayer = sourceLayer;
+            Kind = kind;
+            TargetId = (targetId ?? string.Empty).Trim();
+            ParentInstanceKey = (parentInstanceKey ?? string.Empty).Trim();
+            DecorationId = (decorationId ?? string.Empty).Trim();
+            VariantId = (variantId ?? string.Empty).Trim();
+            LocalPose = localPose;
+            VisualFingerprint = ComputeFingerprint(sourceLayer, kind, TargetId, ParentInstanceKey, DecorationId, VariantId, localPose);
+        }
+
+        private static ulong ComputeFingerprint(
+            HubEntrySourceLayer layer,
+            HubPlacementKind kind,
+            string targetId,
+            string parentKey,
+            string decoId,
+            string variantId,
+            HubLocalPose pose)
+        {
+            ulong h = HubHashUtility.FnvOffsetBasis;
+            h = HubHashUtility.CombineByte(h, (byte)layer);
+            h = HubHashUtility.CombineByte(h, (byte)kind);
+            h = HubHashUtility.CombineString(h, targetId);
+            h = HubHashUtility.CombineString(h, parentKey);
+            h = HubHashUtility.CombineString(h, decoId);
+            h = HubHashUtility.CombineString(h, variantId);
+            return HubHashUtility.CombinePose(h, pose);
+        }
+    }
+
+    /// <summary>
+    /// Personal placement temporarily hidden during an active festival (preserved intact in player save).
+    /// Surfaced to edit UI so players always know why an item is temporarily yielded.
+    /// </summary>
+    public readonly struct SuspendedPersonalEntry
+    {
+        public string PlacementId { get; }
+        public string TargetId { get; }
+        public string DecorationId { get; }
+        public HubSuspensionReason Reason { get; }
+        public string BlockingFestivalId { get; }
+
+        public SuspendedPersonalEntry(
+            string placementId,
+            string targetId,
+            string decorationId,
+            HubSuspensionReason reason,
+            string blockingFestivalId)
+        {
+            PlacementId = placementId ?? string.Empty;
+            TargetId = targetId ?? string.Empty;
+            DecorationId = decorationId ?? string.Empty;
+            Reason = reason;
+            BlockingFestivalId = blockingFestivalId ?? string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Deterministic, immutable composition result for one hub room.
+    /// </summary>
+    public sealed class ResolvedHubComposition
+    {
+        public string RoomBindingId { get; }
+        public string EffectiveBaseThemeId { get; }
+        public string EffectiveFestivalId { get; }
+        public bool IsFestivalPeakDay { get; }
+        public HubFestivalOverlayMode OverlayMode { get; }
+        public IReadOnlyList<ResolvedDecorationEntry> Entries { get; }
+        public IReadOnlyList<SuspendedPersonalEntry> SuspendedPersonalEntries { get; }
+        public ulong ContentHash { get; }
+
+        public ResolvedHubComposition(
+            string roomBindingId,
+            string effectiveBaseThemeId,
+            string effectiveFestivalId,
+            bool isFestivalPeakDay,
+            HubFestivalOverlayMode overlayMode,
+            IReadOnlyList<ResolvedDecorationEntry> entries,
+            IReadOnlyList<SuspendedPersonalEntry> suspendedPersonalEntries)
+        {
+            RoomBindingId = (roomBindingId ?? string.Empty).Trim();
+            EffectiveBaseThemeId = (effectiveBaseThemeId ?? string.Empty).Trim();
+            EffectiveFestivalId = (effectiveFestivalId ?? string.Empty).Trim();
+            IsFestivalPeakDay = isFestivalPeakDay;
+            OverlayMode = overlayMode;
+            Entries = entries ?? Array.Empty<ResolvedDecorationEntry>();
+            SuspendedPersonalEntries = suspendedPersonalEntries ?? Array.Empty<SuspendedPersonalEntry>();
+            ContentHash = ComputeHash();
+        }
+
+        public bool IsPersonalPlacementSuspended(string placementId, out SuspendedPersonalEntry info)
+        {
+            info = default;
+            if (string.IsNullOrWhiteSpace(placementId))
+                return false;
+
+            for (int i = 0; i < SuspendedPersonalEntries.Count; i++)
+            {
+                if (string.Equals(SuspendedPersonalEntries[i].PlacementId, placementId, StringComparison.OrdinalIgnoreCase))
+                {
+                    info = SuspendedPersonalEntries[i];
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private ulong ComputeHash()
+        {
+            ulong h = HubHashUtility.FnvOffsetBasis;
+            h = HubHashUtility.CombineString(h, RoomBindingId);
+            h = HubHashUtility.CombineString(h, EffectiveBaseThemeId);
+            h = HubHashUtility.CombineString(h, EffectiveFestivalId);
+            h = HubHashUtility.CombineByte(h, IsFestivalPeakDay ? (byte)1 : (byte)0);
+            h = HubHashUtility.CombineByte(h, (byte)OverlayMode);
+            h = HubHashUtility.CombineInt32(h, Entries.Count);
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                h = HubHashUtility.CombineString(h, Entries[i].InstanceKey);
+                h = HubHashUtility.CombineUInt32(h, (uint)(Entries[i].VisualFingerprint & 0xFFFFFFFFUL));
+                h = HubHashUtility.CombineUInt32(h, (uint)(Entries[i].VisualFingerprint >> 32));
+            }
+            return h;
+        }
+    }
+
+    /// <summary>
+    /// Pure deterministic composer that merges Base Default slots, Personal Layout, and Festival Layers
+    /// using per-slot conflict policies and festival exclusion volumes without mutating player save data.
+    /// </summary>
+    public static class HubLayerComposer
+    {
+        public static ResolvedHubComposition Compose(
+            HubRoomDescriptor room,
+            HubRoomLayout personalLayout,
+            HubFestivalLayerInput festivalLayer,
+            HubFestivalOverlayMode overlayMode = HubFestivalOverlayMode.BlendWithPolicy,
+            HubDecorationCatalog catalog = null)
+        {
+            if (room == null)
+                throw new ArgumentNullException(nameof(room));
+
+            string baseTheme = personalLayout != null && !string.IsNullOrWhiteSpace(personalLayout.BaseThemeId)
+                ? personalLayout.BaseThemeId.Trim()
+                : room.DefaultBaseThemeId;
+
+            bool festivalActive = festivalLayer != null && festivalLayer.HasFestival && overlayMode != HubFestivalOverlayMode.Off;
+            bool includeFestivalObjects = festivalActive && overlayMode == HubFestivalOverlayMode.BlendWithPolicy;
+
+            string effectiveFestivalId = festivalActive ? festivalLayer.FestivalId : string.Empty;
+            bool effectivePeak = festivalActive && festivalLayer.IsPeakDay;
+
+            // Index personal slots & groups
+            var personalSlotIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var personalPlacements = personalLayout != null ? personalLayout.Placements : (IReadOnlyList<DecorationPlacement>)Array.Empty<DecorationPlacement>();
+            for (int i = 0; i < personalPlacements.Count; i++)
+            {
+                var p = personalPlacements[i];
+                if (p.Kind == HubPlacementKind.Slot && !string.IsNullOrEmpty(p.TargetId))
+                    personalSlotIds.Add(p.TargetId);
+            }
+
+            // Determine which festival entries are admitted & which slots/groups they claim
+            var festivalOverridingSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var festivalOverridingGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var admittedFestivalEntries = new List<HubFestivalDecorationEntry>();
+
+            if (includeFestivalObjects && festivalLayer.Entries != null)
+            {
+                for (int i = 0; i < festivalLayer.Entries.Count; i++)
+                {
+                    var fe = festivalLayer.Entries[i];
+                    if (fe == null)
+                        continue;
+
+                    if (fe.Kind == HubPlacementKind.Slot && room.TryGetSlot(fe.TargetId, out HubSlotDescriptor slot))
+                    {
+                        HubSlotFestivalPolicy policy = fe.ExplicitPolicyOverride ?? slot.FestivalPolicy;
+                        bool hasPersonal = personalSlotIds.Contains(slot.SlotId);
+
+                        if (policy == HubSlotFestivalPolicy.PersonalOverridesFestival && hasPersonal)
+                        {
+                            // Personal item wins this slot; festival skips its slot entry.
+                            continue;
+                        }
+
+                        if (policy == HubSlotFestivalPolicy.FestivalOverridesPersonal)
+                        {
+                            festivalOverridingSlots.Add(slot.SlotId);
+                            if (!string.IsNullOrEmpty(slot.ExclusiveGroup))
+                                festivalOverridingGroups.Add(slot.ExclusiveGroup);
+                        }
+                    }
+
+                    admittedFestivalEntries.Add(fe);
+                }
+            }
+
+            // Evaluate personal placements for suspension (never mutating personalLayout)
+            var suspendedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var suspendedList = new List<SuspendedPersonalEntry>();
+            var activePersonal = new List<DecorationPlacement>();
+
+            // Pass 1: direct slot / group / exclusion-volume checks
+            for (int i = 0; i < personalPlacements.Count; i++)
+            {
+                var p = personalPlacements[i];
+                if (includeFestivalObjects)
+                {
+                    if (p.Kind == HubPlacementKind.Slot)
+                    {
+                        if (festivalOverridingSlots.Contains(p.TargetId))
+                        {
+                            suspendedIds.Add(p.PlacementId);
+                            suspendedList.Add(new SuspendedPersonalEntry(
+                                p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.SlotOverriddenByFestival, effectiveFestivalId));
+                            continue;
+                        }
+
+                        if (room.TryGetSlot(p.TargetId, out HubSlotDescriptor slot) &&
+                            !string.IsNullOrEmpty(slot.ExclusiveGroup) &&
+                            festivalOverridingGroups.Contains(slot.ExclusiveGroup))
+                        {
+                            suspendedIds.Add(p.PlacementId);
+                            suspendedList.Add(new SuspendedPersonalEntry(
+                                p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.ExclusiveGroupOverriddenByFestival, effectiveFestivalId));
+                            continue;
+                        }
+                    }
+
+                    if (festivalLayer.ExclusionVolumes != null && festivalLayer.ExclusionVolumes.Count > 0 &&
+                        p.Kind != HubPlacementKind.AttachedSurface &&
+                        IsOverlappingExclusionVolume(room, p, festivalLayer.ExclusionVolumes, catalog))
+                    {
+                        suspendedIds.Add(p.PlacementId);
+                        suspendedList.Add(new SuspendedPersonalEntry(
+                            p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.OverlappedFestivalExclusionVolume, effectiveFestivalId));
+                        continue;
+                    }
+                }
+
+                activePersonal.Add(p);
+            }
+
+            // Pass 2: cascade suspension to stacked children whose parent was suspended
+            if (suspendedIds.Count > 0)
+            {
+                bool propagated;
+                do
+                {
+                    propagated = false;
+                    for (int i = activePersonal.Count - 1; i >= 0; i--)
+                    {
+                        var p = activePersonal[i];
+                        if (!string.IsNullOrEmpty(p.ParentPlacementId) && suspendedIds.Contains(p.ParentPlacementId))
+                        {
+                            suspendedIds.Add(p.PlacementId);
+                            suspendedList.Add(new SuspendedPersonalEntry(
+                                p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.ParentSuspendedByFestival, effectiveFestivalId));
+                            activePersonal.RemoveAt(i);
+                            propagated = true;
+                        }
+                    }
+                } while (propagated);
+            }
+
+            // Sort personal placements topologically (roots first, then children, deterministic by PlacementId)
+            var orderedPersonal = OrderTopologically(activePersonal);
+
+            // Build final resolved entry list
+            var resolved = new List<ResolvedDecorationEntry>(orderedPersonal.Count + admittedFestivalEntries.Count + room.Slots.Count);
+            var occupiedSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < orderedPersonal.Count; i++)
+            {
+                var p = orderedPersonal[i];
+                if (p.Kind == HubPlacementKind.Slot)
+                    occupiedSlots.Add(p.TargetId);
+
+                string parentKey = string.IsNullOrEmpty(p.ParentPlacementId) ? string.Empty : "personal:" + p.ParentPlacementId;
+                resolved.Add(new ResolvedDecorationEntry(
+                    instanceKey: "personal:" + p.PlacementId,
+                    sourceLayer: HubEntrySourceLayer.Personal,
+                    kind: p.Kind,
+                    targetId: p.TargetId,
+                    parentInstanceKey: parentKey,
+                    decorationId: p.DecorationId,
+                    variantId: p.VariantId,
+                    localPose: p.LocalPose));
+            }
+
+            for (int i = 0; i < admittedFestivalEntries.Count; i++)
+            {
+                var fe = admittedFestivalEntries[i];
+                if (fe.Kind == HubPlacementKind.Slot)
+                    occupiedSlots.Add(fe.TargetId);
+
+                resolved.Add(new ResolvedDecorationEntry(
+                    instanceKey: $"festival:{effectiveFestivalId}:{fe.EntryId}",
+                    sourceLayer: HubEntrySourceLayer.Festival,
+                    kind: fe.Kind,
+                    targetId: fe.TargetId,
+                    parentInstanceKey: string.Empty,
+                    decorationId: fe.DecorationId,
+                    variantId: fe.VariantId,
+                    localPose: fe.LocalPose));
+            }
+
+            // Default slot fallback items for still-unoccupied slots
+            for (int i = 0; i < room.Slots.Count; i++)
+            {
+                var slot = room.Slots[i];
+                if (string.IsNullOrEmpty(slot.DefaultDecorationId) || occupiedSlots.Contains(slot.SlotId))
+                    continue;
+
+                resolved.Add(new ResolvedDecorationEntry(
+                    instanceKey: "default:" + slot.SlotId,
+                    sourceLayer: HubEntrySourceLayer.Default,
+                    kind: HubPlacementKind.Slot,
+                    targetId: slot.SlotId,
+                    parentInstanceKey: string.Empty,
+                    decorationId: slot.DefaultDecorationId,
+                    variantId: slot.DefaultVariantId,
+                    localPose: HubLocalPose.Identity));
+            }
+
+            return new ResolvedHubComposition(
+                room.RoomBindingId,
+                baseTheme,
+                effectiveFestivalId,
+                effectivePeak,
+                overlayMode,
+                resolved,
+                suspendedList);
+        }
+
+        private static bool IsOverlappingExclusionVolume(
+            HubRoomDescriptor room,
+            DecorationPlacement placement,
+            IReadOnlyList<HubFestivalExclusionVolume> volumes,
+            HubDecorationCatalog catalog)
+        {
+            HubVec3 roomLocalPos = placement.LocalPose.Position;
+            if (placement.Kind == HubPlacementKind.Slot && room.TryGetSlot(placement.TargetId, out HubSlotDescriptor slot))
+            {
+                // Respect slot policy if explicitly PersonalOverridesFestival
+                if (slot.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
+                    return false;
+                roomLocalPos = slot.AnchorLocalPosition + placement.LocalPose.Position;
+            }
+            else if (placement.Kind == HubPlacementKind.Track && room.TryGetTrack(placement.TargetId, out HubTrackDescriptor track))
+            {
+                if (track.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
+                    return false;
+            }
+            else if (placement.Kind == HubPlacementKind.Zone && room.TryGetZone(placement.TargetId, out HubZoneDescriptor zone))
+            {
+                if (zone.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
+                    return false;
+            }
+
+            HubVec3 size = catalog != null && catalog.TryGet(placement.DecorationId, out DecorationSpec spec)
+                ? spec.FootprintSize
+                : HubVec3.One;
+            HubBounds3 box = HubBounds3.ComputeFootprint(placement.LocalPose.WithPosition(roomLocalPos), size);
+
+            for (int i = 0; i < volumes.Count; i++)
+            {
+                if (box.Intersects(volumes[i].Bounds))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static List<DecorationPlacement> OrderTopologically(List<DecorationPlacement> placements)
+        {
+            var result = new List<DecorationPlacement>(placements.Count);
+            var remaining = new List<DecorationPlacement>(placements);
+            remaining.Sort((a, b) => string.Compare(a.PlacementId, b.PlacementId, StringComparison.OrdinalIgnoreCase));
+
+            var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool progress = true;
+            while (remaining.Count > 0 && progress)
+            {
+                progress = false;
+                for (int i = 0; i < remaining.Count; i++)
+                {
+                    var p = remaining[i];
+                    if (string.IsNullOrEmpty(p.ParentPlacementId) || emitted.Contains(p.ParentPlacementId))
+                    {
+                        result.Add(p);
+                        emitted.Add(p.PlacementId);
+                        remaining.RemoveAt(i);
+                        i--;
+                        progress = true;
+                    }
+                }
+            }
+
+            // Append any orphaned entries deterministically so nothing is silently dropped.
+            for (int i = 0; i < remaining.Count; i++)
+                result.Add(remaining[i]);
+
+            return result;
+        }
+    }
+}

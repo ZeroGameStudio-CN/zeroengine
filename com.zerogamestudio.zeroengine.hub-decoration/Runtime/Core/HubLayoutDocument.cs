@@ -1,0 +1,297 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZeroEngine.HubDecoration
+{
+    /// <summary>
+    /// One persisted player decoration placement inside a room.
+    /// </summary>
+    public sealed class DecorationPlacement
+    {
+        public string PlacementId { get; }
+        public HubPlacementKind Kind { get; }
+        public string TargetId { get; }
+        public string ParentPlacementId { get; }
+        public string DecorationId { get; }
+        public string VariantId { get; }
+        public HubLocalPose LocalPose { get; }
+
+        public DecorationPlacement(
+            string placementId,
+            HubPlacementKind kind,
+            string targetId,
+            string decorationId,
+            HubLocalPose localPose,
+            string variantId = null,
+            string parentPlacementId = null)
+        {
+            if (string.IsNullOrWhiteSpace(placementId))
+                throw new ArgumentException("PlacementId is required.", nameof(placementId));
+            if (string.IsNullOrWhiteSpace(decorationId))
+                throw new ArgumentException("DecorationId is required.", nameof(decorationId));
+
+            PlacementId = placementId.Trim();
+            Kind = kind;
+            TargetId = (targetId ?? string.Empty).Trim();
+            ParentPlacementId = (parentPlacementId ?? string.Empty).Trim();
+            DecorationId = decorationId.Trim();
+            VariantId = (variantId ?? string.Empty).Trim();
+            LocalPose = localPose;
+        }
+
+        public DecorationPlacement WithPose(HubLocalPose newPose) =>
+            new DecorationPlacement(PlacementId, Kind, TargetId, DecorationId, newPose, VariantId, ParentPlacementId);
+
+        public DecorationPlacement WithVariant(string newVariantId) =>
+            new DecorationPlacement(PlacementId, Kind, TargetId, DecorationId, LocalPose, newVariantId, ParentPlacementId);
+
+        public DecorationPlacement WithTarget(HubPlacementKind newKind, string newTargetId, HubLocalPose newPose, string newParentId = null) =>
+            new DecorationPlacement(PlacementId, newKind, newTargetId, DecorationId, newPose, VariantId, newParentId);
+
+        public DecorationPlacement Clone() =>
+            new DecorationPlacement(PlacementId, Kind, TargetId, DecorationId, LocalPose, VariantId, ParentPlacementId);
+    }
+
+    /// <summary>
+    /// Persisted player layout for a single hub room, including unknown-ID preservation for DLC/version safety.
+    /// </summary>
+    public sealed class HubRoomLayout
+    {
+        public string RoomBindingId { get; }
+        public string BaseThemeId { get; set; }
+        public List<DecorationPlacement> Placements { get; } = new List<DecorationPlacement>();
+
+        /// <summary>
+        /// Placements referencing DecorationIds absent from the current runtime catalog (e.g. disabled DLC/mod).
+        /// Retained verbatim on save so players never lose items when switching environments.
+        /// </summary>
+        public List<DecorationPlacement> PreservedUnknownPlacements { get; } = new List<DecorationPlacement>();
+
+        public HubRoomLayout(string roomBindingId, string baseThemeId = null)
+        {
+            if (string.IsNullOrWhiteSpace(roomBindingId))
+                throw new ArgumentException("RoomBindingId is required.", nameof(roomBindingId));
+
+            RoomBindingId = roomBindingId.Trim();
+            BaseThemeId = (baseThemeId ?? string.Empty).Trim();
+        }
+
+        public DecorationPlacement FindByPlacementId(string placementId)
+        {
+            if (string.IsNullOrWhiteSpace(placementId)) return null;
+            string id = placementId.Trim();
+            for (int i = 0; i < Placements.Count; i++)
+            {
+                if (string.Equals(Placements[i].PlacementId, id, StringComparison.OrdinalIgnoreCase))
+                    return Placements[i];
+            }
+            return null;
+        }
+
+        public DecorationPlacement FindInSlot(string slotId)
+        {
+            if (string.IsNullOrWhiteSpace(slotId)) return null;
+            string id = slotId.Trim();
+            for (int i = 0; i < Placements.Count; i++)
+            {
+                var p = Placements[i];
+                if (p.Kind == HubPlacementKind.Slot && string.Equals(p.TargetId, id, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            }
+            return null;
+        }
+
+        public HubRoomLayout Clone()
+        {
+            var copy = new HubRoomLayout(RoomBindingId, BaseThemeId);
+            for (int i = 0; i < Placements.Count; i++)
+                copy.Placements.Add(Placements[i].Clone());
+            for (int i = 0; i < PreservedUnknownPlacements.Count; i++)
+                copy.PreservedUnknownPlacements.Add(PreservedUnknownPlacements[i].Clone());
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// Named snapshot of all room layouts that a player can save and switch between.
+    /// </summary>
+    public sealed class HubLayoutPreset
+    {
+        public string PresetId { get; }
+        public string DisplayName { get; set; }
+        public Dictionary<string, HubRoomLayout> Rooms { get; } =
+            new Dictionary<string, HubRoomLayout>(StringComparer.OrdinalIgnoreCase);
+
+        public HubLayoutPreset(string presetId, string displayName = null)
+        {
+            if (string.IsNullOrWhiteSpace(presetId))
+                throw new ArgumentException("PresetId is required.", nameof(presetId));
+
+            PresetId = presetId.Trim();
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? PresetId : displayName.Trim();
+        }
+
+        public HubLayoutPreset Clone()
+        {
+            var copy = new HubLayoutPreset(PresetId, DisplayName);
+            foreach (var kv in Rooms)
+                copy.Rooms[kv.Key] = kv.Value.Clone();
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// Top-level persisted player hub decoration document across all rooms and presets.
+    /// </summary>
+    public sealed class HubLayoutDocument
+    {
+        public const ushort CurrentSchemaVersion = 1;
+
+        public ushort SchemaVersion { get; set; } = CurrentSchemaVersion;
+        public uint Revision { get; set; } = 1;
+        public string ActivePresetId { get; set; } = "default";
+        public HubFestivalOverlayMode FestivalOverlayMode { get; set; } = HubFestivalOverlayMode.BlendWithPolicy;
+
+        public Dictionary<string, HubRoomLayout> Rooms { get; } =
+            new Dictionary<string, HubRoomLayout>(StringComparer.OrdinalIgnoreCase);
+
+        public Dictionary<string, HubLayoutPreset> Presets { get; } =
+            new Dictionary<string, HubLayoutPreset>(StringComparer.OrdinalIgnoreCase);
+
+        public HubRoomLayout GetOrCreateRoom(string roomBindingId, string defaultBaseThemeId = null)
+        {
+            if (string.IsNullOrWhiteSpace(roomBindingId))
+                throw new ArgumentException("RoomBindingId is required.", nameof(roomBindingId));
+
+            string key = roomBindingId.Trim();
+            if (!Rooms.TryGetValue(key, out HubRoomLayout room))
+            {
+                room = new HubRoomLayout(key, defaultBaseThemeId);
+                Rooms[key] = room;
+            }
+            return room;
+        }
+
+        public bool TryGetRoom(string roomBindingId, out HubRoomLayout room)
+        {
+            room = null;
+            return !string.IsNullOrWhiteSpace(roomBindingId) && Rooms.TryGetValue(roomBindingId.Trim(), out room);
+        }
+
+        /// <summary>
+        /// Partitions placements whose DecorationId is not in <paramref name="catalog"/> into
+        /// <see cref="HubRoomLayout.PreservedUnknownPlacements"/> (and restores them automatically
+        /// if the catalog later regains those IDs).
+        /// </summary>
+        public void ReconcileWithCatalog(HubDecorationCatalog catalog)
+        {
+            if (catalog == null)
+                return;
+
+            foreach (var room in Rooms.Values)
+                ReconcileRoom(room, catalog);
+
+            foreach (var preset in Presets.Values)
+            {
+                foreach (var room in preset.Rooms.Values)
+                    ReconcileRoom(room, catalog);
+            }
+        }
+
+        private static void ReconcileRoom(HubRoomLayout room, HubDecorationCatalog catalog)
+        {
+            for (int i = room.Placements.Count - 1; i >= 0; i--)
+            {
+                var p = room.Placements[i];
+                if (!catalog.Contains(p.DecorationId))
+                {
+                    room.PreservedUnknownPlacements.Add(p);
+                    room.Placements.RemoveAt(i);
+                }
+            }
+
+            for (int i = room.PreservedUnknownPlacements.Count - 1; i >= 0; i--)
+            {
+                var p = room.PreservedUnknownPlacements[i];
+                if (catalog.Contains(p.DecorationId))
+                {
+                    room.Placements.Add(p);
+                    room.PreservedUnknownPlacements.RemoveAt(i);
+                }
+            }
+        }
+
+        public int CountGlobalPlacements(string decorationId, string ignorePlacementId = null)
+        {
+            if (string.IsNullOrWhiteSpace(decorationId))
+                return 0;
+
+            int count = 0;
+            foreach (var room in Rooms.Values)
+            {
+                for (int i = 0; i < room.Placements.Count; i++)
+                {
+                    var p = room.Placements[i];
+                    if (!string.IsNullOrEmpty(ignorePlacementId) &&
+                        string.Equals(p.PlacementId, ignorePlacementId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (string.Equals(p.DecorationId, decorationId, StringComparison.OrdinalIgnoreCase))
+                        count++;
+                }
+            }
+            return count;
+        }
+
+        public HubLayoutDocument Clone()
+        {
+            var copy = new HubLayoutDocument
+            {
+                SchemaVersion = SchemaVersion,
+                Revision = Revision,
+                ActivePresetId = ActivePresetId,
+                FestivalOverlayMode = FestivalOverlayMode
+            };
+            foreach (var kv in Rooms)
+                copy.Rooms[kv.Key] = kv.Value.Clone();
+            foreach (var kv in Presets)
+                copy.Presets[kv.Key] = kv.Value.Clone();
+            return copy;
+        }
+    }
+
+    public interface IHubLayoutStore
+    {
+        bool TryLoad(out HubLayoutDocument document);
+        bool TrySave(HubLayoutDocument document);
+    }
+
+    public sealed class InMemoryHubLayoutStore : IHubLayoutStore
+    {
+        private HubLayoutDocument _stored;
+        public bool IsWriteProtected { get; set; }
+        public int SaveCount { get; private set; }
+
+        public bool TryLoad(out HubLayoutDocument document)
+        {
+            if (_stored == null)
+            {
+                document = null;
+                return false;
+            }
+
+            document = _stored.Clone();
+            return true;
+        }
+
+        public bool TrySave(HubLayoutDocument document)
+        {
+            if (IsWriteProtected || document == null)
+                return false;
+
+            _stored = document.Clone();
+            SaveCount++;
+            return true;
+        }
+    }
+}

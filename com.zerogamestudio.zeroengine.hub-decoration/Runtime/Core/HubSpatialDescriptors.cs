@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZeroEngine.HubDecoration
+{
+    public enum HubPlacementKind : byte
+    {
+        Slot = 0,
+        Track = 1,
+        Zone = 2,
+        AttachedSurface = 3
+    }
+
+    [Flags]
+    public enum HubPlacementMask : byte
+    {
+        None = 0,
+        Slot = 1 << 0,
+        Track = 1 << 1,
+        Zone = 1 << 2,
+        AttachedSurface = 1 << 3,
+        All = Slot | Track | Zone | AttachedSurface
+    }
+
+    public enum HubRotationMode : byte
+    {
+        Locked = 0,
+        Step90Yaw = 1,
+        Step45Yaw = 2,
+        FreeYaw = 3,
+        Free3D = 4
+    }
+
+    public enum HubZoneOrientation : byte
+    {
+        FloorXZ = 0,
+        WallXY = 1,
+        WallZY = 2,
+        Volume3D = 3
+    }
+
+    /// <summary>
+    /// Controls how personal placements and seasonal festival layers arbitrate a slot, track, or zone.
+    /// </summary>
+    public enum HubSlotFestivalPolicy : byte
+    {
+        /// <summary>Personal decoration and non-overlapping festival dressing coexist.</summary>
+        Coexist = 0,
+        /// <summary>During an active festival targeting this slot/area, personal decorations are temporarily suspended (preserved in save) and restored when the festival ends.</summary>
+        FestivalOverridesPersonal = 1,
+        /// <summary>If the player placed a personal decoration here, the festival skips its override for this slot; when empty, the festival fills it.</summary>
+        PersonalOverridesFestival = 2
+    }
+
+    /// <summary>
+    /// Player-level global preference for how seasonal festivals blend with personal base decorations.
+    /// </summary>
+    public enum HubFestivalOverlayMode : byte
+    {
+        /// <summary>Apply both festival atmosphere and festival dressing according to per-slot policies.</summary>
+        BlendWithPolicy = 0,
+        /// <summary>Keep festival atmosphere (lighting/weather/audio) while never suspending personal objects.</summary>
+        AtmosphereOnly = 1,
+        /// <summary>Disable all festival presentation overrides on the hub.</summary>
+        Off = 2
+    }
+
+    public enum HubEntrySourceLayer : byte
+    {
+        Default = 0,
+        Personal = 1,
+        Festival = 2
+    }
+
+    public enum HubAuthorityMode : byte
+    {
+        /// <summary>Local player owns this base; editing and save persistence are permitted.</summary>
+        LocalOwned = 0,
+        /// <summary>Viewing a remote host's base snapshot; editing and local save writes are strictly blocked.</summary>
+        RemoteReadOnly = 1
+    }
+
+    public enum HubParentRemovePolicy : byte
+    {
+        BlockIfHasChildren = 0,
+        CascadeRemoveChildren = 1
+    }
+
+    /// <summary>
+    /// Named anchor socket inside a hub room (ideal for 2D/2.5D landmark spots, wall frames, consoles, pillars).
+    /// </summary>
+    public sealed class HubSlotDescriptor
+    {
+        public string SlotId { get; }
+        public string DisplayName { get; }
+        public IReadOnlyList<string> AllowedTags { get; }
+        public string ExclusiveGroup { get; }
+        public HubVec3 AnchorLocalPosition { get; }
+        public HubVec3 OffsetMin { get; }
+        public HubVec3 OffsetMax { get; }
+        public HubRotationMode RotationMode { get; }
+        public bool AllowFlipX { get; }
+        public float ScaleMin { get; }
+        public float ScaleMax { get; }
+        public HubSlotFestivalPolicy FestivalPolicy { get; }
+        public string DefaultDecorationId { get; }
+        public string DefaultVariantId { get; }
+
+        public HubSlotDescriptor(
+            string slotId,
+            string displayName = null,
+            IReadOnlyList<string> allowedTags = null,
+            string exclusiveGroup = null,
+            HubVec3 anchorLocalPosition = default,
+            HubVec3 offsetMin = default,
+            HubVec3 offsetMax = default,
+            HubRotationMode rotationMode = HubRotationMode.Locked,
+            bool allowFlipX = true,
+            float scaleMin = 1f,
+            float scaleMax = 1f,
+            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist,
+            string defaultDecorationId = null,
+            string defaultVariantId = null)
+        {
+            if (string.IsNullOrWhiteSpace(slotId))
+                throw new ArgumentException("SlotId is required.", nameof(slotId));
+
+            SlotId = slotId.Trim();
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? SlotId : displayName.Trim();
+            AllowedTags = HubDescriptorHelpers.CopyNormalizedTags(allowedTags);
+            ExclusiveGroup = (exclusiveGroup ?? string.Empty).Trim();
+            AnchorLocalPosition = anchorLocalPosition;
+            OffsetMin = HubVec3.Min(offsetMin, offsetMax);
+            OffsetMax = HubVec3.Max(offsetMin, offsetMax);
+            RotationMode = rotationMode;
+            AllowFlipX = allowFlipX;
+            float sMin = scaleMin > 0.05f ? scaleMin : 1f;
+            float sMax = scaleMax >= sMin ? scaleMax : sMin;
+            ScaleMin = sMin;
+            ScaleMax = sMax;
+            FestivalPolicy = festivalPolicy;
+            DefaultDecorationId = (defaultDecorationId ?? string.Empty).Trim();
+            DefaultVariantId = (defaultVariantId ?? string.Empty).Trim();
+        }
+    }
+
+    /// <summary>
+    /// 1D linear placement rail/shelf/corridor track supporting interval collision checks and optional snapping.
+    /// Ideal for 2D/2.5D side-scroller corridors, shelves, and railings.
+    /// </summary>
+    public sealed class HubTrackDescriptor
+    {
+        public string TrackId { get; }
+        public string DisplayName { get; }
+        public IReadOnlyList<string> AllowedTags { get; }
+        public HubVec3 StartLocal { get; }
+        public HubVec3 EndLocal { get; }
+        public float Length { get; }
+        public float SnapStep { get; }
+        public bool AllowFlipX { get; }
+        public HubRotationMode RotationMode { get; }
+        public HubSlotFestivalPolicy FestivalPolicy { get; }
+
+        public HubTrackDescriptor(
+            string trackId,
+            HubVec3 startLocal,
+            HubVec3 endLocal,
+            string displayName = null,
+            IReadOnlyList<string> allowedTags = null,
+            float snapStep = 0f,
+            bool allowFlipX = true,
+            HubRotationMode rotationMode = HubRotationMode.Locked,
+            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist)
+        {
+            if (string.IsNullOrWhiteSpace(trackId))
+                throw new ArgumentException("TrackId is required.", nameof(trackId));
+
+            TrackId = trackId.Trim();
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? TrackId : displayName.Trim();
+            AllowedTags = HubDescriptorHelpers.CopyNormalizedTags(allowedTags);
+            StartLocal = startLocal;
+            EndLocal = endLocal;
+            Length = (endLocal - startLocal).Magnitude;
+            if (Length <= 0.001f)
+                throw new ArgumentException("Track StartLocal and EndLocal must be distinct.", nameof(endLocal));
+            SnapStep = snapStep > 0f ? snapStep : 0f;
+            AllowFlipX = allowFlipX;
+            RotationMode = rotationMode;
+            FestivalPolicy = festivalPolicy;
+        }
+
+        public HubVec3 EvaluatePosition(float distanceAlongTrack)
+        {
+            float clamped = HubVec3.ClampFloat(distanceAlongTrack, 0f, Length);
+            if (SnapStep > 0.0001f)
+            {
+                clamped = (float)Math.Round(clamped / SnapStep) * SnapStep;
+                clamped = HubVec3.ClampFloat(clamped, 0f, Length);
+            }
+            float t = clamped / Length;
+            return StartLocal + (EndLocal - StartLocal) * t;
+        }
+
+        public float ProjectDistance(HubVec3 localPosition, out float perpendicularDistance)
+        {
+            HubVec3 seg = EndLocal - StartLocal;
+            HubVec3 rel = localPosition - StartLocal;
+            float invLenSq = 1f / Math.Max(1e-6f, seg.SqrMagnitude);
+            float t = HubVec3.ClampFloat(HubVec3.Dot(rel, seg) * invLenSq, 0f, 1f);
+            HubVec3 closest = StartLocal + seg * t;
+            perpendicularDistance = (localPosition - closest).Magnitude;
+            return t * Length;
+        }
+    }
+
+    /// <summary>
+    /// 2D planar or 3D volumetric free/grid placement zone with footprint collision checks and optional surface stacking.
+    /// Ideal for top-down, isometric, and full 3D bases/houses/camps.
+    /// </summary>
+    public sealed class HubZoneDescriptor
+    {
+        public string ZoneId { get; }
+        public string DisplayName { get; }
+        public IReadOnlyList<string> AllowedTags { get; }
+        public HubZoneOrientation Orientation { get; }
+        public HubBounds3 Bounds { get; }
+        public float GridCellSize { get; }
+        public HubRotationMode RotationMode { get; }
+        public bool AllowFlipX { get; }
+        public bool AllowStacking { get; }
+        public HubSlotFestivalPolicy FestivalPolicy { get; }
+
+        public HubZoneDescriptor(
+            string zoneId,
+            HubBounds3 bounds,
+            HubZoneOrientation orientation = HubZoneOrientation.FloorXZ,
+            string displayName = null,
+            IReadOnlyList<string> allowedTags = null,
+            float gridCellSize = 0f,
+            HubRotationMode rotationMode = HubRotationMode.Step90Yaw,
+            bool allowFlipX = false,
+            bool allowStacking = true,
+            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist)
+        {
+            if (string.IsNullOrWhiteSpace(zoneId))
+                throw new ArgumentException("ZoneId is required.", nameof(zoneId));
+
+            ZoneId = zoneId.Trim();
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? ZoneId : displayName.Trim();
+            AllowedTags = HubDescriptorHelpers.CopyNormalizedTags(allowedTags);
+            Orientation = orientation;
+            Bounds = bounds;
+            GridCellSize = gridCellSize > 0f ? gridCellSize : 0f;
+            RotationMode = rotationMode;
+            AllowFlipX = allowFlipX;
+            AllowStacking = allowStacking;
+            FestivalPolicy = festivalPolicy;
+        }
+
+        public HubVec3 SnapPosition(HubVec3 localPos)
+        {
+            if (GridCellSize <= 0.0001f)
+                return localPos;
+
+            float gx = Bounds.Min.X + (float)Math.Round((localPos.X - Bounds.Min.X) / GridCellSize) * GridCellSize;
+            float gy = Bounds.Min.Y + (float)Math.Round((localPos.Y - Bounds.Min.Y) / GridCellSize) * GridCellSize;
+            float gz = Bounds.Min.Z + (float)Math.Round((localPos.Z - Bounds.Min.Z) / GridCellSize) * GridCellSize;
+
+            return Orientation switch
+            {
+                HubZoneOrientation.FloorXZ => new HubVec3(gx, Bounds.Min.Y, gz),
+                HubZoneOrientation.WallXY => new HubVec3(gx, gy, Bounds.Min.Z),
+                HubZoneOrientation.WallZY => new HubVec3(Bounds.Min.X, gy, gz),
+                _ => new HubVec3(gx, gy, gz)
+            };
+        }
+    }
+
+    /// <summary>
+    /// Complete immutable spatial contract for one decoratable hub/base room.
+    /// </summary>
+    public sealed class HubRoomDescriptor
+    {
+        private readonly Dictionary<string, HubSlotDescriptor> _slotsById;
+        private readonly Dictionary<string, HubTrackDescriptor> _tracksById;
+        private readonly Dictionary<string, HubZoneDescriptor> _zonesById;
+
+        public string RoomBindingId { get; }
+        public IReadOnlyList<string> RoomTags { get; }
+        public string DefaultBaseThemeId { get; }
+        public int MaxPlacementCount { get; }
+        public int MaxComplexityBudget { get; }
+        public IReadOnlyList<HubSlotDescriptor> Slots { get; }
+        public IReadOnlyList<HubTrackDescriptor> Tracks { get; }
+        public IReadOnlyList<HubZoneDescriptor> Zones { get; }
+
+        public HubRoomDescriptor(
+            string roomBindingId,
+            IReadOnlyList<string> roomTags = null,
+            string defaultBaseThemeId = null,
+            int maxPlacementCount = 64,
+            int maxComplexityBudget = 128,
+            IReadOnlyList<HubSlotDescriptor> slots = null,
+            IReadOnlyList<HubTrackDescriptor> tracks = null,
+            IReadOnlyList<HubZoneDescriptor> zones = null)
+        {
+            if (string.IsNullOrWhiteSpace(roomBindingId))
+                throw new ArgumentException("RoomBindingId is required.", nameof(roomBindingId));
+
+            RoomBindingId = roomBindingId.Trim();
+            RoomTags = HubDescriptorHelpers.CopyNormalizedTags(roomTags);
+            DefaultBaseThemeId = (defaultBaseThemeId ?? string.Empty).Trim();
+            MaxPlacementCount = maxPlacementCount > 0 ? maxPlacementCount : 64;
+            MaxComplexityBudget = maxComplexityBudget > 0 ? maxComplexityBudget : 128;
+
+            var slotList = new List<HubSlotDescriptor>();
+            _slotsById = new Dictionary<string, HubSlotDescriptor>(StringComparer.OrdinalIgnoreCase);
+            if (slots != null)
+            {
+                for (int i = 0; i < slots.Count; i++)
+                {
+                    var s = slots[i];
+                    if (s == null || _slotsById.ContainsKey(s.SlotId)) continue;
+                    slotList.Add(s);
+                    _slotsById[s.SlotId] = s;
+                }
+            }
+            Slots = slotList;
+
+            var trackList = new List<HubTrackDescriptor>();
+            _tracksById = new Dictionary<string, HubTrackDescriptor>(StringComparer.OrdinalIgnoreCase);
+            if (tracks != null)
+            {
+                for (int i = 0; i < tracks.Count; i++)
+                {
+                    var t = tracks[i];
+                    if (t == null || _tracksById.ContainsKey(t.TrackId)) continue;
+                    trackList.Add(t);
+                    _tracksById[t.TrackId] = t;
+                }
+            }
+            Tracks = trackList;
+
+            var zoneList = new List<HubZoneDescriptor>();
+            _zonesById = new Dictionary<string, HubZoneDescriptor>(StringComparer.OrdinalIgnoreCase);
+            if (zones != null)
+            {
+                for (int i = 0; i < zones.Count; i++)
+                {
+                    var z = zones[i];
+                    if (z == null || _zonesById.ContainsKey(z.ZoneId)) continue;
+                    zoneList.Add(z);
+                    _zonesById[z.ZoneId] = z;
+                }
+            }
+            Zones = zoneList;
+        }
+
+        public bool HasTag(string tag) => HubDescriptorHelpers.ContainsTag(RoomTags, tag);
+        public bool TryGetSlot(string slotId, out HubSlotDescriptor slot)
+        {
+            slot = null;
+            return !string.IsNullOrWhiteSpace(slotId) && _slotsById.TryGetValue(slotId.Trim(), out slot);
+        }
+
+        public bool TryGetTrack(string trackId, out HubTrackDescriptor track)
+        {
+            track = null;
+            return !string.IsNullOrWhiteSpace(trackId) && _tracksById.TryGetValue(trackId.Trim(), out track);
+        }
+
+        public bool TryGetZone(string zoneId, out HubZoneDescriptor zone)
+        {
+            zone = null;
+            return !string.IsNullOrWhiteSpace(zoneId) && _zonesById.TryGetValue(zoneId.Trim(), out zone);
+        }
+    }
+
+    internal static class HubDescriptorHelpers
+    {
+        public static IReadOnlyList<string> CopyNormalizedTags(IReadOnlyList<string> tags)
+        {
+            if (tags == null || tags.Count == 0)
+                return Array.Empty<string>();
+
+            var list = new List<string>(tags.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < tags.Count; i++)
+            {
+                string t = tags[i]?.Trim();
+                if (!string.IsNullOrEmpty(t) && seen.Add(t))
+                    list.Add(t);
+            }
+            return list;
+        }
+
+        public static bool ContainsTag(IReadOnlyList<string> tags, string query)
+        {
+            if (string.IsNullOrWhiteSpace(query) || tags == null || tags.Count == 0)
+                return false;
+
+            string trimmed = query.Trim();
+            for (int i = 0; i < tags.Count; i++)
+            {
+                if (string.Equals(tags[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public static bool AnyTagMatches(IReadOnlyList<string> allowedTags, IReadOnlyList<string> itemTags)
+        {
+            if (allowedTags == null || allowedTags.Count == 0)
+                return true;
+            if (itemTags == null || itemTags.Count == 0)
+                return false;
+
+            for (int i = 0; i < allowedTags.Count; i++)
+            {
+                if (ContainsTag(itemTags, allowedTags[i]))
+                    return true;
+            }
+            return false;
+        }
+
+        public static HubPlacementMask ToMask(HubPlacementKind kind) => kind switch
+        {
+            HubPlacementKind.Slot => HubPlacementMask.Slot,
+            HubPlacementKind.Track => HubPlacementMask.Track,
+            HubPlacementKind.Zone => HubPlacementMask.Zone,
+            HubPlacementKind.AttachedSurface => HubPlacementMask.AttachedSurface,
+            _ => HubPlacementMask.None
+        };
+    }
+}

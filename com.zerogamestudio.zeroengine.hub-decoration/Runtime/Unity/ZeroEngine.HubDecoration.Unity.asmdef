@@ -1,0 +1,16 @@
+{
+  "name": "ZeroEngine.HubDecoration.Unity",
+  "rootNamespace": "ZeroEngine.HubDecoration.Unity",
+  "references": [
+    "ZeroEngine.HubDecoration.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

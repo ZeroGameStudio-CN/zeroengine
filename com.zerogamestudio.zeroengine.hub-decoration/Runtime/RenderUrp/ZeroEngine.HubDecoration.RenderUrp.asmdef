@@ -1,0 +1,26 @@
+{
+  "name": "ZeroEngine.HubDecoration.RenderUrp",
+  "rootNamespace": "ZeroEngine.HubDecoration.RenderUrp",
+  "references": [
+    "ZeroEngine.HubDecoration.Core",
+    "ZeroEngine.HubDecoration.Unity",
+    "ZeroEngine.Render.Urp"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_HUBDECOR_HAS_RENDER_URP"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.render.urp",
+      "expression": "0.13.0",
+      "define": "ZE_HUBDECOR_HAS_RENDER_URP"
+    }
+  ],
+  "noEngineReferences": false
+}

@@ -1,0 +1,27 @@
+{
+  "name": "ZeroEngine.HubDecoration.Festival",
+  "rootNamespace": "ZeroEngine.HubDecoration.Festival",
+  "references": [
+    "ZeroEngine.HubDecoration.Core",
+    "ZeroEngine.HubDecoration.Unity",
+    "ZeroEngine.Festival",
+    "ZeroEngine.Festival.Unity"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_HUBDECOR_HAS_FESTIVAL"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.festival",
+      "expression": "0.2.0",
+      "define": "ZE_HUBDECOR_HAS_FESTIVAL"
+    }
+  ],
+  "noEngineReferences": false
+}

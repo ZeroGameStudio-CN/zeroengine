@@ -1,7 +1,11 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-Version 0.12.0 requires `com.zerogamestudio.zeroengine.render` 0.15.0.
+Version 0.13.0 requires `com.zerogamestudio.zeroengine.render` 0.15.0 and adds
+`SurfaceInfluenceMap` (2D XZ contact-AO / coverage removal-addition / HDR bounce-light
+baker supporting both room anchors and dynamic placed decoration emitters) and
+`SceneLookOverrideLease` (zero-residue reversible key-light, ambient, URP Volume,
+and `SpriteRimLightingProfile` runtime override lease).
 Gameplay classes, actor discovery, configuration and project assets stay in
 the consumer. The underlying Render package remains independent of URP.
 

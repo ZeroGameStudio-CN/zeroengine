@@ -1,0 +1,184 @@
+using System;
+using ZeroEngine.Multiplayer.Replication;
+
+namespace ZeroEngine.HubDecoration.Multiplayer
+{
+    /// <summary>
+    /// Minimal transport port implemented by a game's FishNet/Steam/local multiplayer bridge.
+    /// Keeps <see cref="HubMultiplayerSyncCoordinator"/> completely decoupled from networking SDKs.
+    /// </summary>
+    public interface IHubSnapshotTransport
+    {
+        void SendToPeer(string peerId, uint stateEpoch, uint revision, byte[] payload);
+        void BroadcastToPeers(uint stateEpoch, uint revision, byte[] payload);
+    }
+
+    public readonly struct HubRemoteSnapshotReceipt
+    {
+        public bool Accepted { get; }
+        public HubSnapshotApplyOutcome AuthorityOutcome { get; }
+        public EpochMirrorRejection MirrorRejection { get; }
+        public string Error { get; }
+
+        public HubRemoteSnapshotReceipt(
+            bool accepted,
+            HubSnapshotApplyOutcome authorityOutcome,
+            EpochMirrorRejection mirrorRejection,
+            string error)
+        {
+            Accepted = accepted;
+            AuthorityOutcome = authorityOutcome;
+            MirrorRejection = mirrorRejection;
+            Error = error ?? string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Host-to-guest hub presentation synchronization coordinator built on
+    /// <see cref="ZeroEngine.Multiplayer.Replication.EpochVersionedMirror{TState}"/> and
+    /// <see cref="HubPresentationAuthorityController"/>.
+    ///
+    /// - Host: encodes and sends the authoritative <see cref="HubPresentationSnapshot"/> on peer join/reconnect
+    ///   and live revision updates when the host edits decorations or festival preferences in the hub.
+    /// - Guest: validates wire payload, enforces epoch/revision monotonicity, enters <see cref="HubAuthorityMode.RemoteReadOnly"/>
+    ///   without touching guest saves, and reverts cleanly to <see cref="HubAuthorityMode.LocalOwned"/> on session end.
+    /// </summary>
+    public sealed class HubMultiplayerSyncCoordinator
+    {
+        private readonly HubPresentationAuthorityController _authority;
+        private readonly IHubSnapshotTransport _transport;
+        private readonly EpochVersionedMirror<HubPresentationSnapshot> _guestMirror;
+
+        private bool _isHostSessionActive;
+        private uint _hostSessionEpoch;
+        private uint _hostPublishedRevision;
+        private ulong _hostPublishedHash;
+        private byte[] _cachedHostWirePayload;
+        private uint _guestEventCounter;
+
+        public HubPresentationAuthorityController Authority => _authority;
+        public bool IsHostSessionActive => _isHostSessionActive;
+        public uint HostSessionEpoch => _hostSessionEpoch;
+        public uint HostPublishedRevision => _hostPublishedRevision;
+        public bool IsGuestViewingHost => _authority.IsRemoteReadOnly;
+
+        public HubMultiplayerSyncCoordinator(
+            HubPresentationAuthorityController authority,
+            IHubSnapshotTransport transport = null)
+        {
+            _authority = authority ?? throw new ArgumentNullException(nameof(authority));
+            _transport = transport;
+            _guestMirror = new EpochVersionedMirror<HubPresentationSnapshot>(
+                sameInstance: static (a, b) => a != null && b != null && string.Equals(a.OwnerId, b.OwnerId, StringComparison.OrdinalIgnoreCase),
+                policy: MirrorInstancePolicy.ReplaceFromSnapshot);
+        }
+
+        public void BeginHostSession(uint stateEpoch, HubPresentationSnapshot initialSnapshot)
+        {
+            if (stateEpoch == 0u)
+                throw new ArgumentOutOfRangeException(nameof(stateEpoch));
+            if (initialSnapshot == null)
+                throw new ArgumentNullException(nameof(initialSnapshot));
+
+            _authority.ExitRemoteSession();
+            _guestMirror.Reset();
+            _guestEventCounter = 0u;
+
+            _isHostSessionActive = true;
+            _hostSessionEpoch = stateEpoch;
+            _hostPublishedRevision = initialSnapshot.Revision;
+            _hostPublishedHash = initialSnapshot.ContentHash;
+            _cachedHostWirePayload = HubPresentationSnapshotCodec.Encode(initialSnapshot);
+        }
+
+        public bool SynchronizePeer(string peerId)
+        {
+            if (!_isHostSessionActive || _transport == null || _cachedHostWirePayload == null || string.IsNullOrWhiteSpace(peerId))
+                return false;
+
+            _transport.SendToPeer(peerId.Trim(), _hostSessionEpoch, _hostPublishedRevision, _cachedHostWirePayload);
+            return true;
+        }
+
+        /// <summary>
+        /// Publishes a live update from Host while peers are connected (deduplicates identical content hashes).
+        /// </summary>
+        public bool TryPublishHostUpdate(HubPresentationSnapshot nextSnapshot)
+        {
+            if (!_isHostSessionActive || nextSnapshot == null)
+                return false;
+
+            if (nextSnapshot.ContentHash == _hostPublishedHash && _cachedHostWirePayload != null)
+                return false;
+
+            uint nextRev = nextSnapshot.Revision > _hostPublishedRevision
+                ? nextSnapshot.Revision
+                : unchecked(_hostPublishedRevision + 1u);
+            if (nextRev == 0u) nextRev = 1u;
+
+            HubPresentationSnapshot normalized = nextRev == nextSnapshot.Revision
+                ? nextSnapshot
+                : new HubPresentationSnapshot(
+                    nextRev,
+                    nextSnapshot.OwnerId,
+                    nextSnapshot.ActiveFestivalId,
+                    nextSnapshot.IsFestivalPeakDay,
+                    nextSnapshot.Rooms,
+                    nextSnapshot.SchemaVersion);
+
+            byte[] wire = HubPresentationSnapshotCodec.Encode(normalized);
+            _hostPublishedRevision = normalized.Revision;
+            _hostPublishedHash = normalized.ContentHash;
+            _cachedHostWirePayload = wire;
+
+            _transport?.BroadcastToPeers(_hostSessionEpoch, _hostPublishedRevision, wire);
+            return true;
+        }
+
+        public HubRemoteSnapshotReceipt ReceiveRemoteSnapshot(uint stateEpoch, uint wireRevision, byte[] payload)
+        {
+            if (_isHostSessionActive)
+                return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidTransition, "Host ignores remote hub snapshots.");
+
+            if (!HubPresentationSnapshotCodec.TryDecode(payload, out HubPresentationSnapshot snapshot, out string decodeError))
+                return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidState, decodeError);
+
+            if (wireRevision != 0u && wireRevision != snapshot.Revision)
+                return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidState, "Wire revision mismatches decoded snapshot revision.");
+
+            uint eventId = unchecked(++_guestEventCounter);
+            if (eventId == 0u) eventId = _guestEventCounter = 1u;
+
+            bool isNewEpoch = stateEpoch != _guestMirror.StateEpoch;
+            MirrorStateChange change = isNewEpoch || !_guestMirror.HasActiveState
+                ? MirrorStateChange.Update
+                : MirrorStateChange.Update;
+
+            if (!_guestMirror.TryApply(snapshot, stateEpoch, eventId, snapshot.Revision, change, out EpochMirrorRejection mirrorReject))
+            {
+                var mapped = mirrorReject == EpochMirrorRejection.StaleEpoch
+                    ? HubSnapshotApplyOutcome.RejectedStaleEpoch
+                    : (mirrorReject == EpochMirrorRejection.StaleRevision
+                        ? HubSnapshotApplyOutcome.RejectedStaleRevision
+                        : HubSnapshotApplyOutcome.RejectedInvalid);
+                return new HubRemoteSnapshotReceipt(false, mapped, mirrorReject, mirrorReject.ToString());
+            }
+
+            HubSnapshotApplyOutcome outcome = _authority.ApplyRemoteSnapshot(stateEpoch, snapshot);
+            bool ok = outcome == HubSnapshotApplyOutcome.Applied || outcome == HubSnapshotApplyOutcome.DuplicateIgnored;
+            return new HubRemoteSnapshotReceipt(ok, outcome, EpochMirrorRejection.None, string.Empty);
+        }
+
+        public void EndSession()
+        {
+            _isHostSessionActive = false;
+            _hostSessionEpoch = 0u;
+            _hostPublishedRevision = 0u;
+            _hostPublishedHash = 0UL;
+            _cachedHostWirePayload = null;
+            _guestEventCounter = 0u;
+            _guestMirror.Reset();
+            _authority.ExitRemoteSession();
+        }
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.HubDecoration.Multiplayer",
+  "rootNamespace": "ZeroEngine.HubDecoration.Multiplayer",
+  "references": [
+    "ZeroEngine.HubDecoration.Core",
+    "ZeroEngine.Multiplayer.Replication"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_HUBDECOR_HAS_MULTIPLAYER"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.multiplayer",
+      "expression": "0.10.0",
+      "define": "ZE_HUBDECOR_HAS_MULTIPLAYER"
+    }
+  ],
+  "noEngineReferences": true
+}

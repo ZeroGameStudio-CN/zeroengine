@@ -1,0 +1,49 @@
+{
+  "name": "ZeroEngine.HubDecoration.Tests.Editor",
+  "rootNamespace": "ZeroEngine.HubDecoration.Tests",
+  "references": [
+    "ZeroEngine.HubDecoration.Core",
+    "ZeroEngine.HubDecoration.Unity",
+    "ZeroEngine.HubDecoration.Editor",
+    "ZeroEngine.HubDecoration.Festival",
+    "ZeroEngine.HubDecoration.RenderUrp",
+    "ZeroEngine.HubDecoration.Multiplayer",
+    "ZeroEngine.Festival",
+    "ZeroEngine.Festival.Unity",
+    "ZeroEngine.Render.Urp",
+    "ZeroEngine.Multiplayer.Replication",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.festival",
+      "expression": "0.2.0",
+      "define": "ZE_HUBDECOR_HAS_FESTIVAL"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.render.urp",
+      "expression": "0.13.0",
+      "define": "ZE_HUBDECOR_HAS_RENDER_URP"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.multiplayer",
+      "expression": "0.10.0",
+      "define": "ZE_HUBDECOR_HAS_MULTIPLAYER"
+    }
+  ],
+  "noEngineReferences": false
+}
