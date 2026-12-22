@@ -65,6 +65,10 @@ namespace ZeroEngine.Actor
         private object activityOwner;
         private ActorVector3 activityVelocity;
 
+        private ActorVector3 platformVelocity;
+        private ActorVector3 bodyAppliedPlatformVelocity;
+        private bool platformCarryDetachedByVerticalMotion;
+
         public ActorMotionState(PhysicsSpaceMode spaceMode = PhysicsSpaceMode.Planar2D)
         {
             this.spaceMode = spaceMode;
@@ -74,6 +78,25 @@ namespace ZeroEngine.Actor
         public PhysicsSpaceMode SpaceMode => spaceMode;
         public ActorVector3 WorkspaceVelocity => workspaceVelocity;
         public ActorVector3 CurrentVelocity => currentVelocity;
+        /// <summary>
+        /// World-space carry velocity contributed by a supporting moving platform for the upcoming step.
+        /// Kept decoupled from WorkspaceVelocity and CurrentVelocity (which stay actor-relative).
+        /// </summary>
+        public ActorVector3 PlatformVelocity => platformVelocity;
+        /// <summary>
+        /// Carry velocity currently baked into the rigidbody's world velocity. Used as the reference frame
+        /// when interpreting observed rigidbody velocity and deciding when stale carry must be stripped.
+        /// </summary>
+        public ActorVector3 AppliedPlatformVelocity => bodyAppliedPlatformVelocity;
+        /// <summary>
+        /// True after an upward jump or impulse until vertical motion settles back to non-rising.
+        /// Prevents low-timeScale late-step platform syncs from re-attaching carry on the launch step.
+        /// </summary>
+        public bool IsPlatformCarryDetached => platformCarryDetachedByVerticalMotion;
+        /// <summary>
+        /// Effective world-space body velocity (actor-relative CurrentVelocity plus active PlatformVelocity).
+        /// </summary>
+        public ActorVector3 WorldVelocity => currentVelocity + EffectivePlatformVelocity(lastTimeScale);
         /// <summary>
         /// For motor-driven 2D actors, contacts can move the body and slow or stop its drive.
         /// Only motor commands (including explicit impulses) can add persistent horizontal speed.
@@ -132,14 +155,70 @@ namespace ZeroEngine.Actor
                 facingDirection = facingForward.X > 0f ? 1 : -1;
         }
 
+        public void SetPlatformVelocity(ActorVector3 velocity, float timeScale)
+        {
+            float scale = SanitizeScale(timeScale);
+            if (scale <= 0f || activityOwner != null || velocityOverrideOwner != null ||
+                platformCarryDetachedByVerticalMotion || workspaceVelocity.Y > 0.05f)
+            {
+                platformVelocity = ActorVector3.Zero;
+                return;
+            }
+            platformVelocity = SanitizeVector(velocity);
+        }
+
+        public void ClearPlatformVelocity()
+        {
+            platformVelocity = ActorVector3.Zero;
+        }
+
+        /// <summary>
+        /// Strips any currently applied platform carry from <paramref name="observedBodyVelocity"/>,
+        /// clears desired and applied carry state, and outputs pure actor-relative velocity.
+        /// Use when teleporting off a moving platform or capturing pre-freeze velocity.
+        /// </summary>
+        public bool StripPlatformVelocity(ActorVector3 observedBodyVelocity, float timeScale, out ActorVector3 relativeVelocity)
+        {
+            float scale = SanitizeScale(timeScale);
+            ActorVector3 observed = SanitizeVector(observedBodyVelocity);
+            ActorVector3 prevApplied = bodyAppliedPlatformVelocity;
+            ActorVector3 expectedSelf = workspaceVelocity * scale;
+            ActorVector3 stripped = new(
+                SubtractCarryAxis(observed.X, prevApplied.X, expectedSelf.X),
+                SubtractCarryAxis(observed.Y, prevApplied.Y, expectedSelf.Y),
+                spaceMode == PhysicsSpaceMode.Planar2D ? 0f : SubtractCarryAxis(observed.Z, prevApplied.Z, expectedSelf.Z));
+            if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
+                stripped.X = LimitDrive(stripped.X, expectedSelf.X);
+            currentVelocity = stripped;
+            if (scale > 0f)
+                SyncWorkspaceFromCurrentVelocity(scale);
+            platformVelocity = ActorVector3.Zero;
+            bodyAppliedPlatformVelocity = ActorVector3.Zero;
+            platformCarryDetachedByVerticalMotion = false;
+            relativeVelocity = stripped;
+            return prevApplied.SqrMagnitude > 0f &&
+                   (Math.Abs(stripped.X - observed.X) > DriveCorrectionEpsilon ||
+                    Math.Abs(stripped.Y - observed.Y) > DriveCorrectionEpsilon ||
+                    (spaceMode == PhysicsSpaceMode.Spatial3D && Math.Abs(stripped.Z - observed.Z) > DriveCorrectionEpsilon));
+        }
+
         public void ObserveBodyVelocity(ActorVector3 bodyVelocity, float timeScale, bool syncWorkspace)
         {
             if (!bodyVelocity.IsFinite) return;
-            currentVelocity = SanitizeVector(bodyVelocity);
+            float scale = SanitizeScale(timeScale);
+            ActorVector3 observed = SanitizeVector(bodyVelocity);
+            ActorVector3 appliedCarry = bodyAppliedPlatformVelocity;
+            ActorVector3 expectedSelf = workspaceVelocity * scale;
+            currentVelocity = new ActorVector3(
+                SubtractCarryAxis(observed.X, appliedCarry.X, expectedSelf.X),
+                SubtractCarryAxis(observed.Y, appliedCarry.Y, expectedSelf.Y),
+                spaceMode == PhysicsSpaceMode.Planar2D ? 0f : SubtractCarryAxis(observed.Z, appliedCarry.Z, expectedSelf.Z));
             if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
-                currentVelocity.X = LimitDrive(currentVelocity.X, workspaceVelocity.X * SanitizeScale(timeScale));
+                currentVelocity.X = LimitDrive(currentVelocity.X, expectedSelf.X);
             if (syncWorkspace)
-                SyncWorkspaceFromCurrentVelocity(timeScale);
+                SyncWorkspaceFromCurrentVelocity(scale);
+            if (currentVelocity.Y <= DriveCorrectionEpsilon && workspaceVelocity.Y <= DriveCorrectionEpsilon)
+                platformCarryDetachedByVerticalMotion = false;
         }
 
         /// <summary>
@@ -150,7 +229,86 @@ namespace ZeroEngine.Actor
         /// </summary>
         public bool ShouldWriteHorizontalVelocity(float observedX) =>
             MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D &&
-            Math.Abs(currentVelocity.X - observedX) > DriveCorrectionEpsilon;
+            Math.Abs(currentVelocity.X + EffectivePlatformVelocity(lastTimeScale).X - observedX) > DriveCorrectionEpsilon;
+
+        /// <summary>
+        /// Evaluates whether the rigidbody velocity should be written back before the next physics step
+        /// due to either MotorDrivenX horizontal clamping or active/changed PlatformVelocity carry.
+        /// Unchanged stationary actors with zero carry return false (zero redundant body writes).
+        /// </summary>
+        public bool ShouldWriteBodyVelocity(ActorVector3 observedBodyVelocity, float timeScale, out ActorVector3 targetBodyVelocity)
+        {
+            ActorVector3 observed = SanitizeVector(observedBodyVelocity);
+            ActorVector3 carry = EffectivePlatformVelocity(timeScale);
+            ActorVector3 prevApplied = bodyAppliedPlatformVelocity;
+            targetBodyVelocity = observed;
+
+            bool writeX = false;
+            bool writeY = false;
+            bool writeZ = false;
+
+            if (carry.X != 0f || prevApplied.X != 0f || (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D))
+            {
+                float desiredX = currentVelocity.X + carry.X;
+                if (Math.Abs(desiredX - observed.X) > DriveCorrectionEpsilon)
+                {
+                    targetBodyVelocity.X = desiredX;
+                    writeX = true;
+                }
+            }
+
+            if (carry.Y != 0f || prevApplied.Y != 0f)
+            {
+                float desiredY = currentVelocity.Y + carry.Y;
+                if (Math.Abs(desiredY - observed.Y) > DriveCorrectionEpsilon)
+                {
+                    targetBodyVelocity.Y = desiredY;
+                    writeY = true;
+                }
+            }
+
+            if (spaceMode == PhysicsSpaceMode.Spatial3D && (carry.Z != 0f || prevApplied.Z != 0f))
+            {
+                float desiredZ = currentVelocity.Z + carry.Z;
+                if (Math.Abs(desiredZ - observed.Z) > DriveCorrectionEpsilon)
+                {
+                    targetBodyVelocity.Z = desiredZ;
+                    writeZ = true;
+                }
+            }
+
+            // Record the carry that the rigidbody now holds (whether newly written or already matched).
+            bodyAppliedPlatformVelocity = carry;
+            return writeX || writeY || writeZ;
+        }
+
+        // Subtract carry without creating phantom recoil when a wall blocks platform carry,
+        // while still allowing real collisions to consume actor drive down to zero relative speed.
+        private static float SubtractCarryAxis(float observed, float carry, float expectedSelf)
+        {
+            if (carry > 0f)
+            {
+                float raw = observed - carry;
+                float floor = Math.Min(0f, Math.Min(expectedSelf, observed));
+                return Math.Max(raw, floor);
+            }
+            if (carry < 0f)
+            {
+                float raw = observed - carry;
+                float ceiling = Math.Max(0f, Math.Max(expectedSelf, observed));
+                return Math.Min(raw, ceiling);
+            }
+            return observed;
+        }
+
+        private ActorVector3 EffectivePlatformVelocity(float timeScale)
+        {
+            if (activityOwner != null || velocityOverrideOwner != null || SanitizeScale(timeScale) <= 0f)
+                return ActorVector3.Zero;
+            if (horizontalVelocityOverrideOwner != null)
+                return new ActorVector3(0f, platformVelocity.Y, 0f);
+            return platformVelocity;
+        }
 
         // A blocking contact is allowed to consume all motion. Restoring the old drive
         // unconditionally would launch the actor again when a wall moves away.
@@ -181,6 +339,11 @@ namespace ZeroEngine.Actor
             else
             {
                 workspaceVelocity = SanitizeVector(desiredWorkspaceVelocity);
+                if (workspaceVelocity.Y > DriveCorrectionEpsilon)
+                {
+                    platformVelocity = ActorVector3.Zero;
+                    platformCarryDetachedByVerticalMotion = true;
+                }
                 if (respectOverride && horizontalVelocityOverrideOwner != null)
                     ApplyHorizontalOverrideToWorkspace();
             }
@@ -217,6 +380,11 @@ namespace ZeroEngine.Actor
 
             SyncWorkspaceFromCurrentVelocity(timeScale);
             workspaceVelocity.Y = ActorVector3.IsFiniteScalar(desiredY) ? desiredY : 0f;
+            if (workspaceVelocity.Y > DriveCorrectionEpsilon)
+            {
+                platformVelocity = ActorVector3.Zero;
+                platformCarryDetachedByVerticalMotion = true;
+            }
             return CommitScaledVelocity(timeScale);
         }
 
@@ -229,7 +397,13 @@ namespace ZeroEngine.Actor
             }
 
             SyncWorkspaceFromCurrentVelocity(timeScale);
-            workspaceVelocity += SanitizeVector(impulse);
+            ActorVector3 sanitized = SanitizeVector(impulse);
+            if (sanitized.Y > DriveCorrectionEpsilon)
+            {
+                platformVelocity = ActorVector3.Zero;
+                platformCarryDetachedByVerticalMotion = true;
+            }
+            workspaceVelocity += sanitized;
             if (horizontalVelocityOverrideOwner != null)
                 ApplyHorizontalOverrideToWorkspace();
             return CommitScaledVelocity(timeScale);
@@ -248,8 +422,13 @@ namespace ZeroEngine.Actor
             else
             {
                 workspaceChangedWhileFrozen = true;
+                platformVelocity = ActorVector3.Zero;
+                bodyAppliedPlatformVelocity = ActorVector3.Zero;
+                platformCarryDetachedByVerticalMotion = false;
             }
-            return currentVelocity;
+            ActorVector3 activeCarry = EffectivePlatformVelocity(scale);
+            bodyAppliedPlatformVelocity = activeCarry;
+            return currentVelocity + activeCarry;
         }
 
         public bool TrySetVelocityOverride(object owner, ActorVector3 velocity, float timeScale, out ActorVector3 scaledVelocity)
@@ -402,10 +581,19 @@ namespace ZeroEngine.Actor
                 ActorVector3 observed = SanitizeVector(observedBodyVelocity);
                 if (lastTimeScale > 0f)
                 {
+                    ActorVector3 prevAppliedCarry = bodyAppliedPlatformVelocity;
+                    ActorVector3 expectedSelf = workspaceVelocity * lastTimeScale;
+                    ActorVector3 observedSelf = new ActorVector3(
+                        SubtractCarryAxis(observed.X, prevAppliedCarry.X, expectedSelf.X),
+                        SubtractCarryAxis(observed.Y, prevAppliedCarry.Y, expectedSelf.Y),
+                        spaceMode == PhysicsSpaceMode.Planar2D ? 0f : SubtractCarryAxis(observed.Z, prevAppliedCarry.Z, expectedSelf.Z));
                     if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
-                        observed.X = LimitDrive(observed.X, workspaceVelocity.X * lastTimeScale);
-                    workspaceVelocity = observed / lastTimeScale;
-                    updatedVelocity = workspaceVelocity * speed;
+                        observedSelf.X = LimitDrive(observedSelf.X, expectedSelf.X);
+                    workspaceVelocity = observedSelf / lastTimeScale;
+                    currentVelocity = workspaceVelocity * speed;
+                    ActorVector3 nextCarry = EffectivePlatformVelocity(speed);
+                    bodyAppliedPlatformVelocity = nextCarry;
+                    updatedVelocity = currentVelocity + nextCarry;
                 }
                 else
                 {
@@ -419,12 +607,35 @@ namespace ZeroEngine.Actor
                         workspaceVelocity.X = LimitDrive(observed.X / lastPositiveTimeScale, workspaceVelocity.X);
                         updatedVelocity.X = workspaceVelocity.X * speed;
                     }
+                    currentVelocity = updatedVelocity;
+                    bodyAppliedPlatformVelocity = ActorVector3.Zero;
                 }
 
-                currentVelocity = updatedVelocity;
                 lastPositiveTimeScale = speed;
                 workspaceChangedWhileFrozen = false;
                 velocityUpdated = true;
+            }
+            else
+            {
+                ActorVector3 prevAppliedCarry = bodyAppliedPlatformVelocity;
+                if (lastTimeScale > 0f && prevAppliedCarry.SqrMagnitude > 0f)
+                {
+                    ActorVector3 observed = SanitizeVector(observedBodyVelocity);
+                    ActorVector3 expectedSelf = workspaceVelocity * lastTimeScale;
+                    ActorVector3 observedSelf = new ActorVector3(
+                        SubtractCarryAxis(observed.X, prevAppliedCarry.X, expectedSelf.X),
+                        SubtractCarryAxis(observed.Y, prevAppliedCarry.Y, expectedSelf.Y),
+                        spaceMode == PhysicsSpaceMode.Planar2D ? 0f : SubtractCarryAxis(observed.Z, prevAppliedCarry.Z, expectedSelf.Z));
+                    if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
+                        observedSelf.X = LimitDrive(observedSelf.X, expectedSelf.X);
+                    workspaceVelocity = observedSelf / lastTimeScale;
+                    currentVelocity = observedSelf;
+                    updatedVelocity = observedSelf;
+                    velocityUpdated = true;
+                }
+                platformVelocity = ActorVector3.Zero;
+                bodyAppliedPlatformVelocity = ActorVector3.Zero;
+                platformCarryDetachedByVerticalMotion = false;
             }
 
             updatedGravity = ComputeScaledGravity(fallbackBodyGravity, speed);
@@ -455,11 +666,21 @@ namespace ZeroEngine.Actor
             if (!observedBodyVelocity.IsFinite) return false;
 
             float scale = SanitizeScale(timeScale);
-            activityVelocity = SanitizeVector(observedBodyVelocity) / scale;
+            ActorVector3 prevCarry = bodyAppliedPlatformVelocity;
+            ActorVector3 observed = SanitizeVector(observedBodyVelocity);
+            ActorVector3 expectedSelf = workspaceVelocity * scale;
+            ActorVector3 observedSelf = new ActorVector3(
+                SubtractCarryAxis(observed.X, prevCarry.X, expectedSelf.X),
+                SubtractCarryAxis(observed.Y, prevCarry.Y, expectedSelf.Y),
+                spaceMode == PhysicsSpaceMode.Planar2D ? 0f : SubtractCarryAxis(observed.Z, prevCarry.Z, expectedSelf.Z));
+            activityVelocity = observedSelf / scale;
             if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
                 activityVelocity.X = LimitDrive(activityVelocity.X, workspaceVelocity.X);
             activityOwner = owner;
             currentVelocity = ActorVector3.Zero;
+            platformVelocity = ActorVector3.Zero;
+            bodyAppliedPlatformVelocity = ActorVector3.Zero;
+            platformCarryDetachedByVerticalMotion = false;
             return true;
         }
 
@@ -522,6 +743,9 @@ namespace ZeroEngine.Actor
         {
             currentVelocity = ActorVector3.Zero;
             workspaceVelocity = ActorVector3.Zero;
+            platformVelocity = ActorVector3.Zero;
+            bodyAppliedPlatformVelocity = ActorVector3.Zero;
+            platformCarryDetachedByVerticalMotion = false;
             gravityWorkspace = 0f;
             hasGravityWorkspace = true;
             gravityRestoreOwner = null;
@@ -553,6 +777,11 @@ namespace ZeroEngine.Actor
             };
         }
 
+        /// <summary>
+        /// Restores actor-relative velocity and gravity from a snapshot and clears platform carry.
+        /// Callers must re-sample supporting platform velocity (or allow the post-step scheduler to run)
+        /// before the next physics solve if the restored position stands on a moving platform.
+        /// </summary>
         public void ApplySnapshot(in ActorMotionSnapshot snapshot, out ActorVector3 scaledVelocity, out float scaledGravity)
         {
             float scale = SanitizeScale(snapshot.LocalTimeScale);
@@ -561,6 +790,9 @@ namespace ZeroEngine.Actor
 
             currentVelocity = SanitizeVector(snapshot.Velocity);
             workspaceVelocity = scale > 0f ? currentVelocity / scale : currentVelocity;
+            platformVelocity = ActorVector3.Zero;
+            bodyAppliedPlatformVelocity = ActorVector3.Zero;
+            platformCarryDetachedByVerticalMotion = false;
             workspaceChangedWhileFrozen = false;
 
             if (snapshot.FacingForward.SqrMagnitude > 1e-12f)

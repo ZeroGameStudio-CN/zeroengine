@@ -41,14 +41,48 @@ namespace ZeroEngine.Actor.Physics2D
                 body.gravityScale = motionState.ComputeScaledGravity(initialGravityScale, localTimeScale);
         }
 
+        public void SetPlatformVelocity(ActorVector3 velocity) =>
+            motionState.SetPlatformVelocity(velocity, localTimeScale);
+
+        public void ClearPlatformVelocity() =>
+            motionState.ClearPlatformVelocity();
+
         public void SyncFromBody()
         {
             if (isStatic || !body) return;
             Vector2 observed = body.linearVelocity;
-            motionState.ObserveBodyVelocity(ToActorVector(observed), localTimeScale, syncWorkspace: true);
-            if (motionState.ShouldWriteHorizontalVelocity(observed.x))
-                body.linearVelocityX = motionState.CurrentVelocity.X;
+            ActorVector3 observedVec = ToActorVector(observed);
+            motionState.ObserveBodyVelocity(observedVec, localTimeScale, syncWorkspace: true);
+            if (motionState.ShouldWriteBodyVelocity(observedVec, localTimeScale, out var corrected))
+                body.linearVelocity = new Vector2(corrected.X, corrected.Y);
             visualSmoother.CommitPhysicsStep(ToActorVector(body.position));
+        }
+
+        public void SyncFromBody(Collider2D supportCollider, Vector2 supportWorldPoint)
+        {
+            if (isStatic || !body) return;
+            Vector2 observed = body.linearVelocity;
+            ActorVector3 observedVec = ToActorVector(observed);
+            motionState.ObserveBodyVelocity(observedVec, localTimeScale, syncWorkspace: true);
+            SyncPlatformCarry(supportCollider, supportWorldPoint);
+            visualSmoother.CommitPhysicsStep(ToActorVector(body.position));
+        }
+
+        /// <summary>
+        /// Samples and applies the supporting platform velocity for the upcoming physics step without
+        /// re-observing actor-relative velocity. Safe to invoke from <see cref="IActorPlatformCarryRider2D"/>.
+        /// </summary>
+        public void SyncPlatformCarry(Collider2D supportCollider, Vector2 supportWorldPoint)
+        {
+            if (isStatic || !body) return;
+            Vector2 observed = body.linearVelocity;
+            ActorVector3 observedVec = ToActorVector(observed);
+            ActorVector3 carry = localTimeScale > 0f && !motionState.IsPlatformCarryDetached && motionState.WorkspaceVelocity.Y <= 0.05f
+                ? ActorPlatformUtility2D.SamplePointVelocity(supportCollider, supportWorldPoint, ignoreBody: body)
+                : ActorVector3.Zero;
+            motionState.SetPlatformVelocity(carry, localTimeScale);
+            if (motionState.ShouldWriteBodyVelocity(observedVec, localTimeScale, out var corrected))
+                body.linearVelocity = new Vector2(corrected.X, corrected.Y);
         }
 
         public void SetVelocity(ActorVector3 velocity)

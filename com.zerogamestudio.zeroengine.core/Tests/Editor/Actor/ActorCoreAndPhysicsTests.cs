@@ -288,6 +288,266 @@ namespace ZeroEngine.Tests.Actor
             Assert.That(driver.PopStateOverride(), Is.True);
             Assert.That(body.size, Is.EqualTo(new Vector2(1f, 2f)));
         }
+
+        [Test]
+        public void PlatformCarry_DecouplesRelativeVelocityHandlesWallsJumpFreezeAndMotorDrivenX()
+        {
+            var state = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+
+            // 1. Standing idle on horizontally moving platform (+15)
+            state.ObserveBodyVelocity(ActorVector3.Zero, 1f, syncWorkspace: true);
+            state.SetPlatformVelocity(new ActorVector3(15f, 0f, 0f), 1f);
+            Assert.That(state.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out var target), Is.True);
+            Assert.That(target.X, Is.EqualTo(15f).Within(1e-4f));
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+
+            // Steady carry skips redundant writes
+            state.ObserveBodyVelocity(new ActorVector3(15f, 0f, 0f), 1f, syncWorkspace: true);
+            state.SetPlatformVelocity(new ActorVector3(15f, 0f, 0f), 1f);
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(state.ShouldWriteBodyVelocity(new ActorVector3(15f, 0f, 0f), 1f, out _), Is.False);
+
+            // 2. Walking with (+5 -> world +20) and against (-5 -> world +10) platform
+            var walkRightWorld = state.WriteHorizontalVelocity(new ActorVector3(5f, 0f, 0f), 1f);
+            Assert.That(walkRightWorld.X, Is.EqualTo(20f).Within(1e-4f));
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(5f).Within(1e-4f));
+            state.ObserveBodyVelocity(new ActorVector3(20f, 0f, 0f), 1f, syncWorkspace: true);
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(5f).Within(1e-4f));
+
+            var walkLeftWorld = state.WriteHorizontalVelocity(new ActorVector3(-5f, 0f, 0f), 1f);
+            Assert.That(walkLeftWorld.X, Is.EqualTo(10f).Within(1e-4f));
+            state.ObserveBodyVelocity(new ActorVector3(10f, 0f, 0f), 1f, syncWorkspace: true);
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(-5f).Within(1e-4f));
+
+            // 3. Wall blocks idle carried actor (observed = 0) -> zero phantom recoil
+            state.WriteHorizontalVelocity(ActorVector3.Zero, 1f);
+            state.ObserveBodyVelocity(ActorVector3.Zero, 1f, syncWorkspace: true);
+            Assert.That(state.CurrentVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(state.WorkspaceVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+
+            // 4. Platform stops -> body velocity returns to 0 with no slide
+            state.ObserveBodyVelocity(new ActorVector3(15f, 0f, 0f), 1f, syncWorkspace: true);
+            state.ClearPlatformVelocity();
+            Assert.That(state.ShouldWriteBodyVelocity(new ActorVector3(15f, 0f, 0f), 1f, out var stopTarget), Is.True);
+            Assert.That(stopTarget.X, Is.EqualTo(0f).Within(1e-4f));
+
+            // 5. Descending platform (-8) carries downward without bounce; upward jump detaches cleanly
+            state.ObserveBodyVelocity(ActorVector3.Zero, 1f, syncWorkspace: true);
+            state.SetPlatformVelocity(new ActorVector3(10f, -8f, 0f), 1f);
+            Assert.That(state.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out var downTarget), Is.True);
+            Assert.That(downTarget.X, Is.EqualTo(10f).Within(1e-4f));
+            Assert.That(downTarget.Y, Is.EqualTo(-8f).Within(1e-4f));
+
+            var jumpWorld = state.WriteVerticalVelocity(18f, 1f);
+            Assert.That(state.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(jumpWorld.X, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(jumpWorld.Y, Is.EqualTo(18f).Within(1e-4f));
+
+            // 6. Velocity override ignores carry; slow-mo preserves relative speed; freeze clears carry
+            state.ObserveBodyVelocity(ActorVector3.Zero, 1f, syncWorkspace: true);
+            state.SetPlatformVelocity(new ActorVector3(12f, 0f, 0f), 1f);
+            var dashOwner = new object();
+            Assert.That(state.TrySetVelocityOverride(dashOwner, new ActorVector3(20f, 0f, 0f), 1f, out var dashWorld), Is.True);
+            Assert.That(dashWorld.X, Is.EqualTo(20f).Within(1e-4f));
+            state.ClearVelocityOverride(dashOwner, stop: true, 1f, out _);
+
+            state.WriteHorizontalVelocity(new ActorVector3(4f, 0f, 0f), 1f);
+            Assert.That(state.HandleTimeScaleChanged(0.5f, new ActorVector3(16f, 0f, 0f), 1f, false, true, out var slowWorld, out _), Is.True);
+            Assert.That(state.WorkspaceVelocity.X, Is.EqualTo(4f).Within(1e-4f));
+            Assert.That(slowWorld.X, Is.EqualTo(14f).Within(1e-4f), "Slow-mo scales self speed (2) while keeping world platform carry (12).");
+
+            state.HandleTimeScaleChanged(0f, ActorVector3.Zero, 1f, false, true, out _, out _);
+            Assert.That(state.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+
+            // 7. MotorDrivenX composes with platform carry: extra external push above carry is clamped without breaking carry
+            var enemy = new ActorMotionState(PhysicsSpaceMode.Planar2D) { MotorDrivenX = true };
+            enemy.SetPlatformVelocity(new ActorVector3(10f, 0f, 0f), 1f);
+            Assert.That(enemy.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _), Is.True);
+            enemy.ObserveBodyVelocity(new ActorVector3(25f, 0f, 0f), 1f, syncWorkspace: true);
+            Assert.That(enemy.CurrentVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(enemy.ShouldWriteBodyVelocity(new ActorVector3(25f, 0f, 0f), 1f, out var clampedEnemyWorld), Is.True);
+            Assert.That(clampedEnemyWorld.X, Is.EqualTo(10f).Within(1e-4f));
+
+            // 8. Same-step carry update (0 -> +12 -> 0) and matched-velocity writeback (observed == +3 -> 0)
+            var lateSync = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            lateSync.ObserveBodyVelocity(ActorVector3.Zero, 1f, syncWorkspace: true);
+            lateSync.SetPlatformVelocity(new ActorVector3(0f, 12f, 0f), 1f);
+            Assert.That(lateSync.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out var writtenCarry), Is.True);
+            Assert.That(writtenCarry.Y, Is.EqualTo(12f).Within(1e-4f));
+            lateSync.SetPlatformVelocity(ActorVector3.Zero, 1f);
+            Assert.That(lateSync.ShouldWriteBodyVelocity(writtenCarry, 1f, out var restoredZero), Is.True);
+            Assert.That(restoredZero.Y, Is.EqualTo(0f).Within(1e-4f));
+
+            var matchedSync = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            matchedSync.SetPlatformVelocity(new ActorVector3(3f, 0f, 0f), 1f);
+            Assert.That(matchedSync.ShouldWriteBodyVelocity(new ActorVector3(3f, 0f, 0f), 1f, out _), Is.False);
+            matchedSync.ClearPlatformVelocity();
+            Assert.That(matchedSync.ShouldWriteBodyVelocity(new ActorVector3(3f, 0f, 0f), 1f, out var clearedMatched), Is.True);
+            Assert.That(clearedMatched.X, Is.EqualTo(0f).Within(1e-4f));
+
+            // 9. Clearing/changing platform before ObserveBodyVelocity or slow-mo or sleep uses applied reference frame (no carry leak)
+            var refState = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            refState.SetPlatformVelocity(new ActorVector3(4f, 0f, 0f), 1f);
+            Assert.That(refState.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _), Is.True);
+            refState.ClearPlatformVelocity();
+            refState.ObserveBodyVelocity(new ActorVector3(4f, 0f, 0f), 1f, syncWorkspace: true);
+            Assert.That(refState.CurrentVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(refState.ShouldWriteBodyVelocity(new ActorVector3(4f, 0f, 0f), 1f, out var zeroAfterClear), Is.True);
+            Assert.That(zeroAfterClear.X, Is.EqualTo(0f).Within(1e-4f));
+
+            refState.SetPlatformVelocity(new ActorVector3(4f, 0f, 0f), 1f);
+            refState.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            refState.SetPlatformVelocity(new ActorVector3(1f, 0f, 0f), 1f);
+            Assert.That(refState.HandleTimeScaleChanged(0.5f, new ActorVector3(4f, 0f, 0f), 1f, false, true, out var slowChanged, out _), Is.True);
+            Assert.That(slowChanged.X, Is.EqualTo(1f).Within(1e-4f));
+
+            // 10. Real collision consuming actor drive (+3 on +4 platform slowed to +4) yields 0 relative velocity (not +3)
+            var collideState = new ActorMotionState(PhysicsSpaceMode.Planar2D) { MotorDrivenX = true };
+            collideState.SetPlatformVelocity(new ActorVector3(4f, 0f, 0f), 1f);
+            collideState.WriteHorizontalVelocity(new ActorVector3(3f, 0f, 0f), 1f);
+            collideState.ObserveBodyVelocity(new ActorVector3(4f, 0f, 0f), 1f, syncWorkspace: true);
+            Assert.That(collideState.CurrentVelocity.X, Is.EqualTo(0f).Within(1e-4f));
+
+            // 11. Freeze (1 -> 0 -> 1) on descending platform (-3) strips carry on freeze and never doubles on thaw
+            var freezeState = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            freezeState.SetPlatformVelocity(new ActorVector3(0f, -3f, 0f), 1f);
+            freezeState.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            Assert.That(freezeState.HandleTimeScaleChanged(0f, new ActorVector3(0f, -3f, 0f), 1f, false, true, out var frozenVel, out _), Is.True);
+            Assert.That(frozenVel.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(freezeState.HandleTimeScaleChanged(1f, frozenVel, 1f, false, true, out var thawedVel, out _), Is.True);
+            Assert.That(thawedVel.Y, Is.EqualTo(0f).Within(1e-4f));
+            freezeState.SetPlatformVelocity(new ActorVector3(0f, -3f, 0f), 1f);
+            Assert.That(freezeState.ShouldWriteBodyVelocity(thawedVel, 1f, out var postThawCarry), Is.True);
+            Assert.That(postThawCarry.Y, Is.EqualTo(-3f).Within(1e-4f));
+
+            // 12. Low-timeScale jump (scale=0.01, vy=4 => scaled 0.04) stays detached from platform on same step
+            var slowJump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            slowJump.InitializeTimeScale(0.01f);
+            slowJump.WriteVerticalVelocity(4f, 0.01f);
+            Assert.That(slowJump.IsPlatformCarryDetached, Is.True);
+            slowJump.SetPlatformVelocity(new ActorVector3(5f, -3f, 0f), 0.01f);
+            Assert.That(slowJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+        }
+
+        private sealed class FakeCarryRider : IActorPlatformCarryRider2D
+        {
+            public int Calls;
+            public bool UnregisterSelf;
+            public IActorPlatformCarryRider2D UnregisterOther;
+            public bool TriggerReentrantStep;
+            public void SyncPlatformCarryBeforePhysics()
+            {
+                Calls++;
+                if (TriggerReentrantStep) ActorPlatformCarryScheduler2D.StepAll();
+                if (UnregisterOther != null) ActorPlatformCarryScheduler2D.Unregister(UnregisterOther);
+                if (UnregisterSelf) ActorPlatformCarryScheduler2D.Unregister(this);
+            }
+        }
+
+        [Test]
+        public void Physics2D_KinematicPlatformVelocityAndSampler_ReportDrivenAndBodyVelocity()
+        {
+            var platGo = Track(new GameObject("MovingPlatform2D"));
+            var platRb = platGo.AddComponent<Rigidbody2D>();
+            platRb.bodyType = RigidbodyType2D.Kinematic;
+            platRb.interpolation = RigidbodyInterpolation2D.None;
+            var platCol = platGo.AddComponent<BoxCollider2D>();
+            var provider = platGo.AddComponent<KinematicPlatformVelocity2D>();
+
+            provider.SetDrivenVelocity(new Vector2(12f, -3f));
+            Assert.That(platRb.interpolation, Is.EqualTo(RigidbodyInterpolation2D.Interpolate),
+                "KinematicPlatformVelocity2D must align interpolation by default to match dynamic riders.");
+            var sampledDriven = ActorPlatformUtility2D.SamplePointVelocity(platCol, Vector2.zero);
+            Assert.That(sampledDriven.X, Is.EqualTo(12f).Within(1e-4f));
+            Assert.That(sampledDriven.Y, Is.EqualTo(-3f).Within(1e-4f));
+
+            // Driven angular velocity contributes tangent speed at offset point
+            provider.SetDrivenAngularVelocity(90f);
+            var tangent = ActorPlatformUtility2D.SamplePointVelocity(platCol, platRb.worldCenterOfMass + new Vector2(2f, 0f));
+            Assert.That(tangent.Y, Is.EqualTo(-3f + (90f * Mathf.Deg2Rad * 2f)).Within(1e-3f));
+
+            // Completing on the current fixed step preserves velocity for same-step late riders
+            provider.ClearDrivenVelocityAfterCurrentStep();
+            var sameStepSample = ActorPlatformUtility2D.SamplePointVelocity(platCol, Vector2.zero);
+            Assert.That(sameStepSample.X, Is.EqualTo(12f).Within(1e-4f));
+
+            // Child collider provider respects parent simulated/static state and clears on parent TeleportBodyImmediate
+            var childGo = new GameObject("ChildPlatformCol");
+            childGo.transform.SetParent(platGo.transform, false);
+            var childCol = childGo.AddComponent<BoxCollider2D>();
+            var childProv = childGo.AddComponent<KinematicPlatformVelocity2D>();
+            childProv.SetDrivenVelocity(new Vector2(7f, 0f));
+            Assert.That(ActorPlatformUtility2D.SamplePointVelocity(childCol, Vector2.zero).X, Is.EqualTo(7f).Within(1e-4f));
+            platRb.simulated = false;
+            Assert.That(ActorPlatformUtility2D.SamplePointVelocity(childCol, Vector2.zero), Is.EqualTo(ActorVector3.Zero));
+            platRb.simulated = true;
+            ActorPlatformUtility2D.TeleportBodyImmediate(platRb, new Vector2(5f, 7f), 0f);
+            Assert.That(provider.HasDrivenVelocity, Is.False);
+            Assert.That(childProv.HasDrivenVelocity, Is.False);
+            Assert.That(platRb.interpolation, Is.EqualTo(RigidbodyInterpolation2D.Interpolate));
+            Assert.That(platRb.position, Is.EqualTo(new Vector2(5f, 7f)));
+
+            provider.ClearDrivenVelocity();
+            platRb.linearVelocity = new Vector2(-6f, 2f);
+            var sampledBody = ActorPlatformUtility2D.SamplePointVelocity(platCol, Vector2.zero);
+            Assert.That(sampledBody.X, Is.EqualTo(-6f).Within(1e-4f));
+            Assert.That(sampledBody.Y, Is.EqualTo(2f).Within(1e-4f));
+
+            // Ignoring self body returns zero
+            Assert.That(ActorPlatformUtility2D.SamplePointVelocity(platCol, Vector2.zero, ignoreBody: platRb), Is.EqualTo(ActorVector3.Zero));
+
+            // Static platforms return zero
+            platRb.bodyType = RigidbodyType2D.Static;
+            Assert.That(ActorPlatformUtility2D.SamplePointVelocity(platCol, Vector2.zero), Is.EqualTo(ActorVector3.Zero));
+
+            // Scheduler prevents reentrant StepAll recursion and skips riders unregistered mid-pass
+            var riderB = new FakeCarryRider();
+            var riderA = new FakeCarryRider { UnregisterSelf = true, UnregisterOther = riderB, TriggerReentrantStep = true };
+            ActorPlatformCarryScheduler2D.Register(riderA);
+            ActorPlatformCarryScheduler2D.Register(riderB);
+            try
+            {
+                ActorPlatformCarryScheduler2D.StepAll();
+                ActorPlatformCarryScheduler2D.StepAll();
+                Assert.That(riderA.Calls, Is.EqualTo(1), "Reentrant StepAll must not recurse and self-unregister must take effect.");
+                Assert.That(riderB.Calls, Is.EqualTo(0), "Rider unregistered by earlier rider in same pass must not be invoked.");
+            }
+            finally
+            {
+                ActorPlatformCarryScheduler2D.Unregister(riderA);
+                ActorPlatformCarryScheduler2D.Unregister(riderB);
+            }
+        }
+
+        [Test]
+        public void Physics2D_ChildProviderReparentedToNewBody_RefreshesCachedRigidbody()
+        {
+            var bodyAGo = Track(new GameObject("PlatBodyA"));
+            var bodyA = bodyAGo.AddComponent<Rigidbody2D>();
+            bodyA.bodyType = RigidbodyType2D.Kinematic;
+
+            var bodyBGo = Track(new GameObject("PlatBodyB"));
+            var bodyB = bodyBGo.AddComponent<Rigidbody2D>();
+            bodyB.bodyType = RigidbodyType2D.Kinematic;
+            bodyB.simulated = true;
+
+            var childGo = Track(new GameObject("ChildCollider"));
+            childGo.transform.SetParent(bodyAGo.transform, false);
+            var childCol = childGo.AddComponent<BoxCollider2D>();
+            var provider = childGo.AddComponent<KinematicPlatformVelocity2D>();
+            provider.SetDrivenVelocity(new Vector2(2f, 0f));
+            Assert.That(ActorPlatformUtility2D.SamplePointVelocity(childCol, Vector2.zero).X, Is.EqualTo(2f).Within(1e-4f));
+
+            // Disable child, disable simulation on old body A, reparent child to body B, re-enable and drive B.
+            childGo.SetActive(false);
+            bodyA.simulated = false;
+            childGo.transform.SetParent(bodyBGo.transform, false);
+            childGo.SetActive(true);
+            provider.SetDrivenVelocity(new Vector2(3f, 0f));
+
+            var sampled = ActorPlatformUtility2D.SamplePointVelocity(childCol, Vector2.zero);
+            Assert.That(sampled.X, Is.EqualTo(3f).Within(1e-4f), "Reparented child provider must resolve new parent Rigidbody2D B.");
+        }
 #endif
 
 #if ZEROENGINE_PHYSICS3D
@@ -338,6 +598,66 @@ namespace ZeroEngine.Tests.Actor
             movedSnap.Position = new ActorVector3(10f, 1f, 20f);
             ccMotor.ApplyMotionSnapshot(in movedSnap, ActorReconcilePolicy.Default);
             Assert.That(cc.transform.position, Is.EqualTo(new Vector3(10f, 1f, 20f)));
+
+            // CharacterController horizontal velocity override must not accumulate platform velocity across steps
+            ccMotor.TryAcquireGravityLock(this, 0f);
+            var hOverrideOwner = new object();
+            Assert.That(ccMotor.TryAcquireVelocityOverride(hOverrideOwner, ActorVector3.Zero, horizontalOnly: true), Is.True);
+            ccMotor.SetPlatformVelocity(new ActorVector3(3f, 0f, 0f));
+            ccMotor.StepPhysics(0.02f);
+            ccMotor.StepPhysics(0.02f);
+            ccMotor.StepPhysics(0.02f);
+            Assert.That(ccMotor.Velocity.X, Is.EqualTo(0f).Within(1e-4f), "Horizontal override must suppress platform X without self-velocity runaway.");
+        }
+
+        [Test]
+        public void Physics3D_CharacterController_TimeScaleFreezeThawAndSuspendPreserveSelfVelocityOnPlatform()
+        {
+            // I1a: TimeScale change must not double-subtract applied platform velocity on CC
+            var ccGo = Track(new GameObject("Motor3DCC_TimeScale"));
+            ccGo.AddComponent<CharacterController>();
+            var motor = ccGo.AddComponent<ActorMotor3D>();
+            motor.BindComponents();
+            motor.SetPlatformVelocity(new ActorVector3(2f, 0f, 0f));
+            motor.SetVelocity(new ActorVector3(5f, 0f, 0f));
+            motor.SetLocalTimeScale(0.5f);
+            Assert.That(motor.Velocity.X, Is.EqualTo(2.5f).Within(1e-4f), "CC timeScale 1->0.5 must preserve half of self velocity.");
+
+            // I1b: Suspend + Resume on moving platform must restore exact self velocity
+            var ccGo2 = Track(new GameObject("Motor3DCC_Suspend"));
+            ccGo2.AddComponent<CharacterController>();
+            var motor2 = ccGo2.AddComponent<ActorMotor3D>();
+            motor2.BindComponents();
+            motor2.SetPlatformVelocity(new ActorVector3(2f, 0f, 0f));
+            motor2.SetVelocity(new ActorVector3(5f, 0f, 0f));
+            var sleepOwner = new object();
+            Assert.That(motor2.TrySuspendActivity(sleepOwner), Is.True);
+            motor2.ResumeActivity(sleepOwner);
+            Assert.That(motor2.Velocity.X, Is.EqualTo(5f).Within(1e-4f), "CC suspend/resume must restore full self velocity.");
+
+            // I2: Freeze (1->0) then thaw (0->0.5) on moving platform must preserve +2 Z velocity
+            var ccGo3 = Track(new GameObject("Motor3DCC_FreezeThaw"));
+            ccGo3.AddComponent<CharacterController>();
+            var motor3 = ccGo3.AddComponent<ActorMotor3D>();
+            motor3.BindComponents();
+            motor3.SetPlatformVelocity(new ActorVector3(2f, 0f, 0f));
+            motor3.SetVelocity(new ActorVector3(0f, 0f, 4f));
+            motor3.SetLocalTimeScale(0f);
+            motor3.SetLocalTimeScale(0.5f);
+            Assert.That(motor3.Velocity.Z, Is.EqualTo(2f).Within(1e-4f), "CC thaw 1->0->0.5 must preserve positive scaled self Z velocity.");
+
+            // Round-3 I2: Snapshot capture + replay while frozen on moving platform must preserve self velocity on thaw
+            var ccGo4 = Track(new GameObject("Motor3DCC_FrozenSnapshot"));
+            ccGo4.AddComponent<CharacterController>();
+            var motor4 = ccGo4.AddComponent<ActorMotor3D>();
+            motor4.BindComponents();
+            motor4.SetPlatformVelocity(new ActorVector3(3f, 0f, 0f));
+            motor4.SetVelocity(new ActorVector3(4f, 0f, 0f));
+            motor4.SetLocalTimeScale(0f);
+            var frozenSnap = motor4.CaptureMotionSnapshot(10u, 1u);
+            motor4.ApplyMotionSnapshot(in frozenSnap, ActorReconcilePolicy.Default);
+            motor4.SetLocalTimeScale(0.5f);
+            Assert.That(motor4.Velocity.X, Is.EqualTo(2f).Within(1e-4f), "Frozen snapshot capture/apply must preserve self velocity on thaw.");
         }
 #endif
 

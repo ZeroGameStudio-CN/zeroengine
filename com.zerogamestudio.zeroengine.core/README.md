@@ -9,11 +9,13 @@ ZeroEngine 框架的核心基础设施包。
 
 ## 包含模块
 
-### 受控角色的横向运动
+### 受控角色的横向运动与移动平台随行
 
 2D 角色可设置 `ActorMotionState.MotorDrivenX = true`，由角色指令、技能和显式冲量决定可延续的横向速度。碰撞产生的位移保持不变，墙面可以减速或挡停角色。物理求解后的横速不能超过原有同向速度，也不会反向弹出；时间缩放为 `0` 时冻结态同样会清零受推横速且保留 `WorkspaceVelocity`。默认关闭，空间模式和纵向速度保持原有行为。
 
-使用 `ActorMotor2D` 时调用 `SyncFromBody()`。自定义驱动需要在下一次物理步前调用 `ObserveBodyVelocity`，仅当 `ShouldWriteHorizontalVelocity(observedX)` 为真时将修正后的 `CurrentVelocity.X` 写回刚体（内置 `1e-4` 浮点容差，未受推零写回）。只在控制端使用。解冻调用 `HandleTimeScaleChanged` 时遵循既有契约：由宿主按冻结前时域传入恢复后的观测速度。需要保留的冲量通过运动内核输入，自然滑行的刚体继续使用默认模式。
+移动平台随行通过 `ActorMotionState.SetPlatformVelocity` / `ClearPlatformVelocity` 与 `ShouldWriteBodyVelocity` 实现参考系解耦（不修改 Transform 父子级，不依赖碰撞体摩擦）：`WorkspaceVelocity` 与 `CurrentVelocity` 始终保持角色相对平台速度，仅在写回刚体时叠加平台世界速度，在 `ObserveBodyVelocity` 时无回弹地扣除平台速度（撞墙不会产生反向残速，且与 `MotorDrivenX` 正交兼容）。向上起跳或施加正向纵向冲量、进入冻结（`timeScale <= 0`）、启用全速覆盖或活动休眠时自动脱离随行。2D 侧提供 `IActorPlatformVelocity2D`、`KinematicPlatformVelocity2D`（用于 `MovePosition` 驱动的零延迟运动学平台，默认将 `RigidbodyInterpolation2D.None` 对齐为 `Interpolate` 以消除与插值角色的视觉错位，并提供 `ClearDrivenVelocityAfterCurrentStep()` 供同步结束回调保活末步速度）、`ActorPlatformCarryScheduler2D` / `IActorPlatformCarryRider2D`（`[DefaultExecutionOrder(2000)]` 后置物理步统一同步，彻底消除角色与 DOTween/移动平台的实例化顺序竞态）以及 `ActorPlatformUtility2D.SamplePointVelocity` / `TeleportBodyImmediate`。
+
+使用 `ActorMotor2D` 时调用 `SyncFromBody()` 或 `SyncFromBody(supportCollider, supportPoint)`，并在后置随行回调中使用 `SyncPlatformCarry(supportCollider, supportPoint)`。自定义驱动需要在物理步观测阶段调用 `ObserveBodyVelocity`，并实现 `IActorPlatformCarryRider2D` 注册至 `ActorPlatformCarryScheduler2D`，在所有默认序平台完成位移后、物理步进前更新平台速度并仅当 `ShouldWriteBodyVelocity`（或旧入口 `ShouldWriteHorizontalVelocity`）为真时将修正后的世界速度写回刚体（内置 `1e-4` 浮点容差，静止零写回）。只在控制端使用。解冻调用 `HandleTimeScaleChanged` 时遵循既有契约：由宿主按冻结前时域传入恢复后的观测速度。需要保留的冲量通过运动内核输入，自然滑行的刚体继续使用默认模式。
 
 ### Core (核心)
 - `Singleton<T>` - 非持久单例基类

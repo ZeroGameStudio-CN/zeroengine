@@ -25,6 +25,7 @@ namespace ZeroEngine.Actor.Physics3D
 
         private readonly ActorMotionState motionState = new(PhysicsSpaceMode.Spatial3D);
         private readonly ActorVisualSmoother visualSmoother = new();
+        private ActorVector3 ccBodyVelocity;
         private float localTimeScale = 1f;
         private bool ccGrounded;
 
@@ -66,6 +67,15 @@ namespace ZeroEngine.Actor.Physics3D
                 rigidbody3D.useGravity = false; // Gravity is scaled deterministically by localTimeScale^2 in StepPhysics.
         }
 
+        public void SetPlatformVelocity(ActorVector3 velocity) =>
+            motionState.SetPlatformVelocity(velocity, localTimeScale);
+
+        public void ClearPlatformVelocity()
+        {
+            if (motionState.StripPlatformVelocity(ReadBodyVelocity(), localTimeScale, out var relative) && !isStatic)
+                WriteBodyVelocity(relative);
+        }
+
         /// <summary>
         /// Advances one fixed physics step for CharacterController (gravity + Move) or Rigidbody (scaled gravity).
         /// </summary>
@@ -84,20 +94,28 @@ namespace ZeroEngine.Actor.Physics3D
                     vel.X + gravityAccel.x * fixedDeltaTime,
                     vel.Y + gravityAccel.y * fixedDeltaTime,
                     vel.Z + gravityAccel.z * fixedDeltaTime);
-                motionState.ObserveBodyVelocity(vel, localTimeScale, syncWorkspace: true);
-                var flags = characterController.Move(new Vector3(vel.X, vel.Y, vel.Z) * fixedDeltaTime);
+                var appliedCarry = motionState.AppliedPlatformVelocity;
+                motionState.ObserveBodyVelocity(vel + appliedCarry, localTimeScale, syncWorkspace: true);
+                motionState.ShouldWriteBodyVelocity(vel + appliedCarry, localTimeScale, out var worldMove);
+                ccBodyVelocity = worldMove;
+                var flags = characterController.Move(new Vector3(worldMove.X, worldMove.Y, worldMove.Z) * fixedDeltaTime);
                 ccGrounded = (flags & CollisionFlags.Below) != 0;
                 if (ccGrounded && vel.Y < 0f)
                 {
                     vel.Y = 0f;
-                    motionState.ObserveBodyVelocity(vel, localTimeScale, syncWorkspace: true);
+                    var postCarry = motionState.AppliedPlatformVelocity;
+                    ccBodyVelocity = vel + postCarry;
+                    motionState.ObserveBodyVelocity(ccBodyVelocity, localTimeScale, syncWorkspace: true);
                 }
                 visualSmoother.CommitPhysicsStep(ToActorVector(transform.position));
             }
             else if (rigidbody3D && !rigidbody3D.isKinematic)
             {
                 rigidbody3D.linearVelocity += gravityAccel * fixedDeltaTime;
-                motionState.ObserveBodyVelocity(ToActorVector(rigidbody3D.linearVelocity), localTimeScale, syncWorkspace: true);
+                var observed = ToActorVector(rigidbody3D.linearVelocity);
+                motionState.ObserveBodyVelocity(observed, localTimeScale, syncWorkspace: true);
+                if (motionState.ShouldWriteBodyVelocity(observed, localTimeScale, out var corrected))
+                    WriteBodyVelocity(corrected);
                 visualSmoother.CommitPhysicsStep(ToActorVector(rigidbody3D.position));
             }
         }
@@ -211,6 +229,7 @@ namespace ZeroEngine.Actor.Physics3D
                 characterController.enabled = false;
                 transform.position = targetPos;
                 characterController.enabled = wasEnabled;
+                if (!isStatic) ccBodyVelocity = scaledVel;
             }
             else if (rigidbody3D)
             {
@@ -242,12 +261,14 @@ namespace ZeroEngine.Actor.Physics3D
         private ActorVector3 ReadBodyVelocity() =>
             !UsesCharacterController && rigidbody3D && !rigidbody3D.isKinematic
                 ? ToActorVector(rigidbody3D.linearVelocity)
-                : motionState.CurrentVelocity;
+                : ccBodyVelocity;
 
         private void WriteBodyVelocity(ActorVector3 scaled)
         {
             if (!UsesCharacterController && rigidbody3D && !rigidbody3D.isKinematic)
                 rigidbody3D.linearVelocity = new Vector3(scaled.X, scaled.Y, scaled.Z);
+            else if (UsesCharacterController)
+                ccBodyVelocity = scaled;
         }
 
         private static ActorVector3 ToActorVector(Vector3 v) => new(v.x, v.y, v.z);
