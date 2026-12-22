@@ -505,7 +505,7 @@ namespace ZeroEngine.HubDecoration.UI
                 _surfaceRoot.pivot = new Vector2(0f, 0.5f);
                 float leftX = Mathf.Max(_theme.editorialLeftMargin, safeLeft + 44f);
                 _surfaceRoot.anchoredPosition = new Vector2(leftX, 0f);
-                _surfaceRoot.sizeDelta = new Vector2(colW, -84f);
+                _surfaceRoot.sizeDelta = new Vector2(colW, -104f);
             }
             else
             {
@@ -578,7 +578,8 @@ namespace ZeroEngine.HubDecoration.UI
 
             _titleLabel = CreateLabel("Title", block, _theme.Localize(_theme.titleText), _theme.titleFontSize, _theme.inkFocused, FontStyles.Bold);
             _titleLabel.characterSpacing = _theme.characterSpacing;
-            SetPreferredHeight(_titleLabel.gameObject, 44f);
+            _titleLabel.overflowMode = TextOverflowModes.Overflow;
+            SetPreferredHeight(_titleLabel.gameObject, 58f);
 
             _telemetryLabel = CreateLabel("Telemetry", block, string.Empty, _theme.metaFontSize, _theme.inkSecondary, FontStyles.Normal);
             SetPreferredHeight(_telemetryLabel.gameObject, 22f);
@@ -855,6 +856,14 @@ namespace ZeroEngine.HubDecoration.UI
             {
                 return spec.DisplayName;
             }
+            if (!string.IsNullOrEmpty(decorationId) && decorationId.StartsWith("festival:", StringComparison.OrdinalIgnoreCase))
+            {
+                int lastColon = decorationId.LastIndexOf(':');
+                string shortName = lastColon >= 0 && lastColon + 1 < decorationId.Length
+                    ? decorationId.Substring(lastColon + 1)
+                    : decorationId;
+                return $"节日限定 · {shortName}";
+            }
             return decorationId ?? string.Empty;
         }
 
@@ -933,7 +942,7 @@ namespace ZeroEngine.HubDecoration.UI
                     _catalogContentRoot,
                     item.DisplayName,
                     badge,
-                    height: 50f,
+                    height: 46f,
                     fontSize: _theme.itemFontSize,
                     baseLabelInset: 18f,
                     maxBarHeight: 26f,

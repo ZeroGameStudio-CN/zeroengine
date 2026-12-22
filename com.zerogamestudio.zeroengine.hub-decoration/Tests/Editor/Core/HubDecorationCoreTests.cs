@@ -500,10 +500,21 @@ namespace ZeroEngine.HubDecoration.Tests
             Assert.IsTrue(closed);
             Assert.That(store.SaveCount, Is.EqualTo(1));
 
-            authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", string.Empty, false, Array.Empty<HubRoomSnapshot>()));
+            var hostComp = new ResolvedHubComposition(
+                "baseship_main", "", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                new[] { new ResolvedDecorationEntry("h1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "hero_center", "", "boss_trophy", "", HubLocalPose.Identity) },
+                Array.Empty<SuspendedPersonalEntry>());
+            var vmWithComp = new HubDecorationEditorViewModel(
+                room, session, catalog, UnlockAllDecorationOwnershipProvider.Instance,
+                compositionReader: () => authority.IsRemoteReadOnly ? hostComp : null);
+
+            authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", "christmas", true, Array.Empty<HubRoomSnapshot>()));
             vm.Refresh();
+            vmWithComp.Refresh();
             Assert.IsTrue(vm.State.IsReadOnly);
             Assert.IsFalse(vm.State.CanCommit);
+            Assert.That(vmWithComp.State.PlacedCount, Is.EqualTo(1), "RemoteReadOnly ViewModel must display Host composition counts.");
+            Assert.That(vmWithComp.State.SelectedSlot.Occupant.DecorationId, Is.EqualTo("boss_trophy"), "RemoteReadOnly ViewModel must display Host slot occupant.");
             Assert.That(vm.PlaceInSelectedSlot("star_lantern").Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
             Assert.That(vm.FlipSelected().Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
             Assert.That(vm.RemoveSelected().Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));

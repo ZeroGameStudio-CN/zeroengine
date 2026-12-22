@@ -40,7 +40,7 @@ namespace ZeroEngine.HubDecoration.UI
         [Header("Layout Skeleton")]
         public HubEditorLayoutStyle layoutStyle = HubEditorLayoutStyle.EditorialLeftScrim;
         [Range(320f, 560f)] public float panelWidth = 432f;
-        [Range(24f, 160f)] public float editorialLeftMargin = 78f;
+        [Range(24f, 160f)] public float editorialLeftMargin = 92f;
         [Range(16f, 64f)] public float dockedCardMargin = 28f;
         public int canvasSortingOrder = 180;
 

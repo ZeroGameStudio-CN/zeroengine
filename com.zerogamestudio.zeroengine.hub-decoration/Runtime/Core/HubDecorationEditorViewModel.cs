@@ -488,24 +488,45 @@ namespace ZeroEngine.HubDecoration
             bool readOnly = _editSession.IsReadOnly;
             HubLayoutDocument doc = _editSession.WorkingDocument;
             doc.TryGetRoom(_room.RoomBindingId, out HubRoomLayout roomLayout);
+            ResolvedHubComposition activeComp = _compositionReader?.Invoke();
 
-            int placedCount = roomLayout?.Placements.Count ?? 0;
-            int budgetUsed = ComputeBudgetUsed(roomLayout);
+            bool mirrorRemoteComp = readOnly && activeComp != null;
+            int placedCount = mirrorRemoteComp ? activeComp.Entries.Count : (roomLayout?.Placements.Count ?? 0);
+            int budgetUsed = mirrorRemoteComp ? ComputeBudgetUsed(activeComp) : ComputeBudgetUsed(roomLayout);
+            HubFestivalOverlayMode activeOverlayMode = mirrorRemoteComp ? activeComp.OverlayMode : doc.FestivalOverlayMode;
 
             bool hasSlot = _room.Slots.Count > 0;
             HubSlotDescriptor activeSlot = hasSlot
                 ? _room.Slots[Math.Max(0, Math.Min(_selectedSlotIndex, _room.Slots.Count - 1))]
                 : null;
-            DecorationPlacement occupant = activeSlot != null && roomLayout != null
-                ? roomLayout.FindInSlot(activeSlot.SlotId)
-                : null;
+
+            DecorationPlacement occupant = null;
+            if (activeSlot != null)
+            {
+                if (mirrorRemoteComp)
+                {
+                    for (int i = 0; i < activeComp.Entries.Count; i++)
+                    {
+                        var e = activeComp.Entries[i];
+                        if (e.Kind == HubPlacementKind.Slot &&
+                            string.Equals(e.TargetId, activeSlot.SlotId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            occupant = new DecorationPlacement(e.InstanceKey, e.Kind, e.TargetId, e.DecorationId, e.LocalPose, e.VariantId);
+                            break;
+                        }
+                    }
+                }
+                else if (roomLayout != null)
+                {
+                    occupant = roomLayout.FindInSlot(activeSlot.SlotId);
+                }
+            }
 
             bool suspended = false;
             string blockingFestival = string.Empty;
-            if (occupant != null && _compositionReader != null)
+            if (!mirrorRemoteComp && occupant != null && activeComp != null)
             {
-                ResolvedHubComposition comp = _compositionReader();
-                if (comp != null && comp.IsPersonalPlacementSuspended(occupant.PlacementId, out SuspendedPersonalEntry susp))
+                if (activeComp.IsPersonalPlacementSuspended(occupant.PlacementId, out SuspendedPersonalEntry susp))
                 {
                     suspended = true;
                     blockingFestival = susp.BlockingFestivalId;
@@ -570,7 +591,7 @@ namespace ZeroEngine.HubDecoration
                 budgetUsed,
                 _room.MaxComplexityBudget,
                 doc.Revision,
-                doc.FestivalOverlayMode,
+                activeOverlayMode,
                 hasSlot,
                 slotSummary,
                 _categories,
@@ -588,6 +609,21 @@ namespace ZeroEngine.HubDecoration
 
             if (notify)
                 OnStateChanged?.Invoke(_state);
+        }
+
+        private int ComputeBudgetUsed(ResolvedHubComposition comp)
+        {
+            if (comp == null || comp.Entries == null) return 0;
+            int sum = 0;
+            for (int i = 0; i < comp.Entries.Count; i++)
+            {
+                var e = comp.Entries[i];
+                if (e.AssetRefKind == HubAssetRefKind.Catalog && _catalog.TryGet(e.DecorationId, out var spec))
+                    sum += spec.ComplexityCost;
+                else
+                    sum += 1;
+            }
+            return sum;
         }
 
         private int ComputeBudgetUsed(HubRoomLayout roomLayout)
