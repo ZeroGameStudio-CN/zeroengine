@@ -175,7 +175,8 @@ namespace ZeroEngine.Render.Entry
         private readonly List<Vector4> sourceTangents = new();
         private readonly List<Color> sourceColors = new();
         private readonly List<Vector4>[] uv = new List<Vector4>[8];
-        private readonly List<int> uvChannels = new(8);
+        private readonly int[] uvChannels = new int[8];
+        private int uvChannelCount;
         private readonly List<Vertex> sourceVertices = new(), previousVertices = new();
         private readonly List<Vector3> restPositions = new(), cellCenters = new();
         private NativeArray<Vector3> uploadPositions;
@@ -323,14 +324,14 @@ namespace ZeroEngine.Render.Entry
             hasColors = sourceColors.Count == count;
             int layout = (hasNormals ? 1 : 0) | (hasTangents ? 2 : 0) | (hasColors ? 4 : 0);
 
-            uvChannels.Clear();
+            uvChannelCount = 0;
             for (int channel = 0; channel < uv.Length; channel++)
             {
                 if (!currentMesh.HasVertexAttribute(VertexAttribute.TexCoord0 + channel)) continue;
                 layout |= 1 << (channel + 3);
                 uv[channel].Clear();
                 currentMesh.GetUVs(channel, uv[channel]);
-                uvChannels.Add(channel);
+                uvChannels[uvChannelCount++] = channel;
             }
 
             sourceVertices.Clear();
@@ -343,7 +344,11 @@ namespace ZeroEngine.Render.Entry
                     Tangent = hasTangents ? sourceTangents[i] : default,
                     Color = hasColors ? sourceColors[i] : Color.white
                 };
-                foreach (int channel in uvChannels) vertex.SetUv(channel, uv[channel][i]);
+                for (int u = 0; u < uvChannelCount; u++)
+                {
+                    int channel = uvChannels[u];
+                    vertex.SetUv(channel, uv[channel][i]);
+                }
                 sourceVertices.Add(vertex);
             }
 
@@ -577,8 +582,9 @@ namespace ZeroEngine.Render.Entry
 
         private bool TryReuseCut(int layout)
         {
-            foreach (var donor in cutsThisFrame)
+            for (int d = 0; d < cutsThisFrame.Count; d++)
             {
+                var donor = cutsThisFrame[d];
                 if (!donor.surface || donor.previousLayout != layout || !donor.cutBounds.Equals(bounds) ||
                     donor.previousVertices.Count != sourceVertices.Count ||
                     donor.previousIndices.Count != currentIndices.Count) continue;
@@ -682,8 +688,8 @@ namespace ZeroEngine.Render.Entry
                     columnVertices = ArrayPool<Vertex>.Shared.Rent(columns * clipA.Length);
                     columnSlices = ArrayPool<ColumnSlice>.Shared.Rent(columns);
                 }
-                foreach (int channel in uvChannels)
-                    clippedUvs[channel] = Pool.ListPool<Vector4>.Get();
+                for (int u = 0; u < uvChannelCount; u++)
+                    clippedUvs[uvChannels[u]] = Pool.ListPool<Vector4>.Get();
 
                 for (int submesh = 0; submesh < triangles.Count; submesh++)
                 {
@@ -739,7 +745,11 @@ namespace ZeroEngine.Render.Entry
                                 if (hasNormals) normals.Add(vertex.Normal);
                                 if (hasTangents) tangents.Add(vertex.Tangent);
                                 if (hasColors) colors.Add(vertex.Color);
-                                foreach (int channel in uvChannels) clippedUvs[channel].Add(vertex.GetUv(channel));
+                                for (int u = 0; u < uvChannelCount; u++)
+                                {
+                                    int channel = uvChannels[u];
+                                    clippedUvs[channel].Add(vertex.GetUv(channel));
+                                }
                             }
                             rawCellCenters.Add(center / count);
                             rawCellVertexEnds.Add(rawRestPositions.Count);
@@ -780,7 +790,7 @@ namespace ZeroEngine.Render.Entry
                     if (cellVertexEnds.Capacity < cellCount) cellVertexEnds.Capacity = cellCount;
                     EnsureUploadPositions(vertexCount);
 
-                    int floatsPerVertex = (hasNormals ? 3 : 0) + (hasTangents ? 4 : 0) + (hasColors ? 4 : 0) + uvChannels.Count * 4;
+                    int floatsPerVertex = (hasNormals ? 3 : 0) + (hasTangents ? 4 : 0) + (hasColors ? 4 : 0) + uvChannelCount * 4;
                     NativeArray<float> staticFloats = floatsPerVertex > 0
                         ? new NativeArray<float>(vertexCount * floatsPerVertex, Allocator.Temp, NativeArrayOptions.UninitializedMemory)
                         : default;
@@ -823,7 +833,7 @@ namespace ZeroEngine.Render.Entry
                                     staticFloats[floatCursor++] = col.b;
                                     staticFloats[floatCursor++] = col.a;
                                 }
-                                for (int u = 0; u < uvChannels.Count; u++)
+                                for (int u = 0; u < uvChannelCount; u++)
                                 {
                                     Vector4 sampleUv = clippedUvs[uvChannels[u]][srcV];
                                     staticFloats[floatCursor++] = sampleUv.x;
@@ -845,7 +855,7 @@ namespace ZeroEngine.Render.Entry
 
                         if (!surface) surface = CreateSurface();
                         surface.Clear();
-                        int descriptorCount = 1 + (hasNormals ? 1 : 0) + (hasTangents ? 1 : 0) + (hasColors ? 1 : 0) + uvChannels.Count;
+                        int descriptorCount = 1 + (hasNormals ? 1 : 0) + (hasTangents ? 1 : 0) + (hasColors ? 1 : 0) + uvChannelCount;
                         var descriptors = new NativeArray<VertexAttributeDescriptor>(descriptorCount, Allocator.Temp);
                         try
                         {
@@ -854,7 +864,7 @@ namespace ZeroEngine.Render.Entry
                             if (hasNormals) descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Normal, VertexAttributeFormat.Float32, 3, 1);
                             if (hasTangents) descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Tangent, VertexAttributeFormat.Float32, 4, 1);
                             if (hasColors) descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.Float32, 4, 1);
-                            for (int u = 0; u < uvChannels.Count; u++)
+                            for (int u = 0; u < uvChannelCount; u++)
                                 descriptors[d++] = new VertexAttributeDescriptor(
                                     (VertexAttribute)((int)VertexAttribute.TexCoord0 + uvChannels[u]),
                                     VertexAttributeFormat.Float32, 4, 1);
@@ -931,8 +941,11 @@ namespace ZeroEngine.Render.Entry
                 Tangent = hasTangents ? Vector4.LerpUnclamped(a.Tangent, b.Tangent, t) : default,
                 Color = hasColors ? Color.LerpUnclamped(a.Color, b.Color, t) : Color.white
             };
-            foreach (int channel in uvChannels)
+            for (int u = 0; u < uvChannelCount; u++)
+            {
+                int channel = uvChannels[u];
                 vertex.SetUv(channel, Vector4.LerpUnclamped(a.GetUv(channel), b.GetUv(channel), t));
+            }
             return vertex;
         }
 
