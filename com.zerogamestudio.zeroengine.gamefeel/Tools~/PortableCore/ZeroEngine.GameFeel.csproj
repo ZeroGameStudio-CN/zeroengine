@@ -33,6 +33,9 @@
     <Compile Include="../../Runtime/FeedbackScopeIds.cs" />
     <Compile Include="../../Runtime/FeedbackSecondaryChannel.cs" />
     <Compile Include="../../Runtime/FeedbackSignalCoordinator.cs" />
+    <Compile Include="../../Runtime/FloatingText/FloatingTextContracts.cs" />
+    <Compile Include="../../Runtime/FloatingText/FloatingTextLayout.cs" />
+    <Compile Include="../../Runtime/FloatingText/FloatingTextPipeline.cs" />
     <Compile Include="../../Runtime/ImpactEnvelopes.cs" />
     <Compile Include="../../Runtime/VisualEffectBudget.cs" />
     <Compile Include="../../Runtime/VisualEffectCoalescer.cs" />

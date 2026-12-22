@@ -20,6 +20,8 @@
     <Compile Include="../../Tests/Editor/FeedbackNumberPolicyTests.cs" />
     <Compile Include="../../Tests/Editor/FeedbackPeakCoordinatorTests.cs" />
     <Compile Include="../../Tests/Editor/FeedbackReservationCoordinatorTests.cs" />
+    <Compile Include="../../Tests/Editor/FloatingTextLayoutTests.cs" />
+    <Compile Include="../../Tests/Editor/FloatingTextPipelineTests.cs" />
     <Compile Include="../../Tests/Editor/ImpactEnvelopesTests.cs" />
     <Compile Include="../../Tests/Editor/LayeredContactTests.cs" />
     <Compile Include="../../Tests/Editor/SecondaryFeedbackTests.cs" />
