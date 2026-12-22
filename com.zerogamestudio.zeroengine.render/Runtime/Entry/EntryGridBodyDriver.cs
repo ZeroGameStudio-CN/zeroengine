@@ -263,28 +263,25 @@ namespace ZeroEngine.Render.Entry
             if (!baseWasEmpty)
                 renderer.GetPropertyBlock(baseSnapshot);
             modifiedSlots.Clear();
-            bool anyEmptySlot = slotCount <= 1;
+            bool anyEmptySlot = false;
 
-            if (slotCount > 1)
+            EnsureSlotBuffers(slotCount);
+            for (int i = 0; i < slotCount; i++)
             {
-                EnsureSlotBuffers(slotCount);
-                for (int i = 0; i < slotCount; i++)
+                var snap = slotSnapshots[i];
+                snap.Clear();
+                renderer.GetPropertyBlock(snap, i);
+                if (snap.isEmpty)
                 {
-                    var snap = slotSnapshots[i];
-                    snap.Clear();
-                    renderer.GetPropertyBlock(snap, i);
-                    if (snap.isEmpty)
-                    {
-                        anyEmptySlot = true;
-                        continue;
-                    }
-                    var work = slotWorkings[i];
-                    work.Clear();
-                    renderer.GetPropertyBlock(work, i);
-                    WriteGridProperties(work);
-                    renderer.SetPropertyBlock(work, i);
-                    modifiedSlots.Add(i);
+                    anyEmptySlot = true;
+                    continue;
                 }
+                var work = slotWorkings[i];
+                work.Clear();
+                renderer.GetPropertyBlock(work, i);
+                WriteGridProperties(work);
+                renderer.SetPropertyBlock(work, i);
+                modifiedSlots.Add(i);
             }
 
             if (anyEmptySlot)

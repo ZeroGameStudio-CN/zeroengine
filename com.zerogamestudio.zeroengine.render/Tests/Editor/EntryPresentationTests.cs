@@ -679,5 +679,61 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             shards.Apply(driver.SettleAt, inkPalette);
             Assert.That(shards.ShardRenderer.enabled, Is.False, "Shard/particle view must stop drawing once settled at 0.94.");
         }
+
+        [Test]
+        public void EntryGridBodyDriver_SingleMaterialSlot0MpbReceivesGridStateAndRestoresOnEndAndDispose()
+        {
+            var bodyShader = CreateSyntheticGpuGridBodyShader();
+            var gridBodyMat = Track(new Material(bodyShader));
+            var styleShader = CreateSyntheticEntryShader();
+            var styleMat = Track(new Material(styleShader));
+            styleMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowGather, 1f);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+
+            var meshGo = Track(GameObject.CreatePrimitive(PrimitiveType.Quad));
+            var mr = meshGo.GetComponent<MeshRenderer>();
+            mr.sharedMaterial = gridBodyMat;
+
+            var authoredSlot0 = new MaterialPropertyBlock();
+            authoredSlot0.SetFloat("_OutlineThickness", 3.25f);
+            mr.SetPropertyBlock(authoredSlot0, 0);
+
+            var probe = new MaterialPropertyBlock();
+            using (var driver = EntryGridBodyDriver.TryCreate(mr, styleMat))
+            {
+                Assert.That(driver, Is.Not.Null);
+                driver.Update(0.42f);
+
+                // 1) Normal render window apply -> restore must write into slot 0 and restore exact original slot 0 values.
+                driver.ApplyToRenderWindow();
+                probe.Clear();
+                mr.GetPropertyBlock(probe, 0);
+                Assert.That(probe.GetFloat("_OutlineThickness"), Is.EqualTo(3.25f).Within(0.0001f));
+                Assert.That(probe.GetVector(EntryPresentationShaderIds.EntryGridState).x, Is.EqualTo(1f).Within(0.0001f),
+                    "Single-material renderer with pre-existing slot-0 MPB must receive _EntryGridState on slot 0.");
+                Assert.That(probe.GetVector(EntryPresentationShaderIds.EntryGridState).y, Is.EqualTo(0.42f).Within(0.0001f));
+
+                driver.RestoreFromRenderWindow();
+                probe.Clear();
+                mr.GetPropertyBlock(probe, 0);
+                Assert.That(probe.GetFloat("_OutlineThickness"), Is.EqualTo(3.25f).Within(0.0001f));
+                Assert.That(probe.HasVector(EntryPresentationShaderIds.EntryGridState), Is.False,
+                    "Slot-0 MPB must not retain transient _EntryGridState after render window ends.");
+
+                // 2) Dispose while render window is still applied must also cleanly restore slot 0.
+                driver.Update(0.55f);
+                driver.ApplyToRenderWindow();
+                probe.Clear();
+                mr.GetPropertyBlock(probe, 0);
+                Assert.That(probe.GetVector(EntryPresentationShaderIds.EntryGridState).y, Is.EqualTo(0.55f).Within(0.0001f));
+            }
+
+            probe.Clear();
+            mr.GetPropertyBlock(probe, 0);
+            Assert.That(probe.GetFloat("_OutlineThickness"), Is.EqualTo(3.25f).Within(0.0001f));
+            Assert.That(probe.HasVector(EntryPresentationShaderIds.EntryGridState), Is.False,
+                "Dispose() while active must restore original slot-0 MPB without transient _EntryGridState.");
+        }
     }
 }
