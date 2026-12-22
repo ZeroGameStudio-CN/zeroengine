@@ -57,7 +57,8 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [HideInInspector][PerRendererData] _EntryGridBounds ("Entry Grid Bounds", Vector) = (0,0,0,0)
         [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.16,0.68,0.14,0.12)
         [Toggle] _GridBoss ("Entry Grid Boss Tier", Float) = 0
-        [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (dZ, AnchorX, HeightCells, Seed)", Vector) = (0,0,1,0)
+        [Enum(RitualPillar,1,RiftSlash,2,BloodFlame,3,MatrixScan,4)] _GridStyle ("Entry Grid VFX Style", Float) = 1
+        [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (zBackRel, zFrontRel, AnchorArtX, ArtRadiusR)", Vector) = (0.015,-0.045,16,14)
     }
 
     SubShader
@@ -116,6 +117,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float4 _EntryGridBounds;
                 float4 _EntryGridTiming;
                 float _GridBoss;
+                float _GridStyle;
                 float4 _GridFx;
             CBUFFER_END
 
@@ -182,6 +184,390 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 return offset;
             }
 
+            float EntryTriWave(float z)
+            {
+                return 1.0 - 4.0 * abs(frac(z) - 0.5);
+            }
+
+            float EntryScanLineY(float p, float4 T, float h)
+            {
+                float t0 = max(0.001, T.x);
+                float t1 = max(t0 + 0.001, T.y);
+                float t2 = max(0.001, T.z);
+                if (p <= t0) return 1.0;
+                if (p <= t1)
+                {
+                    float v = saturate((p - t0) / (t1 - t0));
+                    return floor(lerp(1.0, 0.875 * h, v) + 0.5);
+                }
+                float w1 = saturate((p - t1) / t2);
+                return floor(lerp(0.875 * h, h, w1) + 0.5);
+            }
+
+            // Evaluates discrete 48-PPU pixel-art palette code (0=empty, 1=shadow/void, 2=primary, 3=edge, 4=accent, 5=flash)
+            // for each of the 4 zero-clutter procedural GPU entry styles.
+            int EvalEntryOverlayCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big)
+            {
+                if (abs(x) > r + 0.5 || y < 0.5 || y > h + 0.5)
+                    return 0;
+
+                float t0 = max(0.001, T.x);
+                float t1 = max(t0 + 0.001, T.y);
+                float t2 = max(0.001, T.z);
+                float t3 = max(0.001, T.w);
+                float crownAt = t1 + t2;
+                float endAt = crownAt + t3;
+                if (p >= endAt) return 0;
+
+                float u = saturate(p / t0);
+                float v = saturate((p - t0) / (t1 - t0));
+                float w1 = saturate((p - t1) / t2);
+                float w2 = saturate((p - crownAt) / t3);
+                float w = saturate((p - t1) / (t2 + t3));
+                float Y = EntryScanLineY(p, T, h);
+
+                if (style == 1) // RitualPillar: floor blood sigil + centered summon pillar
+                {
+                    float closeScale = p > crownAt ? (1.0 - w2) : 1.0;
+                    float ra = floor(r * closeScale + 0.5);
+                    bool ringOpen = ra >= 3.0 && abs(x) <= floor(r * u + 0.5);
+                    float dyR = y - 5.0;
+                    float invRa = 1.0 / max(1.0, ra);
+                    float invRi = 1.0 / max(1.0, ra - 2.2);
+                    float eOut = (x * x) * (invRa * invRa) + (dyR * dyR) / (3.3 * 3.3);
+                    float eIn = (x * x) * (invRi * invRi) + (dyR * dyR) / (1.85 * 1.85);
+                    bool inRing = ringOpen && eOut <= 1.0 && eIn > 1.0;
+
+                    if (F < 0.5) // Back: rear ring half + inscribed diamond sigil + vertical blood pillar
+                    {
+                        // Vertical central summon pillar (active 0.08..0.82)
+                        if (p >= t0 * 0.45 && p < crownAt)
+                        {
+                            float topY = p <= t0
+                                ? floor(lerp(5.0, max(8.0, 0.24 * h), saturate((p - t0 * 0.45) / (t0 * 0.55))) + 0.5)
+                                : max(6.0, Y);
+                            float bFull = max(2.0, floor(0.24 * r + 0.5));
+                            float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
+                            float dTop = topY - y;
+                            float bRow = dTop < 3.0 ? max(0.0, bCur - (3.0 - max(0.0, floor(dTop)))) : bCur;
+                            if (y >= 5.0 && y <= topY && abs(x) <= bRow + 0.2)
+                            {
+                                if (abs(x) < 0.5 && y >= 6.0 && y <= topY - 1.0)
+                                    return dTop <= 4.0 ? 5 : 4;
+                                if (abs(x) >= bRow - 0.5 || dTop < 1.5)
+                                    return 3;
+                                return 2;
+                            }
+                            // Boss flanking secondary sub-pillars
+                            if (big > 0.5 && bFull + 4.5 <= r)
+                            {
+                                float subX = bFull + 3.5;
+                                float subTop = floor(5.0 + 0.72 * (topY - 5.0) + 0.5);
+                                float subHalf = p <= t1 ? 1.0 : (w1 < 0.5 ? 1.0 : 0.0);
+                                if (y >= 5.0 && y <= subTop && abs(abs(x) - subX) <= subHalf + 0.2)
+                                    return (subTop - y) < 1.5 ? 4 : (abs(abs(x) - subX) >= subHalf - 0.2 ? 3 : 2);
+                            }
+                        }
+
+                        if (inRing && y >= 5.0)
+                            return (abs(x) <= 1.0 || abs(abs(x) - ra) <= 1.0) ? 4 : 3;
+
+                        // Inscribed floor diamond sigil
+                        if (ringOpen && p < crownAt + 0.06)
+                        {
+                            float dRad = max(2.0, floor(0.65 * ra + 0.5));
+                            if (abs(x) <= dRad)
+                            {
+                                float dyD = floor(2.0 * (1.0 - abs(x) / dRad) + 0.5);
+                                if (abs(abs(dyR) - dyD) < 0.5)
+                                    return 2;
+                            }
+                            if (big > 0.5)
+                            {
+                                float dIn = max(2.0, floor(0.38 * ra + 0.5));
+                                if (abs(x) <= dIn)
+                                {
+                                    float dyI = floor(1.5 * (1.0 - abs(x) / dIn) + 0.5);
+                                    if (abs(abs(dyR) - dyI) < 0.5)
+                                        return 4;
+                                }
+                            }
+                        }
+                        return 0;
+                    }
+                    else // Front: front ring half + 3x3 central gold diamond + carved notches (face/body stay open)
+                    {
+                        if (ringOpen && abs(x) + abs(y - 2.0) <= 1.1)
+                            return (abs(x) + abs(y - 2.0) < 0.5) ? 5 : 4;
+
+                        if (ringOpen && abs(abs(x) - floor(0.55 * ra + 0.5)) <= 1.0 && abs(y - 2.0) < 0.5)
+                            return 4;
+
+                        if (inRing && y <= 5.0)
+                            return (abs(abs(x) - ra) <= 1.0) ? 4 : 3;
+
+                        // Crisp ground shockwave pulse when pillar collapses (.76..0.92)
+                        if (p >= crownAt - 0.05 && p < endAt - 0.02)
+                        {
+                            float st = saturate((p - (crownAt - 0.05)) / (endAt - crownAt + 0.03));
+                            float sr = floor(lerp(max(3.0, 0.35 * r), r, st) + 0.5);
+                            float seOut = (x * x) / (sr * sr) + (dyR * dyR) / (3.2 * 3.2);
+                            float seIn = (x * x) / max(1.0, (sr - 1.4) * (sr - 1.4)) + (dyR * dyR) / (2.0 * 2.0);
+                            if (y <= 5.0 && seOut <= 1.0 && seIn > 1.0)
+                                return st < 0.45 ? 5 : 4;
+                        }
+                        return 0;
+                    }
+                }
+                else if (style == 2) // RiftSlash: diagonal obsidian space tear + 2 curved blades & cross-stars
+                {
+                    float hSpan = max(4.0, h - 5.0);
+                    float t = (y - 3.0) / hSpan;
+                    float c = floor(0.46 * r * (2.0 * saturate(t) - 1.0) + 0.5);
+                    float openW = smoothstep(0.0, 0.25, v) * (1.0 - 0.35 * w1);
+                    float dOpen = floor(0.24 * r * 4.0 * saturate(t) * (1.0 - saturate(t)) * openW + 0.5);
+
+                    if (F < 0.5) // Back: diagonal obsidian rift + crimson/gold lips
+                    {
+                        if (t < 0.0 || t > 1.0) return 0;
+                        if (p < t0)
+                        {
+                            if (t > u) return 0;
+                            if (abs(x - c) < 0.5)
+                                return (u - t) < 0.18 ? 5 : 3;
+                            return 0;
+                        }
+                        if (p >= crownAt)
+                        {
+                            if (t < w2) return 0;
+                            float dClose = floor(0.18 * r * 4.0 * t * (1.0 - t) * (1.0 - w2) + 0.5);
+                            if (abs(t - w2) < 0.08 && abs(x - c) <= dClose + 1.0)
+                                return 5;
+                            if (abs(x - c) <= dClose + 0.2)
+                                return abs(x - c) >= dClose - 0.5 ? 3 : 1;
+                            return 0;
+                        }
+                        float d = max(1.0, dOpen);
+                        if (abs(x - c) <= d + 0.2)
+                        {
+                            if (x - c >= d - 0.5)
+                                return (t > 0.28 && t < 0.72) ? 4 : 3;
+                            if (c - x >= d - 0.5)
+                                return 3;
+                            return 1; // Obsidian void core
+                        }
+                        return 0;
+                    }
+                    else // Front: 2 tight opposing curved blade-arcs + attached 5x5 (7x7 Boss) cross-stars at tips
+                    {
+                        if (p < t0 || p >= crownAt) return 0;
+                        float shrink = 1.0 - w1;
+                        float arm = big > 0.5 ? 3.0 : 2.0;
+
+                        // Arc 1 (lower-left, s = -1, t in [0.12, 0.48])
+                        float a1 = saturate((p - t0) / max(0.01, (t1 - t0) * 0.65));
+                        if (a1 > 0.05)
+                        {
+                            float tipT1 = lerp(0.12, 0.48, a1);
+                            float tipY1 = floor(3.0 + tipT1 * hSpan + 0.5);
+                            float tipC1 = floor(0.46 * r * (2.0 * tipT1 - 1.0) + 0.5);
+                            float tipD1 = max(1.0, floor(0.24 * r * 4.0 * tipT1 * (1.0 - tipT1) * openW + 0.5));
+                            float tipOff1 = floor(0.22 * r * 4.0 * a1 * (1.0 - a1) * shrink + 0.5);
+                            float tipX1 = tipC1 - (tipD1 + 1.0 + tipOff1);
+                            if (w1 < 0.65)
+                            {
+                                float dx1 = abs(x - tipX1), dy1 = abs(y - tipY1);
+                                if ((dx1 < 0.5 && dy1 <= arm) || (dy1 < 0.5 && dx1 <= arm))
+                                    return (dx1 + dy1 < 0.5) ? 5 : 4;
+                            }
+                            if (t >= 0.12 && t <= tipT1)
+                            {
+                                float j1 = (t - 0.12) / 0.36;
+                                float off1 = floor(0.22 * r * 4.0 * j1 * (1.0 - j1) * shrink + 0.5);
+                                float xB1 = c - (max(1.0, dOpen) + 1.0 + off1);
+                                if (abs(x - xB1) < 0.5)
+                                    return (a1 - j1 < 0.22) ? 5 : 4;
+                                if (abs(x - (xB1 + 1.0)) < 0.5)
+                                    return big > 0.5 ? 4 : 2;
+                            }
+                        }
+
+                        // Arc 2 (upper-right, s = +1, t in [0.44, 0.80])
+                        float a2 = saturate((p - (t0 + (t1 - t0) * 0.32)) / max(0.01, (t1 - t0) * 0.72));
+                        if (a2 > 0.05)
+                        {
+                            float tipT2 = lerp(0.44, 0.80, a2);
+                            float tipY2 = floor(3.0 + tipT2 * hSpan + 0.5);
+                            float tipC2 = floor(0.46 * r * (2.0 * tipT2 - 1.0) + 0.5);
+                            float tipD2 = max(1.0, floor(0.24 * r * 4.0 * tipT2 * (1.0 - tipT2) * openW + 0.5));
+                            float tipOff2 = floor(0.22 * r * 4.0 * a2 * (1.0 - a2) * shrink + 0.5);
+                            float tipX2 = tipC2 + (tipD2 + 1.0 + tipOff2);
+                            if (w1 < 0.75)
+                            {
+                                float dx2 = abs(x - tipX2), dy2 = abs(y - tipY2);
+                                if ((dx2 < 0.5 && dy2 <= arm) || (dy2 < 0.5 && dx2 <= arm))
+                                    return (dx2 + dy2 < 0.5) ? 5 : 4;
+                            }
+                            if (t >= 0.44 && t <= tipT2)
+                            {
+                                float j2 = (t - 0.44) / 0.36;
+                                float off2 = floor(0.22 * r * 4.0 * j2 * (1.0 - j2) * shrink + 0.5);
+                                float xB2 = c + (max(1.0, dOpen) + 1.0 + off2);
+                                if (abs(x - xB2) < 0.5)
+                                    return (a2 - j2 < 0.22) ? 5 : 4;
+                                if (abs(x - (xB2 - 1.0)) < 0.5)
+                                    return big > 0.5 ? 4 : 2;
+                            }
+                        }
+                        return 0;
+                    }
+                }
+                else if (style == 3) // BloodFlame: sculpted 3-tongue pixel flame plume + attached diamond sparks
+                {
+                    float hMul = p < t0 ? (0.28 * u) : (p <= t1 ? (0.28 + 0.72 * v) : max(0.0, 1.0 - w));
+                    float mainH = floor((h - 2.0) * hMul + 0.5);
+                    if (mainH < 2.0 || y < 2.0) return 0;
+
+                    if (F < 0.5) // Back: continuous 3-tongue flame silhouette union
+                    {
+                        float bestDepth = -10.0;
+                        // Tongue 0: left (-0.42r, 0.34r, 0.64)
+                        float h0 = max(2.0, floor(mainH * 0.64 + 0.5));
+                        float tL = (y - 2.0) / h0;
+                        if (tL >= 0.0 && tL <= 1.0)
+                        {
+                            float cx0 = floor(-0.42 * r + 0.12 * r * tL * EntryTriWave(tL - 2.0 * v + 0.17) + 0.5);
+                            float bw0 = floor(0.34 * r * (1.0 - tL * tL) + 0.5);
+                            bestDepth = max(bestDepth, bw0 - abs(x - cx0));
+                        }
+                        // Tongue 1: center (0, 0.45r, 1.0)
+                        float tM = (y - 2.0) / mainH;
+                        if (tM >= 0.0 && tM <= 1.0)
+                        {
+                            float cx1 = floor(0.12 * r * tM * EntryTriWave(tM - 2.0 * v) + 0.5);
+                            float bw1 = floor(0.45 * r * (1.0 - tM * tM) + 0.5);
+                            bestDepth = max(bestDepth, bw1 - abs(x - cx1));
+                        }
+                        // Tongue 2: right (+0.42r, 0.33r, 0.78)
+                        float h2 = max(2.0, floor(mainH * 0.78 + 0.5));
+                        float tR = (y - 2.0) / h2;
+                        if (tR >= 0.0 && tR <= 1.0)
+                        {
+                            float cx2 = floor(0.42 * r + 0.12 * r * tR * EntryTriWave(tR - 2.0 * v + 0.43) + 0.5);
+                            float bw2 = floor(0.33 * r * (1.0 - tR * tR) + 0.5);
+                            bestDepth = max(bestDepth, bw2 - abs(x - cx2));
+                        }
+
+                        if (bestDepth < -0.1) return 0;
+
+                        // Boss obsidian negative-space inner flame sigil
+                        if (big > 0.5 && tM > 0.20 && tM < 0.46 && bestDepth >= 3.0 && abs(x) <= 1.0)
+                            return 1;
+
+                        if (bestDepth >= 2.8 && tM <= 0.46)
+                            return (y <= 5.0 && bestDepth >= 3.5) ? 5 : 4;
+                        if (bestDepth >= 1.5)
+                            return 3;
+                        return 2;
+                    }
+                    else // Front: lower 28% narrow molten core + 2 attached diamond sparks at 78% of side tongues
+                    {
+                        float fH = max(2.0, floor(mainH * 0.28 + 0.5));
+                        float tf = (y - 2.0) / fH;
+                        if (tf >= 0.0 && tf <= 1.0)
+                        {
+                            float cxF = floor(0.08 * r * tf * EntryTriWave(tf - 2.0 * v) + 0.5);
+                            float bwF = floor(0.18 * r * (1.0 - tf * tf) + 0.5);
+                            if (abs(x - cxF) <= bwF + 0.1)
+                                return (y <= 4.0 || abs(x - cxF) < 0.5) ? 5 : 4;
+                        }
+
+                        // Attached side-tongue diamond sparks (never detach from tongue centerlines)
+                        if (p >= t0 && w < 0.78)
+                        {
+                            float yL = floor(2.0 + 0.78 * mainH * 0.64 + 0.5);
+                            float cxL = floor(-0.42 * r + 0.12 * r * 0.78 * EntryTriWave(0.78 - 2.0 * v + 0.17) + 0.5);
+                            float dL = abs(x - cxL) + abs(y - yL);
+
+                            float yR = floor(2.0 + 0.78 * mainH * 0.78 + 0.5);
+                            float cxR = floor(0.42 * r + 0.12 * r * 0.78 * EntryTriWave(0.78 - 2.0 * v + 0.43) + 0.5);
+                            float dR = abs(x - cxR) + abs(y - yR);
+
+                            float dm = min(dL, dR);
+                            if (big > 0.5)
+                            {
+                                if (dm < 0.5) return 5;
+                                if (abs(dm - 3.0) < 0.5) return 4;
+                            }
+                            else
+                            {
+                                if (dm <= 2.1) return dm < 0.5 ? 5 : 4;
+                            }
+                        }
+                        return 0;
+                    }
+                }
+                else // Style 4: MatrixScan: 4 corner L-brackets + 1 precision horizontal molten-gold scan blade
+                {
+                    float rx = p < t0 ? floor(lerp(0.62 * r, r, u) + 0.5) : r;
+                    float fullArm = clamp(floor(0.32 * r + 0.5), 4.0, 8.0);
+                    float armL = p < t0 ? max(2.0, floor(fullArm * u + 0.5))
+                               : (p > crownAt ? floor(fullArm * (1.0 - w2) + 0.5) : fullArm);
+                    float yBot = 2.0;
+                    float yTop = h - 1.0;
+
+                    if (F < 0.5) // Back: 4 crisp L-bracket corner locks (zero full box, zero grid clutter)
+                    {
+                        if (armL < 1.0) return 0;
+                        float ax = abs(x);
+                        bool onH = (ax >= rx - armL && ax <= rx + 0.2) && ((y >= yBot && y <= yBot + 1.2) || (y >= yTop - 1.2 && y <= yTop));
+                        bool onV = (ax >= rx - 1.2 && ax <= rx + 0.2) && ((y >= yBot && y <= yBot + armL) || (y >= yTop - armL && y <= yTop));
+                        if (onH || onV)
+                        {
+                            bool goldTick = (abs(ax - (rx - 1.0)) < 0.5 && (abs(y - (yBot + 1.0)) < 0.5 || abs(y - (yTop - 1.0)) < 0.5));
+                            if (goldTick) return 4;
+                            bool outerEdge = (abs(ax - rx) < 0.5 || abs(y - yBot) < 0.5 || abs(y - yTop) < 0.5);
+                            return outerEdge ? 3 : 2;
+                        }
+                        // Boss secondary inner short L-brackets inset 3px
+                        if (big > 0.5 && armL >= 3.0 && rx >= 8.0)
+                        {
+                            float rx2 = rx - 3.0;
+                            float a2 = min(3.0, armL - 1.0);
+                            float yB2 = yBot + 3.0;
+                            float yT2 = yTop - 3.0;
+                            bool inH2 = (ax >= rx2 - a2 && ax <= rx2 + 0.2) && (abs(y - yB2) < 0.5 || abs(y - yT2) < 0.5);
+                            bool inV2 = (abs(ax - rx2) < 0.5) && ((y >= yB2 && y <= yB2 + a2) || (y >= yT2 - a2 && y <= yT2));
+                            if (inH2 || inV2) return 4;
+                        }
+                        return 0;
+                    }
+                    else // Front: 1 razor horizontal scan blade + 2x3 mechanical lock heads + central gold core
+                    {
+                        if (p < t0 * 0.45) return 0;
+                        float yScan = clamp(Y, yBot, yTop);
+                        float span = max(0.0, floor((r - 2.0) * (p > crownAt ? (1.0 - w2) : 1.0) + 0.5));
+                        if (span < 1.0) return 0;
+                        float ax = abs(x);
+                        float coreHalf = big > 0.5 ? 2.5 : 1.5;
+
+                        // Mechanical 2x3 lock heads at both tips
+                        if (abs(ax - span) <= 1.1 && abs(y - yScan) <= 1.1)
+                            return (abs(ax - span) < 0.5 && abs(y - yScan) < 0.5) ? 5 : 3;
+
+                        // 1px bright gold-crimson scan blade + 1px dark crimson underside
+                        if (ax <= span)
+                        {
+                            if (abs(y - yScan) < 0.5)
+                                return ax <= coreHalf ? 5 : 4;
+                            if (abs(y - (yScan - 1.0)) < 0.5)
+                                return 2;
+                        }
+                        return 0;
+                    }
+                }
+            }
+
             Varyings GatherVertex(Attributes input)
             {
                 UNITY_SETUP_INSTANCE_ID(input);
@@ -191,147 +577,68 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 if (_EntryGridState.x > .5)
                 {
                     float4 S = _EntryGridState;
-                    float4 B = _EntryGridBounds;
                     float4 T = _EntryGridTiming;
                     float p = S.y;
+                    float F = input.piece.w;
+                    float zBackRel = _GridFx.x;
+                    float zFrontRel = _GridFx.y;
+                    float a = _GridFx.z;
+                    float R = _GridFx.w;
+                    float H = max(16.0, _GatherSpriteRect.y);
+                    float k = max(2.0, _GatherSpriteRect.z);
+                    float endAt = T.y + T.z + T.w;
+                    int style = clamp((int)round(_GridStyle), 1, 4);
 
-                    // R10 procedural zero-CPU entry particles baked into the same static resident mesh:
-                    // piece = (pairIndex, side [-1/+1], role [1=ground rift, 2=rising embers, 3=crown sparks], front [0/1]).
-                    [branch] if (input.piece.z > .5)
+                    output.positionCS = float4(0, 0, 0, 1);
+                    if (p >= endAt || R < 4.0) return output;
+
+                    // Tight per-layer art-pixel bounding box to minimize fragment overdraw.
+                    float xMin = a - R - 2.0;
+                    float xMax = a + R + 2.0;
+                    float yMin = 0.0;
+                    float yMax = H + 1.0;
+
+                    if (F > 0.5)
                     {
-                        float j = input.piece.x;
-                        float s = input.piece.y;
-                        float r = input.piece.z;
-                        float F = input.piece.w;
-                        float big = step(.5, _GridBoss);
-                        float X = _GridFx.y;
-                        float H = max(1.0, _GridFx.z);
-                        float artPerCell = max(1.0, 48.0 / max(.0001, abs(S.z)));
-                        float R = min(.56 * B.z, (.34 + .07 * big) * H);
-                        float h = EntryHash21(float2(j + 13.0 * r, s + 7.0 * _GridFx.w));
-                        float g = frac(17.17 * h + .31);
-                        float2 q = float2(X, 0.0);
-                        float2 n = float2(1.0, 1.0);
-                        float A = 0.0;
-                        float hot = 0.0;
-                        float len = 0.0;
-                        float E = T.y + T.z + T.w;
-                        output.positionCS = float4(0, 0, 0, 1);
-
-                        if (r < 1.5) // Ground ignition rift (bidirectional forge fissure at feet)
+                        if (style == 1)
                         {
-                            float u = smoothstep(0.0, .14, p);
-                            float v = smoothstep(.22, .46, p);
-                            float inner = lerp(.18, 0.0, F);
-                            float outer = lerp(1.08, .78, F);
-                            q.x += s * R * u * lerp(inner, outer, v);
-                            q.y = .32; // Clears ankle grass seam cleanly in HD-2D ground scenes.
-                            len = R * u * (outer - inner) * (1.0 - v);
-                            A = (.76 + .24 * F) * smoothstep(0.0, .035, p) * (1.0 - v);
-                            hot = (.35 + .65 * F) * (1.0 - smoothstep(.18, .36, p));
-                            n.y = 2.0 + big * F;
+                            // Front ritual ring & shockwave sit strictly at the feet (y in [0..10]).
+                            yMax = min(yMax, 10.0);
                         }
-                        else if (r < 2.5) // Rising silhouette embers (24 Enemy / 32 Boss across 8 vertical bands)
+                        else if (style == 2)
                         {
-                            float lane = step(7.5, j);
-                            float b = j - 8.0 * lane;
-                            if (lane > big && fmod(b, 2.0) > .5) return output;
-                            float start = lerp(T.x * .65, T.y * .92, b / 7.0) + .015 + .035 * h + .04 * lane;
-                            float life = (b > 6.5 && lane < .5) ? max(.10, E - start) : (.22 + .08 * g);
-                            if (p < start || p >= start + life) return output;
-                            float t = saturate((p - start) / max(.001, life));
-                            float u = t * (2.0 - t);
-                            float drift = (.055 + .075 * g) * u + .028 * (2.0 * h - 1.0) * 4.0 * t * (1.0 - t);
-                            q.x += s * (R * (.66 + .48 * h) + H * drift);
-                            q.y = H * ((b + .35) * .125 + (.16 + .14 * g) * u);
-                            n = float2(1.0 + step(.70, g), 2.0 + floor(2.5 * h) + big);
-                            A = (.82 + .18 * F) * smoothstep(0.0, .10, t) * (1.0 - smoothstep(.48, 1.0, t));
-                            hot = step(.45, g) * (1.0 - .45 * t);
+                            if (p < T.x || p >= T.y + T.z) return output;
                         }
-                        else // Crown lock-in radial burst sparks (8 Enemy / 12 Boss)
+                        else if (style == 4)
                         {
-                            float pairs = 4.0 + 2.0 * big;
-                            float start = T.y + T.z * .35 + .018 * h;
-                            if (j >= pairs || p < start || p >= E) return output;
-                            float t = saturate((p - start) / max(.001, E - start));
-                            float k = (j + .5) / pairs;
-                            float2 D = normalize(float2(1.05 - k * .85, .24 + k * .95));
-                            float u = 1.0 - (1.0 - t) * (1.0 - t);
-                            float reach = H * (.24 + .10 * g + .06 * big);
-                            q += H * float2(s * .14, .88) + float2(s, 1.0) * D * reach * u;
-                            n = 1.0 + round(D * (3.4 + big - 1.8 * t));
-                            A = 1.0 * (1.0 - smoothstep(.30, 1.0, t));
-                            hot = (1.0 - .35 * step(1.5, j)) * (1.0 - .5 * t);
+                            if (p < T.x * 0.45) return output;
+                            float yScan = clamp(EntryScanLineY(p, T, H - 2.0), 2.0, H - 3.0);
+                            yMin = max(0.0, yScan - 3.0);
+                            yMax = min(H + 1.0, yScan + 3.0);
                         }
-
-                        if (A < .004) return output;
-
-                        float4 C = TransformObjectToHClip(float3(q, F * _GridFx.x));
-                        if (C.w <= .0001) return output;
-
-                        // Art-pixel-locked screen alignment (crisp pixel-art blocks matching sprite PPU across 720p/1080p/4K).
-                        float2 res = _ScaledScreenParams.xy;
-                        float py = UNITY_MATRIX_P[1][1];
-                        float ppc = abs(py) * res.y / max(.0001, 2.0 * C.w * abs(S.z));
-                        float pxPerArt = max(2.0, round(ppc / artPerCell));
-                        if (r < 1.5)
-                        {
-                            n.x = round(len * artPerCell);
-                            if (n.x < 1.0) return output;
-                        }
-
-                        float2 px = round((C.xy / C.w * .5 + .5) * res);
-                        float2 off = input.corner * n;
-                        if (r < 1.5) off.y += 1.0 * (1.0 - F);
-                        off *= pxPerArt * float2(s * sign(S.z), sign(py));
-                        C.xy = ((px + off) * 2.0 / res - 1.0) * C.w;
-
-                        output.positionCS = C;
-                        output.corner = input.corner;
-                        output.tech = float4(r, n, A);
-                        output.gather = float3(hot, h, F);
-                        return output;
                     }
 
-                    // Early-cull all silhouette cell shards once crown ignites (p >= T.y).
-                    if (p >= T.y)
-                    {
-                        output.positionCS = float4(0, 0, 0, 1);
-                        return output;
-                    }
+                    float2 artPos = lerp(float2(xMin, yMin), float2(xMax, yMax), input.corner);
+                    float2 q = artPos / k;
+                    float3 worldP = TransformObjectToWorld(float3(q.x, q.y, 0.0));
 
-                    float2 i = input.piece.xy;
-                    float a = ZEGridAt(i, B, T);
-                    float h = frac(dot(i, float2(.75488, .56984)) + .13);
-                    float o = step(1.0 - saturate(_FlowTiming.w), frac(11.0 * h + .37));
-                    float l = max(0.0, a - lerp(.21, .32, o));
-                    float2 uv = _GatherSpriteRect.xy + LocalUvOffset(i + .5);
-                    if (any(i >= B.zw) || p < l || p >= a ||
-                        any(uv < _GatherBodyRect.xy) || any(uv >= _GatherBodyRect.zw))
-                    {
-                        output.positionCS = float4(0, 0, 0, 1);
-                        return output;
-                    }
+                    // Ray-aligned perspective/ortho depth projection so Back & Front register pixel-for-pixel on screen.
+                    float3 camFwd = -UNITY_MATRIX_V[2].xyz;
+                    float camSign = camFwd.z >= 0.0 ? 1.0 : -1.0;
+                    float3 ray = (unity_OrthoParams.w > 0.5) ? camFwd : (worldP - _WorldSpaceCameraPos);
+                    if (abs(ray.z) < 0.001) return output;
 
-                    float arriveAt = max(l + .001, a - .06);
-                    float t = saturate((p - l) / max(.001, arriveAt - l));
-                    float u = 1.0 - t * t;
-                    float s = h < .5 ? -1.0 : 1.0;
-                    float R = min(_GatherMaxWorldSpread * abs(S.z), B.w * max(.1, _GatherSpread));
-                    float2 D = R * lerp(.26, .90, o) * float2(s, .10 + .25 * h);
-                    float2 C = .38 * D + .28 * s * float2(-D.y, D.x);
-                    float2 offset = u * u * D + 2.0 * u * (1.0 - u) * C;
+                    float zTarget = (F > 0.5 ? zFrontRel : zBackRel) * camSign;
+                    float3 shiftedWorld = worldP + ray * (zTarget / ray.z);
+                    float3 viewPos = TransformWorldToView(shiftedWorld);
+                    if (-viewPos.z <= _ProjectionParams.y + 0.005)
+                        shiftedWorld = worldP;
 
-                    float packetScale = clamp(_GatherPacketScale, .75, 1.8);
-                    float2 size = lerp(float2(3.2, 1.4), float2(2.2, 2.2), step(a - .06, p)) * packetScale;
-                    float pxStep = max(.05, S.w);
-                    float2 q = i + .5 + (round(offset / pxStep) + (input.corner - .5) * size) * pxStep;
-
-                    output.positionCS = TransformObjectToHClip(float3(q, 0));
-                    output.bodyPos = q;
-                    output.uv = uv;
-                    output.gather = float3(a, l, h);
-                    output.color = _GatherTint * _Color;
+                    output.positionCS = TransformWorldToHClip(shiftedWorld);
+                    output.bodyPos = artPos;
+                    output.corner = input.corner;
+                    output.tech = float4((float)style, F, a, R);
+                    output.gather = float3(H - 2.0, step(0.5, _GridBoss), p);
                     return output;
                 }
 
@@ -583,70 +890,57 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 if (_EntryGridState.x > .5)
                 {
-                    // R10 procedural GPU entry particles: zero texture samples, integer pixel staircase, InkBlack safe.
-                    [branch] if (input.tech.x > .5)
+                    // 2-quad pure-GPU 48-PPU procedural pixel-art VFX overlay (zero texture samples, 8-neighbor 1px obsidian ink).
+                    int style = clamp((int)round(input.tech.x), 1, 4);
+                    float F = input.tech.y;
+                    float a = input.tech.z;
+                    float R = input.tech.w;
+                    float r = max(5.0, R - 1.0);
+                    float h = input.gather.x;
+                    float big = input.gather.y;
+                    float p = input.gather.z;
+                    float4 T = _EntryGridTiming;
+
+                    float2 i = floor(input.bodyPos);
+                    float x = i.x - a;
+                    float y = i.y;
+                    if (abs(x) > R + 0.5 || y < -0.5 || y > h + 2.5)
+                        discard;
+
+                    int code = EvalEntryOverlayCode(style, x, y, F, p, T, r, h, big);
+                    bool isInk = false;
+                    if (code == 0)
                     {
-                        float r = input.tech.x;
-                        float2 n = max(float2(1.0, 1.0), round(input.tech.yz));
-                        float2 ij = min(floor(saturate(input.corner) * n), n - 1.0);
-                        half hot = (half)saturate(input.gather.x);
-                        half3 c;
-
-                        if (r < 1.5)
-                        {
-                            // Ground rift: obsidian ink base row, vivid crimson blade, molten-gold outer spearhead tip.
-                            c = ij.y < .5 ? _ShadowColor.rgb
-                                : (ij.y > 1.5 ? lerp(_EdgeColor.rgb, _AccentColor.rgb, .60h) : _EdgeColor.rgb);
-                            if (ij.y > .5 && ij.x >= n.x - 3.0)
-                                c = lerp(_AccentColor.rgb, _FlashColor.rgb, hot);
-                        }
-                        else
-                        {
-                            // Integer Bresenham-like staircase spark along major axis.
-                            bool wide = n.x > n.y;
-                            float2 v = wide ? ij : ij.yx;
-                            float2 d = (wide ? n : n.yx) - 1.0;
-                            float minor = round(v.x * d.y / max(1.0, d.x));
-                            clip(.49 - abs(v.y - minor));
-
-                            c = v.x < .5 ? _PrimaryColor.rgb : _EdgeColor.rgb;
-                            if (v.x >= d.x - .5)
-                                c = lerp(_AccentColor.rgb, _FlashColor.rgb, hot);
-                        }
-
-                        half mode = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
-                        c = ZEVisualColor(c, mode, _VisualPaletteInk.rgb);
-                        c.b = min(c.b, .0119h);
-                        half alpha = (half)input.tech.w * _EdgeColor.a;
-                        clip(alpha - (1.0h / 255.0h));
-                        return half4(c, alpha);
+                        // Exact 8-connected 1-art-px obsidian ink outline around unified shape mask (Dilate8(M, 1) - M).
+                        int n = EvalEntryOverlayCode(style, x - 1.0, y, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x + 1.0, y, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x, y - 1.0, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x, y + 1.0, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x - 1.0, y - 1.0, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x + 1.0, y - 1.0, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x - 1.0, y + 1.0, F, p, T, r, h, big)
+                              + EvalEntryOverlayCode(style, x + 1.0, y + 1.0, F, p, T, r, h, big);
+                        if (n <= 0) discard;
+                        isInk = true;
                     }
 
-                    float4 B = _EntryGridBounds;
-                    float4 T = _EntryGridTiming;
-                    float p = _EntryGridState.y;
-                    float a = input.gather.x;
-                    float l = input.gather.y;
-                    float h = input.gather.z;
+                    half3 c;
+                    if (isInk || code == 1)
+                        c = _ShadowColor.rgb;
+                    else if (code == 2)
+                        c = _PrimaryColor.rgb;
+                    else if (code == 3)
+                        c = _EdgeColor.rgb;
+                    else if (code == 4)
+                        c = _AccentColor.rgb;
+                    else
+                        c = _FlashColor.rgb;
 
-                    if (p >= a)
-                        discard;
-                    if (all(input.bodyPos >= 0.0) && all(input.bodyPos < B.zw) && p >= ZEGridAt(floor(input.bodyPos), B, T))
-                        discard;
+                    half mode = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
+                    c = ZEVisualColor(c, mode, _VisualPaletteInk.rgb);
+                    c.b = min(c.b, .0118h);
 
-                    clip(SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, input.uv, 0).a - .25);
-
-                    half3 c = h < .20 ? _ShadowColor.rgb
-                            : (h < .68 ? _PrimaryColor.rgb : _EdgeColor.rgb);
-                    if (p >= a - .06)
-                        c = h > .94 ? _FlashColor.rgb : lerp(_EdgeColor.rgb, _AccentColor.rgb, .45h);
-
-                    half paletteActive = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
-                    c = ZEVisualColor(c, paletteActive, _VisualPaletteInk.rgb);
-                    c.b = min(c.b, .0119h);
-
-                    half alpha = _EdgeColor.a * (half)smoothstep(l, l + .025, p);
-                    clip(alpha - (1.0 / 255.0));
+                    half alpha = isInk ? 0.94h : (code == 1 ? 0.96h : saturate(_EdgeColor.a + 0.08h));
                     return half4(c, alpha);
                 }
 

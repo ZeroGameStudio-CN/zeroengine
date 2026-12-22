@@ -662,22 +662,24 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
                 Assert.That(mr.HasPropertyBlock(), Is.False, "MeshRenderer with originally empty MPB must restore via SetPropertyBlock(null).");
             }
 
-            // Shard view uses static resident grid + 48 procedural particle quads (zero CPU cut / zero ParticleSystem),
-            // stays active past ShardCutoff (.68) for rising embers & crown burst sparks, and turns off cleanly at SettleAt (.94).
+            // Overlay view uses a single 2-quad static resident mesh (8 vertices, 0 CPU cut, 0 texture reads),
+            // stays active through crown closure (0.84) across all 4 procedural styles, and turns off cleanly at SettleAt (.94).
             using var shards = EntryGridShardView.TryCreate(sr, driver, styleMat);
             Assert.That(shards, Is.Not.Null);
             var sharedMesh = shards.ShardRenderer.GetComponent<MeshFilter>().sharedMesh;
-            Assert.That(sharedMesh.vertexCount, Is.EqualTo((32 * 32 + EntryGridShardView.ProceduralParticleQuadCount) * 4));
+            Assert.That(sharedMesh.vertexCount, Is.EqualTo(EntryGridShardView.OverlayVertexCount));
             shards.Apply(0.30f, inkPalette);
             Assert.That(shards.ShardRenderer.enabled, Is.True);
             var shardBlock = new MaterialPropertyBlock();
             shards.ShardRenderer.GetPropertyBlock(shardBlock);
-            Assert.That(shardBlock.GetVector(EntryPresentationShaderIds.GridFx).x, Is.LessThan(0f),
-                "_GridFx.x must carry negative dZ placing front procedural particles in front of the opaque body.");
+            var gridFx = shardBlock.GetVector(EntryPresentationShaderIds.GridFx);
+            Assert.That(gridFx.x, Is.GreaterThan(0f), "_GridFx.x must carry positive zBackRel behind body.");
+            Assert.That(gridFx.y, Is.LessThan(0f), "_GridFx.y must carry negative zFrontRel in front of body.");
+            Assert.That(gridFx.w, Is.GreaterThanOrEqualTo(7f), "_GridFx.w must carry bounded art-pixel radius R.");
             shards.Apply(0.84f, inkPalette);
-            Assert.That(shards.ShardRenderer.enabled, Is.True, "Procedural crown sparks & embers must stay active through 0.84.");
+            Assert.That(shards.ShardRenderer.enabled, Is.True, "Procedural overlay must stay active through 0.84.");
             shards.Apply(driver.SettleAt, inkPalette);
-            Assert.That(shards.ShardRenderer.enabled, Is.False, "Shard/particle view must stop drawing once settled at 0.94.");
+            Assert.That(shards.ShardRenderer.enabled, Is.False, "Procedural overlay must stop drawing once settled at 0.94.");
         }
 
         [Test]

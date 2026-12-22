@@ -13,6 +13,11 @@ namespace ZeroEngine.Render.Entry
         public const int ModeOverlaySlashRift = 1;
         public const int ModeOpaqueShellSlashRift = 2;
 
+        public const int GridStyleRitualPillar = 1;
+        public const int GridStyleRiftSlash = 2;
+        public const int GridStyleBloodFlame = 3;
+        public const int GridStyleMatrixScan = 4;
+
         public const float DefaultDurationSeconds = 0.65f;
         public const float DefaultOverlayRevealAt = 0.365f;
         public const float DefaultOpaqueShellRevealAt = 0.60f;
@@ -37,6 +42,7 @@ namespace ZeroEngine.Render.Entry
         public static readonly int EntryGridHotColor = Shader.PropertyToID("_EntryGridHotColor");
         public static readonly int GridFx = Shader.PropertyToID("_GridFx");
         public static readonly int GridBoss = Shader.PropertyToID("_GridBoss");
+        public static readonly int GridStyle = Shader.PropertyToID("_GridStyle");
         public static readonly int ChunkMode = Shader.PropertyToID("_GatherChunks");
         public static readonly int Progress = Shader.PropertyToID("_GatherProgress");
         public static readonly int TechStyle = Shader.PropertyToID("_ReconstructStyle");
