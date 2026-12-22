@@ -31,7 +31,8 @@ LEGACY_OVERRIDE_RECEIPT_REL = Path("Temp") / "ze-local-override.json"
 OVERRIDE_LOCK_REL = Path("UserSettings") / ".ze-local-override.lock"
 DEFAULT_PIPELINE_VERSION = "1.0.1"
 DEFAULT_PIPELINE_VERSION_6000_7 = "1.1.0"
-TEST_FRAMEWORK_VERSION_6000_7 = "1.9.0"
+TEST_FRAMEWORK_VERSION_6000_6 = "1.8.0"
+TEST_FRAMEWORK_VERSION_6000_7 = TEST_FRAMEWORK_VERSION
 PIPELINE_PORT_REL = Path("Library") / "Pipeline" / ".unity-pipeline-port"
 LIVE_PORT_FRESH_SECONDS = 120.0
 _AUTO_VERSION = object()
@@ -242,7 +243,7 @@ def _parse_semver(value: object) -> tuple[int, int, int] | None:
 def _default_host_package_versions(editor_version: str) -> tuple[str, str]:
     if unity_version(editor_version) >= (6000, 7, 0):
         return DEFAULT_PIPELINE_VERSION_6000_7, TEST_FRAMEWORK_VERSION_6000_7
-    return DEFAULT_PIPELINE_VERSION, TEST_FRAMEWORK_VERSION
+    return DEFAULT_PIPELINE_VERSION, TEST_FRAMEWORK_VERSION_6000_6
 
 
 def _detect_host_manifest_versions(host: Path) -> tuple[str | None, str | None]:

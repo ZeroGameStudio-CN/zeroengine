@@ -5,7 +5,7 @@ package and behavior you are improving.
 
 ## Development Notes
 
-- Use Unity 6000.6 or newer; the repository validation baseline is 6000.6.4f1.
+- Use Unity 6000.7.0f1 (minimum metadata floor remains 6000.6 for existing packages); the repository validation baseline is 6000.7.0f1.
 - Prefer package-local changes over framework-wide abstractions.
 - Keep runtime code in `Runtime/` and editor-only code in `Editor/`.
 - Include `.meta` files whenever Unity assets, folders, asmdefs, samples, or

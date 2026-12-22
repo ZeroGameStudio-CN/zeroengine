@@ -57,15 +57,17 @@ class DevHostTests(unittest.TestCase):
             )
             host = base / "ZE_DevHost"
 
-            r1 = sync_dev_host(root, host, lane="modular", editor_version="6000.6.9f1")
+            r1 = sync_dev_host(root, host, lane="modular")
             self.assertEqual(r1["status"], "synced")
+            self.assertEqual(r1["editorVersion"], "6000.7.0f1")
             self.assertEqual(r1["selected"], 2)
             self.assertFalse(r1["libraryWarm"])
             self.assertTrue((host / HOST_MARKER).is_file())
             self.assertFalse((host / "Packages/com.zerogamestudio.zeroengine.core").exists())
             manifest = json.loads((host / "Packages/manifest.json").read_text(encoding="utf-8"))
             self.assertTrue(manifest["dependencies"]["com.zerogamestudio.zeroengine.core"].startswith("file:"))
-            self.assertEqual(manifest["dependencies"]["com.unity.pipeline"], "1.0.1")
+            self.assertEqual(manifest["dependencies"]["com.unity.pipeline"], "1.1.0")
+            self.assertEqual(manifest["dependencies"]["com.unity.test-framework"], "1.9.0")
             self.assertCountEqual(
                 manifest["testables"],
                 ["com.zerogamestudio.zeroengine.core", "com.zerogamestudio.zeroengine.ui"],
@@ -79,7 +81,7 @@ class DevHostTests(unittest.TestCase):
 
             r2 = sync_dev_host(root, host, packages=["com.zerogamestudio.zeroengine.ui"])
             self.assertTrue(r2["libraryWarm"])
-            self.assertEqual(r2["editorVersion"], "6000.6.9f1")
+            self.assertEqual(r2["editorVersion"], "6000.7.0f1")
             self.assertEqual(r2["lane"], "custom")
             self.assertEqual(r2["selected"], 2)
             self.assertEqual(lib_marker.read_text(encoding="utf-8"), "warm")
@@ -99,11 +101,11 @@ class DevHostTests(unittest.TestCase):
             _write_pkg(root_b, "com.zerogamestudio.zeroengine.core")
             host = base / "ZE_DevHost"
 
-            sync_dev_host(root_a, host, editor_version="6000.6.9f1")
+            sync_dev_host(root_a, host, editor_version="6000.7.0f1")
             with self.assertRaisesRegex(ValueError, "--rebind"):
-                sync_dev_host(root_b, host, editor_version="6000.6.9f1")
+                sync_dev_host(root_b, host, editor_version="6000.7.0f1")
 
-            r = sync_dev_host(root_b, host, editor_version="6000.6.9f1", rebind=True)
+            r = sync_dev_host(root_b, host, editor_version="6000.7.0f1", rebind=True)
             self.assertEqual(r["sourceRoot"], root_b.resolve().as_posix())
             self.assertEqual(host_status(host)["status"], "ready")
 
@@ -126,14 +128,14 @@ class DevHostTests(unittest.TestCase):
                     root,
                     host,
                     packages=["com.zerogamestudio.zeroengine.consumer"],
-                    editor_version="6000.6.9f1",
+                    editor_version="6000.7.0f1",
                 )
 
             r = sync_dev_host(
                 root,
                 host,
                 packages=["com.zerogamestudio.zeroengine.interaction"],
-                editor_version="6000.6.9f1",
+                editor_version="6000.7.0f1",
             )
             self.assertEqual(r["status"], "synced")
             manifest = json.loads((host / "Packages/manifest.json").read_text(encoding="utf-8"))
@@ -147,7 +149,7 @@ class DevHostTests(unittest.TestCase):
             _write_pkg(root, "com.zerogamestudio.zeroengine.core")
             host = base / "ZE_DevHost"
 
-            sync_dev_host(root, host, editor_version="6000.6.9f1")
+            sync_dev_host(root, host, editor_version="6000.7.0f1")
             (host / "Packages/manifest.json").unlink()
             self.assertEqual(host_status(host)["status"], "incomplete")
 
@@ -164,7 +166,7 @@ class DevHostTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(host_status(host)["status"], "interrupted-init")
-            self.assertEqual(sync_dev_host(root, host, editor_version="6000.6.9f1")["status"], "synced")
+            self.assertEqual(sync_dev_host(root, host, editor_version="6000.7.0f1")["status"], "synced")
             self.assertEqual(host_status(host)["status"], "ready")
 
     def test_sync_refuses_existing_unmanaged_directory_and_overlap(self):
@@ -176,11 +178,11 @@ class DevHostTests(unittest.TestCase):
             unmanaged = base / "POB"
             (unmanaged / "Assets").mkdir(parents=True)
             with self.assertRaisesRegex(ValueError, "non-ZE_DevHost"):
-                sync_dev_host(root, unmanaged, editor_version="6000.6.9f1")
+                sync_dev_host(root, unmanaged, editor_version="6000.7.0f1")
             self.assertFalse((unmanaged / ".ze-dev-host.lock").exists())
 
             with self.assertRaisesRegex(ValueError, "overlap"):
-                sync_dev_host(root, root / "nested", editor_version="6000.6.9f1")
+                sync_dev_host(root, root / "nested", editor_version="6000.7.0f1")
 
     def test_consumer_override_and_exact_byte_restore_detects_all_drift(self):
         with tempfile.TemporaryDirectory() as tmp:

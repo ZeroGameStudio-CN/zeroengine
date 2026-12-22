@@ -1,6 +1,6 @@
 # Preview consumer sample
 
-Copy this directory to a new isolated workspace and open it with Unity 6000.6.9f1.
+Copy this directory to a new isolated workspace and open it with Unity 6000.7.0f1.
 The package registry and exact trial version are project configuration, not user
 preferences. This sample uses the old trial version; the HTTPS verification also
 checked an upgrade to `0.1.0-ze-pilot.2` and rollback by receiving only the two

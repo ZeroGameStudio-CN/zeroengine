@@ -97,4 +97,7 @@ owns admitted versions and the release workflow.
   - **L2 (cold isolation — low-frequency gate)**: reserve
     `Tools/Packages/create_test_project.py` and `verify_release.py` for CI,
     `package.json`/dependency-boundary verification, or formal signed releases,
-    and remove disposable outputs once finished.
+    and remove disposable outputs once finished. All routine, pre-push, and
+    signed-release verification runs on **Unity `6000.7.0f1` only** — do not run
+    duplicate local `6000.6.x` test passes (existing admitted `package.json`
+    manifests retain `"unity": "6000.6"` compatibility floor until bumped).

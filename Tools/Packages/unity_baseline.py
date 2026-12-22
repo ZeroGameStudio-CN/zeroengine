@@ -3,8 +3,8 @@ import re
 
 
 MINIMUM_UNITY = (6000, 6, 0)
-EDITOR_VERSION = "6000.6.4f1"
-TEST_FRAMEWORK_VERSION = "1.8.0"
+EDITOR_VERSION = "6000.7.0f1"
+TEST_FRAMEWORK_VERSION = "1.9.0"
 
 
 def unity_version(value):

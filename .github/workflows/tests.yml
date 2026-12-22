@@ -28,8 +28,8 @@ permissions:
   pull-requests: write
 
 env:
-  ZEROENGINE_UNITY_VERSION: 6000.6.4f1
-  ZEROENGINE_TEST_FRAMEWORK: 1.8.0
+  ZEROENGINE_UNITY_VERSION: 6000.7.0f1
+  ZEROENGINE_TEST_FRAMEWORK: 1.9.0
 
 jobs:
   package-quality:

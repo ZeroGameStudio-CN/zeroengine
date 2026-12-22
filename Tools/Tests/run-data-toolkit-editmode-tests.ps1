@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 param(
-    [string]$UnityPath = "D:/unity/editors/6000.6.4f1/Editor/Unity.exe",
+    [string]$UnityPath = "D:/unity/editors/6000.7.0f1/Editor/Unity.exe",
     [string]$ResultsPath = "$env:TEMP/ZeroEngine-DataToolkit-EditMode.xml",
     [string]$LogPath = "$env:TEMP/ZeroEngine-DataToolkit-EditMode.log",
     [string]$ProjectPath = "$env:TEMP/ZeroEngine-DataToolkitTestProject",
@@ -67,7 +67,7 @@ Copy-Item -LiteralPath $editorUiSourcePackagePath -Destination (Join-Path $proje
 @"
 {
   "dependencies": {
-    "com.unity.test-framework": "1.8.0",
+    "com.unity.test-framework": "1.9.0",
     "com.unity.modules.imgui": "1.0.0",
     "com.unity.modules.ui": "1.0.0",
     "$editorUiPackageName": "file:$editorUiPackageName",
@@ -80,7 +80,7 @@ Copy-Item -LiteralPath $editorUiSourcePackagePath -Destination (Join-Path $proje
 "@ | Set-Content -LiteralPath (Join-Path $projectPackagesPath "manifest.json") -Encoding UTF8
 
 @"
-m_EditorVersion: 6000.6.4f1
+m_EditorVersion: 6000.7.0f1
 "@ | Set-Content -LiteralPath (Join-Path $projectSettingsPath "ProjectVersion.txt") -Encoding UTF8
 
 if ($PrepareOnly) {
