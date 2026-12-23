@@ -2,7 +2,7 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.2.0
+**版本** 3.4.2
 **Unity**: 6000.6+
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
@@ -80,7 +80,7 @@ Windows 的 `os_version` 是系统 API 报告的数字版本，可能受兼容�
 3. 填写配置：
    - `App ID` - 游戏标识 (如 POB, LLS)
    - `ZGS Server URL` - FastAPI 服务器地址
-   - `ZGS Secret` - 事件上报认证密钥（SDK 3.0 经 `X-Analytics-Secret` Header 发送，对应服务端按游戏密钥）
+   - `ZGS Secret` - **仅遗留兼容**（新项目请勿在资产中填写任何密钥；正式包事件凭据统一由构建机 `~/.config/zerogamestudio/<appId>/analytics-v2.key` 经 `Build-purpose gating` 自动注入）
    - `Store Channel` - 可选分发渠道（`steam`/`epic`/`appstore`/`googleplay`/`taptap`/`nintendo`/`psn`/`xbox`/`direct`/`editor`/`other`，留空自动推导）
    - `Batch Flush Interval Seconds` - 批量上报刷新周期（默认 10 秒）
    - `Use Memory Only Event Store` - 显式有损内存存储开关（仅用于禁止本地缓存写入的主机受限环境，进程退出将丢失未发事件）
@@ -304,6 +304,13 @@ Streamlit Dashboard (可视化)
 
 ## 更新日志
 
+### v3.4.0
+- [CrashSentinel] 新增纯 C# 有界随机访问 Windows Minidump（`crash.dmp`）头/流摘要解析器与公共入口 `CrashSentinel.TryParseWindowsMinidumpSummary`：当 `error.log` 缺失或不完整时自动从 `crash.dmp` 补齐 `native_crash_code`、`native_crash_reason`、`native_crash_module`、`native_crash_module_origin`、`native_crash_module_hash`，并补充 `native_crash_summary_source`、`native_crash_parse_status`、`native_crash_access_kind`、`native_crash_module_version` 与 `native_crash_module_rva`；严格复用脱敏与重放校验，不整文件载入、不输出路径/绝对地址/寄存器。
+
+### v3.3.0
+- [构建与启动] 新增 `AnalyticsBuildPurpose`（`Off` / `AdvisoryOnly` / `Release`，默认 `Off`）、`AnalyticsBuildDelivery` 与 `ZGS.Analytics.Editor.AnalyticsBuildPurposeBuildProcessor`：每次 Player 构建自动写入 `StreamingAssets/zgs-analytics/build-purpose.txt`，仅在非 Development 的 `AdvisoryOnly` / `Release` 构建打包并校验独立凭据 `~/.config/zerogamestudio/<appId>/analytics-v2.key`；运行期由 `AnalyticsBootstrap.AutoInitialize()` 统一执行 fail-closed 门控（非 `Release` 不回退资产旧密钥），并暴露 `AnalyticsBootstrap.RuntimeBuildPurpose`、`AnalyticsBootstrap.IsEventDeliveryEnabled` 与通用隔离巡检入口 `AnalyticsBuildDelivery.CreateAdvisoryBatch`。
+- [CrashSentinel] `CrashSentinel.AutoInitialize()` 新增 `AnalyticsConfig.IsConfigured` 门控，事件上报未启用（`Off` / `AdvisoryOnly` / `Development` / 显式关闭）时自动跳过共享磁盘哨兵写入与历史崩溃收割，避免非正式包污染同机正式包诊断目录。
+
 ### v3.2.0
 - [启动] 新增 `AnalyticsBootstrap.ConfigureUploadDelivery(string uploadSecret, string canaryUploadSecret = null)`，支持在 `BeforeSceneLoad` 前以外置构建凭据覆写上传/金丝雀密钥而不修改 `ZGSAnalyticsConfig` 资产；显式传空或非法格式时拒绝回退至资产旧值。
 - [CrashSentinel] `CrashSentinel.Tick` 增加 1 Hz 被动上下文轮询节流，稳态帧零分配跳过重复采样，同时保留 `NotifyContextChanged`、瞬态阶段过期、心跳到期与时钟回拨时的即时刷新与心跳窗口钳制。
@@ -452,6 +459,14 @@ Retain the original envelope for transport retries. Keep existing durable checkp
 and settlement contracts in the game. When migrating a producer, replace the
 corresponding local emission in the same change to avoid double counting.
 
+## Build-purpose gating and packaged credentials (3.3.0 – 3.4.2)
+
+Every Player build receives an explicit single-build `AnalyticsBuildPurpose` (`Off`, `AdvisoryOnly`, `Release`), defaulting fail-closed to `Off`.
+
+- **Build-time**: Parse standard `-analyticsPurpose=Off|AdvisoryOnly|Release` CLI args via `AnalyticsBuildDelivery.ResolvePurposeFromArgs(args, isDevelopment)` and pass the returned value into `using (AnalyticsBuildPurposeBuildProcessor.BeginBuildScope(purpose))` around `BuildPipeline.BuildPlayer` (parsing CLI args alone does not change processor state). Out-of-order scope disposal fails closed back to `Off`. `AnalyticsBuildPurposeBuildProcessor` runs at `callbackOrder = -10` (ahead of game-specific `BuildPlayerProcessor`s), writes isolated per-build temporary snapshots scrubbed on `OnPostprocessBuild` / scope exit / `ProcessExit` (with dead-PID orphan directory unlinking), rejects **any** checked-in `Assets/StreamingAssets/**/analytics-v2.key` across **all** Player builds (including `Release` and `AdvisoryOnly`, preventing foreign-app key leaks), and never reads or packages host keys on `Off` builds. When `ZGSAnalyticsConfig` is present with `EnableAnalytics = true`, `AdvisoryOnly` and `Release` require a valid dedicated printable-ASCII credential distinct from `zgsSecret`, `zgsUploadSecret`, and `canaryUploadSecret`, and expose `AnalyticsBuildDelivery.HasActiveBuildEventCredential` / `MatchesActiveBuildEventCredential(candidate)` for downstream checks without exposing raw secrets. When `ZGSAnalyticsConfig` is missing or `EnableAnalytics = false` on a non-`Off` build, an explicit warning is emitted for release-gate observability.
+- **Runtime**: `AnalyticsBootstrap.AutoInitialize()` reads the packaged purpose before provider startup unless the project explicitly called `ConfigureEventDelivery`. Only `Release` (in non-Editor, non-Debug builds) loads `<appId>/analytics-v2.key` and enables normal event delivery (`AnalyticsBootstrap.IsEventDeliveryEnabled`). `ConfigureServer` unconditionally enforces runtime channel distinctness across `Secret`, `UploadSecret`, and `CanaryUploadSecret`, disabling any colliding upload/canary channel with a redacted reason code (`CRED_REUSE_EVENT` / `CRED_REUSE_CHANNEL`) without relying on per-game checks. `Off` and `AdvisoryOnly` opt out without falling back to `ZGSAnalyticsConfig.zgsSecret`, while preserving `FeedbackUploadQueue` if an upload credential is configured. `CrashSentinel.AutoInitialize()` also requires `AnalyticsConfig.IsConfigured`, preventing non-Release builds from writing or harvesting shared-disk sentinels.
+- **Advisory checks**: Isolated non-debug automation can call `AnalyticsBuildDelivery.CreateAdvisoryBatch(config, body, expectedOrigin)` on `AdvisoryOnly` or `Release` builds without enabling normal SDK queues; HTTPS is enforced unconditionally before origin matching.
+
 ## Cross-session Crash Sentinel
 
 `CrashSentinel` automatically arms a per-session sentinel file after scene load whenever
@@ -464,12 +479,17 @@ dumps, and emits durable `crash` events (`unclean_exit` / `native_crash`).
 - **iOS liveness**: previous processes with a different PID are treated as unknown.
   Their sentinels remain deferred while the current session starts normally.
 - **Generic Windows native attribution**: parses `error.log` fault module paths and
-  classifies `native_crash_module_origin` (`windows-system`, `windows-driver`, `game-dir`,
-  `steam`, `program-files`, `user-dir`, `allowlisted`, `unknown`). Safe filenames from
-  trusted Windows system, DriverStore, game-install, or allowlisted origins are reported
-  directly; third-party and user-directory modules stay redacted as `other-module` with a
-  deterministic 8-hex SHA-256 `native_crash_module_hash` for cross-player clustering, plus
-  allowlisted `native_crash_reason` tokens.
+  falls back to (or complements with) bounded random-access Windows Minidump (`crash.dmp`)
+  parsing via `CrashSentinel.TryParseWindowsMinidumpSummary` when `error.log` is absent or
+  incomplete. Classifies `native_crash_module_origin` (`windows-system`, `windows-driver`,
+  `game-dir`, `steam`, `program-files`, `user-dir`, `allowlisted`, `unknown`), emits
+  `native_crash_summary_source`, `native_crash_parse_status`, `native_crash_access_kind`,
+  `native_crash_module_version`, and `native_crash_module_rva` (relative offset only; never
+  raw paths, absolute addresses, or registers). Safe filenames from trusted Windows system,
+  DriverStore, game-install, or allowlisted origins are reported directly; third-party and
+  user-directory modules stay redacted as `other-module` with a deterministic 8-hex SHA-256
+  `native_crash_module_hash` for cross-player clustering, plus allowlisted
+  `native_crash_reason` tokens.
 - **Lifecycle phase breadcrumbs**: persists `previous_phase` on the sentinel and emits it
   for both `native_crash` and `unclean_exit`. `FeedbackSubmissionService.Submit`
   automatically enters and exits the `feedback-submit` transient phase around attachment

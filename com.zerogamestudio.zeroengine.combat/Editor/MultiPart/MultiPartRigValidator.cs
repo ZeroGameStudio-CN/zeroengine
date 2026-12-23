@@ -99,6 +99,25 @@ namespace ZeroEngine.Combat.Editor
         /// </summary>
         public IReadOnlyList<string> BoundInterruptStateKeys { get; set; }
 
+        /// <summary>
+        /// When true, any slot configured with <see cref="PartRole.Core"/> must bind directly to <see cref="Root"/>
+        /// so the primary entity body moves as a unified entity root rather than splitting internal core children away.
+        /// </summary>
+        public bool RequireCoreSlotOnRoot { get; set; }
+
+        /// <summary>
+        /// Optional internal entity transforms (such as a child Core node) that must never be bound as part slots
+        /// separate from <see cref="Root"/>, nor contained inside a separately moving non-root slot or <see cref="StageRoot"/>.
+        /// </summary>
+        public IReadOnlyList<Transform> DisallowedSplitSlotTransforms { get; set; }
+
+        /// <summary>
+        /// Optional detached stage container transform (such as a MultiPartRig StageRoot that detaches at runtime).
+        /// Must not equal <see cref="Root"/>, must not equal/contain/descend from any transform in
+        /// <see cref="DisallowedSplitSlotTransforms"/>, and must not contain any <see cref="PartRole.Core"/> slot.
+        /// </summary>
+        public Transform StageRoot { get; set; }
+
         public bool IsRuntimeInstance { get; set; }
     }
 
@@ -279,6 +298,17 @@ namespace ZeroEngine.Combat.Editor
                 }
             }
 
+            HashSet<Transform> disallowedSplitSlots = null;
+            if (request.DisallowedSplitSlotTransforms != null && request.DisallowedSplitSlotTransforms.Count > 0)
+            {
+                disallowedSplitSlots = new HashSet<Transform>();
+                for (int i = 0; i < request.DisallowedSplitSlotTransforms.Count; i++)
+                {
+                    if (request.DisallowedSplitSlotTransforms[i])
+                        disallowedSplitSlots.Add(request.DisallowedSplitSlotTransforms[i]);
+                }
+            }
+
             var boundSlots = new Dictionary<string, MultiPartRigSlotBinding>(StringComparer.Ordinal);
             if (request.PartBindings != null)
             {
@@ -336,7 +366,64 @@ namespace ZeroEngine.Combat.Editor
                             partPath));
                     }
 
+                    if (request.RequireCoreSlotOnRoot
+                        && rootTf
+                        && rosterSlots.TryGetValue(binding.SlotId, out var slotCfg)
+                        && slotCfg.Role == PartRole.Core
+                        && binding.PartTransform != rootTf)
+                    {
+                        issues.Add(new MultiPartRigValidationIssue(
+                            MultiPartValidationSeverity.Error,
+                            "CORE_SLOT_NOT_RIG_ROOT",
+                            $"Core-role slot '{binding.SlotId}' binds child '{partPath}' instead of rig root '{rootTf.name}'; core entity motion must drive the unified entity root.",
+                            binding.SlotId,
+                            partPath));
+                    }
+
+                    if (disallowedSplitSlots != null
+                        && rootTf
+                        && binding.PartTransform != rootTf
+                        && TargetsOrContainsDisallowedNode(binding.PartTransform, disallowedSplitSlots))
+                    {
+                        issues.Add(new MultiPartRigValidationIssue(
+                            MultiPartValidationSeverity.Error,
+                            "SLOT_SPLITS_ENTITY_CORE",
+                            $"Slot '{binding.SlotId}' binds or encloses disallowed internal entity node under '{partPath}' separately from rig root '{rootTf.name}'.",
+                            binding.SlotId,
+                            partPath));
+                    }
+
                     ValidateSlotPhysics(binding, rootTf, request.IsRuntimeInstance, issues);
+                }
+            }
+
+            if (request.StageRoot && rootTf)
+            {
+                string stagePath = BuildHierarchyPath(request.StageRoot, rootTf);
+                bool splitsDisallowed = request.StageRoot == rootTf
+                    || OverlapsDisallowedNode(request.StageRoot, disallowedSplitSlots);
+                if (!splitsDisallowed)
+                {
+                    foreach (var kv in boundSlots)
+                    {
+                        if (rosterSlots.TryGetValue(kv.Key, out var cfg)
+                            && cfg.Role == PartRole.Core
+                            && kv.Value.PartTransform
+                            && (kv.Value.PartTransform == request.StageRoot || kv.Value.PartTransform.IsChildOf(request.StageRoot)))
+                        {
+                            splitsDisallowed = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (splitsDisallowed)
+                {
+                    issues.Add(new MultiPartRigValidationIssue(
+                        MultiPartValidationSeverity.Error,
+                        "STAGE_ROOT_SPLITS_ENTITY_CORE",
+                        $"StageRoot '{stagePath}' equals, encloses, or descends from the rig root / primary entity core and would detach core components at runtime.",
+                        nodePath: stagePath));
                 }
             }
 
@@ -705,6 +792,30 @@ namespace ZeroEngine.Combat.Editor
                     nodePath,
                     bodyPath));
             }
+        }
+
+        private static bool TargetsOrContainsDisallowedNode(Transform candidate, HashSet<Transform> disallowed)
+        {
+            if (!candidate || disallowed == null || disallowed.Count == 0)
+                return false;
+            foreach (Transform forbidden in disallowed)
+            {
+                if (forbidden && (candidate == forbidden || forbidden.IsChildOf(candidate)))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool OverlapsDisallowedNode(Transform candidate, HashSet<Transform> disallowed)
+        {
+            if (!candidate || disallowed == null || disallowed.Count == 0)
+                return false;
+            foreach (Transform forbidden in disallowed)
+            {
+                if (forbidden && (candidate == forbidden || forbidden.IsChildOf(candidate) || candidate.IsChildOf(forbidden)))
+                    return true;
+            }
+            return false;
         }
 
         public static bool HasValidSize2D(Vector2 size) => IsPositiveFinite(size.x) && IsPositiveFinite(size.y);

@@ -7,6 +7,8 @@ namespace ZGS.Analytics
     public static class AnalyticsBootstrap
     {
         public static bool IsAutomationIsolated { get; private set; }
+        public static AnalyticsBuildPurpose RuntimeBuildPurpose { get; private set; }
+        public static bool IsEventDeliveryEnabled => AnalyticsConfig.IsConfigured;
         private static bool started;
         private static Func<string, IReadOnlyDictionary<string, object>> eventPropertyProvider;
         private static string eventCredential;
@@ -80,6 +82,7 @@ namespace ZGS.Analytics
         private static void ResetStartup()
         {
             IsAutomationIsolated = false;
+            RuntimeBuildPurpose = AnalyticsBuildPurpose.Off;
             started = false;
             eventPropertyProvider = null;
             eventCredential = null;
@@ -104,7 +107,66 @@ namespace ZGS.Analytics
                 return;
             }
 
+            if (!Application.isEditor && eventCredential == null && config.EnableAnalytics)
+                ApplyPackagedBuildDelivery(config, isEditor: false, isDebugBuild: Debug.isDebugBuild);
+
             Initialize(config, Application.isEditor);
+        }
+
+        internal static void ApplyPackagedBuildDelivery(
+            ZGSAnalyticsConfig config,
+            bool isEditor = false,
+            bool isDebugBuild = false,
+            Func<string> purposeReader = null,
+            Func<string, string> credentialReader = null)
+        {
+            if (isEditor)
+            {
+                RuntimeBuildPurpose = AnalyticsBuildPurpose.Off;
+                return;
+            }
+
+            string rawPurpose = null;
+            try
+            {
+                rawPurpose = (purposeReader ?? AnalyticsBuildDelivery.ReadPackagedPurposeText)();
+            }
+            catch (Exception)
+            {
+                rawPurpose = null;
+            }
+
+            AnalyticsBuildPurpose packagedPurpose =
+                AnalyticsBuildDelivery.ParsePurposeOrDefault(rawPurpose, AnalyticsBuildPurpose.Off);
+            AnalyticsBuildPurpose effectivePurpose =
+                AnalyticsBuildDelivery.ResolveRuntimePurpose(isEditor: false, isDebugBuild, packagedPurpose);
+            RuntimeBuildPurpose = effectivePurpose;
+
+            string credential = null;
+            if (AnalyticsBuildDelivery.AllowsNormalEventDelivery(effectivePurpose))
+            {
+                try
+                {
+                    string candidate = (credentialReader ?? AnalyticsBuildDelivery.ReadPackagedCredential)(config?.appId);
+                    if (AnalyticsBuildDelivery.IsDedicatedEventCredential(config, candidate))
+                        credential = candidate;
+                }
+                catch (Exception)
+                {
+                    credential = null;
+                }
+            }
+
+            eventCredential = credential ?? string.Empty;
+            forceDevelopment = false;
+
+            if (credential == null)
+            {
+                if (AnalyticsBuildDelivery.AllowsNormalEventDelivery(effectivePurpose))
+                    Debug.LogWarning("[ZGS.Analytics] Analytics v2 player credential unavailable for Release build.");
+                else
+                    AnalyticsLog.Log($"[ZGS.Analytics] Analytics event delivery disabled (purpose={effectivePurpose}).");
+            }
         }
 
         internal static void Initialize(ZGSAnalyticsConfig config, bool editor)
@@ -202,8 +264,42 @@ namespace ZGS.Analytics
             {
                 AnalyticsConfig.CanaryUploadSecret = resolvedCanary;
             }
+            EnforceDistinctChannelCredentials();
             if (!string.IsNullOrWhiteSpace(config.zgsServerUrl))
                 AnalyticsConfig.ConfigureDualEntryRouting(config.zgsDirectOrigin, config.zgsEdgeOrigin, config.zgsServerUrl);
+        }
+
+        private static void EnforceDistinctChannelCredentials()
+        {
+            string evt = AnalyticsConfig.Secret;
+            string upload = AnalyticsConfig.UploadSecret;
+            string canary = AnalyticsConfig.CanaryUploadSecret;
+            if (!string.IsNullOrEmpty(evt) && !string.IsNullOrEmpty(upload) && FixedTimeEquals(evt, upload))
+            {
+                AnalyticsConfig.UploadSecret = null;
+                Debug.LogWarning("[ZGS.Analytics] Upload credential rejected (reason=CRED_REUSE_EVENT). Attachment upload disabled.");
+            }
+            if (!string.IsNullOrEmpty(canary)
+                && ((!string.IsNullOrEmpty(evt) && FixedTimeEquals(evt, canary))
+                    || (!string.IsNullOrEmpty(upload) && FixedTimeEquals(upload, canary))))
+            {
+                AnalyticsConfig.CanaryUploadSecret = null;
+                Debug.LogWarning("[ZGS.Analytics] Canary upload credential rejected (reason=CRED_REUSE_CHANNEL). Canary upload disabled.");
+            }
+        }
+
+        private static bool FixedTimeEquals(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            int diff = a.Length ^ b.Length;
+            int max = a.Length > b.Length ? a.Length : b.Length;
+            for (int i = 0; i < max; i++)
+            {
+                char ca = i < a.Length ? a[i] : '\0';
+                char cb = i < b.Length ? b[i] : '\0';
+                diff |= ca ^ cb;
+            }
+            return diff == 0;
         }
 
         private static bool IsEventCredential(string value)

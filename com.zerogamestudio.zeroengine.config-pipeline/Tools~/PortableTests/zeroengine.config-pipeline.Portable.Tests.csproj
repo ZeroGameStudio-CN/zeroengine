@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZGS.ConfigPipeline.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZGS.ConfigPipeline.Runtime.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Editor/ArtifactReaderTests.cs" />
+    <Compile Include="../../Tests/Editor/CanonicalSerializationTests.cs" />
+    <Compile Include="../../Tests/Editor/ImportConflictTests.cs" />
+    <Compile Include="../../Tests/Editor/MigrationRegistryTests.cs" />
+    <Compile Include="../../Tests/Editor/ReferenceValidatorTests.cs" />
+    <Compile Include="../../Tests/Editor/SchemaNormalizationTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

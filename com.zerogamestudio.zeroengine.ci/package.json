@@ -1,0 +1,30 @@
+{
+  "name": "com.zerogamestudio.zeroengine.ci",
+  "version": "0.1.2",
+  "displayName": "ZeroEngine CI",
+  "description": "Reusable Editor-only single-process Unity CI Quality Gate runner, UVCS batchmode guard, in-process GPU capability probe, fail-closed read-only asset hygiene guard, disjoint test layer partitioner, and streaming test progress recorder.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.nuget.newtonsoft-json": "3.2.1",
+    "com.unity.test-framework": "1.8.0"
+  },
+  "keywords": [
+    "ci",
+    "quality-gate",
+    "testing",
+    "editmode",
+    "automation",
+    "zeroengine"
+  ],
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/ZeroGameStudio-CN"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.ci"
+  }
+}

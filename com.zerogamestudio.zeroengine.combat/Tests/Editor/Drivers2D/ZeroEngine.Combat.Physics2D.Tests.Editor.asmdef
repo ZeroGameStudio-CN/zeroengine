@@ -3,6 +3,7 @@
   "rootNamespace": "ZeroEngine.Combat.Tests.Physics2D",
   "references": [
     "ZeroEngine.Combat.Core",
+    "ZeroEngine.Combat.Projectiles",
     "ZeroEngine.Combat.Physics2D",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"

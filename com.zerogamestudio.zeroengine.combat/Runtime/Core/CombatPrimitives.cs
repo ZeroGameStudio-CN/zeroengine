@@ -90,33 +90,114 @@ namespace ZeroEngine.Combat.Core
 
     /// <summary>
     /// Instance-owned deterministic generator for <see cref="CombatFeedbackId"/> values
-    /// (zero mutable static state; wraps positive IDs safely at <see cref="long.MaxValue"/>).
+    /// (wraps positive IDs safely at <see cref="long.MaxValue"/>).
+    /// Inject a single shared instance per combat world for strictly sequential deterministic IDs;
+    /// standalone kernels that omit an explicit generator allocate non-overlapping 2^20-wide blocks
+    /// via <see cref="AllocateUniqueBlockSeed"/> so collisions are mathematically impossible.
     /// </summary>
     public sealed class CombatFeedbackIdGenerator
     {
+        private sealed class BlockSequence
+        {
+            private long nextBlock;
+
+            public long Allocate()
+            {
+                while (true)
+                {
+                    long current = Volatile.Read(ref nextBlock);
+                    // Wrap cleanly within 42-bit positive block space [1, 2^42 - 1].
+                    long next = current >= 0x3FFFFFFFFFFL || current < 0L ? 1L : current + 1L;
+                    if (Interlocked.CompareExchange(ref nextBlock, next, current) == current)
+                        return next << 20;
+                }
+            }
+        }
+
+        private const long BlockSpan = 1L << 20;
+        private static readonly BlockSequence StandaloneBlocks = new();
+
         private long nextAttackId;
         private long nextPulseId;
+        private long attackBlockLimit;
+        private long pulseBlockLimit;
+        private bool autoRefillBlocks;
 
         public CombatFeedbackId CreateAttack(bool isContinuous = false) =>
-            new(NextPositive(ref nextAttackId), NextPositive(ref nextPulseId), isContinuous, 0);
+            new(NextAttackId(), NextPulseId(), isContinuous, 0);
 
         public CombatFeedbackId NextPulse(CombatFeedbackId current, long contactSequence = 0)
         {
             if (current.AttackId <= 0)
                 return CreateAttack(current.IsContinuous);
 
-            long nextPulse = NextPositive(ref nextPulseId);
+            long nextPulse = NextPulseId();
             if (nextPulse == current.PulseId)
-                nextPulse = NextPositive(ref nextPulseId);
+                nextPulse = NextPulseId();
             return new CombatFeedbackId(current.AttackId, nextPulse, current.IsContinuous, contactSequence);
         }
 
         public void Reset(long attackSeed = 0, long pulseSeed = 0)
         {
+            autoRefillBlocks = false;
+            attackBlockLimit = 0L;
+            pulseBlockLimit = 0L;
             long safeAttack = attackSeed < 0 ? 0 : attackSeed;
             long safePulse = pulseSeed < 0 ? 0 : pulseSeed;
             Interlocked.Exchange(ref nextAttackId, safeAttack);
             Interlocked.Exchange(ref nextPulseId, safePulse);
+        }
+
+        /// <summary>
+        /// Resets this generator to a fresh process-unique 2^20-wide block and automatically allocates
+        /// a new disjoint block if the counter ever reaches the block ceiling (preventing cross-block overflow).
+        /// </summary>
+        public void ResetToUniqueBlock()
+        {
+            long attackBlock = StandaloneBlocks.Allocate();
+            long pulseBlock = StandaloneBlocks.Allocate();
+            autoRefillBlocks = true;
+            Interlocked.Exchange(ref attackBlockLimit, attackBlock + BlockSpan - 1L);
+            Interlocked.Exchange(ref pulseBlockLimit, pulseBlock + BlockSpan - 1L);
+            Interlocked.Exchange(ref nextAttackId, attackBlock);
+            Interlocked.Exchange(ref nextPulseId, pulseBlock);
+        }
+
+        /// <summary>
+        /// Allocates a strictly unique 2^20-wide positive ID block seed for standalone domains.
+        /// </summary>
+        public static long AllocateUniqueBlockSeed() => StandaloneBlocks.Allocate();
+
+        private long NextAttackId() =>
+            autoRefillBlocks
+                ? NextBlockBounded(ref nextAttackId, ref attackBlockLimit)
+                : NextPositive(ref nextAttackId);
+
+        private long NextPulseId() =>
+            autoRefillBlocks
+                ? NextBlockBounded(ref nextPulseId, ref pulseBlockLimit)
+                : NextPositive(ref nextPulseId);
+
+        private static long NextBlockBounded(ref long counter, ref long limit)
+        {
+            while (true)
+            {
+                long current = Volatile.Read(ref counter);
+                long currentLimit = Volatile.Read(ref limit);
+                if (current >= currentLimit)
+                {
+                    long freshBase = StandaloneBlocks.Allocate();
+                    long freshLimit = freshBase + BlockSpan - 1L;
+                    if (Interlocked.CompareExchange(ref limit, freshLimit, currentLimit) == currentLimit)
+                    {
+                        Interlocked.Exchange(ref counter, freshBase);
+                    }
+                    continue;
+                }
+                long next = current + 1L;
+                if (Interlocked.CompareExchange(ref counter, next, current) == current)
+                    return next;
+            }
         }
 
         /// <summary>
@@ -192,6 +273,16 @@ namespace ZeroEngine.Combat.Core
 
         public static float Dot(CombatVector3 a, CombatVector3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 
+        public static CombatVector3 Cross(CombatVector3 a, CombatVector3 b) => new(
+            a.Y * b.Z - a.Z * b.Y,
+            a.Z * b.X - a.X * b.Z,
+            a.X * b.Y - a.Y * b.X);
+
+        public static float Distance(CombatVector3 a, CombatVector3 b) => (a - b).Magnitude;
+
+        public static CombatVector3 LerpUnclamped(CombatVector3 a, CombatVector3 b, float t) =>
+            new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t);
+
         public static CombatVector3 Lerp(CombatVector3 a, CombatVector3 b, float t)
         {
             if (t < 0f) t = 0f;
@@ -263,6 +354,79 @@ namespace ZeroEngine.Combat.Core
         /// </summary>
         public bool IsPlanarZRotation(float tolerance = 0.01f) =>
             IsUnitLength(tolerance) && Math.Abs(X) <= tolerance && Math.Abs(Y) <= tolerance;
+
+        public CombatQuaternion Normalized
+        {
+            get
+            {
+                float mag = (float)Math.Sqrt(SqrMagnitude);
+                return mag > 1e-6f ? new CombatQuaternion(X / mag, Y / mag, Z / mag, W / mag) : Identity;
+            }
+        }
+
+        public static CombatQuaternion FromEulerZ(float degrees)
+        {
+            if (!CombatVector3.IsFiniteScalar(degrees)) return Identity;
+            double halfRad = degrees * (Math.PI / 360d);
+            return new CombatQuaternion(0f, 0f, (float)Math.Sin(halfRad), (float)Math.Cos(halfRad));
+        }
+
+        public static CombatQuaternion FromAngleAxis(float degrees, CombatVector3 axis)
+        {
+            if (!CombatVector3.IsFiniteScalar(degrees) || !axis.IsFinite) return Identity;
+            var n = axis.Normalized;
+            if (n.SqrMagnitude <= 1e-8f) return Identity;
+            double halfRad = degrees * (Math.PI / 360d);
+            float s = (float)Math.Sin(halfRad);
+            return new CombatQuaternion(n.X * s, n.Y * s, n.Z * s, (float)Math.Cos(halfRad));
+        }
+
+        public CombatVector3 Rotate(CombatVector3 v)
+        {
+            CombatQuaternion q = Normalized;
+            var u = new CombatVector3(q.X, q.Y, q.Z);
+            var t = 2f * CombatVector3.Cross(u, v);
+            return v + (q.W * t) + CombatVector3.Cross(u, t);
+        }
+
+        public static CombatQuaternion Multiply(CombatQuaternion a, CombatQuaternion b) => new(
+            a.W * b.X + a.X * b.W + a.Y * b.Z - a.Z * b.Y,
+            a.W * b.Y - a.X * b.Z + a.Y * b.W + a.Z * b.X,
+            a.W * b.Z + a.X * b.Y - a.Y * b.X + a.Z * b.W,
+            a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z);
+
+        public static CombatQuaternion Slerp(CombatQuaternion a, CombatQuaternion b, float t)
+        {
+            if (t <= 0f) return a.Normalized;
+            if (t >= 1f) return b.Normalized;
+            a = a.Normalized;
+            b = b.Normalized;
+            float dot = a.X * b.X + a.Y * b.Y + a.Z * b.Z + a.W * b.W;
+            if (dot < 0f)
+            {
+                dot = -dot;
+                b = new CombatQuaternion(-b.X, -b.Y, -b.Z, -b.W);
+            }
+            if (dot > 0.9995f)
+            {
+                return new CombatQuaternion(
+                    a.X + (b.X - a.X) * t,
+                    a.Y + (b.Y - a.Y) * t,
+                    a.Z + (b.Z - a.Z) * t,
+                    a.W + (b.W - a.W) * t).Normalized;
+            }
+            double theta0 = Math.Acos(Math.Min(1d, Math.Max(-1d, dot)));
+            double theta = theta0 * t;
+            double sinTheta = Math.Sin(theta);
+            double sinTheta0 = Math.Sin(theta0);
+            float s0 = (float)(Math.Cos(theta) - dot * sinTheta / sinTheta0);
+            float s1 = (float)(sinTheta / sinTheta0);
+            return new CombatQuaternion(
+                a.X * s0 + b.X * s1,
+                a.Y * s0 + b.Y * s1,
+                a.Z * s0 + b.Z * s1,
+                a.W * s0 + b.W * s1).Normalized;
+        }
 
         public bool Equals(CombatQuaternion other) =>
             X.Equals(other.X) && Y.Equals(other.Y) && Z.Equals(other.Z) && W.Equals(other.W);

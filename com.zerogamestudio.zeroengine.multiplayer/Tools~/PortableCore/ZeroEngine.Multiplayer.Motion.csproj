@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Motion</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Motion/ActorMotionReconciler.cs" />
+    <Compile Include="../../Runtime/Motion/ActorPredictionBuffer.cs" />
+    <Compile Include="../../Runtime/Motion/MotionCurve.cs" />
+    <Compile Include="../../Runtime/Motion/MotionPrediction.cs" />
+    <Compile Include="../../Runtime/Motion/MotionPrediction3D.cs" />
+    <Compile Include="../../Runtime/Motion/MotionSnapshot.cs" />
+    <Compile Include="../../Runtime/Motion/MotionVector2.cs" />
+    <Compile Include="../../Runtime/Motion/MotionVector3.cs" />
+  </ItemGroup>
+</Project>

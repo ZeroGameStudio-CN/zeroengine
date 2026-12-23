@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Session</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Session/AuthenticatedSeatRegistry.cs" />
+    <Compile Include="../../Runtime/Session/RoomTransitionSessionController.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Protocol.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Recovery.csproj" />
+  </ItemGroup>
+</Project>

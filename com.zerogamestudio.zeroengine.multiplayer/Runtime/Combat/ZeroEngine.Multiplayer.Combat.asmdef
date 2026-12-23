@@ -1,0 +1,28 @@
+{
+  "name": "ZeroEngine.Multiplayer.Combat",
+  "rootNamespace": "ZeroEngine.Multiplayer.Combat",
+  "references": [
+    "ZeroEngine.Combat.Core",
+    "ZeroEngine.Combat.Projectiles",
+    "ZeroEngine.Combat.MultiPart",
+    "ZeroEngine.Multiplayer.Motion",
+    "ZeroEngine.Multiplayer.Replication"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_COMBAT"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.combat",
+      "expression": "3.2.0",
+      "define": "ZE_MULTIPLAYER_HAS_COMBAT"
+    }
+  ],
+  "noEngineReferences": true
+}

@@ -15,16 +15,16 @@ namespace ZGS.Analytics
 
         private static readonly Regex ErrorLogCausedModuleRegex = new(
             @"^[ \t]*([^\r\n]+?\.(?:dll|exe|sys|ime|ocx|drv|ax|cpl))[ \t]+caused\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline);
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
         private static readonly Regex ErrorLogInModuleRegex = new(
             @"^[ \t]*in[ \t]+module[ \t]+([^\r\n]+?\.(?:dll|exe|sys|ime|ocx|drv|ax|cpl))[ \t]+at\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline);
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
         private static readonly Regex ErrorLogModuleRegex = new(
             @"([A-Za-z0-9_.\-]+\.(?:dll|exe|sys|ime|ocx|drv|ax|cpl))\s+caused\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex ErrorLogReasonRegex = new(
             @"\bcaused[ \t]+(?:an?[ \t]+)?([A-Za-z][A-Za-z0-9 _/\-]{1,48}?)[ \t]*\(",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex ErrorLogCodeRegex = new(
             @"\((0x[0-9a-fA-F]{6,8})\)",
             RegexOptions.Compiled);
@@ -33,10 +33,28 @@ namespace ZGS.Analytics
             RegexOptions.Compiled);
         private static readonly Regex SafeModuleFileNameRegex = new(
             @"\A[A-Za-z0-9_.\-]{1,64}\.(?:dll|exe|sys|ime|ocx|drv|ax|cpl)\z",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex StrictModuleHashRegex = new(
             @"\A[0-9a-f]{8}\z",
             RegexOptions.Compiled);
+        private static readonly Regex StrictModuleVersionRegex = new(
+            @"\A\d{1,5}\.\d{1,5}\.\d{1,5}\.\d{1,5}\z",
+            RegexOptions.Compiled);
+        private static readonly Regex StrictModuleRvaRegex = new(
+            @"\A0x[0-9a-f]{1,8}\z",
+            RegexOptions.Compiled);
+        private static readonly HashSet<string> AllowedSummarySources = new(StringComparer.Ordinal)
+        {
+            "error_log", "minidump", "error_log+minidump", "none", "unknown"
+        };
+        private static readonly HashSet<string> AllowedParseStatuses = new(StringComparer.Ordinal)
+        {
+            "ok", "partial", "no_exception_stream", "invalid_header", "corrupt", "unavailable", "unknown"
+        };
+        private static readonly HashSet<string> AllowedAccessKinds = new(StringComparer.Ordinal)
+        {
+            "read", "write", "execute", "unknown"
+        };
         private static readonly HashSet<string> AllowlistedFaultModules = new(StringComparer.OrdinalIgnoreCase)
         {
             "unityplayer.dll", "gameassembly.dll", "mono-2.0-bdwgc.dll", "baselib.dll",
@@ -148,6 +166,32 @@ namespace ZGS.Analytics
                 return storedReason;
             return MapExceptionCodeToReason(normalizedHexCode);
         }
+
+        public static string NormalizeSummarySource(string source) =>
+            !string.IsNullOrEmpty(source) && AllowedSummarySources.Contains(source) ? source : "unknown";
+
+        public static string NormalizeParseStatus(string status) =>
+            !string.IsNullOrEmpty(status) && AllowedParseStatuses.Contains(status) ? status : "unknown";
+
+        public static string NormalizeAccessKind(string accessKind) =>
+            !string.IsNullOrEmpty(accessKind) && AllowedAccessKinds.Contains(accessKind) ? accessKind : string.Empty;
+
+        public static string NormalizeStrictModuleVersion(string version) =>
+            !string.IsNullOrEmpty(version) && StrictModuleVersionRegex.IsMatch(version) ? version : string.Empty;
+
+        public static string NormalizeStrictModuleRva(string rva)
+        {
+            if (string.IsNullOrEmpty(rva))
+                return string.Empty;
+            string lower = rva.ToLowerInvariant();
+            return StrictModuleRvaRegex.IsMatch(lower) ? lower : string.Empty;
+        }
+
+        public static bool TryParseWindowsMinidumpSummary(
+            string path,
+            string gameInstallDir,
+            out CrashSentinelMinidumpSummary summary) =>
+            WindowsMinidumpSummaryParser.TryParse(path, gameInstallDir, out summary);
 
         public static string ComputeModuleNameHash(string fileName)
         {
@@ -330,7 +374,7 @@ namespace ZGS.Analytics
             DateTime minByAge = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc).AddDays(-maxAgeDays);
             long minClaimantReferenceMs = nowUtcMs - (long)TimeSpan.FromDays(maxAgeDays).TotalMilliseconds;
 
-            var folderDetails = new List<(string name, DateTime lastWriteUtc, bool hasDump, bool hasErrorLog, string errorLogPath)>();
+            var folderDetails = new List<(string name, DateTime lastWriteUtc, bool hasDump, bool hasErrorLog, string dumpPath, string errorLogPath)>();
             foreach (DirectoryInfo dir in currentNativeDirs)
             {
                 try
@@ -351,7 +395,7 @@ namespace ZGS.Analytics
                     if (lastWriteUtc < minByAge || lastWriteUtc > maxByNow)
                         continue;
 
-                    folderDetails.Add((dir.Name, lastWriteUtc, hasDump, hasErrorLog, errorLogFile.FullName));
+                    folderDetails.Add((dir.Name, lastWriteUtc, hasDump, hasErrorLog, dumpFile.FullName, errorLogFile.FullName));
                 }
                 catch
                 {
@@ -482,26 +526,143 @@ namespace ZGS.Analytics
         private static void AssignBestNativeUpgrade(
             Dictionary<int, CrashSentinelNativeSummary> upgrades,
             int ownerIndex,
-            (string name, DateTime lastWriteUtc, bool hasDump, bool hasErrorLog, string errorLogPath) folder)
+            (string name, DateTime lastWriteUtc, bool hasDump, bool hasErrorLog, string dumpPath, string errorLogPath) folder)
         {
             if (!upgrades.TryGetValue(ownerIndex, out CrashSentinelNativeSummary existing) ||
                 folder.lastWriteUtc > existing.LastWriteUtc)
             {
+                string gameInstallDir = ResolveGameInstallDir();
                 string code = "unknown";
                 string module = "unknown";
                 string moduleOrigin = "unknown";
                 string moduleHash = string.Empty;
                 string crashReason = "unknown";
+                string accessKind = string.Empty;
+                string moduleVersion = string.Empty;
+                string moduleRva = string.Empty;
+                bool errorLogContributed = false;
+                bool minidumpContributed = false;
+
                 if (folder.hasErrorLog)
                 {
                     TryParseErrorLogSummary(
                         folder.errorLogPath,
-                        ResolveGameInstallDir(),
+                        gameInstallDir,
                         out code,
                         out module,
                         out moduleOrigin,
                         out moduleHash,
                         out crashReason);
+                    errorLogContributed =
+                        !string.Equals(code, "unknown", StringComparison.Ordinal) ||
+                        !string.Equals(module, "unknown", StringComparison.Ordinal) ||
+                        !string.Equals(crashReason, "unknown", StringComparison.Ordinal);
+                }
+
+                bool dumpAttempted = false;
+                CrashSentinelMinidumpSummary dumpSummary = default;
+                if (folder.hasDump)
+                {
+                    dumpAttempted = true;
+                    if (TryParseWindowsMinidumpSummary(folder.dumpPath, gameInstallDir, out dumpSummary))
+                    {
+                        bool exceptionCodeCompatible =
+                            string.Equals(code, "unknown", StringComparison.Ordinal) ||
+                            string.Equals(code, dumpSummary.ExceptionCode, StringComparison.Ordinal);
+
+                        if (string.Equals(code, "unknown", StringComparison.Ordinal) &&
+                            !string.Equals(dumpSummary.ExceptionCode, "unknown", StringComparison.Ordinal))
+                        {
+                            code = dumpSummary.ExceptionCode;
+                            minidumpContributed = true;
+                        }
+
+                        if (exceptionCodeCompatible &&
+                            string.Equals(crashReason, "unknown", StringComparison.Ordinal) &&
+                            !string.Equals(dumpSummary.CrashReason, "unknown", StringComparison.Ordinal))
+                        {
+                            crashReason = dumpSummary.CrashReason;
+                            minidumpContributed = true;
+                        }
+
+                        bool moduleCameFromDump = false;
+                        if (string.Equals(module, "unknown", StringComparison.Ordinal) &&
+                            !string.Equals(dumpSummary.ModuleName, "unknown", StringComparison.Ordinal))
+                        {
+                            module = dumpSummary.ModuleName;
+                            moduleOrigin = dumpSummary.ModuleOrigin;
+                            moduleHash = dumpSummary.ModuleHash;
+                            moduleCameFromDump = true;
+                            minidumpContributed = true;
+                        }
+
+                        if (exceptionCodeCompatible && !string.IsNullOrEmpty(dumpSummary.AccessKind))
+                        {
+                            accessKind = dumpSummary.AccessKind;
+                            minidumpContributed = true;
+                        }
+
+                        bool sameModule;
+                        if (moduleCameFromDump)
+                        {
+                            sameModule = true;
+                        }
+                        else if (!string.IsNullOrEmpty(moduleHash) && !string.IsNullOrEmpty(dumpSummary.ModuleHash))
+                        {
+                            sameModule = string.Equals(moduleHash, dumpSummary.ModuleHash, StringComparison.Ordinal);
+                        }
+                        else
+                        {
+                            bool comparableNames =
+                                !string.IsNullOrEmpty(module) &&
+                                !string.Equals(module, "unknown", StringComparison.Ordinal) &&
+                                !string.Equals(module, "other-module", StringComparison.Ordinal) &&
+                                !string.IsNullOrEmpty(dumpSummary.ModuleName) &&
+                                !string.Equals(dumpSummary.ModuleName, "unknown", StringComparison.Ordinal) &&
+                                !string.Equals(dumpSummary.ModuleName, "other-module", StringComparison.Ordinal);
+                            sameModule = comparableNames &&
+                                string.Equals(module, dumpSummary.ModuleName, StringComparison.OrdinalIgnoreCase);
+                        }
+                        if (sameModule)
+                        {
+                            if (!string.IsNullOrEmpty(dumpSummary.ModuleVersion))
+                            {
+                                moduleVersion = dumpSummary.ModuleVersion;
+                                minidumpContributed = true;
+                            }
+
+                            if (!string.IsNullOrEmpty(dumpSummary.ModuleRva))
+                            {
+                                moduleRva = dumpSummary.ModuleRva;
+                                minidumpContributed = true;
+                            }
+                        }
+                    }
+                }
+
+                string summarySource = (errorLogContributed, minidumpContributed) switch
+                {
+                    (true, true) => "error_log+minidump",
+                    (true, false) => "error_log",
+                    (false, true) => "minidump",
+                    _ => "none"
+                };
+
+                string parseStatus;
+                if (errorLogContributed)
+                {
+                    parseStatus = !string.Equals(code, "unknown", StringComparison.Ordinal) &&
+                                  !string.Equals(module, "unknown", StringComparison.Ordinal)
+                        ? "ok"
+                        : "partial";
+                }
+                else if (dumpAttempted)
+                {
+                    parseStatus = dumpSummary.ParseStatus;
+                }
+                else
+                {
+                    parseStatus = "unavailable";
                 }
 
                 upgrades[ownerIndex] = new CrashSentinelNativeSummary(
@@ -514,7 +675,12 @@ namespace ZGS.Analytics
                     module,
                     moduleOrigin,
                     moduleHash,
-                    crashReason);
+                    crashReason,
+                    summarySource,
+                    parseStatus,
+                    accessKind,
+                    moduleVersion,
+                    moduleRva);
             }
         }
 
@@ -737,7 +903,7 @@ namespace ZGS.Analytics
             return MapExceptionCodeToReason(normalizedHexCode);
         }
 
-        private static string MapExceptionCodeToReason(string normalizedHexCode)
+        internal static string MapExceptionCodeToReason(string normalizedHexCode)
         {
             switch (normalizedHexCode)
             {
@@ -919,10 +1085,76 @@ namespace ZGS.Analytics
             return lastSlash >= 0 ? normalized.Substring(lastSlash + 1) : normalized;
         }
 
-        private static string NormalizeDirSlashes(string dirPath) =>
-            string.IsNullOrWhiteSpace(dirPath)
-                ? string.Empty
-                : dirPath.Trim().Trim('"').Replace('\\', '/').TrimEnd('/');
+        private static string NormalizeDirSlashes(string dirPath)
+        {
+            if (string.IsNullOrWhiteSpace(dirPath))
+                return string.Empty;
+
+            string raw = dirPath.Trim().Trim('"').Replace('\\', '/');
+            if (raw.StartsWith("//?/", StringComparison.Ordinal) ||
+                raw.StartsWith("//./", StringComparison.Ordinal))
+            {
+                string afterDevicePrefix = raw.Substring(4);
+                // Only allow extended local drive paths (\\?\C:\...); fail closed on \\?\UNC\... and device namespaces.
+                if (afterDevicePrefix.Length < 3 ||
+                    !((afterDevicePrefix[0] >= 'a' && afterDevicePrefix[0] <= 'z') ||
+                      (afterDevicePrefix[0] >= 'A' && afterDevicePrefix[0] <= 'Z')) ||
+                    afterDevicePrefix[1] != ':' ||
+                    afterDevicePrefix[2] != '/')
+                {
+                    return string.Empty;
+                }
+                raw = afterDevicePrefix;
+            }
+            else if (raw.StartsWith("//", StringComparison.Ordinal))
+            {
+                // Fail closed on UNC network paths (\\server\share\...) so traversal cannot map to local trusted roots.
+                return string.Empty;
+            }
+
+            string prefix = string.Empty;
+            string rest = raw;
+            if (rest.Length >= 2 &&
+                ((rest[0] >= 'a' && rest[0] <= 'z') || (rest[0] >= 'A' && rest[0] <= 'Z')) &&
+                rest[1] == ':')
+            {
+                // Fail closed on drive-relative paths (e.g. C:Games\POB without leading separator).
+                if (rest.Length < 3 || rest[2] != '/')
+                    return string.Empty;
+                prefix = rest.Substring(0, 3);
+                rest = rest.Substring(3);
+            }
+            else if (rest.StartsWith("/", StringComparison.Ordinal))
+            {
+                prefix = "/";
+                rest = rest.Substring(1);
+            }
+
+            string[] parts = rest.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            var stack = new List<string>(parts.Length);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                if (string.Equals(part, ".", StringComparison.Ordinal))
+                    continue;
+                if (string.Equals(part, "..", StringComparison.Ordinal))
+                {
+                    if (stack.Count == 0)
+                        return string.Empty; // Fail closed when traversal climbs past root.
+                    stack.RemoveAt(stack.Count - 1);
+                    continue;
+                }
+                stack.Add(part);
+            }
+
+            if (stack.Count == 0)
+                return string.Empty;
+
+            string joined = string.Join("/", stack);
+            if (string.IsNullOrEmpty(prefix))
+                return joined;
+            return prefix + joined;
+        }
 
         private static string StripDrivePrefix(string normalizedPath)
         {

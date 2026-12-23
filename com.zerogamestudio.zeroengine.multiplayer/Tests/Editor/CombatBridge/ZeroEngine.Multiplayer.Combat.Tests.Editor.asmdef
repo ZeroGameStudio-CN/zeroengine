@@ -1,0 +1,36 @@
+{
+  "name": "ZeroEngine.Multiplayer.Combat.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Combat.Tests",
+  "references": [
+    "ZeroEngine.Combat.Core",
+    "ZeroEngine.Combat.Projectiles",
+    "ZeroEngine.Combat.MultiPart",
+    "ZeroEngine.Multiplayer.Motion",
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.Combat",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_COMBAT"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.combat",
+      "expression": "3.2.0",
+      "define": "ZE_MULTIPLAYER_HAS_COMBAT"
+    }
+  ],
+  "noEngineReferences": false
+}

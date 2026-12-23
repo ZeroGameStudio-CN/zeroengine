@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Replication</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Replication/ActorReplicationContracts.cs" />
+    <Compile Include="../../Runtime/Replication/EpochVersionedMirror.cs" />
+    <Compile Include="../../Runtime/Replication/NetworkEntityLifetime.cs" />
+    <Compile Include="../../Runtime/Replication/ReplicatedLeaseLedger.cs" />
+    <Compile Include="../../Runtime/Replication/ReplicationSequence.cs" />
+    <Compile Include="../../Runtime/Replication/ReplicationWindows.cs" />
+  </ItemGroup>
+</Project>

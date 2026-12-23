@@ -134,6 +134,63 @@ namespace ZGS.Analytics
         public Func<string, bool> AdditionalAllowlistedModulePredicate;
     }
 
+    public readonly struct CrashSentinelMinidumpSummary
+    {
+        public bool Parsed { get; }
+        public string ParseStatus { get; }
+        public string Architecture { get; }
+        public string ExceptionCode { get; }
+        public string CrashReason { get; }
+        public string AccessKind { get; }
+        public string ModuleName { get; }
+        public string ModuleOrigin { get; }
+        public string ModuleHash { get; }
+        public string ModuleVersion { get; }
+        public string ModuleRva { get; }
+
+        public CrashSentinelMinidumpSummary(
+            bool parsed,
+            string parseStatus,
+            string architecture,
+            string exceptionCode,
+            string crashReason,
+            string accessKind,
+            string moduleName,
+            string moduleOrigin,
+            string moduleHash,
+            string moduleVersion,
+            string moduleRva)
+        {
+            Parsed = parsed;
+            ParseStatus = parseStatus ?? "unknown";
+            Architecture = architecture ?? "unknown";
+            ExceptionCode = exceptionCode ?? "unknown";
+            CrashReason = crashReason ?? "unknown";
+            AccessKind = accessKind ?? string.Empty;
+            ModuleName = moduleName ?? "unknown";
+            ModuleOrigin = moduleOrigin ?? "unknown";
+            ModuleHash = moduleHash ?? string.Empty;
+            ModuleVersion = moduleVersion ?? string.Empty;
+            ModuleRva = moduleRva ?? string.Empty;
+        }
+
+        internal static CrashSentinelMinidumpSummary CreateFailure(
+            string parseStatus,
+            string architecture = "unknown") =>
+            new(
+                parsed: false,
+                parseStatus: parseStatus,
+                architecture: architecture,
+                exceptionCode: "unknown",
+                crashReason: "unknown",
+                accessKind: string.Empty,
+                moduleName: "unknown",
+                moduleOrigin: "unknown",
+                moduleHash: string.Empty,
+                moduleVersion: string.Empty,
+                moduleRva: string.Empty);
+    }
+
     public readonly struct CrashSentinelNativeSummary
     {
         public bool Found { get; }
@@ -146,6 +203,11 @@ namespace ZGS.Analytics
         public string ModuleOrigin { get; }
         public string ModuleHash { get; }
         public string CrashReason { get; }
+        public string SummarySource { get; }
+        public string ParseStatus { get; }
+        public string AccessKind { get; }
+        public string ModuleVersion { get; }
+        public string ModuleRva { get; }
 
         public CrashSentinelNativeSummary(
             bool found,
@@ -157,7 +219,12 @@ namespace ZGS.Analytics
             string moduleName,
             string moduleOrigin = "unknown",
             string moduleHash = "",
-            string crashReason = "unknown")
+            string crashReason = "unknown",
+            string summarySource = "none",
+            string parseStatus = "unavailable",
+            string accessKind = "",
+            string moduleVersion = "",
+            string moduleRva = "")
         {
             Found = found;
             FolderName = folderName ?? string.Empty;
@@ -169,6 +236,11 @@ namespace ZGS.Analytics
             ModuleOrigin = moduleOrigin ?? "unknown";
             ModuleHash = moduleHash ?? string.Empty;
             CrashReason = crashReason ?? "unknown";
+            SummarySource = summarySource ?? "none";
+            ParseStatus = parseStatus ?? "unavailable";
+            AccessKind = accessKind ?? string.Empty;
+            ModuleVersion = moduleVersion ?? string.Empty;
+            ModuleRva = moduleRva ?? string.Empty;
         }
     }
 

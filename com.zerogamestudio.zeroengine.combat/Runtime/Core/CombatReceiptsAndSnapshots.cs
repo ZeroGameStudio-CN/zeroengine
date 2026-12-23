@@ -15,7 +15,9 @@ namespace ZeroEngine.Combat.Core
         Lethal = 1 << 6,
         Destructible = 1 << 7,
         WeaponHit = 1 << 8,
-        BypassShield = 1 << 9
+        BypassShield = 1 << 9,
+        Reflect = 1 << 10,
+        NoReflect = 1 << 11
     }
 
     public enum CombatParryKind : byte
@@ -119,7 +121,13 @@ namespace ZeroEngine.Combat.Core
         public CombatVector3 HitPoint;
         public CombatVector3 HitNormal;
         public CombatFeedbackId FeedbackId;
+        public AttackAttribution Attribution;
+        public AttackGeometry Geometry;
+        public AttackIdentity Identity;
 
+        /// <summary>
+        /// Legacy 3.0-compatible constructor preserved for binary compatibility with precompiled assemblies.
+        /// </summary>
         public CombatHitReceipt(
             uint receiptSequence,
             uint epoch,
@@ -137,6 +145,49 @@ namespace ZeroEngine.Combat.Core
             CombatFeedbackId feedbackId,
             float? exactDirectHealthDelta = null,
             float? exactDirectShieldDelta = null)
+            : this(
+                receiptSequence,
+                epoch,
+                sourceActor,
+                targetActor,
+                requestedDamage,
+                finalDamage,
+                healthBefore,
+                healthAfter,
+                shieldBefore,
+                shieldAfter,
+                flags,
+                hitPoint,
+                hitNormal,
+                feedbackId,
+                exactDirectHealthDelta,
+                exactDirectShieldDelta,
+                default,
+                default,
+                default)
+        {
+        }
+
+        public CombatHitReceipt(
+            uint receiptSequence,
+            uint epoch,
+            CombatActorId sourceActor,
+            CombatActorId targetActor,
+            float requestedDamage,
+            float finalDamage,
+            float healthBefore,
+            float healthAfter,
+            float shieldBefore,
+            float shieldAfter,
+            CombatDamageFlags flags,
+            CombatVector3 hitPoint,
+            CombatVector3 hitNormal,
+            CombatFeedbackId feedbackId,
+            float? exactDirectHealthDelta,
+            float? exactDirectShieldDelta,
+            AttackAttribution attribution,
+            AttackGeometry geometry,
+            AttackIdentity identity)
         {
             ReceiptSequence = receiptSequence;
             Epoch = epoch;
@@ -155,6 +206,9 @@ namespace ZeroEngine.Combat.Core
             HitPoint = hitPoint;
             HitNormal = hitNormal;
             FeedbackId = feedbackId;
+            Attribution = attribution;
+            Geometry = geometry;
+            Identity = identity;
         }
 
         public bool IsValid => ReceiptSequence != 0u;
@@ -200,7 +254,10 @@ namespace ZeroEngine.Combat.Core
             Flags == other.Flags &&
             HitPoint == other.HitPoint &&
             HitNormal == other.HitNormal &&
-            FeedbackId == other.FeedbackId;
+            FeedbackId == other.FeedbackId &&
+            Attribution.Equals(other.Attribution) &&
+            Geometry.Equals(other.Geometry) &&
+            Identity.Equals(other.Identity);
 
         public override bool Equals(object obj) => obj is CombatHitReceipt other && Equals(other);
         public override int GetHashCode() => (int)ReceiptSequence ^ (int)(Epoch * 397u);

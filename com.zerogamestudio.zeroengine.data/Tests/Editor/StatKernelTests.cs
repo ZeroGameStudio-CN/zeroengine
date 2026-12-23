@@ -246,6 +246,31 @@ namespace ZeroEngine.Data.Tests
         }
 
         [Test]
+        public void CurrentValueZeroMaximumTransition_HonorsInitializeZeroAndPreservesActiveZero()
+        {
+            Assert.That(StatCurrentValue.ResolveRatioForMaximumChange(0f, 0f, initializeZero: false), Is.EqualTo(1f));
+            Assert.That(StatCurrentValue.ResolveRatioForMaximumChange(0f, 0f, initializeZero: true), Is.EqualTo(0f));
+            Assert.That(StatCurrentValue.ResolveRatioForMaximumChange(0f, -5f, initializeZero: false), Is.EqualTo(1f));
+            Assert.That(StatCurrentValue.ResolveRatioForMaximumChange(0f, 100f, initializeZero: false), Is.EqualTo(0f));
+            Assert.That(StatCurrentValue.ResolveRatioForMaximumChange(50f, 100f, initializeZero: true), Is.EqualTo(0.5f));
+            Assert.That(float.IsNaN(StatCurrentValue.ResolveRatioForMaximumChange(0f, float.NaN, initializeZero: false)), Is.True);
+
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, 0f, 50f, initializeZero: false), Is.EqualTo(50f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, 0f, 0.3f, initializeZero: false), Is.EqualTo(0.3f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, 0f, 50f, initializeZero: true), Is.EqualTo(0f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, -10f, 25f, initializeZero: false), Is.EqualTo(25f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, 100f, 150f, initializeZero: false), Is.EqualTo(0f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(50f, 100f, 137f, initializeZero: false), Is.EqualTo(69f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(50f, 100f, 137f, initializeZero: true), Is.EqualTo(69f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(50f, 100f, 0f, initializeZero: false), Is.EqualTo(0f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, 0f, 0f, initializeZero: false), Is.EqualTo(0f));
+            Assert.That(StatCurrentValue.PreserveRatioCeiling(0f, 0f, -5f, initializeZero: false), Is.EqualTo(0f));
+            Assert.That(float.IsNaN(StatCurrentValue.PreserveRatioCeiling(0f, 0f, float.NaN, initializeZero: false)), Is.True);
+            Assert.That(float.IsNaN(StatCurrentValue.PreserveRatioCeiling(float.NaN, 100f, 50f, initializeZero: false)), Is.True);
+            Assert.That(float.IsNaN(StatCurrentValue.PreserveRatioCeiling(50f, float.NaN, 50f, initializeZero: false)), Is.True);
+        }
+
+        [Test]
         public void Versions_StableReadsDoNotAdvanceCalculationOrInputVersions()
         {
             var version = new StatCalculationVersion();

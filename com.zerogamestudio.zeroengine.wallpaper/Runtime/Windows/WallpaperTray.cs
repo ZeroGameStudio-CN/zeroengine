@@ -1,5 +1,6 @@
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
@@ -71,6 +72,7 @@ namespace ZeroEngine.Wallpaper
 
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+        private static readonly List<Action<IntPtr, uint, IntPtr, IntPtr>> _messageListeners = new();
         private static WndProcDelegate _wndProcDelegate;
         private static IntPtr _wndProcPtr;
         private static IntPtr _oldWndProc;
@@ -88,9 +90,37 @@ namespace ZeroEngine.Wallpaper
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         internal static void ResetStaticStateForDomainReloadDisabled()
         {
-            // Cleanly unhook any still-live tray hook before clearing static state; if unhooking fails,
-            // keep _hooked/_hwnd/_oldWndProc intact so WndProc can continue forwarding without losing the original proc.
+            _messageListeners.Clear();
             ResetTrayState();
+        }
+
+        /// <summary>
+        /// Shares the hardened IL2CPP-safe GWLP_WNDPROC hook with OS visibility monitors (WTS/PowerBroadcast/DisplayChange)
+        /// so tray and visibility monitoring never fight over the window's subclass chain.
+        /// </summary>
+        internal static bool AddWindowMessageListener(IntPtr hwnd, Action<IntPtr, uint, IntPtr, IntPtr> listener)
+        {
+            if (listener == null || hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                return false;
+
+            if (!HookWndProc(hwnd))
+                return false;
+
+            if (!_messageListeners.Contains(listener))
+                _messageListeners.Add(listener);
+            return true;
+        }
+
+        internal static void RemoveWindowMessageListener(Action<IntPtr, uint, IntPtr, IntPtr> listener)
+        {
+            if (listener != null)
+                _messageListeners.Remove(listener);
+
+            if (!_isShowing && _messageListeners.Count == 0)
+            {
+                if (UnhookWndProc())
+                    _hwnd = IntPtr.Zero;
+            }
         }
 
         public static bool Show(IntPtr unityWindow, string tooltip = "Wallpaper Mode")
@@ -172,8 +202,6 @@ namespace ZeroEngine.Wallpaper
 
             if (currentProc == _wndProcPtr)
             {
-                // Window is already hooked by our WndProc (e.g. after a previous unhook failure).
-                // Never overwrite _oldWndProc with _wndProcPtr, which would cause infinite recursion.
                 if (_oldWndProc != IntPtr.Zero && _oldWndProc != _wndProcPtr)
                 {
                     _hwnd = hwnd;
@@ -212,18 +240,11 @@ namespace ZeroEngine.Wallpaper
 
             IntPtr currentProc = GetWindowLongPtr(_hwnd, GWLP_WNDPROC);
             if (currentProc != _wndProcPtr)
-            {
-                // Another subclass sits above us in the WndProc chain. Keep _oldWndProc and _hooked
-                // intact so forwarded messages from that subclass continue reaching the original WndProc.
                 return false;
-            }
 
             IntPtr replaced = SetWindowLongPtr(_hwnd, GWLP_WNDPROC, _oldWndProc);
             if (replaced == IntPtr.Zero)
-            {
-                // Restore failed; preserve _oldWndProc/_hwnd/_hooked so forwarding stays valid.
                 return false;
-            }
 
             _hooked = false;
             _oldWndProc = IntPtr.Zero;
@@ -234,8 +255,6 @@ namespace ZeroEngine.Wallpaper
         {
             if (_isShowing)
                 Shell_NotifyIcon(NIM_DELETE, ref _notifyData);
-
-            bool unhooked = UnhookWndProc();
 
             if (_customIcon != IntPtr.Zero)
             {
@@ -248,8 +267,14 @@ namespace ZeroEngine.Wallpaper
             OnDoubleClick = null;
             _notifyData = default;
             _isShowing = false;
-            if (unhooked)
-                _hwnd = IntPtr.Zero;
+
+            // Only unhook WndProc if no visibility listeners still need the shared window hook.
+            if (_messageListeners.Count == 0)
+            {
+                bool unhooked = UnhookWndProc();
+                if (unhooked)
+                    _hwnd = IntPtr.Zero;
+            }
         }
 
         [AOT.MonoPInvokeCallback(typeof(WndProcDelegate))]
@@ -258,6 +283,21 @@ namespace ZeroEngine.Wallpaper
             // Outermost guard: managed exceptions must never unwind across native Win32 WndProc frames.
             try
             {
+                if (_messageListeners.Count > 0)
+                {
+                    for (int i = 0; i < _messageListeners.Count; i++)
+                    {
+                        try
+                        {
+                            _messageListeners[i]?.Invoke(hWnd, msg, wParam, lParam);
+                        }
+                        catch
+                        {
+                            // Keep native message chain safe from managed listener faults.
+                        }
+                    }
+                }
+
                 if (msg == WM_TRAYICON)
                 {
                     try

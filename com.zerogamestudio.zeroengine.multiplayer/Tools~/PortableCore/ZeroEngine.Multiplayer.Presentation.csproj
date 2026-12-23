@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Presentation</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Presentation/MultiplayerLobbyViewModel.cs" />
+    <Compile Include="../../Runtime/Presentation/MultiplayerLocalizationKeys.cs" />
+    <Compile Include="../../Runtime/Presentation/MultiplayerRunHudViewModel.cs" />
+    <Compile Include="../../Runtime/Presentation/MultiplayerSeatBadgeModel.cs" />
+    <Compile Include="../../Runtime/Presentation/MultiplayerViewState.cs" />
+    <Compile Include="../../Runtime/Presentation/World/WorldPresentationContracts.cs" />
+    <Compile Include="../../Runtime/Presentation/World/WorldPresentationDiagnostics.cs" />
+    <Compile Include="../../Runtime/Presentation/World/WorldPresentationPredictionTracker.cs" />
+    <Compile Include="../../Runtime/Presentation/World/WorldPresentationReplicator.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+  </ItemGroup>
+</Project>

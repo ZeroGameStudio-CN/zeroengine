@@ -21,6 +21,7 @@ namespace ZeroEngine.Combat
         public string InitialAnchorId;
         public string HomeAnchorId;
         public int DirectionSign = 1;
+        public PartAttackSourcePolicy AttackSourcePolicy = PartAttackSourcePolicy.Unspecified;
         public List<PartAnchorBindingConfig> RoleAnchors = new();
 
         public PartSlotSpec ToSpec()
@@ -38,7 +39,8 @@ namespace ZeroEngine.Combat
                 InitialAnchorId,
                 HomeAnchorId,
                 DirectionSign,
-                bindings);
+                bindings,
+                AttackSourcePolicy);
         }
     }
 

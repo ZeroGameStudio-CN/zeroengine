@@ -107,6 +107,44 @@ class PackageAuditTests(unittest.TestCase):
         self.package("tests", references=["UnityEditor.TestRunner"], defineConstraints=["UNITY_INCLUDE_TESTS"])
         self.assertEqual(["dependency.test-framework"], self.codes())
 
+    def test_portable_csproj_contract_rejects_direct_runtime_tests_and_core_drift(self):
+        folder = self.package("portable", noEngineReferences=True)
+        (folder / "Runtime" / "Core.cs").write_text("public class Core {}", encoding="utf-8")
+        (folder / "Tests").mkdir()
+        (folder / "Tests" / "CoreTests.cs").write_text("public class CoreTests {}", encoding="utf-8")
+        core_dir = folder / "Tools~" / "PortableCore"
+        test_dir = folder / "Tools~" / "PortableTests"
+        core_dir.mkdir(parents=True)
+        test_dir.mkdir(parents=True)
+        core_proj = core_dir / "ZeroEngine.portable.csproj"
+        test_proj = test_dir / "ZeroEngine.portable.Tests.csproj"
+        core_proj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.1</TargetFramework>'
+            '<AssemblyName>ZeroEngine.portable</AssemblyName><LangVersion>9.0</LangVersion></PropertyGroup>'
+            '<ItemGroup><Compile Include="../../Runtime/Core.cs" /></ItemGroup></Project>',
+            encoding="utf-8",
+        )
+        test_proj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'
+            '<ItemGroup><ProjectReference Include="../PortableCore/ZeroEngine.portable.csproj" /></ItemGroup>'
+            '<ItemGroup><Compile Include="../../Tests/CoreTests.cs" /></ItemGroup></Project>',
+            encoding="utf-8",
+        )
+        self.assertEqual([], self.codes())
+
+        # Corrupt test to compile Runtime directly without ProjectReference + corrupt Core LangVersion & missing .cs
+        (folder / "Runtime" / "Extra.cs").write_text("public class Extra {}", encoding="utf-8")
+        core_proj.write_text(core_proj.read_text(encoding="utf-8").replace("9.0", "12.0"), encoding="utf-8")
+        test_proj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'
+            '<ItemGroup><Compile Include="../../Runtime/Core.cs" /></ItemGroup></Project>',
+            encoding="utf-8",
+        )
+        codes = set(self.codes())
+        self.assertIn("portable.test-direct-runtime", codes)
+        self.assertIn("portable.core-langversion", codes)
+        self.assertIn("portable.core-asmdef-drift", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

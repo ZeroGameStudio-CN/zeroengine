@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Recovery</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Recovery/ActivePlayerWaitSet.cs" />
+    <Compile Include="../../Runtime/Recovery/IdempotentReceiptLedger.cs" />
+    <Compile Include="../../Runtime/Recovery/RateLimitedSnapshotPump.cs" />
+    <Compile Include="../../Runtime/Recovery/ReconnectTicketCodec.cs" />
+    <Compile Include="../../Runtime/Recovery/RecoveryIncrementalQueue.cs" />
+    <Compile Include="../../Runtime/Recovery/RecoveryPersistencePorts.cs" />
+    <Compile Include="../../Runtime/Recovery/RecoverySignal.cs" />
+    <Compile Include="../../Runtime/Recovery/RecoverySnapshot.cs" />
+    <Compile Include="../../Runtime/Recovery/SessionPauseGate.cs" />
+    <Compile Include="../../Runtime/Recovery/SnapshotTransferTracker.cs" />
+    <Compile Include="../../Runtime/Recovery/TwoPhaseTransitionGate.cs" />
+    <Compile Include="../../Runtime/Recovery/UnanimousChoiceGate.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Protocol.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+  </ItemGroup>
+</Project>

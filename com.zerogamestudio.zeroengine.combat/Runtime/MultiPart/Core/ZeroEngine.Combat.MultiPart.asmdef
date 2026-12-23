@@ -1,7 +1,9 @@
 {
   "name": "ZeroEngine.Combat.MultiPart",
   "rootNamespace": "ZeroEngine.Combat.MultiPart",
-  "references": [],
+  "references": [
+    "ZeroEngine.Combat.Core"
+  ],
   "includePlatforms": [],
   "excludePlatforms": [],
   "allowUnsafeCode": false,

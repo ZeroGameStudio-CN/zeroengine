@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.Persistence.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZeroEngine.Persistence.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Editor/Core/AtomicFileOpsAndHandleBoundTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/AtomicSlotJournalFileTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/AtomicSnapshotFileTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/AtomicVerifiedFileStoreTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/BinarySlotCodecTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/JsonEnvelopeSlotCodecTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/ReceiptRecoveryProcessorTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/SnapshotBatchStoreAndCommitHandleTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

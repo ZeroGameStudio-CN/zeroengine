@@ -41,6 +41,10 @@ namespace ZeroEngine.Actor
         private const float SleepAngularThreshold = 1e-3f;
         private const float MinPositiveScale = 1e-6f;
         private const float DriveCorrectionEpsilon = 1e-4f;
+        private const float PlatformCarryVerticalTolerance = 0.05f;
+        private const float PassiveRiseCarryFactor = 1.15f;
+        private const float PassiveRiseCarryMaxExtraMargin = 0.20f;
+        private const float PassiveRiseCarryRampSlope = 0.5f;
 
         private readonly PhysicsSpaceMode spaceMode;
         private ActorVector3 workspaceVelocity;
@@ -68,6 +72,17 @@ namespace ZeroEngine.Actor
         private ActorVector3 platformVelocity;
         private ActorVector3 bodyAppliedPlatformVelocity;
         private bool platformCarryDetachedByVerticalMotion;
+        private bool activitySuspendedCarryDetached;
+        private float pendingStrippedCarryY;
+        private float pendingStrippedBodyY;
+        private float pendingStrippedPeakWorldY;
+        private bool pendingStrippedRejectedThisStep;
+        private int pendingStrippedObserveBudget;
+        private float pendingUnreconciledPreScaleWorldY;
+        private float pendingUnreconciledPreScaleFactor;
+        private float pendingUnreconciledPostScaleBodyY;
+        private int pendingUnreconciledObserveBudget;
+        private bool platformVelocityUpdatedSinceObserve;
 
         public ActorMotionState(PhysicsSpaceMode spaceMode = PhysicsSpaceMode.Planar2D)
         {
@@ -158,18 +173,115 @@ namespace ZeroEngine.Actor
         public void SetPlatformVelocity(ActorVector3 velocity, float timeScale)
         {
             float scale = SanitizeScale(timeScale);
+            ReconcilePlatformVelocity(velocity, scale, syncWorkspace: true);
+            platformVelocityUpdatedSinceObserve = true;
+        }
+
+        private void ReconcilePlatformVelocity(ActorVector3 velocity, float scale, bool syncWorkspace)
+        {
             if (scale <= 0f || activityOwner != null || velocityOverrideOwner != null ||
-                platformCarryDetachedByVerticalMotion || workspaceVelocity.Y > 0.05f)
+                platformCarryDetachedByVerticalMotion)
             {
+                ClearPendingUnreconciledScaleUp();
                 platformVelocity = ActorVector3.Zero;
                 return;
             }
-            platformVelocity = SanitizeVector(velocity);
+
+            ActorVector3 sanitized = SanitizeVector(velocity);
+            float effectiveWorkspaceY = Math.Max(workspaceVelocity.Y, currentVelocity.Y / scale);
+            float appliedUpwardY = Math.Max(0f, bodyAppliedPlatformVelocity.Y);
+            float priorCarryY = appliedUpwardY + pendingStrippedCarryY;
+
+            // Reverse-order first-contact passive push scaled up mid-step before late platform sync:
+            // evaluate the pre-scale upward speed against this step's rising platform envelope so
+            // passive pushes are separated consistently with normal order while real launches stay detached.
+            if (pendingUnreconciledPreScaleFactor > 0f && sanitized.Y > 0f && priorCarryY <= 0f &&
+                Math.Abs(currentVelocity.Y - pendingUnreconciledPostScaleBodyY) <= 1e-3f)
+            {
+                float preExtraMargin = Math.Min(PassiveRiseCarryMaxExtraMargin, sanitized.Y * PassiveRiseCarryRampSlope);
+                float preMaxPassiveWorldY = sanitized.Y * PassiveRiseCarryFactor + PlatformCarryVerticalTolerance + preExtraMargin;
+                float preScaleWorldY = pendingUnreconciledPreScaleWorldY;
+                float scaleFactor = pendingUnreconciledPreScaleFactor;
+                ClearPendingUnreconciledScaleUp();
+                if (preScaleWorldY > preMaxPassiveWorldY)
+                {
+                    platformVelocity = ActorVector3.Zero;
+                    return;
+                }
+                float residualAfterScaleY = Math.Max(0f, preScaleWorldY - sanitized.Y) * scaleFactor;
+                currentVelocity.Y = residualAfterScaleY;
+                if (syncWorkspace)
+                    workspaceVelocity.Y = residualAfterScaleY / scale;
+                platformVelocity = sanitized;
+                return;
+            }
+            if (sanitized.Y > 0f)
+                ClearPendingUnreconciledScaleUp();
+
+            float liveWorldY = currentVelocity.Y + priorCarryY;
+            float estimatedWorldY = Math.Max(liveWorldY, pendingStrippedPeakWorldY);
+
+            if (effectiveWorkspaceY > PlatformCarryVerticalTolerance)
+            {
+                if (sanitized.Y <= 0f)
+                {
+                    platformVelocity = ActorVector3.Zero;
+                    return;
+                }
+
+                // Compare estimated world upward speed against the peak of prior applied carry and new
+                // platform carry so decelerating or rising-contact pushes stay attached while external
+                // launches beyond the envelope detach without latching permanent active-jump state.
+                float referenceCarryY = Math.Max(sanitized.Y, priorCarryY);
+                float extraMargin = Math.Min(PassiveRiseCarryMaxExtraMargin, referenceCarryY * PassiveRiseCarryRampSlope);
+                float maxPassiveWorldY = referenceCarryY * PassiveRiseCarryFactor + PlatformCarryVerticalTolerance + extraMargin;
+                if (estimatedWorldY > maxPassiveWorldY)
+                {
+                    if (pendingStrippedCarryY > 0f)
+                        pendingStrippedRejectedThisStep = true;
+                    platformVelocity = ActorVector3.Zero;
+                    return;
+                }
+            }
+
+            // Re-baseline any leaked passive upward speed (including sub-tolerance pushes and standalone
+            // SetPlatformVelocity -> SyncFromBody/StepPhysics/Commit/TimeScale/ApplyImpulse paths) so body
+            // velocity writes never double-add platform upward velocity.
+            if (sanitized.Y > 0f && currentVelocity.Y > 0f)
+            {
+                float residualUpwardY = Math.Max(0f, liveWorldY - sanitized.Y);
+                if (residualUpwardY < currentVelocity.Y)
+                {
+                    currentVelocity.Y = residualUpwardY;
+                    if (syncWorkspace)
+                        workspaceVelocity.Y = residualUpwardY / scale;
+                }
+            }
+
+            platformVelocity = sanitized;
+        }
+
+        private void ClearPendingStrippedCarry()
+        {
+            pendingStrippedCarryY = 0f;
+            pendingStrippedBodyY = 0f;
+            pendingStrippedPeakWorldY = 0f;
+            pendingStrippedRejectedThisStep = false;
+            pendingStrippedObserveBudget = 0;
+        }
+
+        private void ClearPendingUnreconciledScaleUp()
+        {
+            pendingUnreconciledPreScaleWorldY = 0f;
+            pendingUnreconciledPreScaleFactor = 0f;
+            pendingUnreconciledPostScaleBodyY = 0f;
+            pendingUnreconciledObserveBudget = 0;
         }
 
         public void ClearPlatformVelocity()
         {
             platformVelocity = ActorVector3.Zero;
+            platformVelocityUpdatedSinceObserve = true;
         }
 
         /// <summary>
@@ -194,7 +306,11 @@ namespace ZeroEngine.Actor
                 SyncWorkspaceFromCurrentVelocity(scale);
             platformVelocity = ActorVector3.Zero;
             bodyAppliedPlatformVelocity = ActorVector3.Zero;
-            platformCarryDetachedByVerticalMotion = false;
+            platformCarryDetachedByVerticalMotion &=
+                stripped.Y > DriveCorrectionEpsilon || workspaceVelocity.Y > DriveCorrectionEpsilon;
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
+            platformVelocityUpdatedSinceObserve = true;
             relativeVelocity = stripped;
             return prevApplied.SqrMagnitude > 0f &&
                    (Math.Abs(stripped.X - observed.X) > DriveCorrectionEpsilon ||
@@ -217,6 +333,27 @@ namespace ZeroEngine.Actor
                 currentVelocity.X = LimitDrive(currentVelocity.X, expectedSelf.X);
             if (syncWorkspace)
                 SyncWorkspaceFromCurrentVelocity(scale);
+            if (pendingStrippedCarryY > 0f)
+            {
+                if (syncWorkspace) pendingStrippedObserveBudget--;
+                if (pendingStrippedRejectedThisStep || pendingStrippedObserveBudget <= 0 ||
+                    appliedCarry.Y > 0f || currentVelocity.Y <= DriveCorrectionEpsilon ||
+                    Math.Abs(observed.Y - pendingStrippedBodyY) > 1e-3f)
+                {
+                    ClearPendingStrippedCarry();
+                }
+            }
+            if (pendingUnreconciledPreScaleFactor > 0f)
+            {
+                if (syncWorkspace) pendingUnreconciledObserveBudget--;
+                if (pendingUnreconciledObserveBudget <= 0 || appliedCarry.Y > 0f ||
+                    currentVelocity.Y <= DriveCorrectionEpsilon ||
+                    Math.Abs(observed.Y - pendingUnreconciledPostScaleBodyY) > 1e-3f)
+                {
+                    ClearPendingUnreconciledScaleUp();
+                }
+            }
+            platformVelocityUpdatedSinceObserve = false;
             if (currentVelocity.Y <= DriveCorrectionEpsilon && workspaceVelocity.Y <= DriveCorrectionEpsilon)
                 platformCarryDetachedByVerticalMotion = false;
         }
@@ -239,7 +376,13 @@ namespace ZeroEngine.Actor
         public bool ShouldWriteBodyVelocity(ActorVector3 observedBodyVelocity, float timeScale, out ActorVector3 targetBodyVelocity)
         {
             ActorVector3 observed = SanitizeVector(observedBodyVelocity);
-            ActorVector3 carry = EffectivePlatformVelocity(timeScale);
+            float scale = SanitizeScale(timeScale);
+            if (platformVelocity.SqrMagnitude > 0f && !platformVelocityUpdatedSinceObserve)
+            {
+                ReconcilePlatformVelocity(platformVelocity, scale, syncWorkspace: scale > 0f);
+                platformVelocityUpdatedSinceObserve = true;
+            }
+            ActorVector3 carry = EffectivePlatformVelocity(scale);
             ActorVector3 prevApplied = bodyAppliedPlatformVelocity;
             targetBodyVelocity = observed;
 
@@ -277,9 +420,34 @@ namespace ZeroEngine.Actor
                 }
             }
 
-            // Record the carry that the rigidbody now holds (whether newly written or already matched).
-            bodyAppliedPlatformVelocity = carry;
+            UpdateAppliedPlatformCarry(carry, targetBodyVelocity.Y, currentVelocity.Y);
             return writeX || writeY || writeZ;
+        }
+
+        private void UpdateAppliedPlatformCarry(ActorVector3 nextCarry, float writtenBodyY, float preScaleSelfY)
+        {
+            float prevAppliedUpY = Math.Max(0f, bodyAppliedPlatformVelocity.Y);
+            float nextAppliedUpY = Math.Max(0f, nextCarry.Y);
+            if (prevAppliedUpY > nextAppliedUpY && currentVelocity.Y > DriveCorrectionEpsilon)
+            {
+                float deltaStripped = prevAppliedUpY - nextAppliedUpY;
+                float observedPeakY = Math.Max(0f, preScaleSelfY) + prevAppliedUpY + pendingStrippedCarryY;
+                pendingStrippedCarryY += deltaStripped;
+                pendingStrippedBodyY = writtenBodyY;
+                if (observedPeakY > pendingStrippedPeakWorldY)
+                    pendingStrippedPeakWorldY = observedPeakY;
+                pendingStrippedRejectedThisStep = false;
+                pendingStrippedObserveBudget = 2;
+            }
+            else if (nextAppliedUpY > 0f || currentVelocity.Y <= DriveCorrectionEpsilon)
+            {
+                ClearPendingStrippedCarry();
+            }
+            else if (pendingStrippedCarryY > 0f)
+            {
+                pendingStrippedBodyY = writtenBodyY;
+            }
+            bodyAppliedPlatformVelocity = nextCarry;
         }
 
         // Subtract carry without creating phantom recoil when a wall blocks platform carry,
@@ -339,10 +507,16 @@ namespace ZeroEngine.Actor
             else
             {
                 workspaceVelocity = SanitizeVector(desiredWorkspaceVelocity);
+                ClearPendingStrippedCarry();
+                ClearPendingUnreconciledScaleUp();
                 if (workspaceVelocity.Y > DriveCorrectionEpsilon)
                 {
                     platformVelocity = ActorVector3.Zero;
                     platformCarryDetachedByVerticalMotion = true;
+                }
+                else
+                {
+                    platformCarryDetachedByVerticalMotion = false;
                 }
                 if (respectOverride && horizontalVelocityOverrideOwner != null)
                     ApplyHorizontalOverrideToWorkspace();
@@ -380,10 +554,16 @@ namespace ZeroEngine.Actor
 
             SyncWorkspaceFromCurrentVelocity(timeScale);
             workspaceVelocity.Y = ActorVector3.IsFiniteScalar(desiredY) ? desiredY : 0f;
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
             if (workspaceVelocity.Y > DriveCorrectionEpsilon)
             {
                 platformVelocity = ActorVector3.Zero;
                 platformCarryDetachedByVerticalMotion = true;
+            }
+            else
+            {
+                platformCarryDetachedByVerticalMotion = false;
             }
             return CommitScaledVelocity(timeScale);
         }
@@ -396,14 +576,28 @@ namespace ZeroEngine.Actor
                 return CommitScaledVelocity(timeScale);
             }
 
+            float scale = SanitizeScale(timeScale);
+            if (scale > 0f && platformVelocity.SqrMagnitude > 0f && !platformVelocityUpdatedSinceObserve)
+            {
+                ReconcilePlatformVelocity(platformVelocity, scale, syncWorkspace: true);
+                platformVelocityUpdatedSinceObserve = true;
+            }
+
             SyncWorkspaceFromCurrentVelocity(timeScale);
             ActorVector3 sanitized = SanitizeVector(impulse);
+            if (Math.Abs(sanitized.Y) > DriveCorrectionEpsilon)
+            {
+                ClearPendingStrippedCarry();
+                ClearPendingUnreconciledScaleUp();
+            }
             if (sanitized.Y > DriveCorrectionEpsilon)
             {
                 platformVelocity = ActorVector3.Zero;
                 platformCarryDetachedByVerticalMotion = true;
             }
             workspaceVelocity += sanitized;
+            if (workspaceVelocity.Y <= DriveCorrectionEpsilon)
+                platformCarryDetachedByVerticalMotion = false;
             if (horizontalVelocityOverrideOwner != null)
                 ApplyHorizontalOverrideToWorkspace();
             return CommitScaledVelocity(timeScale);
@@ -418,17 +612,26 @@ namespace ZeroEngine.Actor
             {
                 lastPositiveTimeScale = scale;
                 workspaceChangedWhileFrozen = false;
+                if (platformVelocity.SqrMagnitude > 0f && !platformVelocityUpdatedSinceObserve)
+                {
+                    ReconcilePlatformVelocity(platformVelocity, scale, syncWorkspace: true);
+                    platformVelocityUpdatedSinceObserve = true;
+                }
             }
             else
             {
                 workspaceChangedWhileFrozen = true;
                 platformVelocity = ActorVector3.Zero;
                 bodyAppliedPlatformVelocity = ActorVector3.Zero;
-                platformCarryDetachedByVerticalMotion = false;
+                platformCarryDetachedByVerticalMotion &= workspaceVelocity.Y > DriveCorrectionEpsilon;
+                ClearPendingStrippedCarry();
+                ClearPendingUnreconciledScaleUp();
             }
             ActorVector3 activeCarry = EffectivePlatformVelocity(scale);
-            bodyAppliedPlatformVelocity = activeCarry;
-            return currentVelocity + activeCarry;
+            ActorVector3 result = currentVelocity + activeCarry;
+            UpdateAppliedPlatformCarry(activeCarry, result.Y, currentVelocity.Y);
+            platformVelocityUpdatedSinceObserve = true;
+            return result;
         }
 
         public bool TrySetVelocityOverride(object owner, ActorVector3 velocity, float timeScale, out ActorVector3 scaledVelocity)
@@ -440,6 +643,8 @@ namespace ZeroEngine.Actor
             velocityOverrideOwner = owner;
             velocityOverride = SanitizeVector(velocity);
             workspaceVelocity = velocityOverride;
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
             scaledVelocity = CommitScaledVelocity(timeScale);
             return true;
         }
@@ -589,11 +794,29 @@ namespace ZeroEngine.Actor
                         spaceMode == PhysicsSpaceMode.Planar2D ? 0f : SubtractCarryAxis(observed.Z, prevAppliedCarry.Z, expectedSelf.Z));
                     if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
                         observedSelf.X = LimitDrive(observedSelf.X, expectedSelf.X);
+                    currentVelocity = observedSelf;
                     workspaceVelocity = observedSelf / lastTimeScale;
+                    bool hadNoPlatformBeforeScale = prevAppliedCarry.SqrMagnitude <= 0f && platformVelocity.SqrMagnitude <= 0f;
+                    if (platformVelocity.SqrMagnitude > 0f)
+                        ReconcilePlatformVelocity(platformVelocity, lastTimeScale, syncWorkspace: true);
+                    float preScaleSelfY = currentVelocity.Y;
                     currentVelocity = workspaceVelocity * speed;
                     ActorVector3 nextCarry = EffectivePlatformVelocity(speed);
-                    bodyAppliedPlatformVelocity = nextCarry;
                     updatedVelocity = currentVelocity + nextCarry;
+                    UpdateAppliedPlatformCarry(nextCarry, updatedVelocity.Y, preScaleSelfY);
+                    if (hadNoPlatformBeforeScale && speed > lastTimeScale && !platformCarryDetachedByVerticalMotion &&
+                        nextCarry.SqrMagnitude <= 0f && pendingStrippedCarryY <= 0f &&
+                        preScaleSelfY > PlatformCarryVerticalTolerance)
+                    {
+                        pendingUnreconciledPreScaleWorldY = preScaleSelfY;
+                        pendingUnreconciledPreScaleFactor = speed / lastTimeScale;
+                        pendingUnreconciledPostScaleBodyY = updatedVelocity.Y;
+                        pendingUnreconciledObserveBudget = 2;
+                    }
+                    else
+                    {
+                        ClearPendingUnreconciledScaleUp();
+                    }
                 }
                 else
                 {
@@ -609,8 +832,13 @@ namespace ZeroEngine.Actor
                     }
                     currentVelocity = updatedVelocity;
                     bodyAppliedPlatformVelocity = ActorVector3.Zero;
+                    platformCarryDetachedByVerticalMotion &=
+                        workspaceVelocity.Y > DriveCorrectionEpsilon || currentVelocity.Y > DriveCorrectionEpsilon;
+                    ClearPendingStrippedCarry();
+                    ClearPendingUnreconciledScaleUp();
                 }
 
+                platformVelocityUpdatedSinceObserve = true;
                 lastPositiveTimeScale = speed;
                 workspaceChangedWhileFrozen = false;
                 velocityUpdated = true;
@@ -635,7 +863,10 @@ namespace ZeroEngine.Actor
                 }
                 platformVelocity = ActorVector3.Zero;
                 bodyAppliedPlatformVelocity = ActorVector3.Zero;
-                platformCarryDetachedByVerticalMotion = false;
+                platformCarryDetachedByVerticalMotion &= workspaceVelocity.Y > DriveCorrectionEpsilon;
+                ClearPendingStrippedCarry();
+                ClearPendingUnreconciledScaleUp();
+                platformVelocityUpdatedSinceObserve = true;
             }
 
             updatedGravity = ComputeScaledGravity(fallbackBodyGravity, speed);
@@ -677,10 +908,14 @@ namespace ZeroEngine.Actor
             if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
                 activityVelocity.X = LimitDrive(activityVelocity.X, workspaceVelocity.X);
             activityOwner = owner;
+            activitySuspendedCarryDetached = platformCarryDetachedByVerticalMotion;
             currentVelocity = ActorVector3.Zero;
             platformVelocity = ActorVector3.Zero;
             bodyAppliedPlatformVelocity = ActorVector3.Zero;
             platformCarryDetachedByVerticalMotion = false;
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
+            platformVelocityUpdatedSinceObserve = true;
             return true;
         }
 
@@ -719,12 +954,15 @@ namespace ZeroEngine.Actor
             ActorVector3 observed = SanitizeVector(observedBodyVelocity);
 
             // External physics impulses arriving while asleep supersede saved motion intent.
-            workspaceVelocity = observed.SqrMagnitude >= SleepSpeedSqThreshold
+            bool wokeByExternalImpulse = observed.SqrMagnitude >= SleepSpeedSqThreshold;
+            workspaceVelocity = wokeByExternalImpulse
                 ? observed / divisor
                 : activityVelocity;
             if (MotorDrivenX && spaceMode == PhysicsSpaceMode.Planar2D)
                 workspaceVelocity.X = LimitDrive(workspaceVelocity.X, activityVelocity.X);
             activityVelocity = ActorVector3.Zero;
+            bool savedCarryDetached = activitySuspendedCarryDetached;
+            activitySuspendedCarryDetached = false;
 
             if (ActorVector3.IsFiniteScalar(observedBodyGravityScale) && observedBodyGravityScale != 0f)
             {
@@ -734,7 +972,11 @@ namespace ZeroEngine.Actor
                 hasGravityWorkspace = true;
             }
 
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
             restoredVelocity = CommitScaledVelocity(scale);
+            platformCarryDetachedByVerticalMotion = !wokeByExternalImpulse && savedCarryDetached &&
+                (workspaceVelocity.Y > DriveCorrectionEpsilon || currentVelocity.Y > DriveCorrectionEpsilon);
             restoredGravity = ComputeScaledGravity(gravityWorkspace, scale);
             return true;
         }
@@ -746,6 +988,10 @@ namespace ZeroEngine.Actor
             platformVelocity = ActorVector3.Zero;
             bodyAppliedPlatformVelocity = ActorVector3.Zero;
             platformCarryDetachedByVerticalMotion = false;
+            activitySuspendedCarryDetached = false;
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
+            platformVelocityUpdatedSinceObserve = true;
             gravityWorkspace = 0f;
             hasGravityWorkspace = true;
             gravityRestoreOwner = null;
@@ -754,6 +1000,7 @@ namespace ZeroEngine.Actor
 
         public ActorMotionSnapshot CaptureSnapshot(uint tick, uint epoch, ActorVector3 position, bool isGrounded, bool isStatic, float fallbackBodyGravity, float timeScale)
         {
+            float scale = SanitizeScale(timeScale);
             ActorMotionFlags flags = ActorMotionFlags.None;
             if (isGrounded) flags |= ActorMotionFlags.Grounded;
             if (gravityRestoreOwner != null) flags |= ActorMotionFlags.OwnsGravity;
@@ -762,6 +1009,8 @@ namespace ZeroEngine.Actor
             if (isStatic) flags |= ActorMotionFlags.StaticBody;
             if (velocityOverrideOwner != null) flags |= ActorMotionFlags.VelocityOverridden;
             if (horizontalVelocityOverrideOwner != null) flags |= ActorMotionFlags.HorizontalVelocityOverridden;
+            if (platformCarryDetachedByVerticalMotion || (activityOwner != null && activitySuspendedCarryDetached))
+                flags |= ActorMotionFlags.PlatformCarryDetached;
 
             return new ActorMotionSnapshot
             {
@@ -769,10 +1018,10 @@ namespace ZeroEngine.Actor
                 Epoch = epoch,
                 SpaceMode = spaceMode,
                 Position = SanitizeVector(position),
-                Velocity = currentVelocity,
+                Velocity = scale > 0f ? currentVelocity : workspaceVelocity,
                 FacingForward = facingForward,
                 UnscaledGravityScale = GetUnscaledGravityScale(fallbackBodyGravity),
-                LocalTimeScale = SanitizeScale(timeScale),
+                LocalTimeScale = scale,
                 Flags = flags
             };
         }
@@ -792,7 +1041,21 @@ namespace ZeroEngine.Actor
             workspaceVelocity = scale > 0f ? currentVelocity / scale : currentVelocity;
             platformVelocity = ActorVector3.Zero;
             bodyAppliedPlatformVelocity = ActorVector3.Zero;
-            platformCarryDetachedByVerticalMotion = false;
+            if (activityOwner != null)
+            {
+                platformCarryDetachedByVerticalMotion = false;
+                activitySuspendedCarryDetached = snapshot.IsPlatformCarryDetached &&
+                    activityVelocity.Y > DriveCorrectionEpsilon;
+            }
+            else
+            {
+                platformCarryDetachedByVerticalMotion = snapshot.IsPlatformCarryDetached &&
+                    (workspaceVelocity.Y > DriveCorrectionEpsilon || currentVelocity.Y > DriveCorrectionEpsilon);
+                activitySuspendedCarryDetached = false;
+            }
+            ClearPendingStrippedCarry();
+            ClearPendingUnreconciledScaleUp();
+            platformVelocityUpdatedSinceObserve = true;
             workspaceChangedWhileFrozen = false;
 
             if (snapshot.FacingForward.SqrMagnitude > 1e-12f)

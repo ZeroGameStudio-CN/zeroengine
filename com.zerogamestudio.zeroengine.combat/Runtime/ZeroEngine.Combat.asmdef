@@ -5,7 +5,8 @@
         "ZeroEngine.Core",
         "ZeroEngine.Data",
         "ZeroEngine.Combat.Core",
-        "ZeroEngine.Combat.MultiPart"
+        "ZeroEngine.Combat.MultiPart",
+        "ZeroEngine.Combat.Projectiles"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

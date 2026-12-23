@@ -98,3 +98,7 @@ handler.RemoveStacks(1);
 
 - `ZeroEngine.BuffSystem.Core` 新增 `BuffDurationPolicy`（`Default` / `Extend` / `Max` / `Replace`）、`BuffGrantDurationSpec` 与 `BuffClock.ResolveDuration` / `TryResolveDuration`：宿主先对本次传入时长执行单次修饰器结算，再与已有单倒计时 Buff 的剩余时长合并（绝不二次放大已结算剩余时间），`Default=0` 保持旧序列化与原有宿主刷新语义完全兼容。
 - `BuffHandler` 新增 `EffectiveDuration`、`HasFiniteDuration`、`TotalDuration`、`Generation`、`DurationRevision` 与 `ApplyDurationPolicy`（覆写永久 Buff 的持续时间后同样正常推进过期）；`BuffReceiver` 新增 `AddBuff(BuffData, int, BuffGrantDurationSpec)` 重载，在触发 `OnBuffApplied`/`OnBuffChanged` 前原子完成到期结算并在异常前校验溢出与非法策略。
+
+## 零上限到正上限的当前值比例过渡（2.9.0）
+
+- `ZeroEngine.StatSystem.Core.StatCurrentValue` 新增 `ResolveRatioForMaximumChange(previousCurrent, previousMaximum, initializeZero)` 与四参数 `PreserveRatioCeiling(previousCurrent, previousMaximum, newMaximum, initializeZero)` 重载：当属性原上限 `<= 0` 且经修饰器变为正上限时，按 `initializeZero` 决定初始化为 `0`（如护盾）或满值 `newMaximum`（如韧性/生命），同时保留已有正上限归零态（如破韧/濒死 `0/100 -> 0/150`）与非有限数诊断契约；原两参数 `PreserveRatioCeiling` 与 `AdjustLegacyMaximum` 完全向后兼容。

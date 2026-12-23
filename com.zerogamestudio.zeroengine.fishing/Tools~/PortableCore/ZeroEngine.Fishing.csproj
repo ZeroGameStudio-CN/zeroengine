@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Fishing</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/BaitEncounter.cs" />
+    <Compile Include="../../Runtime/FishFight.cs" />
+    <Compile Include="../../Runtime/FishMath.cs" />
+    <Compile Include="../../Runtime/FishMotion.cs" />
+    <Compile Include="../../Runtime/FishPerception.cs" />
+    <Compile Include="../../Runtime/FishSwimSettings.cs" />
+    <Compile Include="../../Runtime/SchoolSteering.cs" />
+  </ItemGroup>
+</Project>

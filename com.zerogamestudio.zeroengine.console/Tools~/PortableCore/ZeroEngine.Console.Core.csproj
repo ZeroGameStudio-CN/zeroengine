@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Console.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Core/ConsoleArithmetic.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleCollections.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleCommandHint.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleCommonCommands.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleCompletion.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleContracts.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleInteraction.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleLexer.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleMacros.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleMethodBinding.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleNamedValues.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleOverloads.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleRegistry.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleSession.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleValueFormatter.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleValues.cs" />
+  </ItemGroup>
+</Project>
