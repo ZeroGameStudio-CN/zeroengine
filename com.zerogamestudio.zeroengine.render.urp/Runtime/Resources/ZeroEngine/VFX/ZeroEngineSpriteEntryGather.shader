@@ -55,9 +55,9 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [HideInInspector][PerRendererData] _GatherPixelUnit ("Pixel Local Size", Float) = 0
         [HideInInspector][PerRendererData] _EntryGridState ("Entry Grid State", Vector) = (0,0,0,0)
         [HideInInspector][PerRendererData] _EntryGridBounds ("Entry Grid Bounds", Vector) = (0,0,0,0)
-        [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.38,0.76,0.11,0.07)
+        [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.16,0.68,0.14,0.12)
         [Toggle] _GridBoss ("Entry Grid Boss Tier", Float) = 0
-        [Enum(RitualConverge,1,RiftSlash,2,BloodFlame,3,MatrixScan,4,RitualSparks,5)] _GridStyle ("Entry Grid VFX Style", Float) = 1
+        [Enum(RitualPillar,1,RiftSlash,2,BloodFlame,3,MatrixScan,4)] _GridStyle ("Entry Grid VFX Style", Float) = 1
         [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (zBackRel, zFrontRel, AnchorArtX, ArtRadiusR)", Vector) = (0.015,-0.045,16,14)
     }
 
@@ -204,220 +204,8 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 return floor(lerp(0.875 * h, h, w1) + 0.5);
             }
 
-            // Evaluates one faceted 48-PPU gothic Blood Crystal Shard (3x5 to 4x7 px, analytic 1-art-px obsidian ink border,
-            // deep blood shadow facet + vivid scarlet lit facet + short stepped pixel afterimage) in O(1) single pass.
-            int EvalBloodCrystal(
-                float x,
-                float y,
-                float2 startP,
-                float2 endP,
-                float u,
-                float uAppear,
-                float uLaunch,
-                float uArrive,
-                float halfLen,
-                float halfWid,
-                float sideSign)
-            {
-                if (u < uAppear || u > uArrive) return 0;
-
-                float appearT = saturate((u - uAppear) / max(0.01, uLaunch - uAppear));
-                float moveT = saturate((u - uLaunch) / max(0.01, uArrive - uLaunch));
-                float s = moveT * moveT; // Snappy gravity-like pull into central seal after brief mid-air poise
-
-                // Slight inward arc bend so crystals sweep with dark-fantasy weight rather than robotic straight lines
-                float2 delta = endP - startP;
-                float2 midP = (startP + endP) * 0.5 + float2(sideSign * 1.5, 2.5);
-                float inv = 1.0 - s;
-                float2 cur = inv * inv * startP + 2.0 * inv * s * midP + s * s * endP;
-                float2 cp = floor(cur + 0.5);
-
-                // Tight early reject before crystal + stepped trail math
-                if (abs(x - cp.x) > halfLen + 6.5 || abs(y - cp.y) > halfLen + 6.5) return 0;
-
-                // Axis pointing straight along travel vector toward central seal
-                float2 vel = 2.0 * inv * (midP - startP) + 2.0 * s * (endP - midP);
-                float vLen = max(0.001, length(vel));
-                float2 dir = vel / vLen;
-                float2 perp = float2(-dir.y, dir.x);
-
-                // Crisp discrete manifest pop during Beat 1 (0..uLaunch): grows from 45% -> 100% in 2 pixel steps
-                float scale = moveT > 0.001 ? lerp(1.0, 0.88, s) : (appearT < 0.45 ? 0.55 : 1.0);
-                float hl = max(1.8, halfLen * scale);
-                float hw = max(1.1, halfWid * scale);
-
-                float2 d = float2(x - cp.x, y - cp.y);
-                float along = dot(d, dir);
-                float across = dot(d, perp);
-                float diamond = abs(along) / hl + abs(across) / hw;
-
-                // Faceted gothic crystal interior (3-tier palette: deep blood #740A13 + vivid scarlet #F52518, zero yellow!)
-                if (diamond <= 1.0)
-                {
-                    if (along >= hl * 0.42) return 4; // Razor scarlet-crimson leading point
-                    if (across * sideSign > 0.12 || along >= hl * 0.10) return 3; // Lit scarlet glass facet
-                    return 2; // Coagulated deep-blood shadow facet
-                }
-
-                // Analytic 1-art-px obsidian ink border (#10090C) — razor crisp in sunlit grass with 0 neighbor loops!
-                float outer = abs(along) / (hl + 1.15) + abs(across) / (hw + 1.15);
-                if (outer <= 1.0)
-                    return 1;
-
-                // Short stepped pixel afterimage strictly during inward pull (Beat 2)
-                if (moveT > 0.10)
-                {
-                    float mt1 = max(0.0, moveT - 0.13);
-                    float s1 = mt1 * mt1;
-                    float inv1 = 1.0 - s1;
-                    float2 t1 = floor(inv1 * inv1 * startP + 2.0 * inv1 * s1 * midP + s1 * s1 * endP + 0.5);
-                    if (abs(x - t1.x) + abs(y - t1.y) <= 1.1)
-                        return (abs(x - t1.x) + abs(y - t1.y) < 0.5) ? 3 : 1;
-
-                    float mt2 = max(0.0, moveT - 0.24);
-                    float s2 = mt2 * mt2;
-                    float inv2 = 1.0 - s2;
-                    float2 t2 = floor(inv2 * inv2 * startP + 2.0 * inv2 * s2 * midP + s2 * s2 * endP + 0.5);
-                    if (abs(x - t2.x) < 0.5 && abs(y - t2.y) < 0.5)
-                        return 2;
-                }
-                return 0;
-            }
-
-            // Evaluates single-pass Blood Crystal Seal telegraph (Style 1) and legacy Rising Sparks (Style 5)
-            // ONCE per fragment — analytic obsidian ink on crystals avoids 8-neighbor FXC unroll bloat!
-            int EvalEntryLuminousCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big, float rx)
-            {
-                float maxX = max(r, rx) + 5.0;
-                if (abs(x) > maxX || y < 0.5 || y > h + 4.5)
-                    return 0;
-
-                float t0 = max(0.001, T.x);
-                float t1 = max(t0 + 0.001, T.y);
-                float t2 = max(0.001, T.z);
-                float crownAt = t1 + t2;
-                if (p >= crownAt) return 0;
-
-                float u = saturate(p / t0);
-                float v = saturate((p - t0) / (t1 - t0));
-                float w1 = saturate((p - t1) / t2);
-                float Y = EntryScanLineY(p, T, h);
-                float bFull = max(2.0, floor(0.24 * r + 0.5));
-                float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
-
-                if (style == 1) // BloodCrystalSeal: body-size-adaptive gothic blood crystals -> vertical seal -> summon pillar + grid
-                {
-                    float bodyH = h + 2.0;
-                    float topY = clamp(floor(0.62 * bodyH + 0.5), 10.0, big > 0.5 ? 84.0 : 48.0);
-                    float ySeal = clamp(floor(0.24 * bodyH + 0.5), 9.0, big > 0.5 ? 24.0 : 14.0);
-                    float pairs = clamp(floor(bodyH / 28.0 + 0.5), 1.0, big > 0.5 ? 3.0 : 2.0);
-                    if (big > 0.5) pairs = max(pairs, 2.0);
-
-                    if (F < 0.5) // Back: Beat 3 short pillar root linking seal to floor sigil before Stage 2 launch
-                    {
-                        if (p < t0 && u >= 0.72)
-                        {
-                            float rt = saturate((u - 0.72) / 0.28);
-                            float rootTop = floor(lerp(5.0, ySeal + 2.0, rt) + 0.5);
-                            float rootHalf = max(1.0, floor(bFull * lerp(0.55, 1.0, rt) + 0.5));
-                            if (y >= 5.0 && y <= rootTop && abs(x) <= rootHalf + 1.1)
-                            {
-                                if (abs(x) <= rootHalf + 0.1)
-                                {
-                                    if (abs(x) < 0.5) return 4;
-                                    return abs(x) >= rootHalf - 0.5 ? 3 : 2;
-                                }
-                                return 1; // Analytic 1px obsidian ink edge
-                            }
-                        }
-                        return 0;
-                    }
-                    else // Front: Beat 1-2 body-sized blood crystals + Beat 3 gothic vertical seal + Beat 3->4 handoff lock
-                    {
-                        // Beats 1-2 (u = 0.00..0.84): body-size-adaptive faceted blood crystals converging to (0, ySeal)
-                        if (p < t0 && u <= 0.86)
-                        {
-                            float2 sealP = float2(0.0, ySeal);
-                            int best = 0;
-
-                            // Pair 0 (always present; sole compact pair for small enemies like G1)
-                            float y0 = pairs < 1.5 ? topY : clamp(floor(0.35 * bodyH + 0.5), 12.0, big > 0.5 ? 46.0 : 28.0);
-                            float x0 = max(5.0, floor(rx * (pairs < 1.5 ? 0.96 : 0.92) + 0.5));
-                            float hl0 = big > 0.5 ? 3.8 : 3.2;
-                            float hw0 = big > 0.5 ? 1.9 : 1.55;
-                            best = max(best, EvalBloodCrystal(x, y, float2(-x0, y0), sealP, u, 0.00, 0.24, 0.72, hl0, hw0, -1.0));
-                            best = max(best, EvalBloodCrystal(x, y, float2( x0, y0), sealP, u, 0.00, 0.24, 0.72, hl0, hw0,  1.0));
-
-                            // Pair 1 (tall enemies H1 & Bosses: high vertical pair clearly signaling stature above grass)
-                            if (pairs >= 1.5)
-                            {
-                                float x1 = max(5.0, floor(rx * 0.78 + 0.5));
-                                float hl1 = big > 0.5 ? 4.1 : 3.5;
-                                float hw1 = big > 0.5 ? 2.0 : 1.65;
-                                best = max(best, EvalBloodCrystal(x, y, float2(-x1, topY), sealP, u, 0.06, 0.30, 0.80, hl1, hw1, -1.0));
-                                best = max(best, EvalBloodCrystal(x, y, float2( x1, topY), sealP, u, 0.06, 0.30, 0.80, hl1, hw1,  1.0));
-                            }
-
-                            // Pair 2 + Zenith Crown Shard (Boss tier / oversized bodies: grand 3-pair wide + tall array)
-                            if (pairs >= 2.5)
-                            {
-                                float y2 = clamp(floor(0.49 * bodyH + 0.5), 24.0, 64.0);
-                                float x2 = max(8.0, floor(rx * 1.00 + 0.5));
-                                best = max(best, EvalBloodCrystal(x, y, float2(-x2, y2), sealP, u, 0.10, 0.34, 0.84, 3.6, 1.8, -1.0));
-                                best = max(best, EvalBloodCrystal(x, y, float2( x2, y2), sealP, u, 0.10, 0.34, 0.84, 3.6, 1.8,  1.0));
-
-                                float yTop = min(h - 1.0, topY + 10.0);
-                                best = max(best, EvalBloodCrystal(x, y, float2(0.0, yTop), sealP, u, 0.08, 0.32, 0.82, 4.2, 1.9, 1.0));
-                            }
-
-                            if (best > 0) return best;
-                        }
-
-                        // Beat 3 -> 4 Lock (u >= 0.64 .. p <= t0 + 0.09): Gothic Vertical Blood Seal locking into place + crisp scarlet cross-slit
-                        if (u >= 0.64 && p <= t0 + 0.09)
-                        {
-                            float lockIn = saturate((u - 0.64) / 0.36);
-                            float fadeOut = p > t0 ? (1.0 - saturate((p - t0) / 0.09)) : 1.0;
-                            float env = lockIn * fadeOut;
-                            if (env > 0.15)
-                            {
-                                float sealHalfH = floor(clamp(0.18 * bodyH, 5.0, big > 0.5 ? 14.0 : 9.0) * (0.45 + 0.55 * lockIn) + 0.5);
-                                float sealHalfW = floor((big > 0.5 ? 3.5 : 2.5) * (0.65 + 0.35 * env) + 0.5);
-                                float dx = abs(x);
-                                float dy = abs(y - ySeal);
-                                float sd = dx / max(1.0, sealHalfW) + dy / max(2.0, sealHalfH);
-                                if (sd <= 1.0)
-                                {
-                                    // Crisp gothic diamond seal: inner obsidian cleft + vivid scarlet core + blood body
-                                    if (dx < 0.5 && dy <= sealHalfH * 0.65) return p >= t0 - 0.03 ? 5 : 4;
-                                    if (sd >= 0.62) return 3;
-                                    return 2;
-                                }
-                                // Analytic 1px obsidian ink outline around central blood seal
-                                float sdOut = dx / (max(1.0, sealHalfW) + 1.15) + dy / (max(2.0, sealHalfH) + 1.15);
-                                if (sdOut <= 1.0) return 1;
-
-                                // Crisp horizontal blood-scarlet lock slit right at p ~= t0 (launches the bottom-to-top grid)
-                                if (p >= t0 - 0.025 && p <= t0 + 0.065)
-                                {
-                                    float st = saturate((p - (t0 - 0.025)) / 0.09);
-                                    float sEnv = sin(st * 3.14159265);
-                                    float slitW = floor(clamp(0.55 * rx, 5.0, big > 0.5 ? 18.0 : 12.0) * sEnv + 0.5);
-                                    if (sEnv > 0.25 && dy < 0.5 && dx <= slitW)
-                                        return dx <= slitW * 0.45 ? 5 : 4;
-                                    if (sEnv > 0.45 && abs(dy - 1.0) < 0.5 && dx <= slitW * 0.75)
-                                        return 1;
-                                }
-                            }
-                        }
-                        return 0;
-                    }
-                }
-                return 0;
-            }
-
-            // Evaluates discrete 48-PPU solid structural pixel-art palette code (0=empty, 1=shadow/void, 2=primary, 3=edge, 4=accent, 5=flash)
-            // for the 8-neighbor 1-art-px obsidian ink outline pass (kept compact so FXC compiles in <0.4s).
+            // Evaluates discrete 48-PPU pixel-art palette code (0=empty, 1=shadow/void, 2=primary, 3=edge, 4=accent, 5=flash)
+            // for each of the 4 zero-clutter procedural GPU entry styles.
             int EvalEntryOverlayCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big)
             {
                 if (abs(x) > r + 0.5 || y < 0.5 || y > h + 0.5)
@@ -438,28 +226,28 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float w = saturate((p - t1) / (t2 + t3));
                 float Y = EntryScanLineY(p, T, h);
 
-                if (style == 1 || style == 5) // BloodCrystalSeal grounded structure (Floor Sigil snaps open at Beat 3 -> Stage 2 Pillar)
+                if (style == 1) // RitualPillar: floor blood sigil + centered summon pillar
                 {
-                    // Floor blood sigil ignites cleanly at Beat 3 (u = 0.56..0.94) as the mid-air crystals lock into the central seal
-                    float ringU = saturate((u - 0.54) / 0.38);
                     float closeScale = p > crownAt ? (1.0 - w2) : 1.0;
                     float ra = floor(r * closeScale + 0.5);
-                    bool ringOpen = ringU > 0.02 && ra >= 3.0 && abs(x) <= floor(r * ringU + 0.5);
+                    bool ringOpen = ra >= 3.0 && abs(x) <= floor(r * u + 0.5);
                     float dyR = y - 5.0;
                     float invRa = 1.0 / max(1.0, ra);
                     float invRi = 1.0 / max(1.0, ra - 2.2);
                     float eOut = (x * x) * (invRa * invRa) + (dyR * dyR) / (3.3 * 3.3);
                     float eIn = (x * x) * (invRi * invRi) + (dyR * dyR) / (1.85 * 1.85);
                     bool inRing = ringOpen && eOut <= 1.0 && eIn > 1.0;
-                    bool lockFlash = (p >= t0 - 0.03 && p < t0 + 0.06);
-                    float bFull = max(2.0, floor(0.24 * r + 0.5));
-                    float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
 
-                    if (F < 0.5) // Back: rear sigil + diamond runes + Stage 2 summon pillar
+                    if (F < 0.5) // Back: rear ring half + inscribed diamond sigil + vertical blood pillar
                     {
-                        if (p >= t0 && p < crownAt)
+                        // Vertical central summon pillar (active 0.08..0.82)
+                        if (p >= t0 * 0.45 && p < crownAt)
                         {
-                            float topY = max(6.0, Y);
+                            float topY = p <= t0
+                                ? floor(lerp(5.0, max(8.0, 0.24 * h), saturate((p - t0 * 0.45) / (t0 * 0.55))) + 0.5)
+                                : max(6.0, Y);
+                            float bFull = max(2.0, floor(0.24 * r + 0.5));
+                            float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
                             float dTop = topY - y;
                             float bRow = dTop < 3.0 ? max(0.0, bCur - (3.0 - max(0.0, floor(dTop)))) : bCur;
                             if (y >= 5.0 && y <= topY && abs(x) <= bRow + 0.2)
@@ -470,6 +258,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                                     return 3;
                                 return 2;
                             }
+                            // Boss flanking secondary sub-pillars
                             if (big > 0.5 && bFull + 4.5 <= r)
                             {
                                 float subX = bFull + 3.5;
@@ -481,12 +270,9 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         }
 
                         if (inRing && y >= 5.0)
-                        {
-                            if (abs(x) <= 1.0 || abs(abs(x) - ra) <= 1.0)
-                                return lockFlash ? 5 : 4;
-                            return 3;
-                        }
+                            return (abs(x) <= 1.0 || abs(abs(x) - ra) <= 1.0) ? 4 : 3;
 
+                        // Inscribed floor diamond sigil
                         if (ringOpen && p < crownAt + 0.06)
                         {
                             float dRad = max(2.0, floor(0.65 * ra + 0.5));
@@ -494,7 +280,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             {
                                 float dyD = floor(2.0 * (1.0 - abs(x) / dRad) + 0.5);
                                 if (abs(abs(dyR) - dyD) < 0.5)
-                                    return lockFlash ? 3 : 2;
+                                    return 2;
                             }
                             if (big > 0.5)
                             {
@@ -503,26 +289,27 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                                 {
                                     float dyI = floor(1.5 * (1.0 - abs(x) / dIn) + 0.5);
                                     if (abs(abs(dyR) - dyI) < 0.5)
-                                        return lockFlash ? 5 : 4;
+                                        return 4;
                                 }
                             }
                         }
                         return 0;
                     }
-                    else // Front: front sigil ring + central 3x3 scarlet diamond + side notches + closing pulse
+                    else // Front: front ring half + 3x3 central gold diamond + carved notches (face/body stay open)
                     {
                         if (ringOpen && abs(x) + abs(y - 2.0) <= 1.1)
-                            return (abs(x) + abs(y - 2.0) < 0.5 || lockFlash) ? 5 : 4;
+                            return (abs(x) + abs(y - 2.0) < 0.5) ? 5 : 4;
 
                         if (ringOpen && abs(abs(x) - floor(0.55 * ra + 0.5)) <= 1.0 && abs(y - 2.0) < 0.5)
-                            return lockFlash ? 5 : 4;
+                            return 4;
 
                         if (inRing && y <= 5.0)
-                            return (abs(abs(x) - ra) <= 1.0 || lockFlash) ? 4 : 3;
+                            return (abs(abs(x) - ra) <= 1.0) ? 4 : 3;
 
-                        if (p >= crownAt - 0.04 && p < endAt - 0.01)
+                        // Crisp ground shockwave pulse when pillar collapses (.76..0.92)
+                        if (p >= crownAt - 0.05 && p < endAt - 0.02)
                         {
-                            float st = saturate((p - (crownAt - 0.04)) / max(0.01, endAt - crownAt + 0.03));
+                            float st = saturate((p - (crownAt - 0.05)) / (endAt - crownAt + 0.03));
                             float sr = floor(lerp(max(3.0, 0.35 * r), r, st) + 0.5);
                             float seOut = (x * x) / (sr * sr) + (dyR * dyR) / (3.2 * 3.2);
                             float seIn = (x * x) / max(1.0, (sr - 1.4) * (sr - 1.4)) + (dyR * dyR) / (2.0 * 2.0);
@@ -799,28 +586,24 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     float R = _GridFx.w;
                     float H = max(16.0, _GatherSpriteRect.y);
                     float k = max(2.0, _GatherSpriteRect.z);
-                    float rx = _GatherSpriteRect.w > 1.0 ? _GatherSpriteRect.w : R;
                     float endAt = T.y + T.z + T.w;
-                    int style = clamp((int)round(_GridStyle), 1, 5);
+                    int style = clamp((int)round(_GridStyle), 1, 4);
 
                     output.positionCS = float4(0, 0, 0, 1);
                     if (p >= endAt || R < 4.0) return output;
 
-                    // Expand horizontal envelope strictly during Stage 1 crystal convergence (for wide Bosses),
-                    // then immediately snap back to tight grounded sigil bounds in Stage 2.
-                    float xHalf = (style == 1 && p <= T.x + 0.09) ? (max(R, rx) + 5.0) : (R + 2.0);
-                    float xMin = a - xHalf;
-                    float xMax = a + xHalf;
+                    // Tight per-layer art-pixel bounding box to minimize fragment overdraw.
+                    float xMin = a - R - 2.0;
+                    float xMax = a + R + 2.0;
                     float yMin = 0.0;
-                    float yMax = H + 4.0;
+                    float yMax = H + 1.0;
 
                     if (F > 0.5)
                     {
-                        if (style == 1 || style == 5)
+                        if (style == 1)
                         {
-                            // Keep full height strictly during Stage 1 blood crystals + seal lock, then tighten to feet (y <= 11).
-                            if (p > T.x + 0.11)
-                                yMax = min(yMax, 11.0);
+                            // Front ritual ring & shockwave sit strictly at the feet (y in [0..10]).
+                            yMax = min(yMax, 10.0);
                         }
                         else if (style == 2)
                         {
@@ -1108,7 +891,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 if (_EntryGridState.x > .5)
                 {
                     // 2-quad pure-GPU 48-PPU procedural pixel-art VFX overlay (zero texture samples, 8-neighbor 1px obsidian ink).
-                    int style = clamp((int)round(input.tech.x), 1, 5);
+                    int style = clamp((int)round(input.tech.x), 1, 4);
                     float F = input.tech.y;
                     float a = input.tech.z;
                     float R = input.tech.w;
@@ -1116,25 +899,19 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     float h = input.gather.x;
                     float big = input.gather.y;
                     float p = input.gather.z;
-                    float rx = _GatherSpriteRect.w > 1.0 ? _GatherSpriteRect.w : R;
                     float4 T = _EntryGridTiming;
 
                     float2 i = floor(input.bodyPos);
                     float x = i.x - a;
                     float y = i.y;
-                    float maxEnvX = (style == 1 && p <= T.x + 0.09) ? (max(R, rx) + 5.0) : (R + 1.0);
-                    if (abs(x) > maxEnvX || y < -0.5 || y > h + 4.5)
+                    if (abs(x) > R + 0.5 || y < -0.5 || y > h + 2.5)
                         discard;
 
-                    int code = (style == 1 || style == 5)
-                        ? EvalEntryLuminousCode(style, x, y, F, p, T, r, h, big, rx)
-                        : 0;
-                    if (code == 0)
-                        code = EvalEntryOverlayCode(style, x, y, F, p, T, r, h, big);
+                    int code = EvalEntryOverlayCode(style, x, y, F, p, T, r, h, big);
                     bool isInk = false;
                     if (code == 0)
                     {
-                        // Exact 8-connected 1-art-px obsidian ink outline around compact solid shapes ONLY (fast FXC compile!).
+                        // Exact 8-connected 1-art-px obsidian ink outline around unified shape mask (Dilate8(M, 1) - M).
                         int n = EvalEntryOverlayCode(style, x - 1.0, y, F, p, T, r, h, big)
                               + EvalEntryOverlayCode(style, x + 1.0, y, F, p, T, r, h, big)
                               + EvalEntryOverlayCode(style, x, y - 1.0, F, p, T, r, h, big)
@@ -1150,11 +927,11 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     half3 c;
                     if (isInk || code == 1)
                         c = _ShadowColor.rgb;
-                    else if (code == 2 || code == 6)
+                    else if (code == 2)
                         c = _PrimaryColor.rgb;
-                    else if (code == 3 || code == 7)
+                    else if (code == 3)
                         c = _EdgeColor.rgb;
-                    else if (code == 4 || code == 8)
+                    else if (code == 4)
                         c = _AccentColor.rgb;
                     else
                         c = _FlashColor.rgb;
@@ -1163,7 +940,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     c = ZEVisualColor(c, mode, _VisualPaletteInk.rgb);
                     c.b = min(c.b, .0118h);
 
-                    half alpha = isInk ? 0.94h : (code == 1 ? 0.96h : (code >= 8 ? 1.0h : (code == 6 ? 0.90h : saturate(_EdgeColor.a + 0.08h))));
+                    half alpha = isInk ? 0.94h : (code == 1 ? 0.96h : saturate(_EdgeColor.a + 0.08h));
                     return half4(c, alpha);
                 }
 

@@ -57,7 +57,7 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         _GatherSeconds (""Seconds"", Float) = 0.56
         _BodyRevealAt (""Body Reveal At"", Float) = 0.365
         _EntrySettleAt (""Settle At"", Float) = 0.90
-        _EntryGridTiming (""Grid Timing"", Vector) = (0.38, 0.76, 0.11, 0.07)
+        _EntryGridTiming (""Grid Timing"", Vector) = (0.16, 0.68, 0.14, 0.12)
         _GatherGpuProjection (""Gpu"", Float) = 0
         _VisualPaletteMode (""Palette Mode"", Float) = 0
         _VisualPaletteInk (""Palette Ink"", Vector) = (0.2, 0.22, 0.25, 1)
@@ -609,9 +609,6 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             Assert.That(driver.HasLockedGeometry, Is.True);
             Assert.That(driver.FacingSign, Is.EqualTo(1f));
             Assert.That(driver.CurrentTiming.x, Is.EqualTo(EntryPresentationShaderIds.DefaultGpuGridTiming.x).Within(0.0001f));
-            Assert.That(driver.CurrentTiming.x, Is.GreaterThanOrEqualTo(0.30f),
-                "Two-stage entry grid timing must reserve an explicit pre-spawn telegraph phase before body reconstruction.");
-            Assert.That(EntryPresentationShaderIds.GridStyleRitualSparks, Is.EqualTo(5));
 
             // Material-configured _EntryGridTiming overrides default while clamping safely inside SettleAt.
             var customTimingMat = Track(new Material(styleShader));
@@ -688,8 +685,6 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             Assert.That(gridFx.x, Is.GreaterThan(0f), "_GridFx.x must carry positive zBackRel behind body.");
             Assert.That(gridFx.y, Is.LessThan(0f), "_GridFx.y must carry negative zFrontRel in front of body.");
             Assert.That(gridFx.w, Is.GreaterThanOrEqualTo(7f), "_GridFx.w must carry bounded art-pixel radius R.");
-            var spriteRect = shardBlock.GetVector(EntryPresentationShaderIds.SpriteRect);
-            Assert.That(spriteRect.w, Is.GreaterThanOrEqualTo(6f), "_GatherSpriteRect.w must carry body-width-adaptive telegraph spread Rx.");
             shards.Apply(0.84f, inkPalette);
             Assert.That(shards.ShardRenderer.enabled, Is.True, "Procedural overlay must stay active through 0.84.");
             shards.Apply(driver.SettleAt, inkPalette);

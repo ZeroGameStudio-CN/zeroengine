@@ -172,8 +172,6 @@ namespace ZeroEngine.Render.Entry
             bool isBoss = mat && mat.HasProperty(EntryPresentationShaderIds.GridBoss) &&
                 mat.GetFloat(EntryPresentationShaderIds.GridBoss) > 0.5f;
             float maxR = isBoss ? 30f : 22f;
-            float maxTelegraphRx = isBoss ? 42f : 22f;
-            float telegraphRx = Mathf.Clamp(Mathf.Round(0.34f * W), 6f, maxTelegraphRx);
 
             float halfSpan = Mathf.Min(a - L, U - a);
             float R;
@@ -197,13 +195,12 @@ namespace ZeroEngine.Render.Entry
                 Quaternion.identity);
             viewTransform.localScale = new Vector3(sigma * cell, cell, 1f);
 
-            // Tighten per-instance bounds in local cell units to exact overlay + body-sized telegraph envelope.
+            // Tighten per-instance bounds in local cell units to exact overlay envelope + depth slack.
             float invK = 1f / k;
-            float envR = Mathf.Max(R, telegraphRx) + 5f;
-            float minX = (a - envR) * invK;
-            float maxX = (a + envR) * invK;
+            float minX = (a - R - 3f) * invK;
+            float maxX = (a + R + 3f) * invK;
             float minY = -2f * invK;
-            float maxY = (H + 6f) * invK;
+            float maxY = (H + 4f) * invK;
             float depthSpan = (bodyBounds.extents.z + 0.15f) * 2f;
             renderer.localBounds = new Bounds(
                 new Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, 0f),
@@ -221,7 +218,7 @@ namespace ZeroEngine.Render.Entry
             properties.SetVector(EntryPresentationShaderIds.EntryGridBounds, driver.CurrentBounds);
             properties.SetVector(EntryPresentationShaderIds.EntryGridTiming, driver.CurrentTiming);
             properties.SetVector(EntryPresentationShaderIds.GridFx, new Vector4(zBackRel, zFrontRel, a, R));
-            properties.SetVector(EntryPresentationShaderIds.SpriteRect, new Vector4(W, H, k, telegraphRx));
+            properties.SetVector(EntryPresentationShaderIds.SpriteRect, new Vector4(W, H, k, 0f));
             EntryPresentationShaderIds.ApplyPaletteWithBlueCap(properties, palette);
 
             renderer.SetPropertyBlock(properties);
