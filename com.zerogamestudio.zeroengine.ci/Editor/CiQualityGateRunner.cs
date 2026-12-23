@@ -486,7 +486,7 @@ namespace ZeroEngine.CI
                         asmCounts[asmName] = asmCounts.TryGetValue(asmName, out int c) ? c + 1 : 1;
                         asmDurationMs[asmName] = (asmDurationMs.TryGetValue(asmName, out double d) ? d : 0d) + (result.Duration * 1000d);
                     }
-                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanQualitySettings(result.Test.FullName);
+                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings(result.Test.FullName);
                     ResetStaleSingletonQuittingStateIfEditMode();
                 }
             }
@@ -517,7 +517,8 @@ namespace ZeroEngine.CI
                 try
                 {
                     progressRecorder?.Complete();
-                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanQualitySettings("layer-end:" + layer);
+                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings("layer-end:" + layer);
+                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanDynamicTmpFonts("layer-end:" + layer);
                     CiQualityGateUtilities.WriteAtomicText(xmlPath, result.ToXml().OuterXml);
                     CiLayerOutcome outcome = CiQualityGateUtilities.EvaluateLayerOutcome(
                         expectedTestCount,
@@ -804,6 +805,8 @@ namespace ZeroEngine.CI
                 int finalExit = exitCode;
                 try
                 {
+                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings("pre-exit");
+                    CiReadOnlyAssetHygieneGuard.AuditAndClearCleanDynamicTmpFonts("pre-exit");
                     string finalStatus = (!hasFailure && finalExit == SuccessExitCode) ? "PASS" : "FAIL";
                     WriteReport(finalStatus, "complete");
                     Debug.Log($"QUALITY_GATE_RUN_DIR={outputDir}");
@@ -841,7 +844,9 @@ namespace ZeroEngine.CI
                     api = null;
                 }
                 activeSession = null;
-                CiReadOnlyAssetHygieneGuard.EndSession();
+                // Keep CiReadOnlyAssetHygieneGuard armed through EditorApplication.Exit() so
+                // native shutdown / EditorApplication.quitting asset flushes cannot persist
+                // unchanged dynamic TMP glyph caches or no-op ProjectSettings dirty bits.
                 CiBatchUvcsGuard.Restore();
             }
         }

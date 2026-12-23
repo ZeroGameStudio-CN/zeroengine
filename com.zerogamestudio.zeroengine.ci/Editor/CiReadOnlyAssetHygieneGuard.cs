@@ -26,6 +26,13 @@ namespace ZeroEngine.CI
     {
         public const string ReadOnlyEnvVar = "ZGS_CI_QUALITY_GATE_READONLY";
         private const string QualitySettingsAssetPath = "ProjectSettings/QualitySettings.asset";
+        private static readonly string[] WatchedProjectSettingsPaths =
+        {
+            QualitySettingsAssetPath,
+            "ProjectSettings/DynamicsManager.asset",
+            "ProjectSettings/Physics2DSettings.asset",
+            "ProjectSettings/TimeManager.asset",
+        };
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
         private sealed class TmpFontBaseline
@@ -35,16 +42,27 @@ namespace ZeroEngine.CI
             public string StructuralFingerprint;
         }
 
+        private sealed class ProjectSettingsBaseline
+        {
+            public string AssetPath;
+            public string DiskSha256;
+            public string SerializedFingerprint;
+            public UnityEngine.Object CachedObject;
+        }
+
         private static bool sessionActive;
         private static string projectRoot;
-        private static string qualityDiskSha256;
-        private static string qualitySerializedFingerprint;
+        private static readonly Dictionary<string, ProjectSettingsBaseline> ProjectSettingsBaselines =
+            new Dictionary<string, ProjectSettingsBaseline>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, TmpFontBaseline> TmpBaselines =
             new Dictionary<string, TmpFontBaseline>(StringComparer.OrdinalIgnoreCase);
         private static readonly List<string> BlockedTmpDynamicSaves = new List<string>();
         private static readonly List<string> HygieneViolations = new List<string>();
         private static readonly List<string> QualitySettingsViolations = new List<string>();
+        private static readonly List<string> ProjectSettingsViolations = new List<string>();
+        private static readonly List<string> ClearedNoOpProjectSettings = new List<string>();
         private static int clearedNoOpQualityDirtyCount;
+        private static int clearedNoOpProjectSettingsDirtyCount;
 
         public static bool ShouldEngage(bool isBatchMode, string envValue)
         {
@@ -60,49 +78,78 @@ namespace ZeroEngine.CI
             projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             sessionActive = true;
 
-            CaptureQualitySettingsBaseline();
+            CaptureProjectSettingsBaselines();
             CaptureDynamicTmpFontBaselines();
+            if (!forceForTests)
+            {
+                // Subscribe after [InitializeOnLoadMethod] handlers (e.g. TMP_EditorResourceManager)
+                // so clean dynamic TMP / ProjectSettings dirtiness introduced on quitting is cleared before native save.
+                EditorApplication.quitting -= OnEditorQuitting;
+                EditorApplication.quitting += OnEditorQuitting;
+            }
             Debug.Log(
-                $"[ZeroEngine.CI][Hygiene] Session armed (dynamicTmpFonts={TmpBaselines.Count}, qualityBaseline={!string.IsNullOrEmpty(qualitySerializedFingerprint)}).");
+                $"[ZeroEngine.CI][Hygiene] Session armed (dynamicTmpFonts={TmpBaselines.Count}, projectSettings={ProjectSettingsBaselines.Count}).");
         }
 
         public static void EndSession()
         {
+            EditorApplication.quitting -= OnEditorQuitting;
             sessionActive = false;
             projectRoot = null;
-            qualityDiskSha256 = null;
-            qualitySerializedFingerprint = null;
+            ProjectSettingsBaselines.Clear();
             TmpBaselines.Clear();
             BlockedTmpDynamicSaves.Clear();
             HygieneViolations.Clear();
             QualitySettingsViolations.Clear();
+            ProjectSettingsViolations.Clear();
+            ClearedNoOpProjectSettings.Clear();
             clearedNoOpQualityDirtyCount = 0;
+            clearedNoOpProjectSettingsDirtyCount = 0;
+        }
+
+        private static void OnEditorQuitting()
+        {
+            if (!sessionActive)
+                return;
+            try
+            {
+                AuditAndClearCleanProjectSettings("EditorApplication.quitting");
+                AuditAndClearCleanDynamicTmpFonts("EditorApplication.quitting");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ZeroEngine.CI][Hygiene] OnEditorQuitting audit warning: {ex.Message}");
+            }
         }
 
         private sealed class IsolatedTestSessionScope : IDisposable
         {
             private readonly bool prevActive;
             private readonly string prevRoot;
-            private readonly string prevQualityDisk;
-            private readonly string prevQualityFp;
+            private readonly Dictionary<string, ProjectSettingsBaseline> prevProjectSettings;
             private readonly Dictionary<string, TmpFontBaseline> prevTmpBaselines;
             private readonly List<string> prevBlockedTmp;
             private readonly List<string> prevViolations;
             private readonly List<string> prevQualityViolations;
+            private readonly List<string> prevProjectSettingsViolations;
+            private readonly List<string> prevClearedProjectSettings;
             private readonly int prevClearedQualityCount;
+            private readonly int prevClearedProjectSettingsCount;
             private bool disposed;
 
             public IsolatedTestSessionScope()
             {
                 prevActive = sessionActive;
                 prevRoot = projectRoot;
-                prevQualityDisk = qualityDiskSha256;
-                prevQualityFp = qualitySerializedFingerprint;
+                prevProjectSettings = new Dictionary<string, ProjectSettingsBaseline>(ProjectSettingsBaselines, StringComparer.OrdinalIgnoreCase);
                 prevTmpBaselines = new Dictionary<string, TmpFontBaseline>(TmpBaselines, StringComparer.OrdinalIgnoreCase);
                 prevBlockedTmp = new List<string>(BlockedTmpDynamicSaves);
                 prevViolations = new List<string>(HygieneViolations);
                 prevQualityViolations = new List<string>(QualitySettingsViolations);
+                prevProjectSettingsViolations = new List<string>(ProjectSettingsViolations);
+                prevClearedProjectSettings = new List<string>(ClearedNoOpProjectSettings);
                 prevClearedQualityCount = clearedNoOpQualityDirtyCount;
+                prevClearedProjectSettingsCount = clearedNoOpProjectSettingsDirtyCount;
                 EndSession();
             }
 
@@ -114,14 +161,22 @@ namespace ZeroEngine.CI
                 EndSession();
                 sessionActive = prevActive;
                 projectRoot = prevRoot;
-                qualityDiskSha256 = prevQualityDisk;
-                qualitySerializedFingerprint = prevQualityFp;
+                foreach (KeyValuePair<string, ProjectSettingsBaseline> kv in prevProjectSettings)
+                    ProjectSettingsBaselines[kv.Key] = kv.Value;
                 foreach (KeyValuePair<string, TmpFontBaseline> kv in prevTmpBaselines)
                     TmpBaselines[kv.Key] = kv.Value;
                 BlockedTmpDynamicSaves.AddRange(prevBlockedTmp);
                 HygieneViolations.AddRange(prevViolations);
                 QualitySettingsViolations.AddRange(prevQualityViolations);
+                ProjectSettingsViolations.AddRange(prevProjectSettingsViolations);
+                ClearedNoOpProjectSettings.AddRange(prevClearedProjectSettings);
                 clearedNoOpQualityDirtyCount = prevClearedQualityCount;
+                clearedNoOpProjectSettingsDirtyCount = prevClearedProjectSettingsCount;
+                if (prevActive && Application.isBatchMode)
+                {
+                    EditorApplication.quitting -= OnEditorQuitting;
+                    EditorApplication.quitting += OnEditorQuitting;
+                }
             }
         }
 
@@ -140,41 +195,131 @@ namespace ZeroEngine.CI
             {
                 ["active"] = sessionActive,
                 ["baselinedDynamicTmpFontCount"] = TmpBaselines.Count,
+                ["baselinedProjectSettingsCount"] = ProjectSettingsBaselines.Count,
                 ["blockedTmpDynamicSaveCount"] = BlockedTmpDynamicSaves.Count,
                 ["blockedTmpDynamicSaves"] = BlockedTmpDynamicSaves.Distinct(StringComparer.OrdinalIgnoreCase).Take(32).ToList(),
                 ["clearedNoOpQualityDirtyCount"] = clearedNoOpQualityDirtyCount,
+                ["clearedNoOpProjectSettingsDirtyCount"] = clearedNoOpProjectSettingsDirtyCount,
+                ["clearedNoOpProjectSettings"] = ClearedNoOpProjectSettings.Distinct(StringComparer.OrdinalIgnoreCase).Take(32).ToList(),
                 ["qualitySettingsViolations"] = QualitySettingsViolations.Take(32).ToList(),
+                ["projectSettingsViolations"] = ProjectSettingsViolations.Take(32).ToList(),
                 ["violations"] = HygieneViolations.Take(32).ToList(),
             };
         }
 
         public static bool AuditAndClearCleanQualitySettings(string contextLabel)
         {
-            if (!sessionActive || string.IsNullOrEmpty(qualitySerializedFingerprint))
-                return false;
+            return AuditAndClearCleanProjectSetting(QualitySettingsAssetPath, contextLabel);
+        }
 
-            UnityEngine.Object qs = LoadQualitySettingsObject();
-            if (qs == null || !EditorUtility.IsDirty(qs))
-                return false;
+        public static int AuditAndClearCleanProjectSettings(string contextLabel)
+        {
+            if (!sessionActive || ProjectSettingsBaselines.Count == 0)
+                return 0;
 
-            string liveFp = ComputeSerializedFingerprint(qs);
-            string liveDisk = ComputeFileSha256(ToFullPath(QualitySettingsAssetPath));
-            if (string.Equals(liveFp, qualitySerializedFingerprint, StringComparison.Ordinal)
-                && string.Equals(liveDisk, qualityDiskSha256, StringComparison.Ordinal))
+            int cleared = 0;
+            foreach (string assetPath in ProjectSettingsBaselines.Keys)
             {
-                EditorUtility.ClearDirty(qs);
-                clearedNoOpQualityDirtyCount++;
+                if (AuditAndClearCleanProjectSetting(assetPath, contextLabel))
+                    cleared++;
+            }
+            return cleared;
+        }
+
+        private static bool AuditAndClearCleanProjectSetting(string assetPath, string contextLabel)
+        {
+            if (!sessionActive || string.IsNullOrEmpty(assetPath))
+                return false;
+            if (!ProjectSettingsBaselines.TryGetValue(assetPath, out ProjectSettingsBaseline baseline))
+                return false;
+
+            UnityEngine.Object obj = baseline.CachedObject != null ? baseline.CachedObject : LoadProjectSettingsObject(assetPath);
+            baseline.CachedObject = obj;
+            if (obj == null || !EditorUtility.IsDirty(obj))
+                return false;
+
+            string liveFp = ComputeSerializedFingerprint(obj);
+            string liveDisk = ComputeFileSha256(ToFullPath(assetPath));
+            if (string.Equals(liveFp, baseline.SerializedFingerprint, StringComparison.Ordinal)
+                && string.Equals(liveDisk, baseline.DiskSha256, StringComparison.Ordinal))
+            {
+                EditorUtility.ClearDirty(obj);
+                clearedNoOpProjectSettingsDirtyCount++;
+                if (ClearedNoOpProjectSettings.Count < 128)
+                    ClearedNoOpProjectSettings.Add(assetPath);
+                if (string.Equals(assetPath, QualitySettingsAssetPath, StringComparison.OrdinalIgnoreCase))
+                    clearedNoOpQualityDirtyCount++;
                 return true;
             }
 
             string tag = string.IsNullOrWhiteSpace(contextLabel) ? "<unknown>" : contextLabel;
-            string reason = !string.Equals(liveDisk, qualityDiskSha256, StringComparison.Ordinal)
+            string reason = !string.Equals(liveDisk, baseline.DiskSha256, StringComparison.Ordinal)
                 ? $"disk_modified@{tag}"
                 : $"serialized_state_mutated@{tag}";
-            if (QualitySettingsViolations.Count < 64 && !QualitySettingsViolations.Contains(reason))
+            string qualified = $"{assetPath}:{reason}";
+            if (ProjectSettingsViolations.Count < 64 && !ProjectSettingsViolations.Contains(qualified))
+            {
+                ProjectSettingsViolations.Add(qualified);
+                Debug.LogWarning($"[ZeroEngine.CI][Hygiene] ProjectSettings mutation detected (kept dirty): {qualified}");
+            }
+            if (string.Equals(assetPath, QualitySettingsAssetPath, StringComparison.OrdinalIgnoreCase)
+                && QualitySettingsViolations.Count < 64 && !QualitySettingsViolations.Contains(reason))
             {
                 QualitySettingsViolations.Add(reason);
-                Debug.LogWarning($"[ZeroEngine.CI][Hygiene] QualitySettings mutation detected (kept dirty): {reason}");
+            }
+            return false;
+        }
+
+        public static int AuditAndClearCleanDynamicTmpFonts(string contextLabel)
+        {
+            if (!sessionActive || TmpBaselines.Count == 0)
+                return 0;
+
+            Type tmpType = ResolveTmpFontAssetType();
+            if (tmpType == null)
+                return 0;
+
+            int cleared = 0;
+            string tag = string.IsNullOrWhiteSpace(contextLabel) ? "<unknown>" : contextLabel;
+            foreach (KeyValuePair<string, TmpFontBaseline> kv in TmpBaselines)
+            {
+                string assetPath = kv.Key;
+                TmpFontBaseline baseline = kv.Value;
+                if (!IsAssetOrSubAssetDirty(assetPath, tmpType))
+                    continue;
+
+                if (TryBlockDynamicTmpGlyphCacheSave(assetPath, baseline, out string violation))
+                {
+                    if (BlockedTmpDynamicSaves.Count < 128)
+                        BlockedTmpDynamicSaves.Add(assetPath);
+                    cleared++;
+                }
+                else if (!string.IsNullOrEmpty(violation))
+                {
+                    string entry = $"{assetPath}:{violation}@{tag}";
+                    if (HygieneViolations.Count < 64 && !HygieneViolations.Contains(entry))
+                    {
+                        HygieneViolations.Add(entry);
+                        Debug.LogWarning($"[ZeroEngine.CI][Hygiene] Dynamic TMP mutation detected (kept dirty, fail-closed): {entry}");
+                    }
+                }
+            }
+            return cleared;
+        }
+
+        private static bool IsAssetOrSubAssetDirty(string assetPath, Type tmpType)
+        {
+            UnityEngine.Object mainAsset = AssetDatabase.LoadAssetAtPath(assetPath, tmpType);
+            if (mainAsset != null && EditorUtility.IsDirty(mainAsset))
+                return true;
+            UnityEngine.Object[] allSubAssets = AssetDatabase.LoadAllAssetsAtPath(assetPath);
+            if (allSubAssets != null)
+            {
+                for (int i = 0; i < allSubAssets.Length; i++)
+                {
+                    if (allSubAssets[i] != null && EditorUtility.IsDirty(allSubAssets[i]))
+                        return true;
+                }
             }
             return false;
         }
@@ -183,7 +328,7 @@ namespace ZeroEngine.CI
         {
             if (!isBatchMode)
                 return false;
-            UnityEngine.Object qs = LoadQualitySettingsObject();
+            UnityEngine.Object qs = LoadProjectSettingsObject(QualitySettingsAssetPath);
             if (qs == null || !EditorUtility.IsDirty(qs))
                 return false;
             EditorUtility.ClearDirty(qs);
@@ -196,7 +341,7 @@ namespace ZeroEngine.CI
             if (!sessionActive || paths == null || paths.Length == 0)
                 return paths;
 
-            AuditAndClearCleanQualitySettings("OnWillSaveAssets");
+            AuditAndClearCleanProjectSettings("OnWillSaveAssets");
 
             List<string> kept = null;
             for (int i = 0; i < paths.Length; i++)
@@ -285,15 +430,29 @@ namespace ZeroEngine.CI
             return true;
         }
 
-        private static void CaptureQualitySettingsBaseline()
+        private static void CaptureProjectSettingsBaselines()
         {
-            UnityEngine.Object qs = LoadQualitySettingsObject();
-            if (qs == null)
-                return;
-            if (Application.isBatchMode && EditorUtility.IsDirty(qs))
-                EditorUtility.ClearDirty(qs);
-            qualityDiskSha256 = ComputeFileSha256(ToFullPath(QualitySettingsAssetPath));
-            qualitySerializedFingerprint = ComputeSerializedFingerprint(qs);
+            for (int i = 0; i < WatchedProjectSettingsPaths.Length; i++)
+            {
+                string assetPath = WatchedProjectSettingsPaths[i];
+                UnityEngine.Object obj = LoadProjectSettingsObject(assetPath);
+                if (obj == null)
+                    continue;
+                if (Application.isBatchMode && EditorUtility.IsDirty(obj))
+                    EditorUtility.ClearDirty(obj);
+                string diskHash = ComputeFileSha256(ToFullPath(assetPath));
+                string serializedFp = ComputeSerializedFingerprint(obj);
+                if (!string.IsNullOrEmpty(diskHash) && !string.IsNullOrEmpty(serializedFp))
+                {
+                    ProjectSettingsBaselines[assetPath] = new ProjectSettingsBaseline
+                    {
+                        AssetPath = assetPath,
+                        DiskSha256 = diskHash,
+                        SerializedFingerprint = serializedFp,
+                        CachedObject = obj,
+                    };
+                }
+            }
         }
 
         private static void CaptureDynamicTmpFontBaselines()
@@ -416,9 +575,11 @@ namespace ZeroEngine.CI
 #endif
         }
 
-        private static UnityEngine.Object LoadQualitySettingsObject()
+        private static UnityEngine.Object LoadProjectSettingsObject(string assetPath)
         {
-            UnityEngine.Object[] loaded = AssetDatabase.LoadAllAssetsAtPath(QualitySettingsAssetPath);
+            if (string.IsNullOrEmpty(assetPath))
+                return null;
+            UnityEngine.Object[] loaded = AssetDatabase.LoadAllAssetsAtPath(assetPath);
             return loaded != null && loaded.Length > 0 ? loaded[0] : null;
         }
 

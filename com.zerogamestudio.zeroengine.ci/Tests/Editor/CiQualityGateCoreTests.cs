@@ -172,6 +172,51 @@ namespace ZeroEngine.CI.Tests
         }
 
         [Test]
+        public void CiReadOnlyAssetHygieneGuard_AuditsProjectSettingsGeneralization_FailClosed()
+        {
+            UnityEngine.Object[] loaded = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/TimeManager.asset");
+            if (loaded == null || loaded.Length == 0)
+                Assert.Ignore("ProjectSettings/TimeManager.asset not present.");
+            UnityEngine.Object tm = loaded[0];
+            bool wasDirty = EditorUtility.IsDirty(tm);
+            float prevScale = Time.timeScale;
+            bool outerWasActive = (bool)CiReadOnlyAssetHygieneGuard.BuildAuditReport()["active"];
+            using (CiReadOnlyAssetHygieneGuard.PushIsolatedTestSession())
+            {
+                try
+                {
+                    CiReadOnlyAssetHygieneGuard.BeginSession(forceForTests: true);
+
+                    // Round-trip no-op dirty -> cleared.
+                    Time.timeScale = prevScale == 1f ? 0.5f : 1f;
+                    Time.timeScale = prevScale;
+                    EditorUtility.SetDirty(tm);
+                    Assert.That(CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings("tm-noop"), Is.GreaterThanOrEqualTo(1));
+                    Assert.That(EditorUtility.IsDirty(tm), Is.False);
+
+                    // Real mutation -> fail-closed: stays dirty and records projectSettingsViolations.
+                    Time.timeScale = prevScale == 1f ? 0.5f : 1f;
+                    EditorUtility.SetDirty(tm);
+                    Assert.That(CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings("tm-mutated"), Is.EqualTo(0));
+                    Assert.That(EditorUtility.IsDirty(tm), Is.True);
+
+                    Dictionary<string, object> audit = CiReadOnlyAssetHygieneGuard.BuildAuditReport();
+                    var violations = audit["projectSettingsViolations"] as List<string>;
+                    Assert.That(violations, Is.Not.Null.And.Not.Empty);
+                }
+                finally
+                {
+                    Time.timeScale = prevScale;
+                    CiReadOnlyAssetHygieneGuard.EndSession();
+                    if (!wasDirty)
+                        EditorUtility.ClearDirty(tm);
+                }
+            }
+
+            Assert.That((bool)CiReadOnlyAssetHygieneGuard.BuildAuditReport()["active"], Is.EqualTo(outerWasActive));
+        }
+
+        [Test]
         public void CiGraphicsCapabilityProbe_ResolvesValidOsSessionId()
         {
             int sessionId = CiGraphicsCapabilityProbe.ResolveCurrentSessionId();
