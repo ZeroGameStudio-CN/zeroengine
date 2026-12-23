@@ -145,6 +145,46 @@ class PackageAuditTests(unittest.TestCase):
         self.assertIn("portable.core-langversion", codes)
         self.assertIn("portable.core-asmdef-drift", codes)
 
+    def test_builtin_unity_define_constraint_does_not_downgrade_undeclared_internal_dep(self):
+        self.package("core")
+        self.package("feature", references=["ZeroEngine.core"], defineConstraints=["UNITY_EDITOR"])
+        self.package("neg-bypass", references=["ZeroEngine.core"], defineConstraints=["!OPT_IN"])
+        self.package("or-bypass", references=["ZeroEngine.core"], defineConstraints=["UNITY_EDITOR || OPT_IN"])
+        self.package("and-valid", references=["ZeroEngine.core"], defineConstraints=["UNITY_EDITOR && OPT_IN"])
+        findings = {f["package"]: (f["code"], f["severity"]) for f in inspect(self.root)["findings"]}
+        self.assertEqual(findings["com.zerogamestudio.feature"], ("dependency.undeclared", "error"))
+        self.assertEqual(findings["com.zerogamestudio.neg-bypass"], ("dependency.undeclared", "error"))
+        self.assertEqual(findings["com.zerogamestudio.or-bypass"], ("dependency.undeclared", "error"))
+        self.assertEqual(findings["com.zerogamestudio.and-valid"], ("dependency.optional-undeclared", "warning"))
+
+    def test_undeclared_external_unity_assembly_reference_is_error_unless_declared_or_version_defined(self):
+        self.package("net", references=["Unity.Netcode.Runtime"])
+        findings = inspect(self.root)["findings"]
+        self.assertEqual(["dependency.external-undeclared"], [f["code"] for f in findings])
+        self.assertEqual("error", findings[0]["severity"])
+
+        self.package(
+            "net-opt",
+            references=["Unity.Netcode.Runtime"],
+            versionDefines=[{"name": "com.unity.netcode.gameobjects", "expression": "", "define": "ZE_NGO"}],
+        )
+        folder = self.package("net-decl", references=["Unity.Netcode.Runtime"])
+        mpath = folder / "package.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["dependencies"]["com.unity.netcode.gameobjects"] = "2.0.0"
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        codes_by_pkg = {f["package"]: f["code"] for f in inspect(self.root)["findings"]}
+        self.assertNotIn("com.zerogamestudio.net-opt", codes_by_pkg)
+        self.assertNotIn("com.zerogamestudio.net-decl", codes_by_pkg)
+
+    def test_unity_version_rejects_trailing_garbage(self):
+        folder = self.package("bad-ver")
+        mpath = folder / "package.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["unity"] = "6000.6-invalid"
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        self.assertEqual(["metadata.unity-baseline"], self.codes())
+
 
 if __name__ == "__main__":
     unittest.main()

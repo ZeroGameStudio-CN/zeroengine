@@ -241,7 +241,9 @@ class DevHostTests(unittest.TestCase):
 
             # Restore applied bytes and verify clean restore
             (consumer / "Packages/manifest.json").write_bytes(applied_bytes)
-            (consumer / "Packages/packages-lock.json").write_bytes(b'{"dependencies":{"changed":true}}\n')
+            (consumer / "Packages/packages-lock.json").write_bytes(
+                b'{"dependencies":{"com.zerogamestudio.zeroengine.ui":{"source":"local"}}}\n'
+            )
             res = restore_consumer(consumer)
             self.assertEqual(res["status"], "restored")
             self.assertTrue(res["restoredLock"])
@@ -263,7 +265,9 @@ class DevHostTests(unittest.TestCase):
 
             override_consumer(root, consumer, ["com.zerogamestudio.zeroengine.ui"])
             # Unity generates packages-lock.json during local trial
-            (consumer / "Packages/packages-lock.json").write_bytes(b'{"dependencies":{"local":true}}\n')
+            (consumer / "Packages/packages-lock.json").write_bytes(
+                b'{"dependencies":{"com.zerogamestudio.zeroengine.ui":{"source":"local"}}}\n'
+            )
             res = restore_consumer(consumer)
             self.assertFalse(res["restoredLock"])
             self.assertTrue(res["removedLock"])
@@ -362,6 +366,155 @@ class DevHostTests(unittest.TestCase):
                 sync_dev_host(root_b, host, lane="modular", rebind=True)
             with self.assertRaisesRegex(ValueError, "Active Unity Editor"):
                 sync_dev_host(root_a, host, packages=["com.zerogamestudio.zeroengine.ui"])
+
+    def test_bom_crlf_project_version_preserves_editor_and_empty_selection_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "zeroengine"
+            _write_pkg(root, "com.zerogamestudio.zeroengine.core", unity="6000.7")
+            _write_pkg(
+                root,
+                "com.zerogamestudio.zeroengine.ui",
+                deps={"com.zerogamestudio.zeroengine.core": "1.0.0"},
+                unity="6000.7",
+            )
+            host = base / "ZE_DevHost"
+            sync_dev_host(root, host, lane="modular", editor_version="6000.7.0f1")
+            (host / "ProjectSettings" / "ProjectVersion.txt").write_bytes(
+                b"\xef\xbb\xbfm_EditorVersion: 6000.7.0f1\r\nm_EditorVersionWithRevision: 6000.7.0f1 (abcdef)\r\n"
+            )
+            r2 = sync_dev_host(root, host, lane="modular")
+            self.assertEqual(r2["editorVersion"], "6000.7.0f1")
+            self.assertEqual(r2["selected"], 2)
+
+            with self.assertRaisesRegex(ValueError, "No compatible ZeroEngine packages"):
+                sync_dev_host(root, base / "ZE_DevHost_Old", lane="modular", editor_version="6000.6.4f1")
+
+    def test_status_detects_child_package_manifest_drift_and_null_lock_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "zeroengine"
+            _write_pkg(root, "com.zerogamestudio.zeroengine.core")
+            _write_pkg(root, "com.zerogamestudio.zeroengine.ui")
+            host = base / "ZE_DevHost"
+            sync_dev_host(root, host, lane="modular", editor_version="6000.7.0f1")
+            self.assertEqual(host_status(host)["status"], "ready")
+
+            (host / "Packages" / "packages-lock.json").write_text(
+                json.dumps({"dependencies": {"com.zerogamestudio.zeroengine.core": None}}),
+                encoding="utf-8",
+            )
+            st_lock = host_status(host)
+            self.assertEqual(st_lock["status"], "lock-drift")
+            self.assertTrue(st_lock["lockIssues"])
+
+            manifest_deps = json.loads((host / "Packages" / "manifest.json").read_text(encoding="utf-8"))["dependencies"]
+            (host / "Packages" / "packages-lock.json").write_text(
+                json.dumps({
+                    "dependencies": {
+                        "com.zerogamestudio.zeroengine.core": {"source": "local", "version": manifest_deps["com.zerogamestudio.zeroengine.core"]},
+                        "com.zerogamestudio.zeroengine.ui": {"source": "local", "version": manifest_deps["com.zerogamestudio.zeroengine.ui"]},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(host_status(host)["status"], "ready")
+
+            # Stale local file URI in lock must trigger lock-drift
+            (host / "Packages" / "packages-lock.json").write_text(
+                json.dumps({
+                    "dependencies": {
+                        "com.zerogamestudio.zeroengine.core": {"source": "local", "version": "file:../wrong-checkout/core"},
+                        "com.zerogamestudio.zeroengine.ui": {"source": "local", "version": manifest_deps["com.zerogamestudio.zeroengine.ui"]},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(host_status(host)["status"], "lock-drift")
+
+            # Restore valid lock, then verify newly added sibling package is caught as manifest-drift
+            (host / "Packages" / "packages-lock.json").write_text(
+                json.dumps({
+                    "dependencies": {
+                        "com.zerogamestudio.zeroengine.core": {"source": "local", "version": manifest_deps["com.zerogamestudio.zeroengine.core"]},
+                        "com.zerogamestudio.zeroengine.ui": {"source": "local", "version": manifest_deps["com.zerogamestudio.zeroengine.ui"]},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            _write_pkg(root, "com.zerogamestudio.zeroengine.brandnew")
+            self.assertEqual(host_status(host)["status"], "manifest-drift")
+            sync_dev_host(root, host, lane="modular")
+            manifest_deps2 = json.loads((host / "Packages" / "manifest.json").read_text(encoding="utf-8"))["dependencies"]
+            (host / "Packages" / "packages-lock.json").write_text(
+                json.dumps({
+                    "dependencies": {
+                        k: {"source": "local", "version": manifest_deps2[k]}
+                        for k in ("com.zerogamestudio.zeroengine.core", "com.zerogamestudio.zeroengine.ui", "com.zerogamestudio.zeroengine.brandnew")
+                    }
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(host_status(host)["status"], "ready")
+
+            _write_pkg(
+                root,
+                "com.zerogamestudio.zeroengine.ui",
+                deps={"com.zerogamestudio.zeroengine.core": "1.0.0"},
+            )
+            st_graph = host_status(host)
+            self.assertEqual(st_graph["status"], "graph-drift")
+            self.assertIn("com.zerogamestudio.zeroengine.ui", st_graph["driftedPackages"])
+
+    def test_restore_is_idempotent_after_interrupted_restore_and_protects_unrelated_lock_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "zeroengine"
+            _write_pkg(root, "com.zerogamestudio.zeroengine.ui")
+            consumer = base / "POB"
+            (consumer / "Packages").mkdir(parents=True)
+            orig_manifest = (
+                '{"dependencies":{"com.zerogamestudio.zeroengine.ui":"1.0.0","com.unity.ugui":"1.0.0"}}\n'
+            ).encode("utf-8")
+            orig_lock = (
+                '{"dependencies":{"com.zerogamestudio.zeroengine.ui":{"source":"registry","version":"1.0.0"},'
+                '"com.unity.ugui":{"source":"builtin","version":"1.0.0"}}}\n'
+            ).encode("utf-8")
+            (consumer / "Packages/manifest.json").write_bytes(orig_manifest)
+            (consumer / "Packages/packages-lock.json").write_bytes(orig_lock)
+
+            override_consumer(root, consumer, ["com.zerogamestudio.zeroengine.ui"])
+
+            applied_bytes = (consumer / "Packages/manifest.json").read_bytes()
+            (consumer / "Packages/packages-lock.json").write_text(
+                json.dumps({
+                    "dependencies": {
+                        "com.zerogamestudio.zeroengine.ui": {"source": "local"},
+                        "com.unity.ugui": {"source": "builtin", "version": "2.0.0"},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "unrelated package"):
+                restore_consumer(consumer)
+            self.assertEqual((consumer / "Packages/manifest.json").read_bytes(), applied_bytes)
+
+            # Simulate crash after manifest already written back to original, before lock restored / receipt unlinked
+            (consumer / "Packages/manifest.json").write_bytes(orig_manifest)
+            (consumer / "Packages/packages-lock.json").write_text(
+                json.dumps({
+                    "dependencies": {
+                        "com.zerogamestudio.zeroengine.ui": {"source": "local"},
+                        "com.unity.ugui": {"source": "builtin", "version": "1.0.0"},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            res = restore_consumer(consumer)
+            self.assertEqual(res["status"], "restored")
+            self.assertEqual((consumer / "Packages/manifest.json").read_bytes(), orig_manifest)
+            self.assertEqual((consumer / "Packages/packages-lock.json").read_bytes(), orig_lock)
+            self.assertFalse((consumer / OVERRIDE_RECEIPT_REL).exists())
 
 
 if __name__ == "__main__":
