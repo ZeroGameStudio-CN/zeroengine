@@ -688,6 +688,8 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             Assert.That(gridFx.x, Is.GreaterThan(0f), "_GridFx.x must carry positive zBackRel behind body.");
             Assert.That(gridFx.y, Is.LessThan(0f), "_GridFx.y must carry negative zFrontRel in front of body.");
             Assert.That(gridFx.w, Is.GreaterThanOrEqualTo(7f), "_GridFx.w must carry bounded art-pixel radius R.");
+            var spriteRect = shardBlock.GetVector(EntryPresentationShaderIds.SpriteRect);
+            Assert.That(spriteRect.w, Is.GreaterThanOrEqualTo(6f), "_GatherSpriteRect.w must carry body-width-adaptive telegraph spread Rx.");
             shards.Apply(0.84f, inkPalette);
             Assert.That(shards.ShardRenderer.enabled, Is.True, "Procedural overlay must stay active through 0.84.");
             shards.Apply(driver.SettleAt, inkPalette);

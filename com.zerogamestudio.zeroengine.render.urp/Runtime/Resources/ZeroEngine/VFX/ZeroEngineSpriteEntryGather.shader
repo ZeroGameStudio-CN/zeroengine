@@ -204,96 +204,92 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 return floor(lerp(0.875 * h, h, w1) + 0.5);
             }
 
-            int EvalConvergingMote(float x, float y, float2 startP, float2 bendP, float2 endP, float u, float uStart, float uEnd)
+            // Evaluates one faceted 48-PPU gothic Blood Crystal Shard (3x5 to 4x7 px, analytic 1-art-px obsidian ink border,
+            // deep blood shadow facet + vivid scarlet lit facet + short stepped pixel afterimage) in O(1) single pass.
+            int EvalBloodCrystal(
+                float x,
+                float y,
+                float2 startP,
+                float2 endP,
+                float u,
+                float uAppear,
+                float uLaunch,
+                float uArrive,
+                float halfLen,
+                float halfWid,
+                float sideSign)
             {
-                if (u < uStart || u > uEnd) return 0;
-                float mt = saturate((u - uStart) / max(0.01, uEnd - uStart));
-                float s = mt * sqrt(mt); // Snappy ease-in pull into the ritual core
+                if (u < uAppear || u > uArrive) return 0;
+
+                float appearT = saturate((u - uAppear) / max(0.01, uLaunch - uAppear));
+                float moveT = saturate((u - uLaunch) / max(0.01, uArrive - uLaunch));
+                float s = moveT * moveT; // Snappy gravity-like pull into central seal after brief mid-air poise
+
+                // Slight inward arc bend so crystals sweep with dark-fantasy weight rather than robotic straight lines
+                float2 delta = endP - startP;
+                float2 midP = (startP + endP) * 0.5 + float2(sideSign * 1.5, 2.5);
                 float inv = 1.0 - s;
-                float2 cur = inv * inv * startP + 2.0 * inv * s * bendP + s * s * endP;
-                float2 mp = floor(cur + 0.5);
+                float2 cur = inv * inv * startP + 2.0 * inv * s * midP + s * s * endP;
+                float2 cp = floor(cur + 0.5);
 
-                // Tight early reject before evaluating luminous 5x5 star-orb + 4-step curved comet tail
-                if (abs(x - mp.x) > 8.5 || abs(y - mp.y) > 8.5) return 0;
+                // Tight early reject before crystal + stepped trail math
+                if (abs(x - cp.x) > halfLen + 6.5 || abs(y - cp.y) > halfLen + 6.5) return 0;
 
-                float dx = abs(x - mp.x);
-                float dy = abs(y - mp.y);
-                float dMan = dx + dy;
+                // Axis pointing straight along travel vector toward central seal
+                float2 vel = 2.0 * inv * (midP - startP) + 2.0 * s * (endP - midP);
+                float vLen = max(0.001, length(vel));
+                float2 dir = vel / vLen;
+                float2 perp = float2(-dir.y, dir.x);
 
-                // Bold 5x5 luminous pixel star-orb (codes 6..9 skip heavy black-blob outline so orbs glow vividly!)
-                if (dMan <= 2.1)
+                // Crisp discrete manifest pop during Beat 1 (0..uLaunch): grows from 45% -> 100% in 2 pixel steps
+                float scale = moveT > 0.001 ? lerp(1.0, 0.88, s) : (appearT < 0.45 ? 0.55 : 1.0);
+                float hl = max(1.8, halfLen * scale);
+                float hw = max(1.1, halfWid * scale);
+
+                float2 d = float2(x - cp.x, y - cp.y);
+                float along = dot(d, dir);
+                float across = dot(d, perp);
+                float diamond = abs(along) / hl + abs(across) / hw;
+
+                // Faceted gothic crystal interior (3-tier palette: deep blood #740A13 + vivid scarlet #F52518, zero yellow!)
+                if (diamond <= 1.0)
                 {
-                    if (dMan < 0.5) return 9; // Blazing white-gold center
-                    if (dMan <= 1.1) return s > 0.45 ? 9 : 8; // 3x3 molten gold cross
-                    if (dx < 0.5 || dy < 0.5) return 8; // Cardinal star tips
-                    return 7; // Crisp bright crimson corners
+                    if (along >= hl * 0.42) return 4; // Razor scarlet-crimson leading point
+                    if (across * sideSign > 0.12 || along >= hl * 0.10) return 3; // Lit scarlet glass facet
+                    return 2; // Coagulated deep-blood shadow facet
                 }
 
-                // 4-step directional luminous comet tail tracing exact Bezier velocity
-                if (mt > 0.08)
+                // Analytic 1-art-px obsidian ink border (#10090C) — razor crisp in sunlit grass with 0 neighbor loops!
+                float outer = abs(along) / (hl + 1.15) + abs(across) / (hw + 1.15);
+                if (outer <= 1.0)
+                    return 1;
+
+                // Short stepped pixel afterimage strictly during inward pull (Beat 2)
+                if (moveT > 0.10)
                 {
-                    float mt1 = max(0.0, mt - 0.075);
-                    float s1 = mt1 * sqrt(mt1);
+                    float mt1 = max(0.0, moveT - 0.13);
+                    float s1 = mt1 * mt1;
                     float inv1 = 1.0 - s1;
-                    float2 p1 = floor(inv1 * inv1 * startP + 2.0 * inv1 * s1 * bendP + s1 * s1 * endP + 0.5);
-                    if (abs(x - p1.x) + abs(y - p1.y) <= 1.1)
-                        return (abs(x - p1.x) + abs(y - p1.y) < 0.5) ? 8 : 7;
+                    float2 t1 = floor(inv1 * inv1 * startP + 2.0 * inv1 * s1 * midP + s1 * s1 * endP + 0.5);
+                    if (abs(x - t1.x) + abs(y - t1.y) <= 1.1)
+                        return (abs(x - t1.x) + abs(y - t1.y) < 0.5) ? 3 : 1;
 
-                    float mt2 = max(0.0, mt - 0.145);
-                    float s2 = mt2 * sqrt(mt2);
+                    float mt2 = max(0.0, moveT - 0.24);
+                    float s2 = mt2 * mt2;
                     float inv2 = 1.0 - s2;
-                    float2 p2 = floor(inv2 * inv2 * startP + 2.0 * inv2 * s2 * bendP + s2 * s2 * endP + 0.5);
-                    if (abs(x - p2.x) < 0.5 && abs(y - p2.y) < 0.5)
-                        return 7;
-
-                    float mt3 = max(0.0, mt - 0.215);
-                    float s3 = mt3 * sqrt(mt3);
-                    float inv3 = 1.0 - s3;
-                    float2 p3 = floor(inv3 * inv3 * startP + 2.0 * inv3 * s3 * bendP + s3 * s3 * endP + 0.5);
-                    if (abs(x - p3.x) < 0.5 && abs(y - p3.y) < 0.5)
-                        return 6;
+                    float2 t2 = floor(inv2 * inv2 * startP + 2.0 * inv2 * s2 * midP + s2 * s2 * endP + 0.5);
+                    if (abs(x - t2.x) < 0.5 && abs(y - t2.y) < 0.5)
+                        return 2;
                 }
                 return 0;
             }
 
-            int EvalRisingSpark(float x, float y, float laneX, float climbH, float p, float pStart, float lifeSpan, float flutterSeed, float maxAbsX)
+            // Evaluates single-pass Blood Crystal Seal telegraph (Style 1) and legacy Rising Sparks (Style 5)
+            // ONCE per fragment — analytic obsidian ink on crystals avoids 8-neighbor FXC unroll bloat!
+            int EvalEntryLuminousCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big, float rx)
             {
-                if (p < pStart || p >= pStart + lifeSpan) return 0;
-                float lt = saturate((p - pStart) / max(0.01, lifeSpan));
-                float ease = 1.0 - (1.0 - lt) * (1.0 - lt);
-                float sy = floor(5.0 + climbH * ease + 0.5);
-                float sx = clamp(floor(laneX + 1.6 * EntryTriWave(lt * 1.45 + flutterSeed) + 0.5), -maxAbsX, maxAbsX);
-
-                if (abs(x - sx) > 2.5 || abs(y - sy) > 4.5) return 0;
-
-                float dx = abs(x - sx);
-                float dy = y - sy;
-                // Bold luminous hand-pixelled rising teardrop ember (codes 6..9: crimson halo + molten gold/flash core)
-                if (lt < 0.65)
-                {
-                    if (dx < 0.5 && abs(dy) < 0.5) return 9;
-                    if (dx < 0.5 && abs(dy - 1.0) < 0.5) return 8;
-                    if (dx <= 1.1 && abs(dy) < 0.5) return lt < 0.42 ? 8 : 7;
-                    if (dx < 0.5 && abs(dy - 2.0) < 0.5 && lt < 0.45) return 7;
-                    if (dx <= 1.1 && abs(dy + 1.0) < 0.5) return dx < 0.5 ? 8 : 6;
-                    if (dx < 0.5 && abs(dy + 2.0) < 0.5) return 7;
-                    if (dx < 0.5 && abs(dy + 3.0) < 0.5) return 6;
-                }
-                else if (lt < 0.96)
-                {
-                    if (dx < 0.5 && abs(dy) < 0.5) return 9;
-                    if (dx <= 1.1 && abs(dy) < 0.5) return 7;
-                    if (dx < 0.5 && abs(dy + 1.0) < 0.5) return 8;
-                    if (dx < 0.5 && abs(dy + 2.0) < 0.5) return 6;
-                }
-                return 0;
-            }
-
-            // Evaluates luminous arcane energy particles (codes 6..9: crimson halo -> molten gold -> white-gold flash)
-            // ONCE per fragment — cleanly separated from the 8-neighbor solid obsidian-ink outline loop.
-            int EvalEntryLuminousCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big)
-            {
-                if (abs(x) > r + 0.5 || y < 0.5 || y > h + 0.5)
+                float maxX = max(r, rx) + 5.0;
+                if (abs(x) > maxX || y < 0.5 || y > h + 4.5)
                     return 0;
 
                 float t0 = max(0.001, T.x);
@@ -302,181 +298,122 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float crownAt = t1 + t2;
                 if (p >= crownAt) return 0;
 
-                bool isSparks = (style == 5);
                 float u = saturate(p / t0);
                 float v = saturate((p - t0) / (t1 - t0));
                 float w1 = saturate((p - t1) / t2);
                 float Y = EntryScanLineY(p, T, h);
-                float dyR = y - 5.0;
                 float bFull = max(2.0, floor(0.24 * r + 0.5));
                 float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
 
-                if (F < 0.5) // Back luminous: Stage 1 wisps/spire/lock-beam + Stage 2 pillar flank sparks
+                if (style == 1) // BloodCrystalSeal: body-size-adaptive gothic blood crystals -> vertical seal -> summon pillar + grid
                 {
-                    if (p >= t0 && v > 0.04 && v < 0.78)
-                    {
-                        float flankX = min(r - 2.0, bCur + 2.5);
-                        if (!isSparks)
-                        {
-                            float sY1 = floor(clamp(Y - 4.0, 7.0, h - 2.0) + 0.5);
-                            float sY2 = floor(clamp(Y - 11.0, 6.0, h - 4.0) + 0.5);
-                            if (abs(abs(x) - flankX) < 0.5 && (abs(y - sY1) < 0.5 || abs(y - sY2) < 0.5))
-                                return 9;
-                            if (abs(abs(x) - flankX) < 0.5 && (abs(y - (sY1 - 1.0)) < 0.5 || abs(y - (sY2 - 1.0)) < 0.5))
-                                return 8;
-                            if (abs(abs(x) - flankX) < 0.5 && (abs(y - (sY1 - 2.0)) < 0.5 || abs(y - (sY2 - 2.0)) < 0.5))
-                                return 7;
-                        }
-                        else
-                        {
-                            float spanH = clamp(0.72 * h, 20.0, 38.0);
-                            int fs = 0;
-                            fs = max(fs, EvalRisingSpark(x, y, -flankX, spanH, p, t0 + 0.01, 0.34, 0.13, r - 2.0));
-                            fs = max(fs, EvalRisingSpark(x, y,  flankX, spanH, p, t0 + 0.06, 0.34, 0.57, r - 2.0));
-                            fs = max(fs, EvalRisingSpark(x, y, -min(r - 2.0, flankX + 2.0), spanH * 0.84, p, t0 + 0.13, 0.30, 0.31, r - 2.0));
-                            fs = max(fs, EvalRisingSpark(x, y,  min(r - 2.0, flankX + 2.0), spanH * 0.84, p, t0 + 0.18, 0.30, 0.79, r - 2.0));
-                            if (fs > 0) return fs;
-                        }
-                    }
+                    float bodyH = h + 2.0;
+                    float topY = clamp(floor(0.62 * bodyH + 0.5), 10.0, big > 0.5 ? 84.0 : 48.0);
+                    float ySeal = clamp(floor(0.24 * bodyH + 0.5), 9.0, big > 0.5 ? 24.0 : 14.0);
+                    float pairs = clamp(floor(bodyH / 28.0 + 0.5), 1.0, big > 0.5 ? 3.0 : 2.0);
+                    if (big > 0.5) pairs = max(pairs, 2.0);
 
-                    if (isSparks && p < t0 + 0.04)
+                    if (F < 0.5) // Back: Beat 3 short pillar root linking seal to floor sigil before Stage 2 launch
                     {
-                        if (u >= 0.20)
+                        if (p < t0 && u >= 0.72)
                         {
-                            float wt = saturate((u - 0.20) / 0.80);
-                            float wispX = max(3.0, floor(0.48 * r + 0.5));
-                            float wispH = floor(lerp(3.0, clamp(0.38 * h, 12.0, 22.0), wt) + 0.5);
-                            if (y >= 5.0 && y <= 5.0 + wispH)
+                            float rt = saturate((u - 0.72) / 0.28);
+                            float rootTop = floor(lerp(5.0, ySeal + 2.0, rt) + 0.5);
+                            float rootHalf = max(1.0, floor(bFull * lerp(0.55, 1.0, rt) + 0.5));
+                            if (y >= 5.0 && y <= rootTop && abs(x) <= rootHalf + 1.1)
                             {
-                                float stepDrift = floor(1.1 * EntryTriWave((y - 5.0) * 0.13 - wt * 1.8) + 0.5);
-                                float wx = abs(abs(x) - (wispX + stepDrift));
-                                if (wx < 0.5)
-                                    return (y >= 5.0 + wispH - 3.0) ? 9 : 8;
-                                if (wx <= 1.1 && y <= 5.0 + wispH * 0.75)
-                                    return 7;
+                                if (abs(x) <= rootHalf + 0.1)
+                                {
+                                    if (abs(x) < 0.5) return 4;
+                                    return abs(x) >= rootHalf - 0.5 ? 3 : 2;
+                                }
+                                return 1; // Analytic 1px obsidian ink edge
                             }
                         }
-                        if (u >= 0.45)
+                        return 0;
+                    }
+                    else // Front: Beat 1-2 body-sized blood crystals + Beat 3 gothic vertical seal + Beat 3->4 handoff lock
+                    {
+                        // Beats 1-2 (u = 0.00..0.84): body-size-adaptive faceted blood crystals converging to (0, ySeal)
+                        if (p < t0 && u <= 0.86)
                         {
-                            float ht = saturate((u - 0.45) / 0.55);
-                            float peakH = floor(lerp(4.0, clamp(0.28 * h, 10.0, 16.0), ht) + 0.5);
-                            float dyP = y - 5.0;
-                            if (dyP >= 0.0 && dyP <= peakH)
+                            float2 sealP = float2(0.0, ySeal);
+                            int best = 0;
+
+                            // Pair 0 (always present; sole compact pair for small enemies like G1)
+                            float y0 = pairs < 1.5 ? topY : clamp(floor(0.35 * bodyH + 0.5), 12.0, big > 0.5 ? 46.0 : 28.0);
+                            float x0 = max(5.0, floor(rx * (pairs < 1.5 ? 0.96 : 0.92) + 0.5));
+                            float hl0 = big > 0.5 ? 3.8 : 3.2;
+                            float hw0 = big > 0.5 ? 1.9 : 1.55;
+                            best = max(best, EvalBloodCrystal(x, y, float2(-x0, y0), sealP, u, 0.00, 0.24, 0.72, hl0, hw0, -1.0));
+                            best = max(best, EvalBloodCrystal(x, y, float2( x0, y0), sealP, u, 0.00, 0.24, 0.72, hl0, hw0,  1.0));
+
+                            // Pair 1 (tall enemies H1 & Bosses: high vertical pair clearly signaling stature above grass)
+                            if (pairs >= 1.5)
                             {
-                                float pw = floor((bFull + 1.5) * (1.0 - dyP / max(1.0, peakH + 1.0)) + 0.5);
-                                if (abs(x) <= pw + 0.1)
-                                    return (abs(x) <= max(0.0, pw - 1.5) && dyP <= peakH * 0.65) ? 9 : (abs(x) >= pw - 0.5 ? 7 : 8);
+                                float x1 = max(5.0, floor(rx * 0.78 + 0.5));
+                                float hl1 = big > 0.5 ? 4.1 : 3.5;
+                                float hw1 = big > 0.5 ? 2.0 : 1.65;
+                                best = max(best, EvalBloodCrystal(x, y, float2(-x1, topY), sealP, u, 0.06, 0.30, 0.80, hl1, hw1, -1.0));
+                                best = max(best, EvalBloodCrystal(x, y, float2( x1, topY), sealP, u, 0.06, 0.30, 0.80, hl1, hw1,  1.0));
+                            }
+
+                            // Pair 2 + Zenith Crown Shard (Boss tier / oversized bodies: grand 3-pair wide + tall array)
+                            if (pairs >= 2.5)
+                            {
+                                float y2 = clamp(floor(0.49 * bodyH + 0.5), 24.0, 64.0);
+                                float x2 = max(8.0, floor(rx * 1.00 + 0.5));
+                                best = max(best, EvalBloodCrystal(x, y, float2(-x2, y2), sealP, u, 0.10, 0.34, 0.84, 3.6, 1.8, -1.0));
+                                best = max(best, EvalBloodCrystal(x, y, float2( x2, y2), sealP, u, 0.10, 0.34, 0.84, 3.6, 1.8,  1.0));
+
+                                float yTop = min(h - 1.0, topY + 10.0);
+                                best = max(best, EvalBloodCrystal(x, y, float2(0.0, yTop), sealP, u, 0.08, 0.32, 0.82, 4.2, 1.9, 1.0));
+                            }
+
+                            if (best > 0) return best;
+                        }
+
+                        // Beat 3 -> 4 Lock (u >= 0.64 .. p <= t0 + 0.09): Gothic Vertical Blood Seal locking into place + crisp scarlet cross-slit
+                        if (u >= 0.64 && p <= t0 + 0.09)
+                        {
+                            float lockIn = saturate((u - 0.64) / 0.36);
+                            float fadeOut = p > t0 ? (1.0 - saturate((p - t0) / 0.09)) : 1.0;
+                            float env = lockIn * fadeOut;
+                            if (env > 0.15)
+                            {
+                                float sealHalfH = floor(clamp(0.18 * bodyH, 5.0, big > 0.5 ? 14.0 : 9.0) * (0.45 + 0.55 * lockIn) + 0.5);
+                                float sealHalfW = floor((big > 0.5 ? 3.5 : 2.5) * (0.65 + 0.35 * env) + 0.5);
+                                float dx = abs(x);
+                                float dy = abs(y - ySeal);
+                                float sd = dx / max(1.0, sealHalfW) + dy / max(2.0, sealHalfH);
+                                if (sd <= 1.0)
+                                {
+                                    // Crisp gothic diamond seal: inner obsidian cleft + vivid scarlet core + blood body
+                                    if (dx < 0.5 && dy <= sealHalfH * 0.65) return p >= t0 - 0.03 ? 5 : 4;
+                                    if (sd >= 0.62) return 3;
+                                    return 2;
+                                }
+                                // Analytic 1px obsidian ink outline around central blood seal
+                                float sdOut = dx / (max(1.0, sealHalfW) + 1.15) + dy / (max(2.0, sealHalfH) + 1.15);
+                                if (sdOut <= 1.0) return 1;
+
+                                // Crisp horizontal blood-scarlet lock slit right at p ~= t0 (launches the bottom-to-top grid)
+                                if (p >= t0 - 0.025 && p <= t0 + 0.065)
+                                {
+                                    float st = saturate((p - (t0 - 0.025)) / 0.09);
+                                    float sEnv = sin(st * 3.14159265);
+                                    float slitW = floor(clamp(0.55 * rx, 5.0, big > 0.5 ? 18.0 : 12.0) * sEnv + 0.5);
+                                    if (sEnv > 0.25 && dy < 0.5 && dx <= slitW)
+                                        return dx <= slitW * 0.45 ? 5 : 4;
+                                    if (sEnv > 0.45 && abs(dy - 1.0) < 0.5 && dx <= slitW * 0.75)
+                                        return 1;
+                                }
                             }
                         }
+                        return 0;
                     }
-                    else if (!isSparks && p < t0 && u >= 0.50)
-                    {
-                        float lt = saturate((u - 0.50) / 0.50);
-                        float beamH = floor(lerp(4.0, clamp(0.42 * h, 14.0, 24.0), lt) + 0.5);
-                        if (abs(x) < 0.5 && y >= 6.0 && y <= 6.0 + beamH)
-                            return (fmod(floor(y), 2.0) < 0.5 || lt > 0.72) ? 8 : 7;
-                    }
-                    return 0;
                 }
-                else // Front luminous: Stage 1 converging star-orbs / rising sparks + ignition flash
-                {
-                    if (!isSparks)
-                    {
-                        if (p <= t0 + 0.015)
-                        {
-                            float2 coreP = float2(0.0, 5.0);
-                            float hMid = clamp(floor(0.46 * h + 0.5), 17.0, 28.0);
-                            float hHi = clamp(floor(0.68 * h + 0.5), 24.0, 38.0);
-                            int mc = 0;
-
-                            mc = max(mc, EvalConvergingMote(x, y, float2(-0.95 * r, 12.0), float2(-0.54 * r, 16.0), coreP, u, 0.02, 0.82));
-                            mc = max(mc, EvalConvergingMote(x, y, float2( 0.95 * r, 12.0), float2( 0.54 * r, 16.0), coreP, u, 0.02, 0.82));
-                            mc = max(mc, EvalConvergingMote(x, y, float2(-0.86 * r, hMid), float2(-0.36 * r, hMid * 0.74), coreP, u, 0.10, 0.90));
-                            mc = max(mc, EvalConvergingMote(x, y, float2( 0.86 * r, hMid), float2( 0.36 * r, hMid * 0.74), coreP, u, 0.10, 0.90));
-                            mc = max(mc, EvalConvergingMote(x, y, float2(-0.48 * r, hHi), float2(-0.15 * r, hHi * 0.58), coreP, u, 0.20, 0.98));
-                            mc = max(mc, EvalConvergingMote(x, y, float2( 0.48 * r, hHi), float2( 0.15 * r, hHi * 0.58), coreP, u, 0.20, 0.98));
-                            if (big > 0.5)
-                            {
-                                float hTop = clamp(floor(0.82 * h + 0.5), 30.0, 48.0);
-                                mc = max(mc, EvalConvergingMote(x, y, float2(0.0, hTop), float2(0.0, hTop * 0.55), coreP, u, 0.14, 0.96));
-                            }
-                            if (mc > 0) return mc;
-
-                            if (u >= 0.40)
-                            {
-                                float cr = u >= 0.72 ? 3.1 : 2.1;
-                                float dc = abs(x) + abs(y - 5.0);
-                                if (dc <= cr) return dc <= 1.1 ? 9 : (dc <= 2.1 ? 8 : 7);
-                            }
-                        }
-
-                        if (p >= t0 - 0.02 && p <= t0 + 0.10)
-                        {
-                            float it = saturate((p - (t0 - 0.02)) / 0.12);
-                            float starEnv = sin(it * 3.14159265);
-                            float armX = floor(r * starEnv + 0.5);
-                            float armY = floor(clamp(0.50 * h, 14.0, 26.0) * starEnv + 0.5);
-                            float dCore = abs(x) + abs(y - 6.0);
-                            if (starEnv > 0.16)
-                            {
-                                if (dCore <= (starEnv > 0.55 ? 3.1 : 2.1))
-                                    return dCore <= 1.5 ? 9 : 8;
-                                if (abs(y - 6.0) <= 0.5 && abs(x) <= armX)
-                                    return abs(x) <= armX * 0.55 ? 9 : 8;
-                                if (abs(y - 6.0) <= 1.2 && abs(x) <= armX * 0.45)
-                                    return 7;
-                                if (abs(x) <= 0.5 && y >= 5.0 && y <= 6.0 + armY)
-                                    return (y - 6.0) <= armY * 0.55 ? 9 : 8;
-                                if (abs(x) <= 1.2 && y >= 5.0 && y <= 6.0 + armY * 0.42)
-                                    return 7;
-                            }
-                            if (p >= t0)
-                            {
-                                float rt = saturate((p - t0) / 0.10);
-                                float ir = floor(lerp(max(3.0, 0.25 * r), r, rt) + 0.5);
-                                float ieOut = (x * x) / (ir * ir) + (dyR * dyR) / (3.3 * 3.3);
-                                float ieIn = (x * x) / max(1.0, (ir - 1.6) * (ir - 1.6)) + (dyR * dyR) / (1.9 * 1.9);
-                                if (y <= 6.0 && ieOut <= 1.0 && ieIn > 1.0)
-                                    return rt < 0.52 ? 9 : 8;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        if (p < t0 + 0.14)
-                        {
-                            float climbLo = clamp(floor(0.52 * h + 0.5), 18.0, 28.0);
-                            float climbHi = clamp(floor(0.76 * h + 0.5), 25.0, 40.0);
-                            float maxSparkX = max(4.0, r - 2.0);
-                            int sc = 0;
-
-                            sc = max(sc, EvalRisingSpark(x, y, -0.64 * r, climbLo,        p, 0.01, 0.30, 0.11, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y,  0.64 * r, climbLo * 1.08, p, 0.04, 0.30, 0.63, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y, -0.30 * r, climbHi * 0.94, p, 0.08, 0.32, 0.37, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y,  0.30 * r, climbHi,        p, 0.12, 0.32, 0.81, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y,  0.00,     climbHi * 1.06, p, 0.16, 0.30, 0.23, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y, -0.48 * r, climbLo * 1.15, p, 0.21, 0.28, 0.49, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y,  0.48 * r, climbLo * 1.15, p, 0.24, 0.28, 0.91, maxSparkX));
-                            sc = max(sc, EvalRisingSpark(x, y,  0.00,     climbLo * 1.20, p, 0.28, 0.24, 0.05, maxSparkX));
-                            if (sc > 0) return sc;
-                        }
-
-                        if (p >= t0 - 0.02 && p <= t0 + 0.11)
-                        {
-                            float et = saturate((p - (t0 - 0.02)) / 0.13);
-                            float env = sin(et * 3.14159265);
-                            float flareH = floor(lerp(6.0, clamp(0.40 * h, 14.0, 24.0), env) + 0.5);
-                            float dyF = y - 4.0;
-                            if (env > 0.16 && dyF >= 0.0 && dyF <= flareH)
-                            {
-                                float fw = floor((bFull + 3.0) * env * (1.0 - dyF / max(1.0, flareH + 1.0)) + 0.5);
-                                if (abs(x) <= fw + 0.1)
-                                    return (abs(x) <= max(0.0, fw - 1.5) && dyF <= flareH * 0.58) ? 9 : (abs(x) >= fw - 0.5 ? 7 : 8);
-                            }
-                        }
-                    }
-                    return 0;
-                }
+                return 0;
             }
 
             // Evaluates discrete 48-PPU solid structural pixel-art palette code (0=empty, 1=shadow/void, 2=primary, 3=edge, 4=accent, 5=flash)
@@ -501,24 +438,24 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float w = saturate((p - t1) / (t2 + t3));
                 float Y = EntryScanLineY(p, T, h);
 
-                if (style == 1 || style == 5) // Two-Stage Blood Ritual solid structure (Floor Sigil + Crucible + Stage 2 Pillar)
+                if (style == 1 || style == 5) // BloodCrystalSeal grounded structure (Floor Sigil snaps open at Beat 3 -> Stage 2 Pillar)
                 {
-                    bool isSparks = (style == 5);
-                    float ringU = saturate(u / (isSparks ? 0.30 : 0.36));
+                    // Floor blood sigil ignites cleanly at Beat 3 (u = 0.56..0.94) as the mid-air crystals lock into the central seal
+                    float ringU = saturate((u - 0.54) / 0.38);
                     float closeScale = p > crownAt ? (1.0 - w2) : 1.0;
                     float ra = floor(r * closeScale + 0.5);
-                    bool ringOpen = ra >= 3.0 && abs(x) <= floor(r * ringU + 0.5);
+                    bool ringOpen = ringU > 0.02 && ra >= 3.0 && abs(x) <= floor(r * ringU + 0.5);
                     float dyR = y - 5.0;
                     float invRa = 1.0 / max(1.0, ra);
                     float invRi = 1.0 / max(1.0, ra - 2.2);
                     float eOut = (x * x) * (invRa * invRa) + (dyR * dyR) / (3.3 * 3.3);
                     float eIn = (x * x) * (invRi * invRi) + (dyR * dyR) / (1.85 * 1.85);
                     bool inRing = ringOpen && eOut <= 1.0 && eIn > 1.0;
-                    bool chargePulse = (p < t0 && u >= 0.62) || (p >= t0 && p < t0 + 0.07);
+                    bool lockFlash = (p >= t0 - 0.03 && p < t0 + 0.06);
                     float bFull = max(2.0, floor(0.24 * r + 0.5));
                     float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
 
-                    if (F < 0.5) // Back: rear sigil + diamond runes + crucible pool + Stage 2 summon pillar
+                    if (F < 0.5) // Back: rear sigil + diamond runes + Stage 2 summon pillar
                     {
                         if (p >= t0 && p < crownAt)
                         {
@@ -543,19 +480,11 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             }
                         }
 
-                        if (isSparks && p < t0 + 0.04 && ringOpen && u >= 0.12)
-                        {
-                            float cRad = max(2.0, floor(0.72 * ra * saturate((u - 0.08) / 0.50) + 0.5));
-                            float eCore = (x * x) / (cRad * cRad) + (dyR * dyR) / (2.0 * 2.0);
-                            if (eCore <= 1.0)
-                                return (eCore <= 0.36 && u > 0.45) ? 5 : (eCore <= 0.68 ? 4 : 3);
-                        }
-
                         if (inRing && y >= 5.0)
                         {
                             if (abs(x) <= 1.0 || abs(abs(x) - ra) <= 1.0)
-                                return chargePulse ? 5 : 4;
-                            return chargePulse && isSparks ? 4 : 3;
+                                return lockFlash ? 5 : 4;
+                            return 3;
                         }
 
                         if (ringOpen && p < crownAt + 0.06)
@@ -565,7 +494,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             {
                                 float dyD = floor(2.0 * (1.0 - abs(x) / dRad) + 0.5);
                                 if (abs(abs(dyR) - dyD) < 0.5)
-                                    return (p < t0 && u > 0.60) ? 3 : 2;
+                                    return lockFlash ? 3 : 2;
                             }
                             if (big > 0.5)
                             {
@@ -574,22 +503,22 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                                 {
                                     float dyI = floor(1.5 * (1.0 - abs(x) / dIn) + 0.5);
                                     if (abs(abs(dyR) - dyI) < 0.5)
-                                        return chargePulse ? 5 : 4;
+                                        return lockFlash ? 5 : 4;
                                 }
                             }
                         }
                         return 0;
                     }
-                    else // Front: front sigil ring + central 3x3 gold gem + side notches + closing shockwave
+                    else // Front: front sigil ring + central 3x3 scarlet diamond + side notches + closing pulse
                     {
                         if (ringOpen && abs(x) + abs(y - 2.0) <= 1.1)
-                            return (abs(x) + abs(y - 2.0) < 0.5 || chargePulse) ? 5 : 4;
+                            return (abs(x) + abs(y - 2.0) < 0.5 || lockFlash) ? 5 : 4;
 
                         if (ringOpen && abs(abs(x) - floor(0.55 * ra + 0.5)) <= 1.0 && abs(y - 2.0) < 0.5)
-                            return chargePulse ? 5 : 4;
+                            return lockFlash ? 5 : 4;
 
                         if (inRing && y <= 5.0)
-                            return (abs(abs(x) - ra) <= 1.0 || chargePulse) ? 4 : 3;
+                            return (abs(abs(x) - ra) <= 1.0 || lockFlash) ? 4 : 3;
 
                         if (p >= crownAt - 0.04 && p < endAt - 0.01)
                         {
@@ -870,24 +799,27 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     float R = _GridFx.w;
                     float H = max(16.0, _GatherSpriteRect.y);
                     float k = max(2.0, _GatherSpriteRect.z);
+                    float rx = _GatherSpriteRect.w > 1.0 ? _GatherSpriteRect.w : R;
                     float endAt = T.y + T.z + T.w;
                     int style = clamp((int)round(_GridStyle), 1, 5);
 
                     output.positionCS = float4(0, 0, 0, 1);
                     if (p >= endAt || R < 4.0) return output;
 
-                    // Tight per-layer art-pixel bounding box to minimize fragment overdraw.
-                    float xMin = a - R - 2.0;
-                    float xMax = a + R + 2.0;
+                    // Expand horizontal envelope strictly during Stage 1 crystal convergence (for wide Bosses),
+                    // then immediately snap back to tight grounded sigil bounds in Stage 2.
+                    float xHalf = (style == 1 && p <= T.x + 0.09) ? (max(R, rx) + 5.0) : (R + 2.0);
+                    float xMin = a - xHalf;
+                    float xMax = a + xHalf;
                     float yMin = 0.0;
-                    float yMax = H + 1.0;
+                    float yMax = H + 4.0;
 
                     if (F > 0.5)
                     {
                         if (style == 1 || style == 5)
                         {
-                            // Keep full height during Stage 1 telegraph + ignition, then tighten strictly to feet (y <= 11).
-                            if (p > T.x + 0.16)
+                            // Keep full height strictly during Stage 1 blood crystals + seal lock, then tighten to feet (y <= 11).
+                            if (p > T.x + 0.11)
                                 yMax = min(yMax, 11.0);
                         }
                         else if (style == 2)
@@ -1184,16 +1116,18 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     float h = input.gather.x;
                     float big = input.gather.y;
                     float p = input.gather.z;
+                    float rx = _GatherSpriteRect.w > 1.0 ? _GatherSpriteRect.w : R;
                     float4 T = _EntryGridTiming;
 
                     float2 i = floor(input.bodyPos);
                     float x = i.x - a;
                     float y = i.y;
-                    if (abs(x) > R + 0.5 || y < -0.5 || y > h + 2.5)
+                    float maxEnvX = (style == 1 && p <= T.x + 0.09) ? (max(R, rx) + 5.0) : (R + 1.0);
+                    if (abs(x) > maxEnvX || y < -0.5 || y > h + 4.5)
                         discard;
 
                     int code = (style == 1 || style == 5)
-                        ? EvalEntryLuminousCode(style, x, y, F, p, T, r, h, big)
+                        ? EvalEntryLuminousCode(style, x, y, F, p, T, r, h, big, rx)
                         : 0;
                     if (code == 0)
                         code = EvalEntryOverlayCode(style, x, y, F, p, T, r, h, big);
