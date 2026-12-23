@@ -787,6 +787,165 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.That(evBoth.Data["native_crash_module_rva"], Is.EqualTo("0x500"));
         }
 
+        [Test]
+        public void TryParseWindowsMinidumpSummary_RejectsZeroBaseModuleAndHeaderOverlappingExceptionStream()
+        {
+            // 1. Zero BaseOfImage must never leak raw absolute ExceptionAddress as ModuleRva.
+            string zeroBaseDump = Path.Combine(tempDir, "zero_base.dmp");
+            WriteSyntheticMinidump(
+                zeroBaseDump,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00401234UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0UL, 0x00500000u, @"C:\Windows\System32\d3d11.dll", 10, 0, 19041, 1)
+                });
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(zeroBaseDump, string.Empty, out CrashSentinelMinidumpSummary zeroSummary), Is.True);
+            Assert.That(zeroSummary.ParseStatus, Is.EqualTo("partial"));
+            Assert.That(zeroSummary.ModuleName, Is.EqualTo("unknown"));
+            Assert.That(zeroSummary.ModuleRva, Is.EqualTo(string.Empty));
+
+            // 2. Corrupted 168-byte file with ExceptionStream Rva=0 overlapping header/directory must fail closed.
+            string overlapDump = Path.Combine(tempDir, "overlap_exc.dmp");
+            var crafted = new byte[168];
+            BitConverter.GetBytes(0x504D444Du).CopyTo(crafted, 0); // MDMP
+            BitConverter.GetBytes(0x0000A793u).CopyTo(crafted, 4); // Version
+            BitConverter.GetBytes(1u).CopyTo(crafted, 8);          // NumberOfStreams = 1
+            BitConverter.GetBytes(32u).CopyTo(crafted, 12);        // StreamDirectoryRva = 32
+            // Single directory entry at offset 32: ExceptionStream (6), DataSize=168, Rva=0
+            BitConverter.GetBytes(6u).CopyTo(crafted, 32);
+            BitConverter.GetBytes(168u).CopyTo(crafted, 36);
+            BitConverter.GetBytes(0u).CopyTo(crafted, 40);
+            File.WriteAllBytes(overlapDump, crafted);
+
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(overlapDump, string.Empty, out CrashSentinelMinidumpSummary overlapSummary), Is.False);
+            Assert.That(overlapSummary.Parsed, Is.False);
+            Assert.That(overlapSummary.ParseStatus, Is.EqualTo("corrupt"));
+            Assert.That(overlapSummary.ExceptionCode, Is.EqualTo("unknown"));
+        }
+
+        [Test]
+        public void ResolveFaultModule_CanonicalizesTraversalAndMatchesExtensionsInvariantOfLocale()
+        {
+            // Dot-dot traversal out of gameInstallDir must not classify as game-dir or expose filename.
+            CrashSentinel.ResolveFaultModule(
+                @"C:\Game\..\Users\Alice\Alice.dll",
+                @"C:\Game",
+                out string modName,
+                out string modOrigin,
+                out string modHash);
+            Assert.That(modOrigin, Is.EqualTo("user-dir"));
+            Assert.That(modName, Is.EqualTo("other-module"));
+            Assert.That(modHash, Has.Length.EqualTo(8));
+            AssertNoLeak(modName, "Alice");
+
+            // UNC traversal and drive-relative paths must fail closed and redact untrusted DLL names.
+            CrashSentinel.ResolveFaultModule(
+                @"\\server\share\..\..\Windows\System32\Private.dll",
+                @"C:\Game",
+                out string uncName,
+                out string uncOrigin,
+                out _);
+            Assert.That(uncOrigin, Is.EqualTo("unknown"));
+            Assert.That(uncName, Is.EqualTo("other-module"));
+            AssertNoLeak(uncName, "Private");
+
+            CrashSentinel.ResolveFaultModule(
+                @"C:Games\POB\Private.dll",
+                @"C:\Games\POB",
+                out string driveRelName,
+                out string driveRelOrigin,
+                out _);
+            Assert.That(driveRelOrigin, Is.EqualTo("unknown"));
+            Assert.That(driveRelName, Is.EqualTo("other-module"));
+            AssertNoLeak(driveRelName, "Private");
+
+            CrashSentinel.ResolveFaultModule(
+                @"\\?\UNC\server\share\..\..\Windows\System32\Private.dll",
+                @"C:\Games\POB",
+                out string extUncName,
+                out string extUncOrigin,
+                out _);
+            Assert.That(extUncOrigin, Is.EqualTo("unknown"));
+            Assert.That(extUncName, Is.EqualTo("other-module"));
+            AssertNoLeak(extUncName, "Private");
+
+            CrashSentinel.ResolveFaultModule(
+                @"\\?\C:\Games\POB\GameNative.dll",
+                @"C:\Games\POB",
+                out string extLocalName,
+                out string extLocalOrigin,
+                out _);
+            Assert.That(extLocalOrigin, Is.EqualTo("game-dir"));
+            Assert.That(extLocalName, Is.EqualTo("GameNative.dll"));
+
+            // Turkish locale (tr-TR) must not break ASCII extension matching (.IME).
+            var previousCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+            try
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("tr-TR");
+                CrashSentinel.ResolveFaultModule(
+                    @"C:\Windows\System32\sample.IME",
+                    @"C:\Game",
+                    out string imeName,
+                    out string imeOrigin,
+                    out _);
+                Assert.That(imeOrigin, Is.EqualTo("windows-system"));
+                Assert.That(imeName, Is.EqualTo("sample.IME"));
+            }
+            finally
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = previousCulture;
+            }
+        }
+
+        [Test]
+        public void ProcessStartup_DoesNotMergeDifferentRedactedModulesOrMismatchedExceptionReasons()
+        {
+            string diagRoot = Path.Combine(tempDir, "diag-mismatch");
+            string crashRoot = Directory.CreateDirectory(Path.Combine(tempDir, "crashes-mismatch")).FullName;
+            DateTime t1 = new DateTime(2025, 7, 2, 12, 0, 0, DateTimeKind.Utc);
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1, new CrashSentinelContext("Start", "startup"),
+                "session-mis-1", DefaultBuild(), (8101, 8101L), ExitedProbe, out _);
+
+            string crashDir = Directory.CreateDirectory(Path.Combine(crashRoot, "Crash_Mismatch")).FullName;
+            string logPath = Path.Combine(crashDir, "error.log");
+            string dumpPath = Path.Combine(crashDir, "crash.dmp");
+            // error.log reports code (0xe0434352) with no parsed reason text (-> crashReason == "unknown")
+            // and module AliceAlpha.dll (-> redacted "other-module", hash A).
+            File.WriteAllText(
+                logPath,
+                "Exception (0xe0434352)\n" +
+                @"in module C:\Users\Alice\AliceAlpha.dll at 0033:00007ff800001000" + "\n");
+            // crash.dmp reports 0xc0000005 (access-violation) in BobBeta.dll (also "other-module", hash B).
+            WriteSyntheticMinidump(
+                dumpPath,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00007FF800000500UL,
+                numberParameters: 2u,
+                info0: 1UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF800000000UL, 0x00100000u, @"C:\Users\Bob\BobBeta.dll", 1, 2, 3, 4)
+                });
+            File.SetLastWriteTimeUtc(logPath, t1.AddMinutes(2));
+            File.SetLastWriteTimeUtc(dumpPath, t1.AddMinutes(2));
+
+            bool emitted = CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1.AddMinutes(5), new CrashSentinelContext("Start", "startup"),
+                "session-mis-2", DefaultBuild(), (8102, 8102L), ExitedProbe, out _);
+
+            Assert.That(emitted, Is.True);
+            CapturedEvent ev = capture.Events.Single();
+            Assert.That(ev.Data["native_crash_code"], Is.EqualTo("0xe0434352"));
+            Assert.That(ev.Data["native_crash_reason"], Is.EqualTo("unknown"), "Mismatched dump code must not backfill access-violation");
+            Assert.That(ev.Data["native_crash_access_kind"], Is.EqualTo(string.Empty));
+            Assert.That(ev.Data["native_crash_module"], Is.EqualTo("other-module"));
+            Assert.That(ev.Data["native_crash_module_version"], Is.EqualTo(string.Empty), "Different redacted DLLs must not merge version");
+            Assert.That(ev.Data["native_crash_module_rva"], Is.EqualTo(string.Empty), "Different redacted DLLs must not merge RVA");
+        }
+
         private readonly struct SyntheticModule
         {
             public readonly ulong BaseAddress;

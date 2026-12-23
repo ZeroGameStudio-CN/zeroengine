@@ -104,15 +104,16 @@ namespace ZGS.Analytics
                     return false;
                 }
 
+                long directoryStart = streamDirectoryRva;
                 long directoryBytes = (long)numberOfStreams * DirectoryEntrySize;
-                if (!IsRangeWithinFile(streamDirectoryRva, directoryBytes, fileLength))
+                if (!IsRangeWithinFile(directoryStart, directoryBytes, fileLength))
                 {
                     summary = CrashSentinelMinidumpSummary.CreateFailure("corrupt");
                     return false;
                 }
 
                 var directoryBuffer = new byte[(int)directoryBytes];
-                if (!TryReadExactAt(stream, fileLength, streamDirectoryRva, directoryBuffer, directoryBuffer.Length))
+                if (!TryReadExactAt(stream, fileLength, directoryStart, directoryBuffer, directoryBuffer.Length))
                 {
                     summary = CrashSentinelMinidumpSummary.CreateFailure("corrupt");
                     return false;
@@ -160,7 +161,7 @@ namespace ZGS.Analytics
                 string architecture = "unknown";
                 if (hasSystemInfoStream &&
                     systemInfoSize >= SystemInfoMinSize &&
-                    IsRangeWithinFile(systemInfoRva, SystemInfoMinSize, fileLength))
+                    IsPayloadRangeValid(systemInfoRva, systemInfoSize, fileLength, directoryStart, directoryBytes))
                 {
                     var sysInfoHead = new byte[SystemInfoMinSize];
                     if (TryReadExactAt(stream, fileLength, systemInfoRva, sysInfoHead, SystemInfoMinSize))
@@ -174,7 +175,7 @@ namespace ZGS.Analytics
                 }
 
                 if (exceptionSize < ExceptionStreamMinSize ||
-                    !IsRangeWithinFile(exceptionRva, ExceptionStreamMinSize, fileLength))
+                    !IsPayloadRangeValid(exceptionRva, exceptionSize, fileLength, directoryStart, directoryBytes))
                 {
                     summary = CrashSentinelMinidumpSummary.CreateFailure("corrupt", architecture);
                     return false;
@@ -213,6 +214,8 @@ namespace ZGS.Analytics
                     TryResolveFaultModule(
                         stream,
                         fileLength,
+                        directoryStart,
+                        directoryBytes,
                         moduleRva,
                         moduleSize,
                         exceptionAddress,
@@ -260,6 +263,8 @@ namespace ZGS.Analytics
         private static bool TryResolveFaultModule(
             FileStream stream,
             long fileLength,
+            long directoryStart,
+            long directoryBytes,
             uint moduleListRva,
             uint moduleListSize,
             ulong exceptionAddress,
@@ -276,8 +281,11 @@ namespace ZGS.Analytics
             moduleVersion = string.Empty;
             moduleRvaText = string.Empty;
 
-            if (moduleListSize < 4u || !IsRangeWithinFile(moduleListRva, moduleListSize, fileLength))
+            if (moduleListSize < 4u ||
+                !IsPayloadRangeValid(moduleListRva, moduleListSize, fileLength, directoryStart, directoryBytes))
+            {
                 return false;
+            }
 
             var countBuffer = new byte[4];
             if (!TryReadExactAt(stream, fileLength, moduleListRva, countBuffer, 4))
@@ -315,7 +323,7 @@ namespace ZGS.Analytics
                     int entryOffset = i * ModuleEntrySize;
                     ulong baseOfImage = ReadUInt64LE(chunkBuffer, entryOffset);
                     uint sizeOfImage = ReadUInt32LE(chunkBuffer, entryOffset + 8);
-                    if (sizeOfImage == 0u || exceptionAddress < baseOfImage)
+                    if (baseOfImage == 0UL || sizeOfImage == 0u || exceptionAddress < baseOfImage)
                         continue;
 
                     ulong delta = exceptionAddress - baseOfImage;
@@ -339,7 +347,7 @@ namespace ZGS.Analytics
             if (matchCount != 1)
                 return false;
 
-            if (!TryReadMinidumpString(stream, fileLength, matchedNameRva, out string rawModulePath))
+            if (!TryReadMinidumpString(stream, fileLength, directoryStart, directoryBytes, matchedNameRva, out string rawModulePath))
                 return false;
 
             CrashSentinel.ResolveFaultModule(
@@ -370,11 +378,13 @@ namespace ZGS.Analytics
         private static bool TryReadMinidumpString(
             FileStream stream,
             long fileLength,
+            long directoryStart,
+            long directoryBytes,
             uint stringRva,
             out string value)
         {
             value = string.Empty;
-            if (!IsRangeWithinFile(stringRva, 4L, fileLength))
+            if (!IsPayloadRangeValid(stringRva, 4L, fileLength, directoryStart, directoryBytes))
                 return false;
 
             var lenBuffer = new byte[4];
@@ -385,7 +395,7 @@ namespace ZGS.Analytics
             if (byteLength == 0u ||
                 byteLength > MaxModuleNameBytes ||
                 (byteLength & 1u) != 0u ||
-                !IsRangeWithinFile((long)stringRva + 4L, byteLength, fileLength))
+                !IsPayloadRangeValid((long)stringRva + 4L, byteLength, fileLength, directoryStart, directoryBytes))
             {
                 return false;
             }
@@ -431,6 +441,20 @@ namespace ZGS.Analytics
 
         private static bool IsRangeWithinFile(long offset, long length, long fileLength) =>
             offset >= 0L && length >= 0L && offset <= fileLength && length <= fileLength - offset;
+
+        private static bool IsPayloadRangeValid(
+            long offset,
+            long length,
+            long fileLength,
+            long directoryStart,
+            long directoryLength)
+        {
+            if (offset < HeaderSize || length <= 0L || !IsRangeWithinFile(offset, length, fileLength))
+                return false;
+            long end = offset + length;
+            long directoryEnd = directoryStart + directoryLength;
+            return end <= directoryStart || offset >= directoryEnd;
+        }
 
         private static bool TryReadExactAt(FileStream stream, long fileLength, long offset, byte[] buffer, int count)
         {
