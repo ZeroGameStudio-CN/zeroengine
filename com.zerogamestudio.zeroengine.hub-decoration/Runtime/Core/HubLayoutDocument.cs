@@ -88,6 +88,25 @@ namespace ZeroEngine.HubDecoration
             return null;
         }
 
+        public DecorationPlacement FindByPlacementIdIncludingPreserved(string placementId)
+        {
+            var active = FindByPlacementId(placementId);
+            if (active != null)
+                return active;
+            if (string.IsNullOrWhiteSpace(placementId))
+                return null;
+            string id = placementId.Trim();
+            for (int i = 0; i < PreservedUnknownPlacements.Count; i++)
+            {
+                if (string.Equals(PreservedUnknownPlacements[i].PlacementId, id, StringComparison.OrdinalIgnoreCase))
+                    return PreservedUnknownPlacements[i];
+            }
+            return null;
+        }
+
+        public bool ContainsPlacementId(string placementId) =>
+            FindByPlacementIdIncludingPreserved(placementId) != null;
+
         public DecorationPlacement FindInSlot(string slotId)
         {
             if (string.IsNullOrWhiteSpace(slotId)) return null;
@@ -210,15 +229,70 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
+            var usedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < room.Placements.Count; i++)
+                usedIds.Add(room.Placements[i].PlacementId);
+
+            var toRestore = new List<DecorationPlacement>();
             for (int i = room.PreservedUnknownPlacements.Count - 1; i >= 0; i--)
             {
                 var p = room.PreservedUnknownPlacements[i];
                 if (catalog.Contains(p.DecorationId))
                 {
-                    room.Placements.Add(p);
+                    toRestore.Add(p);
                     room.PreservedUnknownPlacements.RemoveAt(i);
                 }
+                else
+                {
+                    usedIds.Add(p.PlacementId);
+                }
             }
+
+            if (toRestore.Count == 0)
+                return;
+
+            toRestore.Reverse();
+            var remappedIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var resolvedRestored = new List<DecorationPlacement>(toRestore.Count);
+
+            for (int i = 0; i < toRestore.Count; i++)
+            {
+                var p = toRestore[i];
+                string finalId = p.PlacementId;
+                if (!usedIds.Add(finalId))
+                {
+                    int suffix = 1;
+                    do
+                    {
+                        finalId = $"{p.PlacementId}_r{suffix++}";
+                    }
+                    while (!usedIds.Add(finalId));
+                    remappedIds[p.PlacementId] = finalId;
+                }
+
+                resolvedRestored.Add(finalId == p.PlacementId
+                    ? p
+                    : new DecorationPlacement(finalId, p.Kind, p.TargetId, p.DecorationId, p.LocalPose, p.VariantId, p.ParentPlacementId));
+            }
+
+            if (remappedIds.Count > 0)
+            {
+                for (int i = 0; i < resolvedRestored.Count; i++)
+                {
+                    var p = resolvedRestored[i];
+                    if (!string.IsNullOrEmpty(p.ParentPlacementId) && remappedIds.TryGetValue(p.ParentPlacementId, out string newParentId))
+                        resolvedRestored[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, newParentId);
+                }
+                for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
+                {
+                    var p = room.PreservedUnknownPlacements[i];
+                    if (!string.IsNullOrEmpty(p.ParentPlacementId) && remappedIds.TryGetValue(p.ParentPlacementId, out string newParentId))
+                        room.PreservedUnknownPlacements[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, newParentId);
+                }
+            }
+
+            for (int i = 0; i < resolvedRestored.Count; i++)
+                room.Placements.Add(resolvedRestored[i]);
         }
 
         public int CountGlobalPlacements(string decorationId, string ignorePlacementId = null)
@@ -241,6 +315,41 @@ namespace ZeroEngine.HubDecoration
                 }
             }
             return count;
+        }
+
+        public int CountGlobalPlacements(string decorationId, IReadOnlyCollection<string> ignorePlacementIds)
+        {
+            if (string.IsNullOrWhiteSpace(decorationId))
+                return 0;
+
+            int count = 0;
+            foreach (var room in Rooms.Values)
+            {
+                for (int i = 0; i < room.Placements.Count; i++)
+                {
+                    var p = room.Placements[i];
+                    if (ignorePlacementIds != null && ContainsIgnoreCase(ignorePlacementIds, p.PlacementId))
+                        continue;
+
+                    if (string.Equals(p.DecorationId, decorationId, StringComparison.OrdinalIgnoreCase))
+                        count++;
+                }
+            }
+            return count;
+        }
+
+        private static bool ContainsIgnoreCase(IReadOnlyCollection<string> set, string id)
+        {
+            if (set == null || string.IsNullOrEmpty(id))
+                return false;
+            if (set is HashSet<string> hs && Equals(hs.Comparer, StringComparer.OrdinalIgnoreCase))
+                return hs.Contains(id);
+            foreach (var item in set)
+            {
+                if (string.Equals(item, id, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         public HubLayoutDocument Clone()
@@ -266,11 +375,24 @@ namespace ZeroEngine.HubDecoration
         bool TrySave(HubLayoutDocument document);
     }
 
-    public sealed class InMemoryHubLayoutStore : IHubLayoutStore
+    /// <summary>
+    /// Optional optimistic-concurrency extension for layout stores so concurrent edit sessions
+    /// built on stale baseline revisions cannot silently overwrite newer commits.
+    /// </summary>
+    public interface IVersionedHubLayoutStore : IHubLayoutStore
+    {
+        bool HasStoredDocument { get; }
+        uint StoredRevision { get; }
+        bool TrySaveIfExpectedRevision(uint expectedRevision, HubLayoutDocument document, out uint actualRevision);
+    }
+
+    public sealed class InMemoryHubLayoutStore : IVersionedHubLayoutStore
     {
         private HubLayoutDocument _stored;
         public bool IsWriteProtected { get; set; }
         public int SaveCount { get; private set; }
+        public bool HasStoredDocument => _stored != null;
+        public uint StoredRevision => _stored != null ? _stored.Revision : 0u;
 
         public bool TryLoad(out HubLayoutDocument document)
         {
@@ -290,6 +412,20 @@ namespace ZeroEngine.HubDecoration
                 return false;
 
             _stored = document.Clone();
+            SaveCount++;
+            return true;
+        }
+
+        public bool TrySaveIfExpectedRevision(uint expectedRevision, HubLayoutDocument document, out uint actualRevision)
+        {
+            actualRevision = StoredRevision;
+            if (IsWriteProtected || document == null)
+                return false;
+            if (_stored != null && _stored.Revision != expectedRevision)
+                return false;
+
+            _stored = document.Clone();
+            actualRevision = _stored.Revision;
             SaveCount++;
             return true;
         }

@@ -6,6 +6,29 @@ using UnityEngine;
 
 namespace ZeroEngine.HubDecoration.Unity
 {
+    public readonly struct HubPresentationPreMountContext
+    {
+        public readonly IHubRoomBinding RoomBinding;
+        public readonly ResolvedHubComposition Composition;
+        public readonly HubDecorationCatalogAsset Catalog;
+        public readonly HubAuthorityMode AuthorityMode;
+        public readonly int SessionToken;
+
+        public HubPresentationPreMountContext(
+            IHubRoomBinding roomBinding,
+            ResolvedHubComposition composition,
+            HubDecorationCatalogAsset catalog,
+            HubAuthorityMode authorityMode,
+            int sessionToken)
+        {
+            RoomBinding = roomBinding;
+            Composition = composition;
+            Catalog = catalog;
+            AuthorityMode = authorityMode;
+            SessionToken = sessionToken;
+        }
+    }
+
     public readonly struct HubPresentationApplyContext
     {
         public readonly IHubRoomBinding RoomBinding;
@@ -42,6 +65,16 @@ namespace ZeroEngine.HubDecoration.Unity
     }
 
     /// <summary>
+    /// Optional extended contributor lifecycle ensuring legacy suppression is claimed BEFORE new unified
+    /// spatial objects mount and released AFTER unified spatial objects unmount (zero same-frame overlap).
+    /// </summary>
+    public interface IHubPresentationLifecycleContributor : IHubPresentationContributor
+    {
+        void BeforeMount(in HubPresentationPreMountContext context);
+        void AfterUnmountAll();
+    }
+
+    /// <summary>
     /// Owns the live mounted decoration instances and attached <see cref="IHubPresentationContributor"/>s
     /// for one hub room. Uses incremental Diff updates (unchanged decorations are never recreated)
     /// and reverse-order zero-residue disposal fenced by a monotonic <see cref="SessionToken"/>.
@@ -73,13 +106,19 @@ namespace ZeroEngine.HubDecoration.Unity
         private readonly Dictionary<string, MountedRecord> _mountedByKey = new Dictionary<string, MountedRecord>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _mountOrder = new List<string>();
         private readonly Dictionary<string, GameObject> _liveInstancesView = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<ResolvedDecorationEntry>> _pendingChildrenByParentKey = new Dictionary<string, List<ResolvedDecorationEntry>>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _failedRetryKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _skippedUnknownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private ResolvedHubComposition _currentComposition;
+        private ulong _currentVisualHash;
         private HubAuthorityMode _currentAuthorityMode;
+        private string _currentPresentationSourceKey = string.Empty;
         private bool _disposed;
 
         public event Action<ResolvedDecorationEntry, string> OnEntryMountFailed;
+        public event Action<GameObject> OnBeforeInstanceVisualUpdate;
+        public event Action<GameObject> OnAfterInstanceVisualUpdate;
 
         public int SessionToken => _sessionToken;
         public IHubRoomBinding RoomBinding => _roomBinding;
@@ -88,6 +127,7 @@ namespace ZeroEngine.HubDecoration.Unity
         public bool IsActive => !_disposed;
         public IReadOnlyDictionary<string, GameObject> MountedInstances => _liveInstancesView;
         public IReadOnlyCollection<string> SkippedUnknownDecorationIds => _skippedUnknownIds;
+        public IReadOnlyCollection<string> FailedEntryKeys => _failedRetryKeys;
         public int MountCallCount { get; private set; }
         public int InPlaceUpdateCount { get; private set; }
         public int UnmountCallCount { get; private set; }
@@ -124,20 +164,32 @@ namespace ZeroEngine.HubDecoration.Unity
                 _contributors.Add(contributor);
         }
 
-        public void ApplyComposition(ResolvedHubComposition composition, HubAuthorityMode authorityMode = HubAuthorityMode.LocalOwned)
+        public void ApplyComposition(
+            ResolvedHubComposition composition,
+            HubAuthorityMode authorityMode = HubAuthorityMode.LocalOwned,
+            string presentationSourceKey = "")
         {
             if (_disposed || composition == null || _roomBinding.RootTransform == null)
                 return;
 
-            if (_currentComposition != null &&
-                _currentComposition.ContentHash == composition.ContentHash &&
-                _currentAuthorityMode == authorityMode)
+            string normalizedSource = presentationSourceKey ?? string.Empty;
+            bool sameVisual = _currentComposition != null &&
+                              _currentVisualHash == composition.ContentHash &&
+                              _currentAuthorityMode == authorityMode &&
+                              string.Equals(_currentPresentationSourceKey, normalizedSource, StringComparison.Ordinal);
+
+            if (sameVisual && _failedRetryKeys.Count == 0 && _pendingChildrenByParentKey.Count == 0)
             {
+                // Always refresh non-visual metadata (e.g. SuspendedPersonalEntries) without triggering remounts.
+                if (_currentComposition.MetadataHash != composition.MetadataHash)
+                    _currentComposition = composition;
                 return;
             }
 
             _currentComposition = composition;
+            _currentVisualHash = composition.ContentHash;
             _currentAuthorityMode = authorityMode;
+            _currentPresentationSourceKey = normalizedSource;
 
             // Index desired entries
             var desiredByKey = new Dictionary<string, ResolvedDecorationEntry>(composition.Entries.Count, StringComparer.OrdinalIgnoreCase);
@@ -148,7 +200,29 @@ namespace ZeroEngine.HubDecoration.Unity
                     desiredByKey[entry.InstanceKey] = entry;
             }
 
-            // 1. Unmount removed entries or entries whose structural identity changed (reverse order: children before parents)
+            // Clear stale pending/failed state before reconciling against the new desired set.
+            _pendingChildrenByParentKey.Clear();
+            _failedRetryKeys.Clear();
+
+            // Notify lifecycle contributors BEFORE mounting so legacy spatial layers suppress before unified ones spawn.
+            NotifyContributorsBeforeMount();
+
+            // 1. Identify removed or structurally changed entries AND cascade to all mounted descendants
+            //    so no child record survives under a rebuilt or destroyed parent PoseRoot.
+            var keysToRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _mountOrder.Count; i++)
+            {
+                string key = _mountOrder[i];
+                if (!_mountedByKey.TryGetValue(key, out MountedRecord rec))
+                    continue;
+                if (!desiredByKey.TryGetValue(key, out ResolvedDecorationEntry next) ||
+                    !IsStructurallySame(rec.Entry, next))
+                {
+                    CollectMountedDescendants(key, keysToRemove);
+                }
+            }
+
+            // Unmount in reverse mount order (children before parents)
             for (int i = _mountOrder.Count - 1; i >= 0; i--)
             {
                 string key = _mountOrder[i];
@@ -158,8 +232,7 @@ namespace ZeroEngine.HubDecoration.Unity
                     continue;
                 }
 
-                if (!desiredByKey.TryGetValue(key, out ResolvedDecorationEntry next) ||
-                    !IsStructurallySame(rec.Entry, next))
+                if (keysToRemove.Contains(key))
                 {
                     ReleaseRecord(key, rec);
                     _mountedByKey.Remove(key);
@@ -182,65 +255,146 @@ namespace ZeroEngine.HubDecoration.Unity
                         existing.Entry = entry;
                         if (existing.PoseRoot != null)
                         {
-                            ApplyEntryPoseAndVariant(existing.PoseRoot, existing.Handle?.Instance, entry, existing.BaseLocalOffset, existing.Orientation);
+                            GameObject liveGo = existing.Handle?.Instance;
+                            if (liveGo != null) OnBeforeInstanceVisualUpdate?.Invoke(liveGo);
+                            ApplyEntryPoseAndVariant(existing.PoseRoot, liveGo, entry, existing.BaseLocalOffset, existing.Orientation);
+                            if (liveGo != null) OnAfterInstanceVisualUpdate?.Invoke(liveGo);
                             InPlaceUpdateCount++;
                         }
                     }
                     continue;
                 }
 
-                if (!TryResolveEntryAsset(entry, out string assetKey, out GameObject directPrefab, out Vector3 surfaceOffset, out string resolveErr))
+                TryMountSingleEntry(entry, desiredByKey);
+            }
+
+            NotifyContributors();
+        }
+
+        /// <summary>
+        /// Retries any previously failed or waiting entries against the current composition (e.g. once an
+        /// async Addressables catalog finishes loading) without needing to fabricate a fake composition hash.
+        /// </summary>
+        public void ReconcilePendingOrFailedMounts()
+        {
+            if (_disposed || _currentComposition == null)
+                return;
+            if (_failedRetryKeys.Count == 0 && _pendingChildrenByParentKey.Count == 0)
+                return;
+            ApplyComposition(_currentComposition, _currentAuthorityMode, _currentPresentationSourceKey);
+        }
+
+        private void TryMountSingleEntry(
+            ResolvedDecorationEntry entry,
+            Dictionary<string, ResolvedDecorationEntry> desiredByKey)
+        {
+            if (_disposed || entry == null || string.IsNullOrEmpty(entry.InstanceKey))
+                return;
+            if (_mountedByKey.ContainsKey(entry.InstanceKey))
+                return;
+
+            if (!TryResolveEntryAsset(entry, out string assetKey, out GameObject directPrefab, out Vector3 surfaceOffset, out string resolveErr))
+            {
+                _failedRetryKeys.Add(entry.InstanceKey);
+                if (_skippedUnknownIds.Add(entry.DecorationId))
+                    Debug.LogWarning($"[HubDecorationSession] {resolveErr} (room={_currentComposition?.RoomBindingId}, key={entry.InstanceKey}).");
+                OnEntryMountFailed?.Invoke(entry, resolveErr);
+                return;
+            }
+
+            if (!TryResolveMountParent(entry, out Transform parentTf, out Vector3 baseOffset))
+            {
+                // If this is a stacked child whose parent is still loading asynchronously, queue it for auto-mount on parent completion!
+                if (entry.Kind == HubPlacementKind.AttachedSurface &&
+                    !string.IsNullOrEmpty(entry.ParentInstanceKey) &&
+                    desiredByKey != null &&
+                    desiredByKey.ContainsKey(entry.ParentInstanceKey))
                 {
-                    if (_skippedUnknownIds.Add(entry.DecorationId))
-                        Debug.LogWarning($"[HubDecorationSession] {resolveErr} (room={composition.RoomBindingId}, key={entry.InstanceKey}).");
-                    OnEntryMountFailed?.Invoke(entry, resolveErr);
-                    continue;
+                    if (!_pendingChildrenByParentKey.TryGetValue(entry.ParentInstanceKey, out var waiting))
+                    {
+                        waiting = new List<ResolvedDecorationEntry>();
+                        _pendingChildrenByParentKey[entry.ParentInstanceKey] = waiting;
+                    }
+                    bool alreadyQueued = false;
+                    for (int i = 0; i < waiting.Count; i++)
+                    {
+                        if (string.Equals(waiting[i].InstanceKey, entry.InstanceKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            alreadyQueued = true;
+                            break;
+                        }
+                    }
+                    if (!alreadyQueued)
+                        waiting.Add(entry);
                 }
-
-                if (!TryResolveMountParent(entry, out Transform parentTf, out Vector3 baseOffset))
-                    continue;
-
-                // Dedicated pose pivot preserves prefab authoring scale/hierarchy when FlipX or uniform scale is applied.
-                HubZoneOrientation orientation = ResolveEntryOrientation(entry);
-                var poseRoot = new GameObject($"[HubDecor:{entry.SourceLayer}] {entry.DecorationId}");
-                poseRoot.transform.SetParent(parentTf, false);
-                HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
-                if (_markDontSavePreview)
-                    poseRoot.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable;
-
-                var record = new MountedRecord
+                else
                 {
-                    Entry = entry,
-                    PoseRoot = poseRoot,
-                    MountGeneration = 1,
-                    AnchorParent = parentTf,
-                    BaseLocalOffset = baseOffset,
-                    SurfaceLocalOffset = surfaceOffset,
-                    Orientation = orientation,
-                    LoadCts = new CancellationTokenSource()
-                };
-                _mountedByKey[entry.InstanceKey] = record;
-                _mountOrder.Add(entry.InstanceKey);
-                MountCallCount++;
+                    _failedRetryKeys.Add(entry.InstanceKey);
+                }
+                return;
+            }
 
-                Task<IHubDecorationHandle> mountTask = _assetLoader.MountAsync(
+            // Dedicated pose pivot preserves prefab authoring scale/hierarchy when FlipX or uniform scale is applied.
+            HubZoneOrientation orientation = ResolveEntryOrientation(entry);
+            var poseRoot = new GameObject($"[HubDecor:{entry.SourceLayer}] {entry.DecorationId}");
+            poseRoot.transform.SetParent(parentTf, false);
+            HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
+            if (_markDontSavePreview)
+                poseRoot.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable;
+
+            var record = new MountedRecord
+            {
+                Entry = entry,
+                PoseRoot = poseRoot,
+                MountGeneration = 1,
+                AnchorParent = parentTf,
+                BaseLocalOffset = baseOffset,
+                SurfaceLocalOffset = surfaceOffset,
+                Orientation = orientation,
+                LoadCts = new CancellationTokenSource()
+            };
+            _mountedByKey[entry.InstanceKey] = record;
+            _mountOrder.Add(entry.InstanceKey);
+            MountCallCount++;
+
+            Task<IHubDecorationHandle> mountTask;
+            try
+            {
+                mountTask = _assetLoader.MountAsync(
                     assetKey,
                     directPrefab,
                     poseRoot.transform,
                     record.LoadCts.Token);
-
-                if (mountTask.IsCompleted)
-                {
-                    // Synchronous completion path: immediately finalize so stacked children can parent onto us in the same pass!
-                    FinalizeMountedHandle(entry.InstanceKey, record, record.MountGeneration, mountTask.Status == TaskStatus.RanToCompletion ? mountTask.Result : null);
-                }
-                else
-                {
-                    _ = AwaitMountAsync(entry.InstanceKey, record, record.MountGeneration, mountTask);
-                }
+            }
+            catch (Exception ex)
+            {
+                CleanupFailedRecord(entry.InstanceKey, record, $"MountAsync threw synchronously: {ex.Message}", null);
+                return;
             }
 
-            NotifyContributors();
+            if (mountTask == null)
+            {
+                CleanupFailedRecord(entry.InstanceKey, record, $"MountAsync returned null task for '{entry.DecorationId}'.", null);
+                return;
+            }
+
+            if (mountTask.IsCompleted)
+            {
+                IHubDecorationHandle syncHandle = mountTask.Status == TaskStatus.RanToCompletion ? mountTask.Result : null;
+                string syncErr = mountTask.IsFaulted
+                    ? mountTask.Exception?.GetBaseException()?.Message
+                    : $"Mount returned null handle for '{entry.DecorationId}'.";
+                if (syncHandle == null || syncHandle.Instance == null)
+                {
+                    CleanupFailedRecord(entry.InstanceKey, record, syncErr, syncHandle);
+                    return;
+                }
+                FinalizeMountedHandle(entry.InstanceKey, record, record.MountGeneration, syncHandle, notifyContributors: false);
+            }
+            else
+            {
+                _ = AwaitMountAsync(entry.InstanceKey, record, record.MountGeneration, mountTask);
+            }
         }
 
         private async Task AwaitMountAsync(string key, MountedRecord record, int generation, Task<IHubDecorationHandle> mountTask)
@@ -257,26 +411,50 @@ namespace ZeroEngine.HubDecoration.Unity
             catch (Exception ex)
             {
                 Debug.LogWarning($"[HubDecorationSession] Async mount failed for '{record.Entry.DecorationId}': {ex.Message}");
-                OnEntryMountFailed?.Invoke(record.Entry, ex.Message);
+                if (!_disposed && generation == record.MountGeneration &&
+                    _mountedByKey.TryGetValue(key, out var activeErr) && ReferenceEquals(activeErr, record))
+                {
+                    CleanupFailedRecord(key, record, ex.Message, null);
+                }
                 return;
             }
 
             if (handle == null || handle.Instance == null)
             {
-                OnEntryMountFailed?.Invoke(record.Entry, $"MountAsync returned null for '{record.Entry.DecorationId}'.");
+                if (!_disposed && generation == record.MountGeneration &&
+                    _mountedByKey.TryGetValue(key, out var activeNull) && ReferenceEquals(activeNull, record))
+                {
+                    CleanupFailedRecord(key, record, $"MountAsync returned null or destroyed instance for '{record.Entry.DecorationId}'.", handle);
+                }
+                else
+                {
+                    handle?.Release();
+                }
                 return;
             }
 
-            FinalizeMountedHandle(key, record, generation, handle);
-            if (!_disposed && handle != null && handle.Instance != null)
-                NotifyContributors();
+            FinalizeMountedHandle(key, record, generation, handle, notifyContributors: true);
         }
 
-        private void FinalizeMountedHandle(string key, MountedRecord record, int generation, IHubDecorationHandle handle)
+        private void CleanupFailedRecord(string key, MountedRecord record, string error, IHubDecorationHandle unownedHandle)
         {
-            if (handle == null)
+            unownedHandle?.Release();
+            if (!_disposed && _mountedByKey.TryGetValue(key, out var active) && ReferenceEquals(active, record))
             {
-                OnEntryMountFailed?.Invoke(record.Entry, $"Mount returned null handle for '{record.Entry.DecorationId}'.");
+                ReleaseRecord(key, record);
+                _mountedByKey.Remove(key);
+                _liveInstancesView.Remove(key);
+                _mountOrder.Remove(key);
+                _failedRetryKeys.Add(key);
+            }
+            OnEntryMountFailed?.Invoke(record.Entry, error ?? "Mount failed.");
+        }
+
+        private void FinalizeMountedHandle(string key, MountedRecord record, int generation, IHubDecorationHandle handle, bool notifyContributors)
+        {
+            if (handle == null || handle.Instance == null)
+            {
+                CleanupFailedRecord(key, record, $"Mount returned invalid handle for '{record.Entry.DecorationId}'.", handle);
                 return;
             }
 
@@ -293,16 +471,65 @@ namespace ZeroEngine.HubDecoration.Unity
             }
 
             record.Handle = handle;
-            if (handle.Instance != null)
+            _failedRetryKeys.Remove(key);
+            // Preserve the prefab's own authored local transform under PoseRoot.
+            if (handle.Instance.transform.parent != record.PoseRoot.transform)
+                handle.Instance.transform.SetParent(record.PoseRoot.transform, false);
+            ApplyEntryPoseAndVariant(record.PoseRoot, handle.Instance, record.Entry, record.BaseLocalOffset, record.Orientation);
+            if (_markDontSavePreview)
+                SetHideFlagsRecursive(record.PoseRoot, HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable);
+            _liveInstancesView[key] = handle.Instance;
+
+            // Mount any stacked AttachedSurface children that were waiting on this parent to finish loading!
+            if (_pendingChildrenByParentKey.TryGetValue(key, out var waitingChildren))
             {
-                // Preserve the prefab's own authored local transform under PoseRoot.
-                if (handle.Instance.transform.parent != record.PoseRoot.transform)
-                    handle.Instance.transform.SetParent(record.PoseRoot.transform, false);
-                ApplyEntryPoseAndVariant(record.PoseRoot, handle.Instance, record.Entry, record.BaseLocalOffset, record.Orientation);
-                if (_markDontSavePreview)
-                    SetHideFlagsRecursive(record.PoseRoot, HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable);
-                _liveInstancesView[key] = handle.Instance;
+                _pendingChildrenByParentKey.Remove(key);
+                Dictionary<string, ResolvedDecorationEntry> desiredIndex = BuildCurrentDesiredIndex();
+                for (int i = 0; i < waitingChildren.Count; i++)
+                {
+                    var child = waitingChildren[i];
+                    if (desiredIndex != null && desiredIndex.TryGetValue(child.InstanceKey, out var currentChild) &&
+                        string.Equals(currentChild.ParentInstanceKey, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryMountSingleEntry(currentChild, desiredIndex);
+                    }
+                }
             }
+
+            if (notifyContributors && !_disposed)
+                NotifyContributors();
+        }
+
+        private Dictionary<string, ResolvedDecorationEntry> BuildCurrentDesiredIndex()
+        {
+            if (_currentComposition == null || _currentComposition.Entries == null)
+                return null;
+            var map = new Dictionary<string, ResolvedDecorationEntry>(_currentComposition.Entries.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _currentComposition.Entries.Count; i++)
+            {
+                var e = _currentComposition.Entries[i];
+                if (!string.IsNullOrEmpty(e.InstanceKey))
+                    map[e.InstanceKey] = e;
+            }
+            return map;
+        }
+
+        private void CollectMountedDescendants(string rootKey, HashSet<string> result)
+        {
+            if (string.IsNullOrEmpty(rootKey) || !result.Add(rootKey))
+                return;
+
+            bool added;
+            do
+            {
+                added = false;
+                foreach (var kv in _mountedByKey)
+                {
+                    string parentKey = kv.Value?.Entry?.ParentInstanceKey;
+                    if (!string.IsNullOrEmpty(parentKey) && result.Contains(parentKey) && result.Add(kv.Key))
+                        added = true;
+                }
+            } while (added);
         }
 
         private bool TryResolveEntryAsset(
@@ -409,6 +636,25 @@ namespace ZeroEngine.HubDecoration.Unity
             }
         }
 
+        private void NotifyContributorsBeforeMount()
+        {
+            if (_disposed || _contributors.Count == 0 || _currentComposition == null)
+                return;
+
+            var ctx = new HubPresentationPreMountContext(
+                _roomBinding,
+                _currentComposition,
+                _catalog,
+                _currentAuthorityMode,
+                _sessionToken);
+
+            for (int i = 0; i < _contributors.Count; i++)
+            {
+                if (_contributors[i] is IHubPresentationLifecycleContributor lc)
+                    lc.BeforeMount(ctx);
+            }
+        }
+
         private void NotifyContributors()
         {
             if (_disposed || _contributors.Count == 0 || _currentComposition == null)
@@ -459,10 +705,8 @@ namespace ZeroEngine.HubDecoration.Unity
                 return;
             _disposed = true;
 
-            for (int i = _contributors.Count - 1; i >= 0; i--)
-                _contributors[i]?.Dispose();
-            _contributors.Clear();
-
+            // Unmount all unified instances FIRST before releasing legacy suppression leases in contributors
+            // so legacy and unified seasonal props never coexist on the same frame.
             for (int i = _mountOrder.Count - 1; i >= 0; i--)
             {
                 string key = _mountOrder[i];
@@ -472,7 +716,17 @@ namespace ZeroEngine.HubDecoration.Unity
             _mountedByKey.Clear();
             _mountOrder.Clear();
             _liveInstancesView.Clear();
+            _pendingChildrenByParentKey.Clear();
+            _failedRetryKeys.Clear();
             _currentComposition = null;
+
+            for (int i = _contributors.Count - 1; i >= 0; i--)
+            {
+                if (_contributors[i] is IHubPresentationLifecycleContributor lc)
+                    lc.AfterUnmountAll();
+                _contributors[i]?.Dispose();
+            }
+            _contributors.Clear();
         }
 
         private static bool IsStructurallySame(ResolvedDecorationEntry a, ResolvedDecorationEntry b) =>

@@ -48,6 +48,7 @@ namespace ZeroEngine.Festival.Unity
             AutoResolveTargets();
             CaptureBaseline();
             FestivalRuntime.OnChanged += HandleFestivalChanged;
+            FestivalPresentationControl.OnPresentationPolicyChanged += HandlePresentationPolicyChanged;
             ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
         }
 
@@ -57,12 +58,18 @@ namespace ZeroEngine.Festival.Unity
                 return;
 
             FestivalRuntime.OnChanged -= HandleFestivalChanged;
+            FestivalPresentationControl.OnPresentationPolicyChanged -= HandlePresentationPolicyChanged;
             RestoreBaseline();
         }
 
         private void HandleFestivalChanged(FestivalSnapshot snapshot)
         {
             ApplySnapshot(snapshot, FestivalRuntime.CreateRuntimeApplyContext());
+        }
+
+        private void HandlePresentationPolicyChanged()
+        {
+            ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
         }
 
         public void BeginEditorPreview()
@@ -77,7 +84,10 @@ namespace ZeroEngine.Festival.Unity
             CaptureBaseline();
             RestoreBaseline();
 
-            VisualEntry entry = FindMatchingEntry(snapshot);
+            FestivalSnapshot effective = context.IsEditorPreview
+                ? snapshot
+                : FestivalPresentationControl.ResolveEffectiveSnapshot(snapshot, transform);
+            VisualEntry entry = FindMatchingEntry(effective);
             if (entry == null)
                 return;
 

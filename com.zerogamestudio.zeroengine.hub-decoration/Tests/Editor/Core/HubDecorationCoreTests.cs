@@ -707,5 +707,277 @@ namespace ZeroEngine.HubDecoration.Tests
             Assert.That(vm.RotateSelectedStep().Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
             Assert.That(vm.PlaceInActiveTarget("banner").Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
         }
+
+        [Test]
+        public void AstraR1Regression_PersistenceLimits_PreservedIds_AuthorityAndRevisionConflicts()
+        {
+            var (room, catalog) = CreateSampleSetup();
+            var stock = new DictionaryDecorationOwnershipProvider();
+            stock.SetInfinite("star_lantern");
+            stock.SetInfinite("blood_banner");
+            stock.SetCount("boss_trophy", 1);
+
+            // C02: Symmetric encode/decode limits — 32 presets allowed, 33rd rejected BEFORE corrupting store
+            var store = new InMemoryHubLayoutStore();
+            var s1 = new HubEditSession(new[] { room }, catalog, stock, store, new HubLayoutDocument());
+            Assert.IsTrue(s1.TryPlace("baseship_main", HubPlacementKind.Slot, "wall_banner_a", "blood_banner", HubLocalPose.Identity, out _).IsValid);
+            for (int i = 1; i <= HubPresentationSnapshotCodec.MaxPresets; i++)
+                Assert.IsTrue(s1.TrySavePreset($"p{i}", $"P{i}").IsValid, $"Preset #{i} should succeed.");
+
+            var overLimit = s1.TrySavePreset("p33", "P33");
+            Assert.IsFalse(overLimit.IsValid);
+            Assert.That(overLimit.Reason, Is.EqualTo(PlacementFailureReason.DocumentLimitExceeded));
+            Assert.IsTrue(s1.TryCommit(out var committed32).IsValid);
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryEncodeDocument(committed32, out var bytes32, out var encErr), encErr);
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryDecodeDocument(bytes32, out var decoded32, out var decErr), decErr);
+            Assert.That(decoded32.Presets.Count, Is.EqualTo(HubPresentationSnapshotCodec.MaxPresets));
+
+            // Directly mutating a doc past limits must also be rejected by TryCommit without overwriting store
+            var sOver = new HubEditSession(new[] { room }, catalog, stock, store, committed32);
+            sOver.WorkingDocument.Presets["p33"] = new HubLayoutPreset("p33");
+            var commitOver = sOver.TryCommit(out _);
+            Assert.IsFalse(commitOver.IsValid);
+            Assert.That(commitOver.Reason, Is.EqualTo(PlacementFailureReason.DocumentLimitExceeded));
+            Assert.That(store.SaveCount, Is.EqualTo(1));
+
+            // I02: Concurrent edit sessions on same baseline revision reject stale overwrite
+            var sessionA = new HubEditSession(new[] { room }, catalog, stock, store, committed32);
+            var sessionB = new HubEditSession(new[] { room }, catalog, stock, store, committed32);
+            Assert.IsTrue(sessionA.TryPlace("baseship_main", HubPlacementKind.Slot, "hero_center", "star_lantern", HubLocalPose.Identity, out _).IsValid);
+            Assert.IsTrue(sessionB.TryPlace("baseship_main", HubPlacementKind.Slot, "trophy_pedestal", "boss_trophy", HubLocalPose.Identity, out _).IsValid);
+            Assert.IsTrue(sessionA.TryCommit(out _).IsValid);
+            var staleCommit = sessionB.TryCommit(out _);
+            Assert.IsFalse(staleCommit.IsValid);
+            Assert.That(staleCommit.Reason, Is.EqualTo(PlacementFailureReason.RevisionConflict));
+
+            // C03: Unknown DLC placement ID preserved & never collided or double-deleted on catalog restore
+            var docUnknown = new HubLayoutDocument();
+            docUnknown.GetOrCreateRoom("baseship_main").Placements.Add(
+                new DecorationPlacement("baseship_main_p0001", HubPlacementKind.Slot, "wall_banner_a", "future_dlc_prop", HubLocalPose.Identity));
+            var sUnknown = new HubEditSession(new[] { room }, catalog, stock, null, docUnknown);
+            Assert.That(sUnknown.WorkingDocument.Rooms["baseship_main"].PreservedUnknownPlacements.Count, Is.EqualTo(1));
+            Assert.IsTrue(sUnknown.TryPlace("baseship_main", HubPlacementKind.Slot, "hero_center", "star_lantern", HubLocalPose.Identity, out var newPlaced).IsValid);
+            Assert.That(newPlaced.PlacementId, Is.Not.EqualTo("baseship_main_p0001"), "Generated ID must avoid preserved unknown IDs.");
+            var dupExplicit = sUnknown.TryPlace("baseship_main", HubPlacementKind.Slot, "trophy_pedestal", "boss_trophy", HubLocalPose.Identity, out _, explicitPlacementId: "baseship_main_p0001");
+            Assert.IsFalse(dupExplicit.IsValid);
+            Assert.That(dupExplicit.Reason, Is.EqualTo(PlacementFailureReason.DuplicatePlacementId));
+
+            // Even legacy colliding IDs reconcile deterministically without deleting either item
+            var legacyDupDoc = new HubLayoutDocument();
+            var lr = legacyDupDoc.GetOrCreateRoom("baseship_main");
+            lr.Placements.Add(new DecorationPlacement("dup_1", HubPlacementKind.Slot, "hero_center", "star_lantern", HubLocalPose.Identity));
+            lr.PreservedUnknownPlacements.Add(new DecorationPlacement("dup_1", HubPlacementKind.Slot, "wall_banner_a", "blood_banner", HubLocalPose.Identity));
+            legacyDupDoc.ReconcileWithCatalog(catalog);
+            Assert.That(lr.Placements.Count, Is.EqualTo(2));
+            Assert.That(lr.Placements[0].PlacementId, Is.Not.EqualTo(lr.Placements[1].PlacementId));
+
+            // C01 & I33: GuestPending locks editing BEFORE first snapshot, and same-revision conflicting content is rejected
+            var authority = new HubPresentationAuthorityController();
+            Assert.IsTrue(authority.EnterGuestPending(sessionEpoch: 5));
+            Assert.IsTrue(authority.IsReadOnly);
+            Assert.IsTrue(authority.IsGuestPending);
+            var pendingSession = new HubEditSession(new[] { room }, catalog, stock, store, committed32, authorityReader: () => authority.Mode);
+            Assert.That(pendingSession.TryPlace("baseship_main", HubPlacementKind.Slot, "hero_center", "star_lantern", HubLocalPose.Identity, out _).Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+            Assert.That(pendingSession.TryCommit(out _).Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+
+            var snapA = new HubPresentationSnapshot(1, "host", "christmas", true, Array.Empty<HubRoomSnapshot>());
+            var snapConflict = new HubPresentationSnapshot(1, "host", string.Empty, false, Array.Empty<HubRoomSnapshot>());
+            Assert.That(authority.ApplyRemoteSnapshot(5, snapA), Is.EqualTo(HubSnapshotApplyOutcome.Applied));
+            Assert.That(authority.ApplyRemoteSnapshot(5, snapConflict), Is.EqualTo(HubSnapshotApplyOutcome.RejectedInvalid));
+        }
+
+        [Test]
+        public void AstraR1Regression_SpatialValidation_Subtrees_FreePlanes_TrackProjection_ConflictGroups_AndSnapshots()
+        {
+            var room = new HubRoomDescriptor(
+                "complex_room",
+                maxPlacementCount: 16,
+                maxComplexityBudget: 4,
+                slots: new[]
+                {
+                    new HubSlotDescriptor("s_table", allowedTags: new[] { "table", "small", "big" }, anchorLocalPosition: new HubVec3(0f, 0f, 0f), spatialConflictGroup: "deck_shared"),
+                    new HubSlotDescriptor("s_fest_scenic", allowedTags: new[] { "floor" }, isPlayerEditable: false)
+                },
+                tracks: new[]
+                {
+                    new HubTrackDescriptor("z_rail", new HubVec3(0f, 0f, 0f), new HubVec3(0f, 0f, 10f), allowedTags: new[] { "long" }, festivalPolicy: HubSlotFestivalPolicy.FestivalOverridesPersonal)
+                },
+                zones: new[]
+                {
+                    new HubZoneDescriptor("free_floor", new HubBounds3(new HubVec3(-10f, 0f, -10f), new HubVec3(10f, 10f, 10f)), HubZoneOrientation.FloorXZ, allowedTags: new[] { "table", "small", "big" }, gridCellSize: 0f, allowStacking: true, festivalPolicy: HubSlotFestivalPolicy.FestivalOverridesPersonal, spatialConflictGroup: "deck_shared"),
+                    new HubZoneDescriptor("no_stack_zone", new HubBounds3(new HubVec3(20f, 0f, -10f), new HubVec3(30f, 4f, 10f)), HubZoneOrientation.FloorXZ, allowedTags: new[] { "table" }, gridCellSize: 1f, allowStacking: false),
+                    new HubZoneDescriptor("side_wall_zy", new HubBounds3(new HubVec3(5f, 0f, -5f), new HubVec3(5.2f, 5f, 5f)), HubZoneOrientation.WallZY, allowedTags: new[] { "small" }, gridCellSize: 1f, rotationMode: HubRotationMode.Step90RollX),
+                    new HubZoneDescriptor("vol_3d", new HubBounds3(new HubVec3(-5f, 0f, -5f), new HubVec3(5f, 8f, 5f)), HubZoneOrientation.Volume3D, allowedTags: new[] { "small" }, gridCellSize: 1f, rotationMode: HubRotationMode.Free3D)
+                });
+
+            var catalog = new HubDecorationCatalog(new[]
+            {
+                new DecorationSpec("table", "桌", "furniture", new[] { "table" }, HubPlacementMask.Slot | HubPlacementMask.Zone,
+                    footprintSize: new HubVec3(2f, 1f, 2f), providedSurfaceTag: "top", surfaceLocalOffset: new HubVec3(0f, 1f, 0f), surfaceBoundsSize: new HubVec3(2f, 1.5f, 2f), complexityCost: 1),
+                new DecorationSpec("cup", "杯", "small", new[] { "small" }, HubPlacementMask.Slot | HubPlacementMask.Zone | HubPlacementMask.AttachedSurface,
+                    footprintSize: new HubVec3(0.5f, 0.5f, 0.5f), requiredSurfaceTags: new[] { "top" }, complexityCost: 1),
+                new DecorationSpec("big_statue", "大雕像", "big", new[] { "big" }, HubPlacementMask.Slot | HubPlacementMask.Zone,
+                    footprintSize: new HubVec3(1f, 2f, 1f), complexityCost: 4, allowFlipX: false),
+                new DecorationSpec("long_bench", "长椅", "long", new[] { "long" }, HubPlacementMask.Track,
+                    footprintSize: new HubVec3(0.5f, 1f, 4f), complexityCost: 1)
+            });
+
+            var session = new HubEditSession(new[] { room }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+
+            // I04 & I05: Place table + child cup (cost 1+1=2). Trying to promote cup into ancestor's slot MUST fail cleanly leaving both intact!
+            Assert.IsTrue(session.TryPlace("complex_room", HubPlacementKind.Slot, "s_table", "table", HubLocalPose.Identity, out var tbl).IsValid);
+            Assert.IsTrue(session.TryPlace("complex_room", HubPlacementKind.AttachedSurface, string.Empty, "cup", new HubLocalPose(new HubVec3(0f, 0f, 0f)), out var cup, parentPlacementId: tbl.PlacementId).IsValid);
+            var promoteFail = session.TryMoveOrRetarget("complex_room", cup.PlacementId, HubPlacementKind.Slot, "s_table", HubLocalPose.Identity, replaceOccupiedSlot: true);
+            Assert.IsFalse(promoteFail.IsValid);
+            Assert.That(promoteFail.Reason, Is.EqualTo(PlacementFailureReason.InvalidTargetCombination));
+            Assert.That(session.WorkingDocument.Rooms["complex_room"].Placements.Count, Is.EqualTo(2));
+
+            // I05: AttachedSurface rejects floating Y=100
+            var floatChild = session.TryPlace("complex_room", HubPlacementKind.AttachedSurface, string.Empty, "cup", new HubLocalPose(new HubVec3(0.5f, 100f, 0f)), out _, parentPlacementId: tbl.PlacementId);
+            Assert.IsFalse(floatChild.IsValid);
+            Assert.That(floatChild.Reason, Is.EqualTo(PlacementFailureReason.OutOfBounds));
+
+            // I05: Moving parent with stacked child into AllowStacking=false zone MUST fail cleanly
+            var moveNoStack = session.TryMoveOrRetarget("complex_room", tbl.PlacementId, HubPlacementKind.Zone, "no_stack_zone", new HubLocalPose(new HubVec3(25f, 0f, 0f)));
+            Assert.IsFalse(moveNoStack.IsValid);
+
+            // I12: Shared spatialConflictGroup rejects Zone placement overlapping Slot s_table at (0,0,0)
+            var crossOverlap = session.TryPlace("complex_room", HubPlacementKind.Zone, "free_floor", "cup", new HubLocalPose(new HubVec3(0f, 0f, 0f)), out _);
+            Assert.IsFalse(crossOverlap.IsValid);
+            Assert.That(crossOverlap.Reason, Is.EqualTo(PlacementFailureReason.FootprintCollision));
+
+            // I05: Replacing table+cup (cost 1+1=2) with big_statue (cost 4 in budget 4) MUST succeed because cup is cascade-removed!
+            var replaceRes = session.TryReplacePlacement("complex_room", tbl.PlacementId, "big_statue", HubLocalPose.Identity, out var statue);
+            Assert.IsTrue(replaceRes.IsValid, replaceRes.Detail);
+            Assert.That(statue.PlacementId, Is.EqualTo(tbl.PlacementId), "In-place replace preserves stable PlacementId.");
+            Assert.IsTrue(session.Undo());
+            Assert.That(session.WorkingDocument.Rooms["complex_room"].Placements.Count, Is.EqualTo(2));
+            Assert.IsTrue(session.TryClearRoom("complex_room").IsValid);
+
+            // I11: GridCellSize=0 free FloorXZ pins normal Y=0 (rejects Y=100 off-plane bypass)
+            var directValidateOffPlane = HubPlacementValidator.ValidatePlacement(
+                room, session.WorkingDocument, catalog, UnlockAllDecorationOwnershipProvider.Instance,
+                new DecorationPlacement("off_y", HubPlacementKind.Zone, "free_floor", "cup", new HubLocalPose(new HubVec3(3f, 100f, 3f))));
+            Assert.IsFalse(directValidateOffPlane.IsValid);
+            Assert.That(directValidateOffPlane.Reason, Is.EqualTo(PlacementFailureReason.OutOfBounds));
+
+            // I12: Z-axis Track uses projected Z footprint (size 4 -> half 2), so placing at Z=2 and Z=3 MUST collide!
+            Assert.IsTrue(session.TryPlace("complex_room", HubPlacementKind.Track, "z_rail", "long_bench", new HubLocalPose(new HubVec3(0f, 0f, 2f)), out _).IsValid);
+            var zTrackCollide = session.TryPlace("complex_room", HubPlacementKind.Track, "z_rail", "long_bench", new HubLocalPose(new HubVec3(0f, 0f, 3f)), out _);
+            Assert.IsFalse(zTrackCollide.IsValid);
+            Assert.That(zTrackCollide.Reason, Is.EqualTo(PlacementFailureReason.FootprintCollision));
+
+            // I27 & I28: HubLayerComposer enforces FestivalOverridesPersonal on Track/Zone & updates MetadataHash
+            Assert.IsTrue(session.TryPlace("complex_room", HubPlacementKind.Zone, "free_floor", "cup", new HubLocalPose(new HubVec3(5f, 0f, 5f)), out var zCup).IsValid);
+            var festZone = new HubFestivalLayerInput("christmas", true, "xmas", new[]
+            {
+                new HubFestivalDecorationEntry("fest_cup", HubPlacementKind.Zone, "free_floor", "cup", new HubLocalPose(new HubVec3(5f, 0f, 5f)))
+            });
+            var compZoneFest = HubLayerComposer.Compose(room, session.WorkingDocument.Rooms["complex_room"], festZone, HubFestivalOverlayMode.BlendWithPolicy, catalog);
+            Assert.IsTrue(compZoneFest.IsPersonalPlacementSuspended(zCup.PlacementId, out var zSusp));
+            Assert.That(zSusp.Reason, Is.EqualTo(HubSuspensionReason.AreaOverriddenByFestival));
+
+            var compOnlyFest = HubLayerComposer.Compose(room, new HubRoomLayout("complex_room"), festZone, HubFestivalOverlayMode.BlendWithPolicy, catalog);
+            Assert.That(compZoneFest.MetadataHash, Is.Not.EqualTo(compOnlyFest.MetadataHash));
+
+            // I34 & I35: NaN scale stays non-finite, snapshot deep-copies lists, empty DecorationId rejected, Off room suppresses festival
+            var nanPose = new HubLocalPose(HubVec3.Zero, HubVec3.Zero, new HubVec3(float.NaN, 1f, 1f));
+            Assert.IsFalse(nanPose.IsFinite);
+
+            var mutList = new List<HubSnapshotEntry>
+            {
+                new HubSnapshotEntry("k1", HubPlacementKind.Slot, "s_table", "", "cup", "", HubLocalPose.Identity, HubEntrySourceLayer.Personal)
+            };
+            var roomSnapOff = new HubRoomSnapshot("complex_room", "", mutList, HubFestivalOverlayMode.Off);
+            mutList.Add(new HubSnapshotEntry("k2", HubPlacementKind.Slot, "s_table", "", "cup", "", HubLocalPose.Identity, HubEntrySourceLayer.Personal));
+            var snapImmut = new HubPresentationSnapshot(1, "host", "christmas", true, new[] { roomSnapOff });
+            byte[] wireImmut = HubPresentationSnapshotCodec.Encode(snapImmut);
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryDecode(wireImmut, out var decImmut, out var immutErr), immutErr);
+            Assert.That(decImmut.Rooms[0].Entries.Count, Is.EqualTo(1));
+            var resolvedOff = decImmut.ToResolvedComposition("complex_room");
+            Assert.That(resolvedOff.EffectiveFestivalId, Is.EqualTo(string.Empty));
+            Assert.IsFalse(resolvedOff.IsFestivalPeakDay);
+
+            var badSnap = new HubPresentationSnapshot(1, "host", "", false, new[]
+            {
+                new HubRoomSnapshot("complex_room", "", new[]
+                {
+                    new HubSnapshotEntry("bad_k", HubPlacementKind.Slot, "s_table", "", "", "", HubLocalPose.Identity, HubEntrySourceLayer.Personal)
+                })
+            });
+            byte[] badWire = HubPresentationSnapshotCodec.Encode(badSnap);
+            Assert.IsFalse(HubPresentationSnapshotCodec.TryDecode(badWire, out _, out _));
+        }
+
+        [Test]
+        public void AstraR1Regression_ViewModel_CommitGuard_CancelRevert_All4Targets_DragSingleUndo_AndStockRecheck()
+        {
+            var (room, catalog) = CreateSampleSetup();
+            var stock = new DictionaryDecorationOwnershipProvider();
+            stock.SetCount("star_lantern", 2);
+            stock.SetCount("boss_trophy", 1);
+            stock.SetInfinite("oak_table");
+            stock.SetInfinite("blood_banner");
+
+            // I01: Write-protected store keeps panel open on CommitAndClose; CancelAndClose auto-reverts without callback
+            var store = new InMemoryHubLayoutStore { IsWriteProtected = true };
+            var session = new HubEditSession(new[] { room }, catalog, stock, store, new HubLayoutDocument());
+            bool closed = false;
+            var vm = new HubDecorationEditorViewModel(room, session, catalog, stock, onRequestClose: _ => closed = true);
+            Assert.That(vm.SelectedCategoryIndex, Is.EqualTo(0));
+            Assert.IsTrue(vm.PlaceInSelectedSlot("star_lantern").IsValid);
+            Assert.IsFalse(vm.CommitAndClose(), "Rejected store write must NOT close panel.");
+            Assert.IsFalse(closed);
+            Assert.IsTrue(session.IsDirty);
+
+            vm.CancelAndClose();
+            Assert.IsTrue(closed);
+            Assert.IsFalse(session.IsDirty);
+            Assert.That(session.WorkingDocument.TryGetRoom("baseship_main", out var afterCancel) ? afterCancel.Placements.Count : 0, Is.EqualTo(0));
+
+            // I06, I09, I13, I36: Track + AttachedSurface editing + single-Undo drag preview/commit + Undo selection sync + active preset protection
+            store.IsWriteProtected = false;
+            var s2 = new HubEditSession(new[] { room }, catalog, stock, store, new HubLayoutDocument());
+            var vm2 = new HubDecorationEditorViewModel(room, s2, catalog, stock);
+
+            // Track editing via ViewModel
+            Assert.IsTrue(vm2.SelectTrackById("corridor_rail", 5f));
+            Assert.That(vm2.TargetKind, Is.EqualTo(HubEditorTargetKind.Track));
+            Assert.IsTrue(vm2.PlaceInActiveTarget("star_lantern").IsValid);
+            Assert.IsTrue(vm2.MoveSelectedByGridDelta(+1, 0).IsValid);
+
+            // Zone placement + single-Undo drag preview across 3 cells + commit -> 1 Undo returns to start!
+            Assert.IsTrue(vm2.SelectZoneById("lounge_grid", new HubVec3(2f, 0f, 2f)));
+            Assert.IsTrue(vm2.PlaceInActiveTarget("oak_table").IsValid);
+            string tableId = vm2.SelectedPlacementId;
+            Assert.IsTrue(vm2.State.CanStackOnSelectedPlacement);
+
+            Assert.IsTrue(vm2.PreviewMoveSelectedToZonePosition("lounge_grid", new HubVec3(3f, 0f, 2f)).IsValid);
+            Assert.IsTrue(vm2.PreviewMoveSelectedToZonePosition("lounge_grid", new HubVec3(4f, 0f, 2f)).IsValid);
+            Assert.IsTrue(vm2.PreviewMoveSelectedToZonePosition("lounge_grid", new HubVec3(5f, 0f, 2f)).IsValid);
+            Assert.IsTrue(vm2.CommitMovePreview().IsValid);
+            Assert.That(vm2.State.SelectedPlacement.LocalPose.Position.X, Is.EqualTo(5f).Within(0.01f));
+            Assert.IsTrue(vm2.Undo());
+            Assert.That(vm2.State.SelectedPlacement.LocalPose.Position.X, Is.EqualTo(2f).Within(0.01f), "Single Undo must revert entire drag gesture!");
+
+            // AttachedSurface editing via ViewModel
+            Assert.IsTrue(vm2.SelectSurfaceParentById(tableId));
+            Assert.That(vm2.TargetKind, Is.EqualTo(HubEditorTargetKind.AttachedSurface));
+            Assert.IsTrue(vm2.PlaceInActiveTarget("boss_trophy").IsValid);
+            Assert.IsTrue(vm2.MoveSelectedByGridDelta(+1, 0).IsValid);
+
+            // I03: Revoking stock after saving a preset causes TryApplyPreset & TryCommit to reject!
+            Assert.IsTrue(s2.TrySavePreset("p_trophy", "奖杯方案").IsValid);
+            stock.SetCount("boss_trophy", 0);
+            Assert.That(s2.TryCommit(out _).Reason, Is.EqualTo(PlacementFailureReason.InsufficientStock));
+            Assert.That(s2.TryApplyPreset("p_trophy").Reason, Is.EqualTo(PlacementFailureReason.InsufficientStock));
+
+            // I36: Clicking already-active preset does NOT discard unsaved edits
+            stock.SetCount("boss_trophy", 1);
+            Assert.IsTrue(vm2.SelectSlotById("wall_banner_a"));
+            Assert.IsTrue(vm2.PlaceInSelectedSlot("blood_banner").IsValid);
+            Assert.IsTrue(vm2.SelectPreset("p_trophy")); // active preset is already p_trophy -> must preserve banner!
+            Assert.IsNotNull(s2.WorkingDocument.Rooms["baseship_main"].FindInSlot("wall_banner_a"));
+        }
     }
 }

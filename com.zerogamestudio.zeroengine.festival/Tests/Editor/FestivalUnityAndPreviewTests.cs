@@ -209,6 +209,64 @@ namespace ZeroEngine.Festival.Tests
             Assert.That(anchorGo.transform.childCount, Is.EqualTo(0));
         }
 
+        private sealed class FailOnceFestivalLoader : IFestivalAssetLoader
+        {
+            public int Attempts;
+            public Task<IFestivalMountedHandle> MountAsync(string assetKey, GameObject directPrefab, Transform parent, CancellationToken cancellationToken)
+            {
+                Attempts++;
+                if (Attempts == 1)
+                    return Task.FromResult<IFestivalMountedHandle>(null);
+                return DefaultPrefabFestivalAssetLoader.Instance.MountAsync(assetKey, directPrefab, parent, cancellationToken);
+            }
+        }
+
+        [Test]
+        public void PresentationControlLease_OverridesAndSuppressesMountPoint_AndMountPointRetriesAfterFailure()
+        {
+            var catalog = CreateSampleCatalog(out _, out _);
+            var service = new FestivalService(catalog.BuildRuleDefinitions());
+            var roomRoot = Track(new GameObject("HubRoomRoot"));
+            var anchorGo = Track(new GameObject("MountAnchor"));
+            anchorGo.transform.SetParent(roomRoot.transform, false);
+            var mount = anchorGo.AddComponent<FestivalMountPoint>();
+            var xmasPrefab = Track(new GameObject("XmasTree"));
+            mount.SetEntriesForScript(new[]
+            {
+                new FestivalMountPoint.MountEntry { festivalId = "christmas", directPrefab = xmasPrefab }
+            }, customSlotId: "evergreen");
+
+            // I25: First mount fails (returns null) -> second ApplySnapshot for same festival MUST retry & succeed!
+            var failOnce = new FailOnceFestivalLoader();
+            var xmasSnap = service.EvaluateDate(new DateTime(2026, 12, 25));
+            var failCtx = new FestivalApplyContext(isEditorPreview: false, assetLoader: failOnce);
+            mount.ApplySnapshot(xmasSnap, failCtx);
+            Assert.IsNull(mount.MountedInstance);
+            Assert.That(failOnce.Attempts, Is.EqualTo(1));
+            mount.ApplySnapshot(xmasSnap, failCtx);
+            Assert.IsNotNull(mount.MountedInstance, "MountPoint must retry same festival after transient failure.");
+            Assert.That(failOnce.Attempts, Is.EqualTo(2));
+
+            // I24: Presentation lease suppresses specific mount slot ID without mutating FestivalService
+            var runtimeCtx = new FestivalApplyContext(isEditorPreview: false, assetLoader: DefaultPrefabFestivalAssetLoader.Instance);
+            using (var lease = FestivalPresentationControl.PushLease(FestivalPresentationPolicy.FollowLocal(roomRoot.transform, new[] { "evergreen" })))
+            {
+                mount.ApplySnapshot(xmasSnap, runtimeCtx);
+                Assert.IsNull(mount.MountedInstance, "Suppressed slot ID must unmount.");
+                Assert.IsTrue(xmasSnap.HasActiveFestival, "Local FestivalService snapshot must remain untouched.");
+
+                // Force Christmas presentation during off-season June snapshot (e.g. Guest mirroring Host)
+                var juneSnap = service.EvaluateDate(new DateTime(2026, 6, 1));
+                lease.Update(FestivalPresentationPolicy.Force("christmas", isPeakDay: true, scopeRoot: roomRoot.transform));
+                mount.ApplySnapshot(juneSnap, runtimeCtx);
+                Assert.IsNotNull(mount.MountedInstance, "Forced presentation lease must mount host's festival even off-season.");
+            }
+
+            // Disposing lease cleanly restores normal off-season behavior
+            mount.ApplySnapshot(service.EvaluateDate(new DateTime(2026, 6, 1)), runtimeCtx);
+            Assert.IsNull(mount.MountedInstance);
+        }
+
         [Test]
         public void ActiveToggleAndVisualSwap_RestorePristineStateAfterPreview()
         {

@@ -83,6 +83,7 @@ namespace ZeroEngine.HubDecoration.UI
         private IHubSelectionHighlighter _selectionHighlighter;
         private bool _ownsSelectionHighlighter;
         private Func<IReadOnlyDictionary<string, GameObject>> _mountedInstancesProvider;
+        private HubDecorationSession _boundDecorationSession;
         private IHubDecorationCameraController _cameraController;
         private bool _ownsCameraController;
         private IHubDecorationGhostPreview _ghostPreview;
@@ -309,6 +310,8 @@ namespace ZeroEngine.HubDecoration.UI
                 _ownsSelectionHighlighter = true;
             }
 
+            BindActiveDecorationSession(_theme?.ActiveSessionProvider?.Invoke());
+
             // 2. Camera framing controller (only engaged during writable local decoration, never hijacking visitor walkaround)
             if (!viewModel.State.IsReadOnly)
             {
@@ -377,6 +380,10 @@ namespace ZeroEngine.HubDecoration.UI
             if (!_isOpen) return;
             _isOpen = false;
             Canvas.willRenderCanvases -= OnWillRenderCanvases;
+            CancelActivePointerDrag();
+
+            if (discard && _viewModel != null && !_viewModel.EditSession.IsReadOnly)
+                _viewModel.EditSession.Revert();
 
             DetachViewModel();
             ReleaseSpatialHelpers();
@@ -537,8 +544,36 @@ namespace ZeroEngine.HubDecoration.UI
             }
         }
 
+        private void BindActiveDecorationSession(HubDecorationSession session)
+        {
+            UnbindActiveDecorationSession();
+            _boundDecorationSession = session;
+            if (_boundDecorationSession != null)
+            {
+                _boundDecorationSession.OnBeforeInstanceVisualUpdate += HandleBeforeInstanceVisualUpdate;
+                _boundDecorationSession.OnAfterInstanceVisualUpdate += HandleAfterInstanceVisualUpdate;
+            }
+        }
+
+        private void UnbindActiveDecorationSession()
+        {
+            if (_boundDecorationSession != null)
+            {
+                _boundDecorationSession.OnBeforeInstanceVisualUpdate -= HandleBeforeInstanceVisualUpdate;
+                _boundDecorationSession.OnAfterInstanceVisualUpdate -= HandleAfterInstanceVisualUpdate;
+                _boundDecorationSession = null;
+            }
+        }
+
+        private void HandleBeforeInstanceVisualUpdate(GameObject go) =>
+            _selectionHighlighter?.PrepareForExternalVisualChange(go);
+
+        private void HandleAfterInstanceVisualUpdate(GameObject go) =>
+            _selectionHighlighter?.RefreshTargetBaseline(go);
+
         private void ReleaseSpatialHelpers()
         {
+            UnbindActiveDecorationSession();
             if (_highlighter != null)
             {
                 _highlighter.Hide();
@@ -1147,7 +1182,46 @@ namespace ZeroEngine.HubDecoration.UI
                 _bannerRoot.gameObject.SetActive(false);
             }
 
-            if (state.HasSelectedSlot)
+            if (state.TargetKind == HubEditorTargetKind.Zone && state.HasSelectedZone)
+            {
+                var z = state.SelectedZone;
+                _slotIndexLabel.text = $"{z.Index + 1:00}/{z.TotalCount:00}";
+                _slotIndexLabel.color = _theme.accent;
+                _slotTitleLabel.text = string.IsNullOrEmpty(z.DisplayName) ? z.ZoneId : z.DisplayName;
+                if (state.SelectedPlacement != null)
+                {
+                    string variantSuffix = string.IsNullOrEmpty(state.SelectedPlacement.VariantId)
+                        ? string.Empty
+                        : $" · {HubDecorationEditorViewModel.TranslateVariantLabel(state.SelectedPlacement.VariantId)}";
+                    string flipSuffix = state.SelectedPlacement.LocalPose.FlipX ? " · 翻转" : string.Empty;
+                    _slotOccupantLabel.text = $"当前：{ResolveDisplayName(state, state.SelectedPlacement.DecorationId)}{variantSuffix}{flipSuffix} ({state.CoordinateReadout})";
+                }
+                else
+                {
+                    _slotOccupantLabel.text = $"当前网格：{state.CoordinateReadout}（点选下方装饰摆放）";
+                }
+            }
+            else if (state.TargetKind == HubEditorTargetKind.Track && state.HasSelectedTrack)
+            {
+                var tr = state.SelectedTrack;
+                _slotIndexLabel.text = $"{tr.Index + 1:00}/{tr.TotalCount:00}";
+                _slotIndexLabel.color = _theme.accent;
+                _slotTitleLabel.text = string.IsNullOrEmpty(tr.DisplayName) ? tr.TrackId : tr.DisplayName;
+                _slotOccupantLabel.text = state.SelectedPlacement != null
+                    ? $"当前：{ResolveDisplayName(state, state.SelectedPlacement.DecorationId)} ({state.CoordinateReadout})"
+                    : $"轨道位置：{state.CoordinateReadout}（点选下方装饰摆放）";
+            }
+            else if (state.TargetKind == HubEditorTargetKind.AttachedSurface && state.HasSelectedSurfaceParent)
+            {
+                var sp = state.SelectedSurfaceParent;
+                _slotIndexLabel.text = "台面";
+                _slotIndexLabel.color = _theme.accent;
+                _slotTitleLabel.text = $"叠放：{sp.DisplayName}";
+                _slotOccupantLabel.text = state.SelectedPlacement != null
+                    ? $"当前子件：{ResolveDisplayName(state, state.SelectedPlacement.DecorationId)} ({state.CoordinateReadout})"
+                    : $"台面坐标：{state.CoordinateReadout}（点选下方摆件叠放）";
+            }
+            else if (state.HasSelectedSlot)
             {
                 var slot = state.SelectedSlot;
                 _slotIndexLabel.text = $"{slot.Index + 1:00}/{slot.TotalCount:00}";
@@ -1170,7 +1244,7 @@ namespace ZeroEngine.HubDecoration.UI
             else
             {
                 _slotIndexLabel.text = "00/00";
-                _slotTitleLabel.text = "无可用槽位";
+                _slotTitleLabel.text = "无可用位置";
                 _slotOccupantLabel.text = string.Empty;
             }
 
@@ -1305,7 +1379,7 @@ namespace ZeroEngine.HubDecoration.UI
                     maxBarHeight: 26f,
                     accentColor: _theme.accent,
                     washColor: _theme.focusWashColor,
-                    onClick: () => _viewModel?.PlaceInSelectedSlot(decorationId));
+                    onClick: () => _viewModel?.PlaceInActiveTarget(decorationId));
 
                 row.IsHighlightedState = item.IsEquippedInSelectedSlot;
                 SetRowInteractable(row, item.CanPlace);

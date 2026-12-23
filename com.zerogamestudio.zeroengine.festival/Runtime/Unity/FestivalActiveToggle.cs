@@ -35,6 +35,7 @@ namespace ZeroEngine.Festival.Unity
 
             CaptureRuntimeBaseline();
             FestivalRuntime.OnChanged += HandleFestivalChanged;
+            FestivalPresentationControl.OnPresentationPolicyChanged += HandlePresentationPolicyChanged;
             _subscribed = true;
             ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
         }
@@ -44,6 +45,7 @@ namespace ZeroEngine.Festival.Unity
             if (_subscribed)
             {
                 FestivalRuntime.OnChanged -= HandleFestivalChanged;
+                FestivalPresentationControl.OnPresentationPolicyChanged -= HandlePresentationPolicyChanged;
                 _subscribed = false;
             }
         }
@@ -51,6 +53,11 @@ namespace ZeroEngine.Festival.Unity
         private void HandleFestivalChanged(FestivalSnapshot snapshot)
         {
             ApplySnapshot(snapshot, FestivalRuntime.CreateRuntimeApplyContext());
+        }
+
+        private void HandlePresentationPolicyChanged()
+        {
+            ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
         }
 
         public void BeginEditorPreview()
@@ -74,7 +81,10 @@ namespace ZeroEngine.Festival.Unity
             else if (!context.IsEditorPreview && !_capturedRuntimeBaseline)
                 CaptureRuntimeBaseline();
 
-            bool matched = IsMatched(snapshot);
+            FestivalSnapshot effective = context.IsEditorPreview
+                ? snapshot
+                : FestivalPresentationControl.ResolveEffectiveSnapshot(snapshot, transform);
+            bool matched = IsMatched(effective);
             bool desired = activeWhenNotMatched ? !matched : matched;
 
             if (go.activeSelf != desired)

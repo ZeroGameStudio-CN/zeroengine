@@ -43,6 +43,8 @@ namespace ZeroEngine.HubDecoration.Unity
             public HubSlotFestivalPolicy festivalPolicy;
             public string defaultDecorationId;
             public string defaultVariantId;
+            public bool nonPlayerEditable;
+            public string spatialConflictGroup;
         }
 
         [Serializable]
@@ -57,6 +59,7 @@ namespace ZeroEngine.HubDecoration.Unity
             public bool allowFlipX;
             public HubRotationMode rotationMode;
             public HubSlotFestivalPolicy festivalPolicy;
+            public string spatialConflictGroup;
         }
 
         [Serializable]
@@ -73,6 +76,7 @@ namespace ZeroEngine.HubDecoration.Unity
             public bool allowFlipX;
             public bool allowStacking;
             public HubSlotFestivalPolicy festivalPolicy;
+            public string spatialConflictGroup;
         }
 
         [Header("Room Identity & Budgets")]
@@ -124,7 +128,9 @@ namespace ZeroEngine.HubDecoration.Unity
                         s.scaleMax > 0.05f ? s.scaleMax : 1f,
                         s.festivalPolicy,
                         s.defaultDecorationId,
-                        s.defaultVariantId));
+                        s.defaultVariantId,
+                        isPlayerEditable: !s.nonPlayerEditable,
+                        spatialConflictGroup: s.spatialConflictGroup));
                 }
             }
 
@@ -145,7 +151,8 @@ namespace ZeroEngine.HubDecoration.Unity
                         t.snapStep,
                         t.allowFlipX,
                         t.rotationMode,
-                        t.festivalPolicy));
+                        t.festivalPolicy,
+                        t.spatialConflictGroup));
                 }
             }
 
@@ -166,7 +173,8 @@ namespace ZeroEngine.HubDecoration.Unity
                         z.rotationMode,
                         z.allowFlipX,
                         z.allowStacking,
-                        z.festivalPolicy));
+                        z.festivalPolicy,
+                        z.spatialConflictGroup));
                 }
             }
 

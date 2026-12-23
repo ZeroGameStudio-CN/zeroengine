@@ -52,6 +52,7 @@ namespace ZeroEngine.Festival.Unity
                 return;
 
             FestivalRuntime.OnChanged += HandleFestivalChanged;
+            FestivalPresentationControl.OnPresentationPolicyChanged += HandlePresentationPolicyChanged;
             ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
         }
 
@@ -61,13 +62,17 @@ namespace ZeroEngine.Festival.Unity
                 return;
 
             FestivalRuntime.OnChanged -= HandleFestivalChanged;
+            FestivalPresentationControl.OnPresentationPolicyChanged -= HandlePresentationPolicyChanged;
             ReleaseRuntimeMount();
         }
 
         private void OnDestroy()
         {
             if (Application.isPlaying)
+            {
                 FestivalRuntime.OnChanged -= HandleFestivalChanged;
+                FestivalPresentationControl.OnPresentationPolicyChanged -= HandlePresentationPolicyChanged;
+            }
 
             ReleaseRuntimeMount();
             ReleaseEditorPreviewInstance();
@@ -81,6 +86,24 @@ namespace ZeroEngine.Festival.Unity
             ApplySnapshot(snapshot, FestivalRuntime.CreateRuntimeApplyContext());
         }
 
+        private void HandlePresentationPolicyChanged()
+        {
+            if (!isActiveAndEnabled)
+                return;
+
+            ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
+        }
+
+        /// <summary>
+        /// Explicitly re-evaluates and retries runtime mounting (e.g. after transient async asset errors).
+        /// </summary>
+        public void RefreshRuntimeMount()
+        {
+            if (!isActiveAndEnabled)
+                return;
+            ApplySnapshot(FestivalRuntime.Current, FestivalRuntime.CreateRuntimeApplyContext());
+        }
+
         public void BeginEditorPreview()
         {
             _inEditorPreview = true;
@@ -89,14 +112,20 @@ namespace ZeroEngine.Festival.Unity
 
         public void ApplySnapshot(FestivalSnapshot snapshot, FestivalApplyContext context)
         {
-            MountEntry matched = FindMatchingEntry(snapshot);
-
             if (context.IsEditorPreview)
             {
-                ApplyEditorPreview(matched, context);
+                ApplyEditorPreview(FindMatchingEntry(snapshot), context);
                 return;
             }
 
+            if (FestivalPresentationControl.IsMountSlotSuppressed(SlotId, transform))
+            {
+                ReleaseRuntimeMount();
+                return;
+            }
+
+            FestivalSnapshot effective = FestivalPresentationControl.ResolveEffectiveSnapshot(snapshot, transform);
+            MountEntry matched = FindMatchingEntry(effective);
             ApplyRuntimeMount(matched, context.AssetLoader ?? FestivalRuntime.AssetLoader);
         }
 
@@ -218,32 +247,54 @@ namespace ZeroEngine.Festival.Unity
             CancellationToken token)
         {
             IFestivalMountedHandle handle = null;
+            bool succeeded = false;
             try
             {
                 handle = await loader.MountAsync(entry.assetKey, entry.directPrefab, transform, token);
+
+                if (handle == null)
+                    return;
+
+                // Fence late completions if disabled, destroyed, or switched to another festival.
+                if (generation != _mountGeneration || token.IsCancellationRequested || this == null || !isActiveAndEnabled)
+                {
+                    handle.Release();
+                    return;
+                }
+
+                if (handle.Instance == null)
+                {
+                    handle.Release();
+                    return;
+                }
+
+                _runtimeHandle = handle;
+                ApplyLocalTransform(handle.Instance, entry);
+                succeeded = true;
             }
             catch (OperationCanceledException)
             {
-                return;
+                // Expected cancellation
             }
             catch (Exception ex)
             {
                 Debug.LogWarning($"[FestivalMountPoint] Failed to mount '{entry.festivalId}' on '{SlotId}': {ex.Message}", this);
-                return;
             }
-
-            if (handle == null)
-                return;
-
-            // Fence late completions if disabled, destroyed, or switched to another festival.
-            if (generation != _mountGeneration || token.IsCancellationRequested || this == null || !isActiveAndEnabled)
+            finally
             {
-                handle.Release();
-                return;
-            }
+                if (generation == _mountGeneration)
+                {
+                    if (_loadCts != null)
+                    {
+                        _loadCts.Dispose();
+                        _loadCts = null;
+                    }
 
-            _runtimeHandle = handle;
-            ApplyLocalTransform(handle.Instance, entry);
+                    // Clear mounted festival identity on failure so subsequent refreshes for the same festival can retry cleanly.
+                    if (!succeeded && _runtimeHandle == null)
+                        _mountedFestivalId = null;
+                }
+            }
         }
 
         private void ReleaseRuntimeMount()

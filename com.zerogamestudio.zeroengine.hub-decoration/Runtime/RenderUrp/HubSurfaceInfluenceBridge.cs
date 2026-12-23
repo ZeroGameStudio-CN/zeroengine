@@ -64,7 +64,8 @@ namespace ZeroEngine.HubDecoration.RenderUrp
             HubDecorationCatalogAsset catalog,
             IHubRoomBinding roomBinding,
             IReadOnlyDictionary<string, GameObject> mountedInstances,
-            List<SurfaceInfluenceEmitter> results)
+            List<SurfaceInfluenceEmitter> results,
+            bool includeUnmountedFallback = false)
         {
             if (results == null)
                 return;
@@ -92,6 +93,12 @@ namespace ZeroEngine.HubDecoration.RenderUrp
                     go != null)
                 {
                     worldPos = go.transform.position;
+                }
+                else if (!includeUnmountedFallback)
+                {
+                    // Live rooms only emit surface influence from actually mounted visible instances
+                    // so failed or pending async loads never produce ghost melt/light pools.
+                    continue;
                 }
                 else if (roomBinding != null &&
                          roomBinding.TryResolveTargetAnchor(entry.Kind, entry.TargetId, out Transform parentTf, out Vector3 baseOffset) &&

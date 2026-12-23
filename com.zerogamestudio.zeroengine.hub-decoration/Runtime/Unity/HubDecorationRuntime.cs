@@ -92,7 +92,7 @@ namespace ZeroEngine.HubDecoration.Unity
 
         public static void NotifyLocalDocumentCommitted(HubLayoutDocument committed)
         {
-            if (committed == null || Authority.IsRemoteReadOnly)
+            if (committed == null || Authority.IsReadOnly)
                 return;
 
             _localDocument = committed.Clone();

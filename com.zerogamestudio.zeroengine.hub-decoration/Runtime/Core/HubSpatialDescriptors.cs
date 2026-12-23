@@ -76,7 +76,9 @@ namespace ZeroEngine.HubDecoration
         FreeYaw = 3,
         Free3D = 4,
         Step90RollZ = 5,
-        FreeRollZ = 6
+        FreeRollZ = 6,
+        Step90RollX = 7,
+        FreeRollX = 8
     }
 
     public enum HubZoneOrientation : byte
@@ -125,7 +127,9 @@ namespace ZeroEngine.HubDecoration
         /// <summary>Local player owns this base; editing and save persistence are permitted.</summary>
         LocalOwned = 0,
         /// <summary>Viewing a remote host's base snapshot; editing and local save writes are strictly blocked.</summary>
-        RemoteReadOnly = 1
+        RemoteReadOnly = 1,
+        /// <summary>Joined a remote host's multiplayer session and awaiting the initial snapshot; editing and local save writes are strictly blocked.</summary>
+        GuestPending = 2
     }
 
     public enum HubParentRemovePolicy : byte
@@ -153,6 +157,15 @@ namespace ZeroEngine.HubDecoration
         public HubSlotFestivalPolicy FestivalPolicy { get; }
         public string DefaultDecorationId { get; }
         public string DefaultVariantId { get; }
+        /// <summary>
+        /// Explicitly indicates whether players can place personal decorations into this slot.
+        /// Dedicated festival scenic anchors set this to <c>false</c> instead of relying on project tag names.
+        /// </summary>
+        public bool IsPlayerEditable { get; }
+        /// <summary>
+        /// Optional shared physical-footprint conflict group across Slot, Track, and Zone descriptors in the same room.
+        /// </summary>
+        public string SpatialConflictGroup { get; }
 
         public HubSlotDescriptor(
             string slotId,
@@ -168,7 +181,9 @@ namespace ZeroEngine.HubDecoration
             float scaleMax = 1f,
             HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist,
             string defaultDecorationId = null,
-            string defaultVariantId = null)
+            string defaultVariantId = null,
+            bool isPlayerEditable = true,
+            string spatialConflictGroup = null)
         {
             if (string.IsNullOrWhiteSpace(slotId))
                 throw new ArgumentException("SlotId is required.", nameof(slotId));
@@ -189,6 +204,8 @@ namespace ZeroEngine.HubDecoration
             FestivalPolicy = festivalPolicy;
             DefaultDecorationId = (defaultDecorationId ?? string.Empty).Trim();
             DefaultVariantId = (defaultVariantId ?? string.Empty).Trim();
+            IsPlayerEditable = isPlayerEditable;
+            SpatialConflictGroup = (spatialConflictGroup ?? string.Empty).Trim();
         }
     }
 
@@ -208,6 +225,8 @@ namespace ZeroEngine.HubDecoration
         public bool AllowFlipX { get; }
         public HubRotationMode RotationMode { get; }
         public HubSlotFestivalPolicy FestivalPolicy { get; }
+        public string SpatialConflictGroup { get; }
+        public HubVec3 Direction { get; }
 
         public HubTrackDescriptor(
             string trackId,
@@ -218,7 +237,8 @@ namespace ZeroEngine.HubDecoration
             float snapStep = 0f,
             bool allowFlipX = true,
             HubRotationMode rotationMode = HubRotationMode.Locked,
-            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist)
+            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist,
+            string spatialConflictGroup = null)
         {
             if (string.IsNullOrWhiteSpace(trackId))
                 throw new ArgumentException("TrackId is required.", nameof(trackId));
@@ -231,10 +251,27 @@ namespace ZeroEngine.HubDecoration
             Length = (endLocal - startLocal).Magnitude;
             if (Length <= 0.001f)
                 throw new ArgumentException("Track StartLocal and EndLocal must be distinct.", nameof(endLocal));
+            Direction = (endLocal - startLocal) * (1f / Length);
             SnapStep = snapStep > 0f ? snapStep : 0f;
             AllowFlipX = allowFlipX;
             RotationMode = rotationMode;
             FestivalPolicy = festivalPolicy;
+            SpatialConflictGroup = (spatialConflictGroup ?? string.Empty).Trim();
+        }
+
+        /// <summary>
+        /// Projects the rotated &amp; scaled footprint box half-extents onto the track's unit direction vector
+        /// so tracks oriented along X, Y, Z, or diagonals accurately enforce 1D interval collision.
+        /// </summary>
+        public float ComputeProjectedHalfExtent(HubLocalPose pose, HubVec3 baseFootprintSize, float clearanceMargin = 0f)
+        {
+            HubBounds3 box = HubBounds3.ComputeFootprint(pose, baseFootprintSize, HubZoneOrientation.Volume3D, 0f);
+            HubVec3 half = box.Size * 0.5f;
+            float projected =
+                Math.Abs(Direction.X) * half.X +
+                Math.Abs(Direction.Y) * half.Y +
+                Math.Abs(Direction.Z) * half.Z;
+            return Math.Max(0.05f, projected + Math.Max(0f, clearanceMargin));
         }
 
         public HubVec3 EvaluatePosition(float distanceAlongTrack)
@@ -277,6 +314,7 @@ namespace ZeroEngine.HubDecoration
         public bool AllowFlipX { get; }
         public bool AllowStacking { get; }
         public HubSlotFestivalPolicy FestivalPolicy { get; }
+        public string SpatialConflictGroup { get; }
 
         public HubZoneDescriptor(
             string zoneId,
@@ -288,7 +326,8 @@ namespace ZeroEngine.HubDecoration
             HubRotationMode rotationMode = HubRotationMode.Step90Yaw,
             bool allowFlipX = false,
             bool allowStacking = true,
-            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist)
+            HubSlotFestivalPolicy festivalPolicy = HubSlotFestivalPolicy.Coexist,
+            string spatialConflictGroup = null)
         {
             if (string.IsNullOrWhiteSpace(zoneId))
                 throw new ArgumentException("ZoneId is required.", nameof(zoneId));
@@ -303,16 +342,30 @@ namespace ZeroEngine.HubDecoration
             AllowFlipX = allowFlipX;
             AllowStacking = allowStacking;
             FestivalPolicy = festivalPolicy;
+            SpatialConflictGroup = (spatialConflictGroup ?? string.Empty).Trim();
+        }
+
+        public HubVec3 PinNormalAxis(HubVec3 localPos)
+        {
+            return Orientation switch
+            {
+                HubZoneOrientation.FloorXZ => new HubVec3(localPos.X, Bounds.Min.Y, localPos.Z),
+                HubZoneOrientation.WallXY => new HubVec3(localPos.X, localPos.Y, Bounds.Min.Z),
+                HubZoneOrientation.WallZY => new HubVec3(Bounds.Min.X, localPos.Y, localPos.Z),
+                _ => localPos
+            };
         }
 
         public HubVec3 SnapPosition(HubVec3 localPos)
         {
+            // Planar orientations always pin their normal axis even when GridCellSize == 0 (free placement).
+            HubVec3 pinned = PinNormalAxis(localPos);
             if (GridCellSize <= 0.0001f)
-                return localPos;
+                return pinned;
 
-            float gx = Bounds.Min.X + (float)Math.Round((localPos.X - Bounds.Min.X) / GridCellSize) * GridCellSize;
-            float gy = Bounds.Min.Y + (float)Math.Round((localPos.Y - Bounds.Min.Y) / GridCellSize) * GridCellSize;
-            float gz = Bounds.Min.Z + (float)Math.Round((localPos.Z - Bounds.Min.Z) / GridCellSize) * GridCellSize;
+            float gx = Bounds.Min.X + (float)Math.Round((pinned.X - Bounds.Min.X) / GridCellSize) * GridCellSize;
+            float gy = Bounds.Min.Y + (float)Math.Round((pinned.Y - Bounds.Min.Y) / GridCellSize) * GridCellSize;
+            float gz = Bounds.Min.Z + (float)Math.Round((pinned.Z - Bounds.Min.Z) / GridCellSize) * GridCellSize;
 
             return Orientation switch
             {

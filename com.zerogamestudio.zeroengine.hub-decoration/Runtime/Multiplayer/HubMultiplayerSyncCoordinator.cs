@@ -50,7 +50,11 @@ namespace ZeroEngine.HubDecoration.Multiplayer
         private readonly EpochVersionedMirror<HubPresentationSnapshot> _guestMirror;
 
         private bool _isHostSessionActive;
+        private bool _isGuestSessionActive;
+        private bool _explicitGuestLifecycleUsed;
         private uint _hostSessionEpoch;
+        private uint _guestSessionEpoch;
+        private uint _lastEndedEpoch;
         private uint _hostPublishedRevision;
         private ulong _hostPublishedHash;
         private byte[] _cachedHostWirePayload;
@@ -58,9 +62,12 @@ namespace ZeroEngine.HubDecoration.Multiplayer
 
         public HubPresentationAuthorityController Authority => _authority;
         public bool IsHostSessionActive => _isHostSessionActive;
+        public bool IsGuestSessionActive => _isGuestSessionActive;
         public uint HostSessionEpoch => _hostSessionEpoch;
+        public uint GuestSessionEpoch => _guestSessionEpoch;
         public uint HostPublishedRevision => _hostPublishedRevision;
         public bool IsGuestViewingHost => _authority.IsRemoteReadOnly;
+        public bool IsGuestLocked => _isGuestSessionActive || _authority.IsReadOnly;
 
         public HubMultiplayerSyncCoordinator(
             HubPresentationAuthorityController authority,
@@ -80,6 +87,8 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             if (initialSnapshot == null)
                 throw new ArgumentNullException(nameof(initialSnapshot));
 
+            _isGuestSessionActive = false;
+            _guestSessionEpoch = 0u;
             _authority.ExitRemoteSession();
             _guestMirror.Reset();
             _guestEventCounter = 0u;
@@ -89,6 +98,47 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             _hostPublishedRevision = initialSnapshot.Revision;
             _hostPublishedHash = initialSnapshot.ContentHash;
             _cachedHostWirePayload = HubPresentationSnapshotCodec.Encode(initialSnapshot);
+        }
+
+        /// <summary>
+        /// Immediately locks the guest into <see cref="HubAuthorityMode.GuestPending"/> (read-only, zero local writes)
+        /// upon joining a host session, even before the initial snapshot packet arrives.
+        /// </summary>
+        public bool BeginGuestSession(uint stateEpoch)
+        {
+            if (stateEpoch == 0u)
+                return false;
+
+            _isHostSessionActive = false;
+            _hostSessionEpoch = 0u;
+            _hostPublishedRevision = 0u;
+            _hostPublishedHash = 0UL;
+            _cachedHostWirePayload = null;
+
+            _explicitGuestLifecycleUsed = true;
+            _isGuestSessionActive = true;
+            _guestSessionEpoch = stateEpoch;
+            _guestEventCounter = 0u;
+            _guestMirror.Reset();
+            return _authority.EnterGuestPending(stateEpoch);
+        }
+
+        /// <summary>
+        /// Returns the single canonical host revision &amp; encoded wire payload shared across
+        /// peer join/reconnect pulls and live broadcasts.
+        /// </summary>
+        public bool TryGetCachedHostWire(out uint revision, out byte[] payload)
+        {
+            if (!_isHostSessionActive || _cachedHostWirePayload == null || _cachedHostWirePayload.Length == 0)
+            {
+                revision = 0u;
+                payload = null;
+                return false;
+            }
+
+            revision = _hostPublishedRevision;
+            payload = (byte[])_cachedHostWirePayload.Clone();
+            return true;
         }
 
         public bool SynchronizePeer(string peerId)
@@ -137,8 +187,23 @@ namespace ZeroEngine.HubDecoration.Multiplayer
 
         public HubRemoteSnapshotReceipt ReceiveRemoteSnapshot(uint stateEpoch, uint wireRevision, byte[] payload)
         {
+            if (stateEpoch == 0u)
+                return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidState, "StateEpoch must be non-zero.");
+
             if (_isHostSessionActive)
                 return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidTransition, "Host ignores remote hub snapshots.");
+
+            if (_explicitGuestLifecycleUsed)
+            {
+                if (!_isGuestSessionActive)
+                    return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedStaleEpoch, EpochMirrorRejection.StaleEpoch, "No active guest session; rejecting late/unsolicited remote hub snapshot.");
+                if (stateEpoch != _guestSessionEpoch)
+                    return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedStaleEpoch, EpochMirrorRejection.StaleEpoch, $"Snapshot epoch {stateEpoch} does not match active guest session epoch {_guestSessionEpoch}.");
+            }
+            else if (_lastEndedEpoch != 0u && stateEpoch <= _lastEndedEpoch)
+            {
+                return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedStaleEpoch, EpochMirrorRejection.StaleEpoch, $"Rejecting stale snapshot from ended epoch {stateEpoch} (ended={_lastEndedEpoch}).");
+            }
 
             if (!HubPresentationSnapshotCodec.TryDecode(payload, out HubPresentationSnapshot snapshot, out string decodeError))
                 return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidState, decodeError);
@@ -149,12 +214,7 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             uint eventId = unchecked(++_guestEventCounter);
             if (eventId == 0u) eventId = _guestEventCounter = 1u;
 
-            bool isNewEpoch = stateEpoch != _guestMirror.StateEpoch;
-            MirrorStateChange change = isNewEpoch || !_guestMirror.HasActiveState
-                ? MirrorStateChange.Update
-                : MirrorStateChange.Update;
-
-            if (!_guestMirror.TryApply(snapshot, stateEpoch, eventId, snapshot.Revision, change, out EpochMirrorRejection mirrorReject))
+            if (!_guestMirror.TryApply(snapshot, stateEpoch, eventId, snapshot.Revision, MirrorStateChange.Update, out EpochMirrorRejection mirrorReject))
             {
                 var mapped = mirrorReject == EpochMirrorRejection.StaleEpoch
                     ? HubSnapshotApplyOutcome.RejectedStaleEpoch
@@ -171,8 +231,14 @@ namespace ZeroEngine.HubDecoration.Multiplayer
 
         public void EndSession()
         {
+            uint ended = Math.Max(_hostSessionEpoch, Math.Max(_guestSessionEpoch, _authority.RemoteEpoch));
+            if (ended > _lastEndedEpoch)
+                _lastEndedEpoch = ended;
+
             _isHostSessionActive = false;
+            _isGuestSessionActive = false;
             _hostSessionEpoch = 0u;
+            _guestSessionEpoch = 0u;
             _hostPublishedRevision = 0u;
             _hostPublishedHash = 0UL;
             _cachedHostWirePayload = null;

@@ -170,6 +170,7 @@ namespace ZeroEngine.HubDecoration.Unity
         private IHubDecorationHandle _activeHandle;
         private CancellationTokenSource _loadCts;
         private Material _ghostMaterial;
+        private readonly List<SpriteRenderer> _ghostSpriteRenderers = new List<SpriteRenderer>();
         private HubPlacementKind _activeKind;
         private string _activeTargetId = string.Empty;
         private string _activeDecorationId = string.Empty;
@@ -325,25 +326,24 @@ namespace ZeroEngine.HubDecoration.Unity
                 }
             }
 
-            if (_ghostMaterial != null)
+            _ghostSpriteRenderers.Clear();
+            var renderers = root.GetComponentsInChildren<Renderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
             {
-                var renderers = root.GetComponentsInChildren<Renderer>(true);
-                for (int i = 0; i < renderers.Length; i++)
+                var r = renderers[i];
+                if (r == null) continue;
+                r.shadowCastingMode = ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                if (r is SpriteRenderer sr)
                 {
-                    var r = renderers[i];
-                    if (r == null) continue;
-                    r.shadowCastingMode = ShadowCastingMode.Off;
-                    r.receiveShadows = false;
-                    if (r is SpriteRenderer sr)
-                    {
-                        sr.color = _activeValid ? _validTint : _invalidTint;
-                    }
-                    else
-                    {
-                        var mats = new Material[Mathf.Max(1, r.sharedMaterials.Length)];
-                        for (int m = 0; m < mats.Length; m++) mats[m] = _ghostMaterial;
-                        r.sharedMaterials = mats;
-                    }
+                    _ghostSpriteRenderers.Add(sr);
+                    sr.color = _activeValid ? _validTint : _invalidTint;
+                }
+                else if (_ghostMaterial != null)
+                {
+                    var mats = new Material[Mathf.Max(1, r.sharedMaterials.Length)];
+                    for (int m = 0; m < mats.Length; m++) mats[m] = _ghostMaterial;
+                    r.sharedMaterials = mats;
                 }
             }
         }
@@ -391,10 +391,17 @@ namespace ZeroEngine.HubDecoration.Unity
                 if (_ghostMaterial.HasProperty("_BaseColor")) _ghostMaterial.SetColor("_BaseColor", tint);
                 if (_ghostMaterial.HasProperty("_Color")) _ghostMaterial.SetColor("_Color", tint);
             }
+            for (int i = 0; i < _ghostSpriteRenderers.Count; i++)
+            {
+                var sr = _ghostSpriteRenderers[i];
+                if (sr != null)
+                    sr.color = tint;
+            }
         }
 
         private void ReleaseActiveInstance()
         {
+            _ghostSpriteRenderers.Clear();
             if (_loadCts != null)
             {
                 _loadCts.Cancel();
@@ -521,6 +528,10 @@ namespace ZeroEngine.HubDecoration.Unity
             IHubDecorationHandle handle = null;
             Camera cam = null;
             RenderTexture rt = null;
+            Texture2D tex = null;
+            bool texOwnershipTransferred = false;
+            RenderTexture prevActive = RenderTexture.active;
+            bool activeRtSwapped = false;
             GameObject camGo = null;
             GameObject keyLightGo = null;
             GameObject fillLightGo = null;
@@ -529,11 +540,17 @@ namespace ZeroEngine.HubDecoration.Unity
             {
                 using var cts = new CancellationTokenSource();
                 var task = _loader.MountAsync(def.AssetKey, def.DirectPrefab, stageRoot.transform, cts.Token);
-                if (!task.IsCompleted || task.Status != TaskStatus.RanToCompletion)
+                if (task == null)
+                    return null;
+                if (!task.IsCompleted)
                 {
                     cts.Cancel();
+                    // Always observe unfinished async tasks so loaders that ignore CancellationToken still get released.
+                    _ = ReleaseLateThumbnailHandleAsync(task);
                     return null;
                 }
+                if (task.Status != TaskStatus.RanToCompletion)
+                    return null;
 
                 handle = task.Result;
                 if (handle == null || handle.Instance == null)
@@ -567,7 +584,6 @@ namespace ZeroEngine.HubDecoration.Unity
                 cam.allowMSAA = false;
 
                 float dist = (radius / Mathf.Sin(cam.fieldOfView * 0.5f * Mathf.Deg2Rad)) * 1.18f;
-                // Slightly elevated front-3/4 studio framing works cleanly for both 2D sprites and 3D props
                 Vector3 camOffset = new Vector3(radius * 0.24f, radius * 0.22f, -dist);
                 camGo.transform.position = center + camOffset;
                 camGo.transform.LookAt(center, Vector3.up);
@@ -592,12 +608,12 @@ namespace ZeroEngine.HubDecoration.Unity
                 rt = new RenderTexture(size, size, 16, RenderTextureFormat.ARGB32);
                 rt.Create();
 
-                RenderTexture prevActive = RenderTexture.active;
                 cam.targetTexture = rt;
                 cam.Render();
                 RenderTexture.active = rt;
+                activeRtSwapped = true;
 
-                var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+                tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
                 {
                     name = $"HubThumb_{def.DecorationId}",
                     wrapMode = TextureWrapMode.Clamp,
@@ -606,21 +622,17 @@ namespace ZeroEngine.HubDecoration.Unity
                 };
                 tex.ReadPixels(new Rect(0, 0, size, size), 0, 0);
                 tex.Apply(false, false);
-                RenderTexture.active = prevActive;
-                cam.targetTexture = null;
 
                 // Sanity check that the studio render captured actual non-background pixels
                 if (!HasVisibleSilhouette(tex, cam.backgroundColor))
-                {
-                    DestroySafe(tex);
                     return null;
-                }
 
                 var sprite = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
                 sprite.name = $"HubThumbSprite_{def.DecorationId}";
                 sprite.hideFlags = HideFlags.DontSave;
                 _ownedAssets.Add(tex);
                 _ownedAssets.Add(sprite);
+                texOwnershipTransferred = true;
                 return sprite;
             }
             catch
@@ -629,6 +641,12 @@ namespace ZeroEngine.HubDecoration.Unity
             }
             finally
             {
+                if (activeRtSwapped)
+                    RenderTexture.active = prevActive;
+                if (cam != null)
+                    cam.targetTexture = null;
+                if (tex != null && !texOwnershipTransferred)
+                    DestroySafe(tex);
                 if (rt != null)
                 {
                     rt.Release();
@@ -639,6 +657,19 @@ namespace ZeroEngine.HubDecoration.Unity
                 DestroySafe(fillLightGo);
                 DestroySafe(camGo);
                 DestroySafe(stageRoot);
+            }
+        }
+
+        private static async Task ReleaseLateThumbnailHandleAsync(Task<IHubDecorationHandle> pendingTask)
+        {
+            try
+            {
+                var lateHandle = await pendingTask;
+                lateHandle?.Release();
+            }
+            catch
+            {
+                // Ignore cancelled/faulted late load completions
             }
         }
 

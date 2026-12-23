@@ -26,6 +26,8 @@ namespace ZeroEngine.HubDecoration
         private HubPresentationSnapshot _remoteSnapshot;
 
         public HubAuthorityMode Mode => _mode;
+        public bool IsReadOnly => _mode != HubAuthorityMode.LocalOwned;
+        public bool IsGuestPending => _mode == HubAuthorityMode.GuestPending;
         public bool IsRemoteReadOnly => _mode == HubAuthorityMode.RemoteReadOnly;
         public uint RemoteEpoch => _remoteEpoch;
         public uint RemoteRevision => _remoteRevision;
@@ -33,12 +35,39 @@ namespace ZeroEngine.HubDecoration
 
         public event Action<HubAuthorityMode, HubPresentationSnapshot> OnStateChanged;
 
+        /// <summary>
+        /// Immediately locks editing &amp; local persistence when joining a remote host's session,
+        /// before the first <see cref="HubPresentationSnapshot"/> arrives over the network.
+        /// </summary>
+        public bool EnterGuestPending(uint sessionEpoch)
+        {
+            if (sessionEpoch == 0u)
+                return false;
+            if (_mode != HubAuthorityMode.LocalOwned && sessionEpoch < _remoteEpoch)
+                return false;
+
+            _mode = HubAuthorityMode.GuestPending;
+            _remoteEpoch = sessionEpoch;
+            _remoteRevision = 0u;
+            _remoteSnapshot = null;
+            OnStateChanged?.Invoke(_mode, null);
+            return true;
+        }
+
         public HubSnapshotApplyOutcome ApplyRemoteSnapshot(uint sessionEpoch, HubPresentationSnapshot snapshot)
         {
             if (sessionEpoch == 0u || snapshot == null || snapshot.Revision == 0u)
                 return HubSnapshotApplyOutcome.RejectedInvalid;
 
-            if (_mode == HubAuthorityMode.RemoteReadOnly)
+            if (!HubPresentationSnapshotCodec.ValidateSnapshotSemantics(snapshot, out _))
+                return HubSnapshotApplyOutcome.RejectedInvalid;
+
+            if (_mode == HubAuthorityMode.GuestPending)
+            {
+                if (sessionEpoch < _remoteEpoch)
+                    return HubSnapshotApplyOutcome.RejectedStaleEpoch;
+            }
+            else if (_mode == HubAuthorityMode.RemoteReadOnly)
             {
                 if (sessionEpoch < _remoteEpoch)
                     return HubSnapshotApplyOutcome.RejectedStaleEpoch;
@@ -48,11 +77,11 @@ namespace ZeroEngine.HubDecoration
                     if (snapshot.Revision < _remoteRevision)
                         return HubSnapshotApplyOutcome.RejectedStaleRevision;
 
-                    if (snapshot.Revision == _remoteRevision &&
-                        _remoteSnapshot != null &&
-                        _remoteSnapshot.ContentHash == snapshot.ContentHash)
+                    if (snapshot.Revision == _remoteRevision && _remoteSnapshot != null)
                     {
-                        return HubSnapshotApplyOutcome.DuplicateIgnored;
+                        return _remoteSnapshot.ContentHash == snapshot.ContentHash
+                            ? HubSnapshotApplyOutcome.DuplicateIgnored
+                            : HubSnapshotApplyOutcome.RejectedInvalid;
                     }
                 }
             }
@@ -99,6 +128,18 @@ namespace ZeroEngine.HubDecoration
 
             if (_mode == HubAuthorityMode.RemoteReadOnly && _remoteSnapshot != null)
                 return _remoteSnapshot.ToResolvedComposition(room.RoomBindingId);
+
+            if (_mode == HubAuthorityMode.GuestPending)
+            {
+                return new ResolvedHubComposition(
+                    room.RoomBindingId,
+                    room.DefaultBaseThemeId,
+                    string.Empty,
+                    false,
+                    HubFestivalOverlayMode.Off,
+                    Array.Empty<ResolvedDecorationEntry>(),
+                    Array.Empty<SuspendedPersonalEntry>());
+            }
 
             return HubLayerComposer.Compose(room, localPersonalLayout, localFestivalLayer, localOverlayMode, catalog);
         }

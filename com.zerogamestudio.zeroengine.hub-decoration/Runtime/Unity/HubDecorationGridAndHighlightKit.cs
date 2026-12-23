@@ -25,6 +25,8 @@ namespace ZeroEngine.HubDecoration.Unity
     public interface IHubSelectionHighlighter : IDisposable
     {
         void HighlightTarget(GameObject mountedInstance, Color accentColor, bool isInvalidPreview);
+        void PrepareForExternalVisualChange(GameObject mountedInstance);
+        void RefreshTargetBaseline(GameObject mountedInstance);
         void Clear();
         void Tick(float unscaledDeltaTime);
     }
@@ -110,11 +112,12 @@ namespace ZeroEngine.HubDecoration.Unity
 
             // 1. Build static-per-refresh zone grid planes + occupied prop outlines
             ClearBuffers();
+            float activeSliceY = state.HasMovePreview ? state.MovePreviewPosition.Y : state.GridCursorPosition.Y;
             for (int i = 0; i < roomDescriptor.Zones.Count; i++)
             {
                 HubZoneDescriptor zone = roomDescriptor.Zones[i];
                 bool isFocused = string.Equals(zone.ZoneId, activeZoneId, StringComparison.OrdinalIgnoreCase);
-                AppendZoneGrid(zone, isFocused);
+                AppendZoneGrid(zone, isFocused, isFocused ? activeSliceY : zone.Bounds.Min.Y);
             }
 
             if (state.ZonePlacements != null)
@@ -271,7 +274,7 @@ namespace ZeroEngine.HubDecoration.Unity
             _tileRenderer.receiveShadows = false;
         }
 
-        private void AppendZoneGrid(HubZoneDescriptor zone, bool isFocused)
+        private void AppendZoneGrid(HubZoneDescriptor zone, bool isFocused, float activeSliceY)
         {
             float cell = zone.GridCellSize > 0.05f ? zone.GridCellSize : 1.0f;
             float alphaMul = isFocused ? 1.0f : 0.16f;
@@ -344,9 +347,12 @@ namespace ZeroEngine.HubDecoration.Unity
                 return;
             }
 
-            // FloorXZ and Volume3D (ground plane grid)
+            // FloorXZ and Volume3D (ground plane grid, or active elevation slice for Volume3D)
             {
-                float y = min.y + 0.06f;
+                float sliceBaseY = zone.Orientation == HubZoneOrientation.Volume3D
+                    ? Mathf.Clamp(activeSliceY, min.y, max.y)
+                    : min.y;
+                float y = sliceBaseY + 0.06f;
                 AddQuadXZ(min.x, min.z, max.x, max.z, y, wash);
 
                 int xSteps = Mathf.Clamp(Mathf.RoundToInt((max.x - min.x) / cell), 1, 128);
@@ -368,6 +374,16 @@ namespace ZeroEngine.HubDecoration.Unity
                 }
 
                 AddBorderXZ(min.x, min.z, max.x, max.z, y + 0.008f, borderW, borderCol);
+
+                // For Volume3D zones, draw subtle corner height rails from floor to ceiling so elevation is legible.
+                if (zone.Orientation == HubZoneOrientation.Volume3D && isFocused && max.y - min.y > 0.25f)
+                {
+                    Color pillarCol = new Color(_gridColor.r, _gridColor.g, _gridColor.b, 0.35f);
+                    AddStripXY(new Vector3(min.x, min.y, min.z), new Vector3(min.x, max.y, min.z), 0.036f, pillarCol);
+                    AddStripXY(new Vector3(max.x, min.y, min.z), new Vector3(max.x, max.y, min.z), 0.036f, pillarCol);
+                    AddStripXY(new Vector3(min.x, min.y, max.z), new Vector3(min.x, max.y, max.z), 0.036f, pillarCol);
+                    AddStripXY(new Vector3(max.x, min.y, max.z), new Vector3(max.x, max.y, max.z), 0.036f, pillarCol);
+                }
             }
         }
 
@@ -386,7 +402,10 @@ namespace ZeroEngine.HubDecoration.Unity
 
             if (zone.Orientation == HubZoneOrientation.FloorXZ || zone.Orientation == HubZoneOrientation.Volume3D)
             {
-                float y = min.y + 0.082f;
+                float sliceY = zone.Orientation == HubZoneOrientation.Volume3D
+                    ? Mathf.Clamp(activePos.Y, min.y, max.y)
+                    : min.y;
+                float y = sliceY + 0.082f;
                 float x = Mathf.Clamp(activePos.X, min.x, max.x);
                 // Glowing Z-depth guide rail from foreground edge to background edge
                 AddStripXZ(new Vector3(x, y, min.z), new Vector3(x, y, max.z), 0.075f, railCol);
@@ -403,6 +422,13 @@ namespace ZeroEngine.HubDecoration.Unity
                         new Vector3(x + tickHalf, y + 0.003f, zv),
                         isCurrentRow ? 0.090f : 0.048f,
                         isCurrentRow ? tickCol : railCol);
+                }
+
+                // Vertical Y elevation guide rail on Volume3D
+                if (zone.Orientation == HubZoneOrientation.Volume3D && max.y - min.y > 0.25f)
+                {
+                    float z = Mathf.Clamp(activePos.Z, min.z, max.z);
+                    AddStripXY(new Vector3(x, min.y, z), new Vector3(x, max.y, z), 0.052f, railCol);
                 }
             }
             else if (zone.Orientation == HubZoneOrientation.WallXY)
@@ -462,9 +488,12 @@ namespace ZeroEngine.HubDecoration.Unity
                 return;
             }
 
-            // FloorXZ / Volume3D
+            // FloorXZ / Volume3D (draw at item's actual Y elevation for Volume3D)
             {
-                float y = zone.Bounds.Min.Y + 0.06f + extraLift;
+                float baseY = zone.Orientation == HubZoneOrientation.Volume3D
+                    ? Mathf.Clamp(box.Min.Y, zone.Bounds.Min.Y, zone.Bounds.Max.Y)
+                    : zone.Bounds.Min.Y;
+                float y = baseY + 0.06f + extraLift;
                 AddQuadXZ(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z, y, fillColor);
                 AddBorderXZ(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z, y + 0.004f, borderWidth * 1.25f, borderColor);
                 if (drawCross)
@@ -641,6 +670,8 @@ namespace ZeroEngine.HubDecoration.Unity
         public bool IsHighlighting => _currentTarget != null && _boxGo != null && _boxGo.activeSelf;
         public int HighlightedRendererCount => _backups.Count;
 
+        private bool _suspendedForExternalUpdate;
+
         public void HighlightTarget(GameObject mountedInstance, Color accentColor, bool isInvalidPreview)
         {
             if (_disposed || mountedInstance == null)
@@ -652,9 +683,11 @@ namespace ZeroEngine.HubDecoration.Unity
             Color effectiveAccent = isInvalidPreview ? new Color(0.98f, 0.24f, 0.32f, 1f) : accentColor;
             bool targetChanged = !ReferenceEquals(_currentTarget, mountedInstance);
 
-            if (targetChanged)
+            if (targetChanged || _suspendedForExternalUpdate)
             {
-                RestoreRenderers();
+                if (targetChanged)
+                    RestoreRenderers();
+                _suspendedForExternalUpdate = false;
                 _currentTarget = mountedInstance;
                 CaptureRenderers(mountedInstance);
             }
@@ -665,10 +698,41 @@ namespace ZeroEngine.HubDecoration.Unity
             ApplyHighlightPulse(0.85f);
         }
 
+        /// <summary>
+        /// Restores the highlighted target's colors BEFORE an external system (e.g. variant change) modifies
+        /// SpriteRenderer.color or renderer materials/MPB so stale baselines never overwrite new variants.
+        /// </summary>
+        public void PrepareForExternalVisualChange(GameObject mountedInstance)
+        {
+            if (_disposed || mountedInstance == null || !ReferenceEquals(_currentTarget, mountedInstance))
+                return;
+
+            RestoreRenderers();
+            _suspendedForExternalUpdate = true;
+        }
+
+        /// <summary>
+        /// Re-captures fresh color baselines after an external visual update (e.g. variant swap) completes
+        /// and re-applies the active selection pulse on top of the updated colors.
+        /// </summary>
+        public void RefreshTargetBaseline(GameObject mountedInstance)
+        {
+            if (_disposed || mountedInstance == null || !ReferenceEquals(_currentTarget, mountedInstance))
+                return;
+
+            if (!_suspendedForExternalUpdate)
+                RestoreRenderers();
+            _suspendedForExternalUpdate = false;
+            CaptureRenderers(mountedInstance);
+            RebuildCornerBracketBox(mountedInstance);
+            ApplyHighlightPulse(0.85f);
+        }
+
         public void Clear()
         {
             RestoreRenderers();
             _currentTarget = null;
+            _suspendedForExternalUpdate = false;
             _isInvalidPreview = false;
             if (_boxGo != null)
                 _boxGo.SetActive(false);
@@ -778,15 +842,37 @@ namespace ZeroEngine.HubDecoration.Unity
                 var b = _backups[i];
                 if (b.Renderer == null) continue;
                 if (b.SpriteRenderer != null)
+                {
                     b.SpriteRenderer.color = b.OriginalSpriteColor;
-                else
-                    b.Renderer.SetPropertyBlock(b.HadPropertyBlock ? b.OriginalBlock : null);
+                    continue;
+                }
+
+                if (!b.HadPropertyBlock)
+                {
+                    b.Renderer.SetPropertyBlock(null);
+                    continue;
+                }
+
+                // Preserve any unrelated MPB properties updated by other controllers while this object was selected,
+                // restoring only the highlight color keys we modified.
+                _workBlock.Clear();
+                b.Renderer.GetPropertyBlock(_workBlock);
+                if (b.HasEmission)
+                    _workBlock.SetColor(EmissionColorId, b.BaseEmission);
+                if (b.HasBaseColor)
+                    _workBlock.SetColor(BaseColorId, b.BaseColor);
+                else if (b.HasLegacyColor)
+                    _workBlock.SetColor(ColorId, b.LegacyColor);
+                b.Renderer.SetPropertyBlock(_workBlock);
             }
             _backups.Clear();
         }
 
         private void ApplyHighlightPulse(float pulse)
         {
+            if (_suspendedForExternalUpdate)
+                return;
+
             float rimBoost = Mathf.Lerp(0.18f, 0.42f, pulse);
             float tintMix = Mathf.Lerp(0.10f, 0.24f, pulse);
 
@@ -802,7 +888,7 @@ namespace ZeroEngine.HubDecoration.Unity
                 }
 
                 _workBlock.Clear();
-                if (b.HadPropertyBlock && b.OriginalBlock != null)
+                if (b.Renderer.HasPropertyBlock())
                     b.Renderer.GetPropertyBlock(_workBlock);
 
                 if (b.HasEmission)

@@ -9,24 +9,26 @@ namespace ZeroEngine.HubDecoration.UI
     public enum HubEditorLayoutStyle
     {
         /// <summary>
+        /// Full-height soft-feathered obsidian left scrim + optional backdrop stream shader +
+        /// pure unboxed flush-left typography with 3px left accent bar &amp; left gradient focus wash.
+        /// Preserves v2 serialized enum value 0.
+        /// </summary>
+        EditorialLeftScrim = 0,
+
+        /// <summary>
+        /// Compact translucent floating card docked on the right side without a full-screen scrim.
+        /// Preserves v2 serialized enum value 1.
+        /// </summary>
+        DockedCard = 1,
+
+        /// <summary>
         /// Flagship spatial decoration workbench: unobstructed room viewport (80%+ clear),
-        /// compact top floating toolbar (load bar, presets, zone/grid toggles, festival toggle, undo/redo, save/exit),
+        /// compact top floating toolbar (load bar, presets, zone/track/slot/grid toggles, festival toggle, undo/redo, save/exit),
         /// interactive world-space pins, zero-collider grid plane click/drag, floating contextual action bar
         /// with X/Y/Z nudge &amp; rotation next to the selected prop, horizontal bottom visual thumbnail card dock,
         /// and minimal top visitor banner in ReadOnly mode.
         /// </summary>
-        BottomVisualDock = 0,
-
-        /// <summary>
-        /// Full-height soft-feathered obsidian left scrim + optional backdrop stream shader +
-        /// pure unboxed flush-left typography with 3px left accent bar &amp; left gradient focus wash.
-        /// </summary>
-        EditorialLeftScrim = 1,
-
-        /// <summary>
-        /// Compact translucent floating card docked on the right side without a full-screen scrim.
-        /// </summary>
-        DockedCard = 2
+        BottomVisualDock = 2
     }
 
     public enum HubEditorShortcutAction
@@ -125,6 +127,7 @@ namespace ZeroEngine.HubDecoration.UI
         [NonSerialized] public Func<IHubGridVisualizer> GridVisualizerFactory;
         [NonSerialized] public Func<IHubSelectionHighlighter> SelectionHighlighterFactory;
         [NonSerialized] public Func<IReadOnlyDictionary<string, GameObject>> MountedInstancesProvider;
+        [NonSerialized] public Func<HubDecorationSession> ActiveSessionProvider;
         [NonSerialized] public Func<IHubDecorationCameraController> CameraControllerFactory;
         [NonSerialized] public Func<IHubDecorationGhostPreview> GhostPreviewFactory;
         [NonSerialized] public Func<IHubDecorationThumbnailProvider> ThumbnailProviderFactory;

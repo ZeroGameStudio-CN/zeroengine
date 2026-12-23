@@ -289,13 +289,102 @@ namespace ZeroEngine.HubDecoration.Festival
             FestivalCatalogAsset catalog,
             IHubRoomBinding roomBinding)
         {
-            if (authority != null && authority.IsRemoteReadOnly)
+            if (authority != null && authority.IsReadOnly)
                 return null;
 
             if (!FestivalRuntime.IsInitialized)
                 return null;
 
             return BuildFromSnapshot(FestivalRuntime.Current, catalog ?? FestivalRuntime.Catalog, roomBinding);
+        }
+    }
+
+    /// <summary>
+    /// Universal zero-glue contributor that coordinates <see cref="FestivalPresentationControl"/> leases
+    /// for <see cref="FestivalMountPoint"/>, <see cref="FestivalActiveToggle"/>, and <see cref="FestivalVisualSwap"/>
+    /// inside a <see cref="HubDecorationSession"/>'s room hierarchy.
+    /// Automatically prevents double-spawning, respects <see cref="HubFestivalOverlayMode"/>, and blocks guest
+    /// local calendar bleed during <see cref="HubAuthorityMode.GuestPending"/> and <see cref="HubAuthorityMode.RemoteReadOnly"/>.
+    /// </summary>
+    public sealed class FestivalPresentationLeaseContributor : IHubPresentationLifecycleContributor
+    {
+        private readonly bool _scopeToRoomHierarchy;
+        private FestivalPresentationLease _lease;
+        private bool _disposed;
+
+        public FestivalPresentationLeaseContributor(bool scopeToRoomHierarchy = true)
+        {
+            _scopeToRoomHierarchy = scopeToRoomHierarchy;
+        }
+
+        public void BeforeMount(in HubPresentationPreMountContext context)
+        {
+            if (_disposed)
+                return;
+            ApplyPolicy(context.RoomBinding, context.Composition, context.AuthorityMode);
+        }
+
+        public void Apply(in HubPresentationApplyContext context)
+        {
+            if (_disposed)
+                return;
+            ApplyPolicy(context.RoomBinding, context.Composition, context.AuthorityMode);
+        }
+
+        public void AfterUnmountAll()
+        {
+            ReleaseLease();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            ReleaseLease();
+        }
+
+        private void ApplyPolicy(IHubRoomBinding binding, ResolvedHubComposition composition, HubAuthorityMode authorityMode)
+        {
+            Transform scopeRoot = _scopeToRoomHierarchy && binding != null ? binding.RootTransform : null;
+            IReadOnlyCollection<string> suppressed = composition != null ? composition.SuppressedLegacyLayerIds : null;
+
+            FestivalPresentationPolicy policy;
+            if (authorityMode == HubAuthorityMode.GuestPending)
+            {
+                policy = FestivalPresentationPolicy.Suppress(scopeRoot, suppressed);
+            }
+            else if (authorityMode == HubAuthorityMode.RemoteReadOnly)
+            {
+                string festId = composition != null && composition.OverlayMode != HubFestivalOverlayMode.Off
+                    ? composition.EffectiveFestivalId
+                    : string.Empty;
+                policy = string.IsNullOrEmpty(festId)
+                    ? FestivalPresentationPolicy.Suppress(scopeRoot, suppressed)
+                    : FestivalPresentationPolicy.Force(festId, composition.IsFestivalPeakDay, scopeRoot, suppressed);
+            }
+            else if (composition != null && composition.OverlayMode == HubFestivalOverlayMode.Off)
+            {
+                policy = FestivalPresentationPolicy.Suppress(scopeRoot, suppressed);
+            }
+            else
+            {
+                policy = FestivalPresentationPolicy.FollowLocal(scopeRoot, suppressed);
+            }
+
+            if (_lease == null || _lease.IsDisposed)
+                _lease = FestivalPresentationControl.PushLease(policy);
+            else
+                _lease.Update(policy);
+        }
+
+        private void ReleaseLease()
+        {
+            if (_lease != null)
+            {
+                _lease.Dispose();
+                _lease = null;
+            }
         }
     }
 }

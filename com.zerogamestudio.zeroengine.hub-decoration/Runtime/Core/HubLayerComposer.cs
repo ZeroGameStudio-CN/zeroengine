@@ -9,7 +9,8 @@ namespace ZeroEngine.HubDecoration
         SlotOverriddenByFestival = 1,
         ExclusiveGroupOverriddenByFestival = 2,
         OverlappedFestivalExclusionVolume = 3,
-        ParentSuspendedByFestival = 4
+        ParentSuspendedByFestival = 4,
+        AreaOverriddenByFestival = 5
     }
 
     public sealed class HubFestivalDecorationEntry
@@ -236,6 +237,11 @@ namespace ZeroEngine.HubDecoration
         /// </summary>
         public IReadOnlyList<string> SuppressedLegacyLayerIds { get; }
         public ulong ContentHash { get; }
+        /// <summary>
+        /// Hash including non-visual metadata such as <see cref="SuspendedPersonalEntries"/> so UI status updates
+        /// even when the rendered entry set did not change.
+        /// </summary>
+        public ulong MetadataHash { get; }
 
         public ResolvedHubComposition(
             string roomBindingId,
@@ -256,6 +262,7 @@ namespace ZeroEngine.HubDecoration
             SuspendedPersonalEntries = suspendedPersonalEntries ?? Array.Empty<SuspendedPersonalEntry>();
             SuppressedLegacyLayerIds = suppressedLegacyLayerIds ?? Array.Empty<string>();
             ContentHash = ComputeHash();
+            MetadataHash = ComputeMetadataHash(ContentHash);
         }
 
         public bool IsPersonalPlacementSuspended(string placementId, out SuspendedPersonalEntry info)
@@ -293,6 +300,21 @@ namespace ZeroEngine.HubDecoration
             h = HubHashUtility.CombineInt32(h, SuppressedLegacyLayerIds.Count);
             for (int i = 0; i < SuppressedLegacyLayerIds.Count; i++)
                 h = HubHashUtility.CombineString(h, SuppressedLegacyLayerIds[i]);
+            return h;
+        }
+
+        private ulong ComputeMetadataHash(ulong baseHash)
+        {
+            ulong h = HubHashUtility.CombineInt32(baseHash, SuspendedPersonalEntries.Count);
+            for (int i = 0; i < SuspendedPersonalEntries.Count; i++)
+            {
+                var s = SuspendedPersonalEntries[i];
+                h = HubHashUtility.CombineString(h, s.PlacementId);
+                h = HubHashUtility.CombineString(h, s.TargetId);
+                h = HubHashUtility.CombineString(h, s.DecorationId);
+                h = HubHashUtility.CombineByte(h, (byte)s.Reason);
+                h = HubHashUtility.CombineString(h, s.BlockingFestivalId);
+            }
             return h;
         }
     }
@@ -333,9 +355,11 @@ namespace ZeroEngine.HubDecoration
                     personalSlotIds.Add(p.TargetId);
             }
 
-            // Determine which festival entries are admitted & which slots/groups they claim
+            // Determine which festival entries are admitted & which slots/groups/tracks/zones they claim
             var festivalOverridingSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var festivalOverridingGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var festivalOverridingTrackIntervals = new List<(string trackId, float min, float max)>();
+            var festivalOverridingZoneBoxes = new List<(string zoneId, HubBounds3 box)>();
             var admittedFestivalEntries = new List<HubFestivalDecorationEntry>();
 
             if (includeFestivalObjects && festivalLayer.Entries != null)
@@ -364,6 +388,34 @@ namespace ZeroEngine.HubDecoration
                                 festivalOverridingGroups.Add(slot.ExclusiveGroup);
                         }
                     }
+                    else if (fe.Kind == HubPlacementKind.Track && room.TryGetTrack(fe.TargetId, out HubTrackDescriptor track))
+                    {
+                        HubSlotFestivalPolicy policy = fe.ExplicitPolicyOverride ?? track.FestivalPolicy;
+                        ComputeFestivalTrackInterval(track, fe, catalog, out float fMin, out float fMax);
+
+                        if (policy == HubSlotFestivalPolicy.PersonalOverridesFestival &&
+                            HasOverlappingPersonalTrackItem(track, personalPlacements, catalog, fMin, fMax))
+                        {
+                            continue;
+                        }
+
+                        if (policy == HubSlotFestivalPolicy.FestivalOverridesPersonal)
+                            festivalOverridingTrackIntervals.Add((track.TrackId, fMin, fMax));
+                    }
+                    else if (fe.Kind == HubPlacementKind.Zone && room.TryGetZone(fe.TargetId, out HubZoneDescriptor zone))
+                    {
+                        HubSlotFestivalPolicy policy = fe.ExplicitPolicyOverride ?? zone.FestivalPolicy;
+                        HubBounds3 fBox = ComputeFestivalZoneBox(zone, fe, catalog);
+
+                        if (policy == HubSlotFestivalPolicy.PersonalOverridesFestival &&
+                            HasOverlappingPersonalZoneItem(zone, personalPlacements, catalog, fBox))
+                        {
+                            continue;
+                        }
+
+                        if (policy == HubSlotFestivalPolicy.FestivalOverridesPersonal)
+                            festivalOverridingZoneBoxes.Add((zone.ZoneId, fBox));
+                    }
 
                     admittedFestivalEntries.Add(fe);
                 }
@@ -374,7 +426,7 @@ namespace ZeroEngine.HubDecoration
             var suspendedList = new List<SuspendedPersonalEntry>();
             var activePersonal = new List<DecorationPlacement>();
 
-            // Pass 1: direct slot / group / exclusion-volume checks
+            // Pass 1: direct slot / group / track / zone / exclusion-volume checks
             for (int i = 0; i < personalPlacements.Count; i++)
             {
                 var p = personalPlacements[i];
@@ -399,6 +451,26 @@ namespace ZeroEngine.HubDecoration
                                 p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.ExclusiveGroupOverriddenByFestival, effectiveFestivalId));
                             continue;
                         }
+                    }
+                    else if (p.Kind == HubPlacementKind.Track &&
+                             festivalOverridingTrackIntervals.Count > 0 &&
+                             room.TryGetTrack(p.TargetId, out HubTrackDescriptor track) &&
+                             IsOverlappingFestivalTrack(track, p, catalog, festivalOverridingTrackIntervals))
+                    {
+                        suspendedIds.Add(p.PlacementId);
+                        suspendedList.Add(new SuspendedPersonalEntry(
+                            p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.AreaOverriddenByFestival, effectiveFestivalId));
+                        continue;
+                    }
+                    else if (p.Kind == HubPlacementKind.Zone &&
+                             festivalOverridingZoneBoxes.Count > 0 &&
+                             room.TryGetZone(p.TargetId, out HubZoneDescriptor zone) &&
+                             IsOverlappingFestivalZone(zone, p, catalog, festivalOverridingZoneBoxes))
+                    {
+                        suspendedIds.Add(p.PlacementId);
+                        suspendedList.Add(new SuspendedPersonalEntry(
+                            p.PlacementId, p.TargetId, p.DecorationId, HubSuspensionReason.AreaOverriddenByFestival, effectiveFestivalId));
+                        continue;
                     }
 
                     if (festivalLayer.ExclusionVolumes != null && festivalLayer.ExclusionVolumes.Count > 0 &&
@@ -514,6 +586,122 @@ namespace ZeroEngine.HubDecoration
                 resolved,
                 suspendedList,
                 suppressedLegacy);
+        }
+
+        private static void ComputeFestivalTrackInterval(
+            HubTrackDescriptor track,
+            HubFestivalDecorationEntry fe,
+            HubDecorationCatalog catalog,
+            out float min,
+            out float max)
+        {
+            float dist = track.ProjectDistance(fe.LocalPose.Position, out _);
+            HubVec3 size = fe.AssetRefKind == HubAssetRefKind.Catalog && catalog != null && catalog.TryGet(fe.DecorationId, out DecorationSpec spec)
+                ? spec.FootprintSize
+                : HubVec3.One;
+            float margin = fe.AssetRefKind == HubAssetRefKind.Catalog && catalog != null && catalog.TryGet(fe.DecorationId, out DecorationSpec mSpec)
+                ? mSpec.ClearanceMargin
+                : 0f;
+            float half = track.ComputeProjectedHalfExtent(fe.LocalPose, size, margin);
+            min = dist - half;
+            max = dist + half;
+        }
+
+        private static bool HasOverlappingPersonalTrackItem(
+            HubTrackDescriptor track,
+            IReadOnlyList<DecorationPlacement> personalPlacements,
+            HubDecorationCatalog catalog,
+            float fMin,
+            float fMax)
+        {
+            for (int i = 0; i < personalPlacements.Count; i++)
+            {
+                var p = personalPlacements[i];
+                if (p.Kind != HubPlacementKind.Track || !string.Equals(p.TargetId, track.TrackId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                float d = track.ProjectDistance(p.LocalPose.Position, out _);
+                HubVec3 size = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec spec) ? spec.FootprintSize : HubVec3.One;
+                float margin = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec mSpec) ? mSpec.ClearanceMargin : 0f;
+                float half = track.ComputeProjectedHalfExtent(p.LocalPose, size, margin);
+                if (fMin < d + half - 0.001f && fMax > d - half + 0.001f)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsOverlappingFestivalTrack(
+            HubTrackDescriptor track,
+            DecorationPlacement p,
+            HubDecorationCatalog catalog,
+            List<(string trackId, float min, float max)> intervals)
+        {
+            float d = track.ProjectDistance(p.LocalPose.Position, out _);
+            HubVec3 size = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec spec) ? spec.FootprintSize : HubVec3.One;
+            float margin = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec mSpec) ? mSpec.ClearanceMargin : 0f;
+            float half = track.ComputeProjectedHalfExtent(p.LocalPose, size, margin);
+            float pMin = d - half;
+            float pMax = d + half;
+            for (int i = 0; i < intervals.Count; i++)
+            {
+                if (!string.Equals(intervals[i].trackId, track.TrackId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (pMin < intervals[i].max - 0.001f && pMax > intervals[i].min + 0.001f)
+                    return true;
+            }
+            return false;
+        }
+
+        private static HubBounds3 ComputeFestivalZoneBox(
+            HubZoneDescriptor zone,
+            HubFestivalDecorationEntry fe,
+            HubDecorationCatalog catalog)
+        {
+            HubVec3 size = fe.AssetRefKind == HubAssetRefKind.Catalog && catalog != null && catalog.TryGet(fe.DecorationId, out DecorationSpec spec)
+                ? spec.FootprintSize
+                : HubVec3.One;
+            float margin = fe.AssetRefKind == HubAssetRefKind.Catalog && catalog != null && catalog.TryGet(fe.DecorationId, out DecorationSpec mSpec)
+                ? mSpec.ClearanceMargin
+                : 0f;
+            return HubBounds3.ComputeFootprint(fe.LocalPose, size, zone.Orientation, margin);
+        }
+
+        private static bool HasOverlappingPersonalZoneItem(
+            HubZoneDescriptor zone,
+            IReadOnlyList<DecorationPlacement> personalPlacements,
+            HubDecorationCatalog catalog,
+            HubBounds3 fBox)
+        {
+            for (int i = 0; i < personalPlacements.Count; i++)
+            {
+                var p = personalPlacements[i];
+                if (p.Kind != HubPlacementKind.Zone || !string.Equals(p.TargetId, zone.ZoneId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                HubVec3 size = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec spec) ? spec.FootprintSize : HubVec3.One;
+                float margin = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec mSpec) ? mSpec.ClearanceMargin : 0f;
+                HubBounds3 pBox = HubBounds3.ComputeFootprint(p.LocalPose, size, zone.Orientation, margin);
+                if (fBox.Intersects(pBox))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsOverlappingFestivalZone(
+            HubZoneDescriptor zone,
+            DecorationPlacement p,
+            HubDecorationCatalog catalog,
+            List<(string zoneId, HubBounds3 box)> boxes)
+        {
+            HubVec3 size = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec spec) ? spec.FootprintSize : HubVec3.One;
+            float margin = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec mSpec) ? mSpec.ClearanceMargin : 0f;
+            HubBounds3 pBox = HubBounds3.ComputeFootprint(p.LocalPose, size, zone.Orientation, margin);
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                if (!string.Equals(boxes[i].zoneId, zone.ZoneId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (pBox.Intersects(boxes[i].box))
+                    return true;
+            }
+            return false;
         }
 
         private static bool IsOverlappingExclusionVolume(

@@ -92,7 +92,8 @@ namespace ZeroEngine.HubDecoration
         {
             Position = position;
             EulerAngles = eulerAngles;
-            Scale = scale.SqrMagnitude > 1e-8f ? scale : HubVec3.One;
+            // Preserve non-finite components (NaN/Infinity) so IsFinite never masks corrupt inputs as Vector3.one.
+            Scale = !scale.IsFinite ? scale : (scale.SqrMagnitude > 1e-8f ? scale : HubVec3.One);
             FlipX = flipX;
         }
 

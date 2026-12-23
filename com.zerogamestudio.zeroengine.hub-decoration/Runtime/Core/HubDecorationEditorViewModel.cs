@@ -6,7 +6,9 @@ namespace ZeroEngine.HubDecoration
     public enum HubEditorTargetKind : byte
     {
         Slot = 0,
-        Zone = 1
+        Zone = 1,
+        Track = 2,
+        AttachedSurface = 3
     }
 
     public sealed class HubEditorQuickAction
@@ -35,12 +37,20 @@ namespace ZeroEngine.HubDecoration
         public string PresetId { get; }
         public string DisplayName { get; }
         public Action<HubEditSession> CustomApply { get; }
+        public Func<HubEditSession, PlacementValidationResult> CustomApplyValidated { get; }
 
         public HubEditorPresetSlot(string presetId, string displayName, Action<HubEditSession> customApply = null)
         {
             PresetId = string.IsNullOrWhiteSpace(presetId) ? "preset_1" : presetId.Trim();
             DisplayName = string.IsNullOrWhiteSpace(displayName) ? PresetId : displayName.Trim();
             CustomApply = customApply;
+        }
+
+        public HubEditorPresetSlot(string presetId, string displayName, Func<HubEditSession, PlacementValidationResult> customApplyValidated)
+        {
+            PresetId = string.IsNullOrWhiteSpace(presetId) ? "preset_1" : presetId.Trim();
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? PresetId : displayName.Trim();
+            CustomApplyValidated = customApplyValidated;
         }
     }
 
@@ -138,6 +148,67 @@ namespace ZeroEngine.HubDecoration
             RotationMode = rotationMode;
             AllowFlipX = allowFlipX;
             PlacementCount = placementCount;
+        }
+    }
+
+    public readonly struct HubEditorTrackSummary
+    {
+        public int Index { get; }
+        public int TotalCount { get; }
+        public string TrackId { get; }
+        public string DisplayName { get; }
+        public float Length { get; }
+        public float SnapStep { get; }
+        public HubRotationMode RotationMode { get; }
+        public bool AllowFlipX { get; }
+        public int PlacementCount { get; }
+
+        public HubEditorTrackSummary(
+            int index,
+            int totalCount,
+            string trackId,
+            string displayName,
+            float length,
+            float snapStep,
+            HubRotationMode rotationMode,
+            bool allowFlipX,
+            int placementCount)
+        {
+            Index = index;
+            TotalCount = totalCount;
+            TrackId = trackId ?? string.Empty;
+            DisplayName = displayName ?? string.Empty;
+            Length = length;
+            SnapStep = snapStep;
+            RotationMode = rotationMode;
+            AllowFlipX = allowFlipX;
+            PlacementCount = placementCount;
+        }
+    }
+
+    public readonly struct HubEditorSurfaceParentSummary
+    {
+        public string ParentPlacementId { get; }
+        public string DecorationId { get; }
+        public string DisplayName { get; }
+        public string ProvidedSurfaceTag { get; }
+        public HubVec3 SurfaceBoundsSize { get; }
+        public int ChildCount { get; }
+
+        public HubEditorSurfaceParentSummary(
+            string parentPlacementId,
+            string decorationId,
+            string displayName,
+            string providedSurfaceTag,
+            HubVec3 surfaceBoundsSize,
+            int childCount)
+        {
+            ParentPlacementId = parentPlacementId ?? string.Empty;
+            DecorationId = decorationId ?? string.Empty;
+            DisplayName = displayName ?? string.Empty;
+            ProvidedSurfaceTag = providedSurfaceTag ?? string.Empty;
+            SurfaceBoundsSize = surfaceBoundsSize;
+            ChildCount = childCount;
         }
     }
 
@@ -250,6 +321,15 @@ namespace ZeroEngine.HubDecoration
         public bool HasSelectedZone { get; }
         public HubEditorZoneSummary SelectedZone { get; }
         public IReadOnlyList<HubEditorZoneSummary> AllZones { get; }
+        public bool HasSelectedTrack { get; }
+        public HubEditorTrackSummary SelectedTrack { get; }
+        public IReadOnlyList<HubEditorTrackSummary> AllTracks { get; }
+        public float TrackCursorDistance { get; }
+        public bool HasSelectedSurfaceParent { get; }
+        public HubEditorSurfaceParentSummary SelectedSurfaceParent { get; }
+        public IReadOnlyList<HubEditorSurfaceParentSummary> AvailableSurfaceParents { get; }
+        public bool CanStackOnSelectedPlacement { get; }
+        public bool HasEditablePersonalSlots { get; }
         public IReadOnlyList<HubEditorZonePlacementSummary> ZonePlacements { get; }
         public DecorationPlacement SelectedPlacement { get; }
         public HubVec3 GridCursorPosition { get; }
@@ -341,7 +421,16 @@ namespace ZeroEngine.HubDecoration
             bool canRotate = false,
             string secondaryAxisNegLabel = "前 Z-",
             string secondaryAxisPosLabel = "后 Z+",
-            string coordinateReadout = "")
+            string coordinateReadout = "",
+            bool hasSelectedTrack = false,
+            HubEditorTrackSummary selectedTrack = default,
+            IReadOnlyList<HubEditorTrackSummary> allTracks = null,
+            float trackCursorDistance = 0f,
+            bool hasSelectedSurfaceParent = false,
+            HubEditorSurfaceParentSummary selectedSurfaceParent = default,
+            IReadOnlyList<HubEditorSurfaceParentSummary> availableSurfaceParents = null,
+            bool canStackOnSelectedPlacement = false,
+            bool hasEditablePersonalSlots = false)
         {
             RoomBindingId = roomBindingId ?? string.Empty;
             IsReadOnly = isReadOnly;
@@ -359,6 +448,15 @@ namespace ZeroEngine.HubDecoration
             HasSelectedZone = hasSelectedZone;
             SelectedZone = selectedZone;
             AllZones = allZones ?? Array.Empty<HubEditorZoneSummary>();
+            HasSelectedTrack = hasSelectedTrack;
+            SelectedTrack = selectedTrack;
+            AllTracks = allTracks ?? Array.Empty<HubEditorTrackSummary>();
+            TrackCursorDistance = trackCursorDistance;
+            HasSelectedSurfaceParent = hasSelectedSurfaceParent;
+            SelectedSurfaceParent = selectedSurfaceParent;
+            AvailableSurfaceParents = availableSurfaceParents ?? Array.Empty<HubEditorSurfaceParentSummary>();
+            CanStackOnSelectedPlacement = canStackOnSelectedPlacement;
+            HasEditablePersonalSlots = hasEditablePersonalSlots;
             ZonePlacements = zonePlacements ?? Array.Empty<HubEditorZonePlacementSummary>();
             SelectedPlacement = selectedPlacement;
             GridCursorPosition = gridCursorPosition;
@@ -407,27 +505,63 @@ namespace ZeroEngine.HubDecoration
     /// </summary>
     public sealed class HubDecorationEditorViewModel
     {
+        private readonly struct EditorSelectionSnapshot
+        {
+            public readonly HubEditorTargetKind TargetKind;
+            public readonly int SlotIndex;
+            public readonly int ZoneIndex;
+            public readonly int TrackIndex;
+            public readonly string PlacementId;
+            public readonly string SurfaceParentId;
+            public readonly HubVec3 GridCursorPos;
+            public readonly HubVec3 GridCursorEuler;
+            public readonly float TrackCursorDist;
+
+            public EditorSelectionSnapshot(
+                HubEditorTargetKind kind, int slotIdx, int zoneIdx, int trackIdx,
+                string placementId, string surfaceParentId, HubVec3 cursorPos, HubVec3 cursorEuler, float trackDist)
+            {
+                TargetKind = kind;
+                SlotIndex = slotIdx;
+                ZoneIndex = zoneIdx;
+                TrackIndex = trackIdx;
+                PlacementId = placementId ?? string.Empty;
+                SurfaceParentId = surfaceParentId ?? string.Empty;
+                GridCursorPos = cursorPos;
+                GridCursorEuler = cursorEuler;
+                TrackCursorDist = trackDist;
+            }
+        }
+
         private readonly HubRoomDescriptor _room;
         private readonly HubEditSession _editSession;
         private readonly HubDecorationCatalog _catalog;
         private readonly IDecorationOwnershipProvider _ownership;
         private readonly Func<ResolvedHubComposition> _compositionReader;
         private readonly Action<HubEditSession> _onCommit;
+        private readonly Func<HubEditSession, PlacementValidationResult> _onCommitWithResult;
         private readonly Action<bool> _onRequestClose;
         private readonly Func<string> _hostDisplayNameReader;
         private readonly Action _onVisitorCopyLayout;
+        private readonly Func<string, string> _labelLocalizer;
         private readonly List<string> _allCategories = new List<string>();
         private readonly List<HubEditorQuickAction> _quickActions = new List<HubEditorQuickAction>();
         private readonly List<HubEditorPresetSlot> _presetSlots = new List<HubEditorPresetSlot>();
+        private readonly List<EditorSelectionSnapshot> _selectionUndoStack = new List<EditorSelectionSnapshot>();
+        private readonly List<EditorSelectionSnapshot> _selectionRedoStack = new List<EditorSelectionSnapshot>();
         private readonly string _allCategoryLabel;
 
         private HubEditorTargetKind _targetKind = HubEditorTargetKind.Slot;
         private int _selectedSlotIndex;
         private int _selectedZoneIndex;
+        private int _selectedTrackIndex;
         private string _selectedPlacementId = string.Empty;
+        private string _selectedSurfaceParentId = string.Empty;
+        private float _trackCursorDistance;
         private HubVec3 _gridCursorPosition;
         private HubVec3 _gridCursorEuler;
         private bool _hasMovePreview;
+        private string _movePreviewZoneId = string.Empty;
         private HubVec3 _movePreviewPosition;
         private HubVec3 _movePreviewEuler;
         private HubVec3 _movePreviewFootprint;
@@ -445,14 +579,20 @@ namespace ZeroEngine.HubDecoration
         public HubEditSession EditSession => _editSession;
         public HubDecorationCatalog Catalog => _catalog;
         public HubEditorTargetKind TargetKind => _targetKind;
+        public int SelectedCategoryIndex => _selectedCategoryIndex;
         public int SelectedSlotIndex => _selectedSlotIndex;
         public int SelectedZoneIndex => _selectedZoneIndex;
+        public int SelectedTrackIndex => _selectedTrackIndex;
         public string SelectedSlotId => _room != null && _selectedSlotIndex >= 0 && _selectedSlotIndex < _room.Slots.Count
             ? _room.Slots[_selectedSlotIndex].SlotId
             : string.Empty;
         public string SelectedZoneId => _room != null && _selectedZoneIndex >= 0 && _selectedZoneIndex < _room.Zones.Count
             ? _room.Zones[_selectedZoneIndex].ZoneId
             : string.Empty;
+        public string SelectedTrackId => _room != null && _selectedTrackIndex >= 0 && _selectedTrackIndex < _room.Tracks.Count
+            ? _room.Tracks[_selectedTrackIndex].TrackId
+            : string.Empty;
+        public string SelectedSurfaceParentId => _selectedSurfaceParentId;
         public string SelectedPlacementId => _selectedPlacementId;
 
         public event Action<HubEditorViewState> OnStateChanged;
@@ -471,7 +611,9 @@ namespace ZeroEngine.HubDecoration
             bool filterIncompatibleItems = true,
             IReadOnlyList<HubEditorPresetSlot> presetSlots = null,
             Func<string> hostDisplayNameReader = null,
-            Action onVisitorCopyLayout = null)
+            Action onVisitorCopyLayout = null,
+            Func<HubEditSession, PlacementValidationResult> onCommitWithResult = null,
+            Func<string, string> labelLocalizer = null)
         {
             _room = room ?? throw new ArgumentNullException(nameof(room));
             _editSession = editSession ?? throw new ArgumentNullException(nameof(editSession));
@@ -479,9 +621,11 @@ namespace ZeroEngine.HubDecoration
             _ownership = ownership ?? UnlockAllDecorationOwnershipProvider.Instance;
             _compositionReader = compositionReader;
             _onCommit = onCommit;
+            _onCommitWithResult = onCommitWithResult;
             _onRequestClose = onRequestClose;
             _hostDisplayNameReader = hostDisplayNameReader;
             _onVisitorCopyLayout = onVisitorCopyLayout;
+            _labelLocalizer = labelLocalizer;
             _filterIncompatibleItems = filterIncompatibleItems;
             _allCategoryLabel = string.IsNullOrWhiteSpace(allCategoryLabel) ? "全部" : allCategoryLabel.Trim();
 
@@ -515,13 +659,20 @@ namespace ZeroEngine.HubDecoration
 
         private void InitializeDefaultTargetFromLayout()
         {
+            bool hasAnyPersonalSlot = HasAnyPersonalSlotDescriptor();
             if (_room.Zones.Count == 0)
             {
+                if (!hasAnyPersonalSlot && _room.Tracks.Count > 0)
+                {
+                    _targetKind = HubEditorTargetKind.Track;
+                    _selectedTrackIndex = 0;
+                    _trackCursorDistance = _room.Tracks[0].Length * 0.5f;
+                    return;
+                }
                 _targetKind = HubEditorTargetKind.Slot;
                 return;
             }
 
-            bool hasAnyPersonalSlot = HasAnyPersonalSlotDescriptor();
             _editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out HubRoomLayout roomLayout);
 
             int zoneCount = 0;
@@ -655,6 +806,103 @@ namespace ZeroEngine.HubDecoration
             return true;
         }
 
+        public void SelectTrackByIndex(int index, float? initialDistance = null)
+        {
+            if (_room.Tracks.Count == 0)
+                return;
+            int count = _room.Tracks.Count;
+            _selectedTrackIndex = ((index % count) + count) % count;
+            var track = _room.Tracks[_selectedTrackIndex];
+
+            _targetKind = HubEditorTargetKind.Track;
+            _hoveredDecorationId = string.Empty;
+            _hasMovePreview = false;
+            _isOverviewCameraMode = false;
+            _selectedCategoryIndex = 0;
+
+            if (initialDistance.HasValue)
+            {
+                _selectedPlacementId = string.Empty;
+                _trackCursorDistance = HubVec3.ClampFloat(initialDistance.Value, 0f, track.Length);
+                _gridCursorPosition = track.EvaluatePosition(_trackCursorDistance);
+                _gridCursorEuler = HubVec3.Zero;
+            }
+            else
+            {
+                DecorationPlacement first = FindFirstPlacementOnTrack(track.TrackId);
+                if (first != null)
+                {
+                    _selectedPlacementId = first.PlacementId;
+                    _trackCursorDistance = track.ProjectDistance(first.LocalPose.Position, out _);
+                    _gridCursorPosition = first.LocalPose.Position;
+                    _gridCursorEuler = first.LocalPose.EulerAngles;
+                }
+                else
+                {
+                    _selectedPlacementId = string.Empty;
+                    _trackCursorDistance = track.Length * 0.5f;
+                    _gridCursorPosition = track.EvaluatePosition(_trackCursorDistance);
+                    _gridCursorEuler = HubVec3.Zero;
+                }
+            }
+
+            RebuildState(notify: true);
+        }
+
+        public bool SelectTrackById(string trackId, float? initialDistance = null)
+        {
+            if (!TryFindTrackIndex(trackId, out int idx))
+                return false;
+            SelectTrackByIndex(idx, initialDistance);
+            return true;
+        }
+
+        public bool SelectSurfaceParentById(string parentPlacementId, HubVec3? localSurfacePos = null)
+        {
+            if (string.IsNullOrWhiteSpace(parentPlacementId))
+                return false;
+            if (!_editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out var roomLayout))
+                return false;
+            var parent = roomLayout.FindByPlacementId(parentPlacementId);
+            if (parent == null || !_catalog.TryGet(parent.DecorationId, out var parentSpec) || !parentSpec.ProvidesSurface)
+                return false;
+            if (parent.Kind == HubPlacementKind.Zone && _room.TryGetZone(parent.TargetId, out var z) && !z.AllowStacking)
+                return false;
+
+            _targetKind = HubEditorTargetKind.AttachedSurface;
+            _selectedSurfaceParentId = parent.PlacementId;
+            _hoveredDecorationId = string.Empty;
+            _hasMovePreview = false;
+            _isOverviewCameraMode = false;
+            _selectedCategoryIndex = 0;
+
+            if (localSurfacePos.HasValue)
+            {
+                _selectedPlacementId = string.Empty;
+                _gridCursorPosition = new HubVec3(localSurfacePos.Value.X, 0f, localSurfacePos.Value.Z);
+                _gridCursorEuler = HubVec3.Zero;
+            }
+            else
+            {
+                DecorationPlacement firstChild = FindFirstChildOnSurface(parent.PlacementId);
+                if (firstChild != null)
+                {
+                    _selectedPlacementId = firstChild.PlacementId;
+                    _gridCursorPosition = firstChild.LocalPose.Position;
+                    _gridCursorEuler = firstChild.LocalPose.EulerAngles;
+                }
+                else
+                {
+                    _selectedPlacementId = string.Empty;
+                    _gridCursorPosition = HubVec3.Zero;
+                    _gridCursorEuler = HubVec3.Zero;
+                }
+            }
+
+            RebuildState(notify: true);
+            return true;
+        }
+
         public bool SelectPlacementById(string placementId)
         {
             if (string.IsNullOrWhiteSpace(placementId))
@@ -678,6 +926,35 @@ namespace ZeroEngine.HubDecoration
                 _gridCursorPosition = p.LocalPose.Position;
                 _gridCursorEuler = p.LocalPose.EulerAngles;
                 _gridVisible = true;
+                _hoveredDecorationId = string.Empty;
+                _hasMovePreview = false;
+                _isOverviewCameraMode = false;
+                RebuildState(notify: true);
+                return true;
+            }
+
+            if (p.Kind == HubPlacementKind.Track && TryFindTrackIndex(p.TargetId, out int tIdx))
+            {
+                _targetKind = HubEditorTargetKind.Track;
+                _selectedTrackIndex = tIdx;
+                _selectedPlacementId = p.PlacementId;
+                _trackCursorDistance = _room.Tracks[tIdx].ProjectDistance(p.LocalPose.Position, out _);
+                _gridCursorPosition = p.LocalPose.Position;
+                _gridCursorEuler = p.LocalPose.EulerAngles;
+                _hoveredDecorationId = string.Empty;
+                _hasMovePreview = false;
+                _isOverviewCameraMode = false;
+                RebuildState(notify: true);
+                return true;
+            }
+
+            if (p.Kind == HubPlacementKind.AttachedSurface && !string.IsNullOrEmpty(p.ParentPlacementId))
+            {
+                _targetKind = HubEditorTargetKind.AttachedSurface;
+                _selectedSurfaceParentId = p.ParentPlacementId;
+                _selectedPlacementId = p.PlacementId;
+                _gridCursorPosition = p.LocalPose.Position;
+                _gridCursorEuler = p.LocalPose.EulerAngles;
                 _hoveredDecorationId = string.Empty;
                 _hasMovePreview = false;
                 _isOverviewCameraMode = false;
@@ -813,9 +1090,13 @@ namespace ZeroEngine.HubDecoration
 
         public PlacementValidationResult PlaceInActiveTarget(string decorationId)
         {
-            if (_targetKind == HubEditorTargetKind.Zone)
-                return PlaceInActiveZone(decorationId);
-            return PlaceInSelectedSlot(decorationId);
+            return _targetKind switch
+            {
+                HubEditorTargetKind.Zone => PlaceInActiveZone(decorationId),
+                HubEditorTargetKind.Track => PlaceInActiveTrack(decorationId),
+                HubEditorTargetKind.AttachedSurface => PlaceInActiveSurface(decorationId),
+                _ => PlaceInSelectedSlot(decorationId)
+            };
         }
 
         public PlacementValidationResult PlaceInSelectedSlot(string decorationId)
@@ -830,6 +1111,7 @@ namespace ZeroEngine.HubDecoration
             if (string.IsNullOrEmpty(SelectedSlotId))
                 return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
 
+            PushSelectionUndoSnapshot();
             var result = _editSession.TryPlace(
                 _room.RoomBindingId,
                 HubPlacementKind.Slot,
@@ -838,11 +1120,126 @@ namespace ZeroEngine.HubDecoration
                 HubLocalPose.Identity,
                 out _,
                 replaceOccupiedSlot: true);
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
 
             _hoveredDecorationId = string.Empty;
             _hasMovePreview = false;
             string title = ResolveSpecTitle(decorationId);
             Refresh(result.IsValid ? $"已摆放：{title}" : $"无法摆放：{TranslateFailure(result.Reason)}");
+            return result;
+        }
+
+        public PlacementValidationResult PlaceInActiveTrack(string decorationId)
+        {
+            if (_editSession.IsReadOnly)
+            {
+                var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                Refresh(TranslateFailure(ro.Reason));
+                return ro;
+            }
+            if (!TryGetActiveTrack(out HubTrackDescriptor track))
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+
+            DecorationPlacement selected = GetSelectedTrackPlacement();
+            string title = ResolveSpecTitle(decorationId);
+            HubVec3 pos = track.EvaluatePosition(_trackCursorDistance);
+            var pose = new HubLocalPose(pos, _gridCursorEuler, HubVec3.One);
+
+            PushSelectionUndoSnapshot();
+            PlacementValidationResult result;
+            DecorationPlacement placed;
+            if (selected != null && string.Equals(selected.TargetId, track.TrackId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(selected.DecorationId, decorationId, StringComparison.OrdinalIgnoreCase))
+                {
+                    PopUnusedSelectionUndoSnapshot();
+                    _hoveredDecorationId = string.Empty;
+                    Refresh($"轨道已摆放：{title}");
+                    return PlacementValidationResult.Valid;
+                }
+                bool keepFlip = selected.LocalPose.FlipX && _catalog.TryGet(decorationId, out var ns) && ns.AllowFlipX;
+                result = _editSession.TryReplacePlacement(
+                    _room.RoomBindingId, selected.PlacementId, decorationId,
+                    new HubLocalPose(selected.LocalPose.Position, selected.LocalPose.EulerAngles, HubVec3.One, keepFlip),
+                    out placed);
+            }
+            else
+            {
+                result = _editSession.TryPlace(_room.RoomBindingId, HubPlacementKind.Track, track.TrackId, decorationId, pose, out placed);
+            }
+
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
+            _hoveredDecorationId = string.Empty;
+            if (result.IsValid && placed != null)
+            {
+                _selectedPlacementId = placed.PlacementId;
+                _trackCursorDistance = track.ProjectDistance(placed.LocalPose.Position, out _);
+                _gridCursorPosition = placed.LocalPose.Position;
+                _gridCursorEuler = placed.LocalPose.EulerAngles;
+                _hasMovePreview = false;
+                Refresh($"已摆放至轨道：{title}");
+            }
+            else
+            {
+                Refresh($"无法摆放：{TranslateFailure(result.Reason)}");
+            }
+            return result;
+        }
+
+        public PlacementValidationResult PlaceInActiveSurface(string decorationId)
+        {
+            if (_editSession.IsReadOnly)
+            {
+                var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                Refresh(TranslateFailure(ro.Reason));
+                return ro;
+            }
+            if (string.IsNullOrEmpty(_selectedSurfaceParentId))
+                return PlacementValidationResult.Fail(PlacementFailureReason.ParentNotFound);
+
+            DecorationPlacement selected = GetSelectedSurfaceChildPlacement();
+            string title = ResolveSpecTitle(decorationId);
+            var pose = new HubLocalPose(new HubVec3(_gridCursorPosition.X, 0f, _gridCursorPosition.Z), _gridCursorEuler, HubVec3.One);
+
+            PushSelectionUndoSnapshot();
+            PlacementValidationResult result;
+            DecorationPlacement placed;
+            if (selected != null && string.Equals(selected.ParentPlacementId, _selectedSurfaceParentId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(selected.DecorationId, decorationId, StringComparison.OrdinalIgnoreCase))
+                {
+                    PopUnusedSelectionUndoSnapshot();
+                    _hoveredDecorationId = string.Empty;
+                    Refresh($"台面已摆放：{title}");
+                    return PlacementValidationResult.Valid;
+                }
+                bool keepFlip = selected.LocalPose.FlipX && _catalog.TryGet(decorationId, out var ns) && ns.AllowFlipX;
+                result = _editSession.TryReplacePlacement(
+                    _room.RoomBindingId, selected.PlacementId, decorationId,
+                    new HubLocalPose(selected.LocalPose.Position, selected.LocalPose.EulerAngles, HubVec3.One, keepFlip),
+                    out placed);
+            }
+            else
+            {
+                result = _editSession.TryPlace(
+                    _room.RoomBindingId, HubPlacementKind.AttachedSurface, string.Empty, decorationId, pose, out placed,
+                    parentPlacementId: _selectedSurfaceParentId);
+            }
+
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
+            _hoveredDecorationId = string.Empty;
+            if (result.IsValid && placed != null)
+            {
+                _selectedPlacementId = placed.PlacementId;
+                _gridCursorPosition = placed.LocalPose.Position;
+                _gridCursorEuler = placed.LocalPose.EulerAngles;
+                _hasMovePreview = false;
+                Refresh($"已叠放至台面：{title}");
+            }
+            else
+            {
+                Refresh($"无法叠放：{TranslateFailure(result.Reason)}");
+            }
             return result;
         }
 
@@ -860,8 +1257,9 @@ namespace ZeroEngine.HubDecoration
 
             DecorationPlacement selectedZonePlacement = GetSelectedZonePlacement();
             string title = ResolveSpecTitle(decorationId);
-            var pose = new HubLocalPose(_gridCursorPosition, _gridCursorEuler, HubVec3.One);
+            HubLocalPose candidatePose = BuildZoneCandidatePose(zone, decorationId, selectedZonePlacement);
 
+            PushSelectionUndoSnapshot();
             PlacementValidationResult result;
             DecorationPlacement placed;
             if (selectedZonePlacement != null &&
@@ -869,6 +1267,7 @@ namespace ZeroEngine.HubDecoration
             {
                 if (string.Equals(selectedZonePlacement.DecorationId, decorationId, StringComparison.OrdinalIgnoreCase))
                 {
+                    PopUnusedSelectionUndoSnapshot();
                     _hoveredDecorationId = string.Empty;
                     _hasMovePreview = false;
                     Refresh($"当前网格已摆放：{title}");
@@ -879,7 +1278,7 @@ namespace ZeroEngine.HubDecoration
                     _room.RoomBindingId,
                     selectedZonePlacement.PlacementId,
                     decorationId,
-                    new HubLocalPose(selectedZonePlacement.LocalPose.Position, selectedZonePlacement.LocalPose.EulerAngles, HubVec3.One, selectedZonePlacement.LocalPose.FlipX),
+                    candidatePose,
                     out placed);
             }
             else
@@ -889,10 +1288,11 @@ namespace ZeroEngine.HubDecoration
                     HubPlacementKind.Zone,
                     zone.ZoneId,
                     decorationId,
-                    pose,
+                    candidatePose,
                     out placed);
             }
 
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
             _hoveredDecorationId = string.Empty;
             if (result.IsValid && placed != null)
             {
@@ -905,13 +1305,29 @@ namespace ZeroEngine.HubDecoration
             else
             {
                 _hasMovePreview = true;
-                _movePreviewPosition = zone.SnapPosition(pose.Position);
-                _movePreviewEuler = pose.EulerAngles;
+                _movePreviewZoneId = zone.ZoneId;
+                _movePreviewPosition = zone.SnapPosition(candidatePose.Position);
+                _movePreviewEuler = candidatePose.EulerAngles;
                 _movePreviewFootprint = _catalog.TryGet(decorationId, out var failSpec) ? failSpec.FootprintSize : HubVec3.One;
                 _movePreviewValid = false;
                 Refresh($"无法摆放：{TranslateFailure(result.Reason)}");
             }
             return result;
+        }
+
+        private HubLocalPose BuildZoneCandidatePose(HubZoneDescriptor zone, string decorationId, DecorationPlacement selectedZonePlacement)
+        {
+            if (selectedZonePlacement != null &&
+                string.Equals(selectedZonePlacement.TargetId, zone.ZoneId, StringComparison.OrdinalIgnoreCase))
+            {
+                // Keep exact FlipX inheritance rule shared between Hover preview and actual Commit!
+                bool keepFlip = selectedZonePlacement.LocalPose.FlipX &&
+                                zone.AllowFlipX &&
+                                (!_catalog.TryGet(decorationId, out var spec) || spec.AllowFlipX);
+                return new HubLocalPose(selectedZonePlacement.LocalPose.Position, selectedZonePlacement.LocalPose.EulerAngles, HubVec3.One, keepFlip);
+            }
+
+            return new HubLocalPose(zone.SnapPosition(_gridCursorPosition), _gridCursorEuler, HubVec3.One, flipX: false);
         }
 
         public PlacementValidationResult MoveSelectedByGridDelta(int stepPrimary, int stepSecondary, int stepVertical = 0)
@@ -921,6 +1337,66 @@ namespace ZeroEngine.HubDecoration
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
                 Refresh(TranslateFailure(ro.Reason));
                 return ro;
+            }
+
+            if (_targetKind == HubEditorTargetKind.Track && TryGetActiveTrack(out HubTrackDescriptor track))
+            {
+                float stepT = track.SnapStep > 0.01f ? track.SnapStep : 0.5f;
+                DecorationPlacement selTrack = GetSelectedTrackPlacement();
+                if (selTrack == null)
+                {
+                    _trackCursorDistance = HubVec3.ClampFloat(_trackCursorDistance + stepPrimary * stepT, 0f, track.Length);
+                    _gridCursorPosition = track.EvaluatePosition(_trackCursorDistance);
+                    _hasMovePreview = false;
+                    Refresh($"轨道光标 · D {_trackCursorDistance:0.0}m");
+                    return PlacementValidationResult.Valid;
+                }
+
+                float nextDist = HubVec3.ClampFloat(track.ProjectDistance(selTrack.LocalPose.Position, out _) + stepPrimary * stepT, 0f, track.Length);
+                HubVec3 nextPos = track.EvaluatePosition(nextDist);
+                PushSelectionUndoSnapshot();
+                var resT = _editSession.TryMoveOrRetarget(_room.RoomBindingId, selTrack.PlacementId, HubPlacementKind.Track, track.TrackId, selTrack.LocalPose.WithPosition(nextPos));
+                if (!resT.IsValid) PopUnusedSelectionUndoSnapshot();
+                if (resT.IsValid)
+                {
+                    _trackCursorDistance = nextDist;
+                    _gridCursorPosition = nextPos;
+                    _hasMovePreview = false;
+                    Refresh($"已沿轨道移动 · D {nextDist:0.0}m");
+                }
+                else
+                {
+                    Refresh($"无法移动：{TranslateFailure(resT.Reason)}");
+                }
+                return resT;
+            }
+
+            if (_targetKind == HubEditorTargetKind.AttachedSurface && !string.IsNullOrEmpty(_selectedSurfaceParentId))
+            {
+                const float surfStep = 0.25f;
+                HubVec3 deltaS = new HubVec3(stepPrimary * surfStep, 0f, stepSecondary * surfStep);
+                DecorationPlacement selChild = GetSelectedSurfaceChildPlacement();
+                if (selChild == null)
+                {
+                    _gridCursorPosition = new HubVec3(_gridCursorPosition.X + deltaS.X, 0f, _gridCursorPosition.Z + deltaS.Z);
+                    Refresh($"台面光标 · X {_gridCursorPosition.X:0.00} · Z {_gridCursorPosition.Z:0.00}");
+                    return PlacementValidationResult.Valid;
+                }
+
+                HubVec3 nextSurfPos = new HubVec3(selChild.LocalPose.Position.X + deltaS.X, 0f, selChild.LocalPose.Position.Z + deltaS.Z);
+                PushSelectionUndoSnapshot();
+                var resS = _editSession.TryMoveOrRetarget(_room.RoomBindingId, selChild.PlacementId, HubPlacementKind.AttachedSurface, string.Empty, selChild.LocalPose.WithPosition(nextSurfPos), _selectedSurfaceParentId);
+                if (!resS.IsValid) PopUnusedSelectionUndoSnapshot();
+                if (resS.IsValid)
+                {
+                    _gridCursorPosition = nextSurfPos;
+                    Refresh($"已调整台面位置 · X {nextSurfPos.X:0.00} · Z {nextSurfPos.Z:0.00}");
+                }
+                else
+                {
+                    Refresh($"无法移动：{TranslateFailure(resS.Reason)}");
+                }
+                return resS;
             }
 
             if (_targetKind != HubEditorTargetKind.Zone || !TryGetActiveZone(out HubZoneDescriptor zone))
@@ -938,7 +1414,7 @@ namespace ZeroEngine.HubDecoration
             DecorationPlacement selected = GetSelectedZonePlacement();
             if (selected == null)
             {
-                // Move empty placement cursor across the grid
+                // Move empty placement cursor across the grid (including Volume3D vertical elevation!)
                 _gridCursorPosition = ClampAndSnapToZone(zone, _gridCursorPosition + delta);
                 _hasMovePreview = false;
                 Refresh($"网格光标 · {FormatCoordinates(zone.Orientation, _gridCursorPosition)}");
@@ -947,6 +1423,74 @@ namespace ZeroEngine.HubDecoration
 
             HubVec3 desired = selected.LocalPose.Position + delta;
             return MoveSelectedToZonePosition(zone.ZoneId, desired);
+        }
+
+        /// <summary>
+        /// Validates and previews a pointer-drag destination without mutating working state or pushing Undo entries.
+        /// Call <see cref="CommitMovePreview"/> on pointer release for a single atomic Undo transaction.
+        /// </summary>
+        public PlacementValidationResult PreviewMoveSelectedToZonePosition(string zoneId, HubVec3 localPosition)
+        {
+            if (_editSession.IsReadOnly)
+                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+            if (!TryFindZoneIndex(zoneId, out int zIdx))
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+
+            var zone = _room.Zones[zIdx];
+            DecorationPlacement selected = GetSelectedZonePlacement();
+            if (selected == null)
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+
+            HubVec3 snapped = zone.SnapPosition(localPosition);
+            HubLocalPose targetPose = selected.LocalPose.WithPosition(snapped);
+            DecorationPlacement candidate = selected.WithTarget(HubPlacementKind.Zone, zone.ZoneId, targetPose, null);
+            var check = HubPlacementValidator.ValidatePlacement(
+                _room,
+                _editSession.WorkingDocument,
+                _catalog,
+                _ownership,
+                candidate,
+                ignorePlacementId: selected.PlacementId);
+
+            _hasMovePreview = true;
+            _movePreviewZoneId = zone.ZoneId;
+            _movePreviewPosition = snapped;
+            _movePreviewEuler = selected.LocalPose.EulerAngles;
+            _movePreviewFootprint = _catalog.TryGet(selected.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
+            _movePreviewValid = check.IsValid;
+            Refresh(check.IsValid
+                ? $"松手放置 · {FormatCoordinates(zone.Orientation, snapped)}"
+                : $"无法移动：{TranslateFailure(check.Reason)}");
+            return check;
+        }
+
+        public PlacementValidationResult CommitMovePreview()
+        {
+            if (!_hasMovePreview)
+                return PlacementValidationResult.Valid;
+
+            string targetZoneId = string.IsNullOrEmpty(_movePreviewZoneId) ? SelectedZoneId : _movePreviewZoneId;
+            HubVec3 targetPos = _movePreviewPosition;
+            bool wasValid = _movePreviewValid;
+
+            if (!wasValid)
+            {
+                _hasMovePreview = false;
+                _movePreviewZoneId = string.Empty;
+                Refresh("位置冲突，已还原原位");
+                return PlacementValidationResult.Fail(PlacementFailureReason.FootprintCollision);
+            }
+
+            return MoveSelectedToZonePosition(targetZoneId, targetPos);
+        }
+
+        public void CancelMovePreview()
+        {
+            if (!_hasMovePreview)
+                return;
+            _hasMovePreview = false;
+            _movePreviewZoneId = string.Empty;
+            RebuildState(notify: true);
         }
 
         public PlacementValidationResult MoveSelectedToZonePosition(string zoneId, HubVec3 localPosition)
@@ -971,28 +1515,33 @@ namespace ZeroEngine.HubDecoration
                 selected.LocalPose.Position.ApproxEquals(snapped, 0.002f))
             {
                 _hasMovePreview = false;
+                _movePreviewZoneId = string.Empty;
                 RebuildState(notify: true);
                 return PlacementValidationResult.Valid;
             }
 
             HubLocalPose targetPose = selected.LocalPose.WithPosition(snapped);
+            PushSelectionUndoSnapshot();
             var result = _editSession.TryMoveOrRetarget(
                 _room.RoomBindingId,
                 selected.PlacementId,
                 HubPlacementKind.Zone,
                 zone.ZoneId,
                 targetPose);
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
 
             if (result.IsValid)
             {
                 _selectedZoneIndex = zIdx;
                 _gridCursorPosition = snapped;
                 _hasMovePreview = false;
+                _movePreviewZoneId = string.Empty;
                 Refresh($"已移动 · {FormatCoordinates(zone.Orientation, snapped)}");
             }
             else
             {
                 _hasMovePreview = true;
+                _movePreviewZoneId = zone.ZoneId;
                 _movePreviewPosition = snapped;
                 _movePreviewEuler = selected.LocalPose.EulerAngles;
                 _movePreviewFootprint = _catalog.TryGet(selected.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
@@ -1002,7 +1551,7 @@ namespace ZeroEngine.HubDecoration
             return result;
         }
 
-        public PlacementValidationResult RotateSelectedStep()
+        public PlacementValidationResult RotateSelectedStep(int free3DAxis = 0)
         {
             if (_editSession.IsReadOnly)
             {
@@ -1011,12 +1560,7 @@ namespace ZeroEngine.HubDecoration
                 return ro;
             }
 
-            HubRotationMode rotMode = HubRotationMode.Locked;
-            if (_targetKind == HubEditorTargetKind.Zone && TryGetActiveZone(out var zone))
-                rotMode = zone.RotationMode;
-            else if (_targetKind == HubEditorTargetKind.Slot && _room.TryGetSlot(SelectedSlotId, out var slot))
-                rotMode = slot.RotationMode;
-
+            HubRotationMode rotMode = ResolveActiveRotationMode();
             if (rotMode == HubRotationMode.Locked)
             {
                 var locked = PlacementValidationResult.Fail(PlacementFailureReason.RotationNotAllowed);
@@ -1027,14 +1571,15 @@ namespace ZeroEngine.HubDecoration
             DecorationPlacement selected = GetActiveSelectedPlacement();
             if (selected == null)
             {
-                _gridCursorEuler = StepEuler(rotMode, _gridCursorEuler);
+                _gridCursorEuler = StepEuler(rotMode, _gridCursorEuler, free3DAxis);
                 _hasMovePreview = false;
-                Refresh($"预设旋转：{(int)Math.Round(rotMode == HubRotationMode.Step90RollZ || rotMode == HubRotationMode.FreeRollZ ? _gridCursorEuler.Z : _gridCursorEuler.Y)}°");
+                Refresh($"预设旋转：{(int)Math.Round(ExtractPrimaryAngle(rotMode, _gridCursorEuler, free3DAxis))}°");
                 return PlacementValidationResult.Valid;
             }
 
-            HubVec3 nextEuler = StepEuler(rotMode, selected.LocalPose.EulerAngles);
+            HubVec3 nextEuler = StepEuler(rotMode, selected.LocalPose.EulerAngles, free3DAxis);
             HubLocalPose nextPose = selected.LocalPose.WithEulerAngles(nextEuler);
+            PushSelectionUndoSnapshot();
             var result = _editSession.TryMoveOrRetarget(
                 _room.RoomBindingId,
                 selected.PlacementId,
@@ -1043,17 +1588,18 @@ namespace ZeroEngine.HubDecoration
                 nextPose,
                 selected.ParentPlacementId,
                 replaceOccupiedSlot: false);
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
 
             if (result.IsValid)
             {
                 _gridCursorEuler = nextEuler;
                 _hasMovePreview = false;
-                float deg = (rotMode == HubRotationMode.Step90RollZ || rotMode == HubRotationMode.FreeRollZ) ? nextEuler.Z : nextEuler.Y;
-                Refresh($"已旋转至 {(int)Math.Round(deg)}°");
+                Refresh($"已旋转至 {(int)Math.Round(ExtractPrimaryAngle(rotMode, nextEuler, free3DAxis))}°");
             }
             else
             {
                 _hasMovePreview = true;
+                _movePreviewZoneId = selected.TargetId;
                 _movePreviewPosition = selected.LocalPose.Position;
                 _movePreviewEuler = nextEuler;
                 _movePreviewFootprint = _catalog.TryGet(selected.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
@@ -1075,7 +1621,9 @@ namespace ZeroEngine.HubDecoration
             var occ = GetActiveSelectedPlacement();
             if (occ == null) return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
 
+            PushSelectionUndoSnapshot();
             var result = _editSession.TryFlipX(_room.RoomBindingId, occ.PlacementId);
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
             _hasMovePreview = false;
             Refresh(result.IsValid ? "已水平翻转" : TranslateFailure(result.Reason));
             return result;
@@ -1112,9 +1660,11 @@ namespace ZeroEngine.HubDecoration
             }
 
             string nextVariant = variants[(curIdx + 1) % variants.Count];
+            PushSelectionUndoSnapshot();
             var result = _editSession.TrySetVariant(_room.RoomBindingId, occ.PlacementId, nextVariant);
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
             _hasMovePreview = false;
-            Refresh(result.IsValid ? $"配色已切换：{TranslateVariantLabel(nextVariant)}" : TranslateFailure(result.Reason));
+            Refresh(result.IsValid ? $"配色已切换：{LocalizeOrFallback(nextVariant, TranslateVariantLabel(nextVariant))}" : TranslateFailure(result.Reason));
             return result;
         }
 
@@ -1132,8 +1682,10 @@ namespace ZeroEngine.HubDecoration
 
             HubVec3 removedPos = occ.LocalPose.Position;
             bool wasZone = occ.Kind == HubPlacementKind.Zone;
+            PushSelectionUndoSnapshot();
             var result = _editSession.TryRemove(_room.RoomBindingId, occ.PlacementId);
-            if (result.IsValid && wasZone)
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
+            if (result.IsValid && (wasZone || occ.Kind == HubPlacementKind.Track || occ.Kind == HubPlacementKind.AttachedSurface))
             {
                 _selectedPlacementId = string.Empty;
                 _gridCursorPosition = removedPos;
@@ -1148,8 +1700,17 @@ namespace ZeroEngine.HubDecoration
         {
             if (_editSession.IsReadOnly || !_editSession.Undo())
                 return false;
+
+            if (_selectionUndoStack.Count > 0)
+            {
+                _selectionRedoStack.Add(CaptureSelectionSnapshot());
+                RestoreSelectionSnapshot(_selectionUndoStack[_selectionUndoStack.Count - 1]);
+                _selectionUndoStack.RemoveAt(_selectionUndoStack.Count - 1);
+            }
+            ReconcileSelectionWithWorkingDocument();
             _hoveredDecorationId = string.Empty;
             _hasMovePreview = false;
+            _movePreviewZoneId = string.Empty;
             Refresh("已撤销");
             return true;
         }
@@ -1158,8 +1719,17 @@ namespace ZeroEngine.HubDecoration
         {
             if (_editSession.IsReadOnly || !_editSession.Redo())
                 return false;
+
+            if (_selectionRedoStack.Count > 0)
+            {
+                _selectionUndoStack.Add(CaptureSelectionSnapshot());
+                RestoreSelectionSnapshot(_selectionRedoStack[_selectionRedoStack.Count - 1]);
+                _selectionRedoStack.RemoveAt(_selectionRedoStack.Count - 1);
+            }
+            ReconcileSelectionWithWorkingDocument();
             _hoveredDecorationId = string.Empty;
             _hasMovePreview = false;
+            _movePreviewZoneId = string.Empty;
             Refresh("已重做");
             return true;
         }
@@ -1181,7 +1751,9 @@ namespace ZeroEngine.HubDecoration
                 _ => HubFestivalOverlayMode.BlendWithPolicy
             };
 
+            PushSelectionUndoSnapshot();
             var result = _editSession.TrySetFestivalOverlayMode(next);
+            if (!result.IsValid) PopUnusedSelectionUndoSnapshot();
             string label = next switch
             {
                 HubFestivalOverlayMode.AtmosphereOnly => "仅保留节日氛围",
@@ -1192,7 +1764,7 @@ namespace ZeroEngine.HubDecoration
             return result;
         }
 
-        public bool SelectPreset(string presetId)
+        public bool SelectPreset(string presetId, bool forceResetIfActive = false)
         {
             if (_editSession.IsReadOnly)
             {
@@ -1204,6 +1776,17 @@ namespace ZeroEngine.HubDecoration
                 return false;
 
             string trimmed = presetId.Trim();
+            string prevActive = _editSession.WorkingDocument.ActivePresetId;
+
+            // Clicking the currently active preset does NOT discard unsaved edits unless explicitly asked to reset.
+            if (!forceResetIfActive &&
+                string.Equals(prevActive, trimmed, StringComparison.OrdinalIgnoreCase) &&
+                _editSession.WorkingDocument.Presets.ContainsKey(trimmed))
+            {
+                Refresh($"当前已处于{ResolvePresetDisplayName(trimmed)}");
+                return true;
+            }
+
             HubEditorPresetSlot slotDef = null;
             for (int i = 0; i < _presetSlots.Count; i++)
             {
@@ -1214,50 +1797,97 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
-            if (slotDef != null && slotDef.CustomApply != null)
+            PushSelectionUndoSnapshot();
+            var batchRes = _editSession.TryExecuteBatch(sandbox =>
             {
-                string prevActive = _editSession.WorkingDocument.ActivePresetId;
                 if (!string.IsNullOrWhiteSpace(prevActive) && !string.Equals(prevActive, trimmed, StringComparison.OrdinalIgnoreCase))
-                    _editSession.TrySavePreset(prevActive, ResolvePresetDisplayName(prevActive));
-
-                if (_editSession.WorkingDocument.Presets.ContainsKey(trimmed))
                 {
-                    _editSession.TryApplyPreset(trimmed);
-                }
-                else
-                {
-                    slotDef.CustomApply(_editSession);
-                    _editSession.TrySavePreset(trimmed, slotDef.DisplayName);
+                    var savePrev = sandbox.TrySavePreset(prevActive, ResolvePresetDisplayName(prevActive));
+                    if (!savePrev.IsValid) return savePrev;
                 }
 
-                _hoveredDecorationId = string.Empty;
-                _hasMovePreview = false;
-                RealignSelectionAfterPresetSwitch();
-                Refresh($"已切换至{slotDef.DisplayName}");
-                return true;
-            }
+                if (sandbox.WorkingDocument.Presets.ContainsKey(trimmed) && !forceResetIfActive)
+                    return sandbox.TryApplyPreset(trimmed);
 
-            if (_editSession.WorkingDocument.Presets.ContainsKey(trimmed))
+                if (slotDef != null && slotDef.CustomApplyValidated != null)
+                {
+                    var customRes = slotDef.CustomApplyValidated(sandbox);
+                    if (!customRes.IsValid) return customRes;
+                    return sandbox.TrySavePreset(trimmed, slotDef.DisplayName);
+                }
+
+                if (slotDef != null && slotDef.CustomApply != null)
+                {
+                    slotDef.CustomApply(sandbox);
+                    return sandbox.TrySavePreset(trimmed, slotDef.DisplayName);
+                }
+
+                return sandbox.TrySavePreset(trimmed, ResolvePresetDisplayName(trimmed));
+            });
+
+            if (!batchRes.IsValid)
             {
-                var applied = _editSession.TryApplyPreset(trimmed);
-                if (applied.IsValid)
-                {
-                    _hoveredDecorationId = string.Empty;
-                    _hasMovePreview = false;
-                    RealignSelectionAfterPresetSwitch();
-                    Refresh($"已切换至{ResolvePresetDisplayName(trimmed)}");
-                    return true;
-                }
+                PopUnusedSelectionUndoSnapshot();
+                Refresh($"无法切换方案：{TranslateFailure(batchRes.Reason)}");
                 return false;
             }
 
-            var saved = _editSession.TrySavePreset(trimmed, ResolvePresetDisplayName(trimmed));
-            if (saved.IsValid)
+            _hoveredDecorationId = string.Empty;
+            _hasMovePreview = false;
+            _movePreviewZoneId = string.Empty;
+            RealignSelectionAfterPresetSwitch();
+            Refresh($"已切换至{ResolvePresetDisplayName(trimmed)}");
+            return true;
+        }
+
+        public bool CommitAndClose()
+        {
+            if (_editSession.IsReadOnly)
             {
-                Refresh($"已保存至{ResolvePresetDisplayName(trimmed)}");
-                return true;
+                Refresh("参观模式下无法保存");
+                return false;
             }
-            return false;
+
+            PlacementValidationResult commitResult;
+            if (_onCommitWithResult != null)
+            {
+                commitResult = _onCommitWithResult(_editSession);
+            }
+            else if (_onCommit != null)
+            {
+                _onCommit(_editSession);
+                commitResult = _editSession.IsDirty
+                    ? PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Commit callback did not clear dirty state.")
+                    : PlacementValidationResult.Valid;
+            }
+            else
+            {
+                commitResult = _editSession.TryCommit(out _);
+            }
+
+            if (!commitResult.IsValid)
+            {
+                Refresh($"无法保存：{TranslateFailure(commitResult.Reason)}");
+                return false;
+            }
+
+            _selectionUndoStack.Clear();
+            _selectionRedoStack.Clear();
+            _onRequestClose?.Invoke(false);
+            return true;
+        }
+
+        public void CancelAndClose()
+        {
+            if (!_editSession.IsReadOnly)
+                _editSession.Revert();
+            _selectionUndoStack.Clear();
+            _selectionRedoStack.Clear();
+            _hoveredDecorationId = string.Empty;
+            _hasMovePreview = false;
+            _movePreviewZoneId = string.Empty;
+            RebuildState(notify: true);
+            _onRequestClose?.Invoke(true);
         }
 
         private void RealignSelectionAfterPresetSwitch()
@@ -1306,26 +1936,191 @@ namespace ZeroEngine.HubDecoration
             return true;
         }
 
-        public bool CommitAndClose()
+        private EditorSelectionSnapshot CaptureSelectionSnapshot() =>
+            new EditorSelectionSnapshot(
+                _targetKind, _selectedSlotIndex, _selectedZoneIndex, _selectedTrackIndex,
+                _selectedPlacementId, _selectedSurfaceParentId, _gridCursorPosition, _gridCursorEuler, _trackCursorDistance);
+
+        private void RestoreSelectionSnapshot(EditorSelectionSnapshot snap)
         {
-            if (_editSession.IsReadOnly)
-            {
-                Refresh("参观模式下无法保存");
-                return false;
-            }
-
-            if (_onCommit != null)
-                _onCommit(_editSession);
-            else
-                _editSession.TryCommit(out _);
-
-            _onRequestClose?.Invoke(false);
-            return true;
+            _targetKind = snap.TargetKind;
+            _selectedSlotIndex = snap.SlotIndex;
+            _selectedZoneIndex = snap.ZoneIndex;
+            _selectedTrackIndex = snap.TrackIndex;
+            _selectedPlacementId = snap.PlacementId;
+            _selectedSurfaceParentId = snap.SurfaceParentId;
+            _gridCursorPosition = snap.GridCursorPos;
+            _gridCursorEuler = snap.GridCursorEuler;
+            _trackCursorDistance = snap.TrackCursorDist;
         }
 
-        public void CancelAndClose()
+        private void PushSelectionUndoSnapshot()
         {
-            _onRequestClose?.Invoke(true);
+            _selectionUndoStack.Add(CaptureSelectionSnapshot());
+            if (_selectionUndoStack.Count > HubEditSession.DefaultMaxUndoDepth)
+                _selectionUndoStack.RemoveAt(0);
+            _selectionRedoStack.Clear();
+        }
+
+        private void PopUnusedSelectionUndoSnapshot()
+        {
+            if (_selectionUndoStack.Count > 0)
+                _selectionUndoStack.RemoveAt(_selectionUndoStack.Count - 1);
+        }
+
+        private void ReconcileSelectionWithWorkingDocument()
+        {
+            if (!_editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out var roomLayout))
+                return;
+
+            if (!string.IsNullOrEmpty(_selectedPlacementId))
+            {
+                var actual = roomLayout.FindByPlacementId(_selectedPlacementId);
+                if (actual != null)
+                {
+                    if (actual.Kind == HubPlacementKind.Zone && TryFindZoneIndex(actual.TargetId, out int zIdx))
+                    {
+                        _targetKind = HubEditorTargetKind.Zone;
+                        _selectedZoneIndex = zIdx;
+                        _gridCursorPosition = actual.LocalPose.Position;
+                        _gridCursorEuler = actual.LocalPose.EulerAngles;
+                    }
+                    else if (actual.Kind == HubPlacementKind.Track && TryFindTrackIndex(actual.TargetId, out int tIdx))
+                    {
+                        _targetKind = HubEditorTargetKind.Track;
+                        _selectedTrackIndex = tIdx;
+                        _trackCursorDistance = _room.Tracks[tIdx].ProjectDistance(actual.LocalPose.Position, out _);
+                        _gridCursorPosition = actual.LocalPose.Position;
+                        _gridCursorEuler = actual.LocalPose.EulerAngles;
+                    }
+                    else if (actual.Kind == HubPlacementKind.AttachedSurface && !string.IsNullOrEmpty(actual.ParentPlacementId))
+                    {
+                        _targetKind = HubEditorTargetKind.AttachedSurface;
+                        _selectedSurfaceParentId = actual.ParentPlacementId;
+                        _gridCursorPosition = actual.LocalPose.Position;
+                        _gridCursorEuler = actual.LocalPose.EulerAngles;
+                    }
+                    else if (actual.Kind == HubPlacementKind.Slot)
+                    {
+                        for (int i = 0; i < _room.Slots.Count; i++)
+                        {
+                            if (string.Equals(_room.Slots[i].SlotId, actual.TargetId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _targetKind = HubEditorTargetKind.Slot;
+                                _selectedSlotIndex = i;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    _selectedPlacementId = string.Empty;
+                }
+            }
+
+            if (_targetKind == HubEditorTargetKind.AttachedSurface &&
+                (string.IsNullOrEmpty(_selectedSurfaceParentId) || roomLayout.FindByPlacementId(_selectedSurfaceParentId) == null))
+            {
+                _selectedSurfaceParentId = string.Empty;
+                _targetKind = _room.Zones.Count > 0 ? HubEditorTargetKind.Zone : HubEditorTargetKind.Slot;
+            }
+        }
+
+        private bool TryFindTrackIndex(string trackId, out int index)
+        {
+            index = -1;
+            if (string.IsNullOrWhiteSpace(trackId) || _room.Tracks.Count == 0)
+                return false;
+            string trimmed = trackId.Trim();
+            for (int i = 0; i < _room.Tracks.Count; i++)
+            {
+                if (string.Equals(_room.Tracks[i].TrackId, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    index = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool TryGetActiveTrack(out HubTrackDescriptor track)
+        {
+            if (_room.Tracks.Count > 0 && _selectedTrackIndex >= 0 && _selectedTrackIndex < _room.Tracks.Count)
+            {
+                track = _room.Tracks[_selectedTrackIndex];
+                return true;
+            }
+            track = null;
+            return false;
+        }
+
+        private DecorationPlacement FindFirstPlacementOnTrack(string trackId)
+        {
+            if (string.IsNullOrWhiteSpace(trackId)) return null;
+            if (!_editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out var roomLayout))
+                return null;
+            for (int i = 0; i < roomLayout.Placements.Count; i++)
+            {
+                var p = roomLayout.Placements[i];
+                if (p.Kind == HubPlacementKind.Track && string.Equals(p.TargetId, trackId, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            }
+            return null;
+        }
+
+        private DecorationPlacement FindFirstChildOnSurface(string parentPlacementId)
+        {
+            if (string.IsNullOrWhiteSpace(parentPlacementId)) return null;
+            if (!_editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out var roomLayout))
+                return null;
+            for (int i = 0; i < roomLayout.Placements.Count; i++)
+            {
+                var p = roomLayout.Placements[i];
+                if (p.Kind == HubPlacementKind.AttachedSurface && string.Equals(p.ParentPlacementId, parentPlacementId, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            }
+            return null;
+        }
+
+        private DecorationPlacement GetSelectedTrackPlacement()
+        {
+            if (string.IsNullOrEmpty(_selectedPlacementId)) return null;
+            if (!_editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out var roomLayout)) return null;
+            var p = roomLayout.FindByPlacementId(_selectedPlacementId);
+            return p != null && p.Kind == HubPlacementKind.Track ? p : null;
+        }
+
+        private DecorationPlacement GetSelectedSurfaceChildPlacement()
+        {
+            if (string.IsNullOrEmpty(_selectedPlacementId)) return null;
+            if (!_editSession.WorkingDocument.TryGetRoom(_room.RoomBindingId, out var roomLayout)) return null;
+            var p = roomLayout.FindByPlacementId(_selectedPlacementId);
+            return p != null && p.Kind == HubPlacementKind.AttachedSurface ? p : null;
+        }
+
+        private HubRotationMode ResolveActiveRotationMode()
+        {
+            if (_targetKind == HubEditorTargetKind.Zone && TryGetActiveZone(out var zone))
+                return zone.RotationMode;
+            if (_targetKind == HubEditorTargetKind.Track && TryGetActiveTrack(out var track))
+                return track.RotationMode;
+            if (_targetKind == HubEditorTargetKind.AttachedSurface)
+                return HubRotationMode.Step90Yaw;
+            if (_targetKind == HubEditorTargetKind.Slot && _room.TryGetSlot(SelectedSlotId, out var slot))
+                return slot.RotationMode;
+            return HubRotationMode.Locked;
+        }
+
+        private string LocalizeOrFallback(string key, string fallback)
+        {
+            if (_labelLocalizer != null)
+            {
+                string localized = _labelLocalizer(key);
+                if (!string.IsNullOrEmpty(localized))
+                    return localized;
+            }
+            return fallback;
         }
 
         private bool HasAnyPersonalSlotDescriptor()
@@ -1425,9 +2220,13 @@ namespace ZeroEngine.HubDecoration
 
         private DecorationPlacement GetActiveSelectedPlacement()
         {
-            if (_targetKind == HubEditorTargetKind.Zone)
-                return GetSelectedZonePlacement();
-            return GetCurrentSlotOccupant();
+            return _targetKind switch
+            {
+                HubEditorTargetKind.Zone => GetSelectedZonePlacement(),
+                HubEditorTargetKind.Track => GetSelectedTrackPlacement(),
+                HubEditorTargetKind.AttachedSurface => GetSelectedSurfaceChildPlacement(),
+                _ => GetCurrentSlotOccupant()
+            };
         }
 
         private static HubVec3 ComputeDefaultCursorForZone(HubZoneDescriptor zone)
@@ -1443,7 +2242,7 @@ namespace ZeroEngine.HubDecoration
             return HubVec3.Clamp(snapped, zone.Bounds.Min, zone.Bounds.Max);
         }
 
-        private static HubVec3 StepEuler(HubRotationMode mode, HubVec3 current)
+        private static HubVec3 StepEuler(HubRotationMode mode, HubVec3 current, int free3DAxis = 0)
         {
             return mode switch
             {
@@ -1452,10 +2251,25 @@ namespace ZeroEngine.HubDecoration
                 HubRotationMode.FreeYaw => new HubVec3(0f, Wrap360(current.Y + 90f), 0f),
                 HubRotationMode.Step90RollZ => new HubVec3(0f, 0f, Wrap360(current.Z + 90f)),
                 HubRotationMode.FreeRollZ => new HubVec3(0f, 0f, Wrap360(current.Z + 90f)),
-                HubRotationMode.Free3D => new HubVec3(current.X, Wrap360(current.Y + 90f), current.Z),
+                HubRotationMode.Step90RollX => new HubVec3(Wrap360(current.X + 90f), 0f, 0f),
+                HubRotationMode.FreeRollX => new HubVec3(Wrap360(current.X + 90f), 0f, 0f),
+                HubRotationMode.Free3D => free3DAxis switch
+                {
+                    1 => new HubVec3(Wrap360(current.X + 90f), current.Y, current.Z),
+                    2 => new HubVec3(current.X, current.Y, Wrap360(current.Z + 90f)),
+                    _ => new HubVec3(current.X, Wrap360(current.Y + 90f), current.Z)
+                },
                 _ => current
             };
         }
+
+        private static float ExtractPrimaryAngle(HubRotationMode mode, HubVec3 euler, int free3DAxis) => mode switch
+        {
+            HubRotationMode.Step90RollZ or HubRotationMode.FreeRollZ => euler.Z,
+            HubRotationMode.Step90RollX or HubRotationMode.FreeRollX => euler.X,
+            HubRotationMode.Free3D => free3DAxis == 1 ? euler.X : (free3DAxis == 2 ? euler.Z : euler.Y),
+            _ => euler.Y
+        };
 
         private static float Wrap360(float angle)
         {
@@ -1471,19 +2285,8 @@ namespace ZeroEngine.HubDecoration
                 : (decorationId ?? string.Empty);
         }
 
-        private static bool IsDedicatedFestivalSlotDescriptor(HubSlotDescriptor slot)
-        {
-            if (slot == null || slot.AllowedTags == null || slot.AllowedTags.Count == 0)
-                return false;
-            for (int i = 0; i < slot.AllowedTags.Count; i++)
-            {
-                string t = slot.AllowedTags[i];
-                if (string.Equals(t, "festival_scenic", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t, "festival_only", StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
+        private static bool IsDedicatedFestivalSlotDescriptor(HubSlotDescriptor slot) =>
+            slot != null && !slot.IsPlayerEditable;
 
         private string ResolvePresetDisplayName(string presetId)
         {
@@ -1572,10 +2375,70 @@ namespace ZeroEngine.HubDecoration
             HubZoneDescriptor activeZoneDesc = hasZone ? _room.Zones[clampedZoneIdx] : null;
             HubEditorZoneSummary zoneSummary = hasZone ? allZones[clampedZoneIdx] : default;
 
-            if (_targetKind == HubEditorTargetKind.Zone && !hasZone)
-                _targetKind = HubEditorTargetKind.Slot;
+            // Build summaries for ALL tracks & available stackable surface parents
+            var allTracks = new List<HubEditorTrackSummary>(_room.Tracks.Count);
+            for (int i = 0; i < _room.Tracks.Count; i++)
+            {
+                var tr = _room.Tracks[i];
+                int tCount = 0;
+                if (!mirrorRemoteComp && roomLayout != null)
+                {
+                    for (int pi = 0; pi < roomLayout.Placements.Count; pi++)
+                    {
+                        if (roomLayout.Placements[pi].Kind == HubPlacementKind.Track &&
+                            string.Equals(roomLayout.Placements[pi].TargetId, tr.TrackId, StringComparison.OrdinalIgnoreCase))
+                            tCount++;
+                    }
+                }
+                allTracks.Add(new HubEditorTrackSummary(i, _room.Tracks.Count, tr.TrackId, tr.DisplayName, tr.Length, tr.SnapStep, tr.RotationMode, tr.AllowFlipX, tCount));
+            }
 
-            // Resolve unified SelectedPlacement
+            bool hasTrack = allTracks.Count > 0;
+            int clampedTrackIdx = hasTrack ? Math.Max(0, Math.Min(_selectedTrackIndex, allTracks.Count - 1)) : 0;
+            HubTrackDescriptor activeTrackDesc = hasTrack ? _room.Tracks[clampedTrackIdx] : null;
+            HubEditorTrackSummary trackSummary = hasTrack ? allTracks[clampedTrackIdx] : default;
+
+            var surfaceParents = new List<HubEditorSurfaceParentSummary>();
+            DecorationSpec activeSurfaceParentSpec = null;
+            HubEditorSurfaceParentSummary activeSurfaceParentSummary = default;
+            bool hasSelectedSurfaceParent = false;
+            if (!mirrorRemoteComp && roomLayout != null)
+            {
+                for (int i = 0; i < roomLayout.Placements.Count; i++)
+                {
+                    var p = roomLayout.Placements[i];
+                    if (!_catalog.TryGet(p.DecorationId, out var pSpec) || !pSpec.ProvidesSurface)
+                        continue;
+                    if (p.Kind == HubPlacementKind.Zone && _room.TryGetZone(p.TargetId, out var pZone) && !pZone.AllowStacking)
+                        continue;
+                    int cCount = 0;
+                    for (int ci = 0; ci < roomLayout.Placements.Count; ci++)
+                    {
+                        if (roomLayout.Placements[ci].Kind == HubPlacementKind.AttachedSurface &&
+                            string.Equals(roomLayout.Placements[ci].ParentPlacementId, p.PlacementId, StringComparison.OrdinalIgnoreCase))
+                            cCount++;
+                    }
+                    var spSum = new HubEditorSurfaceParentSummary(
+                        p.PlacementId, p.DecorationId, ResolveSpecTitle(p.DecorationId),
+                        pSpec.ProvidedSurfaceTag, pSpec.SurfaceBoundsSize, cCount);
+                    surfaceParents.Add(spSum);
+                    if (string.Equals(p.PlacementId, _selectedSurfaceParentId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasSelectedSurfaceParent = true;
+                        activeSurfaceParentSummary = spSum;
+                        activeSurfaceParentSpec = pSpec;
+                    }
+                }
+            }
+
+            if (_targetKind == HubEditorTargetKind.Zone && !hasZone)
+                _targetKind = hasTrack ? HubEditorTargetKind.Track : HubEditorTargetKind.Slot;
+            else if (_targetKind == HubEditorTargetKind.Track && !hasTrack)
+                _targetKind = hasZone ? HubEditorTargetKind.Zone : HubEditorTargetKind.Slot;
+            else if (_targetKind == HubEditorTargetKind.AttachedSurface && !hasSelectedSurfaceParent)
+                _targetKind = hasZone ? HubEditorTargetKind.Zone : (hasTrack ? HubEditorTargetKind.Track : HubEditorTargetKind.Slot);
+
+            // Resolve unified SelectedPlacement across all 4 target kinds
             DecorationPlacement selectedPlacement = null;
             if (_targetKind == HubEditorTargetKind.Zone)
             {
@@ -1583,6 +2446,43 @@ namespace ZeroEngine.HubDecoration
                 {
                     var found = roomLayout.FindByPlacementId(_selectedPlacementId);
                     if (found != null && found.Kind == HubPlacementKind.Zone)
+                    {
+                        selectedPlacement = found;
+                        _gridCursorPosition = found.LocalPose.Position;
+                        _gridCursorEuler = found.LocalPose.EulerAngles;
+                    }
+                    else
+                    {
+                        _selectedPlacementId = string.Empty;
+                    }
+                }
+            }
+            else if (_targetKind == HubEditorTargetKind.Track)
+            {
+                if (!mirrorRemoteComp && roomLayout != null && !string.IsNullOrEmpty(_selectedPlacementId))
+                {
+                    var found = roomLayout.FindByPlacementId(_selectedPlacementId);
+                    if (found != null && found.Kind == HubPlacementKind.Track)
+                    {
+                        selectedPlacement = found;
+                        _gridCursorPosition = found.LocalPose.Position;
+                        _gridCursorEuler = found.LocalPose.EulerAngles;
+                        if (activeTrackDesc != null)
+                            _trackCursorDistance = activeTrackDesc.ProjectDistance(found.LocalPose.Position, out _);
+                    }
+                    else
+                    {
+                        _selectedPlacementId = string.Empty;
+                    }
+                }
+            }
+            else if (_targetKind == HubEditorTargetKind.AttachedSurface)
+            {
+                if (!mirrorRemoteComp && roomLayout != null && !string.IsNullOrEmpty(_selectedPlacementId))
+                {
+                    var found = roomLayout.FindByPlacementId(_selectedPlacementId);
+                    if (found != null && found.Kind == HubPlacementKind.AttachedSurface &&
+                        string.Equals(found.ParentPlacementId, _selectedSurfaceParentId, StringComparison.OrdinalIgnoreCase))
                     {
                         selectedPlacement = found;
                         _gridCursorPosition = found.LocalPose.Position;
@@ -1607,7 +2507,7 @@ namespace ZeroEngine.HubDecoration
                 EvaluateGridCursorValidation(activeZoneDesc, doc, roomLayout, selectedPlacement, out cursorFootprint, out cursorValidation);
             }
 
-            // Build item candidate views & smart-filtered categories
+            // Build item candidate views & smart-filtered categories using the exact same validator as Place!
             var allCandidates = new List<HubEditorCatalogItemView>();
             var activeCategories = new List<string> { _allCategoryLabel };
             var activeCategorySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _allCategoryLabel };
@@ -1623,24 +2523,47 @@ namespace ZeroEngine.HubDecoration
                 int remaining = stock.IsInfinite ? int.MaxValue : Math.Max(0, stock.OwnedCount - usedGlobal);
 
                 bool tagCompatible;
+                bool maskCompatible;
                 if (_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null)
                 {
-                    tagCompatible = (spec.PlacementMask & HubPlacementMask.Zone) != 0 &&
-                                    HubDescriptorHelpers.AnyTagMatches(activeZoneDesc.AllowedTags, spec.Tags);
+                    maskCompatible = (spec.PlacementMask & HubPlacementMask.Zone) != 0;
+                    tagCompatible = maskCompatible && HubDescriptorHelpers.AnyTagMatches(activeZoneDesc.AllowedTags, spec.Tags);
+                }
+                else if (_targetKind == HubEditorTargetKind.Track && activeTrackDesc != null)
+                {
+                    maskCompatible = (spec.PlacementMask & HubPlacementMask.Track) != 0;
+                    tagCompatible = maskCompatible && HubDescriptorHelpers.AnyTagMatches(activeTrackDesc.AllowedTags, spec.Tags);
+                }
+                else if (_targetKind == HubEditorTargetKind.AttachedSurface && activeSurfaceParentSpec != null)
+                {
+                    maskCompatible = (spec.PlacementMask & HubPlacementMask.AttachedSurface) != 0;
+                    tagCompatible = maskCompatible &&
+                                    (spec.RequiredSurfaceTags.Count == 0 ||
+                                     HubDescriptorHelpers.ContainsTag(spec.RequiredSurfaceTags, activeSurfaceParentSpec.ProvidedSurfaceTag));
                 }
                 else
                 {
-                    tagCompatible = activeSlotDesc == null || HubDescriptorHelpers.AnyTagMatches(activeSlotDesc.AllowedTags, spec.Tags);
+                    maskCompatible = (spec.PlacementMask & HubPlacementMask.Slot) != 0;
+                    tagCompatible = maskCompatible &&
+                                    (activeSlotDesc == null || (activeSlotDesc.IsPlayerEditable && HubDescriptorHelpers.AnyTagMatches(activeSlotDesc.AllowedTags, spec.Tags)));
                 }
 
-                if (_filterIncompatibleItems && ((_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null) || (_targetKind == HubEditorTargetKind.Slot && activeSlotDesc != null)) && !tagCompatible)
+                bool hasActiveFilterTarget =
+                    (_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null) ||
+                    (_targetKind == HubEditorTargetKind.Track && activeTrackDesc != null) ||
+                    (_targetKind == HubEditorTargetKind.AttachedSurface && activeSurfaceParentSpec != null) ||
+                    (_targetKind == HubEditorTargetKind.Slot && activeSlotDesc != null);
+
+                if (_filterIncompatibleItems && hasActiveFilterTarget && !tagCompatible)
                     continue;
 
                 bool equipped = selectedPlacement != null &&
                                 string.Equals(selectedPlacement.DecorationId, spec.DecorationId, StringComparison.OrdinalIgnoreCase);
-                bool hasStockForPlace = stock.IsUnlocked && (stock.IsInfinite || remaining > 0 || equipped);
-                bool isSeasonal = string.Equals(spec.Category, "节日限定", StringComparison.OrdinalIgnoreCase) ||
-                                  HubDescriptorHelpers.ContainsTag(spec.Tags, "festival") ||
+
+                bool canPlaceNow = !readOnly && tagCompatible &&
+                                   (equipped || ValidateCatalogCandidateForCurrentTarget(spec, doc, roomLayout, activeSlotDesc, activeZoneDesc, activeTrackDesc, selectedPlacement).IsValid);
+
+                bool isSeasonal = HubDescriptorHelpers.ContainsTag(spec.Tags, "festival") ||
                                   HubDescriptorHelpers.ContainsTag(spec.Tags, "seasonal");
 
                 allCandidates.Add(new HubEditorCatalogItemView(
@@ -1652,7 +2575,7 @@ namespace ZeroEngine.HubDecoration
                     stock.OwnedCount,
                     remaining,
                     tagCompatible,
-                    !readOnly && hasStockForPlace && tagCompatible,
+                    canPlaceNow,
                     equipped,
                     spec.ComplexityCost,
                     isSeasonal));
@@ -1694,18 +2617,23 @@ namespace ZeroEngine.HubDecoration
                                        _catalog.TryGet(selectedPlacement.DecorationId, out var occSpec) &&
                                        occSpec.SupportedVariants.Count > 1;
 
-            bool allowFlipTarget = _targetKind == HubEditorTargetKind.Zone
-                ? (activeZoneDesc != null && activeZoneDesc.AllowFlipX)
-                : (activeSlotDesc == null || activeSlotDesc.AllowFlipX);
+            bool allowFlipTarget = _targetKind switch
+            {
+                HubEditorTargetKind.Zone => activeZoneDesc != null && activeZoneDesc.AllowFlipX,
+                HubEditorTargetKind.Track => activeTrackDesc != null && activeTrackDesc.AllowFlipX,
+                HubEditorTargetKind.AttachedSurface => true,
+                _ => activeSlotDesc == null || activeSlotDesc.AllowFlipX
+            };
             bool allowFlipSpec = selectedPlacement == null ||
                                  !_catalog.TryGet(selectedPlacement.DecorationId, out var flipSpec) ||
                                  flipSpec.AllowFlipX;
 
-            HubRotationMode activeRotMode = _targetKind == HubEditorTargetKind.Zone
-                ? (activeZoneDesc != null ? activeZoneDesc.RotationMode : HubRotationMode.Locked)
-                : (activeSlotDesc != null ? activeSlotDesc.RotationMode : HubRotationMode.Locked);
+            HubRotationMode activeRotMode = ResolveActiveRotationMode();
 
             bool isZoneActive = _targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null;
+            bool isTrackActive = _targetKind == HubEditorTargetKind.Track && activeTrackDesc != null;
+            bool isSurfaceActive = _targetKind == HubEditorTargetKind.AttachedSurface && hasSelectedSurfaceParent;
+
             string secNeg = "前 Z-";
             string secPos = "后 Z+";
             string coordReadout = string.Empty;
@@ -1718,6 +2646,21 @@ namespace ZeroEngine.HubDecoration
                 }
                 coordReadout = FormatCoordinates(activeZoneDesc.Orientation, _gridCursorPosition);
             }
+            else if (isTrackActive)
+            {
+                coordReadout = $"D {_trackCursorDistance:0.0}m / {activeTrackDesc.Length:0.0}m";
+            }
+            else if (isSurfaceActive)
+            {
+                coordReadout = $"台面 X {_gridCursorPosition.X:0.00} · Z {_gridCursorPosition.Z:0.00}";
+            }
+
+            bool canStackOnSelected = !readOnly && selectedPlacement != null &&
+                                      _catalog.TryGet(selectedPlacement.DecorationId, out var selStackSpec) &&
+                                      selStackSpec.ProvidesSurface &&
+                                      !(selectedPlacement.Kind == HubPlacementKind.Zone &&
+                                        _room.TryGetZone(selectedPlacement.TargetId, out var selStackZone) &&
+                                        !selStackZone.AllowStacking);
 
             string hostName = _hostDisplayNameReader != null ? _hostDisplayNameReader() : string.Empty;
 
@@ -1768,16 +2711,90 @@ namespace ZeroEngine.HubDecoration
                 movePreviewFootprint: _movePreviewFootprint,
                 movePreviewValid: _movePreviewValid,
                 gridVisible: !readOnly && _gridVisible && hasZone,
-                canNudgePrimary: !readOnly && isZoneActive && selectedPlacement != null,
-                canNudgeSecondary: !readOnly && isZoneActive && selectedPlacement != null,
-                canNudgeVertical: !readOnly && isZoneActive && selectedPlacement != null && activeZoneDesc.Orientation == HubZoneOrientation.Volume3D,
-                canRotate: !readOnly && activeRotMode != HubRotationMode.Locked && (selectedPlacement != null || isZoneActive),
+                canNudgePrimary: !readOnly && ((isZoneActive && selectedPlacement != null) || isTrackActive || isSurfaceActive),
+                canNudgeSecondary: !readOnly && ((isZoneActive && selectedPlacement != null) || isSurfaceActive),
+                canNudgeVertical: !readOnly && isZoneActive && activeZoneDesc.Orientation == HubZoneOrientation.Volume3D,
+                canRotate: !readOnly && activeRotMode != HubRotationMode.Locked && (selectedPlacement != null || isZoneActive || isTrackActive || isSurfaceActive),
                 secondaryAxisNegLabel: secNeg,
                 secondaryAxisPosLabel: secPos,
-                coordinateReadout: coordReadout);
+                coordinateReadout: coordReadout,
+                hasSelectedTrack: hasTrack,
+                selectedTrack: trackSummary,
+                allTracks: allTracks,
+                trackCursorDistance: _trackCursorDistance,
+                hasSelectedSurfaceParent: hasSelectedSurfaceParent,
+                selectedSurfaceParent: activeSurfaceParentSummary,
+                availableSurfaceParents: surfaceParents,
+                canStackOnSelectedPlacement: canStackOnSelected,
+                hasEditablePersonalSlots: HasAnyPersonalSlotDescriptor());
 
             if (notify)
                 OnStateChanged?.Invoke(_state);
+        }
+
+        private PlacementValidationResult ValidateCatalogCandidateForCurrentTarget(
+            DecorationSpec spec,
+            HubLayoutDocument doc,
+            HubRoomLayout roomLayout,
+            HubSlotDescriptor activeSlot,
+            HubZoneDescriptor activeZone,
+            HubTrackDescriptor activeTrack,
+            DecorationPlacement selectedPlacement)
+        {
+            if (spec == null)
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownDecoration);
+
+            if (_targetKind == HubEditorTargetKind.Slot && activeSlot != null)
+            {
+                var cand = new DecorationPlacement("__card_preview__", HubPlacementKind.Slot, activeSlot.SlotId, spec.DecorationId, HubLocalPose.Identity, spec.DefaultVariantId);
+                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignorePlacementId: null, allowReplaceOccupiedSlot: true);
+            }
+
+            if (_targetKind == HubEditorTargetKind.Zone && activeZone != null)
+            {
+                HashSet<string> ignoreIds = null;
+                if (selectedPlacement != null && selectedPlacement.Kind == HubPlacementKind.Zone &&
+                    string.Equals(selectedPlacement.TargetId, activeZone.ZoneId, StringComparison.OrdinalIgnoreCase))
+                {
+                    ignoreIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    HubPlacementValidator.CollectSubtreeIds(roomLayout, selectedPlacement.PlacementId, ignoreIds);
+                }
+                HubLocalPose pose = BuildZoneCandidatePose(activeZone, spec.DecorationId, selectedPlacement);
+                var cand = new DecorationPlacement("__card_preview__", HubPlacementKind.Zone, activeZone.ZoneId, spec.DecorationId, pose, spec.DefaultVariantId);
+                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+            }
+
+            if (_targetKind == HubEditorTargetKind.Track && activeTrack != null)
+            {
+                HashSet<string> ignoreIds = null;
+                HubLocalPose pose = new HubLocalPose(activeTrack.EvaluatePosition(_trackCursorDistance), _gridCursorEuler, HubVec3.One);
+                if (selectedPlacement != null && selectedPlacement.Kind == HubPlacementKind.Track &&
+                    string.Equals(selectedPlacement.TargetId, activeTrack.TrackId, StringComparison.OrdinalIgnoreCase))
+                {
+                    ignoreIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    HubPlacementValidator.CollectSubtreeIds(roomLayout, selectedPlacement.PlacementId, ignoreIds);
+                    pose = new HubLocalPose(selectedPlacement.LocalPose.Position, selectedPlacement.LocalPose.EulerAngles, HubVec3.One, selectedPlacement.LocalPose.FlipX && spec.AllowFlipX);
+                }
+                var cand = new DecorationPlacement("__card_preview__", HubPlacementKind.Track, activeTrack.TrackId, spec.DecorationId, pose, spec.DefaultVariantId);
+                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+            }
+
+            if (_targetKind == HubEditorTargetKind.AttachedSurface && !string.IsNullOrEmpty(_selectedSurfaceParentId))
+            {
+                HashSet<string> ignoreIds = null;
+                HubLocalPose pose = new HubLocalPose(new HubVec3(_gridCursorPosition.X, 0f, _gridCursorPosition.Z), _gridCursorEuler, HubVec3.One);
+                if (selectedPlacement != null && selectedPlacement.Kind == HubPlacementKind.AttachedSurface &&
+                    string.Equals(selectedPlacement.ParentPlacementId, _selectedSurfaceParentId, StringComparison.OrdinalIgnoreCase))
+                {
+                    ignoreIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    HubPlacementValidator.CollectSubtreeIds(roomLayout, selectedPlacement.PlacementId, ignoreIds);
+                    pose = new HubLocalPose(selectedPlacement.LocalPose.Position, selectedPlacement.LocalPose.EulerAngles, HubVec3.One, selectedPlacement.LocalPose.FlipX && spec.AllowFlipX);
+                }
+                var cand = new DecorationPlacement("__card_preview__", HubPlacementKind.AttachedSurface, string.Empty, spec.DecorationId, pose, spec.DefaultVariantId, _selectedSurfaceParentId);
+                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+            }
+
+            return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
         }
 
         private void EvaluateGridCursorValidation(
@@ -1791,17 +2808,25 @@ namespace ZeroEngine.HubDecoration
             if (!string.IsNullOrEmpty(_hoveredDecorationId) && _catalog.TryGet(_hoveredDecorationId, out DecorationSpec hovSpec))
             {
                 footprint = hovSpec.FootprintSize;
-                string ignoreId = selectedPlacement != null &&
-                                  string.Equals(selectedPlacement.TargetId, zone.ZoneId, StringComparison.OrdinalIgnoreCase)
-                    ? selectedPlacement.PlacementId
-                    : null;
+                HashSet<string> ignoreIds = null;
+                if (selectedPlacement != null &&
+                    selectedPlacement.Kind == HubPlacementKind.Zone &&
+                    string.Equals(selectedPlacement.TargetId, zone.ZoneId, StringComparison.OrdinalIgnoreCase))
+                {
+                    ignoreIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    HubPlacementValidator.CollectSubtreeIds(roomLayout, selectedPlacement.PlacementId, ignoreIds);
+                }
+
+                // Uses the EXACT same candidate pose (including FlipX & DefaultVariant) as PlaceInActiveZone!
+                HubLocalPose candPose = BuildZoneCandidatePose(zone, hovSpec.DecorationId, selectedPlacement);
                 var cand = new DecorationPlacement(
                     "__cursor_preview__",
                     HubPlacementKind.Zone,
                     zone.ZoneId,
                     hovSpec.DecorationId,
-                    new HubLocalPose(_gridCursorPosition, _gridCursorEuler, HubVec3.One));
-                validation = HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignorePlacementId: ignoreId);
+                    candPose,
+                    hovSpec.DefaultVariantId);
+                validation = HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
                 return;
             }
 
@@ -2070,6 +3095,11 @@ namespace ZeroEngine.HubDecoration
             PlacementFailureReason.ComplexityBudgetExceeded => "超出房间负荷上限",
             PlacementFailureReason.MaxRoomPlacementsExceeded => "超出房间数量上限",
             PlacementFailureReason.VariantNotSupported => "暂无其他配色",
+            PlacementFailureReason.StoreWriteRejected => "存档写入被拒绝",
+            PlacementFailureReason.RevisionConflict => "布局已更新，请重新打开编辑",
+            PlacementFailureReason.DocumentLimitExceeded => "布局或方案数量超出存档上限",
+            PlacementFailureReason.DuplicatePlacementId => "摆件标识重复",
+            PlacementFailureReason.InvalidTargetCombination => "目标与父子层级冲突",
             _ => reason.ToString()
         };
     }

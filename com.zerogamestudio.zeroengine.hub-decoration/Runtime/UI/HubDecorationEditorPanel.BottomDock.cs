@@ -10,22 +10,27 @@ namespace ZeroEngine.HubDecoration.UI
 {
     public sealed partial class HubDecorationEditorPanel
     {
-        private sealed class WorldGridPointerCatcher : MonoBehaviour, IPointerDownHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
+        private sealed class WorldGridPointerCatcher : MonoBehaviour, IPointerDownHandler, IBeginDragHandler, IDragHandler, IEndDragHandler, IPointerUpHandler
         {
             public Action<PointerEventData> OnDown;
+            public Action<PointerEventData> OnDragBegin;
             public Action<PointerEventData> OnDragMove;
-            public Action OnDragDone;
+            public Action<PointerEventData> OnDragDone;
+            public Action<PointerEventData> OnUp;
 
             public void OnPointerDown(PointerEventData eventData) => OnDown?.Invoke(eventData);
-            public void OnBeginDrag(PointerEventData eventData) => OnDragMove?.Invoke(eventData);
+            public void OnBeginDrag(PointerEventData eventData) => OnDragBegin?.Invoke(eventData);
             public void OnDrag(PointerEventData eventData) => OnDragMove?.Invoke(eventData);
-            public void OnEndDrag(PointerEventData eventData) => OnDragDone?.Invoke();
+            public void OnEndDrag(PointerEventData eventData) => OnDragDone?.Invoke(eventData);
+            public void OnPointerUp(PointerEventData eventData) => OnUp?.Invoke(eventData);
 
             public void ClearCallbacks()
             {
                 OnDown = null;
+                OnDragBegin = null;
                 OnDragMove = null;
                 OnDragDone = null;
+                OnUp = null;
             }
         }
 
@@ -133,7 +138,17 @@ namespace ZeroEngine.HubDecoration.UI
         private TopPillButton _ctxRotatePill;
         private TopPillButton _ctxFlipPill;
         private TopPillButton _ctxVariantPill;
+        private TopPillButton _ctxStackPill;
         private TopPillButton _ctxRemovePill;
+
+        // Active pointer drag transaction state (enforces pointer ownership, grab offset & single Undo)
+        private bool _isDraggingPlacement;
+        private int _dragPointerId = int.MinValue;
+        private string _dragPlacementId = string.Empty;
+        private string _dragZoneId = string.Empty;
+        private Vector3 _dragGrabOffsetLocal;
+        private float _dragPlaneElevationY;
+        private bool _dragMoved;
 
         // Visitor minimal banner (RemoteReadOnly)
         private TMP_Text _visitorTitleLabel;
@@ -192,7 +207,10 @@ namespace ZeroEngine.HubDecoration.UI
             catcherImg.raycastTarget = true;
             _worldGridCatcher = catcherGo.GetComponent<WorldGridPointerCatcher>();
             _worldGridCatcher.OnDown = HandleWorldGridPointerDown;
+            _worldGridCatcher.OnDragBegin = HandleWorldGridPointerDrag;
             _worldGridCatcher.OnDragMove = HandleWorldGridPointerDrag;
+            _worldGridCatcher.OnDragDone = HandleWorldGridPointerEndDrag;
+            _worldGridCatcher.OnUp = HandleWorldGridPointerUp;
 
             // 0. Subtle bottom-only floor vignette (leaves top 76% of the room bright and 100% unobstructed!)
             var vigGo = new GameObject("BottomVignette", typeof(RectTransform), typeof(RawImage));
@@ -556,11 +574,17 @@ namespace ZeroEngine.HubDecoration.UI
             _ctxRotatePill = CreateTopPillButton("CtxRotate", (RectTransform)btnRow.transform, "旋转", 66f, () => _viewModel?.RotateSelectedStep());
             _ctxFlipPill = CreateTopPillButton("CtxFlip", (RectTransform)btnRow.transform, "翻转", 66f, () => _viewModel?.FlipSelected());
             _ctxVariantPill = CreateTopPillButton("CtxVariant", (RectTransform)btnRow.transform, "配色", 110f, () => _viewModel?.CycleVariantSelected());
+            _ctxStackPill = CreateTopPillButton("CtxStack", (RectTransform)btnRow.transform, "台面叠放", 84f, () =>
+            {
+                if (_viewModel?.State?.SelectedPlacement != null)
+                    _viewModel.SelectSurfaceParentById(_viewModel.State.SelectedPlacement.PlacementId);
+            });
             _ctxRemovePill = CreateTopPillButton("CtxRemove", (RectTransform)btnRow.transform, "收起", 66f, () => _viewModel?.RemoveSelected());
 
             _staticTopPills.Add(_ctxRotatePill);
             _staticTopPills.Add(_ctxFlipPill);
             _staticTopPills.Add(_ctxVariantPill);
+            _staticTopPills.Add(_ctxStackPill);
             _staticTopPills.Add(_ctxRemovePill);
 
             barGo.SetActive(false);
@@ -704,6 +728,15 @@ namespace ZeroEngine.HubDecoration.UI
                     ? zoneLabel
                     : $"{zoneLabel} · {state.CoordinateReadout}";
             }
+            else if (state.TargetKind == HubEditorTargetKind.Track && state.HasSelectedTrack)
+            {
+                string trLabel = string.IsNullOrEmpty(state.SelectedTrack.DisplayName) ? state.SelectedTrack.TrackId : state.SelectedTrack.DisplayName;
+                _dockSlotCaption.text = $"{trLabel} · {state.CoordinateReadout}";
+            }
+            else if (state.TargetKind == HubEditorTargetKind.AttachedSurface && state.HasSelectedSurfaceParent)
+            {
+                _dockSlotCaption.text = $"台面叠放：{state.SelectedSurfaceParent.DisplayName} · {state.CoordinateReadout}";
+            }
             else if (state.HasSelectedSlot)
             {
                 string slotLabel = string.IsNullOrEmpty(state.SelectedSlot.DisplayName) ? state.SelectedSlot.SlotId : state.SelectedSlot.DisplayName;
@@ -743,21 +776,68 @@ namespace ZeroEngine.HubDecoration.UI
                 DestroyUnityObject(_zonePillRow.GetChild(i).gameObject);
 
             bool hasZones = state.AllZones != null && state.AllZones.Count > 0;
-            _zonePillRow.gameObject.SetActive(hasZones);
-            if (!hasZones) return;
+            bool hasTracks = state.AllTracks != null && state.AllTracks.Count > 0;
+            bool showSlotReturnPill = state.HasEditablePersonalSlots && (hasZones || hasTracks);
+            bool anyTargetPill = hasZones || hasTracks || showSlotReturnPill;
+            _zonePillRow.gameObject.SetActive(anyTargetPill);
+            if (!anyTargetPill) return;
 
-            for (int i = 0; i < state.AllZones.Count; i++)
+            if (hasZones)
             {
-                var z = state.AllZones[i];
-                string zoneId = z.ZoneId;
-                string shortLabel = FormatZonePillLabel(z);
-                float w = Mathf.Max(84f, shortLabel.Length * 13f + 22f);
-                var pill = CreateTopPillButton($"Zone_{i}", _zonePillRow, shortLabel, w, () => _viewModel?.SelectZoneById(zoneId));
-                pill.IsActive = state.TargetKind == HubEditorTargetKind.Zone &&
-                                state.HasSelectedZone &&
-                                string.Equals(state.SelectedZone.ZoneId, zoneId, StringComparison.OrdinalIgnoreCase);
-                SetPillInteractable(pill, !state.IsReadOnly);
-                _zonePills.Add(pill);
+                for (int i = 0; i < state.AllZones.Count; i++)
+                {
+                    var z = state.AllZones[i];
+                    string zoneId = z.ZoneId;
+                    string shortLabel = FormatZonePillLabel(z);
+                    float w = Mathf.Max(84f, shortLabel.Length * 13f + 22f);
+                    var pill = CreateTopPillButton($"Zone_{i}", _zonePillRow, shortLabel, w, () => _viewModel?.SelectZoneById(zoneId));
+                    pill.IsActive = state.TargetKind == HubEditorTargetKind.Zone &&
+                                    state.HasSelectedZone &&
+                                    string.Equals(state.SelectedZone.ZoneId, zoneId, StringComparison.OrdinalIgnoreCase);
+                    SetPillInteractable(pill, !state.IsReadOnly);
+                    _zonePills.Add(pill);
+                }
+            }
+
+            if (hasTracks)
+            {
+                for (int i = 0; i < state.AllTracks.Count; i++)
+                {
+                    var tr = state.AllTracks[i];
+                    string trackId = tr.TrackId;
+                    string lbl = string.IsNullOrEmpty(tr.DisplayName) ? "导轨" : (tr.DisplayName.Length <= 6 ? tr.DisplayName : tr.DisplayName.Substring(0, 6));
+                    float w = Mathf.Max(68f, lbl.Length * 13f + 22f);
+                    var pill = CreateTopPillButton($"Track_{i}", _zonePillRow, lbl, w, () => _viewModel?.SelectTrackById(trackId));
+                    pill.IsActive = state.TargetKind == HubEditorTargetKind.Track &&
+                                    state.HasSelectedTrack &&
+                                    string.Equals(state.SelectedTrack.TrackId, trackId, StringComparison.OrdinalIgnoreCase);
+                    SetPillInteractable(pill, !state.IsReadOnly);
+                    _zonePills.Add(pill);
+                }
+            }
+
+            if (showSlotReturnPill)
+            {
+                var slotPill = CreateTopPillButton("SlotMode", _zonePillRow, "展位", 58f, () =>
+                {
+                    if (_viewModel == null) return;
+                    if (_viewModel.State.HasSelectedSlot && !_viewModel.State.SelectedSlot.IsDedicatedFestivalSlot)
+                        _viewModel.SelectSlotByIndex(_viewModel.SelectedSlotIndex);
+                    else
+                    {
+                        for (int s = 0; s < _viewModel.State.AllSlots.Count; s++)
+                        {
+                            if (!_viewModel.State.AllSlots[s].IsDedicatedFestivalSlot)
+                            {
+                                _viewModel.SelectSlotByIndex(s);
+                                break;
+                            }
+                        }
+                    }
+                });
+                slotPill.IsActive = state.TargetKind == HubEditorTargetKind.Slot;
+                SetPillInteractable(slotPill, !state.IsReadOnly);
+                _zonePills.Add(slotPill);
             }
         }
 
@@ -805,35 +885,122 @@ namespace ZeroEngine.HubDecoration.UI
 
         private void RebuildCatalogCards(HubEditorViewState state)
         {
-            for (int i = 0; i < _catalogCards.Count; i++) _catalogCards[i]?.Relay?.ClearCallbacks();
-            _catalogCards.Clear();
-            for (int i = _cardContentRoot.childCount - 1; i >= 0; i--)
-                DestroyUnityObject(_cardContentRoot.GetChild(i).gameObject);
-
             bool isDedicatedFest = state.TargetKind == HubEditorTargetKind.Slot &&
                                    state.HasSelectedSlot && state.SelectedSlot.IsDedicatedFestivalSlot;
-            if (isDedicatedFest)
+            if (isDedicatedFest || state.VisibleItems.Count == 0)
             {
-                _dockEmptyStateRoot.SetActive(true);
-                _dockEmptyStateLabel.text = "当前为节日专属景位 · 可点击顶部「节日装扮」开关切换，或点击网格布置个人装饰";
-                return;
-            }
+                for (int i = 0; i < _catalogCards.Count; i++) _catalogCards[i]?.Relay?.ClearCallbacks();
+                _catalogCards.Clear();
+                for (int i = _cardContentRoot.childCount - 1; i >= 0; i--)
+                    DestroyUnityObject(_cardContentRoot.GetChild(i).gameObject);
 
-            if (state.VisibleItems.Count == 0)
-            {
                 _dockEmptyStateRoot.SetActive(true);
-                _dockEmptyStateLabel.text = "当前分类暂无适用于此区域的装饰 · 请切换分类或切换平面/墙面网格";
+                _dockEmptyStateLabel.text = isDedicatedFest
+                    ? "当前为节日专属景位 · 可点击顶部「节日装扮」开关切换，或点击网格布置个人装饰"
+                    : "当前分类暂无适用于此区域的装饰 · 请切换分类或切换平面/墙面网格";
                 return;
             }
 
             _dockEmptyStateRoot.SetActive(false);
 
+            // Fast in-place reuse when card membership & order are unchanged (preserves Button/EventSystem
+            // pointerPress across frames during Hover, stock changes, and selection updates!).
+            bool sameSequence = _catalogCards.Count == state.VisibleItems.Count;
+            if (sameSequence)
+            {
+                for (int i = 0; i < state.VisibleItems.Count; i++)
+                {
+                    if (_catalogCards[i] == null || _catalogCards[i].Root == null ||
+                        !string.Equals(_catalogCards[i].DecorationId, state.VisibleItems[i].DecorationId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sameSequence = false;
+                        break;
+                    }
+                }
+            }
+
+            if (sameSequence)
+            {
+                for (int i = 0; i < state.VisibleItems.Count; i++)
+                    UpdateCatalogCardWidget(_catalogCards[i], state.VisibleItems[i]);
+                return;
+            }
+
+            // Structural diff: reuse surviving cards by DecorationId and destroy only removed cards.
+            var reusable = new Dictionary<string, CatalogCardWidget>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _catalogCards.Count; i++)
+            {
+                var c = _catalogCards[i];
+                if (c != null && c.Root != null && !string.IsNullOrEmpty(c.DecorationId))
+                    reusable[c.DecorationId] = c;
+            }
+
+            var nextCards = new List<CatalogCardWidget>(state.VisibleItems.Count);
             for (int i = 0; i < state.VisibleItems.Count; i++)
             {
                 var item = state.VisibleItems[i];
-                var card = CreateCatalogCardWidget(item, i);
-                _catalogCards.Add(card);
+                if (reusable.TryGetValue(item.DecorationId, out var existing))
+                {
+                    reusable.Remove(item.DecorationId);
+                    existing.Root.SetSiblingIndex(i);
+                    UpdateCatalogCardWidget(existing, item);
+                    nextCards.Add(existing);
+                }
+                else
+                {
+                    var created = CreateCatalogCardWidget(item, i);
+                    created.Root.SetSiblingIndex(i);
+                    nextCards.Add(created);
+                }
             }
+
+            foreach (var stale in reusable.Values)
+            {
+                stale.Relay?.ClearCallbacks();
+                if (stale.Root != null)
+                    DestroyUnityObject(stale.Root.gameObject);
+            }
+
+            _catalogCards.Clear();
+            _catalogCards.AddRange(nextCards);
+        }
+
+        private void UpdateCatalogCardWidget(CatalogCardWidget card, HubEditorCatalogItemView item)
+        {
+            if (card == null) return;
+            card.IsEquipped = item.IsEquippedInSelectedSlot;
+            card.IsInteractable = item.CanPlace;
+            if (card.Button != null)
+                card.Button.interactable = item.CanPlace;
+
+            string badgeText = item.IsEquippedInSelectedSlot
+                ? "已选"
+                : (!item.IsUnlocked
+                    ? "未解锁"
+                    : (item.IsInfiniteStock ? "∞" : $"×{item.RemainingCount}"));
+
+            if (card.BadgeLabel != null)
+            {
+                card.BadgeLabel.text = badgeText;
+                card.BadgeLabel.color = item.IsEquippedInSelectedSlot
+                    ? _theme.inkFocused
+                    : (item.IsUnlocked ? _theme.inkIdle : _theme.inkSecondary);
+            }
+            if (card.BadgeBg != null)
+            {
+                card.BadgeBg.color = item.IsEquippedInSelectedSlot
+                    ? _theme.accent
+                    : new Color(0.04f, 0.05f, 0.08f, 0.84f);
+            }
+            if (card.ThumbnailImage != null)
+                card.ThumbnailImage.color = item.IsUnlocked ? Color.white : new Color(0.55f, 0.58f, 0.65f, 0.45f);
+            if (card.TitleLabel != null)
+            {
+                card.TitleLabel.text = item.DisplayName;
+                card.TitleLabel.color = item.CanPlace || item.IsEquippedInSelectedSlot ? _theme.inkFocused : _theme.inkSecondary;
+                card.TitleLabel.fontStyle = item.IsEquippedInSelectedSlot ? FontStyles.Bold : FontStyles.Normal;
+            }
+            ApplyCardVisual(card);
         }
 
         private CatalogCardWidget CreateCatalogCardWidget(HubEditorCatalogItemView item, int index)
@@ -1221,33 +1388,44 @@ namespace ZeroEngine.HubDecoration.UI
             if (_worldContextBarRoot == null) return;
 
             DecorationPlacement sel = state.SelectedPlacement;
-            bool show = !state.IsReadOnly && !state.IsOverviewCameraMode && sel != null;
+            bool showEmptyCursorElevation = !state.IsReadOnly && !state.IsOverviewCameraMode && sel == null && state.CanNudgeVertical;
+            bool show = (!state.IsReadOnly && !state.IsOverviewCameraMode && sel != null) || showEmptyCursorElevation;
             _worldContextBarRoot.gameObject.SetActive(show);
             if (!show) return;
 
-            string itemName = ResolveDisplayName(state, sel.DecorationId);
-            string coordSuffix = state.TargetKind == HubEditorTargetKind.Zone && !string.IsNullOrEmpty(state.CoordinateReadout)
-                ? $"  ·  {state.CoordinateReadout}"
-                : string.Empty;
-            string flipSuffix = sel.LocalPose.FlipX ? " · 翻转" : string.Empty;
-            _ctxTitleLabel.text = $"{itemName}{coordSuffix}{flipSuffix}";
+            if (sel != null)
+            {
+                string itemName = ResolveDisplayName(state, sel.DecorationId);
+                string coordSuffix = !string.IsNullOrEmpty(state.CoordinateReadout)
+                    ? $"  ·  {state.CoordinateReadout}"
+                    : string.Empty;
+                string flipSuffix = sel.LocalPose.FlipX ? " · 翻转" : string.Empty;
+                _ctxTitleLabel.text = $"{itemName}{coordSuffix}{flipSuffix}";
+            }
+            else
+            {
+                _ctxTitleLabel.text = $"高度层游标  ·  {state.CoordinateReadout}";
+            }
 
             bool suspended = false;
             string blockingFest = string.Empty;
-            if (state.TargetKind == HubEditorTargetKind.Slot && state.HasSelectedSlot)
+            if (sel != null)
             {
-                suspended = state.SelectedSlot.IsSuspendedByFestival;
-                blockingFest = state.SelectedSlot.BlockingFestivalId;
-            }
-            else if (state.ZonePlacements != null)
-            {
-                for (int i = 0; i < state.ZonePlacements.Count; i++)
+                if (state.TargetKind == HubEditorTargetKind.Slot && state.HasSelectedSlot)
                 {
-                    if (state.ZonePlacements[i].IsSelected)
+                    suspended = state.SelectedSlot.IsSuspendedByFestival;
+                    blockingFest = state.SelectedSlot.BlockingFestivalId;
+                }
+                else if (state.ZonePlacements != null)
+                {
+                    for (int i = 0; i < state.ZonePlacements.Count; i++)
                     {
-                        suspended = state.ZonePlacements[i].IsSuspendedByFestival;
-                        blockingFest = state.ZonePlacements[i].BlockingFestivalId;
-                        break;
+                        if (state.ZonePlacements[i].IsSelected)
+                        {
+                            suspended = state.ZonePlacements[i].IsSuspendedByFestival;
+                            blockingFest = state.ZonePlacements[i].BlockingFestivalId;
+                            break;
+                        }
                     }
                 }
             }
@@ -1259,7 +1437,7 @@ namespace ZeroEngine.HubDecoration.UI
                 _ctxSuspendNoteLabel.text = $"{(string.IsNullOrEmpty(fest) ? "节日" : fest)}景物暂代此位 · 个人件完好保留";
             }
 
-            bool showNudge = state.CanNudgePrimary || state.CanNudgeSecondary;
+            bool showNudge = state.CanNudgePrimary || state.CanNudgeSecondary || state.CanNudgeVertical;
             if (_ctxNudgeRowRoot != null)
             {
                 _ctxNudgeRowRoot.SetActive(showNudge);
@@ -1267,6 +1445,10 @@ namespace ZeroEngine.HubDecoration.UI
                 {
                     _ctxMoveSecNegPill.Label.text = state.SecondaryAxisNegLabel;
                     _ctxMoveSecPosPill.Label.text = state.SecondaryAxisPosLabel;
+                    _ctxMoveLeftPill.Button.gameObject.SetActive(state.CanNudgePrimary);
+                    _ctxMoveRightPill.Button.gameObject.SetActive(state.CanNudgePrimary);
+                    _ctxMoveSecNegPill.Button.gameObject.SetActive(state.CanNudgeSecondary);
+                    _ctxMoveSecPosPill.Button.gameObject.SetActive(state.CanNudgeSecondary);
                     _ctxMoveVertDownPill.Button.gameObject.SetActive(state.CanNudgeVertical);
                     _ctxMoveVertUpPill.Button.gameObject.SetActive(state.CanNudgeVertical);
                     SetPillInteractable(_ctxMoveLeftPill, state.CanNudgePrimary);
@@ -1284,25 +1466,73 @@ namespace ZeroEngine.HubDecoration.UI
                 SetPillInteractable(_ctxRotatePill, state.CanRotate);
             }
 
-            string variantLabel = string.IsNullOrEmpty(sel.VariantId)
-                ? "配色"
-                : $"配色 · {HubDecorationEditorViewModel.TranslateVariantLabel(sel.VariantId)}";
-            _ctxVariantPill.Label.text = variantLabel;
+            if (_ctxStackPill?.Button != null)
+            {
+                _ctxStackPill.Button.gameObject.SetActive(state.CanStackOnSelectedPlacement);
+                SetPillInteractable(_ctxStackPill, state.CanStackOnSelectedPlacement);
+            }
+
+            bool hasSelectedItem = sel != null;
+            _ctxFlipPill.Button.gameObject.SetActive(hasSelectedItem);
+            _ctxVariantPill.Button.gameObject.SetActive(hasSelectedItem);
+            _ctxRemovePill.Button.gameObject.SetActive(hasSelectedItem);
+
+            if (hasSelectedItem)
+            {
+                string variantLabel = string.IsNullOrEmpty(sel.VariantId)
+                    ? "配色"
+                    : $"配色 · {HubDecorationEditorViewModel.TranslateVariantLabel(sel.VariantId)}";
+                _ctxVariantPill.Label.text = variantLabel;
+            }
 
             SetPillInteractable(_ctxFlipPill, state.CanFlip);
             SetPillInteractable(_ctxVariantPill, state.CanCycleVariant);
             SetPillInteractable(_ctxRemovePill, state.CanRemove);
         }
 
+        private void CancelActivePointerDrag()
+        {
+            if (!_isDraggingPlacement)
+                return;
+            _isDraggingPlacement = false;
+            _dragPointerId = int.MinValue;
+            _dragPlacementId = string.Empty;
+            _dragZoneId = string.Empty;
+            _dragMoved = false;
+            _viewModel?.CancelMovePreview();
+        }
+
         private void HandleWorldGridPointerDown(PointerEventData eventData)
         {
+            CancelActivePointerDrag();
             if (_viewModel == null || _viewModel.State == null || _viewModel.State.IsReadOnly)
                 return;
-            if (!TryRaycastActiveZone(eventData.position, out HubZoneDescriptor zone, out Vector3 roomLocal))
+            if (eventData != null && eventData.button != PointerEventData.InputButton.Left)
+                return;
+
+            var state = _viewModel.State;
+            if (!state.HasSelectedZone || !_viewModel.Room.TryGetZone(state.SelectedZone.ZoneId, out HubZoneDescriptor activeZone) || activeZone == null)
+                return;
+
+            // For Volume3D zones, perform true collider-free 3D ray-vs-AABB picking sorted by nearest distance
+            // so elevated props (e.g. Y=4) and vertically stacked props are picked reliably.
+            if (activeZone.Orientation == HubZoneOrientation.Volume3D &&
+                TryPickVolumePlacementByRay(eventData.position, activeZone, out HubEditorZonePlacementSummary pickedVol, out Vector3 hitLocal3D))
+            {
+                _viewModel.SelectPlacementById(pickedVol.PlacementId);
+                ArmPointerDrag(eventData.pointerId, pickedVol.PlacementId, activeZone.ZoneId, pickedVol.LocalPose.Position.ToUnity(), hitLocal3D);
+                return;
+            }
+
+            float sliceY = activeZone.Orientation == HubZoneOrientation.Volume3D
+                ? state.GridCursorPosition.Y
+                : activeZone.Bounds.Min.Y;
+
+            if (!TryRaycastActiveZone(eventData.position, sliceY, out HubZoneDescriptor zone, out Vector3 roomLocal))
                 return;
 
             // Check if user clicked on an already-placed item in this zone
-            var placements = _viewModel.State.ZonePlacements;
+            var placements = state.ZonePlacements;
             if (placements != null)
             {
                 for (int i = 0; i < placements.Count; i++)
@@ -1321,34 +1551,153 @@ namespace ZeroEngine.HubDecoration.UI
                     if (hit)
                     {
                         _viewModel.SelectPlacementById(zp.PlacementId);
+                        ArmPointerDrag(eventData.pointerId, zp.PlacementId, zone.ZoneId, zp.LocalPose.Position.ToUnity(), roomLocal);
                         return;
                     }
                 }
             }
 
-            // Otherwise move the active grid cursor directly to the clicked cell
+            // Otherwise move the active grid cursor directly to the clicked cell (do NOT arm placement drag!)
             _viewModel.SetGridCursor(zone.ZoneId, roomLocal.ToHub(), clearSelectedPlacement: true);
+        }
+
+        private void ArmPointerDrag(int pointerId, string placementId, string zoneId, Vector3 propLocalPos, Vector3 hitLocalPos)
+        {
+            _isDraggingPlacement = true;
+            _dragPointerId = pointerId;
+            _dragPlacementId = placementId;
+            _dragZoneId = zoneId;
+            _dragGrabOffsetLocal = propLocalPos - hitLocalPos;
+            _dragPlaneElevationY = propLocalPos.y;
+            _dragMoved = false;
         }
 
         private void HandleWorldGridPointerDrag(PointerEventData eventData)
         {
-            if (_viewModel == null || _viewModel.State == null || _viewModel.State.IsReadOnly)
+            if (!_isDraggingPlacement || eventData == null || eventData.pointerId != _dragPointerId)
                 return;
-            if (!TryRaycastActiveZone(eventData.position, out HubZoneDescriptor zone, out Vector3 roomLocal))
+            if (_viewModel == null || _viewModel.State == null || _viewModel.State.IsReadOnly)
+            {
+                CancelActivePointerDrag();
+                return;
+            }
+            if (_viewModel.State.SelectedPlacement == null ||
+                !string.Equals(_viewModel.State.SelectedPlacement.PlacementId, _dragPlacementId, StringComparison.OrdinalIgnoreCase))
+            {
+                CancelActivePointerDrag();
+                return;
+            }
+
+            if (!TryRaycastActiveZone(eventData.position, _dragPlaneElevationY, out HubZoneDescriptor zone, out Vector3 roomLocal))
                 return;
 
-            if (_viewModel.State.SelectedPlacement != null &&
-                _viewModel.State.SelectedPlacement.Kind == HubPlacementKind.Zone)
-            {
-                _viewModel.MoveSelectedToZonePosition(zone.ZoneId, roomLocal.ToHub());
-            }
-            else
-            {
-                _viewModel.SetGridCursor(zone.ZoneId, roomLocal.ToHub(), clearSelectedPlacement: true);
-            }
+            Vector3 targetPos = roomLocal + _dragGrabOffsetLocal;
+            if (zone.Orientation == HubZoneOrientation.Volume3D)
+                targetPos.y = _dragPlaneElevationY;
+
+            _dragMoved = true;
+            _viewModel.PreviewMoveSelectedToZonePosition(zone.ZoneId, targetPos.ToHub());
         }
 
-        private bool TryRaycastActiveZone(Vector2 screenPosition, out HubZoneDescriptor zone, out Vector3 roomLocal)
+        private void HandleWorldGridPointerEndDrag(PointerEventData eventData)
+        {
+            if (!_isDraggingPlacement || eventData == null || eventData.pointerId != _dragPointerId)
+                return;
+
+            bool shouldCommit = _dragMoved;
+            _isDraggingPlacement = false;
+            _dragPointerId = int.MinValue;
+            _dragPlacementId = string.Empty;
+            _dragZoneId = string.Empty;
+            _dragMoved = false;
+
+            if (shouldCommit)
+                _viewModel?.CommitMovePreview();
+            else
+                _viewModel?.CancelMovePreview();
+        }
+
+        private void HandleWorldGridPointerUp(PointerEventData eventData)
+        {
+            if (!_isDraggingPlacement || eventData == null || eventData.pointerId != _dragPointerId)
+                return;
+            if (!_dragMoved)
+                CancelActivePointerDrag();
+        }
+
+        private bool TryPickVolumePlacementByRay(
+            Vector2 screenPosition,
+            HubZoneDescriptor zone,
+            out HubEditorZonePlacementSummary picked,
+            out Vector3 hitLocal)
+        {
+            picked = default;
+            hitLocal = Vector3.zero;
+            if (_roomBinding == null || _roomBinding.RootTransform == null || _viewModel?.State?.ZonePlacements == null)
+                return false;
+
+            Camera worldCam = ResolveWorldCamera();
+            if (worldCam == null)
+                return false;
+
+            Ray worldRay = worldCam.ScreenPointToRay(screenPosition);
+            Transform root = _roomBinding.RootTransform;
+            Vector3 localOrigin = root.InverseTransformPoint(worldRay.origin);
+            Vector3 localDir = root.InverseTransformDirection(worldRay.direction).normalized;
+
+            float bestT = float.MaxValue;
+            bool found = false;
+            var list = _viewModel.State.ZonePlacements;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var zp = list[i];
+                if (!string.Equals(zp.ZoneId, zone.ZoneId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                HubBounds3 box = HubBounds3.ComputeFootprint(zp.LocalPose, zp.FootprintSize, HubZoneOrientation.Volume3D, 0.12f);
+                if (TryIntersectRayBox(localOrigin, localDir, box.Min.ToUnity(), box.Max.ToUnity(), out float t) && t < bestT)
+                {
+                    bestT = t;
+                    picked = zp;
+                    hitLocal = localOrigin + localDir * t;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        private static bool TryIntersectRayBox(Vector3 origin, Vector3 dir, Vector3 min, Vector3 max, out float tHit)
+        {
+            tHit = 0f;
+            float tMin = 0f;
+            float tMax = float.MaxValue;
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                float o = origin[axis];
+                float d = dir[axis];
+                if (Mathf.Abs(d) < 1e-6f)
+                {
+                    if (o < min[axis] || o > max[axis])
+                        return false;
+                }
+                else
+                {
+                    float inv = 1f / d;
+                    float t1 = (min[axis] - o) * inv;
+                    float t2 = (max[axis] - o) * inv;
+                    if (t1 > t2) (t1, t2) = (t2, t1);
+                    if (t1 > tMin) tMin = t1;
+                    if (t2 < tMax) tMax = t2;
+                    if (tMin > tMax)
+                        return false;
+                }
+            }
+
+            tHit = tMin;
+            return tMax >= 0f;
+        }
+
+        private bool TryRaycastActiveZone(Vector2 screenPosition, float elevationSliceY, out HubZoneDescriptor zone, out Vector3 roomLocal)
         {
             zone = null;
             roomLocal = Vector3.zero;
@@ -1376,6 +1725,10 @@ namespace ZeroEngine.HubDecoration.UI
                     planeOrigin = root.TransformPoint(new Vector3(zone.Bounds.Min.X, 0f, 0f));
                     planeNormal = root.right;
                     break;
+                case HubZoneOrientation.Volume3D:
+                    planeOrigin = root.TransformPoint(new Vector3(0f, Mathf.Clamp(elevationSliceY, zone.Bounds.Min.Y, zone.Bounds.Max.Y), 0f));
+                    planeNormal = root.up;
+                    break;
                 default:
                     planeOrigin = root.TransformPoint(new Vector3(0f, zone.Bounds.Min.Y, 0f));
                     planeNormal = root.up;
@@ -1393,7 +1746,7 @@ namespace ZeroEngine.HubDecoration.UI
             const float pad = 0.65f;
             bool nearBounds = zone.Orientation switch
             {
-                HubZoneOrientation.FloorXZ =>
+                HubZoneOrientation.FloorXZ or HubZoneOrientation.Volume3D =>
                     roomLocal.x >= zone.Bounds.Min.X - pad && roomLocal.x <= zone.Bounds.Max.X + pad &&
                     roomLocal.z >= zone.Bounds.Min.Z - pad && roomLocal.z <= zone.Bounds.Max.Z + pad,
                 HubZoneOrientation.WallXY =>

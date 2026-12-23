@@ -808,6 +808,215 @@ namespace ZeroEngine.HubDecoration.Tests
                 UnityEngine.Object.DestroyImmediate(catalogAsset);
             }
         }
+
+        [Test]
+        public void AstraR1UnityRegression_AsyncParentChild_FailedRetry_HighlightMpbPreservation_SpriteGhost_CardReuse_AndFestivalLease()
+        {
+            // I07: Preserve v2 serialized HubEditorLayoutStyle numeric values
+            Assert.That((int)HubEditorLayoutStyle.EditorialLeftScrim, Is.EqualTo(0));
+            Assert.That((int)HubEditorLayoutStyle.DockedCard, Is.EqualTo(1));
+            Assert.That((int)HubEditorLayoutStyle.BottomVisualDock, Is.EqualTo(2));
+
+            var roomGo = new GameObject("UnityRegRoom");
+            var camGo = new GameObject("UnityRegCam");
+            var prefabTable = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var prefabTrophy = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            var prefabSprite = new GameObject("SpriteProp", typeof(SpriteRenderer));
+            prefabSprite.GetComponent<SpriteRenderer>().color = Color.white;
+
+            var defTable = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            var defTrophy = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            var defSprite = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            HubDecorationSession asyncSession = null;
+            DefaultHubSelectionHighlighter highlighter = null;
+            DefaultHubDecorationGhostPreview spriteGhost = null;
+            DefaultHubDecorationThumbnailProvider thumb = null;
+            HubDecorationEditorPanel panel = null;
+
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.transform.position = new Vector3(0f, 2f, -10f);
+
+                var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+                binding.ConfigureForScript(
+                    "unity_reg_room",
+                    new[] { "MainBase" },
+                    zoneList: new[]
+                    {
+                        new HubRoomAnchorBinding.ZoneAuthoring
+                        {
+                            zoneId = "z1",
+                            allowedTags = new[] { "furniture", "floor" },
+                            orientation = HubZoneOrientation.FloorXZ,
+                            boundsMin = new Vector3(-6f, 0f, -4f),
+                            boundsMax = new Vector3(6f, 4f, 4f),
+                            gridCellSize = 1f,
+                            allowStacking = true
+                        }
+                    });
+
+                defTable.ConfigureForScript("tbl", "桌", "furniture", new[] { "furniture" }, prefabTable,
+                    mask: HubPlacementMask.Zone, providedSurface: "top", surfaceOffset: new Vector3(0f, 1.2f, 0f), surfaceBounds: new Vector3(2f, 1f, 2f));
+                defTrophy.ConfigureForScript("trp", "杯", "small", new[] { "small" }, prefabTrophy,
+                    mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" });
+                defSprite.ConfigureForScript("spr", "精灵", "floor", new[] { "floor" }, prefabSprite,
+                    mask: HubPlacementMask.Zone);
+                catalogAsset.SetDefinitionsForScript(new[] { defTable, defTrophy, defSprite });
+
+                // I18 & I19: Async parent finishes -> stacked child automatically mounts; null handle/failure cleans up & retries!
+                var deferredLoader = new DeferredAssetLoader();
+                asyncSession = new HubDecorationSession(binding, catalogAsset, deferredLoader);
+                var compAsync = new ResolvedHubComposition(
+                    "unity_reg_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("p_tbl", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z1", "", "tbl", "", new HubLocalPose(new HubVec3(0f, 0f, 0f))),
+                        new ResolvedDecorationEntry("p_trp", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "p_tbl", "trp", "", new HubLocalPose(new HubVec3(0f, 0f, 0f)))
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+
+                asyncSession.ApplyComposition(compAsync);
+                Assert.That(deferredLoader.Pending.Count, Is.EqualTo(1), "Child must wait while async parent is pending.");
+
+                // Simulate first load returning non-null handle with null Instance -> MUST release handle and register retry!
+                var brokenHandle = new CountingHandle(null);
+                deferredLoader.Pending[0].SetResult(brokenHandle);
+                Assert.That(brokenHandle.ReleaseCount, Is.EqualTo(1), "Invalid handle with null Instance must be released.");
+                Assert.That(asyncSession.FailedEntryKeys, Does.Contain("p_tbl"));
+
+                // Retry via ReconcilePendingOrFailedMounts -> succeeds and automatically mounts waiting child!
+                asyncSession.ReconcilePendingOrFailedMounts();
+                Assert.That(deferredLoader.Pending.Count, Is.EqualTo(2));
+                var tableGo = new GameObject("LoadedTable");
+                deferredLoader.Pending[1].SetResult(new CountingHandle(tableGo));
+                Assert.That(deferredLoader.Pending.Count, Is.EqualTo(3), "Completing async parent MUST auto-mount waiting stacked child!");
+                var trophyGo = new GameObject("LoadedTrophy");
+                deferredLoader.Pending[2].SetResult(new CountingHandle(trophyGo));
+                Assert.That(asyncSession.MountedInstances.Count, Is.EqualTo(2));
+
+                // I16: Selection highlighter preserves external MPB property AND refreshes Sprite color baseline on variant update!
+                highlighter = new DefaultHubSelectionHighlighter();
+                var meshObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var mr = meshObj.GetComponent<Renderer>();
+                int customPropId = Shader.PropertyToID("_CustomUserFloat");
+                var initBlock = new MaterialPropertyBlock();
+                initBlock.SetFloat(customPropId, 7.5f);
+                mr.SetPropertyBlock(initBlock);
+
+                highlighter.HighlightTarget(meshObj, Color.green, isInvalidPreview: false);
+                // Another system updates _CustomUserFloat while highlighted
+                var midBlock = new MaterialPropertyBlock();
+                mr.GetPropertyBlock(midBlock);
+                midBlock.SetFloat(customPropId, 42.0f);
+                mr.SetPropertyBlock(midBlock);
+                highlighter.Clear();
+
+                var finalBlock = new MaterialPropertyBlock();
+                mr.GetPropertyBlock(finalBlock);
+                Assert.That(finalBlock.GetFloat(customPropId), Is.EqualTo(42.0f).Within(0.01f), "Clear must preserve unrelated MPB properties updated during highlight.");
+                UnityEngine.Object.DestroyImmediate(meshObj);
+
+                var srObj = new GameObject("SpriteVariantTarget", typeof(SpriteRenderer));
+                var sr = srObj.GetComponent<SpriteRenderer>();
+                sr.color = Color.blue;
+                highlighter.HighlightTarget(srObj, Color.green, isInvalidPreview: false);
+                highlighter.PrepareForExternalVisualChange(srObj);
+                sr.color = Color.yellow;
+                highlighter.RefreshTargetBaseline(srObj);
+                highlighter.Clear();
+                Assert.That(sr.color, Is.EqualTo(Color.yellow), "Variant color changed during selection must NOT be overwritten on Clear.");
+                UnityEngine.Object.DestroyImmediate(srObj);
+
+                // I17: Sprite ghost preview turns red immediately on same target valid -> invalid
+                spriteGhost = new DefaultHubDecorationGhostPreview(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance);
+                spriteGhost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z1", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "spr", isValid: true);
+                var ghostSr = roomGo.GetComponentInChildren<SpriteRenderer>(true);
+                Assert.IsNotNull(ghostSr);
+                Color validColor = ghostSr.color;
+                spriteGhost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z1", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "spr", isValid: false);
+                Assert.That(ghostSr.color.r, Is.GreaterThan(validColor.r + 0.3f), "Sprite ghost must switch to crimson red on invalid pose.");
+
+                // I15: HoverDecoration reuses exact same Catalog Card Button instance without destroying it!
+                var roomDesc = binding.BuildRoomDescriptor();
+                var catalog = catalogAsset.BuildCatalog();
+                var editSession = new HubEditSession(new[] { roomDesc }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+                var vm = new HubDecorationEditorViewModel(roomDesc, editSession, catalog, UnlockAllDecorationOwnershipProvider.Instance);
+                var theme = HubDecorationEditorTheme.CreateBottomDockPreset();
+                theme.WorldCameraProvider = () => cam;
+                thumb = new DefaultHubDecorationThumbnailProvider(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance, enableOffscreenRender: false);
+                panel = HubDecorationEditorPanel.CreateRuntimeInstance(theme, ownsTheme: true);
+                panel.Open(vm, binding, thumbnailProvider: thumb, ownsThumbnailProvider: false);
+                var buttonsBefore = panel.GetComponentsInChildren<UnityEngine.UI.Button>(true);
+                UnityEngine.UI.Button firstCardBefore = null;
+                foreach (var b in buttonsBefore) { if (b.name.StartsWith("Card_")) { firstCardBefore = b; break; } }
+                Assert.IsNotNull(firstCardBefore);
+                panel.HoverDecoration("spr");
+                Assert.IsTrue(firstCardBefore != null, "Hovering card must NOT destroy the existing Button GameObject.");
+                panel.Close();
+
+#if ZE_HUBDECOR_HAS_MULTIPLAYER
+                // C01 & I33: GuestSession locks before first snapshot & rejects late snapshots after EndSession
+                var guestAuth = new HubPresentationAuthorityController();
+                var guestCoord = new HubMultiplayerSyncCoordinator(guestAuth);
+                Assert.IsTrue(guestCoord.BeginGuestSession(stateEpoch: 9));
+                Assert.IsTrue(guestAuth.IsReadOnly);
+                var hostAuth = new HubPresentationAuthorityController();
+                var hostCoord = new HubMultiplayerSyncCoordinator(hostAuth);
+                var snap1 = new HubPresentationSnapshot(1, "host", "", false, Array.Empty<HubRoomSnapshot>());
+                hostCoord.BeginHostSession(9, snap1);
+                var snap2 = new HubPresentationSnapshot(1, "host", "christmas", true, Array.Empty<HubRoomSnapshot>());
+                Assert.IsTrue(hostCoord.TryPublishHostUpdate(snap2));
+                Assert.IsTrue(hostCoord.TryGetCachedHostWire(out uint cachedRev, out byte[] cachedWire));
+                Assert.That(cachedRev, Is.EqualTo(2u));
+                Assert.IsTrue(guestCoord.ReceiveRemoteSnapshot(9, cachedRev, cachedWire).Accepted);
+                guestCoord.EndSession();
+                Assert.IsFalse(guestAuth.IsReadOnly);
+                Assert.IsFalse(guestCoord.ReceiveRemoteSnapshot(9, cachedRev, cachedWire).Accepted, "Late packet after EndSession must be rejected.");
+#endif
+
+#if ZE_HUBDECOR_HAS_FESTIVAL
+                // I24: FestivalPresentationLeaseContributor suppresses FestivalMountPoint double-spawn & forces Host festival!
+                var mpAnchor = new GameObject("MountPointAnchor");
+                mpAnchor.transform.SetParent(roomGo.transform, false);
+                var mp = mpAnchor.AddComponent<FestivalMountPoint>();
+                var xmasTreePrefab = new GameObject("MpXmasTree");
+                mp.SetEntriesForScript(new[]
+                {
+                    new FestivalMountPoint.MountEntry { festivalId = "christmas", directPrefab = xmasTreePrefab }
+                }, customSlotId: "evergreen");
+
+                var leaseContrib = new FestivalPresentationLeaseContributor(scopeToRoomHierarchy: true);
+                var festComp = new ResolvedHubComposition(
+                    "unity_reg_room", "", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                    Array.Empty<ResolvedDecorationEntry>(), Array.Empty<SuspendedPersonalEntry>(),
+                    suppressedLegacyLayerIds: new[] { "evergreen" });
+                leaseContrib.BeforeMount(new HubPresentationPreMountContext(binding, festComp, catalogAsset, HubAuthorityMode.LocalOwned, 1));
+                Assert.IsTrue(FestivalPresentationControl.IsMountSlotSuppressed("evergreen", mpAnchor.transform));
+                leaseContrib.Dispose();
+                Assert.IsFalse(FestivalPresentationControl.IsMountSlotSuppressed("evergreen", mpAnchor.transform));
+                UnityEngine.Object.DestroyImmediate(xmasTreePrefab);
+#endif
+            }
+            finally
+            {
+                if (panel != null) UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                asyncSession?.Dispose();
+                highlighter?.Dispose();
+                spriteGhost?.Dispose();
+                thumb?.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(camGo);
+                UnityEngine.Object.DestroyImmediate(prefabTable);
+                UnityEngine.Object.DestroyImmediate(prefabTrophy);
+                UnityEngine.Object.DestroyImmediate(prefabSprite);
+                UnityEngine.Object.DestroyImmediate(defTable);
+                UnityEngine.Object.DestroyImmediate(defTrophy);
+                UnityEngine.Object.DestroyImmediate(defSprite);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
 #endif
     }
 }

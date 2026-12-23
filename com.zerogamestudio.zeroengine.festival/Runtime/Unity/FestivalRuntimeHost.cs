@@ -41,6 +41,7 @@ namespace ZeroEngine.Festival.Unity
             _clock = null;
             _initialized = false;
             OnChanged = null;
+            FestivalPresentationControl.ResetStaticState();
         }
 
         public static void Initialize(
