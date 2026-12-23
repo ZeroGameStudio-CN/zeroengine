@@ -264,20 +264,23 @@ namespace ZeroEngine.HubDecoration.Unity
         {
             SetHideFlagsRecursive(root, HideFlags.DontSave);
 
-            // Disable colliders, lights, audio, and runtime behaviors so the ghost is purely visual
-            var cols = root.GetComponentsInChildren<Collider>(true);
-            for (int i = 0; i < cols.Length; i++) cols[i].enabled = false;
-            var cols2d = root.GetComponentsInChildren<Collider2D>(true);
-            for (int i = 0; i < cols2d.Length; i++) cols2d[i].enabled = false;
-            var lights = root.GetComponentsInChildren<Light>(true);
-            for (int i = 0; i < lights.Length; i++) lights[i].enabled = false;
-            var audio = root.GetComponentsInChildren<AudioSource>(true);
-            for (int i = 0; i < audio.Length; i++) audio[i].enabled = false;
-            var behaviours = root.GetComponentsInChildren<MonoBehaviour>(true);
-            for (int i = 0; i < behaviours.Length; i++)
+            // Disable colliders, lights, audio, and runtime behaviors without hard-requiring Physics/Physics2D/Audio modules.
+            var allComponents = root.GetComponentsInChildren<Component>(true);
+            for (int i = 0; i < allComponents.Length; i++)
             {
-                if (behaviours[i] != null)
-                    behaviours[i].enabled = false;
+                Component c = allComponents[i];
+                if (c == null || c is Transform || c is Renderer || c is MeshFilter)
+                    continue;
+                if (c is Behaviour behaviour)
+                {
+                    behaviour.enabled = false;
+                }
+                else
+                {
+                    var enabledProp = c.GetType().GetProperty("enabled");
+                    if (enabledProp != null && enabledProp.CanWrite && enabledProp.PropertyType == typeof(bool))
+                        enabledProp.SetValue(c, false);
+                }
             }
 
             if (_ghostMaterial != null)
@@ -440,9 +443,10 @@ namespace ZeroEngine.HubDecoration.Unity
                 return def.PreviewIcon;
             }
 
-            // Tier 2: Automatic offscreen studio RenderTexture snapshot of the real prop
+            // Tier 2: Automatic offscreen studio RenderTexture snapshot of the real prop (PlayMode with GPU only,
+            // preventing EditMode batchmode Camera.Render() from triggering unloaded TMP atlas rebuilds).
             Sprite generated = null;
-            if (_enableOffscreenRender && def != null && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null)
+            if (_enableOffscreenRender && Application.isPlaying && def != null && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null)
                 generated = TryCaptureOffscreenThumbnail(def);
 
             // Tier 3: Clean procedural vector silhouette card fallback
@@ -510,6 +514,8 @@ namespace ZeroEngine.HubDecoration.Unity
                 camGo = new GameObject("[HubDecorThumbCam]") { hideFlags = HideFlags.DontSave };
                 cam = camGo.AddComponent<Camera>();
                 cam.enabled = false;
+                cam.cameraType = CameraType.Preview;
+                cam.cullingMask = ~(1 << 5);
                 cam.clearFlags = CameraClearFlags.SolidColor;
                 cam.backgroundColor = new Color(0.065f, 0.078f, 0.112f, 1f);
                 cam.fieldOfView = 32f;

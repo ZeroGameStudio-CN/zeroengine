@@ -172,7 +172,7 @@ namespace ZeroEngine.HubDecoration.Unity
             pillarGo.transform.SetParent(_rootGo.transform, false);
             pillarGo.transform.localPosition = new Vector3(0f, 0.95f, 0f);
             pillarGo.transform.localScale = new Vector3(_ringRadius * 0.14f, 0.95f, _ringRadius * 0.14f);
-            DestroySafe(pillarGo.GetComponent<Collider>());
+            DestroySafe(pillarGo.GetComponent("Collider"));
             var pillarRend = pillarGo.GetComponent<Renderer>();
             if (pillarRend != null)
             {
