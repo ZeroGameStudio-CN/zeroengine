@@ -156,9 +156,9 @@ namespace ZeroEngine.Render.Entry
             this.renderer = renderer;
             spriteRenderer = renderer as SpriteRenderer;
             this.styleMaterial = styleMaterial;
-            currentTiming = EntryPresentationShaderIds.DefaultGpuGridTiming;
-            SettleAt = Mathf.Max(currentTiming.y + currentTiming.z + currentTiming.w,
-                EntryPresentationShaderIds.DefaultGpuGridSettleAt);
+            currentTiming = EntryPresentationShaderIds.ReadGpuGridTiming(styleMaterial);
+            SettleAt = Mathf.Clamp(Mathf.Max(currentTiming.y + currentTiming.z + currentTiming.w,
+                EntryPresentationShaderIds.DefaultGpuGridSettleAt), 0.2f, 0.99f);
             TryLockGeometry();
             activeDrivers.Add(this);
             RegisterRenderHooksIfNeeded();

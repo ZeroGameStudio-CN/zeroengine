@@ -17,6 +17,7 @@ namespace ZeroEngine.Render.Entry
         public const int GridStyleRiftSlash = 2;
         public const int GridStyleBloodFlame = 3;
         public const int GridStyleMatrixScan = 4;
+        public const int GridStyleRitualSparks = 5;
 
         public const float DefaultDurationSeconds = 0.65f;
         public const float DefaultOverlayRevealAt = 0.365f;
@@ -26,7 +27,7 @@ namespace ZeroEngine.Render.Entry
         public const float DefaultGpuGridSettleAt = 0.94f;
         public static readonly Vector4 DefaultLegacyFlowTiming = new Vector4(0.42f, 0.39f, 0.05f, 0.12f);
         public static readonly Vector4 DefaultFlowCraftTiming = new Vector4(0.22f, 0.56f, 0.06f, 0.36f);
-        public static readonly Vector4 DefaultGpuGridTiming = new Vector4(0.16f, 0.68f, 0.14f, 0.12f);
+        public static readonly Vector4 DefaultGpuGridTiming = new Vector4(0.34f, 0.74f, 0.12f, 0.08f);
         public static readonly Vector4 DefaultGpuGridPrimaryLinear = new Vector4(1.35f, 0.018f, 0.004f, 1f);
         public static readonly Vector4 DefaultGpuGridHotLinear = new Vector4(3.10f, 0.72f, 0.008f, 1f);
 
@@ -100,6 +101,28 @@ namespace ZeroEngine.Render.Entry
 
         public static bool UsesGpuEntryGrid(Material styleMaterial, Renderer renderer) =>
             UsesFlowCraft(styleMaterial) && SupportsGpuEntryGrid(renderer);
+
+        public static Vector4 ReadGpuGridTiming(Material styleMaterial)
+        {
+            if (!styleMaterial || !styleMaterial.HasProperty(EntryGridTiming)) return DefaultGpuGridTiming;
+            Vector4 raw = styleMaterial.GetVector(EntryGridTiming);
+            if (!float.IsFinite(raw.x) || !float.IsFinite(raw.y) || !float.IsFinite(raw.z) || !float.IsFinite(raw.w))
+                return DefaultGpuGridTiming;
+            if (raw.x <= 0.001f || raw.y <= raw.x + 0.05f || raw.z <= 0.001f || raw.w <= 0.001f)
+                return DefaultGpuGridTiming;
+            float t0 = Mathf.Clamp(raw.x, 0.05f, 0.65f);
+            float t1 = Mathf.Clamp(raw.y, t0 + 0.08f, 0.88f);
+            float t2 = Mathf.Clamp(raw.z, 0.03f, 0.25f);
+            float t3 = Mathf.Clamp(raw.w, 0.02f, 0.25f);
+            float sum = t1 + t2 + t3;
+            if (sum > 0.99f)
+            {
+                float scale = (0.99f - t1) / Mathf.Max(0.001f, t2 + t3);
+                t2 *= scale;
+                t3 *= scale;
+            }
+            return new Vector4(t0, t1, t2, t3);
+        }
 
         public static void ReadGpuGridColors(Material styleMaterial, VisualPalette palette, out Vector4 primaryLinear, out Vector4 hotLinear)
         {

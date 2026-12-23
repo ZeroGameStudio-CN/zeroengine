@@ -57,6 +57,7 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         _GatherSeconds (""Seconds"", Float) = 0.56
         _BodyRevealAt (""Body Reveal At"", Float) = 0.365
         _EntrySettleAt (""Settle At"", Float) = 0.90
+        _EntryGridTiming (""Grid Timing"", Vector) = (0.34, 0.74, 0.12, 0.08)
         _GatherGpuProjection (""Gpu"", Float) = 0
         _VisualPaletteMode (""Palette Mode"", Float) = 0
         _VisualPaletteInk (""Palette Ink"", Vector) = (0.2, 0.22, 0.25, 1)
@@ -607,6 +608,17 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             Assert.That(driver, Is.Not.Null);
             Assert.That(driver.HasLockedGeometry, Is.True);
             Assert.That(driver.FacingSign, Is.EqualTo(1f));
+            Assert.That(driver.CurrentTiming.x, Is.EqualTo(EntryPresentationShaderIds.DefaultGpuGridTiming.x).Within(0.0001f));
+            Assert.That(driver.CurrentTiming.x, Is.GreaterThanOrEqualTo(0.30f),
+                "Two-stage entry grid timing must reserve an explicit pre-spawn telegraph phase before body reconstruction.");
+            Assert.That(EntryPresentationShaderIds.GridStyleRitualSparks, Is.EqualTo(5));
+
+            // Material-configured _EntryGridTiming overrides default while clamping safely inside SettleAt.
+            var customTimingMat = Track(new Material(styleShader));
+            customTimingMat.SetVector(EntryPresentationShaderIds.EntryGridTiming, new Vector4(0.28f, 0.72f, 0.12f, 0.08f));
+            var readTiming = EntryPresentationShaderIds.ReadGpuGridTiming(customTimingMat);
+            Assert.That(readTiming.x, Is.EqualTo(0.28f).Within(0.0001f));
+            Assert.That(readTiming.y, Is.EqualTo(0.72f).Within(0.0001f));
 
             var inkPalette = new VisualPalette(true, new Color(0.2f, 0.22f, 0.25f, 1f));
             driver.Update(0.45f, inkPalette);
