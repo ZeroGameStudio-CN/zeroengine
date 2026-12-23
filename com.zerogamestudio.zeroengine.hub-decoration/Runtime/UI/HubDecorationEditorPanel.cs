@@ -313,6 +313,7 @@ namespace ZeroEngine.HubDecoration.UI
                 RebuildChrome();
 
             _isOpen = true;
+            Canvas.willRenderCanvases += OnWillRenderCanvases;
             gameObject.SetActive(true);
             RenderState(_viewModel.State);
             PlayEnterMotion(snapIfNotPlaying: !Application.isPlaying);
@@ -322,6 +323,7 @@ namespace ZeroEngine.HubDecoration.UI
         {
             if (!_isOpen) return;
             _isOpen = false;
+            Canvas.willRenderCanvases -= OnWillRenderCanvases;
 
             DetachViewModel();
             ReleaseSpatialHelpers();
@@ -410,9 +412,18 @@ namespace ZeroEngine.HubDecoration.UI
             UpdateWorldProjectedWidgets();
         }
 
+        private void OnWillRenderCanvases()
+        {
+            if (!_isOpen || _isDestroyed || ActiveLayoutStyle != HubEditorLayoutStyle.BottomVisualDock)
+                return;
+
+            UpdateWorldProjectedWidgets();
+        }
+
         private void OnDestroy()
         {
             _isDestroyed = true;
+            Canvas.willRenderCanvases -= OnWillRenderCanvases;
             DetachViewModel();
             ReleaseSpatialHelpers();
             ReleaseOwnedChromeAssets();

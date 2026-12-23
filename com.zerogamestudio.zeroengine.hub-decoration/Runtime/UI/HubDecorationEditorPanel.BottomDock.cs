@@ -221,7 +221,7 @@ namespace ZeroEngine.HubDecoration.UI
             loadVlg.childForceExpandWidth = true;
             loadVlg.childForceExpandHeight = false;
 
-            _topLoadLabel = CreateLabel("LoadText", (RectTransform)loadGroup.transform, "已摆 0/24 · 负荷 0/48", 13f, _theme.inkSecondary, FontStyles.Normal);
+            _topLoadLabel = CreateLabel("LoadText", (RectTransform)loadGroup.transform, "已摆 0/24 · 负荷 0/48", 13.5f, _theme.inkIdle, FontStyles.Normal);
             SetPreferredHeight(_topLoadLabel.gameObject, 18f);
 
             var meterBgGo = new GameObject("MeterTrack", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
@@ -476,7 +476,7 @@ namespace ZeroEngine.HubDecoration.UI
             _visitorBannerRoot.anchorMax = new Vector2(0.5f, 1f);
             _visitorBannerRoot.pivot = new Vector2(0.5f, 1f);
             _visitorBannerRoot.anchoredPosition = new Vector2(0f, -20f);
-            _visitorBannerRoot.sizeDelta = new Vector2(780f, 54f);
+            _visitorBannerRoot.sizeDelta = new Vector2(860f, 54f);
 
             var bg = bannerGo.GetComponent<Image>();
             bg.color = _theme.cardBackground;
@@ -504,11 +504,11 @@ namespace ZeroEngine.HubDecoration.UI
 
             _visitorTitleLabel = CreateLabel("VisitorTitle", _visitorBannerRoot, "正在参观 房主 的基地", 17f, _theme.inkFocused, FontStyles.Bold);
             _visitorTitleLabel.overflowMode = TextOverflowModes.Overflow;
-            _visitorTitleLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 210f;
+            _visitorTitleLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 258f;
 
             _visitorFestivalChip = new GameObject("VisitorFestChip", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             _visitorFestivalChip.transform.SetParent(_visitorBannerRoot, false);
-            _visitorFestivalChip.GetComponent<LayoutElement>().preferredWidth = 96f;
+            _visitorFestivalChip.GetComponent<LayoutElement>().preferredWidth = 112f;
             _visitorFestivalChip.GetComponent<Image>().color = _theme.warningWashColor;
             _visitorFestivalLabel = CreateLabel("FestLabel", (RectTransform)_visitorFestivalChip.transform, "圣诞节装扮", 13f, _theme.warningAccent, FontStyles.Bold);
             _visitorFestivalLabel.alignment = TextAlignmentOptions.Center;
@@ -1040,8 +1040,15 @@ namespace ZeroEngine.HubDecoration.UI
 
             float halfW = canvasRect.width * 0.5f;
             float halfH = canvasRect.height * 0.5f;
+            float canvasAspect = canvasRect.width / Mathf.Max(1f, canvasRect.height);
             float minPinY = -halfH + _theme.bottomDockHeight + 28f;
             float maxPinY = halfH - _theme.topBarHeight - 30f;
+
+            Matrix4x4 worldToCam = worldCam.worldToCameraMatrix;
+            bool isOrtho = worldCam.orthographic;
+            float orthoHalfH = worldCam.orthographicSize;
+            float tanHalfFov = Mathf.Tan(worldCam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+            float nearClip = Mathf.Max(0.05f, worldCam.nearClipPlane);
 
             Vector2 selectedPinCanvasPos = Vector2.zero;
             bool selectedPinVisible = false;
@@ -1057,14 +1064,34 @@ namespace ZeroEngine.HubDecoration.UI
                     continue;
                 }
 
-                Vector3 worldPos = parent.TransformPoint(offset) + new Vector3(0f, pin.IsDedicatedFestival ? 2.4f : 0.65f, 0f);
-                Vector3 vp = worldCam.WorldToViewportPoint(worldPos);
-                bool inFront = vp.z > 0.1f && vp.x >= 0.02f && vp.x <= 0.98f && vp.y >= 0.02f && vp.y <= 0.98f;
-                pin.Root.gameObject.SetActive(inFront);
-                if (!inFront) continue;
+                float pinHeightOffset = pin.IsDedicatedFestival
+                    ? 2.20f
+                    : (offset.y > 2.2f ? 0.15f : 1.05f);
+                Vector3 worldPos = parent.TransformPoint(offset) + new Vector3(0f, pinHeightOffset, 0f);
+                Vector3 viewPos = worldToCam.MultiplyPoint3x4(worldPos);
+                float depth = -viewPos.z;
+                if (depth <= nearClip)
+                {
+                    pin.Root.gameObject.SetActive(false);
+                    continue;
+                }
 
-                float lx = (vp.x - 0.5f) * canvasRect.width;
-                float ly = Mathf.Clamp((vp.y - 0.5f) * canvasRect.height, minPinY, maxPinY);
+                float frustumHalfH = isOrtho ? orthoHalfH : (depth * tanHalfFov);
+                float frustumHalfW = frustumHalfH * canvasAspect;
+                if (frustumHalfH <= 1e-4f || frustumHalfW <= 1e-4f)
+                {
+                    pin.Root.gameObject.SetActive(false);
+                    continue;
+                }
+
+                float ndcX = viewPos.x / frustumHalfW;
+                float ndcY = viewPos.y / frustumHalfH;
+                bool inView = ndcX >= -0.96f && ndcX <= 0.96f && ndcY >= -0.96f && ndcY <= 0.96f;
+                pin.Root.gameObject.SetActive(inView);
+                if (!inView) continue;
+
+                float lx = ndcX * halfW;
+                float ly = Mathf.Clamp(ndcY * halfH, minPinY, maxPinY);
                 pin.Root.anchoredPosition = new Vector2(lx, ly);
 
                 if (pin.IsSelected)
@@ -1081,8 +1108,8 @@ namespace ZeroEngine.HubDecoration.UI
                     ? Mathf.Clamp(selectedPinCanvasPos.x, -halfW + 220f, halfW - 220f)
                     : 0f;
                 float barY = selectedPinVisible
-                    ? Mathf.Clamp(selectedPinCanvasPos.y + 84f, -halfH + _theme.bottomDockHeight + 36f, halfH - _theme.topBarHeight - 96f)
-                    : (-halfH + _theme.bottomDockHeight + 40f);
+                    ? Mathf.Clamp(selectedPinCanvasPos.y + 92f, -halfH + _theme.bottomDockHeight + 44f, halfH - _theme.topBarHeight - 96f)
+                    : (-halfH + _theme.bottomDockHeight + 44f);
                 _worldContextBarRoot.anchoredPosition = new Vector2(barX, barY);
             }
         }
