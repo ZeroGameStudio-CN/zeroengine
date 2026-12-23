@@ -138,10 +138,19 @@ namespace ZeroEngine.HubDecoration.Unity
 
     /// <summary>
     /// Live translucent world-space preview controller shown when hovering catalog cards or dragging placements.
+    /// Supports both Slot anchors and free/grid Zone poses across 2D, 2.5D, and 3D games.
     /// </summary>
     public interface IHubDecorationGhostPreview : IDisposable
     {
         void ShowGhost(IHubRoomBinding roomBinding, HubEditorSlotSummary slot, string decorationId, bool isValid);
+        void ShowGhostAtPose(
+            IHubRoomBinding roomBinding,
+            HubPlacementKind kind,
+            string targetId,
+            HubLocalPose localPose,
+            HubZoneOrientation orientation,
+            string decorationId,
+            bool isValid);
         void Hide();
         void Tick(float unscaledDeltaTime);
     }
@@ -161,7 +170,8 @@ namespace ZeroEngine.HubDecoration.Unity
         private IHubDecorationHandle _activeHandle;
         private CancellationTokenSource _loadCts;
         private Material _ghostMaterial;
-        private string _activeSlotId = string.Empty;
+        private HubPlacementKind _activeKind;
+        private string _activeTargetId = string.Empty;
         private string _activeDecorationId = string.Empty;
         private bool _activeValid = true;
         private float _pulseTime;
@@ -169,6 +179,7 @@ namespace ZeroEngine.HubDecoration.Unity
 
         public bool IsShowing => _pivotGo != null && _pivotGo.activeSelf && _activeHandle?.Instance != null;
         public string ActiveDecorationId => _activeDecorationId;
+        public bool ActiveIsValid => _activeValid;
 
         public DefaultHubDecorationGhostPreview(
             HubDecorationCatalogAsset catalog = null,
@@ -178,24 +189,57 @@ namespace ZeroEngine.HubDecoration.Unity
         {
             _catalog = catalog ?? HubDecorationRuntime.CatalogAsset;
             _loader = loader ?? HubDecorationRuntime.AssetLoader;
-            _validTint = validTint ?? new Color(0.32f, 0.92f, 0.86f, 0.50f);
-            _invalidTint = invalidTint ?? new Color(0.95f, 0.24f, 0.30f, 0.48f);
+            _validTint = validTint ?? new Color(0.18f, 0.92f, 0.72f, 0.54f);
+            _invalidTint = invalidTint ?? new Color(0.96f, 0.22f, 0.30f, 0.56f);
         }
 
         public void ShowGhost(IHubRoomBinding roomBinding, HubEditorSlotSummary slot, string decorationId, bool isValid)
         {
-            if (_disposed || roomBinding == null || string.IsNullOrWhiteSpace(slot.SlotId) || string.IsNullOrWhiteSpace(decorationId))
+            if (string.IsNullOrWhiteSpace(slot.SlotId))
+            {
+                Hide();
+                return;
+            }
+            ShowGhostAtPose(roomBinding, HubPlacementKind.Slot, slot.SlotId, HubLocalPose.Identity, HubZoneOrientation.FloorXZ, decorationId, isValid);
+        }
+
+        public void ShowGhostAtPose(
+            IHubRoomBinding roomBinding,
+            HubPlacementKind kind,
+            string targetId,
+            HubLocalPose localPose,
+            HubZoneOrientation orientation,
+            string decorationId,
+            bool isValid)
+        {
+            if (_disposed || roomBinding == null || string.IsNullOrWhiteSpace(targetId) || string.IsNullOrWhiteSpace(decorationId))
+            {
+                Hide();
+                return;
+            }
+
+            if (!roomBinding.TryResolveTargetAnchor(kind, targetId, out Transform parent, out Vector3 offset) || parent == null)
             {
                 Hide();
                 return;
             }
 
             string trimmedId = decorationId.Trim();
-            if (string.Equals(_activeSlotId, slot.SlotId, StringComparison.OrdinalIgnoreCase) &&
+            string trimmedTarget = targetId.Trim();
+            Vector3 lift = orientation == HubZoneOrientation.WallXY
+                ? new Vector3(0f, 0f, -0.05f)
+                : (orientation == HubZoneOrientation.WallZY ? new Vector3(0.05f, 0f, 0f) : new Vector3(0f, 0.04f, -0.02f));
+
+            if (_activeKind == kind &&
+                string.Equals(_activeTargetId, trimmedTarget, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(_activeDecorationId, trimmedId, StringComparison.OrdinalIgnoreCase) &&
                 _pivotGo != null && _pivotGo.activeSelf)
             {
                 _activeValid = isValid;
+                if (_pivotGo.transform.parent != parent)
+                    _pivotGo.transform.SetParent(parent, false);
+                HubUnityMathExtensions.ApplyLocalPose(_pivotGo.transform, localPose, offset + lift, orientation);
+                _pivotGo.transform.localScale *= 1.02f;
                 UpdateMaterialTint(1f);
                 return;
             }
@@ -204,11 +248,10 @@ namespace ZeroEngine.HubDecoration.Unity
 
             if (_catalog == null || !_catalog.TryGetDefinition(trimmedId, out HubDecorationDefinitionAsset def) || def == null)
                 return;
-            if (!roomBinding.TryResolveTargetAnchor(HubPlacementKind.Slot, slot.SlotId, out Transform parent, out Vector3 offset) || parent == null)
-                return;
 
             EnsureGhostMaterial();
-            _activeSlotId = slot.SlotId;
+            _activeKind = kind;
+            _activeTargetId = trimmedTarget;
             _activeDecorationId = trimmedId;
             _activeValid = isValid;
 
@@ -217,9 +260,8 @@ namespace ZeroEngine.HubDecoration.Unity
                 hideFlags = HideFlags.DontSave
             };
             _pivotGo.transform.SetParent(parent, false);
-            _pivotGo.transform.localPosition = offset + new Vector3(0f, 0.03f, -0.02f);
-            _pivotGo.transform.localRotation = Quaternion.identity;
-            _pivotGo.transform.localScale = Vector3.one * 1.02f;
+            HubUnityMathExtensions.ApplyLocalPose(_pivotGo.transform, localPose, offset + lift, orientation);
+            _pivotGo.transform.localScale *= 1.02f;
 
             _loadCts = new CancellationTokenSource();
             var cts = _loadCts;
@@ -309,7 +351,7 @@ namespace ZeroEngine.HubDecoration.Unity
         public void Hide()
         {
             ReleaseActiveInstance();
-            _activeSlotId = string.Empty;
+            _activeTargetId = string.Empty;
             _activeDecorationId = string.Empty;
         }
 

@@ -172,6 +172,60 @@ namespace ZeroEngine.HubDecoration
             return PlacementValidationResult.Valid;
         }
 
+        public PlacementValidationResult TryReplacePlacement(
+            string roomBindingId,
+            string existingPlacementId,
+            string newDecorationId,
+            HubLocalPose newLocalPose,
+            out DecorationPlacement placed,
+            string variantId = null)
+        {
+            placed = null;
+            if (IsReadOnly)
+                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in RemoteReadOnly mode.");
+            if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, $"Unknown room '{roomBindingId}'.");
+            if (!_workingDocument.TryGetRoom(roomDesc.RoomBindingId, out HubRoomLayout roomLayout))
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+
+            DecorationPlacement existing = roomLayout.FindByPlacementId(existingPlacementId);
+            if (existing == null)
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget, $"Placement '{existingPlacementId}' not found.");
+
+            HubLocalPose snappedPose = SnapPose(roomDesc, existing.Kind, existing.TargetId, newLocalPose);
+            string resolvedVariant = ResolveDefaultVariant(newDecorationId, variantId);
+            string id = GeneratePlacementId(roomDesc.RoomBindingId);
+
+            var candidate = new DecorationPlacement(
+                id,
+                existing.Kind,
+                existing.TargetId,
+                newDecorationId,
+                snappedPose,
+                resolvedVariant,
+                existing.ParentPlacementId);
+
+            var result = HubPlacementValidator.ValidatePlacement(
+                roomDesc,
+                _workingDocument,
+                _catalog,
+                _ownership,
+                candidate,
+                ignorePlacementId: existing.PlacementId,
+                allowReplaceOccupiedSlot: existing.Kind == HubPlacementKind.Slot);
+
+            if (!result.IsValid)
+                return result;
+
+            PushUndoSnapshot();
+            roomLayout = _workingDocument.GetOrCreateRoom(roomDesc.RoomBindingId, roomDesc.DefaultBaseThemeId);
+            RemoveWithChildren(roomLayout, existing.PlacementId);
+            roomLayout.Placements.Add(candidate);
+            placed = candidate;
+            MarkDirtyAndNotify();
+            return PlacementValidationResult.Valid;
+        }
+
         public PlacementValidationResult TryFlipX(string roomBindingId, string placementId)
         {
             if (IsReadOnly)

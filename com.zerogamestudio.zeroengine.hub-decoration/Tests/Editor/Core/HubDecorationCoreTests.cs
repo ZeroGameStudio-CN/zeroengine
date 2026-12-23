@@ -588,5 +588,124 @@ namespace ZeroEngine.HubDecoration.Tests
             Assert.IsTrue(vm.ExecuteVisitorCopyLayout());
             Assert.IsTrue(copied);
         }
+
+        [Test]
+        public void EditorViewModel_DrivesFloorXZAndWallXYGrids_ZDepthNudge_RedCollisionPreview_Rotation_AndReadOnlyLock()
+        {
+            var room = new HubRoomDescriptor(
+                roomBindingId: "grid_room",
+                roomTags: new[] { "MainBase" },
+                maxPlacementCount: 16,
+                maxComplexityBudget: 32,
+                zones: new[]
+                {
+                    new HubZoneDescriptor(
+                        "deck_floor",
+                        new HubBounds3(new HubVec3(-10f, 0f, -2f), new HubVec3(10f, 4f, 2f)),
+                        HubZoneOrientation.FloorXZ,
+                        displayName: "甲板平面 (XZ)",
+                        allowedTags: new[] { "floor", "lighting" },
+                        gridCellSize: 1.0f,
+                        rotationMode: HubRotationMode.Step90Yaw,
+                        allowFlipX: true),
+                    new HubZoneDescriptor(
+                        "bulkhead_wall",
+                        new HubBounds3(new HubVec3(-10f, 1f, 2f), new HubVec3(10f, 5f, 2.2f)),
+                        HubZoneOrientation.WallXY,
+                        displayName: "舱壁墙面 (XY)",
+                        allowedTags: new[] { "wall" },
+                        gridCellSize: 1.0f,
+                        rotationMode: HubRotationMode.Locked,
+                        allowFlipX: true)
+                });
+
+            var catalog = new HubDecorationCatalog(new[]
+            {
+                new DecorationSpec("lamp", "星灯", "lighting", new[] { "floor", "lighting" },
+                    HubPlacementMask.Slot | HubPlacementMask.Zone, footprintSize: new HubVec3(1f, 2f, 1f),
+                    supportedVariants: new[] { "warm", "frost" }),
+                new DecorationSpec("bonsai", "盆景", "lighting", new[] { "floor" },
+                    HubPlacementMask.Zone, footprintSize: new HubVec3(1f, 1.5f, 1f)),
+                new DecorationSpec("banner", "战旗", "wall", new[] { "wall" },
+                    HubPlacementMask.Zone, footprintSize: new HubVec3(1f, 2f, 0.2f))
+            });
+
+            var authority = new HubPresentationAuthorityController();
+            var session = new HubEditSession(new[] { room }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument(), authorityReader: () => authority.Mode);
+            var vm = new HubDecorationEditorViewModel(room, session, catalog, UnlockAllDecorationOwnershipProvider.Instance);
+
+            // Auto-enters Zone mode with Grid ON when room has zones and no personal slots
+            Assert.That(vm.State.TargetKind, Is.EqualTo(HubEditorTargetKind.Zone));
+            Assert.IsTrue(vm.State.GridVisible);
+            Assert.That(vm.State.SelectedZone.ZoneId, Is.EqualTo("deck_floor"));
+            Assert.That(vm.State.SecondaryAxisNegLabel, Is.EqualTo("前 Z-"));
+            Assert.That(vm.State.SecondaryAxisPosLabel, Is.EqualTo("后 Z+"));
+            Assert.That(vm.State.VisibleItems.Count, Is.EqualTo(2), "FloorXZ zone should filter out wall-only banner.");
+
+            // Place 1st lamp at (0, 0, 1) and 2nd lamp at (2, 0, 1)
+            Assert.IsTrue(vm.SetGridCursor("deck_floor", new HubVec3(0f, 0f, 1f)));
+            Assert.IsTrue(vm.PlaceInActiveTarget("lamp").IsValid);
+            string firstId = vm.SelectedPlacementId;
+            Assert.IsNotEmpty(firstId);
+            Assert.IsTrue(vm.State.CanNudgePrimary);
+            Assert.IsTrue(vm.State.CanNudgeSecondary);
+            Assert.IsTrue(vm.State.CanRotate);
+
+            Assert.IsTrue(vm.SetGridCursor("deck_floor", new HubVec3(2f, 0f, 1f)));
+            Assert.IsTrue(vm.PlaceInActiveTarget("lamp").IsValid);
+            string secondId = vm.SelectedPlacementId;
+
+            // Nudge 2nd lamp left (-1, 0) -> lands at X=1, Z=1 (valid, adjacent)
+            Assert.IsTrue(vm.MoveSelectedByGridDelta(-1, 0).IsValid);
+            Assert.That(vm.State.SelectedPlacement.LocalPose.Position.X, Is.EqualTo(1f).Within(0.01f));
+            Assert.IsFalse(vm.State.HasMovePreview);
+
+            // Nudge 2nd lamp left again (-1, 0) -> collides with 1st lamp at X=0, Z=1 -> triggers RED collision preview!
+            var collide = vm.MoveSelectedByGridDelta(-1, 0);
+            Assert.IsFalse(collide.IsValid);
+            Assert.That(collide.Reason, Is.EqualTo(PlacementFailureReason.FootprintCollision));
+            Assert.IsTrue(vm.State.HasMovePreview);
+            Assert.IsFalse(vm.State.MovePreviewValid);
+            Assert.That(vm.State.MovePreviewPosition.X, Is.EqualTo(0f).Within(0.01f));
+
+            // Nudge along Z-axis (0, -2 steps -> forward to foreground Z=-1!) -> succeeds & clears red preview!
+            Assert.IsTrue(vm.MoveSelectedByGridDelta(0, -1).IsValid);
+            Assert.IsTrue(vm.MoveSelectedByGridDelta(0, -1).IsValid);
+            Assert.That(vm.State.SelectedPlacement.LocalPose.Position.Z, Is.EqualTo(-1f).Within(0.01f));
+            Assert.IsFalse(vm.State.HasMovePreview);
+            Assert.That(vm.State.CoordinateReadout, Does.Contain("Z -1.0"));
+
+            // Rotate 90 degrees Yaw
+            Assert.IsTrue(vm.RotateSelectedStep().IsValid);
+            Assert.That(vm.State.SelectedPlacement.LocalPose.EulerAngles.Y, Is.EqualTo(90f).Within(0.1f));
+
+            // In-place replacement swaps lamp -> bonsai atomically in same grid cell
+            Assert.IsTrue(vm.PlaceInActiveTarget("bonsai").IsValid);
+            Assert.That(vm.State.SelectedPlacement.DecorationId, Is.EqualTo("bonsai"));
+
+            // Switch to WallXY zone -> adapts axes to Y height & filters to wall-only banner
+            Assert.IsTrue(vm.SelectZoneById("bulkhead_wall", new HubVec3(0f, 2f, 2f)));
+            Assert.That(vm.State.SecondaryAxisNegLabel, Is.EqualTo("下 Y-"));
+            Assert.That(vm.State.SecondaryAxisPosLabel, Is.EqualTo("上 Y+"));
+            Assert.That(vm.State.VisibleItems.Count, Is.EqualTo(1));
+            Assert.That(vm.State.VisibleItems[0].DecorationId, Is.EqualTo("banner"));
+            Assert.IsTrue(vm.PlaceInActiveTarget("banner").IsValid);
+            Assert.IsTrue(vm.MoveSelectedByGridDelta(0, +1).IsValid);
+            Assert.That(vm.State.SelectedPlacement.LocalPose.Position.Y, Is.EqualTo(3f).Within(0.01f));
+
+            // Toggle grid visibility
+            vm.ToggleGridVisible();
+            Assert.IsFalse(vm.State.GridVisible);
+            vm.ToggleGridVisible();
+            Assert.IsTrue(vm.State.GridVisible);
+
+            // RemoteReadOnly hard-blocks zone move/rotate/place and hides grid
+            authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", string.Empty, false, Array.Empty<HubRoomSnapshot>()));
+            vm.Refresh();
+            Assert.IsFalse(vm.State.GridVisible);
+            Assert.That(vm.MoveSelectedByGridDelta(1, 0).Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+            Assert.That(vm.RotateSelectedStep().Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+            Assert.That(vm.PlaceInActiveTarget("banner").Reason, Is.EqualTo(PlacementFailureReason.ReadOnlyAuthority));
+        }
     }
 }

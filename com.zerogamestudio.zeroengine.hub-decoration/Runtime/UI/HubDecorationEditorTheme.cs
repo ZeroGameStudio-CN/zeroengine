@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using ZeroEngine.HubDecoration.Unity;
@@ -9,9 +10,10 @@ namespace ZeroEngine.HubDecoration.UI
     {
         /// <summary>
         /// Flagship spatial decoration workbench: unobstructed room viewport (80%+ clear),
-        /// compact top floating toolbar (load bar, presets, festival toggle, undo/redo, save/exit),
-        /// interactive world-space slot pins, floating contextual action bar next to the selected prop,
-        /// horizontal bottom visual thumbnail card dock, and minimal top visitor banner in ReadOnly mode.
+        /// compact top floating toolbar (load bar, presets, zone/grid toggles, festival toggle, undo/redo, save/exit),
+        /// interactive world-space pins, zero-collider grid plane click/drag, floating contextual action bar
+        /// with X/Y/Z nudge &amp; rotation next to the selected prop, horizontal bottom visual thumbnail card dock,
+        /// and minimal top visitor banner in ReadOnly mode.
         /// </summary>
         BottomVisualDock = 0,
 
@@ -35,7 +37,13 @@ namespace ZeroEngine.HubDecoration.UI
         Cancel = 3,
         ToggleOverview = 4,
         Undo = 5,
-        Redo = 6
+        Redo = 6,
+        MoveLeft = 7,
+        MoveRight = 8,
+        MoveForwardOrUp = 9,
+        MoveBackOrDown = 10,
+        Rotate = 11,
+        ToggleGrid = 12
     }
 
     /// <summary>
@@ -83,6 +91,11 @@ namespace ZeroEngine.HubDecoration.UI
         public Color focusWashColor = new Color(0.78f, 0.14f, 0.24f, 0.30f);
         public Color warningWashColor = new Color(0.86f, 0.58f, 0.22f, 0.26f);
 
+        [Header("Grid & Selection Highlight Palette")]
+        public Color gridLineColor = new Color(0.60f, 0.88f, 1.0f, 1f);
+        public Color validFootprintColor = new Color(0.14f, 0.92f, 0.68f, 1f);
+        public Color invalidFootprintColor = new Color(0.98f, 0.22f, 0.30f, 1f);
+
         [Header("Editorial Scrim & Optional Backdrop Stream")]
         [Range(0.05f, 0.45f)] public float scrimSolidStop = 0.18f;
         [Range(0.45f, 0.95f)] public float scrimFadeEnd = 0.68f;
@@ -109,6 +122,9 @@ namespace ZeroEngine.HubDecoration.UI
         [NonSerialized] public Func<string, string> Localizer;
         [NonSerialized] public Func<HubEditorShortcutAction> ShortcutPoller;
         [NonSerialized] public Func<IHubSlotHighlighter> HighlighterFactory;
+        [NonSerialized] public Func<IHubGridVisualizer> GridVisualizerFactory;
+        [NonSerialized] public Func<IHubSelectionHighlighter> SelectionHighlighterFactory;
+        [NonSerialized] public Func<IReadOnlyDictionary<string, GameObject>> MountedInstancesProvider;
         [NonSerialized] public Func<IHubDecorationCameraController> CameraControllerFactory;
         [NonSerialized] public Func<IHubDecorationGhostPreview> GhostPreviewFactory;
         [NonSerialized] public Func<IHubDecorationThumbnailProvider> ThumbnailProviderFactory;

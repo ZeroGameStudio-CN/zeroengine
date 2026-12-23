@@ -657,6 +657,157 @@ namespace ZeroEngine.HubDecoration.Tests
                 UnityEngine.Object.DestroyImmediate(catalogAsset);
             }
         }
+
+        [Test]
+        public void GridVisualizerAndSelectionHighlighter_RenderFloorAndWallGrids_RedCollisionTile_MpbRestore_AndZeroLeaks()
+        {
+            var roomGo = new GameObject("GridUxRoom");
+            var camGo = new GameObject("GridUxCam");
+            var prefabLamp = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            prefabLamp.name = "GridLampPrefab";
+            var prefabWall = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            prefabWall.name = "GridWallPrefab";
+            var defLamp = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            var defWall = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            HubDecorationSession decorSession = null;
+            HubDecorationEditorPanel panel = null;
+            DefaultHubGridVisualizer gridViz = null;
+            DefaultHubSelectionHighlighter selHigh = null;
+            DefaultHubDecorationGhostPreview ghost = null;
+            DefaultHubDecorationThumbnailProvider thumb = null;
+
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.transform.position = new Vector3(0f, 3f, -12f);
+
+                var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+                binding.ConfigureForScript(
+                    "grid_ux_room",
+                    new[] { "MainBase" },
+                    zoneList: new[]
+                    {
+                        new HubRoomAnchorBinding.ZoneAuthoring
+                        {
+                            zoneId = "deck_xz",
+                            displayName = "甲板 (XZ)",
+                            allowedTags = new[] { "floor" },
+                            orientation = HubZoneOrientation.FloorXZ,
+                            boundsMin = new Vector3(-6f, 0f, -2f),
+                            boundsMax = new Vector3(6f, 4f, 2f),
+                            gridCellSize = 1f,
+                            rotationMode = HubRotationMode.Step90Yaw,
+                            allowFlipX = true
+                        },
+                        new HubRoomAnchorBinding.ZoneAuthoring
+                        {
+                            zoneId = "wall_xy",
+                            displayName = "舱壁 (XY)",
+                            allowedTags = new[] { "wall" },
+                            orientation = HubZoneOrientation.WallXY,
+                            boundsMin = new Vector3(-6f, 1f, 2f),
+                            boundsMax = new Vector3(6f, 5f, 2.2f),
+                            gridCellSize = 1f,
+                            rotationMode = HubRotationMode.Locked,
+                            allowFlipX = true
+                        }
+                    });
+
+                defLamp.ConfigureForScript("lamp_grid", "星灯", "地标光源", new[] { "floor" }, prefabLamp,
+                    mask: HubPlacementMask.Zone, footprint: new Vector3(1f, 2f, 1f), variants: new[] { "warm", "frost" });
+                defWall.ConfigureForScript("banner_grid", "战旗", "墙面挂饰", new[] { "wall" }, prefabWall,
+                    mask: HubPlacementMask.Zone, footprint: new Vector3(1f, 2f, 0.2f));
+                catalogAsset.SetDefinitionsForScript(new[] { defLamp, defWall });
+
+                var catalog = catalogAsset.BuildCatalog();
+                var roomDesc = binding.BuildRoomDescriptor();
+                var editSession = new HubEditSession(new[] { roomDesc }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+                decorSession = new HubDecorationSession(binding, catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance);
+
+                void SyncMounted(HubLayoutDocument doc)
+                {
+                    doc.TryGetRoom("grid_ux_room", out var rl);
+                    var comp = HubLayerComposer.Compose(roomDesc, rl, null, HubFestivalOverlayMode.Off, catalog);
+                    decorSession.ApplyComposition(comp, HubAuthorityMode.LocalOwned);
+                }
+                editSession.OnWorkingDocumentChanged += SyncMounted;
+
+                // Seed two floor props at X=0,Z=1 and X=1,Z=1
+                Assert.IsTrue(editSession.TryPlace("grid_ux_room", HubPlacementKind.Zone, "deck_xz", "lamp_grid", new HubLocalPose(new HubVec3(0f, 0f, 1f)), out var p1).IsValid);
+                Assert.IsTrue(editSession.TryPlace("grid_ux_room", HubPlacementKind.Zone, "deck_xz", "lamp_grid", new HubLocalPose(new HubVec3(1f, 0f, 1f)), out var p2).IsValid);
+                Assert.That(decorSession.MountedInstances.Count, Is.EqualTo(2));
+
+                var vm = new HubDecorationEditorViewModel(roomDesc, editSession, catalog, UnlockAllDecorationOwnershipProvider.Instance);
+                var theme = HubDecorationEditorTheme.CreateBottomDockPreset();
+                theme.WorldCameraProvider = () => cam;
+                gridViz = new DefaultHubGridVisualizer();
+                selHigh = new DefaultHubSelectionHighlighter();
+                ghost = new DefaultHubDecorationGhostPreview(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance);
+                thumb = new DefaultHubDecorationThumbnailProvider(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance, enableOffscreenRender: false);
+
+                panel = HubDecorationEditorPanel.CreateRuntimeInstance(theme, ownsTheme: true);
+                panel.Open(
+                    vm, binding,
+                    ghostPreview: ghost, ownsGhostPreview: false,
+                    thumbnailProvider: thumb, ownsThumbnailProvider: false,
+                    gridVisualizer: gridViz, ownsGridVisualizer: false,
+                    selectionHighlighter: selHigh, ownsSelectionHighlighter: false,
+                    mountedInstancesProvider: () => decorSession.MountedInstances);
+
+                Assert.IsTrue(panel.IsGridVisible);
+                Assert.That(gridViz.GridVertexCount, Is.GreaterThan(0));
+                Assert.That(gridViz.TileVertexCount, Is.GreaterThan(0));
+                Assert.IsFalse(panel.HasInvalidFootprintPreview);
+                Assert.IsTrue(panel.HasActiveSelectionHighlight);
+                Assert.That(selHigh.HighlightedRendererCount, Is.GreaterThanOrEqualTo(1));
+
+                GameObject p2Go = decorSession.MountedInstances["personal:" + p2.PlacementId];
+                var p2Renderer = p2Go.GetComponentInChildren<Renderer>();
+                Assert.IsTrue(panel.SelectPlacementById(p2.PlacementId));
+                Assert.IsTrue(p2Renderer.HasPropertyBlock(), "Selected prop must receive non-destructive MPB highlight.");
+
+                // Nudge p2 into p1 -> triggers RED invalid collision tile!
+                Assert.IsFalse(panel.MoveSelectedByGridDelta(-1, 0).IsValid);
+                Assert.IsTrue(panel.HasInvalidFootprintPreview, "Colliding nudge must light up red footprint tile.");
+
+                // Nudge p2 forward along Z-axis (0, -2) to foreground Z=-1 -> valid green tile & live GameObject Z moves!
+                Assert.IsTrue(panel.MoveSelectedByGridDelta(0, -1).IsValid);
+                Assert.IsTrue(panel.MoveSelectedByGridDelta(0, -1).IsValid);
+                Assert.IsFalse(panel.HasInvalidFootprintPreview);
+                Assert.That(p2Go.transform.position.z, Is.EqualTo(-1f).Within(0.02f));
+
+                // Switch to WallXY & hover wall banner -> Zone Ghost Preview shows cleanly!
+                Assert.IsTrue(panel.SelectZoneById("wall_xy", new HubVec3(0f, 2f, 2f)));
+                panel.HoverDecoration("banner_grid");
+                Assert.IsTrue(ghost.IsShowing);
+                Assert.IsTrue(ghost.ActiveIsValid);
+                panel.ClearHoverDecoration();
+                Assert.IsFalse(ghost.IsShowing);
+
+                // Closing panel restores original MaterialPropertyBlock & hides grid cleanly
+                panel.Close();
+                Assert.IsFalse(p2Renderer.HasPropertyBlock(), "Deselect/Close must cleanly restore renderer MPB.");
+                Assert.IsFalse(gridViz.IsVisible);
+                Assert.IsFalse(selHigh.IsHighlighting);
+            }
+            finally
+            {
+                if (panel != null) UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                gridViz?.Dispose();
+                selHigh?.Dispose();
+                ghost?.Dispose();
+                thumb?.Dispose();
+                decorSession?.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(camGo);
+                UnityEngine.Object.DestroyImmediate(prefabLamp);
+                UnityEngine.Object.DestroyImmediate(prefabWall);
+                UnityEngine.Object.DestroyImmediate(defLamp);
+                UnityEngine.Object.DestroyImmediate(defWall);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
 #endif
     }
 }
