@@ -252,43 +252,6 @@ namespace ZeroEngine.Tests.Actor
             Assert.That(s2, Is.EqualTo(s1));
         }
 
-#if ZEROENGINE_PHYSICS2D
-        [Test]
-        public void Physics2D_MotorSensorAndColliderDriver_IntegrateEndToEnd()
-        {
-            var go = Track(new GameObject("Motor2DTest"));
-            var rb = go.AddComponent<Rigidbody2D>();
-            var body = go.AddComponent<BoxCollider2D>();
-            var hurt = new GameObject("Hurt").AddComponent<BoxCollider2D>();
-            hurt.transform.SetParent(go.transform, false);
-            var motor = go.AddComponent<ActorMotor2D>();
-            motor.BindComponents();
-            var sensor = go.AddComponent<SpatialSensor2D>();
-            var driver = go.AddComponent<ColliderProfileDriver2D>();
-
-            motor.SetVelocity(new ActorVector3(6f, 2f));
-            Assert.That(rb.linearVelocity.x, Is.EqualTo(6f).Within(0.01f));
-            motor.SetLocalTimeScale(0.5f);
-            Assert.That(rb.linearVelocity.x, Is.EqualTo(3f).Within(0.01f));
-
-            var snap = motor.CaptureMotionSnapshot(10u, 1u);
-            Assert.That(snap.IsValid, Is.True);
-            Assert.That(snap.SpaceMode, Is.EqualTo(PhysicsSpaceMode.Planar2D));
-
-            var sense = sensor.Sample(1);
-            Assert.That(sense.SpaceMode, Is.EqualTo(PhysicsSpaceMode.Planar2D));
-
-            var p1 = ColliderProfile.From2D(1f, 2f, 0f, 1f, 0.8f, 1.6f, 0f, 0.8f);
-            var pOverride = ColliderProfile.From2D(1f, 1f, 0f, 0.5f, 0.8f, 0.8f, 0f, 0.4f);
-            driver.ConfigureTargets(body, hurt, new[] { p1 });
-            Assert.That(driver.ApplyPhase(1), Is.True);
-            Assert.That(body.size, Is.EqualTo(new Vector2(1f, 2f)));
-            driver.PushStateOverride(in pOverride);
-            Assert.That(body.size, Is.EqualTo(new Vector2(1f, 1f)));
-            Assert.That(driver.PopStateOverride(), Is.True);
-            Assert.That(body.size, Is.EqualTo(new Vector2(1f, 2f)));
-        }
-
         [Test]
         public void PlatformCarry_DecouplesRelativeVelocityHandlesWallsJumpFreezeAndMotorDrivenX()
         {
@@ -427,6 +390,350 @@ namespace ZeroEngine.Tests.Actor
             Assert.That(slowJump.IsPlatformCarryDetached, Is.True);
             slowJump.SetPlatformVelocity(new ActorVector3(5f, -3f, 0f), 0.01f);
             Assert.That(slowJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+        }
+
+        [Test]
+        public void PlatformCarry_PassiveRisingPushRebaselinesWithoutDeathSpiralOrDoubleAdd_WhileLaunchesDetach()
+        {
+            // 1. First rising/rotating contact with appliedCarry = 0: passive Box2D push (+2.0) on (+5, +2.04)
+            //    re-baselines relative Y to 0 and adopts full carry without doubling upward speed.
+            var firstRise = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            firstRise.ObserveBodyVelocity(new ActorVector3(0f, 1.99f, 0f), 1f, syncWorkspace: true);
+            Assert.That(firstRise.IsPlatformCarryDetached, Is.False);
+            firstRise.SetPlatformVelocity(new ActorVector3(5f, 2.04f, 0f), 1f);
+            Assert.That(firstRise.PlatformVelocity.X, Is.EqualTo(5f).Within(1e-4f));
+            Assert.That(firstRise.PlatformVelocity.Y, Is.EqualTo(2.04f).Within(1e-4f));
+            Assert.That(firstRise.CurrentVelocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(firstRise.WorkspaceVelocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(firstRise.ShouldWriteBodyVelocity(new ActorVector3(0f, 1.99f, 0f), 1f, out var firstTarget), Is.True);
+            Assert.That(firstTarget.X, Is.EqualTo(5f).Within(1e-4f));
+            Assert.That(firstTarget.Y, Is.EqualTo(2.04f).Within(1e-4f));
+
+            // 2. Decelerating rising platform + small upward bump (+0.15) keeps carry locked (no death spiral)
+            //    and stays idempotent across a same-step late-scheduler re-sync.
+            var bumpRise = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            bumpRise.SetPlatformVelocity(new ActorVector3(4f, 9.40f, 0f), 1f);
+            bumpRise.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            bumpRise.ObserveBodyVelocity(new ActorVector3(4f, 9.55f, 0f), 1f, syncWorkspace: true);
+            bumpRise.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+            Assert.That(bumpRise.PlatformVelocity.X, Is.EqualTo(4f).Within(1e-4f));
+            Assert.That(bumpRise.PlatformVelocity.Y, Is.EqualTo(9.27f).Within(1e-4f));
+            Assert.That(bumpRise.ShouldWriteBodyVelocity(new ActorVector3(4f, 9.55f, 0f), 1f, out var bumpTarget), Is.True);
+            Assert.That(bumpTarget.X, Is.EqualTo(4f).Within(1e-4f));
+            Assert.That(bumpTarget.Y, Is.EqualTo(9.42f).Within(1e-4f));
+            // Same-step second sync is idempotent and skips redundant write
+            bumpRise.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+            Assert.That(bumpRise.ShouldWriteBodyVelocity(bumpTarget, 1f, out _), Is.False);
+
+            // 3. Slow-mo (scale=0.5) passive rising push compares in world space (worldY=6 vs carryY=6),
+            //    not inflated workspaceY=12.
+            var slowRise = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            slowRise.InitializeTimeScale(0.5f);
+            slowRise.ObserveBodyVelocity(new ActorVector3(0f, 6f, 0f), 0.5f, syncWorkspace: true);
+            Assert.That(slowRise.WorkspaceVelocity.Y, Is.EqualTo(12f).Within(1e-4f));
+            slowRise.SetPlatformVelocity(new ActorVector3(3f, 6f, 0f), 0.5f);
+            Assert.That(slowRise.PlatformVelocity, Is.EqualTo(new ActorVector3(3f, 6f, 0f)));
+            Assert.That(slowRise.CurrentVelocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(slowRise.WorkspaceVelocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(slowRise.ShouldWriteBodyVelocity(new ActorVector3(0f, 6f, 0f), 0.5f, out var slowTarget), Is.True);
+            Assert.That(slowTarget, Is.EqualTo(new ActorVector3(3f, 6f, 0f)));
+
+            // 4. Reversal from descending (-8) to rising (+4): passive push (+4) attaches cleanly,
+            //    while an external upward launch (+12) still detaches despite negative prior appliedCarry.
+            var revPassive = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            revPassive.SetPlatformVelocity(new ActorVector3(0f, -8f, 0f), 1f);
+            revPassive.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            revPassive.ObserveBodyVelocity(new ActorVector3(0f, 4f, 0f), 1f, syncWorkspace: true);
+            revPassive.SetPlatformVelocity(new ActorVector3(2f, 4f, 0f), 1f);
+            Assert.That(revPassive.PlatformVelocity, Is.EqualTo(new ActorVector3(2f, 4f, 0f)));
+            Assert.That(revPassive.CurrentVelocity.Y, Is.EqualTo(0f).Within(1e-4f));
+
+            var revLaunch = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            revLaunch.SetPlatformVelocity(new ActorVector3(0f, -8f, 0f), 1f);
+            revLaunch.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            revLaunch.ObserveBodyVelocity(new ActorVector3(0f, 12f, 0f), 1f, syncWorkspace: true);
+            revLaunch.SetPlatformVelocity(new ActorVector3(2f, 4f, 0f), 1f);
+            Assert.That(revLaunch.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(revLaunch.CurrentVelocity.Y, Is.EqualTo(12f).Within(1e-4f));
+
+            // 5. Explicit upward jump/impulse from rising platform ALWAYS stays detached even if jumpY < carryY.
+            var activeJump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            activeJump.SetPlatformVelocity(new ActorVector3(5f, 10f, 0f), 1f);
+            activeJump.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            activeJump.WriteVerticalVelocity(2f, 1f);
+            Assert.That(activeJump.IsPlatformCarryDetached, Is.True);
+            activeJump.SetPlatformVelocity(new ActorVector3(5f, 10f, 0f), 1f);
+            Assert.That(activeJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+
+            // 6. Flat/descending platform (carry.Y <= 0) and micro-jitter carry.Y (1e-4) still reject upward velocity.
+            var flatLaunch = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            flatLaunch.ObserveBodyVelocity(new ActorVector3(0f, 0.2f, 0f), 1f, syncWorkspace: true);
+            flatLaunch.SetPlatformVelocity(new ActorVector3(5f, 0f, 0f), 1f);
+            Assert.That(flatLaunch.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            flatLaunch.SetPlatformVelocity(new ActorVector3(5f, 1e-4f, 0f), 1f);
+            Assert.That(flatLaunch.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+
+            // 7. Same-step early+late sync with positive appliedCarry (+10) and external launch (worldY=18):
+            //    both normal order (early carry=10 -> late carry=10) and reverse order (early carry=0 ->
+            //    SetVelocityX + horizontal override + duplicate ObserveBodyVelocity -> late carry=10)
+            //    must reject and keep self Y=+8 without late re-adsorption or latching permanent active-jump state.
+            var launchNormal = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            launchNormal.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            launchNormal.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            launchNormal.ObserveBodyVelocity(new ActorVector3(0f, 18f, 0f), 1f, syncWorkspace: true);
+            launchNormal.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(launchNormal.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(launchNormal.IsPlatformCarryDetached, Is.False);
+            Assert.That(launchNormal.ShouldWriteBodyVelocity(new ActorVector3(0f, 18f, 0f), 1f, out var normalStripped), Is.True);
+            Assert.That(normalStripped.Y, Is.EqualTo(8f).Within(1e-4f));
+            launchNormal.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(launchNormal.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(launchNormal.CurrentVelocity.Y, Is.EqualTo(8f).Within(1e-4f));
+
+            var launchReverse = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            launchReverse.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            launchReverse.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            launchReverse.ObserveBodyVelocity(new ActorVector3(0f, 18f, 0f), 1f, syncWorkspace: true);
+            launchReverse.SetPlatformVelocity(ActorVector3.Zero, 1f);
+            Assert.That(launchReverse.ShouldWriteBodyVelocity(new ActorVector3(0f, 18f, 0f), 1f, out var revStripped), Is.True);
+            Assert.That(revStripped.Y, Is.EqualTo(8f).Within(1e-4f));
+            // Mid-step horizontal write, horizontal override, and duplicate early observe must preserve stripped carry evidence
+            var revWriteX = launchReverse.WriteHorizontalVelocity(new ActorVector3(5f, 0f, 0f), 1f);
+            Assert.That(revWriteX.Y, Is.EqualTo(8f).Within(1e-4f));
+            var hOverrideTok = new object();
+            Assert.That(launchReverse.TrySetHorizontalVelocityOverride(hOverrideTok, new ActorVector3(3f, 0f, 0f), 1f, out var revOv), Is.True);
+            Assert.That(revOv.Y, Is.EqualTo(8f).Within(1e-4f));
+            launchReverse.ObserveBodyVelocity(revOv, 1f, syncWorkspace: true);
+            launchReverse.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(launchReverse.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(launchReverse.CurrentVelocity.Y, Is.EqualTo(8f).Within(1e-4f));
+            launchReverse.ClearHorizontalVelocityOverride(hOverrideTok, stop: false, 1f, out _);
+
+            // Reverse order passive bump (+0.15 on +9.40 -> +9.27 or sharp decel -> +8.0) recovers cleanly at late sync
+            foreach (float nextCarryY in new[] { 9.27f, 8.0f })
+            {
+                var revBump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+                revBump.SetPlatformVelocity(new ActorVector3(4f, 9.40f, 0f), 1f);
+                revBump.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+                revBump.ObserveBodyVelocity(new ActorVector3(4f, 9.55f, 0f), 1f, syncWorkspace: true);
+                revBump.SetPlatformVelocity(ActorVector3.Zero, 1f);
+                revBump.ShouldWriteBodyVelocity(new ActorVector3(4f, 9.55f, 0f), 1f, out var revBumpStripped);
+                revBump.SetPlatformVelocity(new ActorVector3(4f, nextCarryY, 0f), 1f);
+                Assert.That(revBump.PlatformVelocity, Is.EqualTo(new ActorVector3(4f, nextCarryY, 0f)));
+                Assert.That(revBump.IsPlatformCarryDetached, Is.False);
+                Assert.That(revBump.ShouldWriteBodyVelocity(revBumpStripped, 1f, out var revBumpTarget), Is.True);
+                Assert.That(revBumpTarget.X, Is.EqualTo(4f).Within(1e-4f));
+                Assert.That(revBumpTarget.Y, Is.EqualTo(nextCarryY + 0.15f).Within(1e-4f));
+            }
+
+            // 8. Explicit jump detach survives snapshot, freeze/thaw, suspend/resume, and strip against Y=+10;
+            //    meanwhile passive bump residual (0.15, detached=false) MUST NOT become detached across any of those 4 paths.
+            var snapJump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            snapJump.WriteVerticalVelocity(2f, 1f);
+            var jumpSnap = snapJump.CaptureSnapshot(1u, 1u, ActorVector3.Zero, false, false, 1f, 1f);
+            Assert.That(jumpSnap.IsPlatformCarryDetached, Is.True);
+            snapJump.ApplySnapshot(in jumpSnap, out _, out _);
+            Assert.That(snapJump.IsPlatformCarryDetached, Is.True);
+            snapJump.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(snapJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(snapJump.CurrentVelocity.Y, Is.EqualTo(2f).Within(1e-4f));
+
+            var freezeJump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            freezeJump.WriteVerticalVelocity(2f, 1f);
+            freezeJump.HandleTimeScaleChanged(0f, new ActorVector3(0f, 2f, 0f), 1f, false, true, out _, out _);
+            freezeJump.HandleTimeScaleChanged(1f, new ActorVector3(0f, 2f, 0f), 1f, false, true, out _, out _);
+            Assert.That(freezeJump.IsPlatformCarryDetached, Is.True);
+            freezeJump.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(freezeJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(freezeJump.CurrentVelocity.Y, Is.EqualTo(2f).Within(1e-4f));
+
+            var sleepJump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            var sleepToken = new object();
+            sleepJump.WriteVerticalVelocity(2f, 1f);
+            Assert.That(sleepJump.TrySuspendActivity(sleepToken, new ActorVector3(0f, 2f, 0f), 0f, 1f, false, true), Is.True);
+            Assert.That(sleepJump.ResumeActivity(sleepToken, ActorVector3.Zero, 0f, 1f, out _, out _), Is.True);
+            Assert.That(sleepJump.IsPlatformCarryDetached, Is.True);
+            sleepJump.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(sleepJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(sleepJump.CurrentVelocity.Y, Is.EqualTo(2f).Within(1e-4f));
+
+            var stripJump = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            stripJump.WriteVerticalVelocity(2f, 1f);
+            stripJump.StripPlatformVelocity(new ActorVector3(0f, 2f, 0f), 1f, out _);
+            Assert.That(stripJump.IsPlatformCarryDetached, Is.True);
+            stripJump.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(stripJump.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+
+            // Passive bump residual (0.15) stays non-detached across snapshot, freeze/thaw, suspend/resume, and strip
+            ActorMotionState MakePassiveResidualState()
+            {
+                var s = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+                s.SetPlatformVelocity(new ActorVector3(4f, 9.40f, 0f), 1f);
+                s.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+                s.ObserveBodyVelocity(new ActorVector3(4f, 9.55f, 0f), 1f, syncWorkspace: true);
+                s.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+                s.ShouldWriteBodyVelocity(new ActorVector3(4f, 9.55f, 0f), 1f, out _);
+                return s;
+            }
+
+            var pSnap = MakePassiveResidualState();
+            var passiveSnapshot = pSnap.CaptureSnapshot(2u, 1u, ActorVector3.Zero, true, false, 1f, 1f);
+            Assert.That(passiveSnapshot.IsPlatformCarryDetached, Is.False);
+            pSnap.ApplySnapshot(in passiveSnapshot, out _, out _);
+            Assert.That(pSnap.IsPlatformCarryDetached, Is.False);
+            pSnap.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+            Assert.That(pSnap.PlatformVelocity.Y, Is.EqualTo(9.27f).Within(1e-4f));
+
+            var pFreeze = MakePassiveResidualState();
+            pFreeze.HandleTimeScaleChanged(0f, new ActorVector3(4f, 9.42f, 0f), 1f, false, true, out var pFrozenVel, out _);
+            pFreeze.HandleTimeScaleChanged(1f, pFrozenVel, 1f, false, true, out _, out _);
+            Assert.That(pFreeze.IsPlatformCarryDetached, Is.False);
+            pFreeze.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+            Assert.That(pFreeze.PlatformVelocity.Y, Is.EqualTo(9.27f).Within(1e-4f));
+
+            var pSleep = MakePassiveResidualState();
+            var pSleepTok = new object();
+            Assert.That(pSleep.TrySuspendActivity(pSleepTok, new ActorVector3(4f, 9.42f, 0f), 0f, 1f, false, true), Is.True);
+            Assert.That(pSleep.ResumeActivity(pSleepTok, ActorVector3.Zero, 0f, 1f, out _, out _), Is.True);
+            Assert.That(pSleep.IsPlatformCarryDetached, Is.False);
+            pSleep.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+            Assert.That(pSleep.PlatformVelocity.Y, Is.EqualTo(9.27f).Within(1e-4f));
+
+            var pStrip = MakePassiveResidualState();
+            pStrip.StripPlatformVelocity(new ActorVector3(4f, 9.42f, 0f), 1f, out _);
+            Assert.That(pStrip.IsPlatformCarryDetached, Is.False);
+            pStrip.SetPlatformVelocity(new ActorVector3(4f, 9.27f, 0f), 1f);
+            Assert.That(pStrip.PlatformVelocity.Y, Is.EqualTo(9.27f).Within(1e-4f));
+
+            // 9. Sub-tolerance passive rising push (Y=0.04 on carry Y=0.04) re-baselines consistently at scale=1 and scale=0.5
+            foreach (float scale in new[] { 1f, 0.5f })
+            {
+                var microRise = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+                microRise.InitializeTimeScale(scale);
+                microRise.ObserveBodyVelocity(new ActorVector3(0f, 0.04f, 0f), scale, syncWorkspace: true);
+                microRise.SetPlatformVelocity(new ActorVector3(0f, 0.04f, 0f), scale);
+                Assert.That(microRise.CurrentVelocity.Y, Is.EqualTo(0f).Within(1e-4f), $"scale={scale} must re-baseline sub-0.05 push");
+                Assert.That(microRise.ShouldWriteBodyVelocity(new ActorVector3(0f, 0.04f, 0f), scale, out var microOut), Is.False);
+                Assert.That(microOut.Y, Is.EqualTo(0.04f).Within(1e-4f));
+            }
+
+            // 10. Standalone setter followed by timeScale increase (0.5 -> 1.0) before carry writeback
+            //     must separate passive rising push BEFORE scaling self speed (outputs Y=8, never Y=16).
+            var scaleUp = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            scaleUp.InitializeTimeScale(0.5f);
+            scaleUp.ObserveBodyVelocity(new ActorVector3(0f, 8f, 0f), 0.5f, syncWorkspace: true);
+            scaleUp.SetPlatformVelocity(new ActorVector3(0f, 8f, 0f), 0.5f);
+            Assert.That(scaleUp.HandleTimeScaleChanged(1f, new ActorVector3(0f, 8f, 0f), 1f, false, true, out var scaledUpVel, out _), Is.True);
+            Assert.That(scaledUpVel.Y, Is.EqualTo(8f).Within(1e-4f), "Scaling 0.5->1.0 after standalone SetPlatformVelocity(8) must not double to 16.");
+            Assert.That(scaleUp.PlatformVelocity.Y, Is.EqualTo(8f).Within(1e-4f));
+            Assert.That(scaleUp.IsPlatformCarryDetached, Is.False);
+
+            // 11. External launch stripped via CommitScaledVelocity (horizontal write) or HandleTimeScaleChanged
+            //     must also preserve stripped carry evidence against a late same-step SetPlatformVelocity(10).
+            var launchStripViaHoriz = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            launchStripViaHoriz.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            launchStripViaHoriz.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            launchStripViaHoriz.ObserveBodyVelocity(new ActorVector3(0f, 18f, 0f), 1f, syncWorkspace: true);
+            var launchHorizOut = launchStripViaHoriz.WriteHorizontalVelocity(new ActorVector3(3f, 0f, 0f), 1f);
+            Assert.That(launchHorizOut.Y, Is.EqualTo(8f).Within(1e-4f));
+            Assert.That(launchStripViaHoriz.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            launchStripViaHoriz.ObserveBodyVelocity(launchHorizOut, 1f, syncWorkspace: true);
+            launchStripViaHoriz.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            Assert.That(launchStripViaHoriz.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(launchStripViaHoriz.CurrentVelocity.Y, Is.EqualTo(8f).Within(1e-4f));
+
+            var launchStripViaScale = new ActorMotionState(PhysicsSpaceMode.Planar2D);
+            launchStripViaScale.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 1f);
+            launchStripViaScale.ShouldWriteBodyVelocity(ActorVector3.Zero, 1f, out _);
+            Assert.That(launchStripViaScale.HandleTimeScaleChanged(0.5f, new ActorVector3(0f, 18f, 0f), 1f, false, true, out var launchScaleOut, out _), Is.True);
+            Assert.That(launchScaleOut.Y, Is.EqualTo(4f).Within(1e-4f));
+            Assert.That(launchStripViaScale.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            launchStripViaScale.ObserveBodyVelocity(launchScaleOut, 0.5f, syncWorkspace: true);
+            launchStripViaScale.SetPlatformVelocity(new ActorVector3(0f, 10f, 0f), 0.5f);
+            Assert.That(launchStripViaScale.PlatformVelocity, Is.EqualTo(ActorVector3.Zero));
+            Assert.That(launchStripViaScale.CurrentVelocity.Y, Is.EqualTo(4f).Within(1e-4f));
+        }
+
+#if ZEROENGINE_PHYSICS2D
+        [Test]
+        public void Physics2D_MotorSensorAndColliderDriver_IntegrateEndToEnd()
+        {
+            var go = Track(new GameObject("Motor2DTest"));
+            var rb = go.AddComponent<Rigidbody2D>();
+            var body = go.AddComponent<BoxCollider2D>();
+            var hurt = new GameObject("Hurt").AddComponent<BoxCollider2D>();
+            hurt.transform.SetParent(go.transform, false);
+            var motor = go.AddComponent<ActorMotor2D>();
+            motor.BindComponents();
+            var sensor = go.AddComponent<SpatialSensor2D>();
+            var driver = go.AddComponent<ColliderProfileDriver2D>();
+
+            motor.SetVelocity(new ActorVector3(6f, 2f));
+            Assert.That(rb.linearVelocity.x, Is.EqualTo(6f).Within(0.01f));
+            motor.SetLocalTimeScale(0.5f);
+            Assert.That(rb.linearVelocity.x, Is.EqualTo(3f).Within(0.01f));
+
+            var snap = motor.CaptureMotionSnapshot(10u, 1u);
+            Assert.That(snap.IsValid, Is.True);
+            Assert.That(snap.SpaceMode, Is.EqualTo(PhysicsSpaceMode.Planar2D));
+
+            var sense = sensor.Sample(1);
+            Assert.That(sense.SpaceMode, Is.EqualTo(PhysicsSpaceMode.Planar2D));
+
+            var p1 = ColliderProfile.From2D(1f, 2f, 0f, 1f, 0.8f, 1.6f, 0f, 0.8f);
+            var pOverride = ColliderProfile.From2D(1f, 1f, 0f, 0.5f, 0.8f, 0.8f, 0f, 0.4f);
+            driver.ConfigureTargets(body, hurt, new[] { p1 });
+            Assert.That(driver.ApplyPhase(1), Is.True);
+            Assert.That(body.size, Is.EqualTo(new Vector2(1f, 2f)));
+            driver.PushStateOverride(in pOverride);
+            Assert.That(body.size, Is.EqualTo(new Vector2(1f, 1f)));
+            Assert.That(driver.PopStateOverride(), Is.True);
+            Assert.That(body.size, Is.EqualTo(new Vector2(1f, 2f)));
+        }
+
+        [Test]
+        public void Physics2D_ActorMotor2D_SyncPlatformCarry_RebaselinesPassiveRisingPush()
+        {
+            var platGo = Track(new GameObject("RisingPlatMotor2D"));
+            var platRb = platGo.AddComponent<Rigidbody2D>();
+            platRb.bodyType = RigidbodyType2D.Kinematic;
+            var platCol = platGo.AddComponent<BoxCollider2D>();
+            var provider = platGo.AddComponent<KinematicPlatformVelocity2D>();
+            provider.SetDrivenVelocity(new Vector2(6f, 8f));
+
+            var actorGo = Track(new GameObject("RisingRiderMotor2D"));
+            var actorRb = actorGo.AddComponent<Rigidbody2D>();
+            actorRb.bodyType = RigidbodyType2D.Dynamic;
+            var motor = actorGo.AddComponent<ActorMotor2D>();
+            motor.BindComponents();
+
+            // Simulate passive rising push observed before carry was active
+            actorRb.linearVelocity = new Vector2(0f, 8f);
+            motor.SyncFromBody(platCol, Vector2.zero);
+
+            Assert.That(motor.State.PlatformVelocity.X, Is.EqualTo(6f).Within(1e-4f));
+            Assert.That(motor.State.PlatformVelocity.Y, Is.EqualTo(8f).Within(1e-4f));
+            Assert.That(motor.Velocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(actorRb.linearVelocity.x, Is.EqualTo(6f).Within(1e-4f));
+            Assert.That(actorRb.linearVelocity.y, Is.EqualTo(8f).Within(1e-4f));
+
+            // Standalone SetPlatformVelocity -> 0-arg SyncFromBody and SetHorizontalVelocity must never double-add rising Y (8 -> 16)
+            var sepGo = Track(new GameObject("RisingRiderMotor2D_SeparateSetter"));
+            var sepRb = sepGo.AddComponent<Rigidbody2D>();
+            sepRb.bodyType = RigidbodyType2D.Dynamic;
+            sepRb.gravityScale = 0f;
+            var sepMotor = sepGo.AddComponent<ActorMotor2D>();
+            sepMotor.BindComponents();
+            sepMotor.TryAcquireGravityLock(this, 0f);
+            sepRb.linearVelocity = new Vector2(0f, 8f);
+            sepMotor.SyncFromBody();
+            sepMotor.SetPlatformVelocity(new ActorVector3(3f, 8f, 0f));
+            sepMotor.SetHorizontalVelocity(new ActorVector3(2f, 0f, 0f));
+            Assert.That(sepRb.linearVelocity.x, Is.EqualTo(5f).Within(1e-4f));
+            Assert.That(sepRb.linearVelocity.y, Is.EqualTo(8f).Within(1e-4f), "SetHorizontalVelocity after standalone SetPlatformVelocity must not double-add Y.");
+            sepMotor.SyncFromBody();
+            Assert.That(sepMotor.Velocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(sepRb.linearVelocity.y, Is.EqualTo(8f).Within(1e-4f), "Subsequent SyncFromBody must keep Y=8.");
         }
 
         private sealed class FakeCarryRider : IActorPlatformCarryRider2D
@@ -658,6 +965,25 @@ namespace ZeroEngine.Tests.Actor
             motor4.ApplyMotionSnapshot(in frozenSnap, ActorReconcilePolicy.Default);
             motor4.SetLocalTimeScale(0.5f);
             Assert.That(motor4.Velocity.X, Is.EqualTo(2f).Within(1e-4f), "Frozen snapshot capture/apply must preserve self velocity on thaw.");
+
+            // Standalone SetPlatformVelocity(Y=8) + horizontal override + Rigidbody3D StepPhysics (NO manual rb reset)
+            // must never double-add Y (8 -> 16) or falsely detach on the next step.
+            var rbGo = Track(new GameObject("Motor3DRB_RisingStandaloneSetter"));
+            var rb3 = rbGo.AddComponent<Rigidbody>();
+            var rbMotor3 = rbGo.AddComponent<ActorMotor3D>();
+            rbMotor3.BindComponents();
+            rbMotor3.TryAcquireGravityLock(this, 0f);
+            rb3.linearVelocity = new Vector3(0f, 8f, 0f);
+            rbMotor3.StepPhysics(0.02f);
+            rbMotor3.SetPlatformVelocity(new ActorVector3(4f, 8f, 0f));
+            var hOwner = new object();
+            Assert.That(rbMotor3.TryAcquireVelocityOverride(hOwner, ActorVector3.Zero, horizontalOnly: true), Is.True);
+            Assert.That(rb3.linearVelocity.y, Is.EqualTo(8f).Within(1e-4f), "Horizontal override after standalone SetPlatformVelocity must not double-add Y.");
+            rbMotor3.StepPhysics(0.02f);
+            Assert.That(rbMotor3.Velocity.Y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(rb3.linearVelocity.x, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(rb3.linearVelocity.y, Is.EqualTo(8f).Within(1e-4f), "Rigidbody3D StepPhysics after horizontal override must keep Y=8 without detaching.");
+            Assert.That(rbMotor3.State.IsPlatformCarryDetached, Is.False);
         }
 #endif
 

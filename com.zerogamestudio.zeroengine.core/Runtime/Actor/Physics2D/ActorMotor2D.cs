@@ -77,7 +77,7 @@ namespace ZeroEngine.Actor.Physics2D
             if (isStatic || !body) return;
             Vector2 observed = body.linearVelocity;
             ActorVector3 observedVec = ToActorVector(observed);
-            ActorVector3 carry = localTimeScale > 0f && !motionState.IsPlatformCarryDetached && motionState.WorkspaceVelocity.Y <= 0.05f
+            ActorVector3 carry = localTimeScale > 0f && !motionState.IsPlatformCarryDetached
                 ? ActorPlatformUtility2D.SamplePointVelocity(supportCollider, supportWorldPoint, ignoreBody: body)
                 : ActorVector3.Zero;
             motionState.SetPlatformVelocity(carry, localTimeScale);
