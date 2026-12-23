@@ -146,7 +146,15 @@
 .ze-root .ze-dt-icon-btn__label {
     margin-left: 4px;
     font-size: var(--ze-font-sm);
-    color: inherit;
+    color: var(--ze-text-secondary);
+}
+
+.ze-root .ze-dt-icon-btn:hover .ze-dt-icon-btn__label {
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-dt-icon-btn--active .ze-dt-icon-btn__label {
+    color: var(--ze-accent-text);
 }
 
 /* --- Legacy IMGUI Compatibility Strip --- */
@@ -290,10 +298,19 @@
 .ze-root .ze-dt-quick-item__label {
     flex-grow: 1;
     font-size: var(--ze-font-sm);
-    color: inherit;
+    color: var(--ze-text-secondary);
+    -unity-text-align: middle-left;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.ze-root .ze-dt-quick-item:hover .ze-dt-quick-item__label {
+    color: var(--ze-text-primary);
+}
+
+.ze-root .ze-dt-quick-item--active .ze-dt-quick-item__label {
+    color: var(--ze-accent-text);
 }
 
 .ze-root .ze-dt-quick-item__count {
@@ -653,7 +670,7 @@
 .ze-root .ze-dt-diagnostics-drawer {
     flex-direction: column;
     flex-shrink: 0;
-    height: 230px;
+    height: 268px;
     min-height: 150px;
     border-top-width: 2px;
     border-top-color: var(--ze-accent);
