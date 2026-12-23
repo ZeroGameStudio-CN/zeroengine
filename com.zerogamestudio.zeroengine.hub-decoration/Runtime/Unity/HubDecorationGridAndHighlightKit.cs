@@ -128,9 +128,9 @@ namespace ZeroEngine.HubDecoration.Unity
                         continue;
                     bool isFocused = string.Equals(z.ZoneId, activeZoneId, StringComparison.OrdinalIgnoreCase);
                     HubBounds3 box = HubBounds3.ComputeFootprint(zp.LocalPose, zp.FootprintSize, z.Orientation, 0f);
-                    Color occBorder = new Color(DefaultOccupiedColor.r, DefaultOccupiedColor.g, DefaultOccupiedColor.b, isFocused ? 0.52f : 0.24f);
-                    Color occFill = new Color(DefaultOccupiedColor.r, DefaultOccupiedColor.g, DefaultOccupiedColor.b, isFocused ? 0.10f : 0.04f);
-                    AppendFootprintOnZone(z, box, occFill, occBorder, borderWidth: 0.045f, drawCross: false, extraLift: 0.012f);
+                    Color occBorder = new Color(DefaultOccupiedColor.r, DefaultOccupiedColor.g, DefaultOccupiedColor.b, isFocused ? 0.62f : 0.14f);
+                    Color occFill = new Color(DefaultOccupiedColor.r, DefaultOccupiedColor.g, DefaultOccupiedColor.b, isFocused ? 0.14f : 0.02f);
+                    AppendFootprintOnZone(z, box, occFill, occBorder, borderWidth: isFocused ? 0.058f : 0.030f, drawCross: false, extraLift: 0.014f);
                 }
             }
             CommitBuffersToMesh(_gridMesh);
@@ -274,15 +274,18 @@ namespace ZeroEngine.HubDecoration.Unity
         private void AppendZoneGrid(HubZoneDescriptor zone, bool isFocused)
         {
             float cell = zone.GridCellSize > 0.05f ? zone.GridCellSize : 1.0f;
-            float alphaMul = isFocused ? 1.0f : 0.34f;
-            Color wash = new Color(_gridColor.r, _gridColor.g, _gridColor.b, 0.075f * alphaMul);
-            Color minorLine = new Color(_gridColor.r, _gridColor.g, _gridColor.b, 0.34f * alphaMul);
-            Color majorLine = new Color(_gridColor.r, _gridColor.g, _gridColor.b, 0.56f * alphaMul);
-            Color borderCol = new Color(_gridColor.r, _gridColor.g, _gridColor.b, 0.82f * alphaMul);
+            float alphaMul = isFocused ? 1.0f : 0.16f;
+            bool isFloor = zone.Orientation == HubZoneOrientation.FloorXZ || zone.Orientation == HubZoneOrientation.Volume3D;
+            float floorBoost = (isFocused && isFloor) ? 1.35f : 1.0f;
 
-            float minorW = isFocused ? 0.030f : 0.022f;
-            float majorW = isFocused ? 0.048f : 0.032f;
-            float borderW = isFocused ? 0.068f : 0.044f;
+            Color wash = new Color(_gridColor.r, _gridColor.g, _gridColor.b, Mathf.Clamp01((isFloor ? 0.11f : 0.075f) * alphaMul));
+            Color minorLine = new Color(_gridColor.r, _gridColor.g, _gridColor.b, Mathf.Clamp01(0.38f * alphaMul * floorBoost));
+            Color majorLine = new Color(_gridColor.r, _gridColor.g, _gridColor.b, Mathf.Clamp01(0.62f * alphaMul * floorBoost));
+            Color borderCol = new Color(_gridColor.r, _gridColor.g, _gridColor.b, Mathf.Clamp01(0.88f * alphaMul * floorBoost));
+
+            float minorW = isFocused ? (isFloor ? 0.044f : 0.030f) : 0.020f;
+            float majorW = isFocused ? (isFloor ? 0.068f : 0.048f) : 0.028f;
+            float borderW = isFocused ? (isFloor ? 0.095f : 0.068f) : 0.038f;
 
             Vector3 min = zone.Bounds.Min.ToUnity();
             Vector3 max = zone.Bounds.Max.ToUnity();
@@ -383,10 +386,10 @@ namespace ZeroEngine.HubDecoration.Unity
 
             if (zone.Orientation == HubZoneOrientation.FloorXZ || zone.Orientation == HubZoneOrientation.Volume3D)
             {
-                float y = min.y + 0.078f;
+                float y = min.y + 0.082f;
                 float x = Mathf.Clamp(activePos.X, min.x, max.x);
                 // Glowing Z-depth guide rail from foreground edge to background edge
-                AddStripXZ(new Vector3(x, y, min.z), new Vector3(x, y, max.z), 0.055f, railCol);
+                AddStripXZ(new Vector3(x, y, min.z), new Vector3(x, y, max.z), 0.075f, railCol);
 
                 int zSteps = Mathf.Clamp(Mathf.RoundToInt((max.z - min.z) / cell), 1, 64);
                 for (int j = 0; j <= zSteps; j++)
@@ -394,11 +397,11 @@ namespace ZeroEngine.HubDecoration.Unity
                     float zv = min.z + j * cell;
                     if (zv > max.z + 0.01f) break;
                     bool isCurrentRow = Mathf.Abs(zv - activePos.Z) < cell * 0.35f;
-                    float tickHalf = isCurrentRow ? 0.24f : 0.13f;
+                    float tickHalf = isCurrentRow ? 0.30f : 0.16f;
                     AddStripXZ(
                         new Vector3(x - tickHalf, y + 0.003f, zv),
                         new Vector3(x + tickHalf, y + 0.003f, zv),
-                        isCurrentRow ? 0.068f : 0.036f,
+                        isCurrentRow ? 0.090f : 0.048f,
                         isCurrentRow ? tickCol : railCol);
                 }
             }
@@ -463,11 +466,21 @@ namespace ZeroEngine.HubDecoration.Unity
             {
                 float y = zone.Bounds.Min.Y + 0.06f + extraLift;
                 AddQuadXZ(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z, y, fillColor);
-                AddBorderXZ(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z, y + 0.004f, borderWidth, borderColor);
+                AddBorderXZ(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z, y + 0.004f, borderWidth * 1.25f, borderColor);
                 if (drawCross)
                 {
-                    AddStripXZ(new Vector3(box.Min.X, y + 0.006f, box.Min.Z), new Vector3(box.Max.X, y + 0.006f, box.Max.Z), borderWidth * 0.78f, borderColor);
-                    AddStripXZ(new Vector3(box.Min.X, y + 0.006f, box.Max.Z), new Vector3(box.Max.X, y + 0.006f, box.Min.Z), borderWidth * 0.78f, borderColor);
+                    AddStripXZ(new Vector3(box.Min.X, y + 0.006f, box.Min.Z), new Vector3(box.Max.X, y + 0.006f, box.Max.Z), borderWidth * 1.05f, borderColor);
+                    AddStripXZ(new Vector3(box.Min.X, y + 0.006f, box.Max.Z), new Vector3(box.Max.X, y + 0.006f, box.Min.Z), borderWidth * 1.05f, borderColor);
+                    // Crisp vertical warning beacons at all 4 corners so RED collision is unmistakable even from shallow 2.5D camera angles!
+                    float beaconH = 0.72f;
+                    float bw = 0.058f;
+                    AddStripXY(new Vector3(box.Min.X, y, box.Min.Z), new Vector3(box.Min.X, y + beaconH, box.Min.Z), bw, borderColor);
+                    AddStripXY(new Vector3(box.Max.X, y, box.Min.Z), new Vector3(box.Max.X, y + beaconH, box.Min.Z), bw, borderColor);
+                    AddStripXY(new Vector3(box.Min.X, y, box.Max.Z), new Vector3(box.Min.X, y + beaconH, box.Max.Z), bw, borderColor);
+                    AddStripXY(new Vector3(box.Max.X, y, box.Max.Z), new Vector3(box.Max.X, y + beaconH, box.Max.Z), bw, borderColor);
+                    // Vertical glowing X across the blocked cell front face
+                    AddStripXY(new Vector3(box.Min.X, y + 0.04f, box.Min.Z), new Vector3(box.Max.X, y + beaconH, box.Min.Z), bw * 0.85f, borderColor);
+                    AddStripXY(new Vector3(box.Min.X, y + beaconH, box.Min.Z), new Vector3(box.Max.X, y + 0.04f, box.Min.Z), bw * 0.85f, borderColor);
                 }
             }
         }
