@@ -1,0 +1,31 @@
+{
+  "name": "com.zerogamestudio.zeroengine.favorites",
+  "version": "0.1.0",
+  "displayName": "ZeroEngine Favorites",
+  "description": "Personal grouped asset & prefab favorites, quick-switcher popup, and prefab history for Unity Editor with per-workspace UserSettings persistence and ZeroEngine Dashboard / Data Toolkit integration.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.uielements": "1.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "editor",
+    "favorites",
+    "bookmarks",
+    "prefab",
+    "productivity"
+  ],
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.favorites"
+  }
+}
