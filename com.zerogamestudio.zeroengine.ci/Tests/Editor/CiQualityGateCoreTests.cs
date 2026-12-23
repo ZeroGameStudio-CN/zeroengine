@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
+using NUnit.Framework.Interfaces;
 using UnityEditor;
+using UnityEditor.TestTools.TestRunner.Api;
 using UnityEngine;
 
 namespace ZeroEngine.CI.Tests
@@ -239,6 +242,151 @@ namespace ZeroEngine.CI.Tests
             Assert.That(sessionId, Is.GreaterThanOrEqualTo(0));
             if (Environment.UserInteractive && Application.platform == RuntimePlatform.WindowsEditor)
                 Assert.That(sessionId, Is.GreaterThan(0), "Interactive Windows Editor must report Win32 SessionId > 0, not Mono's stub 0.");
+        }
+
+        [Test]
+        public void CreateLayerFilterWithMeta_UsesExactCategoryFilterAndSafeSubtreeCompression()
+        {
+            var cfg = new CiQualityGateCategoryConfig
+            {
+                DefaultAssemblyPrefixes = new[] { "Game." },
+                GraphicsAssemblyNames = new[] { "Game.Render.Tests.Editor" },
+            };
+
+            // 1. Clean tree: Source and Extended must use O(1) categoryNames + assemblyNames (no massive testNames list).
+            var cleanRoot = StubTestAdaptor.Suite("root", "root", isAssembly: false,
+                StubTestAdaptor.Suite("Game.Core.Tests.Editor.dll", "Game.Core.Tests.Editor.dll", isAssembly: true,
+                    StubTestAdaptor.Suite("Game.Tests", "Game.Tests", isAssembly: false,
+                        StubTestAdaptor.Suite("SrcFix", "Game.Tests.SrcFix", isAssembly: false,
+                            StubTestAdaptor.Leaf("Game.Tests.SrcFix.S1", new[] { cfg.SourceCheckCategory }),
+                            StubTestAdaptor.Leaf("Game.Tests.SrcFix.S2", new[] { cfg.SourceCheckCategory })),
+                        StubTestAdaptor.Suite("ExtFix", "Game.Tests.ExtFix", isAssembly: false,
+                            StubTestAdaptor.Leaf("Game.Tests.ExtFix.E1", Array.Empty<string>()),
+                            StubTestAdaptor.Leaf("Game.Tests.ExtFix.E2", Array.Empty<string>())))),
+                StubTestAdaptor.Suite("Game.Render.Tests.Editor.dll", "Game.Render.Tests.Editor.dll", isAssembly: true,
+                    StubTestAdaptor.Suite("Game.Render.Tests", "Game.Render.Tests", isAssembly: false,
+                        StubTestAdaptor.Leaf("Game.Render.Tests.R1", Array.Empty<string>()),
+                        StubTestAdaptor.Leaf("Game.Render.Tests.R2", Array.Empty<string>()))));
+
+            Filter srcFilter = CiLayerPartitioner.CreateLayerFilterWithMeta(
+                CiLayerPartitioner.SourceLayer, cleanRoot, 0, 1, out int srcTotal, out int srcMatched, new[] { "Game." }, cfg);
+            Assert.That(srcTotal, Is.EqualTo(2));
+            Assert.That(srcMatched, Is.EqualTo(2));
+            Assert.That(srcFilter.testNames, Is.Null);
+            CollectionAssert.AreEquivalent(new[] { "Game.Core.Tests.Editor" }, srcFilter.assemblyNames);
+            CollectionAssert.Contains(srcFilter.categoryNames, @"^ZGS\.SourceCheck$");
+            CollectionAssert.Contains(srcFilter.categoryNames, @"!^ZGS\.SlowEditMode$");
+
+            Filter extFilter = CiLayerPartitioner.CreateLayerFilterWithMeta(
+                CiLayerPartitioner.ExtendedLayer, cleanRoot, 0, 1, out int extTotal, out int extMatched, new[] { "Game." }, cfg);
+            Assert.That(extTotal, Is.EqualTo(2));
+            Assert.That(extMatched, Is.EqualTo(2));
+            Assert.That(extFilter.testNames, Is.Null);
+            CollectionAssert.AreEquivalent(new[] { "Game.Core.Tests.Editor" }, extFilter.assemblyNames);
+            CollectionAssert.Contains(extFilter.categoryNames, @"!^ZGS\.SourceCheck$");
+            CollectionAssert.Contains(extFilter.categoryNames, @"!^ZGS\.ReleaseCore$");
+            CollectionAssert.Contains(extFilter.categoryNames, @"!^ZGS\.RequiresGraphics$");
+
+            // 2. ExtendedGpu with GraphicsAssemblyNames has no RequiresGraphics category on Game.Render.Tests -> Stage 1 declines,
+            // Stage 2 compresses the entire pure assembly to 1 single name ("Game.Render.Tests.Editor.dll").
+            Filter gpuFilter = CiLayerPartitioner.CreateLayerFilterWithMeta(
+                CiLayerPartitioner.ExtendedGpuLayer, cleanRoot, 0, 1, out int gpuTotal, out int gpuMatched, new[] { "Game." }, cfg);
+            Assert.That(gpuTotal, Is.EqualTo(2));
+            Assert.That(gpuMatched, Is.EqualTo(2));
+            CollectionAssert.AreEquivalent(new[] { "Game.Render.Tests.Editor.dll" }, gpuFilter.testNames);
+
+            // 3. Explicit leaf & duplicate namespace across two assemblies -> Stage 1 declines, Stage 2 refuses to compress
+            // duplicate namespace or suite containing Explicit leaf, while cleanly compressing sibling unique fixtures.
+            var trickyRoot = StubTestAdaptor.Suite("root", "root", isAssembly: false,
+                StubTestAdaptor.Suite("Game.A.Tests.dll", "Game.A.Tests.dll", isAssembly: true,
+                    StubTestAdaptor.Suite("Shared.Ns", "Shared.Ns", isAssembly: false,
+                        StubTestAdaptor.Suite("PureFixA", "Shared.Ns.PureFixA", isAssembly: false,
+                            StubTestAdaptor.Leaf("Shared.Ns.PureFixA.T1", Array.Empty<string>()),
+                            StubTestAdaptor.Leaf("Shared.Ns.PureFixA.T2", Array.Empty<string>())))),
+                StubTestAdaptor.Suite("Game.B.Tests.dll", "Game.B.Tests.dll", isAssembly: true,
+                    StubTestAdaptor.Suite("Shared.Ns", "Shared.Ns", isAssembly: false,
+                        StubTestAdaptor.Suite("ExplicitFixB", "Shared.Ns.ExplicitFixB", isAssembly: false,
+                            StubTestAdaptor.Leaf("Shared.Ns.ExplicitFixB.Run", Array.Empty<string>()),
+                            StubTestAdaptor.Leaf("Shared.Ns.ExplicitFixB.Skip", Array.Empty<string>(), UnityEditor.TestTools.TestRunner.Api.RunState.Explicit)),
+                        StubTestAdaptor.Suite("SrcFixB", "Shared.Ns.SrcFixB", isAssembly: false,
+                            StubTestAdaptor.Leaf("Shared.Ns.SrcFixB.S1", new[] { cfg.SourceCheckCategory })))));
+
+            Filter trickyExt = CiLayerPartitioner.CreateLayerFilterWithMeta(
+                CiLayerPartitioner.ExtendedLayer, trickyRoot, 0, 1, out int tTotal, out int tMatched, new[] { "Game." }, cfg);
+            Assert.That(tTotal, Is.EqualTo(3));
+            Assert.That(tMatched, Is.EqualTo(3));
+            // Game.A.Tests.dll is 100% pure -> compressed to assembly name; Shared.Ns is NOT emitted; ExplicitFixB stays at leaf.
+            CollectionAssert.AreEquivalent(
+                new[] { "Game.A.Tests.dll", "Shared.Ns.ExplicitFixB.Run" },
+                trickyExt.testNames);
+            CollectionAssert.DoesNotContain(trickyExt.testNames, "Shared.Ns");
+            CollectionAssert.DoesNotContain(trickyExt.testNames, "Shared.Ns.ExplicitFixB");
+        }
+
+        private sealed class StubTestAdaptor : ITestAdaptor
+        {
+            public static StubTestAdaptor Suite(string name, string fullName, bool isAssembly, params StubTestAdaptor[] children)
+            {
+                var node = new StubTestAdaptor
+                {
+                    Name = name,
+                    FullName = fullName,
+                    IsSuite = true,
+                    IsTestAssembly = isAssembly,
+                    HasChildren = children != null && children.Length > 0,
+                    Children = children ?? Array.Empty<ITestAdaptor>(),
+                    Categories = Array.Empty<string>(),
+                    RunState = UnityEditor.TestTools.TestRunner.Api.RunState.Runnable,
+                    ChildIndex = -1,
+                };
+                foreach (StubTestAdaptor child in children)
+                    child.Parent = node;
+                return node;
+            }
+
+            public static StubTestAdaptor Leaf(
+                string fullName,
+                string[] categories,
+                UnityEditor.TestTools.TestRunner.Api.RunState runState = UnityEditor.TestTools.TestRunner.Api.RunState.Runnable)
+            {
+                return new StubTestAdaptor
+                {
+                    Name = fullName.Split('.').Last(),
+                    FullName = fullName,
+                    IsSuite = false,
+                    IsTestAssembly = false,
+                    HasChildren = false,
+                    Children = Array.Empty<ITestAdaptor>(),
+                    Categories = categories ?? Array.Empty<string>(),
+                    RunState = runState,
+                    ChildIndex = -1,
+                };
+            }
+
+            public string Id => FullName;
+            public string Name { get; set; }
+            public string FullName { get; set; }
+            public int TestCaseCount => HasChildren ? Children.Sum(c => c.TestCaseCount) : 1;
+            public bool HasChildren { get; set; }
+            public bool IsSuite { get; set; }
+            public IEnumerable<ITestAdaptor> Children { get; set; }
+            public ITestAdaptor Parent { get; set; }
+            public int TestCaseTimeout => 0;
+            public ITypeInfo TypeInfo => null;
+            public IMethodInfo Method => null;
+            public string[] Categories { get; set; }
+            public bool IsTestAssembly { get; set; }
+            public UnityEditor.TestTools.TestRunner.Api.RunState RunState { get; set; }
+            public string Description => string.Empty;
+            public string SkipReason => string.Empty;
+            public string ParentId => Parent?.Id;
+            public string ParentFullName => Parent?.FullName;
+            public string UniqueName => FullName;
+            public string ParentUniqueName => Parent?.UniqueName;
+            public int ChildIndex { get; set; }
+            public TestMode TestMode => TestMode.EditMode;
+            public object[] Arguments => Array.Empty<object>();
+            public TNode ToXml() => new TNode("test");
         }
     }
 }

@@ -418,7 +418,10 @@ namespace ZeroEngine.CI
                     progressRecorder = new CiTestProgressRecorder(layer, outputDir);
                     activeTestCaseDepth = 0;
                     string jobId = api.Execute(new ExecutionSettings(filter));
-                    Debug.Log($"{Tag} Executing layer '{layer}' ({expectedTestCount} tests, totalLayer={totalLayerTests}, job={jobId}).");
+                    string filterSummary = (filter.testNames != null && filter.testNames.Length > 0)
+                        ? $"compressed(names={filter.testNames.Length},asms={filter.assemblyNames?.Length ?? 0})"
+                        : $"category(cats={filter.categoryNames?.Length ?? 0},asms={filter.assemblyNames?.Length ?? 0})";
+                    Debug.Log($"{Tag} Executing layer '{layer}' ({expectedTestCount} tests, totalLayer={totalLayerTests}, filter={filterSummary}, job={jobId}).");
                 }
                 catch (Exception ex)
                 {

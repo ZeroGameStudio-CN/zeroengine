@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor.TestTools.TestRunner.Api;
 
 namespace ZeroEngine.CI
@@ -23,14 +24,16 @@ namespace ZeroEngine.CI
 
         private readonly struct LayerTestEntry
         {
-            public LayerTestEntry(string fullName, string fixtureKey)
+            public LayerTestEntry(string fullName, string fixtureKey, string assemblyName)
             {
                 FullName = fullName;
                 FixtureKey = fixtureKey;
+                AssemblyName = assemblyName;
             }
 
             public string FullName { get; }
             public string FixtureKey { get; }
+            public string AssemblyName { get; }
         }
 
         public static bool MatchesLayerCategories(
@@ -124,16 +127,275 @@ namespace ZeroEngine.CI
                 ? entries.Where(entry => ComputeShardBucket(entry.FixtureKey, shardCount) == shardIndex).ToList()
                 : entries;
             matchedLeafCount = selectedEntries.Count;
+            if (matchedLeafCount == 0)
+            {
+                return new Filter
+                {
+                    testMode = TestMode.EditMode,
+                    testNames = Array.Empty<string>(),
+                };
+            }
+
+            var selectedFullNames = new HashSet<string>(selectedEntries.Select(e => e.FullName), StringComparer.Ordinal);
+            string[] matchedAssemblies = selectedEntries
+                .Select(e => e.AssemblyName)
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(a => a, StringComparer.Ordinal)
+                .ToArray();
+
+            // Fast path 1 (O(1) filter terms): exact category + assembly filter when mathematically proven
+            // 1-to-1 equivalent to selectedFullNames with zero Explicit/NotRunnable leaves in matched assemblies.
+            if (shardCount == 1)
+            {
+                Filter categoryFilter = TryBuildExactCategoryFilter(layer, testRoot, matchedAssemblies, selectedFullNames, matchedLeafCount, cfg);
+                if (categoryFilter != null)
+                    return categoryFilter;
+            }
+
+            // Fast path 2 (universal exact fallback, incl. sharding / GraphicsAssemblyNames / Explicit leaves):
+            // bottom-up subtree compression to globally-unique homogeneous suites (assemblies, namespaces, fixtures).
+            string[] compressedNames = CompressFilterNames(testRoot, selectedFullNames);
+            return new Filter
+            {
+                testMode = TestMode.EditMode,
+                assemblyNames = matchedAssemblies.Length > 0 ? matchedAssemblies : null,
+                testNames = compressedNames,
+            };
+        }
+
+        public static string[] CompressFilterNames(ITestAdaptor testRoot, ISet<string> selectedLeafFullNames)
+        {
+            if (testRoot == null || selectedLeafFullNames == null || selectedLeafFullNames.Count == 0)
+                return Array.Empty<string>();
+
+            var keyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            CountFilterKeys(testRoot, keyCounts);
+
+            var emitted = new List<string>();
+            CompressSubtree(testRoot, isRoot: true, selectedLeafFullNames, keyCounts, emitted);
+            return emitted
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        private static string GetNodeFilterKey(ITestAdaptor node)
+        {
+            if (node == null)
+                return string.Empty;
+            if (node.IsTestAssembly && node.TypeInfo == null)
+                return node.Name ?? string.Empty;
+            return node.FullName ?? string.Empty;
+        }
+
+        private static void CountFilterKeys(ITestAdaptor node, Dictionary<string, int> keyCounts)
+        {
+            if (node == null)
+                return;
+            string key = GetNodeFilterKey(node);
+            if (!string.IsNullOrEmpty(key))
+                keyCounts[key] = keyCounts.TryGetValue(key, out int c) ? c + 1 : 1;
+            if (node.HasChildren && node.Children != null)
+            {
+                foreach (ITestAdaptor child in node.Children)
+                    CountFilterKeys(child, keyCounts);
+            }
+        }
+
+        private static (int selected, bool pure) CompressSubtree(
+            ITestAdaptor node,
+            bool isRoot,
+            ISet<string> selectedLeafFullNames,
+            Dictionary<string, int> keyCounts,
+            List<string> emitted)
+        {
+            if (node == null)
+                return (0, true);
+
+            if (!node.HasChildren || node.Children == null)
+            {
+                if (string.IsNullOrWhiteSpace(node.FullName)
+                    || node.RunState == RunState.NotRunnable
+                    || node.RunState == RunState.Explicit)
+                    return (0, false);
+
+                if (selectedLeafFullNames.Contains(node.FullName))
+                {
+                    emitted.Add(node.FullName);
+                    return (1, true);
+                }
+
+                return (0, false);
+            }
+
+            int startIdx = emitted.Count;
+            int totalSelected = 0;
+            bool allPure = true;
+            foreach (ITestAdaptor child in node.Children)
+            {
+                var (childSelected, childPure) = CompressSubtree(child, isRoot: false, selectedLeafFullNames, keyCounts, emitted);
+                totalSelected += childSelected;
+                if (!childPure)
+                    allPure = false;
+            }
+
+            if (totalSelected == 0)
+                return (0, false);
+
+            string key = GetNodeFilterKey(node);
+            bool canCompress = !isRoot
+                && allPure
+                && node.ChildIndex < 0
+                && !string.IsNullOrWhiteSpace(key)
+                && keyCounts.TryGetValue(key, out int count)
+                && count == 1;
+
+            if (canCompress)
+            {
+                emitted.RemoveRange(startIdx, emitted.Count - startIdx);
+                emitted.Add(key);
+            }
+
+            return (totalSelected, allPure);
+        }
+
+        private static Filter TryBuildExactCategoryFilter(
+            string layer,
+            ITestAdaptor testRoot,
+            string[] matchedAssemblies,
+            ISet<string> selectedFullNames,
+            int expectedCount,
+            CiQualityGateCategoryConfig cfg)
+        {
+            if (matchedAssemblies == null || matchedAssemblies.Length == 0)
+                return null;
+
+            string[] includeCats;
+            string[] excludeCats;
+            if (string.Equals(layer, SourceLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.SourceCheckCategory, StringComparison.Ordinal))
+            {
+                includeCats = new[] { cfg.SourceCheckCategory };
+                excludeCats = new[] { cfg.SlowEditModeCategory };
+            }
+            else if (string.Equals(layer, CoreLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.ReleaseCoreCategory, StringComparison.Ordinal))
+            {
+                includeCats = new[] { cfg.ReleaseCoreCategory };
+                excludeCats = new[] { cfg.SourceCheckCategory, cfg.SlowEditModeCategory };
+            }
+            else if (string.Equals(layer, ExtendedLayer, StringComparison.Ordinal))
+            {
+                includeCats = Array.Empty<string>();
+                excludeCats = new[] { cfg.SourceCheckCategory, cfg.ReleaseCoreCategory, cfg.RequiresGraphicsCategory };
+            }
+            else if (string.Equals(layer, ExtendedGpuLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.RequiresGraphicsCategory, StringComparison.Ordinal))
+            {
+                includeCats = new[] { cfg.RequiresGraphicsCategory };
+                excludeCats = new[] { cfg.SourceCheckCategory, cfg.ReleaseCoreCategory };
+            }
+            else if (string.Equals(layer, FastLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.FastEditModeLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.AgentDefaultEditModeLayer, StringComparison.Ordinal))
+            {
+                includeCats = Array.Empty<string>();
+                excludeCats = new[] { cfg.SourceCheckCategory, cfg.SlowEditModeCategory };
+            }
+            else if (string.Equals(layer, SlowLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.SlowEditModeCategory, StringComparison.Ordinal))
+            {
+                includeCats = new[] { cfg.SlowEditModeCategory };
+                excludeCats = Array.Empty<string>();
+            }
+            else
+            {
+                return null;
+            }
+
+            var matchedAsmSet = new HashSet<string>(matchedAssemblies, StringComparer.OrdinalIgnoreCase);
+            int verifiedSelected = 0;
+            bool exact = true;
+
+            void Verify(ITestAdaptor node, string asm)
+            {
+                if (!exact || node == null)
+                    return;
+                string nextAsm = node.IsTestAssembly
+                    ? Path.GetFileNameWithoutExtension(node.Name ?? string.Empty)
+                    : asm;
+                if (node.HasChildren && node.Children != null)
+                {
+                    foreach (ITestAdaptor child in node.Children)
+                    {
+                        Verify(child, nextAsm);
+                        if (!exact)
+                            return;
+                    }
+                    return;
+                }
+
+                if (!matchedAsmSet.Contains(nextAsm))
+                    return;
+
+                if (string.IsNullOrWhiteSpace(node.FullName)
+                    || node.RunState == RunState.NotRunnable
+                    || node.RunState == RunState.Explicit)
+                {
+                    exact = false;
+                    return;
+                }
+
+                string[] cats = node.Categories ?? Array.Empty<string>();
+                bool incOk = includeCats.Length == 0 || HasAnyCategory(cats, includeCats);
+                bool excOk = !HasAnyCategory(cats, excludeCats);
+                bool predicted = incOk && excOk;
+                bool expected = selectedFullNames.Contains(node.FullName);
+                if (predicted != expected)
+                {
+                    exact = false;
+                    return;
+                }
+
+                if (expected)
+                    verifiedSelected++;
+            }
+
+            Verify(testRoot, string.Empty);
+            if (!exact || verifiedSelected != expectedCount)
+                return null;
+
+            var categoryPatterns = new List<string>(includeCats.Length + excludeCats.Length);
+            for (int i = 0; i < includeCats.Length; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(includeCats[i]))
+                    categoryPatterns.Add("^" + Regex.Escape(includeCats[i]) + "$");
+            }
+            for (int i = 0; i < excludeCats.Length; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(excludeCats[i]))
+                    categoryPatterns.Add("!^" + Regex.Escape(excludeCats[i]) + "$");
+            }
 
             return new Filter
             {
                 testMode = TestMode.EditMode,
-                testNames = selectedEntries
-                    .Select(entry => entry.FullName)
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(name => name, StringComparer.Ordinal)
-                    .ToArray()
+                assemblyNames = matchedAssemblies,
+                categoryNames = categoryPatterns.Count > 0 ? categoryPatterns.ToArray() : null,
             };
+        }
+
+        private static bool HasAnyCategory(IReadOnlyCollection<string> categories, string[] targets)
+        {
+            if (targets == null || targets.Length == 0)
+                return false;
+            for (int i = 0; i < targets.Length; i++)
+            {
+                if (HasCategory(categories, targets[i]))
+                    return true;
+            }
+            return false;
         }
 
         public static Dictionary<string, object> CollectDiscoveryCoverage(
@@ -279,7 +541,7 @@ namespace ZeroEngine.CI
             string fixtureKey = !string.IsNullOrWhiteSpace(nextFixture)
                 ? nextFixture
                 : ExtractFixtureFromFullName(node.FullName);
-            output.Add(new LayerTestEntry(node.FullName, fixtureKey));
+            output.Add(new LayerTestEntry(node.FullName, fixtureKey, nextAssembly));
         }
 
         private static bool MatchesExactAssemblyName(string assemblyName, string[] exactNames)
