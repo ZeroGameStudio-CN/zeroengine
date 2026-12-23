@@ -9,11 +9,22 @@ namespace ZeroEngine.Wallpaper
 {
     public sealed class UnsupportedWallpaperController : IDesktopWallpaperService
     {
+        private readonly WallpaperVisibilityEvaluator _visibility = new();
+
+        public UnsupportedWallpaperController()
+        {
+            _visibility.SnapshotChanged += s => VisibilityChanged?.Invoke(s);
+            _visibility.WakeRequested += r => WakeRequested?.Invoke(r);
+        }
+
         public bool IsSupported => false;
         public bool IsAttached => false;
         public bool IsTransitioning => false;
         public bool IsFallbackMode => false;
         public WallpaperInputMode InputMode { get; set; } = WallpaperInputMode.Interactive;
+        public int AttachGeneration => 0;
+        public WallpaperVisibilityPolicy VisibilityPolicy => _visibility.Policy;
+        public WallpaperVisibilitySnapshot Visibility => _visibility.Current;
 
         public event Action<bool> AttachedChanged
         {
@@ -21,10 +32,18 @@ namespace ZeroEngine.Wallpaper
             remove { }
         }
 
+        public event Action<WallpaperVisibilitySnapshot> VisibilityChanged;
+        public event Action<WallpaperVisibilityReason> WakeRequested;
+
         public bool Attach(WallpaperOptions options = null) => false;
         public Task<bool> AttachAsync(WallpaperOptions options = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
         public void Detach() { }
-        public void Tick() { }
+        public void Tick() => _visibility.Evaluate(Time.unscaledTimeAsDouble);
+        public void BeginVisibilityMonitoring() { }
+        public void EndVisibilityMonitoring() { }
+        public void SetVisibilityPolicy(WallpaperVisibilityPolicy policy) => _visibility.SetPolicy(policy, Time.unscaledTimeAsDouble);
+        public void RequestImmediateWake(WallpaperVisibilityReason reason = WallpaperVisibilityReason.TransitionOrWakePending) =>
+            _visibility.RequestImmediateWake(Time.unscaledTimeAsDouble, reason);
     }
 
     public static class DesktopWallpaperServiceFactory
@@ -44,8 +63,8 @@ namespace ZeroEngine.Wallpaper
     }
 
     /// <summary>
-    /// Optional single main-thread runtime host that drives IDesktopWallpaperService.Tick()
-    /// and guarantees Detach() on application quit or host destruction.
+    /// Single main-thread runtime host that drives IDesktopWallpaperService.Tick()
+    /// and guarantees clean teardown (EndVisibilityMonitoring + Detach) on application quit or host destruction.
     /// </summary>
     public sealed class WallpaperRuntimeHost : MonoBehaviour
     {
@@ -89,7 +108,10 @@ namespace ZeroEngine.Wallpaper
 
         private void OnApplicationQuit()
         {
-            ResolveService()?.Detach();
+            IDesktopWallpaperService svc = ResolveService();
+            if (svc == null) return;
+            svc.EndVisibilityMonitoring();
+            svc.Detach();
         }
 
         private void OnDestroy()

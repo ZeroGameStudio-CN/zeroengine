@@ -22,9 +22,13 @@ namespace ZeroEngine.Wallpaper
         private readonly IWin32WallpaperBackend _backend;
         private readonly IWallpaperTrayBackend _trayBackend;
         private readonly IWallpaperInputBackend _inputBackend;
+        private readonly IWin32VisibilityBackend _visibilityBackend;
+        private readonly Win32WallpaperVisibilityMonitor _visibilityMonitor;
+        private readonly WallpaperVisibilityEvaluator _visibilityEvaluator;
         private readonly IDisplayService _displayService;
         private readonly Func<double> _clockSeconds;
         private readonly Func<Vector2Int> _screenSizeProvider;
+        private readonly Func<int> _frameCountProvider;
         private readonly bool _isEditor;
 
         private WallpaperOptions _activeOptions = new();
@@ -33,6 +37,9 @@ namespace ZeroEngine.Wallpaper
         private bool _isAttached;
         private bool _isTransitioning;
         private bool _useFallbackMode;
+        private int _attachGeneration;
+        private bool _visibilityMonitoringRequested;
+        private int _lastTickFrame = -1;
         private IntPtr _progman;
         private IntPtr _workerw;
         private IntPtr _unity;
@@ -69,15 +76,33 @@ namespace ZeroEngine.Wallpaper
             IWallpaperInputBackend inputBackend = null,
             bool? isEditorOverride = null,
             Func<double> clockSeconds = null,
-            Func<Vector2Int> screenSizeProvider = null)
+            Func<Vector2Int> screenSizeProvider = null,
+            IWin32VisibilityBackend visibilityBackend = null,
+            Func<int> frameCountProvider = null,
+            WallpaperVisibilityPolicy? visibilityPolicy = null)
         {
             _displayService = displayService;
             _backend = backend ?? new Win32WallpaperBackend();
             _trayBackend = trayBackend ?? new WallpaperTrayBackend();
             _inputBackend = inputBackend ?? new WallpaperInputBackend();
+            _visibilityBackend = visibilityBackend ?? new NativeWin32VisibilityBackend();
+            _visibilityMonitor = new Win32WallpaperVisibilityMonitor(_visibilityBackend);
+            _visibilityEvaluator = new WallpaperVisibilityEvaluator(visibilityPolicy ?? WallpaperVisibilityPolicy.CreateDefault());
             _isEditor = isEditorOverride ?? Application.isEditor;
             _clockSeconds = clockSeconds ?? (() => Time.unscaledTimeAsDouble);
             _screenSizeProvider = screenSizeProvider ?? (() => new Vector2Int(Screen.width, Screen.height));
+            _frameCountProvider = frameCountProvider ?? (() => Application.isPlaying ? Time.frameCount : -1);
+
+            _visibilityEvaluator.SnapshotChanged += snapshot =>
+            {
+                try { VisibilityChanged?.Invoke(snapshot); }
+                catch (Exception e) { LogError($"VisibilityChanged subscriber threw: {e.Message}"); }
+            };
+            _visibilityEvaluator.WakeRequested += reason =>
+            {
+                try { WakeRequested?.Invoke(reason); }
+                catch (Exception e) { LogError($"WakeRequested subscriber threw: {e.Message}"); }
+            };
         }
 
         public bool AllowEditorAttachForTests { get; set; }
@@ -85,6 +110,10 @@ namespace ZeroEngine.Wallpaper
         public bool IsAttached => _isAttached;
         public bool IsTransitioning => _isTransitioning;
         public bool IsFallbackMode => _useFallbackMode;
+        public int AttachGeneration => _attachGeneration;
+        public WallpaperVisibilityPolicy VisibilityPolicy => _visibilityEvaluator.Policy;
+        public WallpaperVisibilitySnapshot Visibility => _visibilityEvaluator.Current;
+        public bool IsVisibilityMonitoringActive => _visibilityMonitor.IsRunning;
         public bool HasPendingPostRestoreRepair => _pendingRestoreWindow != IntPtr.Zero;
         public int PostRestoreRepairAttempts => _restoreRepairAttempts;
         public int PostRestoreClientSyncNudges => _pendingRestoreScreenSyncNudges;
@@ -96,6 +125,41 @@ namespace ZeroEngine.Wallpaper
         }
 
         public event Action<bool> AttachedChanged;
+        public event Action<WallpaperVisibilitySnapshot> VisibilityChanged;
+        public event Action<WallpaperVisibilityReason> WakeRequested;
+
+        internal WallpaperVisibilityEvaluator VisibilityEvaluator => _visibilityEvaluator;
+        internal Win32WallpaperVisibilityMonitor VisibilityMonitor => _visibilityMonitor;
+
+        public void BeginVisibilityMonitoring()
+        {
+            _visibilityMonitoringRequested = true;
+            if (_isEditor && _visibilityBackend is NativeWin32VisibilityBackend)
+                return;
+
+            IntPtr hwnd = _unity != IntPtr.Zero ? _unity : FindUnityWindow();
+            if (hwnd != IntPtr.Zero)
+                _visibilityMonitor.Start(hwnd);
+        }
+
+        public void EndVisibilityMonitoring()
+        {
+            _visibilityMonitoringRequested = false;
+            if (!_isAttached)
+                _visibilityMonitor.Stop();
+
+            double now = _clockSeconds();
+            _visibilityEvaluator.SetSessionLocked(false, now);
+            _visibilityEvaluator.SetAllDisplaysOff(false, now);
+            _visibilityEvaluator.SetWindowMinimized(false, now);
+            _visibilityEvaluator.RequestImmediateWake(now, WallpaperVisibilityReason.TransitionOrWakePending);
+        }
+
+        public void SetVisibilityPolicy(WallpaperVisibilityPolicy policy) =>
+            _visibilityEvaluator.SetPolicy(policy, _clockSeconds());
+
+        public void RequestImmediateWake(WallpaperVisibilityReason reason = WallpaperVisibilityReason.TransitionOrWakePending) =>
+            _visibilityEvaluator.RequestImmediateWake(_clockSeconds(), reason);
 
         public bool Attach(WallpaperOptions options = null)
         {
@@ -131,6 +195,7 @@ namespace ZeroEngine.Wallpaper
             }
 
             _isTransitioning = true;
+            _visibilityEvaluator.SetTransitioning(true, _clockSeconds());
             bool capturedWindow = false;
             bool inputStarted = false;
             bool trayStarted = false;
@@ -214,6 +279,10 @@ namespace ZeroEngine.Wallpaper
 
                 RememberTargetRect(_targetRect);
                 _nextDisplayCheck = _clockSeconds() + 2d;
+                _attachGeneration++;
+                if (!_isEditor || _visibilityBackend is not NativeWin32VisibilityBackend)
+                    _visibilityMonitor.Start(_unity);
+                _visibilityEvaluator.SetAttachedState(true, false, _attachGeneration, _clockSeconds());
                 SetAttached(true);
                 LogInfo($"[ZeroEngine.Wallpaper] Attached (WorkerW) target={FormatRect(_targetRect)}");
                 return true;
@@ -226,6 +295,7 @@ namespace ZeroEngine.Wallpaper
             finally
             {
                 _isTransitioning = false;
+                _visibilityEvaluator.SetTransitioning(false, _clockSeconds());
             }
         }
 
@@ -240,6 +310,15 @@ namespace ZeroEngine.Wallpaper
 
         public void Tick()
         {
+            int frame = _frameCountProvider != null ? _frameCountProvider() : -1;
+            if (frame >= 0 && frame == _lastTickFrame)
+                return;
+            _lastTickFrame = frame;
+
+            double now = _clockSeconds();
+            _visibilityMonitor.Poll(_visibilityEvaluator, now, _isAttached);
+            _visibilityEvaluator.Evaluate(now);
+
             if (!_isAttached)
             {
                 ProcessPostRestoreRepair();
@@ -251,7 +330,6 @@ namespace ZeroEngine.Wallpaper
             if (detachGen != _detachGeneration || !_isAttached || _isDetaching || _unity == IntPtr.Zero)
                 return;
 
-            double now = _clockSeconds();
             if (now < _nextDisplayCheck)
                 return;
             _nextDisplayCheck = now + 2d;
@@ -259,6 +337,7 @@ namespace ZeroEngine.Wallpaper
             if (!CheckDisplayStateLocked())
             {
                 LogWarning("[ZeroEngine.Wallpaper] Display/WorkerW state changed; re-attaching wallpaper.");
+                _visibilityEvaluator.NotifyTopologyChanged(now);
                 bool wasFallback = _useFallbackMode;
                 DetachInternal(activateWindow: false, releaseDisplayLease: false);
                 if (!AttachPreservingOriginalWindowState())
@@ -310,10 +389,16 @@ namespace ZeroEngine.Wallpaper
 
             _isDetaching = true;
             _detachGeneration++;
+            double now = _clockSeconds();
+            _visibilityEvaluator.SetTransitioning(true, now);
             try
             {
+                if (!_visibilityMonitoringRequested)
+                    _visibilityMonitor.Stop();
                 CleanupAttachHooks(inputStarted: true, trayStarted: true);
                 RestoreWindow(activateWindow);
+                _attachGeneration++;
+                _visibilityEvaluator.SetAttachedState(false, false, _attachGeneration, _clockSeconds());
                 SetAttached(false);
                 _useFallbackMode = false;
                 _targetMonitor = IntPtr.Zero;
@@ -330,6 +415,7 @@ namespace ZeroEngine.Wallpaper
             finally
             {
                 _isDetaching = false;
+                _visibilityEvaluator.SetTransitioning(false, _clockSeconds());
             }
         }
 
@@ -385,6 +471,10 @@ namespace ZeroEngine.Wallpaper
 
                 RememberTargetRect(_targetRect);
                 _nextDisplayCheck = _clockSeconds() + 2d;
+                _attachGeneration++;
+                if (!_isEditor || _visibilityBackend is not NativeWin32VisibilityBackend)
+                    _visibilityMonitor.Start(_unity);
+                _visibilityEvaluator.SetAttachedState(true, true, _attachGeneration, _clockSeconds());
                 SetAttached(true);
                 LogInfo($"[ZeroEngine.Wallpaper] Attached (Fallback) target={FormatRect(_targetRect)}");
                 return true;
@@ -401,6 +491,7 @@ namespace ZeroEngine.Wallpaper
 
         private void HandleTrayExit(string source)
         {
+            RequestImmediateWake(WallpaperVisibilityReason.TransitionOrWakePending);
             Func<bool> handler = _activeOptions?.TrayExitRequestHandler;
             if (handler != null)
             {

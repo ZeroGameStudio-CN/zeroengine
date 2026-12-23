@@ -1,9 +1,21 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-Version 0.12.0 requires `com.zerogamestudio.zeroengine.render` 0.15.0.
+Version 0.13.0 requires `com.zerogamestudio.zeroengine.render` 0.15.0.
 Gameplay classes, actor discovery, configuration and project assets stay in
 the consumer. The underlying Render package remains independent of URP.
+
+## Idle Room & Wallpaper Presentation Pipeline (0.13.0)
+
+Zero-C#-per-room URP presentation pipeline under `ZeroEngine.Render.Urp`:
+
+- `UrpIdlePipelinePreset`: single-asset `ScriptableObject` preset for FPS targets, static backdrop cache, compact HDR Bloom, Low-quality post budget, runtime static batching, auxiliary camera pacing, and gated feature name tokens.
+- `UrpIdleRoomPipeline`: camera/light/particle/animator/simulation lifecycle, demand-driven `_CameraDepthTexture`/`_CameraOpaqueTexture` gating, `UrpFeatureGateRule` registration, `HasRenderersOnLayers`, `CollectGlobalVolumes`, and `CaptureRenderTargetBudgetInputs`.
+- `UrpIdleRoomHint`: optional per-room prefab override component (FPS override, static backdrop opt-out, extra feature tokens).
+- `UrpLowQualityPostBudgetScope`: reversible Low-quality `DepthOfField=Off` + `Bloom=Quarter` Volume scope.
+- `UrpCompactColorFormat`: selects `GraphicsFormat.B10G11R11_UFloatPack32` when supported for compact HDR Bloom intermediates.
+- `FixedCameraStaticBackdropCache` & `StaticBackdropComposite.shader`: fixed-camera static backdrop reuse with live foreground preservation.
+- `UrpIdleRenderOptimization`: reusable render-scale, auxiliary camera half-rate pacing, and runtime static batching helpers.
 
 ## Portable 2D Beam, Contact, Afterimage & Entry VFX Shaders
 
