@@ -7716,13 +7716,33 @@ export default {
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.nuget.newtonsoft-json": "3.2.1",
             "com.unity.test-framework": "1.8.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-8e1f671e-c1b3f91527c7/"
+        },
+        "0.1.4": {
+          "asset": "com.zerogamestudio.zeroengine.ci-0.1.4.tgz",
+          "bytes": 38402,
+          "sha256": "186ba9d8dbc773974e6b6fae887e5c275410afdd44a2a4d0e933d166ea36f072",
+          "sha512": "sha512-zMG1QyPBnzZrj0xY+sWafqHRYsVnxOfTJerh9hIarEUuI9/gIo5iexgj8as6iL0LZlYFehMAWFGwURjPADWOpQ==",
+          "sourceCommit": "7b7b03239280ad2b367c9d8271f104d18f4b1023",
+          "sourceTree": "7070b97fde257a54af8f0c9038dd39b9e9aaccb9",
+          "matchedSourceFiles": 27,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.nuget.newtonsoft-json": "3.2.1",
+            "com.unity.test-framework": "1.8.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-8e1f671e-c1b3f91527c7/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7b7b0323-383bef09450d/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ci-registry.json",
       "tags": {
-        "latest": "0.1.3"
+        "latest": "0.1.4"
       },
       "summary": {
         "displayName": "ZeroEngine CI",
@@ -7765,5 +7785,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-23T16:49:19Z"
+  "updatedAt": "2026-12-23T21:35:35Z"
 };
