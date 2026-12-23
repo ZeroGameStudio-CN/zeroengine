@@ -170,5 +170,14 @@ namespace ZeroEngine.CI.Tests
             Assert.That((bool)CiReadOnlyAssetHygieneGuard.BuildAuditReport()["active"], Is.EqualTo(outerWasActive),
                 "PushIsolatedTestSession must preserve any active outer CI hygiene session.");
         }
+
+        [Test]
+        public void CiGraphicsCapabilityProbe_ResolvesValidOsSessionId()
+        {
+            int sessionId = CiGraphicsCapabilityProbe.ResolveCurrentSessionId();
+            Assert.That(sessionId, Is.GreaterThanOrEqualTo(0));
+            if (Environment.UserInteractive && Application.platform == RuntimePlatform.WindowsEditor)
+                Assert.That(sessionId, Is.GreaterThan(0), "Interactive Windows Editor must report Win32 SessionId > 0, not Mono's stub 0.");
+        }
     }
 }

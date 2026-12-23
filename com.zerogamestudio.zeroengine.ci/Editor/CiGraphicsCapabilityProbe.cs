@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -13,14 +14,42 @@ namespace ZeroEngine.CI
     /// </summary>
     public static class CiGraphicsCapabilityProbe
     {
+#if UNITY_EDITOR_WIN
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
+#endif
+
+        /// <summary>
+        /// Resolves the true OS session ID. Unity's Mono runtime stubs Process.SessionId to 0 on Windows,
+        /// so query kernel32 ProcessIdToSessionId directly on Windows hosts.
+        /// </summary>
+        public static int ResolveCurrentSessionId()
+        {
+#if UNITY_EDITOR_WIN
+            try
+            {
+                if (ProcessIdToSessionId(GetCurrentProcessId(), out uint winSessionId))
+                    return unchecked((int)winSessionId);
+            }
+            catch
+            {
+            }
+#endif
+            try { return Process.GetCurrentProcess().SessionId; }
+            catch { return -1; }
+        }
+
         public static Dictionary<string, object> Run()
         {
             GraphicsDeviceType devType = SystemInfo.graphicsDeviceType;
             bool rtOk = false;
             bool pruOk = false;
             string err = string.Empty;
-            int sessionId = -1;
-            try { sessionId = Process.GetCurrentProcess().SessionId; } catch { }
+            int sessionId = ResolveCurrentSessionId();
 
             if (devType == GraphicsDeviceType.Null)
             {
