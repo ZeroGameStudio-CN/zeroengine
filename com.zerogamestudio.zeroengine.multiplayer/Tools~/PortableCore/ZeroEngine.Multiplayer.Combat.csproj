@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Combat</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Combat/CombatContinuousDescriptorBridge.cs" />
+    <Compile Include="../../Runtime/Combat/CombatProjectileMotionBridge.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Motion.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Core.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.MultiPart.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Projectiles.csproj" />
+  </ItemGroup>
+</Project>

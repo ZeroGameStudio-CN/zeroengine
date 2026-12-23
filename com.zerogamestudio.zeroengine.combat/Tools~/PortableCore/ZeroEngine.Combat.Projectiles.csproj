@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Combat.Projectiles</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Combat.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Projectiles/BeamKernel.cs" />
+    <Compile Include="../../Runtime/Projectiles/BeamTypes.cs" />
+    <Compile Include="../../Runtime/Projectiles/ProjectileKernel.cs" />
+    <Compile Include="../../Runtime/Projectiles/ProjectileTypes.cs" />
+  </ItemGroup>
+</Project>

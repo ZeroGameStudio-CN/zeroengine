@@ -46,6 +46,7 @@ This package is the preferred foundation for new ZeroEngine multiplayer work. Th
 | `ZeroEngine.Multiplayer.Audio` | Optional `ReplicatedAudioGate` deduplicating one-shot SFX and managing entity-scoped audio loops | Enabled only when `com.zerogamestudio.zeroengine.audio >= 2.3.0` is present |
 | `ZeroEngine.Multiplayer.FogOfWar` | Optional engine-free `ReplicatedVisionFilter` enforcing per-seat or shared-team visibility admission | Enabled only when `com.zerogamestudio.zeroengine.fogofwar >= 0.3.0` is present |
 | `ZeroEngine.Multiplayer.Achievement` | Optional `ReplicatedAchievementGate` enforcing seat-scoped idempotent achievement triggers | Enabled only when `com.zerogamestudio.zeroengine.achievement >= 1.0.0` is present |
+| `ZeroEngine.Multiplayer.Combat` | Optional engine-free `CombatContinuousDescriptorBridge` and `CombatProjectileMotionBridge` projecting `BeamKernel`, `ProjectileKernel`, and `PartMotionKernel` into continuous replication descriptors | Enabled only when `com.zerogamestudio.zeroengine.combat >= 3.2.0` is present |
 
 `IdempotentReceiptLedger<TReceipt>` tracks pending, applied and acknowledged deliveries. The consumer validates the payload and supplies its stable ID, fingerprint and equality rule. After committing the reward, mark it applied. Use `CopyState` to save all three collections from one point in time and `Restore` to validate the complete snapshot before replacing live state.
 

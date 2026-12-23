@@ -9,10 +9,14 @@
   <ItemGroup>
     <ProjectReference Include="../PortableCore/ZeroEngine.Combat.Core.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Combat.MultiPart.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Combat.Projectiles.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Tests/Editor/Core/AttackContextAndAttributionTests.cs" />
     <Compile Include="../../Tests/Editor/MultiPart/ChoreographyRunnerTests.cs" />
+    <Compile Include="../../Tests/Editor/MultiPart/PartMotionKernelTests.cs" />
     <Compile Include="../../Tests/Editor/MultiPart/PartRosterRuntimeTests.cs" />
+    <Compile Include="../../Tests/Editor/Projectiles/BeamAndProjectileKernelTests.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />

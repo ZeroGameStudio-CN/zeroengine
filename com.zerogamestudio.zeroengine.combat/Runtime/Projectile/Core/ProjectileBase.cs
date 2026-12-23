@@ -3,8 +3,13 @@ using UnityEngine;
 namespace ZeroEngine.Projectile
 {
     /// <summary>
-    /// 弹道基类 - 所有弹道的基础组件
+    /// 弹道基类 - 旧版 3D 刚体弹道组件（保留向后兼容）。
     /// </summary>
+    /// <remarks>
+    /// 新 2D/3D 通用与联机确定性弹道/持续激光实现请优先使用
+    /// <c>ZeroEngine.Combat.Projectiles.ProjectileKernel</c> / <c>BeamKernel</c>
+    /// 以及 <c>ZeroEngine.Combat.Physics2D</c> / <c>ZeroEngine.Combat.Physics3D</c> 驱动。
+    /// </remarks>
     [RequireComponent(typeof(Rigidbody))]
     public class ProjectileBase : MonoBehaviour
     {

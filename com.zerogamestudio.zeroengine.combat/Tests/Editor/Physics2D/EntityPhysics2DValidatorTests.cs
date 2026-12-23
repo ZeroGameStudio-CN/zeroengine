@@ -642,6 +642,100 @@ namespace ZeroEngine.Combat.Tests.Editor
             }
         }
 
+        [Test]
+        public void ValidateEntity2D_PresenceColliderAndCoaxialNodes_EnforceUnifiedEntityContract()
+        {
+            var root = CreateGo("BossEntity");
+            var rootRb = root.AddComponent<Rigidbody2D>();
+            rootRb.bodyType = RigidbodyType2D.Kinematic;
+            rootRb.simulated = true;
+            var rootBox = root.AddComponent<BoxCollider2D>();
+            rootBox.size = new Vector2(4f, 4f);
+            rootBox.enabled = false; // Historical ZOS-1422 defect: presence collider disabled on prefab!
+
+            var core = CreateGo("Core", root.transform);
+            core.transform.localPosition = new Vector3(0f, -45.5f, 0f); // Historical ZOS-1422 defect: Core split from Root!
+            var combat = CreateGo("Combat", core.transform);
+            var combatBox = combat.AddComponent<BoxCollider2D>();
+            combatBox.size = new Vector2(4f, 4f);
+            combatBox.isTrigger = true;
+
+            var brokenIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                PresenceCollider = new MultiPartColliderDescriptor(
+                    root.transform,
+                    rootBox,
+                    createdAtRuntime: false,
+                    disabledByDefault: true, // Validator must force PresenceCollider DisabledByDefault=false.
+                    hasValidAuthoredSize: true,
+                    purpose: "CollisionSensesPresence"),
+                RequiredCoaxialNodes = new[] { core.transform },
+                Colliders = new[]
+                {
+                    new MultiPartColliderDescriptor(combat.transform, combatBox, purpose: "DamageReceiver")
+                }
+            });
+
+            Assert.That(brokenIssues.Exists(i => i.Code == "COLLIDER_DISABLED"), Is.True,
+                "Disabled PresenceCollider must fail closed even when DamageReceiver is valid and reachable.");
+            Assert.That(brokenIssues.Exists(i => i.Code == "ENTITY_COAXIAL_OFFSET"), Is.True,
+                "XY-offset Core node must fail ENTITY_COAXIAL_OFFSET.");
+
+            // Fixing presence collider + aligning Core XY to (0,0) (Z-only offset is allowed in 2D) passes cleanly.
+            rootBox.enabled = true;
+            core.transform.localPosition = new Vector3(0f, 0f, -3.5f);
+
+            var cleanIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                RequireAtLeastOneReachableCollider = true,
+                PresenceCollider = new MultiPartColliderDescriptor(
+                    root.transform,
+                    rootBox,
+                    createdAtRuntime: false,
+                    disabledByDefault: false,
+                    hasValidAuthoredSize: true,
+                    purpose: "CollisionSensesPresence"),
+                RequiredCoaxialNodes = new[] { core.transform },
+                Colliders = new[]
+                {
+                    new MultiPartColliderDescriptor(combat.transform, combatBox, purpose: "DamageReceiver")
+                }
+            });
+
+            Assert.That(cleanIssues, Is.Empty);
+
+            // Detaching presence collider onto a separate sub-Rigidbody2D must fail PRESENCE_COLLIDER_BODY_MISMATCH.
+            var childHost = CreateGo("DetachedBody", root.transform);
+            var childRb = childHost.AddComponent<Rigidbody2D>();
+            childRb.bodyType = RigidbodyType2D.Kinematic;
+            childRb.simulated = true;
+            var childPresence = childHost.AddComponent<BoxCollider2D>();
+            childPresence.size = new Vector2(4f, 4f);
+
+            var outsider = CreateGo("ExternalCore");
+            var mismatchIssues = EntityPhysics2DValidator.ValidateEntity2D(new EntityPhysics2DValidationRequest
+            {
+                Root = root,
+                RequireRootRigidbody2D = true,
+                RequireSimulatedRootBody = true,
+                PresenceCollider = new MultiPartColliderDescriptor(
+                    childHost.transform,
+                    childPresence,
+                    purpose: "CollisionSensesPresence"),
+                RequiredCoaxialNodes = new[] { outsider.transform }
+            });
+
+            Assert.That(mismatchIssues.Exists(i => i.Code == "PRESENCE_COLLIDER_BODY_MISMATCH"), Is.True);
+            Assert.That(mismatchIssues.Exists(i => i.Code == "COAXIAL_NODE_OUTSIDE_ROOT"), Is.True);
+        }
+
         [ExcludeFromPrefabPhysics2DAudit]
         private sealed class DelegateAdapter : IPrefabPhysics2DValidationAdapter
         {

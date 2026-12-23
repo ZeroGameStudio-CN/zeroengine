@@ -573,5 +573,195 @@ namespace ZeroEngine.Combat.Tests.MultiPart
             Assert.That(runtimeIssues.Exists(i => i.Code == "COLLIDER_INACTIVE_IN_HIERARCHY" && i.SlotId == "sword_1"), Is.True,
                 "Auto-discovered enabled AttackTrigger under an inactive ancestor at runtime must be flagged.");
         }
+
+        [Test]
+        public void ValidateRig2D_RequireCoreSlotOnRoot_AndDisallowedSplitSlotTransforms_EnforceUnifiedEntityRoot()
+        {
+            var roster = CreateRoster();
+            var root = CreateGo("BossRoot");
+            var rootRb = root.AddComponent<Rigidbody2D>();
+            rootRb.bodyType = RigidbodyType2D.Kinematic;
+            rootRb.simulated = true;
+
+            var core = CreateGo("Core", root.transform);
+            var bodyCombat = CreateGo("Combat", core.transform);
+            var bodyCol = bodyCombat.AddComponent<BoxCollider2D>();
+            bodyCol.size = new Vector2(4f, 4f);
+            bodyCol.isTrigger = true;
+
+            var hand = CreateGo("Hand_L", root.transform);
+            var handRb = hand.AddComponent<Rigidbody2D>();
+            handRb.bodyType = RigidbodyType2D.Kinematic;
+            handRb.simulated = true;
+            var handCol = hand.AddComponent<BoxCollider2D>();
+            handCol.size = new Vector2(4f, 2f);
+
+            var sword = CreateGo("Sword_1", root.transform);
+            var swordRb = sword.AddComponent<Rigidbody2D>();
+            swordRb.bodyType = RigidbodyType2D.Kinematic;
+            swordRb.simulated = true;
+            var swordTrig = sword.AddComponent<BoxCollider2D>();
+            swordTrig.size = new Vector2(1f, 5f);
+            swordTrig.isTrigger = true;
+            swordTrig.enabled = false;
+
+            var initAnchor = CreateGo("InitAnchor", root.transform);
+            var homeAnchor = CreateGo("HomeAnchor", root.transform);
+
+            // Binding Core child as the body slot splits Core away from Root -> must fail both checks.
+            var splitIssues = MultiPartRigValidator.ValidateRig2D(new MultiPartRigValidationRequest
+            {
+                Root = root,
+                Roster = roster,
+                RequireCoreSlotOnRoot = true,
+                DisallowedSplitSlotTransforms = new[] { core.transform },
+                PartBindings = new[]
+                {
+                    new MultiPartRigSlotBinding("body", core.transform, PartPhysicsCapability.Damageable, new[]
+                    {
+                        new MultiPartColliderDescriptor(bodyCombat.transform, bodyCol, purpose: "DamageReceiver")
+                    }),
+                    new MultiPartRigSlotBinding("hand_l", hand.transform, PartPhysicsCapability.SolidPlatform | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(hand.transform, handCol, requireNonTrigger: true, purpose: "Platform")
+                    }),
+                    new MultiPartRigSlotBinding("sword_1", sword.transform, PartPhysicsCapability.AttackTrigger | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(sword.transform, swordTrig, disabledByDefault: true, requireTrigger: true, purpose: "MeleeTrigger")
+                    })
+                },
+                AnchorBindings = new[]
+                {
+                    new MultiPartAnchorDescriptor("init", initAnchor.transform),
+                    new MultiPartAnchorDescriptor("home", homeAnchor.transform)
+                },
+                BoundInterruptStateKeys = new[] { "Phase2" }
+            });
+
+            Assert.That(splitIssues.Exists(i => i.Code == "CORE_SLOT_NOT_RIG_ROOT" && i.SlotId == "body"), Is.True);
+            Assert.That(splitIssues.Exists(i => i.Code == "SLOT_SPLITS_ENTITY_CORE" && i.SlotId == "body"), Is.True);
+
+            // Binding rig root directly as the body slot passes cleanly.
+            var unifiedIssues = MultiPartRigValidator.ValidateRig2D(new MultiPartRigValidationRequest
+            {
+                Root = root,
+                Roster = roster,
+                RequireCoreSlotOnRoot = true,
+                DisallowedSplitSlotTransforms = new[] { core.transform },
+                PartBindings = new[]
+                {
+                    new MultiPartRigSlotBinding("body", root.transform, PartPhysicsCapability.Damageable, new[]
+                    {
+                        new MultiPartColliderDescriptor(bodyCombat.transform, bodyCol, purpose: "DamageReceiver")
+                    }),
+                    new MultiPartRigSlotBinding("hand_l", hand.transform, PartPhysicsCapability.SolidPlatform | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(hand.transform, handCol, requireNonTrigger: true, purpose: "Platform")
+                    }),
+                    new MultiPartRigSlotBinding("sword_1", sword.transform, PartPhysicsCapability.AttackTrigger | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(sword.transform, swordTrig, disabledByDefault: true, requireTrigger: true, purpose: "MeleeTrigger")
+                    })
+                },
+                AnchorBindings = new[]
+                {
+                    new MultiPartAnchorDescriptor("init", initAnchor.transform),
+                    new MultiPartAnchorDescriptor("home", homeAnchor.transform)
+                },
+                BoundInterruptStateKeys = new[] { "Phase2" }
+            });
+
+            Assert.That(unifiedIssues, Is.Empty);
+
+            // StageRoot misbound to Root, Core, or an ancestor wrapper enclosing Core must fail STAGE_ROOT_SPLITS_ENTITY_CORE;
+            // and binding a non-root slot to an ancestor wrapper enclosing Core must fail SLOT_SPLITS_ENTITY_CORE.
+            var coreWrapper = CreateGo("CoreWrapper", root.transform);
+            core.transform.SetParent(coreWrapper.transform, false);
+            var validStage = CreateGo("StageRig", root.transform);
+            hand.transform.SetParent(validStage.transform, false);
+            sword.transform.SetParent(validStage.transform, false);
+
+            var validStageIssues = MultiPartRigValidator.ValidateRig2D(new MultiPartRigValidationRequest
+            {
+                Root = root,
+                Roster = roster,
+                RequireCoreSlotOnRoot = true,
+                DisallowedSplitSlotTransforms = new[] { core.transform },
+                StageRoot = validStage.transform,
+                PartBindings = new[]
+                {
+                    new MultiPartRigSlotBinding("body", root.transform, PartPhysicsCapability.Damageable, new[]
+                    {
+                        new MultiPartColliderDescriptor(bodyCombat.transform, bodyCol, purpose: "DamageReceiver")
+                    }),
+                    new MultiPartRigSlotBinding("hand_l", hand.transform, PartPhysicsCapability.SolidPlatform | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(hand.transform, handCol, requireNonTrigger: true, purpose: "Platform")
+                    }),
+                    new MultiPartRigSlotBinding("sword_1", sword.transform, PartPhysicsCapability.AttackTrigger | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(sword.transform, swordTrig, disabledByDefault: true, requireTrigger: true, purpose: "MeleeTrigger")
+                    })
+                },
+                AnchorBindings = new[]
+                {
+                    new MultiPartAnchorDescriptor("init", initAnchor.transform),
+                    new MultiPartAnchorDescriptor("home", homeAnchor.transform)
+                },
+                BoundInterruptStateKeys = new[] { "Phase2" }
+            });
+            Assert.That(validStageIssues, Is.Empty, "Disjoint StageRig sibling containing only stage parts must pass.");
+
+            foreach (Transform badStage in new[] { root.transform, core.transform, coreWrapper.transform, bodyCombat.transform })
+            {
+                var badStageIssues = MultiPartRigValidator.ValidateRig2D(new MultiPartRigValidationRequest
+                {
+                    Root = root,
+                    Roster = roster,
+                    RequireCoreSlotOnRoot = true,
+                    DisallowedSplitSlotTransforms = new[] { core.transform },
+                    StageRoot = badStage,
+                    PartBindings = new[]
+                    {
+                        new MultiPartRigSlotBinding("body", root.transform, PartPhysicsCapability.Damageable, new[]
+                        {
+                            new MultiPartColliderDescriptor(bodyCombat.transform, bodyCol, purpose: "DamageReceiver")
+                        }),
+                        new MultiPartRigSlotBinding("hand_l", hand.transform, PartPhysicsCapability.SolidPlatform | PartPhysicsCapability.IndependentMotion, new[]
+                        {
+                            new MultiPartColliderDescriptor(hand.transform, handCol, requireNonTrigger: true, purpose: "Platform")
+                        }),
+                        new MultiPartRigSlotBinding("sword_1", sword.transform, PartPhysicsCapability.AttackTrigger | PartPhysicsCapability.IndependentMotion, new[]
+                        {
+                            new MultiPartColliderDescriptor(sword.transform, swordTrig, disabledByDefault: true, requireTrigger: true, purpose: "MeleeTrigger")
+                        })
+                    }
+                });
+                Assert.That(badStageIssues.Exists(i => i.Code == "STAGE_ROOT_SPLITS_ENTITY_CORE"), Is.True,
+                    $"StageRoot '{badStage.name}' must be rejected with STAGE_ROOT_SPLITS_ENTITY_CORE.");
+            }
+
+            var ancestorSlotIssues = MultiPartRigValidator.ValidateRig2D(new MultiPartRigValidationRequest
+            {
+                Root = root,
+                Roster = roster,
+                RequireCoreSlotOnRoot = true,
+                DisallowedSplitSlotTransforms = new[] { core.transform },
+                PartBindings = new[]
+                {
+                    new MultiPartRigSlotBinding("body", root.transform, PartPhysicsCapability.Damageable, new[]
+                    {
+                        new MultiPartColliderDescriptor(bodyCombat.transform, bodyCol, purpose: "DamageReceiver")
+                    }),
+                    new MultiPartRigSlotBinding("hand_l", coreWrapper.transform, PartPhysicsCapability.IndependentMotion),
+                    new MultiPartRigSlotBinding("sword_1", sword.transform, PartPhysicsCapability.AttackTrigger | PartPhysicsCapability.IndependentMotion, new[]
+                    {
+                        new MultiPartColliderDescriptor(sword.transform, swordTrig, disabledByDefault: true, requireTrigger: true, purpose: "MeleeTrigger")
+                    })
+                }
+            });
+            Assert.That(ancestorSlotIssues.Exists(i => i.Code == "SLOT_SPLITS_ENTITY_CORE" && i.SlotId == "hand_l"), Is.True,
+                "Binding a non-root slot to an ancestor wrapper containing Core must fail SLOT_SPLITS_ENTITY_CORE.");
+        }
     }
 }
