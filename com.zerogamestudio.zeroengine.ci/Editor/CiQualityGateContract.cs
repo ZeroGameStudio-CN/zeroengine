@@ -17,6 +17,7 @@ namespace ZeroEngine.CI
         public string ReleaseCoreCategory { get; set; } = "ZGS.ReleaseCore";
         public string RequiresGraphicsCategory { get; set; } = CiLayerPartitioner.DefaultRequiresGraphicsCategory;
         public string[] DefaultAssemblyPrefixes { get; set; } = { "ZeroEngine." };
+        public string[] GraphicsAssemblyNames { get; set; } = Array.Empty<string>();
     }
 
     public sealed class CiReadinessResult
@@ -56,7 +57,8 @@ namespace ZeroEngine.CI
             bool allowSharding = false,
             bool continueOnLayerFailure = false,
             string graphicsMode = "none",
-            string[] testAssemblyPrefixes = null)
+            string[] testAssemblyPrefixes = null,
+            string[] graphicsAssemblyNames = null)
         {
             ProfileName = profileName;
             Layers = layers;
@@ -65,6 +67,7 @@ namespace ZeroEngine.CI
             ContinueOnLayerFailure = continueOnLayerFailure;
             GraphicsMode = string.IsNullOrWhiteSpace(graphicsMode) ? "none" : graphicsMode.Trim().ToLowerInvariant();
             TestAssemblyPrefixes = testAssemblyPrefixes;
+            GraphicsAssemblyNames = graphicsAssemblyNames;
         }
 
         public string ProfileName { get; }
@@ -74,6 +77,7 @@ namespace ZeroEngine.CI
         public bool ContinueOnLayerFailure { get; }
         public string GraphicsMode { get; }
         public string[] TestAssemblyPrefixes { get; }
+        public string[] GraphicsAssemblyNames { get; }
     }
 
     public sealed class CiLayerOutcome

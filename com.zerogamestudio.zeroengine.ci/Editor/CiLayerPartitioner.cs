@@ -36,13 +36,15 @@ namespace ZeroEngine.CI
         public static bool MatchesLayerCategories(
             string layer,
             IReadOnlyCollection<string> categories,
-            CiQualityGateCategoryConfig config)
+            CiQualityGateCategoryConfig config,
+            string assemblyName = null)
         {
             CiQualityGateCategoryConfig cfg = config ?? CiQualityGateCategoryConfig.Default;
             bool isSourceCheck = HasCategory(categories, cfg.SourceCheckCategory);
             bool isSlow = HasCategory(categories, cfg.SlowEditModeCategory);
             bool isReleaseCore = HasCategory(categories, cfg.ReleaseCoreCategory);
-            bool isRequiresGraphics = HasCategory(categories, cfg.RequiresGraphicsCategory);
+            bool isRequiresGraphics = HasCategory(categories, cfg.RequiresGraphicsCategory)
+                || MatchesExactAssemblyName(assemblyName, cfg.GraphicsAssemblyNames);
 
             bool effectiveSource = isSourceCheck && !isSlow;
             bool effectiveCore = isReleaseCore && !isSourceCheck && !isSlow;
@@ -83,6 +85,21 @@ namespace ZeroEngine.CI
             string[] assemblyPrefixes,
             CiQualityGateCategoryConfig categoryConfig)
         {
+            return CreateLayerFilterWithMeta(
+                layer, testRoot, shardIndex, shardCount,
+                out totalLayerTests, out _, assemblyPrefixes, categoryConfig);
+        }
+
+        public static Filter CreateLayerFilterWithMeta(
+            string layer,
+            ITestAdaptor testRoot,
+            int shardIndex,
+            int shardCount,
+            out int totalLayerTests,
+            out int matchedLeafCount,
+            string[] assemblyPrefixes,
+            CiQualityGateCategoryConfig categoryConfig)
+        {
             if (testRoot == null)
                 throw new ArgumentNullException(nameof(testRoot));
             if (shardCount < 1)
@@ -99,29 +116,23 @@ namespace ZeroEngine.CI
 
             var entries = new List<LayerTestEntry>();
             CollectLayerTestEntries(testRoot, layer, string.Empty, string.Empty, effectivePrefixes, cfg, entries);
-            var deduped = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (LayerTestEntry entry in entries)
-            {
-                if (!deduped.ContainsKey(entry.FullName))
-                    deduped[entry.FullName] = entry.FixtureKey;
-            }
-            List<KeyValuePair<string, string>> orderedEntries = deduped
-                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .ToList();
-            totalLayerTests = orderedEntries.Count;
+            totalLayerTests = entries.Count;
             if (totalLayerTests == 0)
                 throw new InvalidOperationException($"No EditMode tests matched layer: {layer}");
 
-            IEnumerable<string> testNames = shardCount > 1
-                ? orderedEntries
-                    .Where(pair => ComputeShardBucket(pair.Value, shardCount) == shardIndex)
-                    .Select(pair => pair.Key)
-                : orderedEntries.Select(pair => pair.Key);
+            List<LayerTestEntry> selectedEntries = shardCount > 1
+                ? entries.Where(entry => ComputeShardBucket(entry.FixtureKey, shardCount) == shardIndex).ToList()
+                : entries;
+            matchedLeafCount = selectedEntries.Count;
 
             return new Filter
             {
                 testMode = TestMode.EditMode,
-                testNames = testNames.Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToArray()
+                testNames = selectedEntries
+                    .Select(entry => entry.FullName)
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToArray()
             };
         }
 
@@ -154,9 +165,9 @@ namespace ZeroEngine.CI
                     return;
 
                 string[] cats = node.Categories ?? Array.Empty<string>();
-                string bucket = MatchesLayerCategories(SourceLayer, cats, cfg) ? SourceLayer
-                    : MatchesLayerCategories(CoreLayer, cats, cfg) ? CoreLayer
-                    : MatchesLayerCategories(ExtendedGpuLayer, cats, cfg) ? ExtendedGpuLayer
+                string bucket = MatchesLayerCategories(SourceLayer, cats, cfg, nextAsm) ? SourceLayer
+                    : MatchesLayerCategories(CoreLayer, cats, cfg, nextAsm) ? CoreLayer
+                    : MatchesLayerCategories(ExtendedGpuLayer, cats, cfg, nextAsm) ? ExtendedGpuLayer
                     : ExtendedLayer;
                 total++;
                 if (bucket == SourceLayer) source++;
@@ -262,13 +273,27 @@ namespace ZeroEngine.CI
                 return;
             if (!MatchesAssemblyPrefixes(nextAssembly, assemblyPrefixes))
                 return;
-            if (!MatchesLayerCategories(layer, node.Categories ?? Array.Empty<string>(), categoryConfig))
+            if (!MatchesLayerCategories(layer, node.Categories ?? Array.Empty<string>(), categoryConfig, nextAssembly))
                 return;
 
             string fixtureKey = !string.IsNullOrWhiteSpace(nextFixture)
                 ? nextFixture
                 : ExtractFixtureFromFullName(node.FullName);
             output.Add(new LayerTestEntry(node.FullName, fixtureKey));
+        }
+
+        private static bool MatchesExactAssemblyName(string assemblyName, string[] exactNames)
+        {
+            if (string.IsNullOrWhiteSpace(assemblyName) || exactNames == null || exactNames.Length == 0)
+                return false;
+            for (int i = 0; i < exactNames.Length; i++)
+            {
+                string cand = exactNames[i];
+                if (!string.IsNullOrWhiteSpace(cand)
+                    && string.Equals(assemblyName.Trim(), cand.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         private static string ExtractFixtureFromFullName(string fullName)

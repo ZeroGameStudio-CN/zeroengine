@@ -58,6 +58,9 @@ namespace ZeroEngine.CI
 
         private sealed class GateConfigDocument
         {
+            [JsonProperty("graphicsAssemblyNames")]
+            public string[] GraphicsAssemblyNames { get; set; }
+
             [JsonProperty("profiles")]
             public Dictionary<string, GateConfigProfileEntry> Profiles { get; set; }
         }
@@ -132,7 +135,8 @@ namespace ZeroEngine.CI
                             entry.AllowSharding,
                             entry.ContinueOnLayerFailure,
                             entry.GraphicsMode,
-                            entry.TestAssemblyPrefixes);
+                            entry.TestAssemblyPrefixes,
+                            doc.GraphicsAssemblyNames);
                     }
                 }
 
@@ -391,10 +395,14 @@ namespace ZeroEngine.CI
                 try
                 {
                     string layer = CurrentLayer;
+                    CiQualityGateCategoryConfig effectiveCategories = BuildEffectiveCategories(adapter.Categories, plan.GraphicsAssemblyNames);
                     if (discoveryCoverage == null)
-                        discoveryCoverage = CiLayerPartitioner.CollectDiscoveryCoverage(testRoot, plan.TestAssemblyPrefixes, adapter.Categories);
-                    Filter filter = CiLayerPartitioner.CreateLayerFilterWithMeta(layer, testRoot, shardIndex, shardCount, out int totalLayerTests, plan.TestAssemblyPrefixes, adapter.Categories);
-                    expectedTestCount = filter.testNames?.Length ?? 0;
+                        discoveryCoverage = CiLayerPartitioner.CollectDiscoveryCoverage(testRoot, plan.TestAssemblyPrefixes, effectiveCategories);
+                    Filter filter = CiLayerPartitioner.CreateLayerFilterWithMeta(
+                        layer, testRoot, shardIndex, shardCount,
+                        out int totalLayerTests, out int matchedLeafCount,
+                        plan.TestAssemblyPrefixes, effectiveCategories);
+                    expectedTestCount = matchedLeafCount;
 
                     if (expectedTestCount == 0 && shardCount > 1 && totalLayerTests > 0 &&
                         string.Equals(plan.ProfileName, "Extended", StringComparison.OrdinalIgnoreCase))
@@ -420,6 +428,37 @@ namespace ZeroEngine.CI
                     hasFailure = true;
                     FinalizeAndExit(ConfigurationExitCode);
                 }
+            }
+
+            private static CiQualityGateCategoryConfig BuildEffectiveCategories(
+                CiQualityGateCategoryConfig baseCfg,
+                string[] planGraphicsAssemblies)
+            {
+                CiQualityGateCategoryConfig src = baseCfg ?? CiQualityGateCategoryConfig.Default;
+                var merged = new List<string>();
+                if (src.GraphicsAssemblyNames != null)
+                {
+                    foreach (string a in src.GraphicsAssemblyNames)
+                        if (!string.IsNullOrWhiteSpace(a) && !merged.Contains(a.Trim(), StringComparer.OrdinalIgnoreCase))
+                            merged.Add(a.Trim());
+                }
+                if (planGraphicsAssemblies != null)
+                {
+                    foreach (string a in planGraphicsAssemblies)
+                        if (!string.IsNullOrWhiteSpace(a) && !merged.Contains(a.Trim(), StringComparer.OrdinalIgnoreCase))
+                            merged.Add(a.Trim());
+                }
+                return new CiQualityGateCategoryConfig
+                {
+                    FastEditModeLayer = src.FastEditModeLayer,
+                    AgentDefaultEditModeLayer = src.AgentDefaultEditModeLayer,
+                    SourceCheckCategory = src.SourceCheckCategory,
+                    SlowEditModeCategory = src.SlowEditModeCategory,
+                    ReleaseCoreCategory = src.ReleaseCoreCategory,
+                    RequiresGraphicsCategory = src.RequiresGraphicsCategory,
+                    DefaultAssemblyPrefixes = src.DefaultAssemblyPrefixes,
+                    GraphicsAssemblyNames = merged.ToArray(),
+                };
             }
 
             public void RunStarted(ITestAdaptor testsToRun)

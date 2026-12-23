@@ -46,6 +46,12 @@ namespace ZeroEngine.CI.Tests
                 int count = (inSource ? 1 : 0) + (inCore ? 1 : 0) + (inExt ? 1 : 0) + (inExtGpu ? 1 : 0);
                 Assert.That(count, Is.EqualTo(1), $"mask={mask} must map to exactly 1 bucket.");
             }
+
+            // Config-driven graphicsAssemblyNames routes third-party/package render tests into ExtendedGpu while keeping disjoint cover.
+            cfg.GraphicsAssemblyNames = new[] { "ZeroEngine.Render.Urp.Tests.Editor" };
+            Assert.That(CiLayerPartitioner.MatchesLayerCategories(CiLayerPartitioner.ExtendedGpuLayer, Array.Empty<string>(), cfg, "ZeroEngine.Render.Urp.Tests.Editor"), Is.True);
+            Assert.That(CiLayerPartitioner.MatchesLayerCategories(CiLayerPartitioner.ExtendedLayer, Array.Empty<string>(), cfg, "ZeroEngine.Render.Urp.Tests.Editor"), Is.False);
+            Assert.That(CiLayerPartitioner.MatchesLayerCategories(CiLayerPartitioner.ExtendedLayer, Array.Empty<string>(), cfg, "ZeroEngine.Formula.Tests.Editor"), Is.True);
         }
 
         [Test]
