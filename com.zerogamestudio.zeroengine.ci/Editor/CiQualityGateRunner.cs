@@ -526,7 +526,12 @@ namespace ZeroEngine.CI
                         result.FailCount,
                         result.SkipCount,
                         result.InconclusiveCount,
-                        result.TestStatus == TestStatus.Passed,
+                        CiQualityGateUtilities.IsAcceptableRootStatus(
+                            result.TestStatus.ToString(),
+                            result.PassCount,
+                            result.FailCount,
+                            result.SkipCount,
+                            result.InconclusiveCount),
                         progressRecorder?.Failure);
                     layerFailed = outcome.LayerFailed;
                     canContinue = outcome.CanContinue;

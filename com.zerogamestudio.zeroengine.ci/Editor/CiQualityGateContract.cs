@@ -94,6 +94,20 @@ namespace ZeroEngine.CI
     {
         public static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
+        public static bool IsAcceptableRootStatus(
+            string rootStatus,
+            int passCount,
+            int failCount,
+            int skipCount,
+            int inconclusiveCount)
+        {
+            if (failCount > 0 || inconclusiveCount > 0 || passCount <= 0)
+                return false;
+            if (string.Equals(rootStatus, "Passed", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return string.Equals(rootStatus, "Skipped", StringComparison.OrdinalIgnoreCase) && skipCount > 0;
+        }
+
         public static CiLayerOutcome EvaluateLayerOutcome(
             int expectedTestCount,
             int passCount,

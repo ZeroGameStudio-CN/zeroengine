@@ -76,6 +76,22 @@ namespace ZeroEngine.CI.Tests
         }
 
         [Test]
+        public void IsAcceptableRootStatus_AllowsNUnitSkippedOnlyWhenPassedAndSkippedWithoutFailures()
+        {
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Passed", 10, 0, 0, 0), Is.True);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Skipped", 17637, 0, 7, 0), Is.True);
+
+            // Fail-closed negatives:
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Skipped", 0, 0, 10, 0), Is.False);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Skipped", 10, 0, 0, 0), Is.False);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Skipped", 9, 1, 1, 0), Is.False);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Skipped", 9, 0, 1, 1), Is.False);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Failed", 10, 0, 0, 0), Is.False);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("Inconclusive", 10, 0, 0, 0), Is.False);
+            Assert.That(CiQualityGateUtilities.IsAcceptableRootStatus("", 10, 0, 1, 0), Is.False);
+        }
+
+        [Test]
         public void CiBatchUvcsGuard_EngagesOnlyInBatchModeWithExplicitSignal()
         {
             Assert.That(CiBatchUvcsGuard.ShouldDisableUvcs(false, "1", new[] { "-ciGateProfile", "Extended" }), Is.False);
