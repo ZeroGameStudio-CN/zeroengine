@@ -7656,7 +7656,40 @@ export default {
         "description": "Batched, layout-aware floating text and damage numbers: style assets with composable motion modules, shared TMP geometry, deterministic screen layout and an Inspector live preview.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.ci": {
+      "versions": {
+        "0.1.1": {
+          "asset": "com.zerogamestudio.zeroengine.ci-0.1.1.tgz",
+          "bytes": 36098,
+          "sha256": "7d27789401c25cc45bcab5bc200ee0074507f1c1e9f4bd5e6cd52a8d24076125",
+          "sha512": "sha512-gfPe0chwq9kOmsQ90sscTbfFNvTGhwwhdB8xBwAFmpajXMtY4+eXEIpPaUaBuDcbDlW4jQjyHHX6KKv30y3RWQ==",
+          "sourceCommit": "36f26f70f160b5e5cd1feb59adb7a2d3add3268f",
+          "sourceTree": "a635b536995a27cd21b119f4de6af3271465026d",
+          "matchedSourceFiles": 27,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.nuget.newtonsoft-json": "3.2.1",
+            "com.unity.test-framework": "1.8.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-36f26f70-a61017a09fe2/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.ci-registry.json",
+      "tags": {
+        "latest": "0.1.1"
+      },
+      "summary": {
+        "displayName": "ZeroEngine CI",
+        "description": "Reusable Editor-only single-process Unity CI Quality Gate runner, UVCS batchmode guard, in-process GPU capability probe, fail-closed read-only asset hygiene guard, disjoint test layer partitioner, and streaming test progress recorder.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-23T06:23:33Z"
+  "updatedAt": "2026-12-23T06:32:50Z"
 };
