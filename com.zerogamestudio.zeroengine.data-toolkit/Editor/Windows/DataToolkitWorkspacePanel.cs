@@ -1,18 +1,18 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 using ZeroEngine.EditorUI;
 
 namespace ZGS.DataToolkit.Editor
 {
     public sealed class DataToolkitWorkspacePanel :
-        IEditorWorkspacePanel, IEditorWorkspaceFullWidthPanel, IEditorWorkspaceRouteReceiver
+        IEditorWorkspaceVisualElementPanel,
+        IEditorWorkspaceFullWidthPanel,
+        IEditorWorkspaceRouteReceiver
     {
         private readonly Func<DataToolkitProjectProfile> profileFactory;
         private DataToolkitWindow embeddedView;
+        private DataToolkitWorkspaceView workspaceView;
         private float resolvedWidth = -1f;
 
         public DataToolkitWorkspacePanel(Func<DataToolkitProjectProfile> profileFactory)
@@ -28,7 +28,24 @@ namespace ZGS.DataToolkit.Editor
                 throw new ArgumentNullException(nameof(context));
             DisposeView();
             resolvedWidth = -1f;
+            DataToolkitNavigation.RegisterWorkspaceRoute(context.ModuleId, context.PanelId);
             embeddedView = DataToolkitWindow.CreateEmbedded(profileFactory(), context.RequestRepaint);
+        }
+
+        public VisualElement CreateWorkspaceView(EditorWorkspacePanelContext context)
+        {
+            if (context == null)
+                throw new ArgumentNullException(nameof(context));
+            if (embeddedView == null)
+                Activate(context);
+
+            workspaceView?.Dispose();
+            workspaceView = new DataToolkitWorkspaceView(
+                embeddedView.Session,
+                isEmbedded: true,
+                workspaceContext: context,
+                onPopOutStandalone: () => embeddedView?.PopOutStandalone());
+            return workspaceView;
         }
 
         public void Deactivate()
@@ -42,7 +59,7 @@ namespace ZGS.DataToolkit.Editor
 
         public bool TryApplyWorkspaceRoute(string subrouteId)
         {
-            return embeddedView != null && embeddedView.TrySelectWorkspaceType(subrouteId);
+            return embeddedView != null && embeddedView.TryApplyWorkspaceRoute(subrouteId);
         }
 
         public void OnGUI(EditorWorkspacePanelContext context)
@@ -60,8 +77,6 @@ namespace ZGS.DataToolkit.Editor
                 GUILayout.Height(height));
             if (Event.current.type == EventType.Layout)
             {
-                // GetRect returns a placeholder here. Areas need real dimensions
-                // during Layout too, so their controls are sized before Repaint.
                 rect.width = resolvedWidth >= 0f ? resolvedWidth : Mathf.Max(0f, context.AvailableWidth);
                 rect.height = height;
             }
@@ -80,6 +95,9 @@ namespace ZGS.DataToolkit.Editor
 
         private void DisposeView()
         {
+            workspaceView?.Dispose();
+            workspaceView = null;
+
             if (embeddedView == null)
                 return;
             UnityEngine.Object.DestroyImmediate(embeddedView);

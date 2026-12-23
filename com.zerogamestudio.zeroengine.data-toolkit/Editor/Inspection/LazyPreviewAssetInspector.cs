@@ -49,9 +49,14 @@ namespace ZGS.DataToolkit.Editor
 
         public void Draw()
         {
+            DrawAndReturnModified();
+        }
+
+        internal bool DrawAndReturnModified()
+        {
             if (serializedObject == null)
             {
-                return;
+                return false;
             }
 
             serializedObject.UpdateIfRequiredOrScript();
@@ -74,7 +79,7 @@ namespace ZGS.DataToolkit.Editor
                 }
             }
 
-            serializedObject.ApplyModifiedProperties();
+            return serializedObject.ApplyModifiedProperties();
         }
 
         public void Dispose()

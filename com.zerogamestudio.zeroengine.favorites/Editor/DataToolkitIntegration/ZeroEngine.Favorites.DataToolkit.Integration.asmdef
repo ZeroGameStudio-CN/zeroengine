@@ -1,0 +1,28 @@
+{
+  "name": "ZeroEngine.Favorites.DataToolkit.Integration",
+  "rootNamespace": "ZeroEngine.Favorites.DataToolkit.Integration",
+  "references": [
+    "ZeroEngine.Favorites.Editor",
+    "ZeroEngine.EditorUI.Editor",
+    "ZGS.DataToolkit.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "ZE_DATA_TOOLKIT_V3"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.data-toolkit",
+      "expression": "3.0.0-preview.1",
+      "define": "ZE_DATA_TOOLKIT_V3"
+    }
+  ],
+  "noEngineReferences": false
+}

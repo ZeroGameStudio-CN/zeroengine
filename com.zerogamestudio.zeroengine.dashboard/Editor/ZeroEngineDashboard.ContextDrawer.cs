@@ -31,6 +31,7 @@ namespace ZeroEngine.Editor
         {
             SelectContext(module, surface, panel, showDrawer: true);
             SaveViewState();
+            QueueHostStateSync();
         }
 
         private void ClearContext()
@@ -61,7 +62,7 @@ namespace ZeroEngine.Editor
         private bool UsesSideContextDrawer()
         {
             return ShouldShowContextDrawer() &&
-                   EditorUiGUILayout.ResponsiveMode(position.width) == EditorUiResponsiveMode.Wide;
+                   EditorUiGUILayout.ResponsiveMode(GetHostWindowWidth()) == EditorUiResponsiveMode.Wide;
         }
 
         private void DrawContextContents(bool canClose)

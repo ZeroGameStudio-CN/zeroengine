@@ -2,15 +2,18 @@ using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using ZeroEngine.EditorUI;
+using ZeroEngine.EditorUI.Toolkit;
 
 namespace ZGS.DataToolkit.Editor
 {
+    [EditorUiSurface]
     public sealed class DataToolkitDiagnosticsWindow : EditorWindow
     {
         private DataToolkitContext context;
         private IReadOnlyList<IDataToolkitAssetInspectorProvider> inspectorProviders = Array.Empty<IDataToolkitAssetInspectorProvider>();
-        private DataToolkitDiagnosticsReport report;
-        private Vector2 scroll;
+        private DataToolkitDiagnosticsView diagnosticsView;
+        private ZeWindowShell shell;
 
         public static void Open(
             DataToolkitContext context,
@@ -29,103 +32,34 @@ namespace ZGS.DataToolkit.Editor
             inspectorProviders = nextInspectorProviders ?? Array.Empty<IDataToolkitAssetInspectorProvider>();
             titleContent = new GUIContent($"{context.Settings.ProjectId} Data Diagnostics");
             minSize = new Vector2(720f, 420f);
-            RefreshReport();
-        }
-
-        private void OnGUI()
-        {
-            if (context == null)
+            if (shell != null)
             {
-                EditorGUILayout.HelpBox("Open diagnostics from Data Toolkit so project settings are available.", MessageType.Info);
-                return;
-            }
-
-            using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
-            {
-                GUILayout.Label(titleContent.text, EditorStyles.boldLabel);
-                GUILayout.FlexibleSpace();
-
-                if (GUILayout.Button("Refresh", EditorStyles.toolbarButton, GUILayout.Width(76f)))
-                {
-                    RefreshReport();
-                }
-            }
-
-            if (report == null)
-            {
-                RefreshReport();
-            }
-
-            DrawSummary();
-            DrawRows();
-        }
-
-        private void RefreshReport()
-        {
-            ManageableDataTypeDiscovery.ClearCache();
-            AssetDiscoveryService.ClearCaches();
-            report = DataToolkitDiagnosticsService.BuildReport(context, inspectorProviders);
-        }
-
-        private void DrawSummary()
-        {
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
-            {
-                EditorGUILayout.LabelField("Summary", EditorStyles.boldLabel);
-                DrawSummaryRow("Types", report.TypeCount.ToString());
-                DrawSummaryRow("Assets", report.AssetCount.ToString());
-                DrawSummaryRow("First-class inspectors", report.FirstClassCount.ToString());
-                DrawSummaryRow("Safe previews", report.SafePreviewCount.ToString());
-                DrawSummaryRow("Native inspector fallback", report.NativeInspectorFallbackCount.ToString());
-                DrawSummaryRow("Raw Odin fallback", report.RawOdinFallbackCount.ToString());
-                DrawSummaryRow("No assets", report.NoAssetsCount.ToString());
-                DrawSummaryRow("Unsupported", report.UnsupportedCount.ToString());
+                shell.Title = titleContent.text;
+                diagnosticsView?.Bind(context, inspectorProviders, refreshImmediately: true);
             }
         }
 
-        private static void DrawSummaryRow(string label, string value)
+        private void CreateGUI()
         {
-            using (new EditorGUILayout.HorizontalScope())
+            rootVisualElement.Clear();
+            DataToolkitUiResources.AttachStyles(rootVisualElement);
+
+            string title = context != null ? $"{context.Settings.ProjectId} Data Diagnostics" : "Data Diagnostics";
+            shell = new ZeWindowShell(title, "检查器覆盖率与资产索引诊断", ZeIconType.Activity);
+            var viewport = shell.EnableViewportBody();
+
+            diagnosticsView = new DataToolkitDiagnosticsView(showCloseButton: false);
+            viewport.Add(diagnosticsView);
+            rootVisualElement.Add(shell);
+
+            if (context != null)
             {
-                GUILayout.Label(label, GUILayout.Width(160f));
-                GUILayout.Label(value, EditorStyles.boldLabel);
+                diagnosticsView.Bind(context, inspectorProviders, refreshImmediately: true);
             }
-        }
-
-        private void DrawRows()
-        {
-            using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
+            else
             {
-                GUILayout.Label("Type", EditorStyles.miniBoldLabel, GUILayout.Width(190f));
-                GUILayout.Label("Assets", EditorStyles.miniBoldLabel, GUILayout.Width(56f));
-                GUILayout.Label("Coverage", EditorStyles.miniBoldLabel, GUILayout.Width(130f));
-                GUILayout.Label("Sample / Reason", EditorStyles.miniBoldLabel);
-            }
-
-            scroll = EditorGUILayout.BeginScrollView(scroll);
-            foreach (var row in report.Types)
-            {
-                DrawRow(row);
-            }
-
-            EditorGUILayout.EndScrollView();
-        }
-
-        private static void DrawRow(DataToolkitTypeCoverageInfo row)
-        {
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    GUILayout.Label(row.TypeName, EditorStyles.boldLabel, GUILayout.Width(190f));
-                    GUILayout.Label(row.AssetCount.ToString(), GUILayout.Width(56f));
-                    GUILayout.Label(row.CoverageLevel.ToString(), GUILayout.Width(130f));
-
-                    var sample = string.IsNullOrEmpty(row.SampleAssetPath) ? "No sample asset" : row.SampleAssetPath;
-                    GUILayout.Label(sample, EditorStyles.miniLabel);
-                }
-
-                EditorGUILayout.LabelField(row.Reason, EditorStyles.wordWrappedMiniLabel);
+                var profile = DataToolkitProjectRegistry.CreateDefaultProfile();
+                Initialize(new DataToolkitContext(profile.Settings), profile.AssetInspectorProviders);
             }
         }
     }

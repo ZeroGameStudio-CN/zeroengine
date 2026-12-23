@@ -64,6 +64,13 @@ namespace ZGS.DataToolkit.Editor
                    (profile = TryCreateProfile(factory)) != null;
         }
 
+        internal static void UnregisterForTests(string projectId)
+        {
+            if (string.IsNullOrWhiteSpace(projectId))
+                return;
+            profileFactories.Remove(projectId.Trim());
+        }
+
         private static DataToolkitProjectProfile TryCreateProfile(Func<DataToolkitProjectProfile> profileFactory)
         {
             try

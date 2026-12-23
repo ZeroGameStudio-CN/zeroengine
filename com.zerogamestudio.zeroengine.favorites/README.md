@@ -16,4 +16,4 @@ Editor-only personal grouped asset & prefab favorites, quick-switcher popup, and
 
 ## Install
 
-Pin `com.zerogamestudio.zeroengine.favorites` and `com.zerogamestudio.zeroengine.editor-ui@2.0.0-preview.3` together in `Packages/manifest.json`.
+Pin `com.zerogamestudio.zeroengine.favorites` and `com.zerogamestudio.zeroengine.editor-ui@2.0.0-preview.4` together in `Packages/manifest.json`.

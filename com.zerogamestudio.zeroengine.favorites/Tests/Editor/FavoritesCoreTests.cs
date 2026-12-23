@@ -1799,5 +1799,60 @@ namespace ZeroEngine.Favorites.Editor.Tests
                 Object.DestroyImmediate(inMemory);
             }
         }
+
+        [Test]
+        public void FavoritesDashboardPanel_ProvidesNativePrecisionStudioVisualElementView()
+        {
+            var host = ScriptableObject.CreateInstance<FavoritesWindow>();
+            try
+            {
+                using var panel = new FavoritesDashboardPanel();
+                Assert.That(panel, Is.InstanceOf<ZeroEngine.EditorUI.IEditorWorkspaceVisualElementPanel>());
+                var ctx = new ZeroEngine.EditorUI.EditorWorkspacePanelContext(host, "com.zerogamestudio.zeroengine.favorites", "favorites", (_, _) => false);
+                panel.Activate(ctx);
+                var view = panel.CreateWorkspaceView(ctx);
+                Assert.That(view, Is.Not.Null);
+                Assert.That(view.ClassListContains("ze-fav-shell"), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
+        public void FindMainEntryByGuid_ZeroLoadFastExitForAbsentGuidAndIsolatesSubAssets()
+        {
+            var store = new FavoritesStore(_storagePath);
+
+            // Absent GUID returns null immediately without touching AssetDatabase.
+            var tex = CreateTexture("ZeroLoadTex");
+            string texPath = AssetDatabase.GetAssetPath(tex);
+            string texGuid = AssetDatabase.AssetPathToGUID(texPath);
+            Assert.That(store.FindMainEntryByGuid(texGuid), Is.Null);
+            Assert.That(store.IsAssetFavorited(texGuid), Is.False);
+
+            // Create sub-asset inside same file and favorite ONLY the sub-asset -> FindMainEntryByGuid must still return null.
+            var sub = new Texture2D(1, 1) { name = "ZeroLoadSub" };
+            AssetDatabase.AddObjectToAsset(sub, tex);
+            AssetDatabase.SetMainObject(tex, texPath);
+            EditorUtility.SetDirty(tex);
+            AssetDatabase.SaveAssetIfDirty(tex);
+            AssetDatabase.ImportAsset(texPath, ImportAssetOptions.ForceSynchronousImport);
+            var loadedSub = AssetDatabase.LoadAllAssetsAtPath(texPath).Single(AssetDatabase.IsSubAsset);
+
+            var subEntry = store.AddObject(loadedSub);
+            Assert.That(subEntry, Is.Not.Null);
+            Assert.That(store.FindMainEntryByGuid(texGuid), Is.Null, "Sub-asset favorite must never match FindMainEntryByGuid.");
+
+            // Now favorite main asset with a custom note -> main entry resolves distinctly without colliding with sub-asset.
+            var mainEntry = store.AddObject(tex);
+            Assert.That(mainEntry, Is.Not.Null);
+            Assert.That(store.SetNote(mainEntry.id, "MainNote"), Is.True);
+            var resolvedMain = store.FindMainEntryByGuid(texGuid);
+            Assert.That(resolvedMain, Is.Not.Null);
+            Assert.That(resolvedMain.id, Is.EqualTo(mainEntry.id));
+            Assert.That(resolvedMain.note, Is.EqualTo("MainNote"));
+        }
     }
 }

@@ -48,26 +48,67 @@ namespace ZGS.DataToolkit.Editor
         public void SetTarget(Object asset)
         {
             var nextInspectorProvider = TryGetCustomInspectorProvider(asset, out var provider) ? provider : null;
-            var nextInspector = nextInspectorProvider != null
-                ? GetOrCreateCustomInspector(nextInspectorProvider)
-                : nativeInspector.CanInspect(asset)
-                    ? nativeInspector
-                    : odinInspector.CanInspect(asset)
-                        ? odinInspector
-                        : null;
+            IAssetInspector nextInspector;
+            try
+            {
+                nextInspector = nextInspectorProvider != null
+                    ? GetOrCreateCustomInspector(nextInspectorProvider)
+                    : nativeInspector.CanInspect(asset)
+                        ? nativeInspector
+                        : odinInspector.CanInspect(asset)
+                            ? odinInspector
+                            : null;
+            }
+            catch
+            {
+                ClearActiveInspector();
+                throw;
+            }
 
             if (activeInspector != nextInspector)
             {
-                if (activeInspectorProvider == null)
-                {
-                    activeInspector?.Dispose();
-                }
-
+                ClearActiveInspector();
                 activeInspector = nextInspector;
                 activeInspectorProvider = nextInspectorProvider;
             }
 
-            activeInspector?.SetTarget(asset);
+            if (activeInspector == null)
+                return;
+
+            try
+            {
+                activeInspector.SetTarget(asset);
+            }
+            catch
+            {
+                ClearActiveInspector();
+                throw;
+            }
+        }
+
+        private void ClearActiveInspector()
+        {
+            if (activeInspector != null)
+            {
+                if (activeInspectorProvider == null)
+                {
+                    activeInspector.Dispose();
+                }
+                else
+                {
+                    try
+                    {
+                        activeInspector.SetTarget(null);
+                    }
+                    catch
+                    {
+                        // Swallow teardown errors so stale custom inspectors never remain active.
+                    }
+                }
+            }
+
+            activeInspector = null;
+            activeInspectorProvider = null;
         }
 
         public void Draw()
@@ -121,6 +162,7 @@ namespace ZGS.DataToolkit.Editor
                 }
                 catch (Exception exception)
                 {
+                    DataToolkitGuiUtility.RethrowIfExitGui(exception);
                     Debug.LogException(exception);
                 }
             }

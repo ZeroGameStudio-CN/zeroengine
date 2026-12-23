@@ -26,8 +26,14 @@ namespace ZGS.DataToolkit.Editor
                 contentRect,
                 false,
                 false);
-            DrawThreeColumnBodyLayout(contentRect);
-            GUI.EndScrollView();
+            try
+            {
+                DrawThreeColumnBodyLayout(contentRect);
+            }
+            finally
+            {
+                GUI.EndScrollView();
+            }
         }
 
         private static float ResolveBodyContentWidth(float bodyWidth)
@@ -74,148 +80,254 @@ namespace ZGS.DataToolkit.Editor
         private void DrawTypeColumn(Rect rect)
         {
             GUILayout.BeginArea(rect);
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
+            try
             {
-                EditorGUILayout.LabelField(context.Settings.UiText.DataTypes, EditorStyles.boldLabel);
-                typeSearch = EditorGUILayout.TextField(typeSearch, GUI.skin.FindStyle("ToolbarSearchTextField") ?? EditorStyles.toolbarSearchField);
-
-                typeColumnScroll = EditorGUILayout.BeginScrollView(typeColumnScroll);
-                foreach (var type in typesToDisplay.Where(IsTypeVisible))
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
                 {
-                    if (DrawSelectableRow(type.Name, GetAssetCountLabel(type), type == selectedType))
+                    EditorGUILayout.LabelField(context.Settings.UiText.DataTypes, EditorStyles.boldLabel);
+                    string nextTypeSearch = EditorGUILayout.TextField(typeSearch, GUI.skin.FindStyle("ToolbarSearchTextField") ?? EditorStyles.toolbarSearchField);
+                    if (!string.Equals(nextTypeSearch, typeSearch, StringComparison.Ordinal))
                     {
-                        SelectType(type);
+                        typeSearch = nextTypeSearch;
+                        session?.SetTypeSearch(nextTypeSearch);
+                    }
+
+                    typeColumnScroll = EditorGUILayout.BeginScrollView(typeColumnScroll);
+                    try
+                    {
+                        foreach (var type in typesToDisplay.Where(IsTypeVisible))
+                        {
+                            if (DrawSelectableRow(type.Name, GetAssetCountLabel(type), type == selectedType))
+                            {
+                                SelectType(type);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        EditorGUILayout.EndScrollView();
                     }
                 }
-
-                EditorGUILayout.EndScrollView();
             }
-            GUILayout.EndArea();
+            finally
+            {
+                GUILayout.EndArea();
+            }
         }
 
         private void DrawAssetColumn(Rect rect)
         {
             GUILayout.BeginArea(rect);
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
+            try
             {
-                EditorGUILayout.LabelField(selectedType == null ? context.Settings.UiText.Assets : selectedType.Name, EditorStyles.boldLabel);
-                assetSearch = EditorGUILayout.TextField(assetSearch, GUI.skin.FindStyle("ToolbarSearchTextField") ?? EditorStyles.toolbarSearchField);
-
-                assetColumnScroll = EditorGUILayout.BeginScrollView(assetColumnScroll);
-                foreach (var assetPath in AssetDiscoveryService.GetAssetPathsForType(selectedType, context.Settings).Where(IsAssetVisible))
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
                 {
-                    if (DrawSelectableRow(Path.GetFileNameWithoutExtension(assetPath), null, assetPath == selectedAssetPath))
+                    EditorGUILayout.LabelField(selectedType == null ? context.Settings.UiText.Assets : selectedType.Name, EditorStyles.boldLabel);
+                    string nextAssetSearch = EditorGUILayout.TextField(assetSearch, GUI.skin.FindStyle("ToolbarSearchTextField") ?? EditorStyles.toolbarSearchField);
+                    if (!string.Equals(nextAssetSearch, assetSearch, StringComparison.Ordinal))
                     {
-                        SelectAssetByPath(assetPath);
+                        assetSearch = nextAssetSearch;
+                        session?.SetAssetSearch(nextAssetSearch);
+                    }
+
+                    assetColumnScroll = EditorGUILayout.BeginScrollView(assetColumnScroll);
+                    try
+                    {
+                        foreach (var assetPath in AssetDiscoveryService.GetAssetPathsForType(selectedType, context.Settings).Where(IsAssetVisible))
+                        {
+                            if (DrawSelectableRow(Path.GetFileNameWithoutExtension(assetPath), null, assetPath == selectedAssetPath))
+                            {
+                                SelectAssetByPath(assetPath);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        EditorGUILayout.EndScrollView();
                     }
                 }
-
-                EditorGUILayout.EndScrollView();
             }
-            GUILayout.EndArea();
+            finally
+            {
+                GUILayout.EndArea();
+            }
         }
 
         private void DrawSelectedAssetInspector(Rect rect)
         {
             GUILayout.BeginArea(rect);
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
+            try
             {
-                if (selectedAsset == null)
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
                 {
-                    DrawEmptyInspectorState();
-                }
-                else
-                {
-                    EditorGUILayout.BeginHorizontal();
-                    EditorGUILayout.LabelField(selectedAsset.name, EditorStyles.boldLabel);
-                    if (GUILayout.Button(context.Settings.UiText.Ping, GUILayout.Width(64f), GUILayout.Height(22f)))
+                    if (selectedAsset == null)
                     {
-                        EditorGUIUtility.PingObject(selectedAsset);
-                    }
-
-                    EditorGUILayout.EndHorizontal();
-
-                    if (ShouldUseSafeInspector(selectedAsset, out var safeInspectorRule) &&
-                        !HasCustomInspectorFor(selectedAsset) &&
-                        !allowFullInspectorForSelectedAsset)
-                    {
-                        DrawSafeInspector(safeInspectorRule);
-                    }
-                    else if (ShouldUseLazyPreviewInspector(selectedAsset) && !allowFullInspectorForSelectedAsset)
-                    {
-                        DrawLazyPreviewInspector();
-                    }
-                    else if (ShouldUseSafeSummaryInspector(selectedAsset) && !allowFullInspectorForSelectedAsset)
-                    {
-                        DrawSafeSummaryInspectorState();
-                    }
-                    else if (ShouldDeferFullInspector(selectedAsset) && !HasCustomInspectorFor(selectedAsset) && !allowFullInspectorForSelectedAsset)
-                    {
-                        DrawDeferredInspectorState();
+                        DrawEmptyInspectorState();
                     }
                     else
                     {
-                        inspector.SetTarget(selectedAsset);
-                        inspectorScroll = EditorGUILayout.BeginScrollView(inspectorScroll);
-                        EditorGUI.BeginChangeCheck();
-                        inspector.Draw();
-                        if (EditorGUI.EndChangeCheck())
+                        EditorGUILayout.BeginHorizontal();
+                        try
                         {
-                            EditorUtility.SetDirty(selectedAsset);
-                            RequestRepaint();
+                            EditorGUILayout.LabelField(selectedAsset.name, EditorStyles.boldLabel);
+                            if (GUILayout.Button(context.Settings.UiText.Ping, GUILayout.Width(64f), GUILayout.Height(22f)))
+                            {
+                                EditorGUIUtility.PingObject(selectedAsset);
+                            }
+                        }
+                        finally
+                        {
+                            EditorGUILayout.EndHorizontal();
                         }
 
-                        EditorGUILayout.EndScrollView();
+                        if (ShouldUseSafeInspector(selectedAsset, out var safeInspectorRule) &&
+                            !HasCustomInspectorFor(selectedAsset) &&
+                            !allowFullInspectorForSelectedAsset)
+                        {
+                            DrawSafeInspector(safeInspectorRule);
+                        }
+                        else if (ShouldUseLazyPreviewInspector(selectedAsset) && !allowFullInspectorForSelectedAsset)
+                        {
+                            DrawLazyPreviewInspector();
+                        }
+                        else if (ShouldUseSafeSummaryInspector(selectedAsset) && !allowFullInspectorForSelectedAsset)
+                        {
+                            DrawSafeSummaryInspectorState();
+                        }
+                        else if (ShouldDeferFullInspector(selectedAsset) && !HasCustomInspectorFor(selectedAsset) && !allowFullInspectorForSelectedAsset)
+                        {
+                            DrawDeferredInspectorState();
+                        }
+                        else
+                        {
+                            UnityEngine.Object drawnAsset = selectedAsset;
+                            inspector.SetTarget(drawnAsset);
+                            inspectorScroll = EditorGUILayout.BeginScrollView(inspectorScroll);
+                            try
+                            {
+                                bool changed = false;
+                                bool threw = false;
+                                EditorGUI.BeginChangeCheck();
+                                try
+                                {
+                                    inspector.Draw();
+                                }
+                                catch
+                                {
+                                    threw = true;
+                                    throw;
+                                }
+                                finally
+                                {
+                                    changed = EditorGUI.EndChangeCheck();
+                                }
+
+                                if (!threw && changed && drawnAsset != null)
+                                {
+                                    EditorUtility.SetDirty(drawnAsset);
+                                    RequestRepaint();
+                                }
+                            }
+                            finally
+                            {
+                                EditorGUILayout.EndScrollView();
+                            }
+                        }
                     }
                 }
             }
-            GUILayout.EndArea();
+            finally
+            {
+                GUILayout.EndArea();
+            }
         }
 
         private void DrawSafeInspector(DataToolkitSafeInspectorRule rule)
         {
-            safeInspector.SetTarget(selectedAsset, rule);
+            UnityEngine.Object drawnAsset = selectedAsset;
+            safeInspector.SetTarget(drawnAsset, rule);
             inspectorScroll = EditorGUILayout.BeginScrollView(inspectorScroll);
-            EditorGUI.BeginChangeCheck();
-            safeInspector.Draw();
-            if (EditorGUI.EndChangeCheck())
+            try
             {
-                EditorUtility.SetDirty(selectedAsset);
-                RequestRepaint();
-            }
+                bool changed = false;
+                bool threw = false;
+                EditorGUI.BeginChangeCheck();
+                try
+                {
+                    safeInspector.Draw();
+                }
+                catch
+                {
+                    threw = true;
+                    throw;
+                }
+                finally
+                {
+                    changed = EditorGUI.EndChangeCheck();
+                }
 
-            EditorGUILayout.Space(8f);
-            if (GUILayout.Button(context.Settings.UiText.OpenFullInspector, GUILayout.Height(28f)))
+                if (!threw && changed && drawnAsset != null)
+                {
+                    EditorUtility.SetDirty(drawnAsset);
+                    RequestRepaint();
+                }
+
+                EditorGUILayout.Space(8f);
+                if (GUILayout.Button(context.Settings.UiText.OpenFullInspector, GUILayout.Height(28f)))
+                {
+                    allowFullInspectorForSelectedAsset = true;
+                    inspector.SetTarget(drawnAsset);
+                    RequestRepaint();
+                }
+            }
+            finally
             {
-                allowFullInspectorForSelectedAsset = true;
-                inspector.SetTarget(selectedAsset);
-                RequestRepaint();
+                EditorGUILayout.EndScrollView();
             }
-
-            EditorGUILayout.EndScrollView();
         }
 
         private void DrawLazyPreviewInspector()
         {
-            lazyPreviewInspector.SetTarget(selectedAsset);
+            UnityEngine.Object drawnAsset = selectedAsset;
+            lazyPreviewInspector.SetTarget(drawnAsset);
             inspectorScroll = EditorGUILayout.BeginScrollView(inspectorScroll);
-            EditorGUI.BeginChangeCheck();
-            lazyPreviewInspector.Draw();
-            if (EditorGUI.EndChangeCheck())
+            try
             {
-                EditorUtility.SetDirty(selectedAsset);
-                RequestRepaint();
-            }
+                bool changed = false;
+                bool threw = false;
+                EditorGUI.BeginChangeCheck();
+                try
+                {
+                    lazyPreviewInspector.Draw();
+                }
+                catch
+                {
+                    threw = true;
+                    throw;
+                }
+                finally
+                {
+                    changed = EditorGUI.EndChangeCheck();
+                }
 
-            EditorGUILayout.Space(8f);
-            if (GUILayout.Button(context.Settings.UiText.OpenFullInspector, GUILayout.Height(28f)))
+                if (!threw && changed && drawnAsset != null)
+                {
+                    EditorUtility.SetDirty(drawnAsset);
+                    RequestRepaint();
+                }
+
+                EditorGUILayout.Space(8f);
+                if (GUILayout.Button(context.Settings.UiText.OpenFullInspector, GUILayout.Height(28f)))
+                {
+                    allowFullInspectorForSelectedAsset = true;
+                    inspector.SetTarget(drawnAsset);
+                    RequestRepaint();
+                }
+            }
+            finally
             {
-                allowFullInspectorForSelectedAsset = true;
-                inspector.SetTarget(selectedAsset);
-                RequestRepaint();
+                EditorGUILayout.EndScrollView();
             }
-
-            EditorGUILayout.EndScrollView();
         }
 
         private void DrawEmptyInspectorState()

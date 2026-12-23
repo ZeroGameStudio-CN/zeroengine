@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 using ZeroEngine.EditorUI;
 
 namespace ZeroEngine.Favorites.Editor
@@ -18,14 +19,14 @@ namespace ZeroEngine.Favorites.Editor
     }
 
     /// <summary>
-    /// Lightweight IMGUI workspace panel for ZeroEngine Dashboard (ZGS > 工作台).
-    /// Shares the exact same FavoritesStore &amp; PrefabHistoryStore as the UI Toolkit windows,
-    /// forwards typed workspace routes to Data Manager when available, and offers one-click
-    /// pop-out to the standalone dockable window or hotkey quick popup.
+    /// Native Precision Studio UI Toolkit workspace panel for ZeroEngine Dashboard (ZGS > 工作台),
+    /// sharing <see cref="FavoritesWorkspaceView"/> directly with <see cref="FavoritesWindow"/>
+    /// while preserving legacy IMGUI <see cref="OnGUI"/> fallback for older Dashboard hosts.
     /// </summary>
-    public sealed class FavoritesDashboardPanel : IEditorWorkspacePanel, IEditorWorkspaceFullWidthPanel
+    public sealed class FavoritesDashboardPanel : IEditorWorkspaceVisualElementPanel, IEditorWorkspaceFullWidthPanel
     {
         private EditorWorkspacePanelContext _context;
+        private FavoritesWorkspaceView _workspaceView;
         private string _search = string.Empty;
         private int _activeTab;
         private Vector2 _scroll;
@@ -51,9 +52,24 @@ namespace ZeroEngine.Favorites.Editor
             EditorApplication.update += PumpMainThreadRepaint;
         }
 
+        public VisualElement CreateWorkspaceView(EditorWorkspacePanelContext context)
+        {
+            if (context == null)
+                throw new ArgumentNullException(nameof(context));
+            _context = context;
+            _workspaceView?.Dispose();
+            _workspaceView = new FavoritesWorkspaceView(
+                isEmbedded: true,
+                routeNavigator: context.Owner as IEditorWorkspaceRouteNavigator,
+                onPopOutStandalone: () => FavoritesWindow.Open());
+            return _workspaceView;
+        }
+
         public void Deactivate()
         {
             _isActive = false;
+            _workspaceView?.Dispose();
+            _workspaceView = null;
             Interlocked.Exchange(ref _pendingMainThreadRepaint, 0);
             EditorApplication.update -= PumpMainThreadRepaint;
             FavoritesStore.Shared.Changed -= RequestRepaint;

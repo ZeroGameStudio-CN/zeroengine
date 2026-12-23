@@ -236,6 +236,46 @@ namespace ZeroEngine.EditorUI.Tests.Editor
             Assert.That(sidebar, Is.Not.Null);
             Assert.That(main, Is.Not.Null);
             Assert.That(shell.EnableSplitBody().Sidebar, Is.SameAs(sidebar));
+
+            var viewportShell = new ZeWindowShell("Viewport Studio");
+            var viewport = viewportShell.EnableViewportBody();
+            Assert.That(viewport, Is.Not.Null);
+            Assert.That(viewportShell.ViewportContainer, Is.SameAs(viewport));
+            Assert.That(viewportShell.EnableViewportBody(), Is.SameAs(viewport));
+            Assert.That(viewportShell.Q<ScrollView>(className: "ze-shell__scroll").style.display.value, Is.EqualTo(DisplayStyle.None));
+
+            int executed = 0;
+            var readOnlyAction = new EditorWorkspaceAction(
+                new GUIContent("Inspect"),
+                () => executed++,
+                EditorWorkspaceActionSafety.ReadOnly);
+            Assert.That(EditorWorkspaceActionExecutor.Execute(readOnlyAction), Is.True);
+            Assert.That(executed, Is.EqualTo(1));
+
+            var disabledAction = new EditorWorkspaceAction(
+                new GUIContent("Disabled"),
+                () => executed++,
+                EditorWorkspaceActionSafety.ReadOnly,
+                enabled: false);
+            Assert.That(EditorWorkspaceActionExecutor.Execute(disabledAction), Is.False);
+            Assert.That(executed, Is.EqualTo(1));
+
+            var unsafeWrite = new EditorWorkspaceAction(
+                new GUIContent("Write"),
+                () => executed++,
+                EditorWorkspaceActionSafety.ProjectWrite,
+                confirmation: string.Empty);
+            Assert.Throws<InvalidOperationException>(() => EditorWorkspaceActionExecutor.Execute(unsafeWrite));
+
+            // Binary compatibility lock: 4-parameter EditorWorkspacePanelContext ctor must exist verbatim.
+            var legacyCtor = typeof(EditorWorkspacePanelContext).GetConstructor(new[]
+            {
+                typeof(EditorWindow),
+                typeof(string),
+                typeof(string),
+                typeof(Func<EditorWorkspaceAction, GUILayoutOption[], bool>)
+            });
+            Assert.That(legacyCtor, Is.Not.Null, "Legacy 4-parameter EditorWorkspacePanelContext constructor must remain binary-compatible.");
         }
 
         [Test]
