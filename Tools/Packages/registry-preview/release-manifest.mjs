@@ -1285,13 +1285,36 @@ export default {
             "com.unity.modules.unitywebrequest": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.modules.androidjni": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1a1a90e3-46b55a338296/"
+        },
+        "3.4.2": {
+          "asset": "com.zerogamestudio.analytics-3.4.2.tgz",
+          "bytes": 238792,
+          "sha256": "cb98fd93c030f4bc16434790452fb2efaedf64515b687be171f80802af40fd35",
+          "sha512": "sha512-tjvKW0fqgYa+5VreuvjG/+EhaB1lZnAwHpIRzDWV9+tlSJ0jsBtyyfenecyUjolrsPHQKfxIDDWyUkEI3PV3Og==",
+          "sourceCommit": "4521326a2d41a5d788a56772ed1497a71ec4ece4",
+          "sourceTree": "05e1048e7e379cf579b866e08f252cc10e69f166",
+          "matchedSourceFiles": 167,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": true,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.player-routing": "0.3.3",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.unitywebrequest": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.androidjni": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-1a1a90e3-46b55a338296/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-4521326a-18f02e8957ea/",
       "metadataAsset": "com.zerogamestudio.analytics-registry.json",
       "tags": {
-        "latest": "3.4.1",
+        "latest": "3.4.2",
         "preview": "2.9.1-ze-routing.1"
       },
       "summary": {
@@ -7571,5 +7594,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-23T05:06:18Z"
+  "updatedAt": "2026-12-23T05:36:05Z"
 };
