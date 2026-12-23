@@ -40,6 +40,51 @@ namespace ZeroEngine.Festival
     }
 
     /// <summary>
+    /// Target boundary kind returned by festival countdown queries.
+    /// </summary>
+    public enum FestivalCountdownTargetKind
+    {
+        Start = 0,
+        Peak = 1,
+        End = 2
+    }
+
+    /// <summary>
+    /// Resolved timezone-aware countdown toward a festival start, peak, or end boundary.
+    /// </summary>
+    public readonly struct FestivalCountdown
+    {
+        public string FestivalId { get; }
+        public string DisplayName { get; }
+        public int OccurrenceYear { get; }
+        public FestivalCountdownTargetKind TargetKind { get; }
+        public DateTimeOffset TargetTime { get; }
+        public TimeSpan Remaining { get; }
+        public bool IsClockVerified { get; }
+        public bool IsDebugOverride { get; }
+
+        public FestivalCountdown(
+            string festivalId,
+            string displayName,
+            int occurrenceYear,
+            FestivalCountdownTargetKind targetKind,
+            DateTimeOffset targetTime,
+            TimeSpan remaining,
+            bool isClockVerified,
+            bool isDebugOverride)
+        {
+            FestivalId = festivalId ?? string.Empty;
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? FestivalId : displayName;
+            OccurrenceYear = occurrenceYear;
+            TargetKind = targetKind;
+            TargetTime = targetTime;
+            Remaining = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+            IsClockVerified = isClockVerified;
+            IsDebugOverride = isDebugOverride;
+        }
+    }
+
+    /// <summary>
     /// Represents a Chinese lunar calendar date (1-based month and day).
     /// </summary>
     public readonly struct ChineseLunarDate : IEquatable<ChineseLunarDate>
@@ -174,6 +219,7 @@ namespace ZeroEngine.Festival
         public IReadOnlyList<FestivalActiveEntry> ActiveFestivals { get; }
         public FestivalClockSource ClockSource { get; }
         public FestivalClockTrust ClockTrust { get; }
+        internal bool IsForcedSnapshot { get; }
 
         public string PrimaryFestivalId => PrimaryFestival?.Id ?? string.Empty;
         public bool HasActiveFestival => ActiveFestivals.Count > 0;
@@ -187,7 +233,8 @@ namespace ZeroEngine.Festival
             FestivalActiveEntry primaryFestival,
             IReadOnlyList<FestivalActiveEntry> activeFestivals,
             FestivalClockSource clockSource = FestivalClockSource.OfflineLocal,
-            FestivalClockTrust clockTrust = FestivalClockTrust.UnverifiedOffline)
+            FestivalClockTrust clockTrust = FestivalClockTrust.UnverifiedOffline,
+            bool isForcedSnapshot = false)
         {
             EvaluatedDate = evaluatedDate.Date;
             PreferenceMode = preferenceMode;
@@ -196,6 +243,7 @@ namespace ZeroEngine.Festival
             ActiveFestivals = activeFestivals ?? Array.Empty<FestivalActiveEntry>();
             ClockSource = clockSource;
             ClockTrust = clockTrust;
+            IsForcedSnapshot = isForcedSnapshot || preferenceMode == FestivalPreferenceMode.Force;
         }
 
         public bool IsActive(string festivalId)
@@ -203,9 +251,10 @@ namespace ZeroEngine.Festival
             if (string.IsNullOrWhiteSpace(festivalId))
                 return false;
 
+            string target = festivalId.Trim();
             for (int i = 0; i < ActiveFestivals.Count; i++)
             {
-                if (string.Equals(ActiveFestivals[i].Id, festivalId, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(ActiveFestivals[i].Id.Trim(), target, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 
@@ -217,7 +266,7 @@ namespace ZeroEngine.Festival
             if (string.IsNullOrWhiteSpace(festivalId) || PrimaryFestival == null)
                 return false;
 
-            return string.Equals(PrimaryFestival.Id, festivalId, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(PrimaryFestival.Id.Trim(), festivalId.Trim(), StringComparison.OrdinalIgnoreCase);
         }
 
         public bool TryGetActive(string festivalId, out FestivalActiveEntry entry)
@@ -226,9 +275,10 @@ namespace ZeroEngine.Festival
             if (string.IsNullOrWhiteSpace(festivalId))
                 return false;
 
+            string target = festivalId.Trim();
             for (int i = 0; i < ActiveFestivals.Count; i++)
             {
-                if (string.Equals(ActiveFestivals[i].Id, festivalId, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(ActiveFestivals[i].Id.Trim(), target, StringComparison.OrdinalIgnoreCase))
                 {
                     entry = ActiveFestivals[i];
                     return true;

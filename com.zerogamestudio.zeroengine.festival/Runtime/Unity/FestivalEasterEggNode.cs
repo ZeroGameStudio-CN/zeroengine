@@ -10,7 +10,9 @@ namespace ZeroEngine.Festival.Unity
         Progressed = 1,
         Claimed = 2,
         AlreadyClaimed = 3,
-        UnverifiedClock = 4
+        UnverifiedClock = 4,
+        PreviewBlocked = 5,
+        ClaimFailed = 6
     }
 
     /// <summary>
@@ -61,10 +63,17 @@ namespace ZeroEngine.Festival.Unity
         public FestivalEasterEggResult Trigger(FestivalService service = null)
         {
             FestivalService svc = service ?? FestivalRuntime.Service;
+            // Re-evaluate against the live clock and read the settled Current snapshot after any
+            // synchronous OnChanged listeners finish, so invalidated anchors, reentrant downgrades,
+            // or crossed midnights cannot authorize a reward from a stale snapshot.
+            svc.Refresh();
             FestivalSnapshot snapshot = svc.Current;
             string resolvedId = ResolveFestivalId(snapshot);
-            if (string.IsNullOrEmpty(resolvedId) || snapshot == null || !snapshot.IsActive(resolvedId))
+            if (string.IsNullOrEmpty(resolvedId) || snapshot == null || !snapshot.TryGetActive(resolvedId, out var entry))
                 return FestivalEasterEggResult.InactiveFestival;
+
+            if (claimOnce && (entry.IsForced || snapshot.IsDebugOverride || snapshot.PreferenceMode == FestivalPreferenceMode.Force))
+                return FestivalEasterEggResult.PreviewBlocked;
 
             if (requireVerifiedClock && !snapshot.IsDebugOverride && !snapshot.IsClockVerified)
                 return FestivalEasterEggResult.UnverifiedClock;
@@ -89,8 +98,13 @@ namespace ZeroEngine.Festival.Unity
             {
                 if (!svc.Claims.TryClaim(snapshot, resolvedId, claimId, claimScope, requireActiveFestival: true))
                 {
-                    onAlreadyClaimed?.Invoke();
-                    return FestivalEasterEggResult.AlreadyClaimed;
+                    if (svc.Claims.IsClaimed(snapshot, resolvedId, claimId, claimScope))
+                    {
+                        onAlreadyClaimed?.Invoke();
+                        return FestivalEasterEggResult.AlreadyClaimed;
+                    }
+
+                    return FestivalEasterEggResult.ClaimFailed;
                 }
             }
 

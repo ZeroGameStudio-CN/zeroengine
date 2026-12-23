@@ -2,7 +2,7 @@
 
 Game-independent festival calendar, priority arbitration, player preference, per-year claim ledger, on-demand standalone prefab mount points, and non-destructive Editor/PlayMode preview.
 
-Requires Unity 6000.6 or later, ZeroEngine Clock 1.0.0 and Editor UI 1.6.0. The shared clock has no dependency on this festival package.
+Requires Unity 6000.6 or later, ZeroEngine Clock 1.1.0 and Editor UI 1.6.0. The shared clock has no dependency on this festival package.
 
 ## Architecture
 
@@ -40,3 +40,10 @@ FestivalRuntime.InitializeWithClock(catalog, utcClock, preferenceStore, claimSto
 The calendar reads the shared time, applies its timezone and offline policies and observes calibration notifications. It skips its own endpoint list and rejects attempts to calibrate through that shared view. A festival debug date stays scoped to the calendar. For pure C# use `TrustedFestivalClock.FromShared(utcClock, options)`.
 
 To migrate existing festival anchors keep the previous storage keys and the configured salt (default `ZeroEngine.Festival.Clock.v1`). Only the application sets the shared sampling, rollback and freshness policy. Standalone initialization remains supported with the original constructor. The standalone Unity calibrator accepts HTTPS endpoints only and rejects redirects and error-page dates.
+
+## Countdowns and claim safety in 0.3
+
+- **Timezone-aware countdown queries**: `FestivalService` exposes `GetResolvedNow()`, `GetTimeUntilNextCalendarDay()`, `TryGetEndCountdown(...)`, `TryGetPeakCountdown(...)`, and `TryGetNextStartCountdown(...)` returning `FestivalCountdown` with DST-safe `DateTimeOffset` boundaries.
+- **Second-level debug preview**: `SetDebugTimeOverride(DateTimeOffset simulatedNow, Func<TimeSpan> monotonicElapsed = null)` simulates exact timestamps (frozen or advancing) without modifying the shared UTC clock, anchors, or player preferences.
+- **Midnight scheduling**: `FestivalRuntimeHost` aligns refreshes close to local/fixed-offset midnight and forwards mobile `OnApplicationPause(false)` notifications to `UnityUtcSynchronizer`.
+- **Claim safety tightening (intentional behavior change)**: `FestivalClaimLedger` now formats `Daily` keys with `CultureInfo.InvariantCulture` (reading/clearing legacy current-culture keys for upgrade safety), requires storage write acceptance and immediate visibility (`IFestivalCheckedClaimStore.TrySetClaim` + post-write `HasClaim`), and blocks claim writes/resets under forced or debug preview snapshots. `FestivalEasterEggNode` reports `PreviewBlocked` / `ClaimFailed` without firing `OnClaimed`, while repeatable `claimOnce = false` toys retain preview interactivity.
