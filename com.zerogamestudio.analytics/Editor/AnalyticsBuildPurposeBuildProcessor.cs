@@ -364,15 +364,13 @@ namespace ZGS.Analytics.Editor
             if (string.IsNullOrWhiteSpace(snapshotDirectory))
                 throw new BuildFailedException("ZGS Analytics build snapshot directory is invalid.");
 
-            if (purpose == AnalyticsBuildPurpose.Off || isDevelopmentBuild)
+            // Independent of current purpose/config/appId, reject ANY checked-in analytics-v2.key under StreamingAssets.
+            // Only the isolated per-build validated snapshot injected for the active appId may be packaged.
+            string checkedIn = FindCheckedInEventCredential(projectStreamingAssetsPath);
+            if (checkedIn != null)
             {
-                // Independent of current config/appId, reject any checked-in analytics-v2.key under StreamingAssets.
-                string checkedIn = FindCheckedInEventCredential(projectStreamingAssetsPath);
-                if (checkedIn != null)
-                {
-                    throw new BuildFailedException(
-                        $"ZGS Analytics v2 credential must not exist in project StreamingAssets ('{Path.GetFileName(Path.GetDirectoryName(checkedIn))}/analytics-v2.key') for Off or Development builds.");
-                }
+                throw new BuildFailedException(
+                    $"ZGS Analytics v2 credential must not exist in project StreamingAssets ('{Path.GetFileName(Path.GetDirectoryName(checkedIn))}/analytics-v2.key') for any Player build.");
             }
 
             Directory.CreateDirectory(snapshotDirectory);
@@ -384,7 +382,17 @@ namespace ZGS.Analytics.Editor
                 return;
 
             if (config == null || !config.EnableAnalytics)
+            {
+                UnityEngine.Debug.LogWarning(
+                    $"[ZGS.Analytics] Build purpose is '{purpose}' but ZGSAnalyticsConfig is missing or EnableAnalytics=false; no event credential packaged.");
                 return;
+            }
+
+            if (!AnalyticsBuildDelivery.IsValidHttpsServerUrl(config.zgsServerUrl))
+            {
+                throw new BuildFailedException(
+                    $"ZGS Analytics requires a valid HTTPS zgsServerUrl when EnableAnalytics=true and build purpose is '{purpose}'.");
+            }
 
             string assetPath = AnalyticsBuildDelivery.GetCredentialAssetPath(config.appId);
 

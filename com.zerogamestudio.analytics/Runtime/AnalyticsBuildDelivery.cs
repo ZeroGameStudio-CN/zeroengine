@@ -312,6 +312,16 @@ namespace ZGS.Analytics
             return CreateAdvisoryBatchRequest(config, credential, body, expectedOrigin);
         }
 
+        public static bool IsValidHttpsServerUrl(string serverUrl)
+        {
+            string normalized = serverUrl?.Trim().TrimEnd('/');
+            if (string.IsNullOrEmpty(normalized))
+                return false;
+            return Uri.TryCreate(normalized, UriKind.Absolute, out Uri parsed)
+                && string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(parsed.Host);
+        }
+
         internal static object CreateAdvisoryBatchRequest(
             ZGSAnalyticsConfig config,
             string credential,
@@ -322,14 +332,8 @@ namespace ZGS.Analytics
                 return null;
 
             string normalizedServer = config.zgsServerUrl?.Trim().TrimEnd('/');
-            if (string.IsNullOrEmpty(normalizedServer))
+            if (!IsValidHttpsServerUrl(normalizedServer))
                 return null;
-
-            if (!Uri.TryCreate(normalizedServer, UriKind.Absolute, out Uri parsed)
-                || !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
 
             if (!string.IsNullOrWhiteSpace(expectedOrigin))
             {

@@ -264,8 +264,42 @@ namespace ZGS.Analytics
             {
                 AnalyticsConfig.CanaryUploadSecret = resolvedCanary;
             }
+            EnforceDistinctChannelCredentials();
             if (!string.IsNullOrWhiteSpace(config.zgsServerUrl))
                 AnalyticsConfig.ConfigureDualEntryRouting(config.zgsDirectOrigin, config.zgsEdgeOrigin, config.zgsServerUrl);
+        }
+
+        private static void EnforceDistinctChannelCredentials()
+        {
+            string evt = AnalyticsConfig.Secret;
+            string upload = AnalyticsConfig.UploadSecret;
+            string canary = AnalyticsConfig.CanaryUploadSecret;
+            if (!string.IsNullOrEmpty(evt) && !string.IsNullOrEmpty(upload) && FixedTimeEquals(evt, upload))
+            {
+                AnalyticsConfig.UploadSecret = null;
+                Debug.LogWarning("[ZGS.Analytics] Upload credential rejected (reason=CRED_REUSE_EVENT). Attachment upload disabled.");
+            }
+            if (!string.IsNullOrEmpty(canary)
+                && ((!string.IsNullOrEmpty(evt) && FixedTimeEquals(evt, canary))
+                    || (!string.IsNullOrEmpty(upload) && FixedTimeEquals(upload, canary))))
+            {
+                AnalyticsConfig.CanaryUploadSecret = null;
+                Debug.LogWarning("[ZGS.Analytics] Canary upload credential rejected (reason=CRED_REUSE_CHANNEL). Canary upload disabled.");
+            }
+        }
+
+        private static bool FixedTimeEquals(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            int diff = a.Length ^ b.Length;
+            int max = a.Length > b.Length ? a.Length : b.Length;
+            for (int i = 0; i < max; i++)
+            {
+                char ca = i < a.Length ? a[i] : '\0';
+                char cb = i < b.Length ? b[i] : '\0';
+                diff |= ca ^ cb;
+            }
+            return diff == 0;
         }
 
         private static bool IsEventCredential(string value)

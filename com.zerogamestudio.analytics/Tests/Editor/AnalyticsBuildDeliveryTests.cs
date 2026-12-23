@@ -200,6 +200,13 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
                 null, AnalyticsBuildPurpose.Off, isDevelopmentBuild: false, missingKey, Path.Combine(tempDir, "snap-leak"), streamingAssetsDir,
                 out _, out _, out _, out _));
+            // Release and AdvisoryOnly must ALSO reject any checked-in analytics-v2.key (including foreign appId).
+            Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
+                config, AnalyticsBuildPurpose.Release, isDevelopmentBuild: false, validKey, Path.Combine(tempDir, "snap-leak-rel"), streamingAssetsDir,
+                out _, out _, out _, out _));
+            Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
+                config, AnalyticsBuildPurpose.AdvisoryOnly, isDevelopmentBuild: false, validKey, Path.Combine(tempDir, "snap-leak-adv"), streamingAssetsDir,
+                out _, out _, out _, out _));
             File.Delete(checkedInKey);
 
             // Development builds fail closed for AdvisoryOnly and Release.
@@ -246,6 +253,16 @@ namespace ZGS.Analytics.Tests.Editor
                     config, active, isDevelopmentBuild: false, uploadKey, Path.Combine(tempDir, "snap-up-" + active), streamingAssetsDir, out _, out _, out _, out _));
                 Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
                     config, active, isDevelopmentBuild: false, canaryKey, Path.Combine(tempDir, "snap-can-" + active), streamingAssetsDir, out _, out _, out _, out _));
+
+                // Missing or non-HTTPS zgsServerUrl must fail closed when EnableAnalytics=true.
+                string savedUrl = config.zgsServerUrl;
+                foreach (string badUrl in new[] { null, "", "   ", "http://upload.zerogamestudio.com", "not-a-url" })
+                {
+                    config.zgsServerUrl = badUrl;
+                    Assert.Throws<BuildFailedException>(() => AnalyticsBuildPurposeBuildProcessor.PrepareBuildInputs(
+                        config, active, isDevelopmentBuild: false, validKey, Path.Combine(tempDir, "snap-url-" + active), streamingAssetsDir, out _, out _, out _, out _));
+                }
+                config.zgsServerUrl = savedUrl;
             }
 
             // Orphaned snapshot sweep scrubs only exact p<pid>-<32hex> dirs with allowlisted files; skips unrelated/non-hex/unexpected files.
@@ -411,6 +428,43 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.IsFalse(CrashSentinel.ShouldAutoInitialize(false, false, true, true, true, true));
             Assert.IsFalse(CrashSentinel.ShouldAutoInitialize(false, false, false, false, true, true));
             Assert.IsFalse(CrashSentinel.ShouldAutoInitialize(false, false, false, true, false, true));
+        }
+
+        [Test]
+        public void ConfigureServer_EnforcesRuntimeDistinctChannelCredentials()
+        {
+            // Upload credential colliding with event credential is disabled with redacted reason code.
+            InvokeBootstrap("ResetStartup");
+            AnalyticsBootstrap.ConfigureEventDelivery("shared-secret-value");
+            AnalyticsBootstrap.ConfigureUploadDelivery("shared-secret-value", "distinct-canary-secret");
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Warning,
+                "[ZGS.Analytics] Upload credential rejected (reason=CRED_REUSE_EVENT). Attachment upload disabled.");
+            AnalyticsBootstrap.ConfigureServer(config, editor: false);
+            Assert.AreEqual("shared-secret-value", AnalyticsConfig.Secret);
+            Assert.IsNull(AnalyticsConfig.UploadSecret);
+            Assert.AreEqual("distinct-canary-secret", AnalyticsConfig.CanaryUploadSecret);
+
+            // Canary credential colliding with event or upload credential is disabled.
+            InvokeBootstrap("ResetStartup");
+            AnalyticsBootstrap.ConfigureEventDelivery("distinct-event-secret");
+            AnalyticsBootstrap.ConfigureUploadDelivery("distinct-upload-secret", "distinct-upload-secret");
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Warning,
+                "[ZGS.Analytics] Canary upload credential rejected (reason=CRED_REUSE_CHANNEL). Canary upload disabled.");
+            AnalyticsBootstrap.ConfigureServer(config, editor: false);
+            Assert.AreEqual("distinct-event-secret", AnalyticsConfig.Secret);
+            Assert.AreEqual("distinct-upload-secret", AnalyticsConfig.UploadSecret);
+            Assert.IsNull(AnalyticsConfig.CanaryUploadSecret);
+
+            // Canary credential colliding with event credential even when upload is disabled.
+            InvokeBootstrap("ResetStartup");
+            AnalyticsBootstrap.ConfigureEventDelivery("event-and-canary-same");
+            AnalyticsBootstrap.ConfigureUploadDelivery("", "event-and-canary-same");
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Warning,
+                "[ZGS.Analytics] Canary upload credential rejected (reason=CRED_REUSE_CHANNEL). Canary upload disabled.");
+            AnalyticsBootstrap.ConfigureServer(config, editor: false);
+            Assert.AreEqual("event-and-canary-same", AnalyticsConfig.Secret);
+            Assert.IsNull(AnalyticsConfig.UploadSecret);
+            Assert.IsNull(AnalyticsConfig.CanaryUploadSecret);
         }
     }
 }
