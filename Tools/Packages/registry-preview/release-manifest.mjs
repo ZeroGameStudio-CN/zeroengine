@@ -7709,7 +7709,41 @@ export default {
         "description": "Reusable Editor-only single-process Unity CI Quality Gate runner, UVCS batchmode guard, in-process GPU capability probe, fail-closed read-only asset hygiene guard, disjoint test layer partitioner, and streaming test progress recorder.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.favorites": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.favorites-0.1.0.tgz",
+          "bytes": 76568,
+          "sha256": "cc3487162426bcb58108d8ebbea008e1c79461cb5198f6bb3c24da1324130ade",
+          "sha512": "sha512-iQukc5iDvacWXwQmS9GZNUH7/lO05oFdO8R6h1mjEJCkn4QmYQZn2wV/z7M+7Y2Pf3iBo1fiZvR9f9VtTDfpgA==",
+          "sourceCommit": "39d135d756eb4fde2de8dc774b7f8d3647366818",
+          "sourceTree": "610405d4c5924458cfcd3398a3c2d43fe06d59c7",
+          "matchedSourceFiles": 49,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.uielements": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-39d135d7-acb86b05d503/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.favorites-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Favorites",
+        "description": "Personal grouped asset & prefab favorites, quick-switcher popup, and prefab history for Unity Editor with per-workspace UserSettings persistence and ZeroEngine Dashboard / Data Toolkit integration.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-23T06:56:52Z"
+  "updatedAt": "2026-12-23T14:06:41Z"
 };
