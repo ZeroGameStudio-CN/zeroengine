@@ -57,7 +57,7 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         _GatherSeconds (""Seconds"", Float) = 0.56
         _BodyRevealAt (""Body Reveal At"", Float) = 0.365
         _EntrySettleAt (""Settle At"", Float) = 0.90
-        _EntryGridTiming (""Grid Timing"", Vector) = (0.34, 0.74, 0.12, 0.08)
+        _EntryGridTiming (""Grid Timing"", Vector) = (0.38, 0.76, 0.11, 0.07)
         _GatherGpuProjection (""Gpu"", Float) = 0
         _VisualPaletteMode (""Palette Mode"", Float) = 0
         _VisualPaletteInk (""Palette Ink"", Vector) = (0.2, 0.22, 0.25, 1)

@@ -55,7 +55,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [HideInInspector][PerRendererData] _GatherPixelUnit ("Pixel Local Size", Float) = 0
         [HideInInspector][PerRendererData] _EntryGridState ("Entry Grid State", Vector) = (0,0,0,0)
         [HideInInspector][PerRendererData] _EntryGridBounds ("Entry Grid Bounds", Vector) = (0,0,0,0)
-        [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.34,0.74,0.12,0.08)
+        [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.38,0.76,0.11,0.07)
         [Toggle] _GridBoss ("Entry Grid Boss Tier", Float) = 0
         [Enum(RitualConverge,1,RiftSlash,2,BloodFlame,3,MatrixScan,4,RitualSparks,5)] _GridStyle ("Entry Grid VFX Style", Float) = 1
         [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (zBackRel, zFrontRel, AnchorArtX, ArtRadiusR)", Vector) = (0.015,-0.045,16,14)
@@ -208,37 +208,50 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
             {
                 if (u < uStart || u > uEnd) return 0;
                 float mt = saturate((u - uStart) / max(0.01, uEnd - uStart));
-                float s = mt * sqrt(mt); // Crisp ease-in acceleration into the ritual core
+                float s = mt * sqrt(mt); // Snappy ease-in pull into the ritual core
                 float inv = 1.0 - s;
                 float2 cur = inv * inv * startP + 2.0 * inv * s * bendP + s * s * endP;
                 float2 mp = floor(cur + 0.5);
 
-                // Tight early reject before evaluating diamond head + 2-px directional comet tail
-                if (abs(x - mp.x) > 5.5 || abs(y - mp.y) > 5.5) return 0;
+                // Tight early reject before evaluating luminous 5x5 star-orb + 4-step curved comet tail
+                if (abs(x - mp.x) > 8.5 || abs(y - mp.y) > 8.5) return 0;
 
-                float dHead = abs(x - mp.x) + abs(y - mp.y);
-                if (dHead <= 1.1)
+                float dx = abs(x - mp.x);
+                float dy = abs(y - mp.y);
+                float dMan = dx + dy;
+
+                // Bold 5x5 luminous pixel star-orb (codes 6..9 skip heavy black-blob outline so orbs glow vividly!)
+                if (dMan <= 2.1)
                 {
-                    if (dHead < 0.5) return s > 0.52 ? 5 : 4;
-                    return s > 0.72 ? 4 : 3;
+                    if (dMan < 0.5) return 9; // Blazing white-gold center
+                    if (dMan <= 1.1) return s > 0.45 ? 9 : 8; // 3x3 molten gold cross
+                    if (dx < 0.5 || dy < 0.5) return 8; // Cardinal star tips
+                    return 7; // Crisp bright crimson corners
                 }
 
-                // 2-step directional comet tail pointing along trajectory velocity
-                if (mt > 0.14)
+                // 4-step directional luminous comet tail tracing exact Bezier velocity
+                if (mt > 0.08)
                 {
-                    float mt1 = max(0.0, mt - 0.11);
+                    float mt1 = max(0.0, mt - 0.075);
                     float s1 = mt1 * sqrt(mt1);
                     float inv1 = 1.0 - s1;
                     float2 p1 = floor(inv1 * inv1 * startP + 2.0 * inv1 * s1 * bendP + s1 * s1 * endP + 0.5);
-                    if (abs(x - p1.x) < 0.5 && abs(y - p1.y) < 0.5)
-                        return 3;
+                    if (abs(x - p1.x) + abs(y - p1.y) <= 1.1)
+                        return (abs(x - p1.x) + abs(y - p1.y) < 0.5) ? 8 : 7;
 
-                    float mt2 = max(0.0, mt - 0.21);
+                    float mt2 = max(0.0, mt - 0.145);
                     float s2 = mt2 * sqrt(mt2);
                     float inv2 = 1.0 - s2;
                     float2 p2 = floor(inv2 * inv2 * startP + 2.0 * inv2 * s2 * bendP + s2 * s2 * endP + 0.5);
                     if (abs(x - p2.x) < 0.5 && abs(y - p2.y) < 0.5)
-                        return 2;
+                        return 7;
+
+                    float mt3 = max(0.0, mt - 0.215);
+                    float s3 = mt3 * sqrt(mt3);
+                    float inv3 = 1.0 - s3;
+                    float2 p3 = floor(inv3 * inv3 * startP + 2.0 * inv3 * s3 * bendP + s3 * s3 * endP + 0.5);
+                    if (abs(x - p3.x) < 0.5 && abs(y - p3.y) < 0.5)
+                        return 6;
                 }
                 return 0;
             }
@@ -249,25 +262,29 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float lt = saturate((p - pStart) / max(0.01, lifeSpan));
                 float ease = 1.0 - (1.0 - lt) * (1.0 - lt);
                 float sy = floor(5.0 + climbH * ease + 0.5);
-                float sx = clamp(floor(laneX + 1.4 * EntryTriWave(lt * 1.45 + flutterSeed) + 0.5), -maxAbsX, maxAbsX);
+                float sx = clamp(floor(laneX + 1.6 * EntryTriWave(lt * 1.45 + flutterSeed) + 0.5), -maxAbsX, maxAbsX);
 
-                if (abs(x - sx) > 2.5 || abs(y - sy) > 3.5) return 0;
+                if (abs(x - sx) > 2.5 || abs(y - sy) > 4.5) return 0;
 
-                // Bold hand-pixelled rising ember: 3x3 diamond + 2px rising tail early, 1x2 crisp spark late
-                if (lt < 0.62)
+                float dx = abs(x - sx);
+                float dy = y - sy;
+                // Bold luminous hand-pixelled rising teardrop ember (codes 6..9: crimson halo + molten gold/flash core)
+                if (lt < 0.65)
                 {
-                    float dx = abs(x - sx);
-                    float dy = y - sy;
-                    if (dx < 0.5 && abs(dy) < 0.5) return lt < 0.36 ? 5 : 4;
-                    if (lt < 0.44 && dx <= 1.1 && abs(dy) < 0.5) return 3;
-                    if (dx < 0.5 && abs(dy - 1.0) < 0.5) return 4;
-                    if (dx < 0.5 && abs(dy + 1.0) < 0.5) return 3;
-                    if (dx < 0.5 && abs(dy + 2.0) < 0.5) return 2;
+                    if (dx < 0.5 && abs(dy) < 0.5) return 9;
+                    if (dx < 0.5 && abs(dy - 1.0) < 0.5) return 8;
+                    if (dx <= 1.1 && abs(dy) < 0.5) return lt < 0.42 ? 8 : 7;
+                    if (dx < 0.5 && abs(dy - 2.0) < 0.5 && lt < 0.45) return 7;
+                    if (dx <= 1.1 && abs(dy + 1.0) < 0.5) return dx < 0.5 ? 8 : 6;
+                    if (dx < 0.5 && abs(dy + 2.0) < 0.5) return 7;
+                    if (dx < 0.5 && abs(dy + 3.0) < 0.5) return 6;
                 }
-                else if (lt < 0.94)
+                else if (lt < 0.96)
                 {
-                    if (abs(x - sx) < 0.5 && abs(y - sy) < 0.5) return 4;
-                    if (abs(x - sx) < 0.5 && abs(y - (sy - 1.0)) < 0.5) return 3;
+                    if (dx < 0.5 && abs(dy) < 0.5) return 9;
+                    if (dx <= 1.1 && abs(dy) < 0.5) return 7;
+                    if (dx < 0.5 && abs(dy + 1.0) < 0.5) return 8;
+                    if (dx < 0.5 && abs(dy + 2.0) < 0.5) return 6;
                 }
                 return 0;
             }
@@ -340,71 +357,84 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                                     return (subTop - y) < 1.5 ? 4 : (abs(abs(x) - subX) >= subHalf - 0.2 ? 3 : 2);
                             }
 
-                            // Stage 2 clean flanking sparks tightly hugging the rising pillar (zero external scatter)
+                            // Stage 2 clean flanking sparks tightly hugging the rising pillar (luminous codes 6..9, zero external scatter)
                             if (v > 0.04 && v < 0.78)
                             {
                                 float flankX = min(r - 2.0, bCur + 2.5);
                                 if (!isSparks)
                                 {
-                                    // Variant A: 2 crisp paired rune-sparks gliding up alongside pillar top
+                                    // Variant A: 2 crisp paired luminous rune-sparks gliding up alongside pillar top
                                     float sY1 = floor(clamp(Y - 4.0, 7.0, h - 2.0) + 0.5);
-                                    float sY2 = floor(clamp(Y - 10.0, 6.0, h - 4.0) + 0.5);
+                                    float sY2 = floor(clamp(Y - 11.0, 6.0, h - 4.0) + 0.5);
                                     if (abs(abs(x) - flankX) < 0.5 && (abs(y - sY1) < 0.5 || abs(y - sY2) < 0.5))
-                                        return 4;
+                                        return 9;
                                     if (abs(abs(x) - flankX) < 0.5 && (abs(y - (sY1 - 1.0)) < 0.5 || abs(y - (sY2 - 1.0)) < 0.5))
-                                        return 3;
+                                        return 8;
+                                    if (abs(abs(x) - flankX) < 0.5 && (abs(y - (sY1 - 2.0)) < 0.5 || abs(y - (sY2 - 2.0)) < 0.5))
+                                        return 7;
                                 }
                                 else
                                 {
-                                    // Variant B: 4 clean rising flank embers riding up beside the pillar
-                                    float spanH = clamp(0.68 * h, 18.0, 36.0);
+                                    // Variant B: 4 bold rising flank embers riding up beside the pillar
+                                    float spanH = clamp(0.72 * h, 20.0, 38.0);
                                     int fs = 0;
                                     fs = max(fs, EvalRisingSpark(x, y, -flankX, spanH, p, t0 + 0.01, 0.34, 0.13, r - 2.0));
                                     fs = max(fs, EvalRisingSpark(x, y,  flankX, spanH, p, t0 + 0.06, 0.34, 0.57, r - 2.0));
-                                    fs = max(fs, EvalRisingSpark(x, y, -min(r - 2.0, flankX + 2.0), spanH * 0.82, p, t0 + 0.14, 0.30, 0.31, r - 2.0));
-                                    fs = max(fs, EvalRisingSpark(x, y,  min(r - 2.0, flankX + 2.0), spanH * 0.82, p, t0 + 0.19, 0.30, 0.79, r - 2.0));
+                                    fs = max(fs, EvalRisingSpark(x, y, -min(r - 2.0, flankX + 2.0), spanH * 0.84, p, t0 + 0.13, 0.30, 0.31, r - 2.0));
+                                    fs = max(fs, EvalRisingSpark(x, y,  min(r - 2.0, flankX + 2.0), spanH * 0.84, p, t0 + 0.18, 0.30, 0.79, r - 2.0));
                                     if (fs > 0) return fs;
                                 }
                             }
                         }
 
-                        // Variant B Stage 1 Telegraph Back Elements: molten floor hearth pool + rising base wisps + ignition spire
+                        // Variant B Stage 1 Telegraph Back Elements: molten floor hearth pool + luminous rising wisps + ignition spire
                         if (isSparks && p < t0 + 0.04)
                         {
-                            // Rising twin energy filaments from sigil rim (u = 0.30..1.0) foreshadowing pillar launch
-                            if (u >= 0.30)
+                            // Rising twin luminous energy ribbons from sigil rim (u = 0.20..1.0) foreshadowing pillar launch
+                            if (u >= 0.20)
                             {
-                                float wt = saturate((u - 0.30) / 0.70);
-                                float wispX = max(3.0, floor(0.46 * r + 0.5));
-                                float wispH = floor(lerp(2.0, clamp(0.28 * h, 9.0, 16.0), wt) + 0.5);
+                                float wt = saturate((u - 0.20) / 0.80);
+                                float wispX = max(3.0, floor(0.48 * r + 0.5));
+                                float wispH = floor(lerp(3.0, clamp(0.38 * h, 12.0, 22.0), wt) + 0.5);
                                 if (y >= 5.0 && y <= 5.0 + wispH)
                                 {
-                                    float stepDrift = floor(0.8 * EntryTriWave((y - 5.0) * 0.14 - wt * 1.5) + 0.5);
-                                    if (abs(abs(x) - (wispX + stepDrift)) < 0.5)
-                                        return (y >= 5.0 + wispH - 2.0) ? 4 : 3;
+                                    float stepDrift = floor(1.1 * EntryTriWave((y - 5.0) * 0.13 - wt * 1.8) + 0.5);
+                                    float wx = abs(abs(x) - (wispX + stepDrift));
+                                    if (wx < 0.5)
+                                        return (y >= 5.0 + wispH - 3.0) ? 9 : 8;
+                                    if (wx <= 1.1 && y <= 5.0 + wispH * 0.75)
+                                        return 7;
                                 }
                             }
-                            // Central building hearth peak (u = 0.52..1.0) right before pillar bursts up
-                            if (u >= 0.52)
+                            // Central building molten hearth spire (u = 0.45..1.0) right before pillar bursts up
+                            if (u >= 0.45)
                             {
-                                float ht = saturate((u - 0.52) / 0.48);
-                                float peakH = floor(lerp(3.0, 9.0, ht) + 0.5);
+                                float ht = saturate((u - 0.45) / 0.55);
+                                float peakH = floor(lerp(4.0, clamp(0.28 * h, 10.0, 16.0), ht) + 0.5);
                                 float dyP = y - 5.0;
                                 if (dyP >= 0.0 && dyP <= peakH)
                                 {
-                                    float pw = floor((bFull + 1.0) * (1.0 - dyP / max(1.0, peakH + 1.0)) + 0.5);
+                                    float pw = floor((bFull + 1.5) * (1.0 - dyP / max(1.0, peakH + 1.0)) + 0.5);
                                     if (abs(x) <= pw + 0.1)
-                                        return (abs(x) <= max(0.0, pw - 1.5) && dyP <= peakH * 0.65) ? 5 : (abs(x) >= pw - 0.5 ? 3 : 4);
+                                        return (abs(x) <= max(0.0, pw - 1.5) && dyP <= peakH * 0.65) ? 9 : (abs(x) >= pw - 0.5 ? 7 : 8);
                                 }
                             }
                             // Glowing molten inner floor crucible inside ellipse
-                            if (ringOpen && u >= 0.18)
+                            if (ringOpen && u >= 0.12)
                             {
-                                float cRad = max(2.0, floor(0.68 * ra * saturate((u - 0.12) / 0.60) + 0.5));
-                                float eCore = (x * x) / (cRad * cRad) + (dyR * dyR) / (1.85 * 1.85);
+                                float cRad = max(2.0, floor(0.72 * ra * saturate((u - 0.08) / 0.50) + 0.5));
+                                float eCore = (x * x) / (cRad * cRad) + (dyR * dyR) / (2.0 * 2.0);
                                 if (eCore <= 1.0)
-                                    return (eCore <= 0.32 && u > 0.58) ? 5 : (eCore <= 0.62 ? 4 : 2);
+                                    return (eCore <= 0.36 && u > 0.45) ? 5 : (eCore <= 0.68 ? 4 : 3);
                             }
+                        }
+                        // Variant A Stage 1 Telegraph Back Element: faint vertical lock-beam pulsing up center (u = 0.50..1.0)
+                        if (!isSparks && p < t0 && u >= 0.50)
+                        {
+                            float lt = saturate((u - 0.50) / 0.50);
+                            float beamH = floor(lerp(4.0, clamp(0.42 * h, 14.0, 24.0), lt) + 0.5);
+                            if (abs(x) < 0.5 && y >= 6.0 && y <= 6.0 + beamH)
+                                return (fmod(floor(y), 2.0) < 0.5 || lt > 0.72) ? 8 : 7;
                         }
 
                         // Rear half of floor blood sigil ring
@@ -442,101 +472,106 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     {
                         if (!isSparks)
                         {
-                            // Variant A Stage 1 Telegraph (p < t0): 3 symmetric pairs of cometed pixel motes converging into (0, 5)
+                            // Variant A Stage 1 Telegraph (p < t0): 3 symmetric pairs of bold luminous star-orbs + curved comet tails converging into (0, 5)
                             if (p <= t0 + 0.015)
                             {
                                 float2 coreP = float2(0.0, 5.0);
-                                float hMid = clamp(floor(0.42 * h + 0.5), 15.0, 26.0);
-                                float hHi = clamp(floor(0.62 * h + 0.5), 21.0, 34.0);
+                                float hMid = clamp(floor(0.46 * h + 0.5), 17.0, 28.0);
+                                float hHi = clamp(floor(0.68 * h + 0.5), 24.0, 38.0);
                                 int mc = 0;
 
-                                // Pair 0: outer low-sweeping orbs
-                                mc = max(mc, EvalConvergingMote(x, y, float2(-0.94 * r, 11.0), float2(-0.52 * r, 15.0), coreP, u, 0.04, 0.86));
-                                mc = max(mc, EvalConvergingMote(x, y, float2( 0.94 * r, 11.0), float2( 0.52 * r, 15.0), coreP, u, 0.04, 0.86));
-                                // Pair 1: mid-high curving orbs
-                                mc = max(mc, EvalConvergingMote(x, y, float2(-0.84 * r, hMid), float2(-0.34 * r, hMid * 0.72), coreP, u, 0.13, 0.94));
-                                mc = max(mc, EvalConvergingMote(x, y, float2( 0.84 * r, hMid), float2( 0.34 * r, hMid * 0.72), coreP, u, 0.13, 0.94));
-                                // Pair 2: upper-inner plunging orbs
-                                mc = max(mc, EvalConvergingMote(x, y, float2(-0.46 * r, hHi), float2(-0.14 * r, hHi * 0.56), coreP, u, 0.22, 1.00));
-                                mc = max(mc, EvalConvergingMote(x, y, float2( 0.46 * r, hHi), float2( 0.14 * r, hHi * 0.56), coreP, u, 0.22, 1.00));
+                                // Pair 0: outer low-sweeping luminous star-orbs
+                                mc = max(mc, EvalConvergingMote(x, y, float2(-0.95 * r, 12.0), float2(-0.54 * r, 16.0), coreP, u, 0.02, 0.82));
+                                mc = max(mc, EvalConvergingMote(x, y, float2( 0.95 * r, 12.0), float2( 0.54 * r, 16.0), coreP, u, 0.02, 0.82));
+                                // Pair 1: mid-high curving luminous star-orbs
+                                mc = max(mc, EvalConvergingMote(x, y, float2(-0.86 * r, hMid), float2(-0.36 * r, hMid * 0.74), coreP, u, 0.10, 0.90));
+                                mc = max(mc, EvalConvergingMote(x, y, float2( 0.86 * r, hMid), float2( 0.36 * r, hMid * 0.74), coreP, u, 0.10, 0.90));
+                                // Pair 2: upper-inner plunging luminous star-orbs
+                                mc = max(mc, EvalConvergingMote(x, y, float2(-0.48 * r, hHi), float2(-0.15 * r, hHi * 0.58), coreP, u, 0.20, 0.98));
+                                mc = max(mc, EvalConvergingMote(x, y, float2( 0.48 * r, hHi), float2( 0.15 * r, hHi * 0.58), coreP, u, 0.20, 0.98));
                                 // Boss zenith plunge orb
                                 if (big > 0.5)
                                 {
-                                    float hTop = clamp(floor(0.76 * h + 0.5), 28.0, 44.0);
-                                    mc = max(mc, EvalConvergingMote(x, y, float2(0.0, hTop), float2(0.0, hTop * 0.55), coreP, u, 0.18, 0.98));
+                                    float hTop = clamp(floor(0.82 * h + 0.5), 30.0, 48.0);
+                                    mc = max(mc, EvalConvergingMote(x, y, float2(0.0, hTop), float2(0.0, hTop * 0.55), coreP, u, 0.14, 0.96));
                                 }
                                 if (mc > 0) return mc;
 
-                                // Pulsing core charge gem at (0, 5) growing as motes arrive (u = 0.48..1.0)
-                                if (u >= 0.48)
+                                // Glowing luminous core charge star at (0, 5) swelling as orbs arrive (u = 0.40..1.0)
+                                if (u >= 0.40)
                                 {
-                                    float cr = u >= 0.78 ? 2.1 : 1.1;
+                                    float cr = u >= 0.72 ? 3.1 : 2.1;
                                     float dc = abs(x) + abs(y - 5.0);
-                                    if (dc <= cr) return dc <= 0.6 ? 5 : 4;
+                                    if (dc <= cr) return dc <= 1.1 ? 9 : (dc <= 2.1 ? 8 : 7);
                                 }
                             }
 
-                            // Variant A Ignition Climax (p in [t0 - 0.02, t0 + 0.09]): crisp 48-PPU cross-star + expanding ground ring
-                            if (p >= t0 - 0.02 && p <= t0 + 0.09)
+                            // Variant A Ignition Climax (p in [t0 - 0.02, t0 + 0.10]): bold 48-PPU luminous cross-star + expanding ground ring
+                            if (p >= t0 - 0.02 && p <= t0 + 0.10)
                             {
-                                float it = saturate((p - (t0 - 0.02)) / 0.11);
+                                float it = saturate((p - (t0 - 0.02)) / 0.12);
                                 float starEnv = sin(it * 3.14159265);
-                                float armX = floor(0.88 * r * starEnv + 0.5);
-                                float armY = floor(clamp(0.42 * h, 11.0, 22.0) * starEnv + 0.5);
+                                float armX = floor(r * starEnv + 0.5);
+                                float armY = floor(clamp(0.50 * h, 14.0, 26.0) * starEnv + 0.5);
                                 float dCore = abs(x) + abs(y - 6.0);
-                                if (starEnv > 0.20)
+                                if (starEnv > 0.16)
                                 {
-                                    if (dCore <= (starEnv > 0.62 ? 2.1 : 1.1))
-                                        return dCore <= 1.1 ? 5 : 4;
-                                    if (abs(y - 6.0) < 0.5 && abs(x) <= armX)
-                                        return abs(x) <= armX * 0.45 ? 5 : 4;
-                                    if (abs(x) < 0.5 && y >= 5.0 && y <= 6.0 + armY)
-                                        return (y - 6.0) <= armY * 0.45 ? 5 : 4;
+                                    if (dCore <= (starEnv > 0.55 ? 3.1 : 2.1))
+                                        return dCore <= 1.5 ? 9 : 8;
+                                    if (abs(y - 6.0) <= 0.5 && abs(x) <= armX)
+                                        return abs(x) <= armX * 0.55 ? 9 : 8;
+                                    if (abs(y - 6.0) <= 1.2 && abs(x) <= armX * 0.45)
+                                        return 7;
+                                    if (abs(x) <= 0.5 && y >= 5.0 && y <= 6.0 + armY)
+                                        return (y - 6.0) <= armY * 0.55 ? 9 : 8;
+                                    if (abs(x) <= 1.2 && y >= 5.0 && y <= 6.0 + armY * 0.42)
+                                        return 7;
                                 }
-                                // Expanding ignition ground shockwave launching the body grid
+                                // Expanding luminous ignition ground shockwave launching the body grid
                                 if (p >= t0)
                                 {
-                                    float rt = saturate((p - t0) / 0.09);
+                                    float rt = saturate((p - t0) / 0.10);
                                     float ir = floor(lerp(max(3.0, 0.25 * r), r, rt) + 0.5);
                                     float ieOut = (x * x) / (ir * ir) + (dyR * dyR) / (3.3 * 3.3);
-                                    float ieIn = (x * x) / max(1.0, (ir - 1.5) * (ir - 1.5)) + (dyR * dyR) / (2.0 * 2.0);
+                                    float ieIn = (x * x) / max(1.0, (ir - 1.6) * (ir - 1.6)) + (dyR * dyR) / (1.9 * 1.9);
                                     if (y <= 6.0 && ieOut <= 1.0 && ieIn > 1.0)
-                                        return rt < 0.5 ? 5 : 4;
+                                        return rt < 0.52 ? 9 : 8;
                                 }
                             }
                         }
                         else
                         {
-                            // Variant B Stage 1 Telegraph (p < t0 + 0.10): 7 crisp structured rising pixel sparks venting from floor sigil
+                            // Variant B Stage 1 Telegraph (p < t0 + 0.14): 8 bold luminous rising pixel sparks venting from floor sigil
                             if (p < t0 + 0.14)
                             {
-                                float climbLo = clamp(floor(0.46 * h + 0.5), 16.0, 26.0);
-                                float climbHi = clamp(floor(0.68 * h + 0.5), 22.0, 36.0);
+                                float climbLo = clamp(floor(0.52 * h + 0.5), 18.0, 28.0);
+                                float climbHi = clamp(floor(0.76 * h + 0.5), 25.0, 40.0);
                                 float maxSparkX = max(4.0, r - 2.0);
                                 int sc = 0;
 
-                                sc = max(sc, EvalRisingSpark(x, y, -0.62 * r, climbLo,        p, 0.02, 0.28, 0.11, maxSparkX));
-                                sc = max(sc, EvalRisingSpark(x, y,  0.62 * r, climbLo * 1.08, p, 0.05, 0.28, 0.63, maxSparkX));
-                                sc = max(sc, EvalRisingSpark(x, y, -0.28 * r, climbHi * 0.92, p, 0.09, 0.30, 0.37, maxSparkX));
-                                sc = max(sc, EvalRisingSpark(x, y,  0.28 * r, climbHi,        p, 0.13, 0.30, 0.81, maxSparkX));
-                                sc = max(sc, EvalRisingSpark(x, y,  0.00,     climbHi * 1.06, p, 0.17, 0.28, 0.23, maxSparkX));
-                                sc = max(sc, EvalRisingSpark(x, y, -0.46 * r, climbLo * 1.15, p, 0.22, 0.25, 0.49, maxSparkX));
-                                sc = max(sc, EvalRisingSpark(x, y,  0.46 * r, climbLo * 1.15, p, 0.25, 0.24, 0.91, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y, -0.64 * r, climbLo,        p, 0.01, 0.30, 0.11, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y,  0.64 * r, climbLo * 1.08, p, 0.04, 0.30, 0.63, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y, -0.30 * r, climbHi * 0.94, p, 0.08, 0.32, 0.37, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y,  0.30 * r, climbHi,        p, 0.12, 0.32, 0.81, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y,  0.00,     climbHi * 1.06, p, 0.16, 0.30, 0.23, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y, -0.48 * r, climbLo * 1.15, p, 0.21, 0.28, 0.49, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y,  0.48 * r, climbLo * 1.15, p, 0.24, 0.28, 0.91, maxSparkX));
+                                sc = max(sc, EvalRisingSpark(x, y,  0.00,     climbLo * 1.20, p, 0.28, 0.24, 0.05, maxSparkX));
                                 if (sc > 0) return sc;
                             }
 
-                            // Variant B Ignition Surge (p in [t0 - 0.02, t0 + 0.10]): upward molten chevron flare launching pillar + grid
-                            if (p >= t0 - 0.02 && p <= t0 + 0.10)
+                            // Variant B Ignition Surge (p in [t0 - 0.02, t0 + 0.11]): bold upward molten chevron flare launching pillar + grid
+                            if (p >= t0 - 0.02 && p <= t0 + 0.11)
                             {
-                                float et = saturate((p - (t0 - 0.02)) / 0.12);
+                                float et = saturate((p - (t0 - 0.02)) / 0.13);
                                 float env = sin(et * 3.14159265);
-                                float flareH = floor(lerp(5.0, clamp(0.32 * h, 11.0, 18.0), env) + 0.5);
+                                float flareH = floor(lerp(6.0, clamp(0.40 * h, 14.0, 24.0), env) + 0.5);
                                 float dyF = y - 4.0;
-                                if (env > 0.18 && dyF >= 0.0 && dyF <= flareH)
+                                if (env > 0.16 && dyF >= 0.0 && dyF <= flareH)
                                 {
-                                    float fw = floor((bFull + 2.5) * env * (1.0 - dyF / max(1.0, flareH + 1.0)) + 0.5);
+                                    float fw = floor((bFull + 3.0) * env * (1.0 - dyF / max(1.0, flareH + 1.0)) + 0.5);
                                     if (abs(x) <= fw + 0.1)
-                                        return (abs(x) <= max(0.0, fw - 1.5) && dyF <= flareH * 0.55) ? 5 : (abs(x) >= fw - 0.5 ? 3 : 4);
+                                        return (abs(x) <= max(0.0, fw - 1.5) && dyF <= flareH * 0.58) ? 9 : (abs(x) >= fw - 0.5 ? 7 : 8);
                                 }
                             }
                         }
@@ -1157,27 +1192,32 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     bool isInk = false;
                     if (code == 0)
                     {
-                        // Exact 8-connected 1-art-px obsidian ink outline around unified shape mask (Dilate8(M, 1) - M).
-                        int n = EvalEntryOverlayCode(style, x - 1.0, y, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x + 1.0, y, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x, y - 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x, y + 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x - 1.0, y - 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x + 1.0, y - 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x - 1.0, y + 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x + 1.0, y + 1.0, F, p, T, r, h, big);
-                        if (n <= 0) discard;
+                        // Exact 8-connected 1-art-px obsidian ink outline ONLY around grounded structural shapes (codes 1..5),
+                        // keeping luminous energy orbs/sparks (codes 6..9) vividly glowing without dark-smudge blobs on bright grass.
+                        int c0 = EvalEntryOverlayCode(style, x - 1.0, y, F, p, T, r, h, big);
+                        int c1 = EvalEntryOverlayCode(style, x + 1.0, y, F, p, T, r, h, big);
+                        int c2 = EvalEntryOverlayCode(style, x, y - 1.0, F, p, T, r, h, big);
+                        int c3 = EvalEntryOverlayCode(style, x, y + 1.0, F, p, T, r, h, big);
+                        int c4 = EvalEntryOverlayCode(style, x - 1.0, y - 1.0, F, p, T, r, h, big);
+                        int c5 = EvalEntryOverlayCode(style, x + 1.0, y - 1.0, F, p, T, r, h, big);
+                        int c6 = EvalEntryOverlayCode(style, x - 1.0, y + 1.0, F, p, T, r, h, big);
+                        int c7 = EvalEntryOverlayCode(style, x + 1.0, y + 1.0, F, p, T, r, h, big);
+                        bool nearSolid = (c0 >= 1 && c0 <= 5) || (c1 >= 1 && c1 <= 5)
+                                      || (c2 >= 1 && c2 <= 5) || (c3 >= 1 && c3 <= 5)
+                                      || (c4 >= 1 && c4 <= 5) || (c5 >= 1 && c5 <= 5)
+                                      || (c6 >= 1 && c6 <= 5) || (c7 >= 1 && c7 <= 5);
+                        if (!nearSolid) discard;
                         isInk = true;
                     }
 
                     half3 c;
                     if (isInk || code == 1)
                         c = _ShadowColor.rgb;
-                    else if (code == 2)
+                    else if (code == 2 || code == 6)
                         c = _PrimaryColor.rgb;
-                    else if (code == 3)
+                    else if (code == 3 || code == 7)
                         c = _EdgeColor.rgb;
-                    else if (code == 4)
+                    else if (code == 4 || code == 8)
                         c = _AccentColor.rgb;
                     else
                         c = _FlashColor.rgb;
@@ -1186,7 +1226,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     c = ZEVisualColor(c, mode, _VisualPaletteInk.rgb);
                     c.b = min(c.b, .0118h);
 
-                    half alpha = isInk ? 0.94h : (code == 1 ? 0.96h : saturate(_EdgeColor.a + 0.08h));
+                    half alpha = isInk ? 0.94h : (code == 1 ? 0.96h : (code >= 8 ? 1.0h : (code == 6 ? 0.90h : saturate(_EdgeColor.a + 0.08h))));
                     return half4(c, alpha);
                 }
 

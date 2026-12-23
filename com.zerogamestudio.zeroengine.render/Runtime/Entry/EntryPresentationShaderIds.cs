@@ -27,7 +27,7 @@ namespace ZeroEngine.Render.Entry
         public const float DefaultGpuGridSettleAt = 0.94f;
         public static readonly Vector4 DefaultLegacyFlowTiming = new Vector4(0.42f, 0.39f, 0.05f, 0.12f);
         public static readonly Vector4 DefaultFlowCraftTiming = new Vector4(0.22f, 0.56f, 0.06f, 0.36f);
-        public static readonly Vector4 DefaultGpuGridTiming = new Vector4(0.34f, 0.74f, 0.12f, 0.08f);
+        public static readonly Vector4 DefaultGpuGridTiming = new Vector4(0.38f, 0.76f, 0.11f, 0.07f);
         public static readonly Vector4 DefaultGpuGridPrimaryLinear = new Vector4(1.35f, 0.018f, 0.004f, 1f);
         public static readonly Vector4 DefaultGpuGridHotLinear = new Vector4(3.10f, 0.72f, 0.008f, 1f);
 
