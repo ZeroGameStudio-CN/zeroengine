@@ -236,6 +236,71 @@ namespace ZeroEngine.Actor.Physics2D
         public Vector2 DrivenLinearVelocity => IsLinearFresh() ? drivenLinearVelocity : Vector2.zero;
         public float DrivenAngularVelocityDegrees => IsAngularFresh() ? drivenAngularVelocityDegrees : 0f;
 
+        /// <summary>
+        /// Ensures a <see cref="KinematicPlatformVelocity2D"/> exists on <paramref name="body"/>'s GameObject
+        /// and aligns kinematic body interpolation to match interpolated dynamic riders.
+        /// </summary>
+        public static KinematicPlatformVelocity2D Ensure(Rigidbody2D body)
+        {
+            if (!body) return null;
+            if (!body.TryGetComponent<KinematicPlatformVelocity2D>(out var provider))
+                provider = body.gameObject.AddComponent<KinematicPlatformVelocity2D>();
+            provider.EnsureBodyInterpolationAligned();
+            return provider;
+        }
+
+        /// <summary>
+        /// Drives a kinematic Rigidbody2D to <paramref name="targetWorldPosition"/> via MovePosition while
+        /// publishing exact same-step linear velocity for zero-lag platform carry.
+        /// </summary>
+        public void MovePosition(Vector2 targetWorldPosition, float deltaTime = -1f)
+        {
+            var body = ResolveBody();
+            if (!body) return;
+            EnsureBodyInterpolationAligned();
+            float dt = Mathf.Max(deltaTime > 0f ? deltaTime : Time.fixedDeltaTime, 1e-4f);
+            SetDrivenVelocity((targetWorldPosition - body.position) / dt);
+            body.MovePosition(targetWorldPosition);
+        }
+
+        /// <summary>
+        /// Drives a kinematic Rigidbody2D to <paramref name="targetWorldRotationDegrees"/> via MoveRotation while
+        /// publishing exact same-step angular velocity for rotating platform carry.
+        /// </summary>
+        public void MoveRotation(float targetWorldRotationDegrees, float deltaTime = -1f)
+        {
+            var body = ResolveBody();
+            if (!body) return;
+            EnsureBodyInterpolationAligned();
+            float dt = Mathf.Max(deltaTime > 0f ? deltaTime : Time.fixedDeltaTime, 1e-4f);
+            SetDrivenAngularVelocity(Mathf.DeltaAngle(body.rotation, targetWorldRotationDegrees) / dt);
+            body.MoveRotation(targetWorldRotationDegrees);
+        }
+
+        public void StopLinear(bool preserveCurrentStepCarry = false)
+        {
+            if (preserveCurrentStepCarry) ClearDrivenVelocityAfterCurrentStep();
+            else ClearDrivenLinearVelocity();
+            var body = ResolveBody();
+            if (body && body.bodyType == RigidbodyType2D.Kinematic)
+                body.linearVelocity = Vector2.zero;
+        }
+
+        public void StopAngular(bool preserveCurrentStepCarry = false)
+        {
+            if (preserveCurrentStepCarry) ClearDrivenAngularVelocityAfterCurrentStep();
+            else ClearDrivenAngularVelocity();
+            var body = ResolveBody();
+            if (body && body.bodyType == RigidbodyType2D.Kinematic)
+                body.angularVelocity = 0f;
+        }
+
+        public void StopAll(bool preserveCurrentStepCarry = false)
+        {
+            StopLinear(preserveCurrentStepCarry);
+            StopAngular(preserveCurrentStepCarry);
+        }
+
         private void OnEnable()
         {
             cachedBody = null;
@@ -439,7 +504,549 @@ namespace ZeroEngine.Actor.Physics2D
                 body.interpolation = prevInterpolation;
         }
 
+        /// <summary>
+        /// Stops a kinematic Rigidbody2D's linear motion and clears or step-scopes its platform velocity provider.
+        /// </summary>
+        public static void StopKinematicLinear(Rigidbody2D body, bool preserveCurrentStepCarry = false)
+        {
+            if (!body) return;
+            if (body.TryGetComponent<KinematicPlatformVelocity2D>(out var provider))
+            {
+                if (preserveCurrentStepCarry) provider.ClearDrivenVelocityAfterCurrentStep();
+                else provider.ClearDrivenLinearVelocity();
+            }
+            if (body.bodyType == RigidbodyType2D.Kinematic)
+                body.linearVelocity = Vector2.zero;
+        }
+
+        /// <summary>
+        /// Stops a kinematic Rigidbody2D's angular motion and clears or step-scopes its platform velocity provider.
+        /// </summary>
+        public static void StopKinematicAngular(Rigidbody2D body, bool preserveCurrentStepCarry = false)
+        {
+            if (!body) return;
+            if (body.TryGetComponent<KinematicPlatformVelocity2D>(out var provider))
+            {
+                if (preserveCurrentStepCarry) provider.ClearDrivenAngularVelocityAfterCurrentStep();
+                else provider.ClearDrivenAngularVelocity();
+            }
+            if (body.bodyType == RigidbodyType2D.Kinematic)
+                body.angularVelocity = 0f;
+        }
+
+        /// <summary>
+        /// Stops both linear and angular kinematic motion on <paramref name="body"/> and its platform velocity provider.
+        /// </summary>
+        public static void StopKinematicBody(Rigidbody2D body, bool preserveCurrentStepCarry = false)
+        {
+            StopKinematicLinear(body, preserveCurrentStepCarry);
+            StopKinematicAngular(body, preserveCurrentStepCarry);
+        }
+
         private static ActorVector3 ToPlanarActorVector(Vector2 v) =>
             new(float.IsFinite(v.x) ? v.x : 0f, float.IsFinite(v.y) ? v.y : 0f, 0f);
+    }
+
+    /// <summary>
+    /// Normalized 2D ground-support contact sample used by <see cref="ActorPlatformSupport2D"/>.
+    /// </summary>
+    public readonly struct ActorSupportContactSample2D
+    {
+        public readonly Collider2D Collider;
+        public readonly Vector2 Point;
+        public readonly float NormalImpulse;
+
+        public ActorSupportContactSample2D(Collider2D collider, Vector2 point, float normalImpulse)
+        {
+            Collider = collider;
+            Point = point;
+            NormalImpulse = normalImpulse;
+        }
+    }
+
+    /// <summary>
+    /// Zero-allocation Box2D load-bearing ground-support contact sampler, one-way disabled-contact guard,
+    /// and nearest-hit raycast helper for moving/rotating 2D platforms and edge overhangs.
+    /// </summary>
+    public static class ActorPlatformSupport2D
+    {
+        private static readonly List<ContactPoint2D> ContactScratch = new(8);
+        private static readonly RaycastHit2D[] RayHitScratch = new RaycastHit2D[8];
+        private static ActorSupportContactSample2D[] sampleBuffer = new ActorSupportContactSample2D[8];
+
+        public static bool HasSupportingGroundContact(
+            Collider2D bodyCollider,
+            LayerMask supportMask,
+            Collider2D expectedCollider = null,
+            float minNormalAngle = 30f,
+            float maxNormalAngle = 150f)
+        {
+            if (!bodyCollider) return false;
+            var filter = CreateSupportFilter(supportMask, minNormalAngle, maxNormalAngle);
+            int count = bodyCollider.GetContacts(filter, ContactScratch);
+            if (count <= 0) return false;
+
+            float centerY = bodyCollider.bounds.center.y;
+            int collLayer = bodyCollider.gameObject.layer;
+            for (int i = 0; i < count; i++)
+            {
+                var contact = ContactScratch[i];
+                var col = contact.collider;
+                if (!contact.enabled || !col || contact.point.y >= centerY) continue;
+                if (expectedCollider && col != expectedCollider) continue;
+                if (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, col) ||
+                    UnityEngine.Physics2D.GetIgnoreLayerCollision(collLayer, col.gameObject.layer))
+                    continue;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static bool TryGetSupportingGroundContact(
+            Collider2D bodyCollider,
+            LayerMask supportMask,
+            out Collider2D supportCollider,
+            out Vector2 contactPoint,
+            Collider2D preferredCollider = null,
+            float minNormalAngle = 30f,
+            float maxNormalAngle = 150f)
+        {
+            supportCollider = null;
+            contactPoint = default;
+            if (!bodyCollider) return false;
+
+            var filter = CreateSupportFilter(supportMask, minNormalAngle, maxNormalAngle);
+            int count = bodyCollider.GetContacts(filter, ContactScratch);
+            if (count <= 0) return false;
+
+            if (sampleBuffer.Length < count)
+                sampleBuffer = new ActorSupportContactSample2D[Mathf.Max(8, count)];
+
+            float centerY = bodyCollider.bounds.center.y;
+            int collLayer = bodyCollider.gameObject.layer;
+            int validCount = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                var contact = ContactScratch[i];
+                var col = contact.collider;
+                if (!contact.enabled || !col || contact.point.y >= centerY) continue;
+                if (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, col) ||
+                    UnityEngine.Physics2D.GetIgnoreLayerCollision(collLayer, col.gameObject.layer))
+                    continue;
+                sampleBuffer[validCount++] = new ActorSupportContactSample2D(col, contact.point, contact.normalImpulse);
+            }
+
+            if (validCount <= 0) return false;
+            return TrySelectSupportingContact(sampleBuffer.AsSpan(0, validCount), preferredCollider,
+                out supportCollider, out contactPoint);
+        }
+
+        /// <summary>
+        /// Aggregates total load-bearing normal impulse per collider (handling multi-contact seams),
+        /// ranks by total impulse with preferred-collider and elevation tie-breakers, and returns the
+        /// impulse-weighted contact point (falling back to upper-most contacts when all impulses are zero).
+        /// </summary>
+        public static bool TrySelectSupportingContact(
+            ReadOnlySpan<ActorSupportContactSample2D> samples,
+            Collider2D preferredCollider,
+            out Collider2D supportCollider,
+            out Vector2 contactPoint)
+        {
+            supportCollider = null;
+            contactPoint = default;
+            if (samples.Length <= 0) return false;
+
+            Collider2D bestCollider = null;
+            float bestTotalImpulse = float.NegativeInfinity;
+            float bestMaxY = float.NegativeInfinity;
+            bool bestIsPreferred = false;
+
+            for (int i = 0; i < samples.Length; i++)
+            {
+                var col = samples[i].Collider;
+                if (!col) continue;
+
+                bool seen = false;
+                for (int prev = 0; prev < i; prev++)
+                {
+                    if (samples[prev].Collider == col)
+                    {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (seen) continue;
+
+                float totalImpulse = 0f;
+                float maxY = float.NegativeInfinity;
+                for (int j = i; j < samples.Length; j++)
+                {
+                    if (samples[j].Collider != col) continue;
+                    float imp = samples[j].NormalImpulse;
+                    if (float.IsFinite(imp) && imp > 0f) totalImpulse += imp;
+                    if (samples[j].Point.y > maxY) maxY = samples[j].Point.y;
+                }
+
+                bool isPreferred = preferredCollider && col == preferredCollider;
+                bool better = bestCollider == null
+                    || totalImpulse > bestTotalImpulse + 1e-4f
+                    || (Mathf.Abs(totalImpulse - bestTotalImpulse) <= 1e-4f && isPreferred && !bestIsPreferred)
+                    || (Mathf.Abs(totalImpulse - bestTotalImpulse) <= 1e-4f && isPreferred == bestIsPreferred && maxY > bestMaxY);
+
+                if (better)
+                {
+                    bestCollider = col;
+                    bestTotalImpulse = totalImpulse;
+                    bestMaxY = maxY;
+                    bestIsPreferred = isPreferred;
+                }
+            }
+
+            if (!bestCollider) return false;
+
+            if (bestTotalImpulse > 1e-4f)
+            {
+                Vector2 weightedSum = Vector2.zero;
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    if (samples[i].Collider != bestCollider) continue;
+                    float imp = samples[i].NormalImpulse;
+                    if (float.IsFinite(imp) && imp > 0f)
+                        weightedSum += samples[i].Point * imp;
+                }
+                supportCollider = bestCollider;
+                contactPoint = weightedSum / bestTotalImpulse;
+                return true;
+            }
+
+            Vector2 topSum = Vector2.zero;
+            int topCount = 0;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                if (samples[i].Collider != bestCollider) continue;
+                if (samples[i].Point.y >= bestMaxY - 1e-3f)
+                {
+                    topSum += samples[i].Point;
+                    topCount++;
+                }
+            }
+
+            if (topCount <= 0) return false;
+            supportCollider = bestCollider;
+            contactPoint = topSum / topCount;
+            return true;
+        }
+
+        /// <summary>
+        /// True when Box2D currently holds a disabled contact (such as an upward pass-through on a
+        /// PlatformEffector2D) between <paramref name="bodyCollider"/> and <paramref name="expectedCollider"/>.
+        /// </summary>
+        public static bool HasDisabledContact(Collider2D bodyCollider, Collider2D expectedCollider, LayerMask supportMask)
+        {
+            if (!bodyCollider || !expectedCollider) return false;
+            var filter = new ContactFilter2D { useTriggers = false };
+            filter.SetLayerMask(supportMask);
+            int count = bodyCollider.GetContacts(filter, ContactScratch);
+            for (int i = 0; i < count; i++)
+            {
+                var contact = ContactScratch[i];
+                if (contact.collider == expectedCollider && !contact.enabled)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Sweeps <paramref name="rayCount"/> downward rays across [<paramref name="rayStart"/>, <paramref name="rayEnd"/>]
+        /// and returns the nearest valid hit on <paramref name="expectedCollider"/>, rejecting ignored layers/colliders
+        /// and disabled one-way contacts.
+        /// </summary>
+        public static bool TryRaycastSupportingCollider(
+            Collider2D bodyCollider,
+            Collider2D expectedCollider,
+            Vector2 rayStart,
+            Vector2 rayEnd,
+            int rayCount,
+            float maxDistance,
+            LayerMask supportMask,
+            out RaycastHit2D matchedHit,
+            float minNormalY = 0.5f)
+        {
+            matchedHit = default;
+            if (!bodyCollider || !expectedCollider || maxDistance <= 0f) return false;
+            if (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, expectedCollider) ||
+                UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyCollider.gameObject.layer, expectedCollider.gameObject.layer))
+                return false;
+            if (HasDisabledContact(bodyCollider, expectedCollider, supportMask))
+                return false;
+
+            int count = Mathf.Max(1, rayCount);
+            var physicsScene = bodyCollider.gameObject.scene.GetPhysicsScene2D();
+            var filter = new ContactFilter2D { useTriggers = false };
+            filter.SetLayerMask(supportMask);
+            float bestDistance = float.PositiveInfinity;
+            bool found = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                float t = count > 1 ? (float)i / (count - 1) : 0.5f;
+                Vector2 origin = Vector2.Lerp(rayStart, rayEnd, t);
+                int hitCount = physicsScene.Raycast(origin, Vector2.down, maxDistance, filter, RayHitScratch);
+                for (int h = 0; h < hitCount; h++)
+                {
+                    RaycastHit2D hit = RayHitScratch[h];
+                    if (!hit.collider || hit.collider == bodyCollider) continue;
+                    if (hit.collider == expectedCollider && hit.normal.y >= minNormalY && hit.distance < bestDistance)
+                    {
+                        bestDistance = hit.distance;
+                        matchedHit = hit;
+                        found = true;
+                    }
+                    break;
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// Physics-body-aligned nearest-hit downward raycast against <paramref name="expectedCollider"/>,
+        /// deriving foot ray origins directly from <paramref name="bodyCollider"/>'s attached Rigidbody2D position
+        /// so interpolated Transform lag cannot cause false ground drops.
+        /// </summary>
+        public static bool TryRaycastSupportingCollider(
+            Collider2D bodyCollider,
+            Collider2D expectedCollider,
+            float maxDistance,
+            LayerMask supportMask,
+            out RaycastHit2D matchedHit,
+            int rayCount = 3,
+            float rayHorizontalMargin = 0f,
+            float minNormalY = 0.5f)
+        {
+            matchedHit = default;
+            if (!bodyCollider) return false;
+            Bounds bounds = bodyCollider.bounds;
+            Vector2 extents = bounds.extents;
+            Vector2 worldCenter = bodyCollider.transform.TransformPoint(bodyCollider.offset);
+            Rigidbody2D rb = bodyCollider.attachedRigidbody;
+            if (rb)
+                worldCenter += rb.position - (Vector2)rb.transform.position;
+            Vector2 rayStart = new(worldCenter.x - extents.x - rayHorizontalMargin, worldCenter.y - extents.y);
+            Vector2 rayEnd = new(worldCenter.x + extents.x + rayHorizontalMargin, worldCenter.y - extents.y);
+            return TryRaycastSupportingCollider(
+                bodyCollider, expectedCollider, rayStart, rayEnd, rayCount, maxDistance, supportMask, out matchedHit, minNormalY);
+        }
+
+        private static ContactFilter2D CreateSupportFilter(LayerMask supportMask, float minNormalAngle, float maxNormalAngle)
+        {
+            var filter = new ContactFilter2D { useTriggers = false };
+            filter.SetLayerMask(supportMask);
+            filter.SetNormalAngle(minNormalAngle, maxNormalAngle);
+            return filter;
+        }
+    }
+
+    /// <summary>
+    /// Reusable per-actor moving-platform carry tracker handling Box2D load-bearing contact selection,
+    /// fast-descent tight raycast follow grace, and reverse-order intra-step carry grace so interpolated
+    /// ground sensors stay aligned to the physics body before late-FixedUpdate platform drivers complete.
+    /// </summary>
+    public sealed class ActorPlatformCarryTracker2D
+    {
+        public delegate bool SupportRaycastFallback(Collider2D expectedCollider, float maxDistance, out RaycastHit2D matchedHit);
+
+        private const double StepGraceTimeTolerance = 1e-6;
+        private const float CarryActiveSqrThreshold = 1e-8f;
+
+        private Collider2D carriedCollider;
+        private Collider2D stepStartCarriedCollider;
+        private double stepStartCarryFixedTime;
+
+        public Collider2D CarriedCollider => carriedCollider;
+        public float FollowRaycastDistance { get; set; } = 0.15f;
+        public float MinNormalAngle { get; set; } = 30f;
+        public float MaxNormalAngle { get; set; } = 150f;
+        public float MinRaycastNormalY { get; set; } = 0.5f;
+        public int FallbackRayCount { get; set; } = 3;
+        public float FallbackRayHorizontalMargin { get; set; }
+
+        public bool HasLiveCarry(ActorMotionState state) =>
+            state != null &&
+            (state.PlatformVelocity.SqrMagnitude > CarryActiveSqrThreshold ||
+             state.AppliedPlatformVelocity.SqrMagnitude > CarryActiveSqrThreshold);
+
+        public bool HasStepStartGrace(ActorMotionState state, Rigidbody2D body, float timeScale, bool enabled = true) =>
+            enabled &&
+            state != null &&
+            stepStartCarriedCollider != null &&
+            Math.Abs(Time.fixedTimeAsDouble - stepStartCarryFixedTime) <= StepGraceTimeTolerance &&
+            body && body.bodyType == RigidbodyType2D.Dynamic &&
+            timeScale > 0f &&
+            !state.IsActivitySuspendedAny &&
+            !state.HasVelocityOverride &&
+            !state.IsPlatformCarryDetached;
+
+        public bool HasCarryForCurrentStep(ActorMotionState state, Rigidbody2D body, float timeScale, bool enabled = true) =>
+            HasLiveCarry(state) || HasStepStartGrace(state, body, timeScale, enabled);
+
+        public void ClearStepStartGrace()
+        {
+            stepStartCarriedCollider = null;
+            stepStartCarryFixedTime = 0d;
+        }
+
+        public void Reset()
+        {
+            carriedCollider = null;
+            ClearStepStartGrace();
+        }
+
+        /// <summary>
+        /// Captures or prunes intra-step reverse-order carry grace at the start of an actor's physics step
+        /// before <see cref="ActorMotionState.ObserveBodyVelocity"/> and early platform sampling run.
+        /// Calling multiple times in the same fixed step preserves an already-captured grace window.
+        /// </summary>
+        public void BeginPhysicsStep(ActorMotionState state, Rigidbody2D body, float timeScale, bool enabled = true)
+        {
+            bool canCarry = enabled && state != null && timeScale > 0f &&
+                body && body.bodyType == RigidbodyType2D.Dynamic &&
+                !state.IsActivitySuspendedAny && !state.HasVelocityOverride &&
+                !state.IsPlatformCarryDetached;
+            if (canCarry && HasLiveCarry(state) && carriedCollider != null)
+            {
+                stepStartCarriedCollider = carriedCollider;
+                stepStartCarryFixedTime = Time.fixedTimeAsDouble;
+            }
+            else if (!canCarry || !HasStepStartGrace(state, body, timeScale, enabled))
+            {
+                ClearStepStartGrace();
+            }
+        }
+
+        /// <summary>
+        /// Samples supporting platform world velocity for the actor using load-bearing Box2D contacts first,
+        /// then falling back to a tight downward raycast on the already-carried collider during fast descent.
+        /// </summary>
+        public ActorVector3 SampleCarryVelocity(
+            ActorMotionState state,
+            Rigidbody2D body,
+            Collider2D bodyCollider,
+            LayerMask supportMask,
+            float timeScale,
+            bool enabled = true,
+            SupportRaycastFallback raycastFallback = null)
+        {
+            if (!enabled || state == null || !body || !bodyCollider || timeScale <= 0f ||
+                state.IsActivitySuspendedAny || state.HasVelocityOverride ||
+                state.IsPlatformCarryDetached || body.bodyType != RigidbodyType2D.Dynamic)
+            {
+                carriedCollider = null;
+                return ActorVector3.Zero;
+            }
+
+            Collider2D preferredCollider = carriedCollider != null
+                ? carriedCollider
+                : (HasStepStartGrace(state, body, timeScale, enabled) ? stepStartCarriedCollider : null);
+
+            if (ActorPlatformSupport2D.TryGetSupportingGroundContact(
+                    bodyCollider, supportMask, out var contactCollider, out var contactPoint,
+                    preferredCollider, MinNormalAngle, MaxNormalAngle))
+            {
+                carriedCollider = contactCollider;
+                return ActorPlatformUtility2D.SamplePointVelocity(contactCollider, contactPoint, ignoreBody: body);
+            }
+
+            Collider2D expectedCarried = carriedCollider != null && HasLiveCarry(state)
+                ? carriedCollider
+                : (HasStepStartGrace(state, body, timeScale, enabled) ? stepStartCarriedCollider : null);
+            if (expectedCarried && FollowRaycastDistance > 0f)
+            {
+                bool hitOk = raycastFallback != null
+                    ? raycastFallback(expectedCarried, FollowRaycastDistance, out var followHit)
+                    : ActorPlatformSupport2D.TryRaycastSupportingCollider(
+                        bodyCollider, expectedCarried, FollowRaycastDistance, supportMask,
+                        out followHit, FallbackRayCount, FallbackRayHorizontalMargin, MinRaycastNormalY);
+                if (hitOk && followHit.collider)
+                {
+                    carriedCollider = followHit.collider;
+                    return ActorPlatformUtility2D.SamplePointVelocity(followHit.collider, followHit.point, ignoreBody: body);
+                }
+            }
+
+            carriedCollider = null;
+            return ActorVector3.Zero;
+        }
+
+        /// <summary>
+        /// Samples supporting platform velocity, reconciles it into <paramref name="state"/>, and clears
+        /// the tracked collider when the motion kernel rejects carry (e.g. external upward launch).
+        /// </summary>
+        public ActorVector3 SyncCarry(
+            ActorMotionState state,
+            Rigidbody2D body,
+            Collider2D bodyCollider,
+            LayerMask supportMask,
+            float timeScale,
+            bool enabled = true,
+            bool clearStepStartGrace = false,
+            SupportRaycastFallback raycastFallback = null)
+        {
+            if (state == null) return ActorVector3.Zero;
+            ActorVector3 carry = SampleCarryVelocity(state, body, bodyCollider, supportMask, timeScale, enabled, raycastFallback);
+            state.SetPlatformVelocity(carry, timeScale);
+            if (carry.SqrMagnitude > CarryActiveSqrThreshold && state.PlatformVelocity.SqrMagnitude <= CarryActiveSqrThreshold)
+            {
+                carriedCollider = null;
+                ClearStepStartGrace();
+            }
+            else if (clearStepStartGrace)
+            {
+                ClearStepStartGrace();
+            }
+            return state.PlatformVelocity;
+        }
+
+        /// <summary>
+        /// Full late-FixedUpdate rider synchronization: samples supporting platform carry, reconciles into
+        /// <paramref name="state"/>, clears intra-step grace, and writes back <paramref name="body"/>.linearVelocity
+        /// when carry changed or clamping is required.
+        /// </summary>
+        public bool SyncAndApplyCarry(
+            ActorMotionState state,
+            Rigidbody2D body,
+            Collider2D bodyCollider,
+            LayerMask supportMask,
+            float timeScale,
+            bool enabled = true,
+            bool clearStepStartGrace = true,
+            SupportRaycastFallback raycastFallback = null)
+        {
+            if (state == null || !body || body.bodyType != RigidbodyType2D.Dynamic)
+            {
+                ClearStepStartGrace();
+                return false;
+            }
+            if (!enabled && !HasLiveCarry(state))
+            {
+                ClearStepStartGrace();
+                return false;
+            }
+            if (timeScale <= 0f || state.IsActivitySuspendedAny || state.HasVelocityOverride)
+            {
+                ClearStepStartGrace();
+                return false;
+            }
+
+            SyncCarry(state, body, bodyCollider, supportMask, timeScale, enabled, clearStepStartGrace, raycastFallback);
+            var observed = body.linearVelocity;
+            var observedVec = new ActorVector3(observed.x, observed.y, 0f);
+            if (!state.ShouldWriteBodyVelocity(observedVec, timeScale, out var corrected))
+                return false;
+            body.linearVelocity = new Vector2(corrected.X, corrected.Y);
+            return true;
+        }
     }
 }

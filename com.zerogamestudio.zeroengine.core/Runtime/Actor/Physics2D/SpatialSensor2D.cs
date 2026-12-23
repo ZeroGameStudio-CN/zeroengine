@@ -18,6 +18,10 @@ namespace ZeroEngine.Actor.Physics2D
         private SensingBoundsCache boundsCache;
 
         public BoxCollider2D BodyCollider => bodyCollider;
+        public LayerMask GroundMask => groundMask;
+
+        public bool TryGetSupportingGroundContact(out Collider2D supportCollider, out Vector2 contactPoint, Collider2D preferredCollider = null) =>
+            ActorPlatformSupport2D.TryGetSupportingGroundContact(bodyCollider, groundMask, out supportCollider, out contactPoint, preferredCollider);
 
         protected virtual void Awake()
         {
@@ -43,7 +47,7 @@ namespace ZeroEngine.Actor.Physics2D
             Vector2 aheadFoot = new(center.x + facing * (ext.x + inset), center.y - ext.y + inset);
 
             var physicsScene = gameObject.scene.GetPhysicsScene2D();
-            RaycastHit2D groundHit = CastGround(physicsScene, footLeft, footRight, groundCheckDistance, groundMask);
+            RaycastHit2D groundHit = CastGround(physicsScene, bodyCollider, footLeft, footRight, groundCheckDistance, groundMask);
             RaycastHit2D ceilingHit = physicsScene.Raycast(headMid, Vector2.up, groundCheckDistance, wallMask);
             RaycastHit2D frontHit = physicsScene.Raycast(frontMid, Vector2.right * facing, wallCheckDistance, wallMask);
             RaycastHit2D backHit = physicsScene.Raycast(backMid, Vector2.left * facing, wallCheckDistance, wallMask);
@@ -80,11 +84,35 @@ namespace ZeroEngine.Actor.Physics2D
             };
         }
 
-        private static RaycastHit2D CastGround(PhysicsScene2D scene, Vector2 left, Vector2 right, float dist, LayerMask mask)
+        private static readonly RaycastHit2D[] GroundRayScratch = new RaycastHit2D[8];
+
+        private static RaycastHit2D CastGround(PhysicsScene2D scene, Collider2D bodyCollider, Vector2 left, Vector2 right, float dist, LayerMask mask)
         {
-            var hit = scene.Raycast(left, Vector2.down, dist, mask);
-            if (hit.collider) return hit;
-            return scene.Raycast(right, Vector2.down, dist, mask);
+            RaycastHit2D best = default;
+            float bestDist = float.PositiveInfinity;
+            var filter = new ContactFilter2D { useTriggers = false };
+            filter.SetLayerMask(mask);
+            int bodyLayer = bodyCollider ? bodyCollider.gameObject.layer : 0;
+            for (int i = 0; i < 3; i++)
+            {
+                Vector2 origin = Vector2.Lerp(left, right, i * 0.5f);
+                int hitCount = scene.Raycast(origin, Vector2.down, dist, filter, GroundRayScratch);
+                for (int h = 0; h < hitCount; h++)
+                {
+                    var hit = GroundRayScratch[h];
+                    if (!hit.collider || hit.collider == bodyCollider) continue;
+                    if (hit.distance >= bestDist) break;
+                    if (bodyCollider &&
+                        (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, hit.collider) ||
+                         UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyLayer, hit.collider.gameObject.layer) ||
+                         ActorPlatformSupport2D.HasDisabledContact(bodyCollider, hit.collider, mask)))
+                        continue;
+                    best = hit;
+                    bestDist = hit.distance;
+                    break;
+                }
+            }
+            return best;
         }
     }
 }
