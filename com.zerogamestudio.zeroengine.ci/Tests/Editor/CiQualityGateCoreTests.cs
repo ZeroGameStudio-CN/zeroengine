@@ -116,6 +116,9 @@ namespace ZeroEngine.CI.Tests
             Assert.DoesNotThrow(() => CiQualityGateUtilities.ValidateShardArguments(noShardPlan, 0, 1));
             Assert.Throws<ArgumentException>(() => CiQualityGateUtilities.ValidateShardArguments(noShardPlan, 0, 2));
             Assert.Throws<ArgumentOutOfRangeException>(() => CiQualityGateUtilities.ValidateShardArguments(noShardPlan, 1, 1));
+            var multiLayerPlan = new CiQualityGateProfilePlan("Extended", new[] { "Extended", "Source" }, false, allowSharding: true);
+            Assert.DoesNotThrow(() => CiQualityGateUtilities.ValidateShardArguments(multiLayerPlan, 0, 1));
+            Assert.Throws<ArgumentException>(() => CiQualityGateUtilities.ValidateShardArguments(multiLayerPlan, 0, 2));
         }
 
         [Test]
@@ -321,6 +324,59 @@ namespace ZeroEngine.CI.Tests
                 trickyExt.testNames);
             CollectionAssert.DoesNotContain(trickyExt.testNames, "Shared.Ns");
             CollectionAssert.DoesNotContain(trickyExt.testNames, "Shared.Ns.ExplicitFixB");
+        }
+
+        [Test]
+        public void LayerPartitioner_RejectsCategoryAliasCollision_IsolatesAssemblyLeafIdentities_AndSurfacesNotRunnable()
+        {
+            // I3: category name colliding with canonical layer name ("Core") must fail closed.
+            var badCfg = new CiQualityGateCategoryConfig { SourceCheckCategory = "Core" };
+            Assert.Throws<ArgumentException>(() => CiLayerPartitioner.ValidateCategoryConfig(badCfg));
+            Assert.Throws<ArgumentException>(() =>
+                CiLayerPartitioner.MatchesLayerCategories(CiLayerPartitioner.CoreLayer, Array.Empty<string>(), badCfg));
+
+            // I4: identical leaf FullName across two matched assemblies (selected in A, unselected Source in B)
+            // must NOT allow B.dll to compress as pure, and expectedLeafIdentities must distinguish A vs B.
+            var cfg = new CiQualityGateCategoryConfig { DefaultAssemblyPrefixes = new[] { "Game." } };
+            var dupLeafRoot = StubTestAdaptor.Suite("root", "root", isAssembly: false,
+                StubTestAdaptor.Suite("Game.A.Tests.dll", "Game.A.Tests.dll", isAssembly: true,
+                    StubTestAdaptor.Suite("Shared.F", "Shared.F", isAssembly: false,
+                        StubTestAdaptor.Leaf("Shared.F.X", Array.Empty<string>()))),
+                StubTestAdaptor.Suite("Game.B.Tests.dll", "Game.B.Tests.dll", isAssembly: true,
+                    StubTestAdaptor.Suite("Shared.F", "Shared.F", isAssembly: false,
+                        StubTestAdaptor.Leaf("Shared.F.X", new[] { cfg.SourceCheckCategory }),
+                        StubTestAdaptor.Leaf("Shared.F.Y", Array.Empty<string>()))));
+
+            Filter extDup = CiLayerPartitioner.CreateLayerFilterWithIdentities(
+                CiLayerPartitioner.ExtendedLayer, dupLeafRoot, 0, 1,
+                out int extTotal, out int extMatched, out Dictionary<string, int> expectedIds,
+                new[] { "Game." }, cfg);
+            Assert.That(extTotal, Is.EqualTo(2));
+            Assert.That(extMatched, Is.EqualTo(2));
+            Assert.That(expectedIds.ContainsKey(CiLayerPartitioner.BuildLeafIdentityKey("Game.A.Tests", "Shared.F.X")), Is.True);
+            Assert.That(expectedIds.ContainsKey(CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.Y")), Is.True);
+            Assert.That(expectedIds.ContainsKey(CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.X")), Is.False);
+            if (extDup.testNames != null)
+                CollectionAssert.DoesNotContain(extDup.testNames, "Game.B.Tests.dll");
+
+            // I4 runtime parity: equal count with substituted leaf identity must fail closed!
+            var wrongActual = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                [CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.X")] = 1,
+                [CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.Y")] = 1,
+            };
+            string mismatch = CiQualityGateRunner.CompareLeafIdentityMultisetsForTests(expectedIds, wrongActual);
+            Assert.That(mismatch, Does.Contain("Leaf identity mismatch"));
+            Assert.That(CiQualityGateRunner.CompareLeafIdentityMultisetsForTests(expectedIds, expectedIds), Is.Empty);
+
+            // I5: NotRunnable leaf must increment notRunnableCount and break partitionInvariantHolds.
+            var nrRoot = StubTestAdaptor.Suite("root", "root", isAssembly: false,
+                StubTestAdaptor.Suite("Game.Core.Tests.dll", "Game.Core.Tests.dll", isAssembly: true,
+                    StubTestAdaptor.Leaf("Game.Core.Tests.Ok", Array.Empty<string>()),
+                    StubTestAdaptor.Leaf("Game.Core.Tests.Bad", Array.Empty<string>(), UnityEditor.TestTools.TestRunner.Api.RunState.NotRunnable)));
+            Dictionary<string, object> cov = CiLayerPartitioner.CollectDiscoveryCoverage(nrRoot, new[] { "Game." }, cfg);
+            Assert.That(cov["notRunnableCount"], Is.EqualTo(1));
+            Assert.That(cov["partitionInvariantHolds"], Is.EqualTo(false));
         }
 
         private sealed class StubTestAdaptor : ITestAdaptor

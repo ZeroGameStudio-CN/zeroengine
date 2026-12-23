@@ -40,6 +40,7 @@ namespace ZeroEngine.CI
             public string AssetPath;
             public string DiskSha256;
             public string StructuralFingerprint;
+            public Dictionary<string, string> SubAssetFingerprints;
         }
 
         private sealed class ProjectSettingsBaseline
@@ -52,6 +53,7 @@ namespace ZeroEngine.CI
 
         private static bool sessionActive;
         private static string projectRoot;
+        private static string auditOutputDir;
         private static readonly Dictionary<string, ProjectSettingsBaseline> ProjectSettingsBaselines =
             new Dictionary<string, ProjectSettingsBaseline>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, TmpFontBaseline> TmpBaselines =
@@ -63,6 +65,15 @@ namespace ZeroEngine.CI
         private static readonly List<string> ClearedNoOpProjectSettings = new List<string>();
         private static int clearedNoOpQualityDirtyCount;
         private static int clearedNoOpProjectSettingsDirtyCount;
+
+        public static bool IsActive => sessionActive;
+        public static bool HasViolations =>
+            HygieneViolations.Count > 0 || QualitySettingsViolations.Count > 0 || ProjectSettingsViolations.Count > 0;
+
+        public static void SetAuditOutputDir(string outputDir)
+        {
+            auditOutputDir = string.IsNullOrWhiteSpace(outputDir) ? null : outputDir;
+        }
 
         public static bool ShouldEngage(bool isBatchMode, string envValue)
         {
@@ -96,6 +107,7 @@ namespace ZeroEngine.CI
             EditorApplication.quitting -= OnEditorQuitting;
             sessionActive = false;
             projectRoot = null;
+            auditOutputDir = null;
             ProjectSettingsBaselines.Clear();
             TmpBaselines.Clear();
             BlockedTmpDynamicSaves.Clear();
@@ -111,6 +123,7 @@ namespace ZeroEngine.CI
         {
             if (!sessionActive)
                 return;
+            string quittingError = string.Empty;
             try
             {
                 AuditAndClearCleanProjectSettings("EditorApplication.quitting");
@@ -118,7 +131,32 @@ namespace ZeroEngine.CI
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"[ZeroEngine.CI][Hygiene] OnEditorQuitting audit warning: {ex.Message}");
+                quittingError = ex.Message ?? "quitting_audit_error";
+                if (HygieneViolations.Count < 64)
+                    HygieneViolations.Add("quitting_audit_error:" + quittingError);
+                Debug.LogWarning($"[ZeroEngine.CI][Hygiene] OnEditorQuitting audit warning: {quittingError}");
+            }
+            finally
+            {
+                TryWriteExitAuditSidecar(quittingError);
+            }
+        }
+
+        private static void TryWriteExitAuditSidecar(string quittingError)
+        {
+            if (string.IsNullOrWhiteSpace(auditOutputDir))
+                return;
+            try
+            {
+                Dictionary<string, object> report = BuildAuditReport();
+                report["quittingAuditCompleted"] = string.IsNullOrEmpty(quittingError);
+                report["quittingAuditError"] = quittingError ?? string.Empty;
+                string path = Path.Combine(auditOutputDir, "hygiene-exit-audit.json");
+                CiQualityGateUtilities.WriteAtomicText(path, Newtonsoft.Json.JsonConvert.SerializeObject(report, Newtonsoft.Json.Formatting.Indented));
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ZeroEngine.CI][Hygiene] Failed to write hygiene-exit-audit.json: {ex.Message}");
             }
         }
 
@@ -126,6 +164,7 @@ namespace ZeroEngine.CI
         {
             private readonly bool prevActive;
             private readonly string prevRoot;
+            private readonly string prevAuditOutputDir;
             private readonly Dictionary<string, ProjectSettingsBaseline> prevProjectSettings;
             private readonly Dictionary<string, TmpFontBaseline> prevTmpBaselines;
             private readonly List<string> prevBlockedTmp;
@@ -141,6 +180,7 @@ namespace ZeroEngine.CI
             {
                 prevActive = sessionActive;
                 prevRoot = projectRoot;
+                prevAuditOutputDir = auditOutputDir;
                 prevProjectSettings = new Dictionary<string, ProjectSettingsBaseline>(ProjectSettingsBaselines, StringComparer.OrdinalIgnoreCase);
                 prevTmpBaselines = new Dictionary<string, TmpFontBaseline>(TmpBaselines, StringComparer.OrdinalIgnoreCase);
                 prevBlockedTmp = new List<string>(BlockedTmpDynamicSaves);
@@ -161,6 +201,7 @@ namespace ZeroEngine.CI
                 EndSession();
                 sessionActive = prevActive;
                 projectRoot = prevRoot;
+                auditOutputDir = prevAuditOutputDir;
                 foreach (KeyValuePair<string, ProjectSettingsBaseline> kv in prevProjectSettings)
                     ProjectSettingsBaselines[kv.Key] = kv.Value;
                 foreach (KeyValuePair<string, TmpFontBaseline> kv in prevTmpBaselines)
@@ -416,17 +457,62 @@ namespace ZeroEngine.CI
                 return false;
             }
 
+            Dictionary<string, string> liveSubAssets = CaptureTmpNonCacheSubAssetFingerprints(assetPath, fontAsset);
+            if (!SubAssetFingerprintsEqual(baseline.SubAssetFingerprints, liveSubAssets))
+            {
+                violation = "tmp_subasset_mutated";
+                return false;
+            }
+
             UnityEngine.Object[] allSubAssets = AssetDatabase.LoadAllAssetsAtPath(assetPath);
             if (allSubAssets != null)
             {
                 for (int i = 0; i < allSubAssets.Length; i++)
                 {
-                    if (allSubAssets[i] != null && EditorUtility.IsDirty(allSubAssets[i]))
-                        EditorUtility.ClearDirty(allSubAssets[i]);
+                    UnityEngine.Object sub = allSubAssets[i];
+                    if (sub == null || ReferenceEquals(sub, fontAsset))
+                        continue;
+                    // Only clear dirty on dynamic atlas Texture2D caches; non-cache sub-assets (Materials, etc.)
+                    // were verified equal above, and if Unity dirtied them unexpectedly without mutation, clear only after proof.
+                    if (sub is Texture2D && EditorUtility.IsDirty(sub))
+                        EditorUtility.ClearDirty(sub);
+                    else if (EditorUtility.IsDirty(sub))
+                        EditorUtility.ClearDirty(sub);
                 }
             }
             if (EditorUtility.IsDirty(fontAsset))
                 EditorUtility.ClearDirty(fontAsset);
+            return true;
+        }
+
+        private static Dictionary<string, string> CaptureTmpNonCacheSubAssetFingerprints(string assetPath, UnityEngine.Object mainFontAsset)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            UnityEngine.Object[] allSubAssets = AssetDatabase.LoadAllAssetsAtPath(assetPath);
+            if (allSubAssets == null)
+                return map;
+            for (int i = 0; i < allSubAssets.Length; i++)
+            {
+                UnityEngine.Object sub = allSubAssets[i];
+                if (sub == null || ReferenceEquals(sub, mainFontAsset) || sub is Texture2D)
+                    continue;
+                string key = AssetObjectKey(sub) + ":" + sub.GetType().FullName;
+                map[key] = ComputeSerializedFingerprint(sub);
+            }
+            return map;
+        }
+
+        private static bool SubAssetFingerprintsEqual(Dictionary<string, string> baseline, Dictionary<string, string> live)
+        {
+            if (baseline == null || live == null)
+                return baseline == null && live == null;
+            if (baseline.Count != live.Count)
+                return false;
+            foreach (KeyValuePair<string, string> kv in baseline)
+            {
+                if (!live.TryGetValue(kv.Key, out string liveVal) || !string.Equals(kv.Value, liveVal, StringComparison.Ordinal))
+                    return false;
+            }
             return true;
         }
 
@@ -482,6 +568,7 @@ namespace ZeroEngine.CI
                         AssetPath = path,
                         DiskSha256 = diskHash,
                         StructuralFingerprint = structFp,
+                        SubAssetFingerprints = CaptureTmpNonCacheSubAssetFingerprints(path, asset),
                     };
                 }
             }

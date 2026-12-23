@@ -36,6 +36,41 @@ namespace ZeroEngine.CI
             public string AssemblyName { get; }
         }
 
+        private static readonly HashSet<string> CanonicalLayerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            FastLayer, SourceLayer, SlowLayer, CoreLayer, ExtendedLayer, ExtendedGpuLayer
+        };
+
+        public static string BuildLeafIdentityKey(string assemblyName, string fullName)
+        {
+            string asm = (assemblyName ?? string.Empty).Trim().ToLowerInvariant();
+            string fn = fullName ?? string.Empty;
+            return asm + "\u001F" + fn;
+        }
+
+        public static void ValidateCategoryConfig(CiQualityGateCategoryConfig config)
+        {
+            CiQualityGateCategoryConfig cfg = config ?? CiQualityGateCategoryConfig.Default;
+            string[] categoryNames =
+            {
+                cfg.SourceCheckCategory,
+                cfg.SlowEditModeCategory,
+                cfg.ReleaseCoreCategory,
+                cfg.RequiresGraphicsCategory,
+            };
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < categoryNames.Length; i++)
+            {
+                string c = (categoryNames[i] ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(c))
+                    throw new ArgumentException("CI quality gate category name cannot be null or whitespace.");
+                if (CanonicalLayerNames.Contains(c))
+                    throw new ArgumentException($"CI quality gate category name '{c}' collides with a canonical layer name.");
+                if (!seen.Add(c))
+                    throw new ArgumentException($"Duplicate CI quality gate category name '{c}'.");
+            }
+        }
+
         public static bool MatchesLayerCategories(
             string layer,
             IReadOnlyCollection<string> categories,
@@ -43,6 +78,7 @@ namespace ZeroEngine.CI
             string assemblyName = null)
         {
             CiQualityGateCategoryConfig cfg = config ?? CiQualityGateCategoryConfig.Default;
+            ValidateCategoryConfig(cfg);
             bool isSourceCheck = HasCategory(categories, cfg.SourceCheckCategory);
             bool isSlow = HasCategory(categories, cfg.SlowEditModeCategory);
             bool isReleaseCore = HasCategory(categories, cfg.ReleaseCoreCategory);
@@ -52,29 +88,32 @@ namespace ZeroEngine.CI
             bool effectiveSource = isSourceCheck && !isSlow;
             bool effectiveCore = isReleaseCore && !isSourceCheck && !isSlow;
 
-            if (string.Equals(layer, FastLayer, StringComparison.Ordinal)
-                || string.Equals(layer, cfg.FastEditModeLayer, StringComparison.Ordinal)
-                || string.Equals(layer, cfg.AgentDefaultEditModeLayer, StringComparison.Ordinal))
+            // Canonical layer names ALWAYS take precedence over configurable category aliases.
+            if (string.Equals(layer, FastLayer, StringComparison.Ordinal))
                 return !isSourceCheck && !isSlow;
-
-            if (string.Equals(layer, SourceLayer, StringComparison.Ordinal)
-                || string.Equals(layer, cfg.SourceCheckCategory, StringComparison.Ordinal))
+            if (string.Equals(layer, SourceLayer, StringComparison.Ordinal))
                 return effectiveSource;
-
-            if (string.Equals(layer, SlowLayer, StringComparison.Ordinal)
-                || string.Equals(layer, cfg.SlowEditModeCategory, StringComparison.Ordinal))
+            if (string.Equals(layer, SlowLayer, StringComparison.Ordinal))
                 return isSlow;
-
-            if (string.Equals(layer, CoreLayer, StringComparison.Ordinal)
-                || string.Equals(layer, cfg.ReleaseCoreCategory, StringComparison.Ordinal))
+            if (string.Equals(layer, CoreLayer, StringComparison.Ordinal))
                 return effectiveCore;
-
-            if (string.Equals(layer, ExtendedGpuLayer, StringComparison.Ordinal)
-                || string.Equals(layer, cfg.RequiresGraphicsCategory, StringComparison.Ordinal))
+            if (string.Equals(layer, ExtendedGpuLayer, StringComparison.Ordinal))
                 return !effectiveSource && !effectiveCore && isRequiresGraphics;
-
             if (string.Equals(layer, ExtendedLayer, StringComparison.Ordinal))
                 return !effectiveSource && !effectiveCore && !isRequiresGraphics;
+
+            // Explicit category aliases (guaranteed disjoint from canonical names by ValidateCategoryConfig).
+            if (string.Equals(layer, cfg.FastEditModeLayer, StringComparison.Ordinal)
+                || string.Equals(layer, cfg.AgentDefaultEditModeLayer, StringComparison.Ordinal))
+                return !isSourceCheck && !isSlow;
+            if (string.Equals(layer, cfg.SourceCheckCategory, StringComparison.Ordinal))
+                return effectiveSource;
+            if (string.Equals(layer, cfg.SlowEditModeCategory, StringComparison.Ordinal))
+                return isSlow;
+            if (string.Equals(layer, cfg.ReleaseCoreCategory, StringComparison.Ordinal))
+                return effectiveCore;
+            if (string.Equals(layer, cfg.RequiresGraphicsCategory, StringComparison.Ordinal))
+                return !effectiveSource && !effectiveCore && isRequiresGraphics;
 
             throw new ArgumentException($"Unknown EditMode test layer: '{layer}'", nameof(layer));
         }
@@ -103,6 +142,23 @@ namespace ZeroEngine.CI
             string[] assemblyPrefixes,
             CiQualityGateCategoryConfig categoryConfig)
         {
+            return CreateLayerFilterWithIdentities(
+                layer, testRoot, shardIndex, shardCount,
+                out totalLayerTests, out matchedLeafCount, out _,
+                assemblyPrefixes, categoryConfig);
+        }
+
+        public static Filter CreateLayerFilterWithIdentities(
+            string layer,
+            ITestAdaptor testRoot,
+            int shardIndex,
+            int shardCount,
+            out int totalLayerTests,
+            out int matchedLeafCount,
+            out Dictionary<string, int> expectedLeafIdentities,
+            string[] assemblyPrefixes,
+            CiQualityGateCategoryConfig categoryConfig)
+        {
             if (testRoot == null)
                 throw new ArgumentNullException(nameof(testRoot));
             if (shardCount < 1)
@@ -113,6 +169,7 @@ namespace ZeroEngine.CI
                 throw new InvalidOperationException($"Sharding is only supported for layer '{ExtendedLayer}', not '{layer}'.");
 
             CiQualityGateCategoryConfig cfg = categoryConfig ?? CiQualityGateCategoryConfig.Default;
+            ValidateCategoryConfig(cfg);
             string[] effectivePrefixes = (assemblyPrefixes != null && assemblyPrefixes.Length > 0)
                 ? assemblyPrefixes
                 : cfg.DefaultAssemblyPrefixes;
@@ -127,6 +184,12 @@ namespace ZeroEngine.CI
                 ? entries.Where(entry => ComputeShardBucket(entry.FixtureKey, shardCount) == shardIndex).ToList()
                 : entries;
             matchedLeafCount = selectedEntries.Count;
+            expectedLeafIdentities = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < selectedEntries.Count; i++)
+            {
+                string idKey = BuildLeafIdentityKey(selectedEntries[i].AssemblyName, selectedEntries[i].FullName);
+                expectedLeafIdentities[idKey] = expectedLeafIdentities.TryGetValue(idKey, out int c) ? c + 1 : 1;
+            }
             if (matchedLeafCount == 0)
             {
                 return new Filter
@@ -136,7 +199,7 @@ namespace ZeroEngine.CI
                 };
             }
 
-            var selectedFullNames = new HashSet<string>(selectedEntries.Select(e => e.FullName), StringComparer.Ordinal);
+            var selectedIdentitySet = new HashSet<string>(expectedLeafIdentities.Keys, StringComparer.Ordinal);
             string[] matchedAssemblies = selectedEntries
                 .Select(e => e.AssemblyName)
                 .Where(a => !string.IsNullOrWhiteSpace(a))
@@ -145,17 +208,17 @@ namespace ZeroEngine.CI
                 .ToArray();
 
             // Fast path 1 (O(1) filter terms): exact category + assembly filter when mathematically proven
-            // 1-to-1 equivalent to selectedFullNames with zero Explicit/NotRunnable leaves in matched assemblies.
+            // 1-to-1 equivalent to selectedIdentitySet with zero Explicit/NotRunnable leaves in matched assemblies.
             if (shardCount == 1)
             {
-                Filter categoryFilter = TryBuildExactCategoryFilter(layer, testRoot, matchedAssemblies, selectedFullNames, matchedLeafCount, cfg);
+                Filter categoryFilter = TryBuildExactCategoryFilter(layer, testRoot, matchedAssemblies, selectedIdentitySet, matchedLeafCount, cfg);
                 if (categoryFilter != null)
                     return categoryFilter;
             }
 
             // Fast path 2 (universal exact fallback, incl. sharding / GraphicsAssemblyNames / Explicit leaves):
-            // bottom-up subtree compression to globally-unique homogeneous suites (assemblies, namespaces, fixtures).
-            string[] compressedNames = CompressFilterNames(testRoot, selectedFullNames);
+            // assembly-qualified bottom-up subtree compression to globally-unique homogeneous suites.
+            string[] compressedNames = CompressFilterNamesByIdentity(testRoot, selectedIdentitySet);
             return new Filter
             {
                 testMode = TestMode.EditMode,
@@ -173,7 +236,23 @@ namespace ZeroEngine.CI
             CountFilterKeys(testRoot, keyCounts);
 
             var emitted = new List<string>();
-            CompressSubtree(testRoot, isRoot: true, selectedLeafFullNames, keyCounts, emitted);
+            CompressSubtree(testRoot, isRoot: true, currentAssembly: string.Empty, selectedLeafFullNames, useCompositeIdentity: false, keyCounts, emitted);
+            return emitted
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        public static string[] CompressFilterNamesByIdentity(ITestAdaptor testRoot, ISet<string> selectedLeafIdentities)
+        {
+            if (testRoot == null || selectedLeafIdentities == null || selectedLeafIdentities.Count == 0)
+                return Array.Empty<string>();
+
+            var keyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            CountFilterKeys(testRoot, keyCounts);
+
+            var emitted = new List<string>();
+            CompressSubtree(testRoot, isRoot: true, currentAssembly: string.Empty, selectedLeafIdentities, useCompositeIdentity: true, keyCounts, emitted);
             return emitted
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal)
@@ -206,12 +285,18 @@ namespace ZeroEngine.CI
         private static (int selected, bool pure) CompressSubtree(
             ITestAdaptor node,
             bool isRoot,
-            ISet<string> selectedLeafFullNames,
+            string currentAssembly,
+            ISet<string> selectedKeys,
+            bool useCompositeIdentity,
             Dictionary<string, int> keyCounts,
             List<string> emitted)
         {
             if (node == null)
                 return (0, true);
+
+            string nextAssembly = node.IsTestAssembly
+                ? Path.GetFileNameWithoutExtension(node.Name ?? string.Empty)
+                : currentAssembly;
 
             if (!node.HasChildren || node.Children == null)
             {
@@ -220,7 +305,10 @@ namespace ZeroEngine.CI
                     || node.RunState == RunState.Explicit)
                     return (0, false);
 
-                if (selectedLeafFullNames.Contains(node.FullName))
+                string lookupKey = useCompositeIdentity
+                    ? BuildLeafIdentityKey(nextAssembly, node.FullName)
+                    : node.FullName;
+                if (selectedKeys.Contains(lookupKey))
                 {
                     emitted.Add(node.FullName);
                     return (1, true);
@@ -234,7 +322,7 @@ namespace ZeroEngine.CI
             bool allPure = true;
             foreach (ITestAdaptor child in node.Children)
             {
-                var (childSelected, childPure) = CompressSubtree(child, isRoot: false, selectedLeafFullNames, keyCounts, emitted);
+                var (childSelected, childPure) = CompressSubtree(child, isRoot: false, nextAssembly, selectedKeys, useCompositeIdentity, keyCounts, emitted);
                 totalSelected += childSelected;
                 if (!childPure)
                     allPure = false;
@@ -264,7 +352,7 @@ namespace ZeroEngine.CI
             string layer,
             ITestAdaptor testRoot,
             string[] matchedAssemblies,
-            ISet<string> selectedFullNames,
+            ISet<string> selectedIdentitySet,
             int expectedCount,
             CiQualityGateCategoryConfig cfg)
         {
@@ -351,7 +439,7 @@ namespace ZeroEngine.CI
                 bool incOk = includeCats.Length == 0 || HasAnyCategory(cats, includeCats);
                 bool excOk = !HasAnyCategory(cats, excludeCats);
                 bool predicted = incOk && excOk;
-                bool expected = selectedFullNames.Contains(node.FullName);
+                bool expected = selectedIdentitySet.Contains(BuildLeafIdentityKey(nextAsm, node.FullName));
                 if (predicted != expected)
                 {
                     exact = false;
@@ -404,11 +492,14 @@ namespace ZeroEngine.CI
             CiQualityGateCategoryConfig categoryConfig)
         {
             CiQualityGateCategoryConfig cfg = categoryConfig ?? CiQualityGateCategoryConfig.Default;
+            ValidateCategoryConfig(cfg);
             string[] effectivePrefixes = (assemblyPrefixes != null && assemblyPrefixes.Length > 0)
                 ? assemblyPrefixes
                 : cfg.DefaultAssemblyPrefixes;
             var perAsm = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+            var notRunnableTests = new List<string>();
             int total = 0, source = 0, core = 0, extended = 0, extendedGpu = 0;
+            int notRunnableCount = 0, explicitCount = 0, unmatchedCount = 0, multiMatchedCount = 0;
 
             void Walk(ITestAdaptor node, string asm)
             {
@@ -421,17 +512,45 @@ namespace ZeroEngine.CI
                         Walk(child, nextAsm);
                     return;
                 }
-                if (string.IsNullOrWhiteSpace(node.FullName) || node.RunState == RunState.NotRunnable || node.RunState == RunState.Explicit)
-                    return;
                 if (!MatchesAssemblyPrefixes(nextAsm, effectivePrefixes))
+                    return;
+                if (node.RunState == RunState.NotRunnable)
+                {
+                    notRunnableCount++;
+                    if (notRunnableTests.Count < 20)
+                        notRunnableTests.Add($"{nextAsm}:{node.FullName ?? node.Name ?? "<unnamed>"}");
+                    return;
+                }
+                if (node.RunState == RunState.Explicit)
+                {
+                    explicitCount++;
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(node.FullName))
                     return;
 
                 string[] cats = node.Categories ?? Array.Empty<string>();
-                string bucket = MatchesLayerCategories(SourceLayer, cats, cfg, nextAsm) ? SourceLayer
-                    : MatchesLayerCategories(CoreLayer, cats, cfg, nextAsm) ? CoreLayer
-                    : MatchesLayerCategories(ExtendedGpuLayer, cats, cfg, nextAsm) ? ExtendedGpuLayer
-                    : ExtendedLayer;
+                bool inSource = MatchesLayerCategories(SourceLayer, cats, cfg, nextAsm);
+                bool inCore = MatchesLayerCategories(CoreLayer, cats, cfg, nextAsm);
+                bool inExtGpu = MatchesLayerCategories(ExtendedGpuLayer, cats, cfg, nextAsm);
+                bool inExt = MatchesLayerCategories(ExtendedLayer, cats, cfg, nextAsm);
+                int matchCount = (inSource ? 1 : 0) + (inCore ? 1 : 0) + (inExtGpu ? 1 : 0) + (inExt ? 1 : 0);
                 total++;
+                if (matchCount == 0)
+                {
+                    unmatchedCount++;
+                    return;
+                }
+                if (matchCount > 1)
+                {
+                    multiMatchedCount++;
+                    return;
+                }
+
+                string bucket = inSource ? SourceLayer
+                    : inCore ? CoreLayer
+                    : inExtGpu ? ExtendedGpuLayer
+                    : ExtendedLayer;
                 if (bucket == SourceLayer) source++;
                 else if (bucket == CoreLayer) core++;
                 else if (bucket == ExtendedGpuLayer) extendedGpu++;
@@ -458,7 +577,12 @@ namespace ZeroEngine.CI
                 [CoreLayer] = core,
                 [ExtendedLayer] = extended,
                 [ExtendedGpuLayer] = extendedGpu,
-                ["partitionInvariantHolds"] = (source + core + extended + extendedGpu) == total,
+                ["notRunnableCount"] = notRunnableCount,
+                ["notRunnableTests"] = notRunnableTests,
+                ["explicitCount"] = explicitCount,
+                ["unmatchedCount"] = unmatchedCount,
+                ["multiMatchedCount"] = multiMatchedCount,
+                ["partitionInvariantHolds"] = unmatchedCount == 0 && multiMatchedCount == 0 && notRunnableCount == 0 && (source + core + extended + extendedGpu) == total,
                 ["perAssembly"] = perAsm.OrderByDescending(kv => kv.Value["total"])
                     .ToDictionary(kv => kv.Key, kv => (object)kv.Value, StringComparer.Ordinal),
             };

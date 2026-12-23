@@ -105,6 +105,32 @@ namespace ZeroEngine.CI
                 if (doc?.Profiles == null || doc.Profiles.Count == 0)
                     throw new InvalidOperationException($"Invalid quality gate config (missing profiles): {configPath}");
 
+                // Enforce global case-insensitive uniqueness of keys, canonical profileNames, and aliases across all profiles.
+                var claimedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, GateConfigProfileEntry> kv in doc.Profiles)
+                {
+                    GateConfigProfileEntry entry = kv.Value;
+                    if (entry == null)
+                        continue;
+                    string canonical = string.IsNullOrWhiteSpace(entry.ProfileName) ? kv.Key : entry.ProfileName.Trim();
+                    void Claim(string token)
+                    {
+                        string t = (token ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(t))
+                            return;
+                        if (claimedNames.TryGetValue(t, out string owner) && !string.Equals(owner, kv.Key, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException($"Duplicate quality gate profile name/alias '{t}' across profiles '{owner}' and '{kv.Key}' in {configPath}");
+                        claimedNames[t] = kv.Key;
+                    }
+                    Claim(kv.Key);
+                    Claim(canonical);
+                    if (entry.Aliases != null)
+                    {
+                        for (int i = 0; i < entry.Aliases.Length; i++)
+                            Claim(entry.Aliases[i]);
+                    }
+                }
+
                 foreach (KeyValuePair<string, GateConfigProfileEntry> kv in doc.Profiles)
                 {
                     GateConfigProfileEntry entry = kv.Value;
@@ -176,6 +202,13 @@ namespace ZeroEngine.CI
             }
         }
 
+        public static string CompareLeafIdentityMultisetsForTests(
+            Dictionary<string, int> expected,
+            Dictionary<string, int> actual)
+        {
+            return CiGateSession.CompareLeafIdentityMultisets(expected, actual);
+        }
+
         public static void Run(CiQualityGateAdapterConfig adapter)
         {
             CiQualityGateAdapterConfig cfg = adapter ?? new CiQualityGateAdapterConfig();
@@ -190,6 +223,7 @@ namespace ZeroEngine.CI
                 string logPath = CiQualityGateUtilities.GetGateArgument(args, "LogPath", legacy) ?? string.Empty;
                 string branch = CiQualityGateUtilities.GetGateArgument(args, "Branch", legacy) ?? "/main";
                 string changeset = CiQualityGateUtilities.GetGateArgument(args, "Changeset", legacy) ?? string.Empty;
+                string runId = CiQualityGateUtilities.GetGateArgument(args, "RunId", legacy) ?? string.Empty;
                 int shardIndex = CiQualityGateUtilities.ParseStrictIntOrDefault(CiQualityGateUtilities.GetGateArgument(args, "ShardIndex", legacy, allowNegativeNumber: true), 0, "-ciGateShardIndex");
                 int shardCount = CiQualityGateUtilities.ParseStrictIntOrDefault(CiQualityGateUtilities.GetGateArgument(args, "ShardCount", legacy, allowNegativeNumber: true), 1, "-ciGateShardCount");
                 int layerTimeoutSec = CiQualityGateUtilities.ParseStrictIntOrDefault(CiQualityGateUtilities.GetGateArgument(args, "LayerTimeoutSec", legacy, allowNegativeNumber: true), 0, "-ciGateLayerTimeoutSec");
@@ -205,11 +239,12 @@ namespace ZeroEngine.CI
 
                 activeSession = ScriptableObject.CreateInstance<CiGateSession>();
                 activeSession.hideFlags = HideFlags.HideAndDontSave;
-                activeSession.Begin(cfg, plan, outputDir, logPath, branch, changeset, shardIndex, shardCount, layerTimeoutSec, requireGraphics);
+                activeSession.Begin(cfg, plan, outputDir, logPath, branch, changeset, runId, shardIndex, shardCount, layerTimeoutSec, requireGraphics);
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[{cfg.ProjectId}][CIQualityGate] Failed to start CI quality gate: {ex}");
+                CiBatchUvcsGuard.Restore();
                 EditorApplication.Exit(ConfigurationExitCode);
             }
         }
@@ -223,6 +258,7 @@ namespace ZeroEngine.CI
             private string logPath;
             private string branch;
             private string changeset;
+            private string runId;
             private int shardIndex;
             private int shardCount;
             private int layerTimeoutSec;
@@ -233,6 +269,8 @@ namespace ZeroEngine.CI
             private Stopwatch layerWatch;
             private int currentLayerIndex;
             private int expectedTestCount;
+            private Dictionary<string, int> expectedLeafIdentities;
+            private readonly Dictionary<string, int> actualLeafIdentities = new Dictionary<string, int>(StringComparer.Ordinal);
             private bool hasFailure;
             private bool finalized;
             private int activeTestCaseDepth;
@@ -254,6 +292,7 @@ namespace ZeroEngine.CI
                 string unityLogPath,
                 string gitBranch,
                 string cs,
+                string gateRunId,
                 int shardIdx,
                 int shardCnt,
                 int perLayerTimeoutSec,
@@ -265,6 +304,7 @@ namespace ZeroEngine.CI
                 logPath = unityLogPath;
                 branch = gitBranch;
                 changeset = cs;
+                runId = gateRunId ?? string.Empty;
                 shardIndex = shardIdx;
                 shardCount = shardCnt;
                 layerTimeoutSec = Math.Max(0, perLayerTimeoutSec);
@@ -277,6 +317,7 @@ namespace ZeroEngine.CI
                 activeTestCaseDepth = 0;
 
                 CiReadOnlyAssetHygieneGuard.BeginSession();
+                CiReadOnlyAssetHygieneGuard.SetAuditOutputDir(outputDir);
 
                 startupConsoleSnapshot = adapter.ReadinessProvider?.CaptureStartupConsoleSnapshot();
                 Application.logMessageReceived += OnOutOfTestLogMessage;
@@ -397,10 +438,17 @@ namespace ZeroEngine.CI
                     string layer = CurrentLayer;
                     CiQualityGateCategoryConfig effectiveCategories = BuildEffectiveCategories(adapter.Categories, plan.GraphicsAssemblyNames);
                     if (discoveryCoverage == null)
+                    {
                         discoveryCoverage = CiLayerPartitioner.CollectDiscoveryCoverage(testRoot, plan.TestAssemblyPrefixes, effectiveCategories);
-                    Filter filter = CiLayerPartitioner.CreateLayerFilterWithMeta(
+                        int notRunnable = discoveryCoverage.TryGetValue("notRunnableCount", out object nro) && nro is int nr ? nr : 0;
+                        bool invHolds = discoveryCoverage.TryGetValue("partitionInvariantHolds", out object pi) && pi is bool pb && pb;
+                        if (notRunnable > 0 || !invHolds)
+                            throw new InvalidOperationException($"EditMode discovery invariant failed (notRunnableCount={notRunnable}, partitionInvariantHolds={invHolds}).");
+                    }
+                    actualLeafIdentities.Clear();
+                    Filter filter = CiLayerPartitioner.CreateLayerFilterWithIdentities(
                         layer, testRoot, shardIndex, shardCount,
-                        out int totalLayerTests, out int matchedLeafCount,
+                        out int totalLayerTests, out int matchedLeafCount, out expectedLeafIdentities,
                         plan.TestAssemblyPrefixes, effectiveCategories);
                     expectedTestCount = matchedLeafCount;
 
@@ -489,6 +537,8 @@ namespace ZeroEngine.CI
                         asmCounts[asmName] = asmCounts.TryGetValue(asmName, out int c) ? c + 1 : 1;
                         asmDurationMs[asmName] = (asmDurationMs.TryGetValue(asmName, out double d) ? d : 0d) + (result.Duration * 1000d);
                     }
+                    string leafIdKey = CiLayerPartitioner.BuildLeafIdentityKey(asmName, result.Test.FullName);
+                    actualLeafIdentities[leafIdKey] = actualLeafIdentities.TryGetValue(leafIdKey, out int ac) ? ac + 1 : 1;
                     CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings(result.Test.FullName);
                     ResetStaleSingletonQuittingStateIfEditMode();
                 }
@@ -540,11 +590,24 @@ namespace ZeroEngine.CI
                     canContinue = outcome.CanContinue;
                     abortReason = outcome.AbortReason;
                     failureReasons = outcome.FailureReasons;
+                    string stageStatus = outcome.Status;
+                    string stageMessage = outcome.Message;
+
+                    string identityMismatch = CompareLeafIdentityMultisets(expectedLeafIdentities, actualLeafIdentities);
+                    if (!string.IsNullOrEmpty(identityMismatch))
+                    {
+                        layerFailed = true;
+                        if (!failureReasons.Contains("leaf_identity_mismatch"))
+                            failureReasons.Add("leaf_identity_mismatch");
+                        if (stageStatus == "PASS")
+                            stageStatus = "FAIL";
+                        stageMessage = stageMessage == "Completed." ? identityMismatch : (stageMessage + " " + identityMismatch);
+                    }
 
                     int actualTotal = result.PassCount + result.FailCount + result.InconclusiveCount + result.SkipCount;
                     RecordLayerStage(
                         layer,
-                        outcome.Status,
+                        stageStatus,
                         actualTotal,
                         result.PassCount,
                         result.FailCount,
@@ -552,7 +615,7 @@ namespace ZeroEngine.CI
                         result.SkipCount,
                         result.InconclusiveCount,
                         false,
-                        outcome.Message,
+                        stageMessage,
                         xmlPath,
                         canContinue,
                         abortReason,
@@ -767,6 +830,7 @@ namespace ZeroEngine.CI
                 {
                     ["schemaVersion"] = 2,
                     ["project"] = adapter.ProjectId,
+                    ["runId"] = runId,
                     ["profile"] = plan.ProfileName,
                     ["graphicsMode"] = plan.GraphicsMode,
                     ["status"] = status,
@@ -815,6 +879,15 @@ namespace ZeroEngine.CI
                 {
                     CiReadOnlyAssetHygieneGuard.AuditAndClearCleanProjectSettings("pre-exit");
                     CiReadOnlyAssetHygieneGuard.AuditAndClearCleanDynamicTmpFonts("pre-exit");
+                    bool readOnlyRequired = CiReadOnlyAssetHygieneGuard.ShouldEngage(
+                        Application.isBatchMode,
+                        Environment.GetEnvironmentVariable(CiReadOnlyAssetHygieneGuard.ReadOnlyEnvVar));
+                    if (readOnlyRequired && (!CiReadOnlyAssetHygieneGuard.IsActive || CiReadOnlyAssetHygieneGuard.HasViolations))
+                    {
+                        hasFailure = true;
+                        finalExit = GateFailureExitCode;
+                        Debug.LogError($"{Tag} Read-only asset hygiene guard failed (active={CiReadOnlyAssetHygieneGuard.IsActive}, hasViolations={CiReadOnlyAssetHygieneGuard.HasViolations}).");
+                    }
                     string finalStatus = (!hasFailure && finalExit == SuccessExitCode) ? "PASS" : "FAIL";
                     WriteReport(finalStatus, "complete");
                     Debug.Log($"QUALITY_GATE_RUN_DIR={outputDir}");
@@ -856,6 +929,43 @@ namespace ZeroEngine.CI
                 // native shutdown / EditorApplication.quitting asset flushes cannot persist
                 // unchanged dynamic TMP glyph caches or no-op ProjectSettings dirty bits.
                 CiBatchUvcsGuard.Restore();
+            }
+
+            internal static string CompareLeafIdentityMultisets(
+                Dictionary<string, int> expected,
+                Dictionary<string, int> actual)
+            {
+                if (expected == null)
+                    return string.Empty;
+                int missingCount = 0;
+                int unexpectedCount = 0;
+                var samples = new List<string>();
+                foreach (KeyValuePair<string, int> kv in expected)
+                {
+                    int act = actual != null && actual.TryGetValue(kv.Key, out int c) ? c : 0;
+                    if (act < kv.Value)
+                    {
+                        missingCount += (kv.Value - act);
+                        if (samples.Count < 6)
+                            samples.Add("missing:" + kv.Key.Replace('\u001F', ':'));
+                    }
+                }
+                if (actual != null)
+                {
+                    foreach (KeyValuePair<string, int> kv in actual)
+                    {
+                        int exp = expected.TryGetValue(kv.Key, out int c) ? c : 0;
+                        if (kv.Value > exp)
+                        {
+                            unexpectedCount += (kv.Value - exp);
+                            if (samples.Count < 6)
+                                samples.Add("unexpected:" + kv.Key.Replace('\u001F', ':'));
+                        }
+                    }
+                }
+                if (missingCount == 0 && unexpectedCount == 0)
+                    return string.Empty;
+                return $"Leaf identity mismatch (missing={missingCount}, unexpected={unexpectedCount}, samples=[{string.Join(", ", samples)}]).";
             }
         }
     }

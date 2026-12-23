@@ -19,8 +19,10 @@ namespace ZeroEngine.CI
         private static string legacyKey;
         private static bool hadCurrentKey;
         private static bool prevCurrentValue;
+        private static bool mutatedCurrentKey;
         private static bool hadLegacyKey;
         private static bool prevLegacyValue;
+        private static bool mutatedLegacyKey;
 
         static CiBatchUvcsGuard()
         {
@@ -37,8 +39,7 @@ namespace ZeroEngine.CI
             {
                 for (int i = 0; i < args.Length; i++)
                 {
-                    if (string.Equals(args[i], "-ciGateProfile", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(args[i], "-pobGateProfile", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(args[i], "-ciGateProfile", StringComparison.OrdinalIgnoreCase))
                         return true;
                 }
             }
@@ -64,11 +65,17 @@ namespace ZeroEngine.CI
                     prevCurrentValue = hadCurrentKey && EditorPrefs.GetBool(currentKey, true);
                     hadLegacyKey = EditorPrefs.HasKey(legacyKey);
                     prevLegacyValue = hadLegacyKey && EditorPrefs.GetBool(legacyKey, true);
+                    mutatedCurrentKey = !hadCurrentKey || prevCurrentValue;
+                    mutatedLegacyKey = !hadLegacyKey || prevLegacyValue;
                     engaged = true;
+                    EditorApplication.quitting -= Restore;
+                    EditorApplication.quitting += Restore;
                 }
 
-                EditorPrefs.SetBool(currentKey, false);
-                EditorPrefs.SetBool(legacyKey, false);
+                if (mutatedCurrentKey)
+                    EditorPrefs.SetBool(currentKey, false);
+                if (mutatedLegacyKey)
+                    EditorPrefs.SetBool(legacyKey, false);
                 ShutdownUvcsPluginIfEnabled();
             }
             catch (Exception ex)
@@ -106,22 +113,31 @@ namespace ZeroEngine.CI
 
         public static void Restore()
         {
+            EditorApplication.quitting -= Restore;
             if (!engaged)
                 return;
             try
             {
-                if (hadCurrentKey) EditorPrefs.SetBool(currentKey, prevCurrentValue);
-                else EditorPrefs.DeleteKey(currentKey);
-                if (hadLegacyKey) EditorPrefs.SetBool(legacyKey, prevLegacyValue);
-                else EditorPrefs.DeleteKey(legacyKey);
+                if (mutatedCurrentKey)
+                {
+                    if (hadCurrentKey) EditorPrefs.SetBool(currentKey, prevCurrentValue);
+                    else EditorPrefs.DeleteKey(currentKey);
+                }
+                if (mutatedLegacyKey)
+                {
+                    if (hadLegacyKey) EditorPrefs.SetBool(legacyKey, prevLegacyValue);
+                    else EditorPrefs.DeleteKey(legacyKey);
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                // Best-effort restore on exit.
+                Debug.LogWarning($"[ZeroEngine.CI] UVCS EditorPrefs restore failed: {ex.Message}");
             }
             finally
             {
                 engaged = false;
+                mutatedCurrentKey = false;
+                mutatedLegacyKey = false;
             }
         }
     }

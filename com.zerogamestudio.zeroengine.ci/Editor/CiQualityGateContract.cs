@@ -183,6 +183,14 @@ namespace ZeroEngine.CI
                 throw new ArgumentOutOfRangeException(nameof(shardIndex), $"Invalid shardIndex={shardIndex} for shardCount={shardCount}.");
             if (shardCount > 1 && !plan.AllowSharding)
                 throw new ArgumentException($"Sharding (shardCount={shardCount}) is not permitted for profile '{plan.ProfileName}'.");
+            if (shardCount > 1 && plan.Layers != null)
+            {
+                for (int i = 0; i < plan.Layers.Length; i++)
+                {
+                    if (!string.Equals(plan.Layers[i], CiLayerPartitioner.ExtendedLayer, StringComparison.Ordinal))
+                        throw new ArgumentException($"Sharding (shardCount={shardCount}) is unsupported for non-Extended layer '{plan.Layers[i]}' in profile '{plan.ProfileName}'.");
+                }
+            }
         }
 
         public static string GetGateArgument(string[] args, string suffix, string legacyPrefix = null, bool allowNegativeNumber = false)
