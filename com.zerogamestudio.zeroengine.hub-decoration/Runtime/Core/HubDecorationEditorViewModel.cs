@@ -19,6 +19,41 @@ namespace ZeroEngine.HubDecoration
         }
     }
 
+    /// <summary>
+    /// Declarative layout preset slot surfaced in the top bar (e.g. 方案 1 / 方案 2 / 方案 3).
+    /// When <see cref="CustomApply"/> is null, the ViewModel automatically persists and loads through
+    /// <see cref="HubEditSession.TrySavePreset"/> and <see cref="HubEditSession.TryApplyPreset"/>.
+    /// </summary>
+    public sealed class HubEditorPresetSlot
+    {
+        public string PresetId { get; }
+        public string DisplayName { get; }
+        public Action<HubEditSession> CustomApply { get; }
+
+        public HubEditorPresetSlot(string presetId, string displayName, Action<HubEditSession> customApply = null)
+        {
+            PresetId = string.IsNullOrWhiteSpace(presetId) ? "preset_1" : presetId.Trim();
+            DisplayName = string.IsNullOrWhiteSpace(displayName) ? PresetId : displayName.Trim();
+            CustomApply = customApply;
+        }
+    }
+
+    public readonly struct HubEditorPresetView
+    {
+        public string PresetId { get; }
+        public string DisplayName { get; }
+        public bool IsActive { get; }
+        public bool HasSavedLayout { get; }
+
+        public HubEditorPresetView(string presetId, string displayName, bool isActive, bool hasSavedLayout)
+        {
+            PresetId = presetId ?? string.Empty;
+            DisplayName = displayName ?? string.Empty;
+            IsActive = isActive;
+            HasSavedLayout = hasSavedLayout;
+        }
+    }
+
     public readonly struct HubEditorSlotSummary
     {
         public int Index { get; }
@@ -30,6 +65,10 @@ namespace ZeroEngine.HubDecoration
         public bool IsSuspendedByFestival { get; }
         public string BlockingFestivalId { get; }
         public HubVec3 AnchorLocalPosition { get; }
+        public bool IsDedicatedFestivalSlot { get; }
+        public string FestivalOccupantId { get; }
+
+        public bool HasAnyOccupant => Occupant != null || !string.IsNullOrEmpty(FestivalOccupantId);
 
         public HubEditorSlotSummary(
             int index,
@@ -40,7 +79,9 @@ namespace ZeroEngine.HubDecoration
             DecorationPlacement occupant,
             bool isSuspendedByFestival,
             string blockingFestivalId,
-            HubVec3 anchorLocalPosition)
+            HubVec3 anchorLocalPosition,
+            bool isDedicatedFestivalSlot = false,
+            string festivalOccupantId = "")
         {
             Index = index;
             TotalCount = totalCount;
@@ -51,6 +92,8 @@ namespace ZeroEngine.HubDecoration
             IsSuspendedByFestival = isSuspendedByFestival;
             BlockingFestivalId = blockingFestivalId ?? string.Empty;
             AnchorLocalPosition = anchorLocalPosition;
+            IsDedicatedFestivalSlot = isDedicatedFestivalSlot;
+            FestivalOccupantId = festivalOccupantId ?? string.Empty;
         }
     }
 
@@ -66,6 +109,8 @@ namespace ZeroEngine.HubDecoration
         public bool IsTagCompatible { get; }
         public bool CanPlace { get; }
         public bool IsEquippedInSelectedSlot { get; }
+        public int ComplexityCost { get; }
+        public bool IsSeasonalItem { get; }
 
         public HubEditorCatalogItemView(
             string decorationId,
@@ -77,7 +122,9 @@ namespace ZeroEngine.HubDecoration
             int remainingCount,
             bool isTagCompatible,
             bool canPlace,
-            bool isEquippedInSelectedSlot)
+            bool isEquippedInSelectedSlot,
+            int complexityCost = 1,
+            bool isSeasonalItem = false)
         {
             DecorationId = decorationId ?? string.Empty;
             DisplayName = displayName ?? string.Empty;
@@ -89,6 +136,8 @@ namespace ZeroEngine.HubDecoration
             IsTagCompatible = isTagCompatible;
             CanPlace = canPlace;
             IsEquippedInSelectedSlot = isEquippedInSelectedSlot;
+            ComplexityCost = Math.Max(1, complexityCost);
+            IsSeasonalItem = isSeasonalItem;
         }
     }
 
@@ -106,12 +155,20 @@ namespace ZeroEngine.HubDecoration
         public int MaxComplexityBudget { get; }
         public uint Revision { get; }
         public HubFestivalOverlayMode FestivalOverlayMode { get; }
+        public string ActiveFestivalId { get; }
         public bool HasSelectedSlot { get; }
         public HubEditorSlotSummary SelectedSlot { get; }
+        public IReadOnlyList<HubEditorSlotSummary> AllSlots { get; }
         public IReadOnlyList<string> Categories { get; }
         public int SelectedCategoryIndex { get; }
         public IReadOnlyList<HubEditorCatalogItemView> VisibleItems { get; }
+        public IReadOnlyList<HubEditorPresetView> Presets { get; }
         public IReadOnlyList<HubEditorQuickAction> QuickActions { get; }
+        public string HoveredDecorationId { get; }
+        public bool IsOverviewCameraMode { get; }
+        public bool FilterIncompatibleItems { get; }
+        public string HostDisplayName { get; }
+        public bool CanVisitorCopyLayout { get; }
         public bool CanFlip { get; }
         public bool CanCycleVariant { get; }
         public bool CanRemove { get; }
@@ -143,7 +200,15 @@ namespace ZeroEngine.HubDecoration
             bool canRedo,
             bool canChangeFestivalMode,
             bool canCommit,
-            string toastMessage)
+            string toastMessage,
+            IReadOnlyList<HubEditorSlotSummary> allSlots = null,
+            IReadOnlyList<HubEditorPresetView> presets = null,
+            string hoveredDecorationId = "",
+            string activeFestivalId = "",
+            bool isOverviewCameraMode = false,
+            bool filterIncompatibleItems = true,
+            string hostDisplayName = "",
+            bool canVisitorCopyLayout = false)
         {
             RoomBindingId = roomBindingId ?? string.Empty;
             IsReadOnly = isReadOnly;
@@ -153,12 +218,20 @@ namespace ZeroEngine.HubDecoration
             MaxComplexityBudget = maxComplexityBudget;
             Revision = revision;
             FestivalOverlayMode = festivalOverlayMode;
+            ActiveFestivalId = activeFestivalId ?? string.Empty;
             HasSelectedSlot = hasSelectedSlot;
             SelectedSlot = selectedSlot;
+            AllSlots = allSlots ?? Array.Empty<HubEditorSlotSummary>();
             Categories = categories ?? Array.Empty<string>();
             SelectedCategoryIndex = selectedCategoryIndex;
             VisibleItems = visibleItems ?? Array.Empty<HubEditorCatalogItemView>();
+            Presets = presets ?? Array.Empty<HubEditorPresetView>();
             QuickActions = quickActions ?? Array.Empty<HubEditorQuickAction>();
+            HoveredDecorationId = hoveredDecorationId ?? string.Empty;
+            IsOverviewCameraMode = isOverviewCameraMode;
+            FilterIncompatibleItems = filterIncompatibleItems;
+            HostDisplayName = hostDisplayName ?? string.Empty;
+            CanVisitorCopyLayout = canVisitorCopyLayout;
             CanFlip = canFlip;
             CanCycleVariant = canCycleVariant;
             CanRemove = canRemove;
@@ -184,12 +257,18 @@ namespace ZeroEngine.HubDecoration
         private readonly Func<ResolvedHubComposition> _compositionReader;
         private readonly Action<HubEditSession> _onCommit;
         private readonly Action<bool> _onRequestClose;
-        private readonly List<string> _categories = new List<string>();
+        private readonly Func<string> _hostDisplayNameReader;
+        private readonly Action _onVisitorCopyLayout;
+        private readonly List<string> _allCategories = new List<string>();
         private readonly List<HubEditorQuickAction> _quickActions = new List<HubEditorQuickAction>();
+        private readonly List<HubEditorPresetSlot> _presetSlots = new List<HubEditorPresetSlot>();
         private readonly string _allCategoryLabel;
 
         private int _selectedSlotIndex;
         private int _selectedCategoryIndex;
+        private string _hoveredDecorationId = string.Empty;
+        private bool _isOverviewCameraMode;
+        private bool _filterIncompatibleItems;
         private string _toastMessage = string.Empty;
         private HubEditorViewState _state;
 
@@ -215,7 +294,11 @@ namespace ZeroEngine.HubDecoration
             Action<bool> onRequestClose = null,
             IReadOnlyList<HubEditorQuickAction> quickActions = null,
             string allCategoryLabel = "全部",
-            IReadOnlyList<string> explicitCategories = null)
+            IReadOnlyList<string> explicitCategories = null,
+            bool filterIncompatibleItems = true,
+            IReadOnlyList<HubEditorPresetSlot> presetSlots = null,
+            Func<string> hostDisplayNameReader = null,
+            Action onVisitorCopyLayout = null)
         {
             _room = room ?? throw new ArgumentNullException(nameof(room));
             _editSession = editSession ?? throw new ArgumentNullException(nameof(editSession));
@@ -224,9 +307,12 @@ namespace ZeroEngine.HubDecoration
             _compositionReader = compositionReader;
             _onCommit = onCommit;
             _onRequestClose = onRequestClose;
+            _hostDisplayNameReader = hostDisplayNameReader;
+            _onVisitorCopyLayout = onVisitorCopyLayout;
+            _filterIncompatibleItems = filterIncompatibleItems;
             _allCategoryLabel = string.IsNullOrWhiteSpace(allCategoryLabel) ? "全部" : allCategoryLabel.Trim();
 
-            BuildCategories(explicitCategories);
+            BuildBaseCategories(explicitCategories);
             if (quickActions != null)
             {
                 for (int i = 0; i < quickActions.Count; i++)
@@ -236,6 +322,17 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
+            if (presetSlots != null)
+            {
+                for (int i = 0; i < presetSlots.Count; i++)
+                {
+                    if (presetSlots[i] != null)
+                        _presetSlots.Add(presetSlots[i]);
+                }
+            }
+
+            // Default-select the first editable personal slot (skip dedicated scenic-only slots when possible).
+            _selectedSlotIndex = FindFirstPersonalSlotIndex();
             RebuildState(notify: false);
         }
 
@@ -252,17 +349,89 @@ namespace ZeroEngine.HubDecoration
                 return;
             int count = _room.Slots.Count;
             _selectedSlotIndex = ((index % count) + count) % count;
+            _hoveredDecorationId = string.Empty;
+            _isOverviewCameraMode = false;
             RebuildState(notify: true);
         }
 
-        public void SelectNextSlot() => SelectSlotByIndex(_selectedSlotIndex + 1);
-        public void SelectPreviousSlot() => SelectSlotByIndex(_selectedSlotIndex - 1);
+        public bool SelectSlotById(string slotId)
+        {
+            if (string.IsNullOrWhiteSpace(slotId) || _room.Slots.Count == 0)
+                return false;
+            string trimmed = slotId.Trim();
+            for (int i = 0; i < _room.Slots.Count; i++)
+            {
+                if (string.Equals(_room.Slots[i].SlotId, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    SelectSlotByIndex(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public void SelectNextSlot() => StepEditableSlot(+1);
+        public void SelectPreviousSlot() => StepEditableSlot(-1);
+
+        private void StepEditableSlot(int direction)
+        {
+            int count = _room.Slots.Count;
+            if (count == 0) return;
+
+            for (int step = 1; step <= count; step++)
+            {
+                int candidate = (((_selectedSlotIndex + direction * step) % count) + count) % count;
+                if (!IsDedicatedFestivalSlotDescriptor(_room.Slots[candidate]) || step == count)
+                {
+                    SelectSlotByIndex(candidate);
+                    return;
+                }
+            }
+        }
 
         public void SelectCategory(int categoryIndex)
         {
-            if (_categories.Count == 0)
+            var cats = _state?.Categories ?? _allCategories;
+            if (cats.Count == 0)
                 return;
-            _selectedCategoryIndex = Math.Max(0, Math.Min(categoryIndex, _categories.Count - 1));
+            _selectedCategoryIndex = Math.Max(0, Math.Min(categoryIndex, cats.Count - 1));
+            _hoveredDecorationId = string.Empty;
+            RebuildState(notify: true);
+        }
+
+        public void HoverDecoration(string decorationId)
+        {
+            string normalized = (decorationId ?? string.Empty).Trim();
+            if (string.Equals(_hoveredDecorationId, normalized, StringComparison.OrdinalIgnoreCase))
+                return;
+            _hoveredDecorationId = normalized;
+            RebuildState(notify: true);
+        }
+
+        public void ClearHoverDecoration()
+        {
+            if (string.IsNullOrEmpty(_hoveredDecorationId))
+                return;
+            _hoveredDecorationId = string.Empty;
+            RebuildState(notify: true);
+        }
+
+        public void SetOverviewCameraMode(bool overview)
+        {
+            if (_isOverviewCameraMode == overview)
+                return;
+            _isOverviewCameraMode = overview;
+            RebuildState(notify: true);
+        }
+
+        public void ToggleOverviewCameraMode() => SetOverviewCameraMode(!_isOverviewCameraMode);
+
+        public void SetFilterIncompatibleItems(bool filter)
+        {
+            if (_filterIncompatibleItems == filter)
+                return;
+            _filterIncompatibleItems = filter;
+            _selectedCategoryIndex = 0;
             RebuildState(notify: true);
         }
 
@@ -287,6 +456,7 @@ namespace ZeroEngine.HubDecoration
                 out _,
                 replaceOccupiedSlot: true);
 
+            _hoveredDecorationId = string.Empty;
             string title = _catalog.TryGet(decorationId, out var spec) && !string.IsNullOrEmpty(spec.DisplayName)
                 ? spec.DisplayName
                 : decorationId;
@@ -307,7 +477,7 @@ namespace ZeroEngine.HubDecoration
             if (occ == null) return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
 
             var result = _editSession.TryFlipX(_room.RoomBindingId, occ.PlacementId);
-            Refresh(result.IsValid ? "已水平翻转装饰" : TranslateFailure(result.Reason));
+            Refresh(result.IsValid ? "已水平翻转" : TranslateFailure(result.Reason));
             return result;
         }
 
@@ -327,7 +497,7 @@ namespace ZeroEngine.HubDecoration
             var variants = spec.SupportedVariants;
             if (variants == null || variants.Count <= 1)
             {
-                Refresh("该装饰暂无其他配色变体");
+                Refresh("暂无其他配色");
                 return PlacementValidationResult.Fail(PlacementFailureReason.VariantNotSupported);
             }
 
@@ -343,7 +513,7 @@ namespace ZeroEngine.HubDecoration
 
             string nextVariant = variants[(curIdx + 1) % variants.Count];
             var result = _editSession.TrySetVariant(_room.RoomBindingId, occ.PlacementId, nextVariant);
-            Refresh(result.IsValid ? $"已切换配色：{nextVariant}" : TranslateFailure(result.Reason));
+            Refresh(result.IsValid ? $"配色已切换：{TranslateVariantLabel(nextVariant)}" : TranslateFailure(result.Reason));
             return result;
         }
 
@@ -360,7 +530,7 @@ namespace ZeroEngine.HubDecoration
             if (occ == null) return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
 
             var result = _editSession.TryRemove(_room.RoomBindingId, occ.PlacementId);
-            Refresh(result.IsValid ? "已移除当前槽位装饰" : TranslateFailure(result.Reason));
+            Refresh(result.IsValid ? "已收起当前装饰" : TranslateFailure(result.Reason));
             return result;
         }
 
@@ -368,7 +538,8 @@ namespace ZeroEngine.HubDecoration
         {
             if (_editSession.IsReadOnly || !_editSession.Undo())
                 return false;
-            Refresh("已撤销上一步");
+            _hoveredDecorationId = string.Empty;
+            Refresh("已撤销");
             return true;
         }
 
@@ -376,7 +547,8 @@ namespace ZeroEngine.HubDecoration
         {
             if (_editSession.IsReadOnly || !_editSession.Redo())
                 return false;
-            Refresh("已重做操作");
+            _hoveredDecorationId = string.Empty;
+            Refresh("已重做");
             return true;
         }
 
@@ -401,11 +573,77 @@ namespace ZeroEngine.HubDecoration
             string label = next switch
             {
                 HubFestivalOverlayMode.AtmosphereOnly => "仅保留节日氛围",
-                HubFestivalOverlayMode.Off => "关闭节日叠层",
-                _ => "节日与个人混搭"
+                HubFestivalOverlayMode.Off => "已关闭节日装扮",
+                _ => "已开启节日装扮"
             };
-            Refresh(result.IsValid ? $"节日融合模式：{label}" : TranslateFailure(result.Reason));
+            Refresh(result.IsValid ? label : TranslateFailure(result.Reason));
             return result;
+        }
+
+        public bool SelectPreset(string presetId)
+        {
+            if (_editSession.IsReadOnly)
+            {
+                Refresh("参观模式下无法修改布局");
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(presetId))
+                return false;
+
+            string trimmed = presetId.Trim();
+            HubEditorPresetSlot slotDef = null;
+            for (int i = 0; i < _presetSlots.Count; i++)
+            {
+                if (string.Equals(_presetSlots[i].PresetId, trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    slotDef = _presetSlots[i];
+                    break;
+                }
+            }
+
+            if (slotDef != null && slotDef.CustomApply != null)
+            {
+                // Persist current active preset slot before switching when using document presets
+                string prevActive = _editSession.WorkingDocument.ActivePresetId;
+                if (!string.IsNullOrWhiteSpace(prevActive) && !string.Equals(prevActive, trimmed, StringComparison.OrdinalIgnoreCase))
+                    _editSession.TrySavePreset(prevActive, ResolvePresetDisplayName(prevActive));
+
+                if (_editSession.WorkingDocument.Presets.ContainsKey(trimmed))
+                {
+                    _editSession.TryApplyPreset(trimmed);
+                }
+                else
+                {
+                    slotDef.CustomApply(_editSession);
+                    _editSession.TrySavePreset(trimmed, slotDef.DisplayName);
+                }
+
+                _hoveredDecorationId = string.Empty;
+                Refresh($"已切换至{slotDef.DisplayName}");
+                return true;
+            }
+
+            if (_editSession.WorkingDocument.Presets.ContainsKey(trimmed))
+            {
+                var applied = _editSession.TryApplyPreset(trimmed);
+                if (applied.IsValid)
+                {
+                    _hoveredDecorationId = string.Empty;
+                    Refresh($"已切换至{ResolvePresetDisplayName(trimmed)}");
+                    return true;
+                }
+                return false;
+            }
+
+            // First visit to an empty preset slot saves the current layout as a snapshot
+            var saved = _editSession.TrySavePreset(trimmed, ResolvePresetDisplayName(trimmed));
+            if (saved.IsValid)
+            {
+                Refresh($"已保存至{ResolvePresetDisplayName(trimmed)}");
+                return true;
+            }
+            return false;
         }
 
         public bool ExecuteQuickAction(string actionId)
@@ -417,7 +655,7 @@ namespace ZeroEngine.HubDecoration
                     continue;
                 if (act.RequiresWriteAuthority && _editSession.IsReadOnly)
                 {
-                    Refresh("房主基地只读模式，禁止修改");
+                    Refresh("参观模式下无法修改布局");
                     return false;
                 }
                 act.Invoke?.Invoke();
@@ -426,11 +664,20 @@ namespace ZeroEngine.HubDecoration
             return false;
         }
 
+        public bool ExecuteVisitorCopyLayout()
+        {
+            if (!_editSession.IsReadOnly || _onVisitorCopyLayout == null)
+                return false;
+            _onVisitorCopyLayout();
+            Refresh("已复制房主布局参考");
+            return true;
+        }
+
         public bool CommitAndClose()
         {
             if (_editSession.IsReadOnly)
             {
-                Refresh("房主基地只读模式，禁止写档");
+                Refresh("参观模式下无法保存");
                 return false;
             }
 
@@ -448,10 +695,47 @@ namespace ZeroEngine.HubDecoration
             _onRequestClose?.Invoke(true);
         }
 
-        private void BuildCategories(IReadOnlyList<string> explicitCategories)
+        private int FindFirstPersonalSlotIndex()
         {
-            _categories.Clear();
-            _categories.Add(_allCategoryLabel);
+            if (_room.Slots.Count == 0) return 0;
+            for (int i = 0; i < _room.Slots.Count; i++)
+            {
+                if (!IsDedicatedFestivalSlotDescriptor(_room.Slots[i]))
+                    return i;
+            }
+            return 0;
+        }
+
+        private static bool IsDedicatedFestivalSlotDescriptor(HubSlotDescriptor slot)
+        {
+            if (slot == null || slot.AllowedTags == null || slot.AllowedTags.Count == 0)
+                return false;
+            for (int i = 0; i < slot.AllowedTags.Count; i++)
+            {
+                string t = slot.AllowedTags[i];
+                if (string.Equals(t, "festival_scenic", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(t, "festival_only", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        private string ResolvePresetDisplayName(string presetId)
+        {
+            for (int i = 0; i < _presetSlots.Count; i++)
+            {
+                if (string.Equals(_presetSlots[i].PresetId, presetId, StringComparison.OrdinalIgnoreCase))
+                    return _presetSlots[i].DisplayName;
+            }
+            if (_editSession.WorkingDocument.Presets.TryGetValue(presetId, out var p) && !string.IsNullOrEmpty(p.DisplayName))
+                return p.DisplayName;
+            return presetId;
+        }
+
+        private void BuildBaseCategories(IReadOnlyList<string> explicitCategories)
+        {
+            _allCategories.Clear();
+            _allCategories.Add(_allCategoryLabel);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _allCategoryLabel };
 
             if (explicitCategories != null && explicitCategories.Count > 0)
@@ -460,9 +744,8 @@ namespace ZeroEngine.HubDecoration
                 {
                     string c = (explicitCategories[i] ?? string.Empty).Trim();
                     if (!string.IsNullOrEmpty(c) && seen.Add(c))
-                        _categories.Add(c);
+                        _allCategories.Add(c);
                 }
-                return;
             }
 
             var items = _catalog.Definitions;
@@ -470,7 +753,7 @@ namespace ZeroEngine.HubDecoration
             {
                 string c = (items[i].Category ?? string.Empty).Trim();
                 if (!string.IsNullOrEmpty(c) && seen.Add(c))
-                    _categories.Add(c);
+                    _allCategories.Add(c);
             }
         }
 
@@ -494,79 +777,45 @@ namespace ZeroEngine.HubDecoration
             int placedCount = mirrorRemoteComp ? activeComp.Entries.Count : (roomLayout?.Placements.Count ?? 0);
             int budgetUsed = mirrorRemoteComp ? ComputeBudgetUsed(activeComp) : ComputeBudgetUsed(roomLayout);
             HubFestivalOverlayMode activeOverlayMode = mirrorRemoteComp ? activeComp.OverlayMode : doc.FestivalOverlayMode;
+            string activeFestivalId = activeComp != null ? activeComp.EffectiveFestivalId : string.Empty;
 
-            bool hasSlot = _room.Slots.Count > 0;
-            HubSlotDescriptor activeSlot = hasSlot
-                ? _room.Slots[Math.Max(0, Math.Min(_selectedSlotIndex, _room.Slots.Count - 1))]
-                : null;
+            // Build summaries for ALL slots so world-space slot pins & camera navigation always have full spatial data.
+            var allSlots = new List<HubEditorSlotSummary>(_room.Slots.Count);
+            for (int i = 0; i < _room.Slots.Count; i++)
+                allSlots.Add(BuildSlotSummary(i, _room.Slots[i], roomLayout, activeComp, mirrorRemoteComp));
 
-            DecorationPlacement occupant = null;
-            if (activeSlot != null)
-            {
-                if (mirrorRemoteComp)
-                {
-                    for (int i = 0; i < activeComp.Entries.Count; i++)
-                    {
-                        var e = activeComp.Entries[i];
-                        if (e.Kind == HubPlacementKind.Slot &&
-                            string.Equals(e.TargetId, activeSlot.SlotId, StringComparison.OrdinalIgnoreCase))
-                        {
-                            occupant = new DecorationPlacement(e.InstanceKey, e.Kind, e.TargetId, e.DecorationId, e.LocalPose, e.VariantId);
-                            break;
-                        }
-                    }
-                }
-                else if (roomLayout != null)
-                {
-                    occupant = roomLayout.FindInSlot(activeSlot.SlotId);
-                }
-            }
+            bool hasSlot = allSlots.Count > 0;
+            int clampedSlotIdx = hasSlot ? Math.Max(0, Math.Min(_selectedSlotIndex, allSlots.Count - 1)) : 0;
+            HubSlotDescriptor activeSlotDesc = hasSlot ? _room.Slots[clampedSlotIdx] : null;
+            HubEditorSlotSummary slotSummary = hasSlot ? allSlots[clampedSlotIdx] : default;
+            DecorationPlacement occupant = slotSummary.Occupant;
 
-            bool suspended = false;
-            string blockingFestival = string.Empty;
-            if (!mirrorRemoteComp && occupant != null && activeComp != null)
-            {
-                if (activeComp.IsPersonalPlacementSuspended(occupant.PlacementId, out SuspendedPersonalEntry susp))
-                {
-                    suspended = true;
-                    blockingFestival = susp.BlockingFestivalId;
-                }
-            }
-
-            var slotSummary = activeSlot != null
-                ? new HubEditorSlotSummary(
-                    _selectedSlotIndex,
-                    _room.Slots.Count,
-                    activeSlot.SlotId,
-                    activeSlot.DisplayName,
-                    activeSlot.FestivalPolicy,
-                    occupant,
-                    suspended,
-                    blockingFestival,
-                    activeSlot.AnchorLocalPosition)
-                : default;
-
-            // Build filtered catalog list
-            var visible = new List<HubEditorCatalogItemView>();
-            bool allCat = _selectedCategoryIndex == 0 || _selectedCategoryIndex >= _categories.Count;
-            string activeCat = !allCat ? _categories[_selectedCategoryIndex] : string.Empty;
+            // Build item candidate views and compute compatible-only categories
+            var allCandidates = new List<HubEditorCatalogItemView>();
+            var activeCategories = new List<string> { _allCategoryLabel };
+            var activeCategorySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _allCategoryLabel };
 
             var specs = _catalog.Definitions;
             for (int i = 0; i < specs.Count; i++)
             {
                 var spec = specs[i];
                 if (spec == null) continue;
-                if (!allCat && !string.Equals(spec.Category, activeCat, StringComparison.OrdinalIgnoreCase))
-                    continue;
 
                 DecorationStockInfo stock = _ownership.GetStock(spec.DecorationId);
                 int usedGlobal = doc.CountGlobalPlacements(spec.DecorationId);
                 int remaining = stock.IsInfinite ? int.MaxValue : Math.Max(0, stock.OwnedCount - usedGlobal);
-                bool tagCompatible = activeSlot == null || HubDescriptorHelpers.AnyTagMatches(activeSlot.AllowedTags, spec.Tags);
+                bool tagCompatible = activeSlotDesc == null || HubDescriptorHelpers.AnyTagMatches(activeSlotDesc.AllowedTags, spec.Tags);
+
+                if (_filterIncompatibleItems && activeSlotDesc != null && !tagCompatible)
+                    continue;
+
                 bool equipped = occupant != null && string.Equals(occupant.DecorationId, spec.DecorationId, StringComparison.OrdinalIgnoreCase);
                 bool hasStockForPlace = stock.IsUnlocked && (stock.IsInfinite || remaining > 0 || equipped);
+                bool isSeasonal = string.Equals(spec.Category, "节日限定", StringComparison.OrdinalIgnoreCase) ||
+                                  HubDescriptorHelpers.ContainsTag(spec.Tags, "festival") ||
+                                  HubDescriptorHelpers.ContainsTag(spec.Tags, "seasonal");
 
-                visible.Add(new HubEditorCatalogItemView(
+                allCandidates.Add(new HubEditorCatalogItemView(
                     spec.DecorationId,
                     string.IsNullOrEmpty(spec.DisplayName) ? spec.DecorationId : spec.DisplayName,
                     spec.Category,
@@ -576,12 +825,50 @@ namespace ZeroEngine.HubDecoration
                     remaining,
                     tagCompatible,
                     !readOnly && hasStockForPlace && tagCompatible,
-                    equipped));
+                    equipped,
+                    spec.ComplexityCost,
+                    isSeasonal));
+
+                if (!string.IsNullOrWhiteSpace(spec.Category) && activeCategorySet.Add(spec.Category))
+                    activeCategories.Add(spec.Category);
             }
+
+            // Preserve authored category ordering while omitting empty tabs when smart-filtering
+            var orderedCategories = new List<string>(_allCategories.Count);
+            for (int i = 0; i < _allCategories.Count; i++)
+            {
+                string c = _allCategories[i];
+                if (!_filterIncompatibleItems || activeCategorySet.Contains(c))
+                    orderedCategories.Add(c);
+            }
+            for (int i = 0; i < activeCategories.Count; i++)
+            {
+                if (!orderedCategories.Contains(activeCategories[i]))
+                    orderedCategories.Add(activeCategories[i]);
+            }
+
+            if (_selectedCategoryIndex >= orderedCategories.Count)
+                _selectedCategoryIndex = 0;
+
+            bool allCat = _selectedCategoryIndex == 0 || _selectedCategoryIndex >= orderedCategories.Count;
+            string activeCat = !allCat ? orderedCategories[_selectedCategoryIndex] : string.Empty;
+
+            var visible = new List<HubEditorCatalogItemView>(allCandidates.Count);
+            for (int i = 0; i < allCandidates.Count; i++)
+            {
+                var item = allCandidates[i];
+                if (allCat || string.Equals(item.Category, activeCat, StringComparison.OrdinalIgnoreCase))
+                    visible.Add(item);
+            }
+
+            // Build preset views
+            var presets = BuildPresetViews(doc);
 
             bool hasMultipleVariants = occupant != null &&
                                        _catalog.TryGet(occupant.DecorationId, out var occSpec) &&
                                        occSpec.SupportedVariants.Count > 1;
+
+            string hostName = _hostDisplayNameReader != null ? _hostDisplayNameReader() : string.Empty;
 
             _state = new HubEditorViewState(
                 _room.RoomBindingId,
@@ -594,7 +881,7 @@ namespace ZeroEngine.HubDecoration
                 activeOverlayMode,
                 hasSlot,
                 slotSummary,
-                _categories,
+                orderedCategories,
                 _selectedCategoryIndex,
                 visible,
                 _quickActions,
@@ -605,10 +892,99 @@ namespace ZeroEngine.HubDecoration
                 canRedo: !readOnly && _editSession.CanRedo,
                 canChangeFestivalMode: !readOnly,
                 canCommit: !readOnly,
-                toastMessage: _toastMessage);
+                toastMessage: _toastMessage,
+                allSlots: allSlots,
+                presets: presets,
+                hoveredDecorationId: readOnly ? string.Empty : _hoveredDecorationId,
+                activeFestivalId: activeFestivalId,
+                isOverviewCameraMode: _isOverviewCameraMode,
+                filterIncompatibleItems: _filterIncompatibleItems,
+                hostDisplayName: hostName,
+                canVisitorCopyLayout: readOnly && _onVisitorCopyLayout != null);
 
             if (notify)
                 OnStateChanged?.Invoke(_state);
+        }
+
+        private HubEditorSlotSummary BuildSlotSummary(
+            int index,
+            HubSlotDescriptor slot,
+            HubRoomLayout roomLayout,
+            ResolvedHubComposition activeComp,
+            bool mirrorRemoteComp)
+        {
+            DecorationPlacement occupant = null;
+            string festivalOccupantId = string.Empty;
+
+            if (activeComp != null)
+            {
+                for (int i = 0; i < activeComp.Entries.Count; i++)
+                {
+                    var e = activeComp.Entries[i];
+                    if (e.Kind != HubPlacementKind.Slot ||
+                        !string.Equals(e.TargetId, slot.SlotId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (e.SourceLayer == HubEntrySourceLayer.Festival)
+                    {
+                        festivalOccupantId = e.DecorationId;
+                    }
+                    else if (mirrorRemoteComp && occupant == null)
+                    {
+                        occupant = new DecorationPlacement(e.InstanceKey, e.Kind, e.TargetId, e.DecorationId, e.LocalPose, e.VariantId);
+                    }
+                }
+            }
+
+            if (!mirrorRemoteComp && roomLayout != null)
+                occupant = roomLayout.FindInSlot(slot.SlotId);
+
+            bool suspended = false;
+            string blockingFestival = string.Empty;
+            if (!mirrorRemoteComp && occupant != null && activeComp != null)
+            {
+                if (activeComp.IsPersonalPlacementSuspended(occupant.PlacementId, out SuspendedPersonalEntry susp))
+                {
+                    suspended = true;
+                    blockingFestival = susp.BlockingFestivalId;
+                }
+            }
+
+            return new HubEditorSlotSummary(
+                index,
+                _room.Slots.Count,
+                slot.SlotId,
+                slot.DisplayName,
+                slot.FestivalPolicy,
+                occupant,
+                suspended,
+                blockingFestival,
+                slot.AnchorLocalPosition,
+                IsDedicatedFestivalSlotDescriptor(slot),
+                festivalOccupantId);
+        }
+
+        private List<HubEditorPresetView> BuildPresetViews(HubLayoutDocument doc)
+        {
+            var list = new List<HubEditorPresetView>();
+            if (_presetSlots.Count > 0)
+            {
+                for (int i = 0; i < _presetSlots.Count; i++)
+                {
+                    var p = _presetSlots[i];
+                    bool isActive = string.Equals(doc.ActivePresetId, p.PresetId, StringComparison.OrdinalIgnoreCase);
+                    bool hasSaved = doc.Presets.ContainsKey(p.PresetId) || p.CustomApply != null;
+                    list.Add(new HubEditorPresetView(p.PresetId, p.DisplayName, isActive, hasSaved));
+                }
+                return list;
+            }
+
+            foreach (var kv in doc.Presets)
+            {
+                bool isActive = string.Equals(doc.ActivePresetId, kv.Key, StringComparison.OrdinalIgnoreCase);
+                list.Add(new HubEditorPresetView(kv.Key, kv.Value.DisplayName, isActive, true));
+            }
+            return list;
         }
 
         private int ComputeBudgetUsed(ResolvedHubComposition comp)
@@ -639,14 +1015,34 @@ namespace ZeroEngine.HubDecoration
             return sum;
         }
 
+        public static string TranslateVariantLabel(string variantId) => (variantId ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "warm" => "暖金",
+            "frost" => "霜蓝",
+            "crimson" => "绯红",
+            "gold" => "鎏金",
+            "emerald" => "翠霓",
+            _ => variantId ?? string.Empty
+        };
+
+        public static string TranslateFestivalLabel(string festivalId) => (festivalId ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "christmas" => "圣诞节",
+            "new_year" => "元旦",
+            "spring_festival" => "春节",
+            "mid_autumn" => "中秋",
+            "" => string.Empty,
+            _ => festivalId
+        };
+
         public static string TranslateFailure(PlacementFailureReason reason) => reason switch
         {
-            PlacementFailureReason.ReadOnlyAuthority => "房主基地只读模式",
+            PlacementFailureReason.ReadOnlyAuthority => "参观模式下无法修改",
             PlacementFailureReason.InsufficientStock => "库存不足或尚未解锁",
-            PlacementFailureReason.TagMismatch => "品类不匹配当前槽位",
-            PlacementFailureReason.ComplexityBudgetExceeded => "超出房间装饰复杂度上限",
-            PlacementFailureReason.MaxRoomPlacementsExceeded => "超出房间摆放数量上限",
-            PlacementFailureReason.VariantNotSupported => "当前装饰无其他配色",
+            PlacementFailureReason.TagMismatch => "此位置无法摆放该类装饰",
+            PlacementFailureReason.ComplexityBudgetExceeded => "超出房间负荷上限",
+            PlacementFailureReason.MaxRoomPlacementsExceeded => "超出房间数量上限",
+            PlacementFailureReason.VariantNotSupported => "暂无其他配色",
             _ => reason.ToString()
         };
     }

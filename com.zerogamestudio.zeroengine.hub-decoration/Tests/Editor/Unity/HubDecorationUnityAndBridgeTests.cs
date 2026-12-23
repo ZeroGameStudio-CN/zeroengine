@@ -571,6 +571,92 @@ namespace ZeroEngine.HubDecoration.Tests
                 UnityEngine.Object.DestroyImmediate(roomGo);
             }
         }
+
+        [Test]
+        public void BottomVisualDock_RendersWorldPinsCardsGhostPreviewAndMinimalVisitorBanner_WithZeroLeaks()
+        {
+            var roomGo = new GameObject("BottomDockRoom");
+            var camGo = new GameObject("TestMainCam");
+            var prefabLamp = new GameObject("LampPrefab");
+            var defLamp = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            HubDecorationEditorPanel panel = null;
+            DefaultHubDecorationCameraController camCtrl = null;
+            DefaultHubDecorationGhostPreview ghost = null;
+            DefaultHubDecorationThumbnailProvider thumb = null;
+
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.transform.position = new Vector3(0f, 2f, -10f);
+                cam.orthographic = true;
+                cam.orthographicSize = 6f;
+
+                var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+                binding.ConfigureForScript("bottom_dock_room", new[] { "MainBase" }, new[]
+                {
+                    new HubRoomAnchorBinding.SlotAuthoring { slotId = "slot_floor", displayName = "甲板展位", allowedTags = new[] { "floor" }, localOffset = new Vector3(0f, 0f, 0f), scaleMin = 1f, scaleMax = 1f },
+                    new HubRoomAnchorBinding.SlotAuthoring { slotId = "slot_fest", displayName = "节日景位", allowedTags = new[] { "festival_scenic" }, localOffset = new Vector3(3f, 0f, 0f), scaleMin = 1f, scaleMax = 1f }
+                });
+
+                defLamp.ConfigureForScript("lamp_a", "星灯", "地标光源", new[] { "floor" }, prefabLamp, variants: new[] { "warm", "frost" });
+                catalogAsset.SetDefinitionsForScript(new[] { defLamp });
+                var catalog = catalogAsset.BuildCatalog();
+                var roomDesc = binding.BuildRoomDescriptor();
+                var authority = new HubPresentationAuthorityController();
+                var editSession = new HubEditSession(new[] { roomDesc }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument(), authorityReader: () => authority.Mode);
+                var vm = new HubDecorationEditorViewModel(roomDesc, editSession, catalog, UnlockAllDecorationOwnershipProvider.Instance, hostDisplayNameReader: () => "测试房主");
+
+                var theme = HubDecorationEditorTheme.CreateBottomDockPreset();
+                theme.WorldCameraProvider = () => cam;
+                camCtrl = new DefaultHubDecorationCameraController(cam);
+                ghost = new DefaultHubDecorationGhostPreview(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance);
+                thumb = new DefaultHubDecorationThumbnailProvider(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance, enableOffscreenRender: false);
+
+                panel = HubDecorationEditorPanel.CreateRuntimeInstance(theme, ownsTheme: true);
+                panel.Open(vm, binding, cameraController: camCtrl, ownsCameraController: false, ghostPreview: ghost, ownsGhostPreview: false, thumbnailProvider: thumb, ownsThumbnailProvider: false);
+
+                Assert.That(panel.ActiveLayoutStyle, Is.EqualTo(HubEditorLayoutStyle.BottomVisualDock));
+                Assert.IsTrue(panel.IsBottomDockVisible);
+                Assert.IsFalse(panel.IsVisitorBannerVisible);
+                Assert.That(panel.ActiveWorldPinCount, Is.EqualTo(2));
+                Assert.That(panel.ActiveCatalogCardCount, Is.EqualTo(1));
+                Assert.That(thumb.OwnedAssetCount, Is.GreaterThanOrEqualTo(2));
+
+                // Hovering card displays translucent Ghost Preview
+                panel.HoverDecoration("lamp_a");
+                Assert.IsTrue(ghost.IsShowing);
+                Assert.That(ghost.ActiveDecorationId, Is.EqualTo("lamp_a"));
+                panel.ClearHoverDecoration();
+                Assert.IsFalse(ghost.IsShowing);
+
+                // Camera controller ticks and cleanly restores exact original camera pose on Close
+                camCtrl.Tick(0.05f);
+                panel.Close();
+                Assert.That(cam.transform.position, Is.EqualTo(new Vector3(0f, 2f, -10f)));
+                Assert.That(cam.orthographicSize, Is.EqualTo(6f).Within(0.001f));
+
+                // RemoteReadOnly switches cleanly to Minimal Visitor Banner (bottom dock hidden!)
+                authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", "christmas", true, Array.Empty<HubRoomSnapshot>()));
+                vm.Refresh();
+                panel.Open(vm, binding, thumbnailProvider: thumb, ownsThumbnailProvider: false);
+                Assert.IsTrue(panel.IsVisitorBannerVisible);
+                Assert.IsFalse(panel.IsBottomDockVisible);
+                panel.Close();
+            }
+            finally
+            {
+                if (panel != null) UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                camCtrl?.Dispose();
+                ghost?.Dispose();
+                thumb?.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(camGo);
+                UnityEngine.Object.DestroyImmediate(prefabLamp);
+                UnityEngine.Object.DestroyImmediate(defLamp);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
 #endif
     }
 }

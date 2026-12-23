@@ -9,17 +9,20 @@ using ZeroEngine.HubDecoration.Unity;
 namespace ZeroEngine.HubDecoration.UI
 {
     /// <summary>
-    /// Ready-to-use, themeable uGUI Hub Decoration Editor Panel supporting two built-in skeletons:
+    /// Ready-to-use, themeable uGUI Hub Decoration Editor Panel supporting three built-in skeletons:
     /// <list type="bullet">
-    /// <item><see cref="HubEditorLayoutStyle.EditorialLeftScrim"/>: full-height soft-feathered obsidian left scrim,
-    /// optional backdrop shader stream, pure unboxed flush-left typography, 3px left accent bar + gradient focus wash,
-    /// and 1px faded hairlines (matching POB's Eclipse editorial UI language).</item>
-    /// <item><see cref="HubEditorLayoutStyle.DockedCard"/>: compact translucent right-docked card drawer without full-screen scrim.</item>
+    /// <item><see cref="HubEditorLayoutStyle.BottomVisualDock"/> (default): flagship unobstructed workbench
+    /// with top floating toolbar (load bar, presets, festival switch, undo/redo, save/exit),
+    /// in-world clickable slot pins, floating contextual action bar next to the selected prop,
+    /// horizontal bottom visual thumbnail card dock with live Ghost Preview on hover, and minimal
+    /// top visitor banner in <see cref="HubAuthorityMode.RemoteReadOnly"/>.</item>
+    /// <item><see cref="HubEditorLayoutStyle.EditorialLeftScrim"/>: full-height soft-feathered left scrim + flush-left list.</item>
+    /// <item><see cref="HubEditorLayoutStyle.DockedCard"/>: compact translucent right-docked card drawer.</item>
     /// </list>
     /// All state and <see cref="HubAuthorityMode.RemoteReadOnly"/> gating live in the pure-C#
     /// <see cref="HubDecorationEditorViewModel"/>. Zero dependency on <c>Unity.InputSystem</c> or game assemblies.
     /// </summary>
-    public sealed class HubDecorationEditorPanel : MonoBehaviour
+    public sealed partial class HubDecorationEditorPanel : MonoBehaviour
     {
         private sealed class HoverRelay : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, ISelectHandler, IDeselectHandler
         {
@@ -67,8 +70,6 @@ namespace ZeroEngine.HubDecoration.UI
             public Image Underline;
             public HoverRelay Relay;
             public bool IsActive;
-            public bool IsHovered;
-            public bool IsSelected;
         }
 
         private HubDecorationEditorTheme _theme;
@@ -77,12 +78,19 @@ namespace ZeroEngine.HubDecoration.UI
         private IHubRoomBinding _roomBinding;
         private IHubSlotHighlighter _highlighter;
         private bool _ownsHighlighter;
+        private IHubDecorationCameraController _cameraController;
+        private bool _ownsCameraController;
+        private IHubDecorationGhostPreview _ghostPreview;
+        private bool _ownsGhostPreview;
+        private IHubDecorationThumbnailProvider _thumbnailProvider;
+        private bool _ownsThumbnailProvider;
 
         private Canvas _canvas;
         private RectTransform _canvasRoot;
         private GameObject _previousSelectedGo;
+        private string _lastCameraFocusKey = string.Empty;
 
-        // Backdrop & surface roots
+        // Legacy Editorial / DockedCard backdrop & surface roots
         private RawImage _baseScrimImage;
         private RawImage _dataStreamImage;
         private RectTransform _surfaceRoot;
@@ -96,9 +104,12 @@ namespace ZeroEngine.HubDecoration.UI
         private Texture2D _leftStreamMaskTexture;
         private Texture2D _leftWashTexture;
         private Texture2D _leftHairlineTexture;
+        private Texture2D _bottomVignetteTexture;
+        private Sprite _pinCircleSprite;
+        private Sprite _pinRingSprite;
         private Material _runtimeStreamMaterial;
 
-        // Header & status widgets
+        // Legacy Header & status widgets
         private TMP_Text _eyebrowLabel;
         private TMP_Text _titleLabel;
         private TMP_Text _telemetryLabel;
@@ -107,14 +118,14 @@ namespace ZeroEngine.HubDecoration.UI
         private Image _bannerLeftBar;
         private TMP_Text _bannerLabel;
 
-        // Slot selector widgets
+        // Legacy Slot selector widgets
         private TMP_Text _slotIndexLabel;
         private TMP_Text _slotTitleLabel;
         private TMP_Text _slotOccupantLabel;
         private Button _prevSlotButton;
         private Button _nextSlotButton;
 
-        // Dynamic lists
+        // Legacy Dynamic lists
         private RectTransform _categoryRowRoot;
         private RectTransform _catalogContentRoot;
         private RectTransform _quickActionRowRoot;
@@ -123,7 +134,7 @@ namespace ZeroEngine.HubDecoration.UI
         private readonly List<EditorialRowWidget> _staticRows = new List<EditorialRowWidget>();
         private readonly List<EditorialRowWidget> _quickActionRows = new List<EditorialRowWidget>();
 
-        // Contextual action widgets
+        // Legacy Contextual action widgets
         private EditorialRowWidget _flipWidget;
         private EditorialRowWidget _variantWidget;
         private EditorialRowWidget _removeWidget;
@@ -143,9 +154,13 @@ namespace ZeroEngine.HubDecoration.UI
         public bool IsOpen => _isOpen;
         public HubDecorationEditorViewModel ViewModel => _viewModel;
         public HubDecorationEditorTheme Theme => _theme;
-        public HubEditorLayoutStyle ActiveLayoutStyle => _theme != null ? _theme.layoutStyle : HubEditorLayoutStyle.EditorialLeftScrim;
+        public HubEditorLayoutStyle ActiveLayoutStyle => _theme != null ? _theme.layoutStyle : HubEditorLayoutStyle.BottomVisualDock;
         public RectTransform CanvasRoot => _canvasRoot;
         public int OwnedRuntimeAssetCount => _ownedAssets.Count;
+        public bool IsVisitorBannerVisible => _visitorBannerRoot != null && _visitorBannerRoot.gameObject.activeSelf;
+        public bool IsBottomDockVisible => _bottomDockRoot != null && _bottomDockRoot.gameObject.activeSelf;
+        public int ActiveWorldPinCount => _worldPinWidgets.Count;
+        public int ActiveCatalogCardCount => _catalogCards.Count;
 
         public int SelectedSlotIndex => _viewModel != null ? _viewModel.SelectedSlotIndex : 0;
         public string SelectedSlotId => _viewModel != null ? _viewModel.SelectedSlotId : string.Empty;
@@ -177,7 +192,7 @@ namespace ZeroEngine.HubDecoration.UI
         {
             if (theme == null)
             {
-                _theme = HubDecorationEditorTheme.CreateEditorialPreset();
+                _theme = HubDecorationEditorTheme.CreateBottomDockPreset();
                 _ownsTheme = true;
             }
             else
@@ -203,18 +218,26 @@ namespace ZeroEngine.HubDecoration.UI
             HubDecorationEditorViewModel viewModel,
             IHubRoomBinding roomBinding,
             IHubSlotHighlighter highlighter = null,
-            bool ownsHighlighter = true)
+            bool ownsHighlighter = true,
+            IHubDecorationCameraController cameraController = null,
+            bool ownsCameraController = true,
+            IHubDecorationGhostPreview ghostPreview = null,
+            bool ownsGhostPreview = true,
+            IHubDecorationThumbnailProvider thumbnailProvider = null,
+            bool ownsThumbnailProvider = true)
         {
             if (_isDestroyed) return;
             if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
 
             DetachViewModel();
-            ReleaseHighlighter();
+            ReleaseSpatialHelpers();
 
             _viewModel = viewModel;
             _roomBinding = roomBinding;
+            _lastCameraFocusKey = string.Empty;
             _viewModel.OnStateChanged += OnViewModelStateChanged;
 
+            // 1. Highlighter
             if (highlighter != null)
             {
                 _highlighter = highlighter;
@@ -231,6 +254,56 @@ namespace ZeroEngine.HubDecoration.UI
                     normalColor: _theme != null ? _theme.accent : (Color?)null,
                     warningColor: _theme != null ? _theme.warningAccent : (Color?)null);
                 _ownsHighlighter = true;
+            }
+
+            // 2. Camera framing controller (only engaged during writable local decoration, never hijacking visitor walkaround)
+            if (!viewModel.State.IsReadOnly)
+            {
+                if (cameraController != null)
+                {
+                    _cameraController = cameraController;
+                    _ownsCameraController = ownsCameraController;
+                }
+                else if (_theme?.CameraControllerFactory != null)
+                {
+                    _cameraController = _theme.CameraControllerFactory();
+                    _ownsCameraController = true;
+                }
+                _cameraController?.OnEnterEditMode(_roomBinding, _viewModel.Room);
+            }
+
+            // 3. Ghost preview
+            if (ghostPreview != null)
+            {
+                _ghostPreview = ghostPreview;
+                _ownsGhostPreview = ownsGhostPreview;
+            }
+            else if (_theme?.GhostPreviewFactory != null)
+            {
+                _ghostPreview = _theme.GhostPreviewFactory();
+                _ownsGhostPreview = true;
+            }
+            else
+            {
+                _ghostPreview = new DefaultHubDecorationGhostPreview();
+                _ownsGhostPreview = true;
+            }
+
+            // 4. Thumbnail provider
+            if (thumbnailProvider != null)
+            {
+                _thumbnailProvider = thumbnailProvider;
+                _ownsThumbnailProvider = ownsThumbnailProvider;
+            }
+            else if (_theme?.ThumbnailProviderFactory != null)
+            {
+                _thumbnailProvider = _theme.ThumbnailProviderFactory();
+                _ownsThumbnailProvider = true;
+            }
+            else
+            {
+                _thumbnailProvider = new DefaultHubDecorationThumbnailProvider();
+                _ownsThumbnailProvider = true;
             }
 
             if (EventSystem.current != null)
@@ -251,7 +324,8 @@ namespace ZeroEngine.HubDecoration.UI
             _isOpen = false;
 
             DetachViewModel();
-            ReleaseHighlighter();
+            ReleaseSpatialHelpers();
+            _lastCameraFocusKey = string.Empty;
 
             if (EventSystem.current != null && _previousSelectedGo != null && _previousSelectedGo.activeInHierarchy)
                 EventSystem.current.SetSelectedGameObject(_previousSelectedGo);
@@ -262,8 +336,12 @@ namespace ZeroEngine.HubDecoration.UI
         }
 
         public void SelectSlotByIndex(int index) => _viewModel?.SelectSlotByIndex(index);
+        public bool SelectSlotById(string slotId) => _viewModel != null && _viewModel.SelectSlotById(slotId);
         public void SelectCategory(int categoryIndex) => _viewModel?.SelectCategory(categoryIndex);
         public void PlaceDecorationInSelectedSlot(string decorationId) => _viewModel?.PlaceInSelectedSlot(decorationId);
+        public void HoverDecoration(string decorationId) => _viewModel?.HoverDecoration(decorationId);
+        public void ClearHoverDecoration() => _viewModel?.ClearHoverDecoration();
+        public void SetOverviewCameraMode(bool overview) => _viewModel?.SetOverviewCameraMode(overview);
         public void RefreshExternalState(string toast = null) => _viewModel?.Refresh(toast);
 
         private void Update()
@@ -273,7 +351,6 @@ namespace ZeroEngine.HubDecoration.UI
 
             float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
 
-            // Optional game-injected shortcut poller (keeps ZE.HubDecoration.UI decoupled from InputSystem)
             if (_theme?.ShortcutPoller != null && _viewModel != null)
             {
                 switch (_theme.ShortcutPoller())
@@ -284,6 +361,15 @@ namespace ZeroEngine.HubDecoration.UI
                     case HubEditorShortcutAction.NextSlot:
                         _viewModel.SelectNextSlot();
                         break;
+                    case HubEditorShortcutAction.ToggleOverview:
+                        _viewModel.ToggleOverviewCameraMode();
+                        break;
+                    case HubEditorShortcutAction.Undo:
+                        _viewModel.Undo();
+                        break;
+                    case HubEditorShortcutAction.Redo:
+                        _viewModel.Redo();
+                        break;
                     case HubEditorShortcutAction.Cancel:
                         _viewModel.CancelAndClose();
                         return;
@@ -291,27 +377,44 @@ namespace ZeroEngine.HubDecoration.UI
             }
 
             _highlighter?.Tick(dt);
+            _cameraController?.Tick(dt);
+            _ghostPreview?.Tick(dt);
 
             if (_enterAnimating)
             {
                 _enterElapsed += dt;
-                float norm = Mathf.Clamp01(_enterElapsed / 0.22f);
+                float norm = Mathf.Clamp01(_enterElapsed / 0.20f);
                 ApplyEnterPose(norm);
                 if (norm >= 1f)
                     _enterAnimating = false;
             }
 
-            float blendStep = 1f - Mathf.Exp(-20f * dt);
-            TickRowList(_catalogRows, blendStep);
-            TickRowList(_staticRows, blendStep);
-            TickRowList(_quickActionRows, blendStep);
+            if (ActiveLayoutStyle == HubEditorLayoutStyle.BottomVisualDock)
+            {
+                TickBottomDockVisuals(dt);
+            }
+            else
+            {
+                float blendStep = 1f - Mathf.Exp(-20f * dt);
+                TickRowList(_catalogRows, blendStep);
+                TickRowList(_staticRows, blendStep);
+                TickRowList(_quickActionRows, blendStep);
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (!_isOpen || ActiveLayoutStyle != HubEditorLayoutStyle.BottomVisualDock)
+                return;
+
+            UpdateWorldProjectedWidgets();
         }
 
         private void OnDestroy()
         {
             _isDestroyed = true;
             DetachViewModel();
-            ReleaseHighlighter();
+            ReleaseSpatialHelpers();
             ReleaseOwnedChromeAssets();
             if (_ownsTheme && _theme != null)
             {
@@ -329,16 +432,38 @@ namespace ZeroEngine.HubDecoration.UI
             }
         }
 
-        private void ReleaseHighlighter()
+        private void ReleaseSpatialHelpers()
         {
             if (_highlighter != null)
             {
                 _highlighter.Hide();
-                if (_ownsHighlighter)
-                    _highlighter.Dispose();
+                if (_ownsHighlighter) _highlighter.Dispose();
                 _highlighter = null;
             }
             _ownsHighlighter = false;
+
+            if (_cameraController != null)
+            {
+                _cameraController.OnExitEditMode();
+                if (_ownsCameraController) _cameraController.Dispose();
+                _cameraController = null;
+            }
+            _ownsCameraController = false;
+
+            if (_ghostPreview != null)
+            {
+                _ghostPreview.Hide();
+                if (_ownsGhostPreview) _ghostPreview.Dispose();
+                _ghostPreview = null;
+            }
+            _ownsGhostPreview = false;
+
+            if (_thumbnailProvider != null)
+            {
+                if (_ownsThumbnailProvider) _thumbnailProvider.Dispose();
+                _thumbnailProvider = null;
+            }
+            _ownsThumbnailProvider = false;
         }
 
         private void ReleaseOwnedChromeAssets()
@@ -350,6 +475,7 @@ namespace ZeroEngine.HubDecoration.UI
             _staticRows.Clear();
             _quickActionRows.Clear();
             _categoryTabs.Clear();
+            ClearBottomDockLists();
 
             for (int i = 0; i < _ownedAssets.Count; i++)
             {
@@ -362,6 +488,9 @@ namespace ZeroEngine.HubDecoration.UI
             _leftStreamMaskTexture = null;
             _leftWashTexture = null;
             _leftHairlineTexture = null;
+            _bottomVignetteTexture = null;
+            _pinCircleSprite = null;
+            _pinRingSprite = null;
             _runtimeStreamMaterial = null;
         }
 
@@ -383,7 +512,6 @@ namespace ZeroEngine.HubDecoration.UI
         {
             ReleaseOwnedChromeAssets();
 
-            // Destroy previous canvas children cleanly
             for (int i = transform.childCount - 1; i >= 0; i--)
                 DestroyUnityObject(transform.GetChild(i).gameObject);
 
@@ -392,7 +520,6 @@ namespace ZeroEngine.HubDecoration.UI
 
             BuildProceduralAssets();
 
-            // Build overlay canvas
             var canvasGo = new GameObject("Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
             canvasGo.layer = gameObject.layer;
             canvasGo.transform.SetParent(transform, false);
@@ -410,12 +537,18 @@ namespace ZeroEngine.HubDecoration.UI
 
             _canvasRoot = (RectTransform)canvasGo.transform;
 
-            bool isEditorial = _theme.layoutStyle == HubEditorLayoutStyle.EditorialLeftScrim;
+            if (_theme.layoutStyle == HubEditorLayoutStyle.BottomVisualDock)
+            {
+                BuildBottomDockChrome(_canvasRoot);
+            }
+            else
+            {
+                bool isEditorial = _theme.layoutStyle == HubEditorLayoutStyle.EditorialLeftScrim;
+                if (isEditorial)
+                    BuildEditorialBackdrop(_canvasRoot);
+                BuildSurfaceHierarchy(_canvasRoot, isEditorial);
+            }
 
-            if (isEditorial)
-                BuildEditorialBackdrop(_canvasRoot);
-
-            BuildSurfaceHierarchy(_canvasRoot, isEditorial);
             int uiLayer = LayerMask.NameToLayer("UI");
             if (uiLayer >= 0)
                 SetLayerRecursive(canvasGo, uiLayer);
@@ -440,6 +573,13 @@ namespace ZeroEngine.HubDecoration.UI
 
             _leftWashTexture = TrackAsset(MakeLeftWashTexture("HubDecor_LeftWash", 256, 16));
             _leftHairlineTexture = TrackAsset(MakeLeftHairlineTexture("HubDecor_LeftHairline", 256));
+            _bottomVignetteTexture = TrackAsset(MakeBottomVignetteTexture("HubDecor_BottomVignette", 8, 128, _theme.scrimColor));
+
+            var circleTex = TrackAsset(MakeCircleTexture("HubDecor_PinCircle", 64, hollow: false));
+            _pinCircleSprite = TrackAsset(Sprite.Create(circleTex, new Rect(0, 0, 64, 64), new Vector2(0.5f, 0.5f), 100f));
+
+            var ringTex = TrackAsset(MakeCircleTexture("HubDecor_PinRing", 64, hollow: true));
+            _pinRingSprite = TrackAsset(Sprite.Create(ringTex, new Rect(0, 0, 64, 64), new Vector2(0.5f, 0.5f), 100f));
 
             if (_theme.streamMaterial != null)
             {
@@ -455,16 +595,9 @@ namespace ZeroEngine.HubDecoration.UI
 
         private void BuildEditorialBackdrop(RectTransform root)
         {
-            Vector2 edgeMin = Vector2.zero;
-            Vector2 edgeMax = Vector2.one;
-
             var scrimGo = new GameObject("BaseScrim", typeof(RectTransform), typeof(RawImage));
             scrimGo.transform.SetParent(root, false);
-            var scrimRt = (RectTransform)scrimGo.transform;
-            scrimRt.anchorMin = edgeMin;
-            scrimRt.anchorMax = edgeMax;
-            scrimRt.offsetMin = Vector2.zero;
-            scrimRt.offsetMax = Vector2.zero;
+            Stretch((RectTransform)scrimGo.transform);
             _baseScrimImage = scrimGo.GetComponent<RawImage>();
             _baseScrimImage.texture = _leftScrimTexture;
             _baseScrimImage.color = Color.white;
@@ -475,8 +608,8 @@ namespace ZeroEngine.HubDecoration.UI
                 var streamGo = new GameObject("DataStreamBackdrop", typeof(RectTransform), typeof(RawImage));
                 streamGo.transform.SetParent(root, false);
                 var dsRt = (RectTransform)streamGo.transform;
-                dsRt.anchorMin = edgeMin;
-                dsRt.anchorMax = new Vector2(Mathf.Clamp(_theme.streamWidthRatio, 0.35f, 1f), edgeMax.y);
+                dsRt.anchorMin = Vector2.zero;
+                dsRt.anchorMax = new Vector2(Mathf.Clamp(_theme.streamWidthRatio, 0.35f, 1f), 1f);
                 dsRt.pivot = new Vector2(0f, 0.5f);
                 dsRt.offsetMin = Vector2.zero;
                 dsRt.offsetMax = Vector2.zero;
@@ -540,38 +673,22 @@ namespace ZeroEngine.HubDecoration.UI
             vlg.childForceExpandWidth = true;
             vlg.childForceExpandHeight = false;
 
-            // 1. Header block
             BuildHeaderBlock(_surfaceRoot);
             CreateHairline(_surfaceRoot, isEditorial ? 290f : colW - 40f);
-
-            // 2. Banner (ReadOnly / Festival Suspended — shown conditionally)
             BuildBannerBlock(_surfaceRoot);
-
-            // 3. Active slot selector
             BuildSlotBlock(_surfaceRoot);
             CreateHairline(_surfaceRoot, isEditorial ? 240f : colW - 40f);
-
-            // 4. Category filter strip (unboxed text tabs with crimson underline)
             BuildCategoryStrip(_surfaceRoot);
-
-            // 5. Catalog item list (flexible height scroll viewport with RectMask2D)
             BuildCatalogList(_surfaceRoot);
-
             CreateHairline(_surfaceRoot, isEditorial ? 240f : colW - 40f);
-
-            // 6. Contextual action bar + Festival overlay mode + Quick actions
             BuildActionSection(_surfaceRoot);
-
             CreateHairline(_surfaceRoot, isEditorial ? 210f : colW - 40f);
-
-            // 7. Footer (Save & Exit / Cancel + Toast)
             BuildFooterSection(_surfaceRoot);
         }
 
         private void BuildHeaderBlock(RectTransform parent)
         {
             var block = CreateVerticalContainer("HeaderBlock", parent, spacing: 3f);
-
             _eyebrowLabel = CreateLabel("Eyebrow", block, _theme.eyebrowText, _theme.eyebrowFontSize, _theme.accent, FontStyles.Bold);
             _eyebrowLabel.characterSpacing = 5.5f;
             SetPreferredHeight(_eyebrowLabel.gameObject, 20f);
@@ -621,7 +738,6 @@ namespace ZeroEngine.HubDecoration.UI
         private void BuildSlotBlock(RectTransform parent)
         {
             var block = CreateVerticalContainer("SlotBlock", parent, spacing: 4f);
-
             var topRow = CreateHorizontalContainer("SlotHeaderRow", block, spacing: 8f, height: 34f);
             topRow.GetComponent<HorizontalLayoutGroup>().childForceExpandWidth = false;
 
@@ -631,12 +747,10 @@ namespace ZeroEngine.HubDecoration.UI
 
             _slotIndexLabel = CreateLabel("SlotIndex", titleCol, "01/01", _theme.metaFontSize, _theme.accent, FontStyles.Bold);
             _slotIndexLabel.characterSpacing = 2f;
-            var idxLe = _slotIndexLabel.gameObject.AddComponent<LayoutElement>();
-            idxLe.preferredWidth = 58f;
+            _slotIndexLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 58f;
 
             _slotTitleLabel = CreateLabel("SlotTitle", titleCol, "未选槽位", _theme.slotTitleFontSize, _theme.inkFocused, FontStyles.Bold);
-            var titleLe = _slotTitleLabel.gameObject.AddComponent<LayoutElement>();
-            titleLe.flexibleWidth = 1f;
+            _slotTitleLabel.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
             _prevSlotButton = CreateCompactStepButton("PrevSlot", topRow, "< [Q]", () => _viewModel?.SelectPreviousSlot());
             _nextSlotButton = CreateCompactStepButton("NextSlot", topRow, "[E] >", () => _viewModel?.SelectNextSlot());
@@ -697,11 +811,10 @@ namespace ZeroEngine.HubDecoration.UI
         private void BuildActionSection(RectTransform parent)
         {
             var section = CreateVerticalContainer("ActionSection", parent, spacing: 6f);
-
             var editRow = CreateHorizontalContainer("EditOpsRow", section, spacing: 6f, height: 38f);
             _flipWidget = CreateEditorialRowWidget("FlipBtn", editRow, "翻转", string.Empty, 38f, _theme.actionFontSize, 12f, 20f, _theme.accent, _theme.focusWashColor, () => _viewModel?.FlipSelected());
             _variantWidget = CreateEditorialRowWidget("VariantBtn", editRow, "配色", string.Empty, 38f, _theme.actionFontSize, 12f, 20f, _theme.accent, _theme.focusWashColor, () => _viewModel?.CycleVariantSelected());
-            _removeWidget = CreateEditorialRowWidget("RemoveBtn", editRow, "移除", string.Empty, 38f, _theme.actionFontSize, 12f, 20f, _theme.dangerAccent, _theme.focusWashColor, () => _viewModel?.RemoveSelected());
+            _removeWidget = CreateEditorialRowWidget("RemoveBtn", editRow, "收起", string.Empty, 38f, _theme.actionFontSize, 12f, 20f, _theme.dangerAccent, _theme.focusWashColor, () => _viewModel?.RemoveSelected());
             _undoWidget = CreateEditorialRowWidget("UndoBtn", editRow, "撤销", string.Empty, 38f, _theme.actionFontSize, 12f, 20f, _theme.accent, _theme.focusWashColor, () => _viewModel?.Undo());
             _redoWidget = CreateEditorialRowWidget("RedoBtn", editRow, "重做", string.Empty, 38f, _theme.actionFontSize, 12f, 20f, _theme.accent, _theme.focusWashColor, () => _viewModel?.Redo());
 
@@ -712,7 +825,7 @@ namespace ZeroEngine.HubDecoration.UI
             _staticRows.Add(_redoWidget);
 
             _festivalModeWidget = CreateEditorialRowWidget(
-                "FestivalModeBtn", section, "节日叠层", string.Empty, 42f, _theme.actionFontSize + 1f, 16f, 22f,
+                "FestivalModeBtn", section, "节日装扮", string.Empty, 42f, _theme.actionFontSize + 1f, 16f, 22f,
                 _theme.warningAccent, _theme.warningWashColor, () => _viewModel?.CycleFestivalOverlayMode(), isWarning: true);
             _staticRows.Add(_festivalModeWidget);
 
@@ -723,7 +836,6 @@ namespace ZeroEngine.HubDecoration.UI
         private void BuildFooterSection(RectTransform parent)
         {
             var footer = CreateVerticalContainer("FooterSection", parent, spacing: 6f);
-
             var btnRow = CreateHorizontalContainer("FooterButtons", footer, spacing: 14f, height: 48f);
             _commitWidget = CreateEditorialRowWidget(
                 "CommitBtn", btnRow, _theme.Localize(_theme.commitButtonText), string.Empty, 48f,
@@ -749,14 +861,83 @@ namespace ZeroEngine.HubDecoration.UI
         {
             if (state == null || !_chromeBuilt) return;
 
-            bool ro = state.IsReadOnly;
+            UpdateSpatialControllers(state);
 
-            // Header
+            if (ActiveLayoutStyle == HubEditorLayoutStyle.BottomVisualDock)
+            {
+                RenderBottomDockState(state);
+            }
+            else
+            {
+                RenderLegacySidePanelState(state);
+            }
+
+            int uiLayer = LayerMask.NameToLayer("UI");
+            if (uiLayer >= 0 && _canvasRoot != null)
+                SetLayerRecursive(_canvasRoot.gameObject, uiLayer);
+        }
+
+        private void UpdateSpatialControllers(HubEditorViewState state)
+        {
+            if (state.IsReadOnly)
+            {
+                _highlighter?.Hide();
+                _ghostPreview?.Hide();
+                return;
+            }
+
+            // World slot reticle highlight
+            if (state.HasSelectedSlot && !state.IsOverviewCameraMode)
+                _highlighter?.ShowSlot(_roomBinding, state.SelectedSlot);
+            else
+                _highlighter?.Hide();
+
+            // Camera framing focus / overview sync
+            if (_cameraController != null)
+            {
+                string focusKey = state.IsOverviewCameraMode
+                    ? "__overview__"
+                    : (state.HasSelectedSlot ? state.SelectedSlot.SlotId : "__overview__");
+                if (!string.Equals(_lastCameraFocusKey, focusKey, StringComparison.Ordinal))
+                {
+                    _lastCameraFocusKey = focusKey;
+                    if (state.IsOverviewCameraMode || !state.HasSelectedSlot)
+                        _cameraController.FocusOverview(_roomBinding, _viewModel.Room);
+                    else
+                        _cameraController.FocusSlot(_roomBinding, state.SelectedSlot);
+                }
+            }
+
+            // Live translucent Ghost Preview when hovering a card
+            if (_ghostPreview != null)
+            {
+                if (!string.IsNullOrEmpty(state.HoveredDecorationId) && state.HasSelectedSlot)
+                {
+                    bool canPlace = true;
+                    for (int i = 0; i < state.VisibleItems.Count; i++)
+                    {
+                        if (string.Equals(state.VisibleItems[i].DecorationId, state.HoveredDecorationId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            canPlace = state.VisibleItems[i].CanPlace;
+                            break;
+                        }
+                    }
+                    _ghostPreview.ShowGhost(_roomBinding, state.SelectedSlot, state.HoveredDecorationId, canPlace);
+                }
+                else
+                {
+                    _ghostPreview.Hide();
+                }
+            }
+        }
+
+        private void RenderLegacySidePanelState(HubEditorViewState state)
+        {
+            bool ro = state.IsReadOnly;
             _eyebrowLabel.text = ro ? _theme.Localize(_theme.readOnlyEyebrowText) : _theme.Localize(_theme.eyebrowText);
             _eyebrowLabel.color = ro ? _theme.warningAccent : _theme.accent;
-            _telemetryLabel.text = $"已摆放 {state.PlacedCount}/{state.MaxPlacementCount}  ·  复杂度 {state.BudgetUsed}/{state.MaxComplexityBudget}  ·  Rev {state.Revision}";
+            _telemetryLabel.text = $"已摆放 {state.PlacedCount}/{state.MaxPlacementCount}  ·  负荷 {state.BudgetUsed}/{state.MaxComplexityBudget}";
 
-            // Banner (ReadOnly takes precedence; otherwise show active slot festival suspension)
             if (ro)
             {
                 _bannerRoot.gameObject.SetActive(true);
@@ -769,15 +950,15 @@ namespace ZeroEngine.HubDecoration.UI
                 _bannerRoot.gameObject.SetActive(true);
                 _bannerLeftBar.color = _theme.warningAccent;
                 _bannerWash.color = _theme.warningWashColor;
-                string festName = string.IsNullOrEmpty(state.SelectedSlot.BlockingFestivalId) ? "当前节日" : state.SelectedSlot.BlockingFestivalId;
-                _bannerLabel.text = $"[{festName}] 节日主景暂挂此槽位 · 个人存档完好保留";
+                string festName = HubDecorationEditorViewModel.TranslateFestivalLabel(state.SelectedSlot.BlockingFestivalId);
+                if (string.IsNullOrEmpty(festName)) festName = "节日";
+                _bannerLabel.text = $"{festName}主景暂代展示 · 个人装饰完好保留";
             }
             else
             {
                 _bannerRoot.gameObject.SetActive(false);
             }
 
-            // Active Slot
             if (state.HasSelectedSlot)
             {
                 var slot = state.SelectedSlot;
@@ -787,53 +968,39 @@ namespace ZeroEngine.HubDecoration.UI
 
                 if (slot.Occupant != null)
                 {
-                    string variantSuffix = string.IsNullOrEmpty(slot.Occupant.VariantId) ? string.Empty : $" · {slot.Occupant.VariantId}";
+                    string variantSuffix = string.IsNullOrEmpty(slot.Occupant.VariantId)
+                        ? string.Empty
+                        : $" · {HubDecorationEditorViewModel.TranslateVariantLabel(slot.Occupant.VariantId)}";
                     string flipSuffix = slot.Occupant.LocalPose.FlipX ? " · 翻转" : string.Empty;
-                    string suspSuffix = slot.IsSuspendedByFestival ? " · 节日暂挂" : string.Empty;
-                    _slotOccupantLabel.text = $"当前：{ResolveDisplayName(state, slot.Occupant.DecorationId)}{variantSuffix}{flipSuffix}{suspSuffix}";
+                    _slotOccupantLabel.text = $"当前：{ResolveDisplayName(state, slot.Occupant.DecorationId)}{variantSuffix}{flipSuffix}";
                 }
                 else
                 {
-                    _slotOccupantLabel.text = "当前：空槽位（点选下方装饰直接摆放）";
+                    _slotOccupantLabel.text = "当前：空槽位（点选下方装饰摆放）";
                 }
-
-                _highlighter?.ShowSlot(_roomBinding, slot);
             }
             else
             {
                 _slotIndexLabel.text = "00/00";
                 _slotTitleLabel.text = "无可用槽位";
                 _slotOccupantLabel.text = string.Empty;
-                _highlighter?.Hide();
             }
 
-            // Categories
-            RebuildCategories(state);
-
-            // Catalog items
+            RebuildCategories(_categoryRowRoot, state);
             RebuildCatalogRows(state);
 
-            // Contextual actions
             SetRowInteractable(_flipWidget, state.CanFlip);
             SetRowInteractable(_variantWidget, state.CanCycleVariant);
             SetRowInteractable(_removeWidget, state.CanRemove);
             SetRowInteractable(_undoWidget, state.CanUndo);
             SetRowInteractable(_redoWidget, state.CanRedo);
 
-            string modeLabel = state.FestivalOverlayMode switch
-            {
-                HubFestivalOverlayMode.AtmosphereOnly => "仅氛围",
-                HubFestivalOverlayMode.Off => "关闭",
-                _ => "混搭"
-            };
-            _festivalModeWidget.PrimaryLabel.text = "节日融合";
-            _festivalModeWidget.SecondaryLabel.text = modeLabel;
+            _festivalModeWidget.PrimaryLabel.text = "节日装扮";
+            _festivalModeWidget.SecondaryLabel.text = FormatFestivalModeShort(state.FestivalOverlayMode);
             SetRowInteractable(_festivalModeWidget, state.CanChangeFestivalMode);
 
-            // Quick actions
             RebuildQuickActions(state);
 
-            // Footer
             _commitWidget.Root.gameObject.SetActive(state.CanCommit);
             _cancelWidget.PrimaryLabel.text = ro
                 ? _theme.Localize(_theme.closeReadOnlyButtonText)
@@ -842,11 +1009,14 @@ namespace ZeroEngine.HubDecoration.UI
 
             WireKeyboardNavigation();
             SnapAllRowVisuals();
-
-            int uiLayer = LayerMask.NameToLayer("UI");
-            if (uiLayer >= 0 && _canvasRoot != null)
-                SetLayerRecursive(_canvasRoot.gameObject, uiLayer);
         }
+
+        private static string FormatFestivalModeShort(HubFestivalOverlayMode mode) => mode switch
+        {
+            HubFestivalOverlayMode.AtmosphereOnly => "仅氛围",
+            HubFestivalOverlayMode.Off => "关闭",
+            _ => "开启"
+        };
 
         private string ResolveDisplayName(HubEditorViewState state, string decorationId)
         {
@@ -862,15 +1032,16 @@ namespace ZeroEngine.HubDecoration.UI
                 string shortName = lastColon >= 0 && lastColon + 1 < decorationId.Length
                     ? decorationId.Substring(lastColon + 1)
                     : decorationId;
-                return $"节日限定 · {shortName}";
+                return $"节日景物 · {shortName}";
             }
             return decorationId ?? string.Empty;
         }
 
-        private void RebuildCategories(HubEditorViewState state)
+        private void RebuildCategories(RectTransform targetRow, HubEditorViewState state)
         {
-            for (int i = _categoryRowRoot.childCount - 1; i >= 0; i--)
-                DestroyUnityObject(_categoryRowRoot.GetChild(i).gameObject);
+            if (targetRow == null) return;
+            for (int i = targetRow.childCount - 1; i >= 0; i--)
+                DestroyUnityObject(targetRow.GetChild(i).gameObject);
             _categoryTabs.Clear();
 
             for (int i = 0; i < state.Categories.Count; i++)
@@ -878,43 +1049,41 @@ namespace ZeroEngine.HubDecoration.UI
                 int idx = i;
                 bool active = idx == state.SelectedCategoryIndex;
                 var tabGo = new GameObject($"Cat_{idx}", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
-                tabGo.transform.SetParent(_categoryRowRoot, false);
+                tabGo.transform.SetParent(targetRow, false);
 
-                var hit = tabGo.GetComponent<Image>();
-                hit.color = new Color(0f, 0f, 0f, 0f);
-
+                tabGo.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0f);
                 var btn = tabGo.GetComponent<Button>();
                 btn.transition = Selectable.Transition.None;
                 btn.onClick.AddListener(() => _viewModel?.SelectCategory(idx));
 
                 var label = CreateLabel("Label", (RectTransform)tabGo.transform, state.Categories[idx], _theme.sectionFontSize, active ? _theme.inkFocused : _theme.inkSecondary, active ? FontStyles.Bold : FontStyles.Normal);
-                label.alignment = TextAlignmentOptions.MidlineLeft;
+                label.alignment = TextAlignmentOptions.Center;
+                label.overflowMode = TextOverflowModes.Overflow;
                 Stretch(label.rectTransform, bottom: 4f);
 
                 var le = tabGo.GetComponent<LayoutElement>();
-                le.preferredWidth = Mathf.Max(46f, state.Categories[idx].Length * 18f + 12f);
+                le.preferredWidth = Mathf.Max(52f, state.Categories[idx].Length * 18f + 16f);
                 le.preferredHeight = 32f;
 
                 var lineGo = new GameObject("Underline", typeof(RectTransform), typeof(Image));
                 lineGo.transform.SetParent(tabGo.transform, false);
                 var lrt = (RectTransform)lineGo.transform;
-                lrt.anchorMin = new Vector2(0f, 0f);
-                lrt.anchorMax = new Vector2(1f, 0f);
-                lrt.pivot = new Vector2(0f, 0f);
+                lrt.anchorMin = new Vector2(0.08f, 0f);
+                lrt.anchorMax = new Vector2(0.92f, 0f);
+                lrt.pivot = new Vector2(0.5f, 0f);
                 lrt.anchoredPosition = Vector2.zero;
                 lrt.sizeDelta = new Vector2(0f, 2f);
                 var underline = lineGo.GetComponent<Image>();
                 underline.color = active ? _theme.accent : Color.clear;
                 underline.raycastTarget = false;
 
-                var tab = new CategoryTabWidget
+                _categoryTabs.Add(new CategoryTabWidget
                 {
                     Button = btn,
                     Label = label,
                     Underline = underline,
                     IsActive = active
-                };
-                _categoryTabs.Add(tab);
+                });
             }
         }
 
@@ -934,8 +1103,8 @@ namespace ZeroEngine.HubDecoration.UI
                     : (!item.IsUnlocked
                         ? "未解锁"
                         : (!item.IsTagCompatible
-                            ? "槽位不符"
-                            : (item.IsInfiniteStock ? "无限" : $"×{item.RemainingCount}")));
+                            ? "位置不符"
+                            : (item.IsInfiniteStock ? "∞" : $"×{item.RemainingCount}")));
 
                 var row = CreateEditorialRowWidget(
                     $"Item_{i}",
@@ -1050,6 +1219,8 @@ namespace ZeroEngine.HubDecoration.UI
             }
             if (_surfaceCanvasGroup != null)
                 _surfaceCanvasGroup.alpha = ease;
+            if (_bottomDockCanvasGroup != null)
+                _bottomDockCanvasGroup.alpha = ease;
         }
 
         private void TickRowList(List<EditorialRowWidget> rows, float step)
@@ -1168,7 +1339,6 @@ namespace ZeroEngine.HubDecoration.UI
             le.preferredHeight = height;
             le.flexibleWidth = 1f;
 
-            // Transparent full-row hit target (zero gray boxes!)
             var hit = go.GetComponent<Image>();
             hit.color = new Color(0f, 0f, 0f, 0f);
             hit.raycastTarget = true;
@@ -1178,7 +1348,6 @@ namespace ZeroEngine.HubDecoration.UI
             if (onClick != null)
                 btn.onClick.AddListener(() => onClick());
 
-            // Left gradient focus wash
             var washGo = new GameObject("FocusWash", typeof(RectTransform), typeof(RawImage));
             washGo.transform.SetParent(rt, false);
             Stretch((RectTransform)washGo.transform);
@@ -1187,7 +1356,6 @@ namespace ZeroEngine.HubDecoration.UI
             wash.color = Color.clear;
             wash.raycastTarget = false;
 
-            // 3px left accent bar
             var barGo = new GameObject("LeftBar", typeof(RectTransform), typeof(Image));
             barGo.transform.SetParent(rt, false);
             var barRt = (RectTransform)barGo.transform;
@@ -1200,7 +1368,6 @@ namespace ZeroEngine.HubDecoration.UI
             leftBar.color = Color.clear;
             leftBar.raycastTarget = false;
 
-            // Primary flush-left label
             var primary = CreateLabel("Label", rt, primaryText, fontSize, _theme.inkIdle, FontStyles.Normal);
             primary.alignment = TextAlignmentOptions.MidlineLeft;
             primary.textWrappingMode = TextWrappingModes.NoWrap;
@@ -1244,16 +1411,16 @@ namespace ZeroEngine.HubDecoration.UI
             return widget;
         }
 
-        private Button CreateCompactStepButton(string name, RectTransform parent, string text, Action onClick)
+        private Button CreateCompactStepButton(string name, RectTransform parent, string text, Action onClick, float width = 58f, float height = 30f)
         {
             var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
             go.transform.SetParent(parent, false);
             var le = go.GetComponent<LayoutElement>();
-            le.preferredWidth = 58f;
-            le.preferredHeight = 30f;
+            le.preferredWidth = width;
+            le.preferredHeight = height;
 
             var hit = go.GetComponent<Image>();
-            hit.color = new Color(1f, 1f, 1f, 0.04f);
+            hit.color = new Color(1f, 1f, 1f, 0.06f);
 
             var btn = go.GetComponent<Button>();
             btn.transition = Selectable.Transition.None;
@@ -1262,6 +1429,7 @@ namespace ZeroEngine.HubDecoration.UI
 
             var label = CreateLabel("Label", (RectTransform)go.transform, text, _theme.metaFontSize, _theme.inkIdle, FontStyles.Normal);
             label.alignment = TextAlignmentOptions.Center;
+            label.overflowMode = TextOverflowModes.Overflow;
             Stretch(label.rectTransform);
             return btn;
         }
@@ -1344,7 +1512,6 @@ namespace ZeroEngine.HubDecoration.UI
 
         private float ResolveSafeLeftCanvasInset(RectTransform canvasRt)
         {
-            // Never double-inset if an external parent already applied SafeArea inward shift
             var parentRt = transform.parent as RectTransform;
             if (parentRt != null && parentRt.anchorMin.x > 0.001f)
                 return 0f;
@@ -1353,6 +1520,12 @@ namespace ZeroEngine.HubDecoration.UI
             float ratio = Mathf.Clamp01(Screen.safeArea.xMin / Screen.width);
             float refWidth = canvasRt != null && canvasRt.rect.width > 1f ? canvasRt.rect.width : 1920f;
             return ratio * refWidth;
+        }
+
+        private Camera ResolveWorldCamera()
+        {
+            Camera cam = _theme?.WorldCameraProvider != null ? _theme.WorldCameraProvider() : null;
+            return cam != null ? cam : Camera.main;
         }
 
         private T TrackAsset<T>(T asset) where T : UnityEngine.Object
@@ -1399,6 +1572,57 @@ namespace ZeroEngine.HubDecoration.UI
                 var c = new Color32(rgb.r, rgb.g, rgb.b, (byte)Mathf.RoundToInt(a * 255f));
                 for (int y = 0; y < h; y++)
                     px[y * w + x] = c;
+            }
+            tex.SetPixels32(px);
+            tex.Apply(false, true);
+            return tex;
+        }
+
+        private static Texture2D MakeBottomVignetteTexture(string name, int w, int h, Color baseColor)
+        {
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+            {
+                name = name,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            Color32 rgb = baseColor;
+            var px = new Color32[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                float v = (y + 0.5f) / h; // 0 = bottom, 1 = top
+                float a = Mathf.Pow(1f - v, 1.75f) * 0.62f;
+                var c = new Color32(rgb.r, rgb.g, rgb.b, (byte)Mathf.RoundToInt(a * 255f));
+                for (int x = 0; x < w; x++)
+                    px[y * w + x] = c;
+            }
+            tex.SetPixels32(px);
+            tex.Apply(false, true);
+            return tex;
+        }
+
+        private static Texture2D MakeCircleTexture(string name, int size, bool hollow)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = name,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            var px = new Color32[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f - half) / half;
+                    float dy = (y + 0.5f - half) / half;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = hollow
+                        ? SmoothStepEdge(0.68f, 0.76f, dist) * (1f - SmoothStepEdge(0.88f, 0.96f, dist))
+                        : (1f - SmoothStepEdge(0.84f, 0.96f, dist));
+                    px[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(Mathf.Clamp01(a) * 255f));
+                }
             }
             tex.SetPixels32(px);
             tex.Apply(false, true);

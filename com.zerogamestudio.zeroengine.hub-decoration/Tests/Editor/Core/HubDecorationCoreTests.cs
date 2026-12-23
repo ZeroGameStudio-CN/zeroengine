@@ -523,5 +523,70 @@ namespace ZeroEngine.HubDecoration.Tests
             Assert.IsFalse(vm.CommitAndClose());
             Assert.That(store.SaveCount, Is.EqualTo(1));
         }
+
+        [Test]
+        public void EditorViewModel_SmartFiltersCompatibleItems_DrivesPresetsHoverAndDirectSlotSelection()
+        {
+            var (room, catalog) = CreateSampleSetup();
+            var authority = new HubPresentationAuthorityController();
+            var session = new HubEditSession(new[] { room }, catalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument(), authorityReader: () => authority.Mode);
+
+            bool copied = false;
+            var vm = new HubDecorationEditorViewModel(
+                room,
+                session,
+                catalog,
+                UnlockAllDecorationOwnershipProvider.Instance,
+                filterIncompatibleItems: true,
+                presetSlots: new[]
+                {
+                    new HubEditorPresetSlot("preset_1", "方案 1", s =>
+                    {
+                        s.TryClearRoom("baseship_main");
+                        s.TryPlace("baseship_main", HubPlacementKind.Slot, "hero_center", "star_lantern", HubLocalPose.Identity, out _);
+                    }),
+                    new HubEditorPresetSlot("preset_2", "方案 2", s =>
+                    {
+                        s.TryClearRoom("baseship_main");
+                        s.TryPlace("baseship_main", HubPlacementKind.Slot, "wall_banner_a", "blood_banner", HubLocalPose.Identity, out _);
+                    })
+                },
+                hostDisplayNameReader: () => "星港房主",
+                onVisitorCopyLayout: () => copied = true);
+
+            // Smart filtering: on hero_center (tags: hero, floor), wall-only blood_banner must NOT clutter VisibleItems!
+            Assert.That(vm.State.AllSlots.Count, Is.EqualTo(4));
+            foreach (var item in vm.State.VisibleItems)
+                Assert.IsTrue(item.IsTagCompatible, $"Incompatible item '{item.DecorationId}' should be hidden by smart filter.");
+
+            // Direct slot selection by ID -> switches to wall_banner_a and shows blood_banner
+            Assert.IsTrue(vm.SelectSlotById("wall_banner_a"));
+            Assert.That(vm.SelectedSlotId, Is.EqualTo("wall_banner_a"));
+            Assert.That(vm.State.VisibleItems.Count, Is.EqualTo(1));
+            Assert.That(vm.State.VisibleItems[0].DecorationId, Is.EqualTo("blood_banner"));
+
+            // Hover & Overview camera toggle
+            vm.HoverDecoration("blood_banner");
+            Assert.That(vm.State.HoveredDecorationId, Is.EqualTo("blood_banner"));
+            vm.ToggleOverviewCameraMode();
+            Assert.IsTrue(vm.State.IsOverviewCameraMode);
+            vm.ClearHoverDecoration();
+            Assert.That(vm.State.HoveredDecorationId, Is.EqualTo(string.Empty));
+
+            // Preset switching
+            Assert.IsTrue(vm.SelectPreset("preset_1"));
+            Assert.That(session.WorkingDocument.Rooms["baseship_main"].FindInSlot("hero_center")?.DecorationId, Is.EqualTo("star_lantern"));
+            Assert.IsTrue(vm.SelectPreset("preset_2"));
+            Assert.That(session.WorkingDocument.Rooms["baseship_main"].FindInSlot("wall_banner_a")?.DecorationId, Is.EqualTo("blood_banner"));
+
+            // Visitor mode: preset edit blocked, visitor copy allowed, HostDisplayName propagated
+            authority.ApplyRemoteSnapshot(1, new HubPresentationSnapshot(1, "host", "christmas", true, Array.Empty<HubRoomSnapshot>()));
+            vm.Refresh();
+            Assert.IsFalse(vm.SelectPreset("preset_1"));
+            Assert.That(vm.State.HostDisplayName, Is.EqualTo("星港房主"));
+            Assert.IsTrue(vm.State.CanVisitorCopyLayout);
+            Assert.IsTrue(vm.ExecuteVisitorCopyLayout());
+            Assert.IsTrue(copied);
+        }
     }
 }
