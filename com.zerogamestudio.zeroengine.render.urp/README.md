@@ -1,11 +1,11 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-Version 0.13.0 requires `com.zerogamestudio.zeroengine.render` 0.15.0.
+Version 0.13.1 requires `com.zerogamestudio.zeroengine.render` 0.15.0 and `com.unity.modules.animation` 1.0.0.
 Gameplay classes, actor discovery, configuration and project assets stay in
 the consumer. The underlying Render package remains independent of URP.
 
-## Idle Room & Wallpaper Presentation Pipeline (0.13.0)
+## Idle Room & Wallpaper Presentation Pipeline (0.13.1)
 
 Zero-C#-per-room URP presentation pipeline under `ZeroEngine.Render.Urp`:
 
