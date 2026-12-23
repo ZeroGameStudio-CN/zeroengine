@@ -6,6 +6,14 @@ using UnityEngine;
 
 namespace ZeroEngine.HubDecoration.Unity
 {
+    /// <summary>
+    /// Internal marker attached to every <see cref="HubDecorationSession"/> PoseRoot so parent
+    /// variant/highlight traversals never bleed across mounted child boundaries.
+    /// </summary>
+    internal sealed class HubDecorationPoseRootMarker : MonoBehaviour
+    {
+    }
+
     public readonly struct HubPresentationPreMountContext
     {
         public readonly IHubRoomBinding RoomBinding;
@@ -186,6 +194,10 @@ namespace ZeroEngine.HubDecoration.Unity
                 return;
             }
 
+            IReadOnlyList<string> previousSuppressed = _currentComposition != null
+                ? _currentComposition.SuppressedLegacyLayerIds
+                : Array.Empty<string>();
+
             _currentComposition = composition;
             _currentVisualHash = composition.ContentHash;
             _currentAuthorityMode = authorityMode;
@@ -204,8 +216,10 @@ namespace ZeroEngine.HubDecoration.Unity
             _pendingChildrenByParentKey.Clear();
             _failedRetryKeys.Clear();
 
-            // Notify lifecycle contributors BEFORE mounting so legacy spatial layers suppress before unified ones spawn.
-            NotifyContributorsBeforeMount();
+            // Notify lifecycle contributors BEFORE unmounting/mounting with the UNION of previous and next
+            // suppressed legacy IDs so no old legacy layer re-enables before old unified props unmount!
+            ResolvedHubComposition preMountComposition = BuildTransitionPreMountComposition(previousSuppressed, composition);
+            NotifyContributorsBeforeMount(preMountComposition);
 
             // 1. Identify removed or structurally changed entries AND cascade to all mounted descendants
             //    so no child record survives under a rebuilt or destroyed parent PoseRoot.
@@ -337,6 +351,7 @@ namespace ZeroEngine.HubDecoration.Unity
             // Dedicated pose pivot preserves prefab authoring scale/hierarchy when FlipX or uniform scale is applied.
             HubZoneOrientation orientation = ResolveEntryOrientation(entry);
             var poseRoot = new GameObject($"[HubDecor:{entry.SourceLayer}] {entry.DecorationId}");
+            poseRoot.AddComponent<HubDecorationPoseRootMarker>();
             poseRoot.transform.SetParent(parentTf, false);
             HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
             if (_markDontSavePreview)
@@ -406,6 +421,14 @@ namespace ZeroEngine.HubDecoration.Unity
             }
             catch (OperationCanceledException)
             {
+                // If the asset loader externally canceled the task while this record is still active
+                // (not canceled by Dispose/removal/replacement), clean up and mark it retryable.
+                if (!_disposed && generation == record.MountGeneration &&
+                    _mountedByKey.TryGetValue(key, out var activeCanceled) && ReferenceEquals(activeCanceled, record) &&
+                    (record.LoadCts == null || !record.LoadCts.IsCancellationRequested))
+                {
+                    CleanupFailedRecord(key, record, $"Async mount canceled externally for '{record.Entry.DecorationId}'.", null);
+                }
                 return;
             }
             catch (Exception ex)
@@ -629,21 +652,66 @@ namespace ZeroEngine.HubDecoration.Unity
             if (poseRoot != null)
                 HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
             if (instance != null && !string.IsNullOrEmpty(entry.VariantId))
-            {
-                var receivers = instance.GetComponentsInChildren<IHubDecorationVariantReceiver>(true);
-                for (int i = 0; i < receivers.Length; i++)
-                    receivers[i]?.ApplyHubDecorationVariant(entry.VariantId);
-            }
+                ApplyVariantToOwnedSubtree(instance.transform, instance.transform, entry.VariantId);
         }
 
-        private void NotifyContributorsBeforeMount()
+        private static void ApplyVariantToOwnedSubtree(Transform root, Transform current, string variantId)
         {
-            if (_disposed || _contributors.Count == 0 || _currentComposition == null)
+            if (current == null)
+                return;
+            if (current != root && current.GetComponent<HubDecorationPoseRootMarker>() != null)
+                return;
+
+            var localReceivers = current.GetComponents<IHubDecorationVariantReceiver>();
+            for (int i = 0; i < localReceivers.Length; i++)
+                localReceivers[i]?.ApplyHubDecorationVariant(variantId);
+
+            for (int i = 0; i < current.childCount; i++)
+                ApplyVariantToOwnedSubtree(root, current.GetChild(i), variantId);
+        }
+
+        private static ResolvedHubComposition BuildTransitionPreMountComposition(
+            IReadOnlyList<string> previousSuppressed,
+            ResolvedHubComposition nextComposition)
+        {
+            if (previousSuppressed == null || previousSuppressed.Count == 0 || nextComposition == null)
+                return nextComposition;
+
+            var union = new List<string>(nextComposition.SuppressedLegacyLayerIds.Count + previousSuppressed.Count);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < nextComposition.SuppressedLegacyLayerIds.Count; i++)
+            {
+                string id = nextComposition.SuppressedLegacyLayerIds[i];
+                if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                    union.Add(id);
+            }
+
+            bool addedPrevious = false;
+            for (int i = 0; i < previousSuppressed.Count; i++)
+            {
+                string id = previousSuppressed[i];
+                if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                {
+                    union.Add(id);
+                    addedPrevious = true;
+                }
+            }
+
+            if (!addedPrevious)
+                return nextComposition;
+
+            union.Sort(StringComparer.OrdinalIgnoreCase);
+            return nextComposition.WithSuppressedLegacyLayerIds(union);
+        }
+
+        private void NotifyContributorsBeforeMount(ResolvedHubComposition preMountComposition)
+        {
+            if (_disposed || _contributors.Count == 0 || preMountComposition == null)
                 return;
 
             var ctx = new HubPresentationPreMountContext(
                 _roomBinding,
-                _currentComposition,
+                preMountComposition,
                 _catalog,
                 _currentAuthorityMode,
                 _sessionToken);

@@ -38,6 +38,11 @@
       "define": "ZE_HUBDECOR_HAS_FESTIVAL"
     },
     {
+      "name": "com.zerogamestudio.zeroengine.festival",
+      "expression": "0.3.0",
+      "define": "ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL"
+    },
+    {
       "name": "com.zerogamestudio.zeroengine.render.urp",
       "expression": "0.13.0",
       "define": "ZE_HUBDECOR_HAS_RENDER_URP"

@@ -25,11 +25,19 @@ namespace ZeroEngine.Festival.Unity
     /// </summary>
     public readonly struct FestivalPresentationPolicy
     {
+        private readonly bool _hasScope;
+
         public FestivalPresentationOverrideMode Mode { get; }
         public string ForcedFestivalId { get; }
         public bool ForcedIsPeakDay { get; }
         public Transform ScopeRoot { get; }
         public IReadOnlyList<string> SuppressedMountSlotIds { get; }
+
+        /// <summary>
+        /// True when this policy was scoped to a Unity Transform that has since been destroyed,
+        /// so it must never degrade into a global lease.
+        /// </summary>
+        internal bool IsScopeDestroyed => _hasScope && ScopeRoot == null;
 
         public FestivalPresentationPolicy(
             FestivalPresentationOverrideMode mode,
@@ -41,6 +49,7 @@ namespace ZeroEngine.Festival.Unity
             Mode = mode;
             ForcedFestivalId = (forcedFestivalId ?? string.Empty).Trim();
             ForcedIsPeakDay = forcedIsPeakDay;
+            _hasScope = !ReferenceEquals(scopeRoot, null);
             ScopeRoot = scopeRoot;
 
             if (suppressedMountSlotIds != null && suppressedMountSlotIds.Count > 0)
@@ -82,11 +91,13 @@ namespace ZeroEngine.Festival.Unity
 
         internal bool MatchesTransform(Transform target)
         {
-            if (ScopeRoot == null)
-                return true;
-            if (target == null)
-                return false;
-            return target == ScopeRoot || target.IsChildOf(ScopeRoot);
+            if (_hasScope)
+            {
+                if (ScopeRoot == null || target == null)
+                    return false;
+                return target == ScopeRoot || target.IsChildOf(ScopeRoot);
+            }
+            return true;
         }
 
         internal bool SuppressesSlot(string slotId)
@@ -124,6 +135,7 @@ namespace ZeroEngine.Festival.Unity
             if (_disposed)
                 return;
             _policy = nextPolicy;
+            FestivalPresentationControl.EnsureLeaseRegistered(this);
             FestivalPresentationControl.NotifyChanged();
         }
 
@@ -146,14 +158,46 @@ namespace ZeroEngine.Festival.Unity
 
         public static event Action OnPresentationPolicyChanged;
 
-        public static bool HasActiveLeases => _leases.Count > 0;
+        public static bool HasActiveLeases
+        {
+            get
+            {
+                PruneDestroyedScopedLeases();
+                return _leases.Count > 0;
+            }
+        }
 
         public static FestivalPresentationLease PushLease(FestivalPresentationPolicy policy)
         {
+            PruneDestroyedScopedLeases();
             var lease = new FestivalPresentationLease(policy);
-            _leases.Add(lease);
+            if (!policy.IsScopeDestroyed)
+                _leases.Add(lease);
             NotifyChanged();
             return lease;
+        }
+
+        internal static void EnsureLeaseRegistered(FestivalPresentationLease lease)
+        {
+            if (lease == null || lease.IsDisposed)
+                return;
+            if (lease.Policy.IsScopeDestroyed)
+            {
+                _leases.Remove(lease);
+                return;
+            }
+            if (!_leases.Contains(lease))
+                _leases.Add(lease);
+        }
+
+        private static void PruneDestroyedScopedLeases()
+        {
+            for (int i = _leases.Count - 1; i >= 0; i--)
+            {
+                var lease = _leases[i];
+                if (lease == null || lease.IsDisposed || lease.Policy.IsScopeDestroyed)
+                    _leases.RemoveAt(i);
+            }
         }
 
         internal static void RemoveLease(FestivalPresentationLease lease)
@@ -172,6 +216,7 @@ namespace ZeroEngine.Festival.Unity
 
         public static bool IsMountSlotSuppressed(string slotId, Transform componentTransform)
         {
+            PruneDestroyedScopedLeases();
             if (_leases.Count == 0 || string.IsNullOrWhiteSpace(slotId))
                 return false;
 
@@ -191,6 +236,7 @@ namespace ZeroEngine.Festival.Unity
 
         public static FestivalSnapshot ResolveEffectiveSnapshot(FestivalSnapshot localSnapshot, Transform componentTransform)
         {
+            PruneDestroyedScopedLeases();
             if (_leases.Count == 0)
                 return localSnapshot;
 

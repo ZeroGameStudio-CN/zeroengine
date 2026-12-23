@@ -265,6 +265,17 @@ namespace ZeroEngine.HubDecoration
             MetadataHash = ComputeMetadataHash(ContentHash);
         }
 
+        public ResolvedHubComposition WithSuppressedLegacyLayerIds(IReadOnlyList<string> suppressedLegacyLayerIds) =>
+            new ResolvedHubComposition(
+                RoomBindingId,
+                EffectiveBaseThemeId,
+                EffectiveFestivalId,
+                IsFestivalPeakDay,
+                OverlayMode,
+                Entries,
+                SuspendedPersonalEntries,
+                suppressedLegacyLayerIds);
+
         public bool IsPersonalPlacementSuspended(string placementId, out SuspendedPersonalEntry info)
         {
             info = default;
@@ -571,11 +582,12 @@ namespace ZeroEngine.HubDecoration
                     assetRefKind: HubAssetRefKind.Catalog));
             }
 
-            // Ownership of matched legacy layers stays claimed across BlendWithPolicy / AtmosphereOnly / Off / PersonalOverridesFestival
+            // Ownership of matched legacy layers stays claimed across BlendWithPolicy / AtmosphereOnly / Off
             // so the legacy theme session never re-spawns a seasonal prop that HubDecoration intentionally owns or hides.
-            IReadOnlyList<string> suppressedLegacy = festivalLayer != null && festivalLayer.HasFestival
-                ? festivalLayer.SuppressedLegacyLayerIds
-                : Array.Empty<string>();
+            IReadOnlyList<string> suppressedLegacy =
+                festivalLayer != null && festivalLayer.HasFestival
+                    ? festivalLayer.SuppressedLegacyLayerIds
+                    : Array.Empty<string>();
 
             return new ResolvedHubComposition(
                 room.RoomBindingId,
@@ -595,16 +607,13 @@ namespace ZeroEngine.HubDecoration
             out float min,
             out float max)
         {
-            float dist = track.ProjectDistance(fe.LocalPose.Position, out _);
             HubVec3 size = fe.AssetRefKind == HubAssetRefKind.Catalog && catalog != null && catalog.TryGet(fe.DecorationId, out DecorationSpec spec)
                 ? spec.FootprintSize
                 : HubVec3.One;
             float margin = fe.AssetRefKind == HubAssetRefKind.Catalog && catalog != null && catalog.TryGet(fe.DecorationId, out DecorationSpec mSpec)
                 ? mSpec.ClearanceMargin
                 : 0f;
-            float half = track.ComputeProjectedHalfExtent(fe.LocalPose, size, margin);
-            min = dist - half;
-            max = dist + half;
+            track.ComputeProjectedInterval(fe.LocalPose, size, margin, out min, out max);
         }
 
         private static bool HasOverlappingPersonalTrackItem(
@@ -619,11 +628,10 @@ namespace ZeroEngine.HubDecoration
                 var p = personalPlacements[i];
                 if (p.Kind != HubPlacementKind.Track || !string.Equals(p.TargetId, track.TrackId, StringComparison.OrdinalIgnoreCase))
                     continue;
-                float d = track.ProjectDistance(p.LocalPose.Position, out _);
                 HubVec3 size = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec spec) ? spec.FootprintSize : HubVec3.One;
                 float margin = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec mSpec) ? mSpec.ClearanceMargin : 0f;
-                float half = track.ComputeProjectedHalfExtent(p.LocalPose, size, margin);
-                if (fMin < d + half - 0.001f && fMax > d - half + 0.001f)
+                track.ComputeProjectedInterval(p.LocalPose, size, margin, out float pMin, out float pMax);
+                if (fMin < pMax - 0.001f && fMax > pMin + 0.001f)
                     return true;
             }
             return false;
@@ -635,12 +643,9 @@ namespace ZeroEngine.HubDecoration
             HubDecorationCatalog catalog,
             List<(string trackId, float min, float max)> intervals)
         {
-            float d = track.ProjectDistance(p.LocalPose.Position, out _);
             HubVec3 size = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec spec) ? spec.FootprintSize : HubVec3.One;
             float margin = catalog != null && catalog.TryGet(p.DecorationId, out DecorationSpec mSpec) ? mSpec.ClearanceMargin : 0f;
-            float half = track.ComputeProjectedHalfExtent(p.LocalPose, size, margin);
-            float pMin = d - half;
-            float pMax = d + half;
+            track.ComputeProjectedInterval(p.LocalPose, size, margin, out float pMin, out float pMax);
             for (int i = 0; i < intervals.Count; i++)
             {
                 if (!string.Equals(intervals[i].trackId, track.TrackId, StringComparison.OrdinalIgnoreCase))
@@ -710,13 +715,13 @@ namespace ZeroEngine.HubDecoration
             IReadOnlyList<HubFestivalExclusionVolume> volumes,
             HubDecorationCatalog catalog)
         {
-            HubVec3 roomLocalPos = placement.LocalPose.Position;
+            HubLocalPose roomLocalPose = placement.LocalPose;
             if (placement.Kind == HubPlacementKind.Slot && room.TryGetSlot(placement.TargetId, out HubSlotDescriptor slot))
             {
                 // Respect slot policy if explicitly PersonalOverridesFestival
                 if (slot.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
                     return false;
-                roomLocalPos = slot.AnchorLocalPosition + placement.LocalPose.Position;
+                roomLocalPose = slot.ComposeRoomLocalPose(placement.LocalPose);
             }
             else if (placement.Kind == HubPlacementKind.Track && room.TryGetTrack(placement.TargetId, out HubTrackDescriptor track))
             {
@@ -732,7 +737,7 @@ namespace ZeroEngine.HubDecoration
             HubVec3 size = catalog != null && catalog.TryGet(placement.DecorationId, out DecorationSpec spec)
                 ? spec.FootprintSize
                 : HubVec3.One;
-            HubBounds3 box = HubBounds3.ComputeFootprint(placement.LocalPose.WithPosition(roomLocalPos), size);
+            HubBounds3 box = HubBounds3.ComputeFootprint(roomLocalPose, size);
 
             for (int i = 0; i < volumes.Count; i++)
             {

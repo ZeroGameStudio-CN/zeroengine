@@ -99,8 +99,18 @@ namespace ZeroEngine.HubDecoration
                 return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, "Room descriptor is null.");
             if (document == null || candidate == null)
                 return PlacementValidationResult.Fail(PlacementFailureReason.InvalidPose, "Document or placement is null.");
+            if (!HubPresentationSnapshotCodec.IsValidPlacementKind(candidate.Kind))
+                return PlacementValidationResult.Fail(PlacementFailureReason.PlacementKindNotAllowed, $"Invalid placement kind {(byte)candidate.Kind}.");
+            if (System.Text.Encoding.UTF8.GetByteCount(candidate.PlacementId) > HubPresentationSnapshotCodec.MaxPlacementIdUtf8Bytes)
+                return PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, $"PlacementId exceeds {HubPresentationSnapshotCodec.MaxPlacementIdUtf8Bytes} UTF-8 bytes.");
+            if (candidate.Kind != HubPlacementKind.AttachedSurface && string.IsNullOrWhiteSpace(candidate.TargetId))
+                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget, $"TargetId is required for {candidate.Kind}.");
+            if (candidate.Kind != HubPlacementKind.AttachedSurface && !string.IsNullOrWhiteSpace(candidate.ParentPlacementId))
+                return PlacementValidationResult.Fail(PlacementFailureReason.InvalidTargetCombination, $"Non-AttachedSurface placement ({candidate.Kind}) cannot specify ParentPlacementId.");
             if (!candidate.LocalPose.IsFinite)
                 return PlacementValidationResult.Fail(PlacementFailureReason.InvalidPose, "Placement pose contains NaN or Infinity.");
+            if (candidate.LocalPose.Scale.X <= 0.01f || candidate.LocalPose.Scale.Y <= 0.01f || candidate.LocalPose.Scale.Z <= 0.01f)
+                return PlacementValidationResult.Fail(PlacementFailureReason.ScaleOutOfRange, "Placement scale components must be strictly positive (> 0.01).");
             if (catalog == null || !catalog.TryGet(candidate.DecorationId, out DecorationSpec spec))
                 return PlacementValidationResult.Fail(PlacementFailureReason.UnknownDecoration, $"Unknown decoration '{candidate.DecorationId}'.");
 
@@ -126,14 +136,14 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
-            // Reject duplicate PlacementId against both active and preserved-unknown entries unless replacing/moving that exact ID.
+            // Reject duplicate PlacementId against active entries, preserved-unknown entries, and orphaned preserved parent refs.
             if (roomLayout != null &&
                 !effectiveIgnored.Contains(candidate.PlacementId) &&
-                roomLayout.ContainsPlacementId(candidate.PlacementId))
+                roomLayout.ContainsOrReferencesPlacementId(candidate.PlacementId))
             {
                 return PlacementValidationResult.Fail(
                     PlacementFailureReason.DuplicatePlacementId,
-                    $"PlacementId '{candidate.PlacementId}' already exists in room '{roomDescriptor.RoomBindingId}'.",
+                    $"PlacementId '{candidate.PlacementId}' already exists or is referenced by preserved items in room '{roomDescriptor.RoomBindingId}'.",
                     candidate.PlacementId);
             }
 
@@ -162,7 +172,7 @@ namespace ZeroEngine.HubDecoration
             if (!stock.IsUnlocked)
                 return PlacementValidationResult.Fail(PlacementFailureReason.InsufficientStock, $"Decoration '{spec.DecorationId}' is locked.");
 
-            int globalUsed = document.CountGlobalPlacements(spec.DecorationId, effectiveIgnored);
+            int globalUsed = document.CountGlobalPlacementsExcludingSet(spec.DecorationId, effectiveIgnored);
 
             if (!stock.IsInfinite && globalUsed + 1 > stock.OwnedCount)
                 return PlacementValidationResult.Fail(PlacementFailureReason.InsufficientStock, $"Owned={stock.OwnedCount}, already placed={globalUsed}.");
@@ -231,10 +241,20 @@ namespace ZeroEngine.HubDecoration
             HubLayoutDocument document,
             IReadOnlyDictionary<string, HubRoomDescriptor> roomsById,
             HubDecorationCatalog catalog,
-            IDecorationOwnershipProvider ownership)
+            IDecorationOwnershipProvider ownership) =>
+            ValidateDocument(document, roomsById, catalog, ownership, baselineForUnregisteredRooms: null);
+
+        public static PlacementValidationResult ValidateDocument(
+            HubLayoutDocument document,
+            IReadOnlyDictionary<string, HubRoomDescriptor> roomsById,
+            HubDecorationCatalog catalog,
+            IDecorationOwnershipProvider ownership,
+            HubLayoutDocument baselineForUnregisteredRooms)
         {
             if (document == null)
                 return PlacementValidationResult.Fail(PlacementFailureReason.InvalidPose, "Document is null.");
+            if (!HubPresentationSnapshotCodec.IsValidOverlayMode(document.FestivalOverlayMode))
+                return PlacementValidationResult.Fail(PlacementFailureReason.InvalidPose, $"Invalid overlay mode {(byte)document.FestivalOverlayMode}.");
             if (catalog == null)
                 return PlacementValidationResult.Fail(PlacementFailureReason.UnknownDecoration, "Catalog is null.");
 
@@ -245,9 +265,20 @@ namespace ZeroEngine.HubDecoration
             {
                 var roomLayout = kv.Value;
                 if (roomLayout == null) continue;
+                var seenRoomIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < roomLayout.Placements.Count; i++)
                 {
                     var p = roomLayout.Placements[i];
+                    if (!HubPresentationSnapshotCodec.IsValidPlacementKind(p.Kind))
+                        return PlacementValidationResult.Fail(PlacementFailureReason.PlacementKindNotAllowed, $"Placement '{p.PlacementId}' has invalid kind {(byte)p.Kind}.", p.PlacementId);
+                    if (System.Text.Encoding.UTF8.GetByteCount(p.PlacementId) > HubPresentationSnapshotCodec.MaxPlacementIdUtf8Bytes)
+                        return PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, $"PlacementId '{p.PlacementId}' exceeds max length.", p.PlacementId);
+                    if (!seenRoomIds.Add(p.PlacementId))
+                        return PlacementValidationResult.Fail(PlacementFailureReason.DuplicatePlacementId, $"Duplicate PlacementId '{p.PlacementId}'.", p.PlacementId);
+                    if (p.Kind != HubPlacementKind.AttachedSurface && string.IsNullOrWhiteSpace(p.TargetId))
+                        return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget, $"Placement '{p.PlacementId}' requires a TargetId.", p.PlacementId);
+                    if (p.Kind != HubPlacementKind.AttachedSurface && !string.IsNullOrWhiteSpace(p.ParentPlacementId))
+                        return PlacementValidationResult.Fail(PlacementFailureReason.InvalidTargetCombination, $"Non-AttachedSurface placement '{p.PlacementId}' cannot have ParentPlacementId.", p.PlacementId);
                     if (!p.LocalPose.IsFinite)
                         return PlacementValidationResult.Fail(PlacementFailureReason.InvalidPose, $"Placement '{p.PlacementId}' has non-finite pose.", p.PlacementId);
                     if (!catalog.TryGet(p.DecorationId, out DecorationSpec spec))
@@ -273,8 +304,21 @@ namespace ZeroEngine.HubDecoration
             foreach (var kv in document.Rooms)
             {
                 var roomLayout = kv.Value;
-                if (roomLayout == null || !roomsById.TryGetValue(roomLayout.RoomBindingId, out HubRoomDescriptor roomDesc))
+                if (roomLayout == null)
                     continue;
+                if (!roomsById.TryGetValue(roomLayout.RoomBindingId, out HubRoomDescriptor roomDesc))
+                {
+                    // Allow untouched historical rooms to survive unchanged across single-room edits,
+                    // but strictly forbid modifying or replacing an unregistered room without its descriptor.
+                    if (baselineForUnregisteredRooms != null &&
+                        !AreRoomLayoutsIdentical(baselineForUnregisteredRooms, roomLayout))
+                    {
+                        return PlacementValidationResult.Fail(
+                            PlacementFailureReason.UnknownRoom,
+                            $"Cannot modify or apply preset to unregistered room '{roomLayout.RoomBindingId}' without its HubRoomDescriptor.");
+                    }
+                    continue;
+                }
 
                 // Validate each placement against a progressively constructed room copy (topological order)
                 var ordered = OrderTopologically(roomLayout.Placements);
@@ -373,6 +417,9 @@ namespace ZeroEngine.HubDecoration
             if (!room.TryGetSlot(candidate.TargetId, out HubSlotDescriptor slot))
                 return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget, $"Unknown slot '{candidate.TargetId}'.");
 
+            if (!slot.IsPlayerEditable)
+                return PlacementValidationResult.Fail(PlacementFailureReason.PlacementKindNotAllowed, $"Slot '{slot.SlotId}' is reserved and not player-editable.");
+
             if (!HubDescriptorHelpers.AnyTagMatches(slot.AllowedTags, spec.Tags))
                 return PlacementValidationResult.Fail(PlacementFailureReason.TagMismatch, $"Decoration '{spec.DecorationId}' tags do not match slot '{slot.SlotId}'.");
 
@@ -444,13 +491,11 @@ namespace ZeroEngine.HubDecoration
             if (!rotCheck.IsValid)
                 return rotCheck;
 
-            float dist = track.ProjectDistance(candidate.LocalPose.Position, out float perpDist);
+            track.ProjectDistance(candidate.LocalPose.Position, out float perpDist);
             if (perpDist > 0.15f)
                 return PlacementValidationResult.Fail(PlacementFailureReason.OutOfBounds, $"Placement is {perpDist:F2} units off track '{track.TrackId}'.");
 
-            float candHalf = track.ComputeProjectedHalfExtent(candidate.LocalPose, spec.FootprintSize, spec.ClearanceMargin);
-            float candMin = dist - candHalf;
-            float candMax = dist + candHalf;
+            track.ComputeProjectedInterval(candidate.LocalPose, spec.FootprintSize, spec.ClearanceMargin, out float candMin, out float candMax);
             if (candMin < -0.01f || candMax > track.Length + 0.01f)
                 return PlacementValidationResult.Fail(PlacementFailureReason.OutOfBounds, $"Track footprint [{candMin:F2}, {candMax:F2}] exceeds track length {track.Length:F2}.");
 
@@ -464,11 +509,10 @@ namespace ZeroEngine.HubDecoration
                     if (p.Kind != HubPlacementKind.Track || !string.Equals(p.TargetId, track.TrackId, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    float otherDist = track.ProjectDistance(p.LocalPose.Position, out _);
-                    float otherHalf = catalog.TryGet(p.DecorationId, out DecorationSpec otherSpec)
-                        ? track.ComputeProjectedHalfExtent(p.LocalPose, otherSpec.FootprintSize, otherSpec.ClearanceMargin)
-                        : 0.5f;
-                    if (candMin < otherDist + otherHalf - 0.001f && candMax > otherDist - otherHalf + 0.001f)
+                    HubVec3 otherSize = catalog.TryGet(p.DecorationId, out DecorationSpec otherSpec) ? otherSpec.FootprintSize : HubVec3.One;
+                    float otherMargin = otherSpec != null ? otherSpec.ClearanceMargin : 0f;
+                    track.ComputeProjectedInterval(p.LocalPose, otherSize, otherMargin, out float otherMin, out float otherMax);
+                    if (candMin < otherMax - 0.001f && candMax > otherMin + 0.001f)
                         return PlacementValidationResult.Fail(PlacementFailureReason.FootprintCollision, $"Overlaps track placement '{p.PlacementId}'.", p.PlacementId);
                 }
             }
@@ -587,11 +631,13 @@ namespace ZeroEngine.HubDecoration
                 new HubVec3(parentSpec.SurfaceBoundsSize.X, surfaceMaxY, parentSpec.SurfaceBoundsSize.Z));
             HubBounds3 childBox = HubBounds3.ComputeFootprint(candidate.LocalPose, spec.FootprintSize, HubZoneOrientation.FloorXZ, spec.ClearanceMargin);
 
-            // Enforce both XZ surface bounds AND vertical resting-plane normal bounds (no floating Y=100 or buried Y=-5).
+            // Enforce XZ surface bounds AND full rotated bounding box Y interval [0, surfaceMaxY]
+            // (so inverted/pitched children cannot penetrate below the tabletop into negative Y).
             if (candidate.LocalPose.Position.Y < -0.05f ||
                 candidate.LocalPose.Position.Y > 0.05f ||
                 childBox.Min.X < surfaceLocalBounds.Min.X - 0.01f || childBox.Max.X > surfaceLocalBounds.Max.X + 0.01f ||
                 childBox.Min.Z < surfaceLocalBounds.Min.Z - 0.01f || childBox.Max.Z > surfaceLocalBounds.Max.Z + 0.01f ||
+                childBox.Min.Y < -0.05f ||
                 childBox.Max.Y > surfaceMaxY + 0.05f)
             {
                 return PlacementValidationResult.Fail(PlacementFailureReason.OutOfBounds, $"Child exceeds parent surface bounds on '{parent.PlacementId}'.");
@@ -681,7 +727,7 @@ namespace ZeroEngine.HubDecoration
                         return false;
                     conflictGroup = slot.SpatialConflictGroup;
                     box = HubBounds3.ComputeFootprint(
-                        placement.LocalPose.WithPosition(slot.AnchorLocalPosition + placement.LocalPose.Position),
+                        slot.ComposeRoomLocalPose(placement.LocalPose),
                         size,
                         HubZoneOrientation.FloorXZ,
                         margin);
@@ -802,5 +848,39 @@ namespace ZeroEngine.HubDecoration
         private static bool IsIgnored(string placementId, string ignorePlacementId) =>
             !string.IsNullOrEmpty(ignorePlacementId) &&
             string.Equals(placementId, ignorePlacementId, StringComparison.OrdinalIgnoreCase);
+
+        private static bool AreRoomLayoutsIdentical(HubLayoutDocument baselineDoc, HubRoomLayout candidateRoom)
+        {
+            if (baselineDoc == null || candidateRoom == null)
+                return false;
+            if (!baselineDoc.TryGetRoom(candidateRoom.RoomBindingId, out HubRoomLayout baseRoom) || baseRoom == null)
+                return candidateRoom.Placements.Count == 0 && candidateRoom.PreservedUnknownPlacements.Count == 0;
+            if (!string.Equals(baseRoom.BaseThemeId, candidateRoom.BaseThemeId, StringComparison.Ordinal))
+                return false;
+            return ArePlacementListsIdentical(baseRoom.Placements, candidateRoom.Placements) &&
+                   ArePlacementListsIdentical(baseRoom.PreservedUnknownPlacements, candidateRoom.PreservedUnknownPlacements);
+        }
+
+        private static bool ArePlacementListsIdentical(List<DecorationPlacement> a, List<DecorationPlacement> b)
+        {
+            if (a.Count != b.Count)
+                return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                var x = a[i];
+                var y = b[i];
+                if (!string.Equals(x.PlacementId, y.PlacementId, StringComparison.OrdinalIgnoreCase) ||
+                    x.Kind != y.Kind ||
+                    !string.Equals(x.TargetId, y.TargetId, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(x.ParentPlacementId, y.ParentPlacementId, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(x.DecorationId, y.DecorationId, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(x.VariantId, y.VariantId, StringComparison.OrdinalIgnoreCase) ||
+                    !x.LocalPose.ApproxEquals(y.LocalPose))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 }

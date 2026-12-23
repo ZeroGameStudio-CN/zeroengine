@@ -25,6 +25,7 @@ namespace ZeroEngine.HubDecoration
         public IReadOnlyList<string> SupportedVariants { get; }
         public string DefaultVariantId { get; }
         public bool AllowFlipX { get; }
+        public bool IsSeasonal { get; }
 
         public bool ProvidesSurface => !string.IsNullOrEmpty(ProvidedSurfaceTag) && SurfaceBoundsSize.X > 0.01f && SurfaceBoundsSize.Z > 0.01f;
 
@@ -45,7 +46,8 @@ namespace ZeroEngine.HubDecoration
             int complexityCost = 1,
             IReadOnlyList<string> supportedVariants = null,
             string defaultVariantId = null,
-            bool allowFlipX = true)
+            bool allowFlipX = true,
+            bool isSeasonal = false)
         {
             if (string.IsNullOrWhiteSpace(decorationId))
                 throw new ArgumentException("DecorationId is required.", nameof(decorationId));
@@ -72,6 +74,7 @@ namespace ZeroEngine.HubDecoration
                 ? defaultVariantId.Trim()
                 : (SupportedVariants.Count > 0 ? SupportedVariants[0] : string.Empty);
             AllowFlipX = allowFlipX;
+            IsSeasonal = isSeasonal;
         }
 
         public bool SupportsVariant(string variantId)

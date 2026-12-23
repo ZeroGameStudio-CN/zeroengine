@@ -544,9 +544,11 @@ namespace ZeroEngine.HubDecoration.Unity
                     return null;
                 if (!task.IsCompleted)
                 {
-                    cts.Cancel();
-                    // Always observe unfinished async tasks so loaders that ignore CancellationToken still get released.
+                    // Attach late-handle release observer BEFORE canceling so throwing cancel callbacks
+                    // can never skip cleanup of late-completing handles.
                     _ = ReleaseLateThumbnailHandleAsync(task);
+                    try { cts.Cancel(); }
+                    catch { /* Ignore exceptions from third-party cancellation callbacks */ }
                     return null;
                 }
                 if (task.Status != TaskStatus.RanToCompletion)
@@ -642,21 +644,30 @@ namespace ZeroEngine.HubDecoration.Unity
             finally
             {
                 if (activeRtSwapped)
-                    RenderTexture.active = prevActive;
+                {
+                    try { RenderTexture.active = prevActive; } catch { }
+                }
                 if (cam != null)
-                    cam.targetTexture = null;
+                {
+                    try { cam.targetTexture = null; } catch { }
+                }
                 if (tex != null && !texOwnershipTransferred)
-                    DestroySafe(tex);
+                {
+                    try { DestroySafe(tex); } catch { }
+                }
                 if (rt != null)
                 {
-                    rt.Release();
-                    DestroySafe(rt);
+                    try { rt.Release(); } catch { }
+                    try { DestroySafe(rt); } catch { }
                 }
-                handle?.Release();
-                DestroySafe(keyLightGo);
-                DestroySafe(fillLightGo);
-                DestroySafe(camGo);
-                DestroySafe(stageRoot);
+                if (handle != null)
+                {
+                    try { handle.Release(); } catch { }
+                }
+                try { DestroySafe(keyLightGo); } catch { }
+                try { DestroySafe(fillLightGo); } catch { }
+                try { DestroySafe(camGo); } catch { }
+                try { DestroySafe(stageRoot); } catch { }
             }
         }
 

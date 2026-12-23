@@ -268,6 +268,37 @@ namespace ZeroEngine.Festival.Tests
         }
 
         [Test]
+        public void PresentationControl_DestroyedScopedRoomLeaseDoesNotBecomeGlobal()
+        {
+            var catalog = CreateSampleCatalog(out _, out _);
+            var service = new FestivalService(catalog.BuildRuleDefinitions());
+            var xmasSnap = service.EvaluateDate(new DateTime(2026, 12, 25));
+            Assert.IsTrue(xmasSnap.HasActiveFestival);
+
+            var roomA = new GameObject("DestroyedScopedRoomA");
+            var roomB = Track(new GameObject("IndependentRoomB"));
+
+            var lease = FestivalPresentationControl.PushLease(FestivalPresentationPolicy.Suppress(roomA.transform));
+            try
+            {
+                Assert.IsFalse(FestivalPresentationControl.ResolveEffectiveSnapshot(xmasSnap, roomA.transform).HasActiveFestival);
+                Assert.IsTrue(FestivalPresentationControl.ResolveEffectiveSnapshot(xmasSnap, roomB.transform).HasActiveFestival);
+
+                // Destroy Room A BEFORE disposing the lease -> must NOT degrade into a global SuppressAll lease!
+                UnityEngine.Object.DestroyImmediate(roomA);
+                var resolvedB = FestivalPresentationControl.ResolveEffectiveSnapshot(xmasSnap, roomB.transform);
+                Assert.IsTrue(resolvedB.HasActiveFestival && resolvedB.PrimaryFestivalId == "christmas",
+                    "Destroyed scoped room lease must never apply globally to independent Room B.");
+                Assert.IsFalse(FestivalPresentationControl.HasActiveLeases,
+                    "Destroyed scoped lease must be pruned automatically.");
+            }
+            finally
+            {
+                lease.Dispose();
+            }
+        }
+
+        [Test]
         public void ActiveToggleAndVisualSwap_RestorePristineStateAfterPreview()
         {
             var catalog = CreateSampleCatalog(out _, out _);

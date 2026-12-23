@@ -107,6 +107,26 @@ namespace ZeroEngine.HubDecoration
         public bool ContainsPlacementId(string placementId) =>
             FindByPlacementIdIncludingPreserved(placementId) != null;
 
+        /// <summary>
+        /// Returns true if <paramref name="placementId"/> is used by any active placement, any preserved unknown placement,
+        /// OR referenced as a <see cref="DecorationPlacement.ParentPlacementId"/> by any preserved unknown placement
+        /// (preventing deleted parent IDs from being recycled and hijacking orphaned preserved children).
+        /// </summary>
+        public bool ContainsOrReferencesPlacementId(string placementId)
+        {
+            if (ContainsPlacementId(placementId))
+                return true;
+            if (string.IsNullOrWhiteSpace(placementId))
+                return false;
+            string id = placementId.Trim();
+            for (int i = 0; i < PreservedUnknownPlacements.Count; i++)
+            {
+                if (string.Equals(PreservedUnknownPlacements[i].ParentPlacementId, id, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         public DecorationPlacement FindInSlot(string slotId)
         {
             if (string.IsNullOrWhiteSpace(slotId)) return null;
@@ -229,10 +249,38 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
+            // 1. Deduplicate any pre-existing duplicate PlacementIds inside active Placements first.
             var usedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < room.Placements.Count; i++)
-                usedIds.Add(room.Placements[i].PlacementId);
+            for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
+            {
+                if (!catalog.Contains(room.PreservedUnknownPlacements[i].DecorationId))
+                    usedIds.Add(room.PreservedUnknownPlacements[i].PlacementId);
+            }
 
+            var activePrimaryById = new Dictionary<string, DecorationPlacement>(StringComparer.OrdinalIgnoreCase);
+            var activeDuplicateRemaps = new Dictionary<string, List<DecorationPlacement>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < room.Placements.Count; i++)
+            {
+                var p = room.Placements[i];
+                if (usedIds.Add(p.PlacementId))
+                {
+                    activePrimaryById[p.PlacementId] = p;
+                }
+                else
+                {
+                    string newId = AllocateUniqueReconcileId(p.PlacementId, usedIds);
+                    var renamed = new DecorationPlacement(newId, p.Kind, p.TargetId, p.DecorationId, p.LocalPose, p.VariantId, p.ParentPlacementId);
+                    room.Placements[i] = renamed;
+                    if (!activeDuplicateRemaps.TryGetValue(p.PlacementId, out var dupList))
+                    {
+                        dupList = new List<DecorationPlacement>();
+                        activeDuplicateRemaps[p.PlacementId] = dupList;
+                    }
+                    dupList.Add(renamed);
+                }
+            }
+
+            // 2. Partition PreservedUnknownPlacements that are now known in catalog for restoration.
             var toRestore = new List<DecorationPlacement>();
             for (int i = room.PreservedUnknownPlacements.Count - 1; i >= 0; i--)
             {
@@ -242,57 +290,162 @@ namespace ZeroEngine.HubDecoration
                     toRestore.Add(p);
                     room.PreservedUnknownPlacements.RemoveAt(i);
                 }
-                else
-                {
-                    usedIds.Add(p.PlacementId);
-                }
             }
 
-            if (toRestore.Count == 0)
-                return;
-
-            toRestore.Reverse();
-            var remappedIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var resolvedRestored = new List<DecorationPlacement>(toRestore.Count);
-
-            for (int i = 0; i < toRestore.Count; i++)
+            if (toRestore.Count > 0)
             {
-                var p = toRestore[i];
-                string finalId = p.PlacementId;
-                if (!usedIds.Add(finalId))
+                toRestore.Reverse();
+                var remappedIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var restoredByOriginalId = new Dictionary<string, DecorationPlacement>(StringComparer.OrdinalIgnoreCase);
+                var resolvedRestored = new List<DecorationPlacement>(toRestore.Count);
+
+                for (int i = 0; i < toRestore.Count; i++)
                 {
-                    int suffix = 1;
-                    do
+                    var p = toRestore[i];
+                    string finalId = p.PlacementId;
+                    if (!usedIds.Add(finalId))
                     {
-                        finalId = $"{p.PlacementId}_r{suffix++}";
+                        finalId = AllocateUniqueReconcileId(p.PlacementId, usedIds);
+                        remappedIds[p.PlacementId] = finalId;
                     }
-                    while (!usedIds.Add(finalId));
-                    remappedIds[p.PlacementId] = finalId;
+
+                    var resolved = finalId == p.PlacementId
+                        ? p
+                        : new DecorationPlacement(finalId, p.Kind, p.TargetId, p.DecorationId, p.LocalPose, p.VariantId, p.ParentPlacementId);
+                    resolvedRestored.Add(resolved);
+                    if (!restoredByOriginalId.ContainsKey(p.PlacementId))
+                        restoredByOriginalId[p.PlacementId] = resolved;
                 }
 
-                resolvedRestored.Add(finalId == p.PlacementId
-                    ? p
-                    : new DecorationPlacement(finalId, p.Kind, p.TargetId, p.DecorationId, p.LocalPose, p.VariantId, p.ParentPlacementId));
+                // Remap restored & still-preserved children that pointed to renamed restored parents.
+                if (remappedIds.Count > 0)
+                {
+                    for (int i = 0; i < resolvedRestored.Count; i++)
+                    {
+                        var p = resolvedRestored[i];
+                        if (!string.IsNullOrEmpty(p.ParentPlacementId) && remappedIds.TryGetValue(p.ParentPlacementId, out string newParentId))
+                            resolvedRestored[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, newParentId);
+                    }
+                    for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
+                    {
+                        var p = room.PreservedUnknownPlacements[i];
+                        if (!string.IsNullOrEmpty(p.ParentPlacementId) && remappedIds.TryGetValue(p.ParentPlacementId, out string newParentId))
+                            room.PreservedUnknownPlacements[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, newParentId);
+                    }
+
+                    // Also inspect ALREADY-ACTIVE AttachedSurface children referencing a collided ID:
+                    // if the restored item is the sole compatible surface parent (e.g. active 'chair' has no surface
+                    // while restored 'table' provides the required surface), remap the active child cleanly to the
+                    // restored parent; if genuinely ambiguous (both provide compatible surfaces), isolate the child
+                    // into PreservedUnknownPlacements so deleting either item never silently destroys it.
+                    for (int i = room.Placements.Count - 1; i >= 0; i--)
+                    {
+                        var child = room.Placements[i];
+                        if (child.Kind != HubPlacementKind.AttachedSurface || string.IsNullOrEmpty(child.ParentPlacementId))
+                            continue;
+                        if (!remappedIds.TryGetValue(child.ParentPlacementId, out string restoredParentId))
+                            continue;
+                        if (!activePrimaryById.TryGetValue(child.ParentPlacementId, out var activeParent) ||
+                            !restoredByOriginalId.TryGetValue(child.ParentPlacementId, out var restoredParent))
+                            continue;
+
+                        bool activeCanHost = CanParentHostChild(activeParent, child, catalog);
+                        bool restoredCanHost = CanParentHostChild(restoredParent, child, catalog);
+
+                        if (!activeCanHost && restoredCanHost)
+                        {
+                            room.Placements[i] = child.WithTarget(child.Kind, child.TargetId, child.LocalPose, restoredParentId);
+                        }
+                        else if (activeCanHost && restoredCanHost)
+                        {
+                            // True ambiguity between two valid surface parents sharing the same legacy ID:
+                            // isolate child with an explicit quarantine marker so subsequent reconciles keep it isolated.
+                            room.PreservedUnknownPlacements.Add(child.WithTarget(child.Kind, child.TargetId, child.LocalPose, $"__ambiguous__:{child.ParentPlacementId}"));
+                            room.Placements.RemoveAt(i);
+                        }
+                    }
+                }
+
+                // Only promote restored AttachedSurface items whose parent exists among active/promoted placements;
+                // orphaned/quarantined or still-unknown-parent children stay safely in PreservedUnknownPlacements.
+                var promotedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < room.Placements.Count; i++)
+                    promotedIds.Add(room.Placements[i].PlacementId);
+
+                var pendingPromote = new List<DecorationPlacement>(resolvedRestored);
+                bool progressed;
+                do
+                {
+                    progressed = false;
+                    for (int i = 0; i < pendingPromote.Count; i++)
+                    {
+                        var candidate = pendingPromote[i];
+                        bool canPromote = candidate.Kind != HubPlacementKind.AttachedSurface ||
+                            (!string.IsNullOrEmpty(candidate.ParentPlacementId) &&
+                             !candidate.ParentPlacementId.StartsWith("__orphaned__:", StringComparison.OrdinalIgnoreCase) &&
+                             !candidate.ParentPlacementId.StartsWith("__ambiguous__:", StringComparison.OrdinalIgnoreCase) &&
+                             promotedIds.Contains(candidate.ParentPlacementId));
+                        if (canPromote)
+                        {
+                            room.Placements.Add(candidate);
+                            promotedIds.Add(candidate.PlacementId);
+                            pendingPromote.RemoveAt(i);
+                            i--;
+                            progressed = true;
+                        }
+                    }
+                } while (progressed);
+
+                for (int i = 0; i < pendingPromote.Count; i++)
+                    room.PreservedUnknownPlacements.Add(pendingPromote[i]);
             }
 
-            if (remappedIds.Count > 0)
+            // Re-associate active children whose parent collided among active duplicates when only a duplicate can host.
+            if (activeDuplicateRemaps.Count > 0)
             {
-                for (int i = 0; i < resolvedRestored.Count; i++)
+                for (int i = 0; i < room.Placements.Count; i++)
                 {
-                    var p = resolvedRestored[i];
-                    if (!string.IsNullOrEmpty(p.ParentPlacementId) && remappedIds.TryGetValue(p.ParentPlacementId, out string newParentId))
-                        resolvedRestored[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, newParentId);
-                }
-                for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
-                {
-                    var p = room.PreservedUnknownPlacements[i];
-                    if (!string.IsNullOrEmpty(p.ParentPlacementId) && remappedIds.TryGetValue(p.ParentPlacementId, out string newParentId))
-                        room.PreservedUnknownPlacements[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, newParentId);
+                    var child = room.Placements[i];
+                    if (child.Kind != HubPlacementKind.AttachedSurface || string.IsNullOrEmpty(child.ParentPlacementId))
+                        continue;
+                    if (!activeDuplicateRemaps.TryGetValue(child.ParentPlacementId, out var dups))
+                        continue;
+                    if (activePrimaryById.TryGetValue(child.ParentPlacementId, out var primary) && CanParentHostChild(primary, child, catalog))
+                        continue;
+                    for (int d = 0; d < dups.Count; d++)
+                    {
+                        if (CanParentHostChild(dups[d], child, catalog))
+                        {
+                            room.Placements[i] = child.WithTarget(child.Kind, child.TargetId, child.LocalPose, dups[d].PlacementId);
+                            break;
+                        }
+                    }
                 }
             }
+        }
 
-            for (int i = 0; i < resolvedRestored.Count; i++)
-                room.Placements.Add(resolvedRestored[i]);
+        private static string AllocateUniqueReconcileId(string baseId, HashSet<string> usedIds)
+        {
+            int suffix = 1;
+            string candidate;
+            do
+            {
+                candidate = $"{baseId}_r{suffix++}";
+            }
+            while (!usedIds.Add(candidate));
+            return candidate;
+        }
+
+        private static bool CanParentHostChild(DecorationPlacement parent, DecorationPlacement child, HubDecorationCatalog catalog)
+        {
+            if (parent == null || child == null || catalog == null)
+                return false;
+            if (!catalog.TryGet(parent.DecorationId, out DecorationSpec parentSpec) || !parentSpec.ProvidesSurface)
+                return false;
+            if (!catalog.TryGet(child.DecorationId, out DecorationSpec childSpec))
+                return true;
+            return childSpec.RequiredSurfaceTags.Count == 0 ||
+                   HubDescriptorHelpers.ContainsTag(childSpec.RequiredSurfaceTags, parentSpec.ProvidedSurfaceTag);
         }
 
         public int CountGlobalPlacements(string decorationId, string ignorePlacementId = null)
@@ -317,7 +470,7 @@ namespace ZeroEngine.HubDecoration
             return count;
         }
 
-        public int CountGlobalPlacements(string decorationId, IReadOnlyCollection<string> ignorePlacementIds)
+        public int CountGlobalPlacementsExcludingSet(string decorationId, IReadOnlyCollection<string> ignorePlacementIds)
         {
             if (string.IsNullOrWhiteSpace(decorationId))
                 return 0;

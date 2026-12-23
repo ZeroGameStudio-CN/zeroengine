@@ -28,13 +28,19 @@ namespace ZeroEngine.HubDecoration
         private ulong _baselineFingerprint;
         private int _nextGeneratedId = 1;
         private bool _suppressNotificationsAndUndo;
+        private bool _trackBatchFailures;
+        private PlacementValidationResult _firstTrackedBatchFailure = PlacementValidationResult.Valid;
 
         public HubLayoutDocument WorkingDocument => _workingDocument;
         public HubAuthorityMode AuthorityMode => _authorityReader != null ? _authorityReader() : HubAuthorityMode.LocalOwned;
         public bool IsReadOnly => AuthorityMode != HubAuthorityMode.LocalOwned;
         public bool IsDirty { get; private set; }
+        public int UndoCount => _undoStack.Count;
+        public int RedoCount => _redoStack.Count;
         public bool CanUndo => !IsReadOnly && _undoStack.Count > 0;
         public bool CanRedo => !IsReadOnly && _redoStack.Count > 0;
+        public int CommitAttemptCount { get; private set; }
+        public PlacementValidationResult LastCommitResult { get; private set; } = PlacementValidationResult.Valid;
 
         public event Action<HubLayoutDocument> OnWorkingDocumentChanged;
 
@@ -66,6 +72,14 @@ namespace ZeroEngine.HubDecoration
             _baselineDocument.ReconcileWithCatalog(_catalog);
             _workingDocument = _baselineDocument.Clone();
             _baselineFingerprint = ComputeDocumentFingerprint(_baselineDocument);
+            _nextGeneratedId = ComputeNextSequenceHighWaterMark(_workingDocument);
+        }
+
+        private PlacementValidationResult RecordBatchResult(PlacementValidationResult result)
+        {
+            if (_trackBatchFailures && !result.IsValid && _firstTrackedBatchFailure.IsValid)
+                _firstTrackedBatchFailure = result;
+            return result;
         }
 
         /// <summary>
@@ -104,6 +118,62 @@ namespace ZeroEngine.HubDecoration
             return PlacementValidationResult.Valid;
         }
 
+        /// <summary>
+        /// Executes a legacy void <see cref="Action{HubEditSession}"/> callback atomically while tracking
+        /// every <c>Try*</c> validation result executed inside it; if ANY step fails, rolls back completely
+        /// and returns the first failing result instead of committing a partial layout.
+        /// </summary>
+        public PlacementValidationResult TryExecuteTrackedAction(Action<HubEditSession> legacyAction)
+        {
+            if (legacyAction == null)
+                return PlacementValidationResult.Valid;
+            return TryExecuteBatch(sandbox =>
+            {
+                sandbox._trackBatchFailures = true;
+                sandbox._firstTrackedBatchFailure = PlacementValidationResult.Valid;
+                legacyAction(sandbox);
+                return sandbox._firstTrackedBatchFailure;
+            });
+        }
+
+        /// <summary>
+        /// Side-effect-free simulation of <see cref="TryMoveOrRetarget"/> including full descendant re-validation
+        /// (e.g. moving a parent with stacked children into an AllowStacking=false zone).
+        /// </summary>
+        public PlacementValidationResult SimulateMoveOrRetarget(
+            string roomBindingId,
+            string placementId,
+            HubPlacementKind newKind,
+            string newTargetId,
+            HubLocalPose newLocalPose,
+            string newParentPlacementId = null,
+            bool replaceOccupiedSlot = false)
+        {
+            return EvaluateMoveOrRetargetInternal(
+                roomBindingId,
+                placementId,
+                newKind,
+                newTargetId,
+                newLocalPose,
+                newParentPlacementId,
+                replaceOccupiedSlot,
+                out _);
+        }
+
+        /// <summary>
+        /// Generates a unique temporary preview PlacementId guaranteed not to collide with any persisted or preserved ID.
+        /// </summary>
+        public string GenerateNonCollidingPreviewId(string roomId)
+        {
+            int idx = 1;
+            while (true)
+            {
+                string candidate = $"__pv_{idx++}__";
+                if (!_workingDocument.TryGetRoom(roomId, out var r) || !r.ContainsOrReferencesPlacementId(candidate))
+                    return candidate;
+            }
+        }
+
         public void RegisterRoom(HubRoomDescriptor room)
         {
             if (room != null)
@@ -124,10 +194,10 @@ namespace ZeroEngine.HubDecoration
         {
             placed = null;
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in RemoteReadOnly mode.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in RemoteReadOnly mode."));
 
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, $"Unknown room '{roomBindingId}'.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, $"Unknown room '{roomBindingId}'."));
 
             // Snap Track/Zone poses before validating
             HubLocalPose snappedPose = SnapPose(roomDesc, kind, targetId, localPose);
@@ -145,7 +215,7 @@ namespace ZeroEngine.HubDecoration
                 allowReplaceOccupiedSlot: replaceOccupiedSlot);
 
             if (!result.IsValid)
-                return result;
+                return RecordBatchResult(result);
 
             PushUndoSnapshot();
             HubRoomLayout roomLayout = _workingDocument.GetOrCreateRoom(roomDesc.RoomBindingId, roomDesc.DefaultBaseThemeId);
@@ -171,6 +241,35 @@ namespace ZeroEngine.HubDecoration
             string newParentPlacementId = null,
             bool replaceOccupiedSlot = false)
         {
+            var eval = EvaluateMoveOrRetargetInternal(
+                roomBindingId,
+                placementId,
+                newKind,
+                newTargetId,
+                newLocalPose,
+                newParentPlacementId,
+                replaceOccupiedSlot,
+                out HubLayoutDocument sandbox);
+            if (!eval.IsValid)
+                return RecordBatchResult(eval);
+
+            PushUndoSnapshot();
+            _workingDocument = sandbox;
+            MarkDirtyAndNotify();
+            return PlacementValidationResult.Valid;
+        }
+
+        private PlacementValidationResult EvaluateMoveOrRetargetInternal(
+            string roomBindingId,
+            string placementId,
+            HubPlacementKind newKind,
+            string newTargetId,
+            HubLocalPose newLocalPose,
+            string newParentPlacementId,
+            bool replaceOccupiedSlot,
+            out HubLayoutDocument sandbox)
+        {
+            sandbox = null;
             if (IsReadOnly)
                 return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
@@ -185,9 +284,7 @@ namespace ZeroEngine.HubDecoration
             HubLocalPose snapped = SnapPose(roomDesc, newKind, newTargetId, newLocalPose);
             DecorationPlacement updated = current.WithTarget(newKind, newTargetId, snapped, newParentPlacementId);
 
-            // Validate on an isolated sandbox copy so ancestor-promotion guards, slot replacement cascades,
-            // and stacked children re-validation (e.g. moving a parent into an AllowStacking=false zone) are exact.
-            HubLayoutDocument sandbox = _workingDocument.Clone();
+            sandbox = _workingDocument.Clone();
             HubRoomLayout sandboxRoom = sandbox.GetOrCreateRoom(roomDesc.RoomBindingId, roomDesc.DefaultBaseThemeId);
 
             var result = HubPlacementValidator.ValidatePlacement(
@@ -214,7 +311,6 @@ namespace ZeroEngine.HubDecoration
 
             ReplacePlacementInList(sandboxRoom, updated);
 
-            // Re-validate any stacked children of the moved placement under the new target/zone rules.
             if (HasDirectChildren(sandboxRoom, updated.PlacementId))
             {
                 var childIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -237,9 +333,6 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
-            PushUndoSnapshot();
-            _workingDocument = sandbox;
-            MarkDirtyAndNotify();
             return PlacementValidationResult.Valid;
         }
 
@@ -254,15 +347,15 @@ namespace ZeroEngine.HubDecoration
         {
             placed = null;
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in RemoteReadOnly mode.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in RemoteReadOnly mode."));
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, $"Unknown room '{roomBindingId}'.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, $"Unknown room '{roomBindingId}'."));
             if (!_workingDocument.TryGetRoom(roomDesc.RoomBindingId, out HubRoomLayout roomLayout))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
 
             DecorationPlacement existing = roomLayout.FindByPlacementId(existingPlacementId);
             if (existing == null)
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget, $"Placement '{existingPlacementId}' not found.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget, $"Placement '{existingPlacementId}' not found."));
 
             HubLocalPose snappedPose = SnapPose(roomDesc, existing.Kind, existing.TargetId, newLocalPose);
             string resolvedVariant = ResolveDefaultVariant(newDecorationId, variantId);
@@ -291,7 +384,7 @@ namespace ZeroEngine.HubDecoration
                 allowReplaceOccupiedSlot: existing.Kind == HubPlacementKind.Slot);
 
             if (!result.IsValid)
-                return result;
+                return RecordBatchResult(result);
 
             PushUndoSnapshot();
             roomLayout = _workingDocument.GetOrCreateRoom(roomDesc.RoomBindingId, roomDesc.DefaultBaseThemeId);
@@ -305,21 +398,21 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TryFlipX(string roomBindingId, string placementId)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom));
             if (!_workingDocument.TryGetRoom(roomDesc.RoomBindingId, out HubRoomLayout roomLayout))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
 
             DecorationPlacement current = roomLayout.FindByPlacementId(placementId);
             if (current == null)
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
 
             DecorationPlacement flipped = current.WithPose(current.LocalPose.WithFlipX(!current.LocalPose.FlipX));
             var result = HubPlacementValidator.ValidatePlacement(
                 roomDesc, _workingDocument, _catalog, _ownership, flipped, ignorePlacementId: current.PlacementId);
             if (!result.IsValid)
-                return result;
+                return RecordBatchResult(result);
 
             PushUndoSnapshot();
             ReplacePlacementInList(roomLayout, flipped);
@@ -330,21 +423,21 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TrySetVariant(string roomBindingId, string placementId, string variantId)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom));
             if (!_workingDocument.TryGetRoom(roomDesc.RoomBindingId, out HubRoomLayout roomLayout))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
 
             DecorationPlacement current = roomLayout.FindByPlacementId(placementId);
             if (current == null)
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
 
             DecorationPlacement updated = current.WithVariant(variantId);
             var result = HubPlacementValidator.ValidatePlacement(
                 roomDesc, _workingDocument, _catalog, _ownership, updated, ignorePlacementId: current.PlacementId);
             if (!result.IsValid)
-                return result;
+                return RecordBatchResult(result);
 
             PushUndoSnapshot();
             ReplacePlacementInList(roomLayout, updated);
@@ -355,11 +448,11 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TrySwapSlots(string roomBindingId, string slotIdA, string slotIdB)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom));
             if (!roomDesc.TryGetSlot(slotIdA, out _) || !roomDesc.TryGetSlot(slotIdB, out _))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
             if (string.Equals(slotIdA, slotIdB, StringComparison.OrdinalIgnoreCase))
                 return PlacementValidationResult.Valid;
             if (!_workingDocument.TryGetRoom(roomDesc.RoomBindingId, out HubRoomLayout roomLayout))
@@ -380,7 +473,7 @@ namespace ZeroEngine.HubDecoration
             {
                 var movedA = a.WithTarget(HubPlacementKind.Slot, slotIdB, HubLocalPose.Identity.WithFlipX(a.LocalPose.FlipX));
                 var checkA = HubPlacementValidator.ValidatePlacement(roomDesc, sandbox, _catalog, _ownership, movedA);
-                if (!checkA.IsValid) return checkA;
+                if (!checkA.IsValid) return RecordBatchResult(checkA);
                 sandboxRoom.Placements.Add(movedA);
             }
 
@@ -388,7 +481,7 @@ namespace ZeroEngine.HubDecoration
             {
                 var movedB = b.WithTarget(HubPlacementKind.Slot, slotIdA, HubLocalPose.Identity.WithFlipX(b.LocalPose.FlipX));
                 var checkB = HubPlacementValidator.ValidatePlacement(roomDesc, sandbox, _catalog, _ownership, movedB);
-                if (!checkB.IsValid) return checkB;
+                if (!checkB.IsValid) return RecordBatchResult(checkB);
                 sandboxRoom.Placements.Add(movedB);
             }
 
@@ -404,16 +497,16 @@ namespace ZeroEngine.HubDecoration
             HubParentRemovePolicy childPolicy = HubParentRemovePolicy.CascadeRemoveChildren)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (!_workingDocument.TryGetRoom(roomBindingId, out HubRoomLayout roomLayout))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom));
 
             DecorationPlacement target = roomLayout.FindByPlacementId(placementId);
             if (target == null)
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget));
 
             if (childPolicy == HubParentRemovePolicy.BlockIfHasChildren && HasDirectChildren(roomLayout, target.PlacementId))
-                return PlacementValidationResult.Fail(PlacementFailureReason.ParentHasChildren, $"Placement '{placementId}' has stacked children.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ParentHasChildren, $"Placement '{placementId}' has stacked children."));
 
             PushUndoSnapshot();
             RemoveWithChildren(roomLayout, target.PlacementId);
@@ -424,7 +517,7 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TryClearRoom(string roomBindingId)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (!_workingDocument.TryGetRoom(roomBindingId, out HubRoomLayout roomLayout) || roomLayout.Placements.Count == 0)
                 return PlacementValidationResult.Valid;
 
@@ -437,9 +530,9 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TrySetBaseTheme(string roomBindingId, string baseThemeId)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (!TryGetRoomDescriptor(roomBindingId, out HubRoomDescriptor roomDesc))
-                return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom));
 
             PushUndoSnapshot();
             HubRoomLayout roomLayout = _workingDocument.GetOrCreateRoom(roomDesc.RoomBindingId, roomDesc.DefaultBaseThemeId);
@@ -451,7 +544,9 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TrySetFestivalOverlayMode(HubFestivalOverlayMode mode)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
+            if (!HubPresentationSnapshotCodec.IsValidOverlayMode(mode))
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.InvalidPose, $"Invalid festival overlay mode {(byte)mode}."));
             if (_workingDocument.FestivalOverlayMode == mode)
                 return PlacementValidationResult.Valid;
 
@@ -508,9 +603,9 @@ namespace ZeroEngine.HubDecoration
             candidate.ActivePresetId = preset.PresetId;
             candidate.ReconcileWithCatalog(_catalog);
 
-            var check = HubPlacementValidator.ValidateDocument(candidate, _roomsById, _catalog, _ownership);
+            var check = HubPlacementValidator.ValidateDocument(candidate, _roomsById, _catalog, _ownership, _baselineDocument);
             if (!check.IsValid)
-                return check;
+                return RecordBatchResult(check);
 
             PushUndoSnapshot();
             _workingDocument = candidate;
@@ -546,37 +641,52 @@ namespace ZeroEngine.HubDecoration
 
         public PlacementValidationResult TryCommit(out HubLayoutDocument committedDocument)
         {
+            CommitAttemptCount++;
             committedDocument = null;
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot commit in read-only mode.");
+            {
+                LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot commit in read-only mode.");
+                return LastCommitResult;
+            }
 
             HubLayoutDocument candidate = _workingDocument.Clone();
             candidate.ReconcileWithCatalog(_catalog);
 
-            // Re-validate current stock/budgets/rules before persisting so revoked stock cannot slip past commit.
-            var docValidation = HubPlacementValidator.ValidateDocument(candidate, _roomsById, _catalog, _ownership);
+            // Re-validate current stock/budgets/rules/enums/room descriptors before persisting.
+            var docValidation = HubPlacementValidator.ValidateDocument(candidate, _roomsById, _catalog, _ownership, _baselineDocument);
             if (!docValidation.IsValid)
-                return docValidation;
+            {
+                LastCommitResult = docValidation;
+                return LastCommitResult;
+            }
 
             candidate.Revision = unchecked(_baselineDocument.Revision + 1u);
             if (candidate.Revision == 0u) candidate.Revision = 1u;
 
             // Pre-flight persistence codec limits BEFORE writing so we can never emit a document our own decoder rejects.
             if (!HubPresentationSnapshotCodec.TryEncodeDocument(candidate, out _, out string encodeErr))
-                return PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, encodeErr);
+            {
+                LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, encodeErr);
+                return LastCommitResult;
+            }
 
             if (_store is IVersionedHubLayoutStore versionedStore)
             {
                 if (!versionedStore.TrySaveIfExpectedRevision(_baselineDocument.Revision, candidate, out uint actualRev))
                 {
                     if (versionedStore.HasStoredDocument && actualRev != _baselineDocument.Revision)
-                        return PlacementValidationResult.Fail(PlacementFailureReason.RevisionConflict, $"Expected baseline revision {_baselineDocument.Revision}, but store is at revision {actualRev}.");
-                    return PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Layout store rejected save (write-protected or I/O error).");
+                    {
+                        LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.RevisionConflict, $"Expected baseline revision {_baselineDocument.Revision}, but store is at revision {actualRev}.");
+                        return LastCommitResult;
+                    }
+                    LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Layout store rejected save (write-protected, corrupted, or I/O error).");
+                    return LastCommitResult;
                 }
             }
             else if (_store != null && !_store.TrySave(candidate))
             {
-                return PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Layout store rejected save (write-protected or I/O error).");
+                LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Layout store rejected save (write-protected or I/O error).");
+                return LastCommitResult;
             }
 
             _baselineDocument = candidate.Clone();
@@ -586,8 +696,9 @@ namespace ZeroEngine.HubDecoration
             _redoStack.Clear();
             IsDirty = false;
             committedDocument = candidate;
+            LastCommitResult = PlacementValidationResult.Valid;
             OnWorkingDocumentChanged?.Invoke(_workingDocument);
-            return PlacementValidationResult.Valid;
+            return LastCommitResult;
         }
 
         public void Revert()
@@ -633,9 +744,43 @@ namespace ZeroEngine.HubDecoration
             while (true)
             {
                 string candidate = $"{roomId}_p{_nextGeneratedId++:D4}";
-                if (!_workingDocument.TryGetRoom(roomId, out var r) || !r.ContainsPlacementId(candidate))
+                if (!_workingDocument.TryGetRoom(roomId, out var r) || !r.ContainsOrReferencesPlacementId(candidate))
                     return candidate;
             }
+        }
+
+        private static int ComputeNextSequenceHighWaterMark(HubLayoutDocument doc)
+        {
+            int maxSeq = 0;
+            if (doc == null)
+                return 1;
+            foreach (var room in doc.Rooms.Values)
+            {
+                if (room == null) continue;
+                ScanSequenceMax(room.Placements, ref maxSeq);
+                ScanSequenceMax(room.PreservedUnknownPlacements, ref maxSeq);
+            }
+            return maxSeq + 1;
+        }
+
+        private static void ScanSequenceMax(List<DecorationPlacement> list, ref int maxSeq)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                ParseSequenceSuffix(list[i].PlacementId, ref maxSeq);
+                ParseSequenceSuffix(list[i].ParentPlacementId, ref maxSeq);
+            }
+        }
+
+        private static void ParseSequenceSuffix(string id, ref int maxSeq)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            int idx = id.LastIndexOf("_p", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0 || idx + 2 >= id.Length) return;
+            int end = idx + 2;
+            while (end < id.Length && char.IsDigit(id[end])) end++;
+            if (end > idx + 2 && int.TryParse(id.Substring(idx + 2, end - (idx + 2)), out int num) && num > maxSeq)
+                maxSeq = num;
         }
 
         private void PushUndoSnapshot()
@@ -713,6 +858,11 @@ namespace ZeroEngine.HubDecoration
                 if (string.Equals(room.Placements[i].ParentPlacementId, parentId, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
+            for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
+            {
+                if (string.Equals(room.PreservedUnknownPlacements[i].ParentPlacementId, parentId, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
             return false;
         }
 
@@ -733,9 +883,29 @@ namespace ZeroEngine.HubDecoration
                         added = true;
                     }
                 }
+                for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
+                {
+                    var p = room.PreservedUnknownPlacements[i];
+                    if (!string.IsNullOrEmpty(p.ParentPlacementId) &&
+                        toRemove.Contains(p.ParentPlacementId) &&
+                        toRemove.Add(p.PlacementId))
+                    {
+                        added = true;
+                    }
+                }
             } while (added);
 
             room.Placements.RemoveAll(p => toRemove.Contains(p.PlacementId));
+            // Also quarantine/detach any preserved unknown descendants of the deleted parent so they can never
+            // hijack a future unrelated placement!
+            for (int i = 0; i < room.PreservedUnknownPlacements.Count; i++)
+            {
+                var p = room.PreservedUnknownPlacements[i];
+                if (!string.IsNullOrEmpty(p.ParentPlacementId) && toRemove.Contains(p.ParentPlacementId))
+                {
+                    room.PreservedUnknownPlacements[i] = p.WithTarget(p.Kind, p.TargetId, p.LocalPose, $"__orphaned__:{p.ParentPlacementId}");
+                }
+            }
         }
 
         private static void ReplacePlacementInList(HubRoomLayout room, DecorationPlacement updated)

@@ -52,6 +52,7 @@ namespace ZeroEngine.HubDecoration.Multiplayer
         private bool _isHostSessionActive;
         private bool _isGuestSessionActive;
         private bool _explicitGuestLifecycleUsed;
+        private readonly bool _requireExplicitGuestSession;
         private uint _hostSessionEpoch;
         private uint _guestSessionEpoch;
         private uint _lastEndedEpoch;
@@ -71,10 +72,12 @@ namespace ZeroEngine.HubDecoration.Multiplayer
 
         public HubMultiplayerSyncCoordinator(
             HubPresentationAuthorityController authority,
-            IHubSnapshotTransport transport = null)
+            IHubSnapshotTransport transport = null,
+            bool requireExplicitGuestSession = false)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
             _transport = transport;
+            _requireExplicitGuestSession = requireExplicitGuestSession;
             _guestMirror = new EpochVersionedMirror<HubPresentationSnapshot>(
                 sameInstance: static (a, b) => a != null && b != null && string.Equals(a.OwnerId, b.OwnerId, StringComparison.OrdinalIgnoreCase),
                 policy: MirrorInstancePolicy.ReplaceFromSnapshot);
@@ -86,6 +89,29 @@ namespace ZeroEngine.HubDecoration.Multiplayer
                 throw new ArgumentOutOfRangeException(nameof(stateEpoch));
             if (initialSnapshot == null)
                 throw new ArgumentNullException(nameof(initialSnapshot));
+            if (!TryBeginHostSession(stateEpoch, initialSnapshot, out string error))
+                throw new InvalidOperationException(error ?? "Failed to initialize host session snapshot.");
+        }
+
+        /// <summary>
+        /// Atomically validates &amp; encodes <paramref name="initialSnapshot"/> BEFORE mutating any host state,
+        /// preserving previous valid state on failure.
+        /// </summary>
+        public bool TryBeginHostSession(uint stateEpoch, HubPresentationSnapshot initialSnapshot, out string error)
+        {
+            error = null;
+            if (stateEpoch == 0u)
+            {
+                error = "StateEpoch must be non-zero.";
+                return false;
+            }
+            if (initialSnapshot == null)
+            {
+                error = "Initial snapshot is null.";
+                return false;
+            }
+            if (!HubPresentationSnapshotCodec.TryEncode(initialSnapshot, out byte[] wire, out error))
+                return false;
 
             _isGuestSessionActive = false;
             _guestSessionEpoch = 0u;
@@ -97,17 +123,23 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             _hostSessionEpoch = stateEpoch;
             _hostPublishedRevision = initialSnapshot.Revision;
             _hostPublishedHash = initialSnapshot.ContentHash;
-            _cachedHostWirePayload = HubPresentationSnapshotCodec.Encode(initialSnapshot);
+            _cachedHostWirePayload = wire;
+            return true;
         }
 
         /// <summary>
         /// Immediately locks the guest into <see cref="HubAuthorityMode.GuestPending"/> (read-only, zero local writes)
         /// upon joining a host session, even before the initial snapshot packet arrives.
+        /// Idempotent on duplicate calls for the same active epoch (never resets revision fence).
         /// </summary>
         public bool BeginGuestSession(uint stateEpoch)
         {
             if (stateEpoch == 0u)
                 return false;
+
+            // Idempotent re-entry for the same active guest epoch: keep mirror & revision fence intact!
+            if (_isGuestSessionActive && _guestSessionEpoch == stateEpoch)
+                return _authority.EnterGuestPending(stateEpoch);
 
             _isHostSessionActive = false;
             _hostSessionEpoch = 0u;
@@ -176,7 +208,9 @@ namespace ZeroEngine.HubDecoration.Multiplayer
                     nextSnapshot.Rooms,
                     nextSnapshot.SchemaVersion);
 
-            byte[] wire = HubPresentationSnapshotCodec.Encode(normalized);
+            if (!HubPresentationSnapshotCodec.TryEncode(normalized, out byte[] wire, out _))
+                return false;
+
             _hostPublishedRevision = normalized.Revision;
             _hostPublishedHash = normalized.ContentHash;
             _cachedHostWirePayload = wire;
@@ -193,7 +227,7 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             if (_isHostSessionActive)
                 return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedInvalid, EpochMirrorRejection.InvalidTransition, "Host ignores remote hub snapshots.");
 
-            if (_explicitGuestLifecycleUsed)
+            if (_requireExplicitGuestSession || _explicitGuestLifecycleUsed)
             {
                 if (!_isGuestSessionActive)
                     return new HubRemoteSnapshotReceipt(false, HubSnapshotApplyOutcome.RejectedStaleEpoch, EpochMirrorRejection.StaleEpoch, "No active guest session; rejecting late/unsolicited remote hub snapshot.");

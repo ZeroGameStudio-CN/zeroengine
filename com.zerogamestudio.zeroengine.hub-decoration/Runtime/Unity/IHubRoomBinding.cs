@@ -111,9 +111,23 @@ namespace ZeroEngine.HubDecoration.Unity
                 {
                     var s = slots[i];
                     if (string.IsNullOrWhiteSpace(s.slotId)) continue;
-                    Vector3 anchorLocal = s.anchorTransform != null
-                        ? transform.InverseTransformPoint(s.anchorTransform.position) + s.localOffset
-                        : s.localOffset;
+                    Vector3 anchorLocal;
+                    Vector3 anchorEuler = Vector3.zero;
+                    Vector3 anchorScale = Vector3.one;
+                    if (s.anchorTransform != null)
+                    {
+                        Matrix4x4 anchorToRoom = transform.worldToLocalMatrix * s.anchorTransform.localToWorldMatrix;
+                        anchorLocal = anchorToRoom.MultiplyPoint3x4(s.localOffset);
+                        anchorEuler = (Quaternion.Inverse(transform.rotation) * s.anchorTransform.rotation).eulerAngles;
+                        anchorScale = new Vector3(
+                            anchorToRoom.GetColumn(0).magnitude,
+                            anchorToRoom.GetColumn(1).magnitude,
+                            anchorToRoom.GetColumn(2).magnitude);
+                    }
+                    else
+                    {
+                        anchorLocal = s.localOffset;
+                    }
                     slotDescs.Add(new HubSlotDescriptor(
                         s.slotId,
                         s.displayName,
@@ -130,7 +144,9 @@ namespace ZeroEngine.HubDecoration.Unity
                         s.defaultDecorationId,
                         s.defaultVariantId,
                         isPlayerEditable: !s.nonPlayerEditable,
-                        spatialConflictGroup: s.spatialConflictGroup));
+                        spatialConflictGroup: s.spatialConflictGroup,
+                        anchorEulerAngles: anchorEuler.ToHub(),
+                        anchorScale: anchorScale.ToHub()));
                 }
             }
 

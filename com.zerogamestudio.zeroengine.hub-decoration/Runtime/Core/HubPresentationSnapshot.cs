@@ -136,7 +136,7 @@ namespace ZeroEngine.HubDecoration
                 }
             }
             sortedRooms.Sort((a, b) => string.Compare(a.RoomBindingId, b.RoomBindingId, StringComparison.OrdinalIgnoreCase));
-            Rooms = sortedRooms;
+            Rooms = sortedRooms.AsReadOnly();
             ContentHash = ComputeContentHash();
         }
 
@@ -211,12 +211,17 @@ namespace ZeroEngine.HubDecoration
                     Array.Empty<SuspendedPersonalEntry>());
             }
 
+            bool suppressFestival = room.OverlayMode == HubFestivalOverlayMode.Off;
             var resolved = new List<ResolvedDecorationEntry>(room.Entries.Count);
             for (int i = 0; i < room.Entries.Count; i++)
-                resolved.Add(room.Entries[i].ToResolvedEntry());
+            {
+                var entry = room.Entries[i];
+                if (suppressFestival && (entry.SourceLayer == HubEntrySourceLayer.Festival || entry.AssetRefKind == HubAssetRefKind.FestivalPrefab))
+                    continue;
+                resolved.Add(entry.ToResolvedEntry());
+            }
 
             // Per-room OverlayMode.Off strictly suppresses active festival presentation even when another room is festive.
-            bool suppressFestival = room.OverlayMode == HubFestivalOverlayMode.Off;
             return new ResolvedHubComposition(
                 room.RoomBindingId,
                 room.BaseThemeId,
@@ -278,9 +283,26 @@ namespace ZeroEngine.HubDecoration
         public const int MaxEntriesPerRoom = 128;
         public const int MaxSuppressedLayersPerRoom = 32;
         public const int MaxStringUtf8Bytes = 128;
+        /// <summary>
+        /// Maximum UTF-8 byte length for a raw <see cref="DecorationPlacement.PlacementId"/> so derived wire keys
+        /// (e.g. <c>personal:&lt;id&gt;</c>) are guaranteed to remain within <see cref="MaxStringUtf8Bytes"/>.
+        /// </summary>
+        public const int MaxPlacementIdUtf8Bytes = 96;
 
         private static readonly byte[] MagicSnapshot = { (byte)'Z', (byte)'H', (byte)'D', (byte)'S' };
         private static readonly byte[] MagicDocument = { (byte)'Z', (byte)'H', (byte)'D', (byte)'D' };
+
+        public static bool IsValidOverlayMode(HubFestivalOverlayMode mode) =>
+            (byte)mode <= (byte)HubFestivalOverlayMode.Off;
+
+        public static bool IsValidPlacementKind(HubPlacementKind kind) =>
+            (byte)kind <= (byte)HubPlacementKind.AttachedSurface;
+
+        public static bool IsValidSourceLayer(HubEntrySourceLayer layer) =>
+            (byte)layer <= (byte)HubEntrySourceLayer.Festival;
+
+        public static bool IsValidAssetRefKind(HubAssetRefKind kind) =>
+            (byte)kind <= (byte)HubAssetRefKind.FestivalPrefab;
 
         public static bool ValidateSnapshotSemantics(HubPresentationSnapshot snapshot, out string error)
         {
@@ -315,6 +337,21 @@ namespace ZeroEngine.HubDecoration
                     error = $"Duplicate RoomBindingId '{room.RoomBindingId}' in snapshot.";
                     return false;
                 }
+                if (!IsValidOverlayMode(room.OverlayMode))
+                {
+                    error = $"Invalid overlay mode {(byte)room.OverlayMode} in room '{room.RoomBindingId}'.";
+                    return false;
+                }
+                if (room.SuppressedLegacyLayerIds.Count > MaxSuppressedLayersPerRoom)
+                {
+                    error = $"Room '{room.RoomBindingId}' suppressed layer count exceeds limit {MaxSuppressedLayersPerRoom}.";
+                    return false;
+                }
+                if (room.OverlayMode == HubFestivalOverlayMode.Off && room.SuppressedLegacyLayerIds.Count > 0)
+                {
+                    error = $"Room '{room.RoomBindingId}' has OverlayMode.Off but declares suppressed festival layers.";
+                    return false;
+                }
                 if (room.Entries.Count > MaxEntriesPerRoom)
                 {
                     error = $"Room '{room.RoomBindingId}' entry count exceeds limit {MaxEntriesPerRoom}.";
@@ -330,6 +367,21 @@ namespace ZeroEngine.HubDecoration
                         error = $"Empty InstanceKey in room '{room.RoomBindingId}'.";
                         return false;
                     }
+                    if (!IsValidPlacementKind(e.Kind))
+                    {
+                        error = $"Invalid PlacementKind {(byte)e.Kind} for entry '{e.InstanceKey}'.";
+                        return false;
+                    }
+                    if (!IsValidSourceLayer(e.SourceLayer))
+                    {
+                        error = $"Invalid SourceLayer {(byte)e.SourceLayer} for entry '{e.InstanceKey}'.";
+                        return false;
+                    }
+                    if (!IsValidAssetRefKind(e.AssetRefKind))
+                    {
+                        error = $"Invalid AssetRefKind {(byte)e.AssetRefKind} for entry '{e.InstanceKey}'.";
+                        return false;
+                    }
                     if (string.IsNullOrWhiteSpace(e.DecorationId))
                     {
                         error = $"Empty DecorationId for entry '{e.InstanceKey}' in room '{room.RoomBindingId}'.";
@@ -340,9 +392,25 @@ namespace ZeroEngine.HubDecoration
                         error = $"Non-finite LocalPose for entry '{e.InstanceKey}' in room '{room.RoomBindingId}'.";
                         return false;
                     }
+                    if (e.Kind != HubPlacementKind.AttachedSurface && string.IsNullOrWhiteSpace(e.TargetId))
+                    {
+                        error = $"Non-AttachedSurface entry '{e.InstanceKey}' ({e.Kind}) requires a non-empty TargetId.";
+                        return false;
+                    }
+                    if (e.Kind != HubPlacementKind.AttachedSurface && !string.IsNullOrWhiteSpace(e.ParentInstanceKey))
+                    {
+                        error = $"Non-AttachedSurface entry '{e.InstanceKey}' ({e.Kind}) must not specify ParentInstanceKey '{e.ParentInstanceKey}'.";
+                        return false;
+                    }
                     if (e.AssetRefKind == HubAssetRefKind.FestivalPrefab && !IsValidFestivalAssetKey(e.DecorationId))
                     {
                         error = $"Invalid FestivalPrefab key '{e.DecorationId}' for entry '{e.InstanceKey}'.";
+                        return false;
+                    }
+                    if ((room.OverlayMode == HubFestivalOverlayMode.Off || room.OverlayMode == HubFestivalOverlayMode.AtmosphereOnly) &&
+                        (e.SourceLayer == HubEntrySourceLayer.Festival || e.AssetRefKind == HubAssetRefKind.FestivalPrefab))
+                    {
+                        error = $"Room '{room.RoomBindingId}' has OverlayMode={room.OverlayMode} which forbids festival spatial entry '{e.InstanceKey}'.";
                         return false;
                     }
                     if (entryByKey.ContainsKey(e.InstanceKey))
@@ -369,15 +437,6 @@ namespace ZeroEngine.HubDecoration
                             error = $"AttachedSurface entry '{e.InstanceKey}' references missing parent '{e.ParentInstanceKey}'.";
                             return false;
                         }
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(e.ParentInstanceKey))
-                    {
-                        if (!entryByKey.ContainsKey(e.ParentInstanceKey))
-                        {
-                            error = $"Entry '{e.InstanceKey}' references missing parent '{e.ParentInstanceKey}'.";
-                            return false;
-                        }
                         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { e.InstanceKey };
                         string cursor = e.ParentInstanceKey;
                         while (!string.IsNullOrEmpty(cursor))
@@ -396,75 +455,93 @@ namespace ZeroEngine.HubDecoration
             return true;
         }
 
-        private static bool IsValidFestivalAssetKey(string key)
+        public static bool IsValidFestivalAssetKey(string key)
         {
             if (string.IsNullOrWhiteSpace(key))
                 return false;
+            string trimmed = key.Trim();
             const string prefix = "festival:";
-            if (!key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 return false;
-            int second = key.IndexOf(':', prefix.Length);
-            return second > prefix.Length && second < key.Length - 1;
+            int second = trimmed.IndexOf(':', prefix.Length);
+            if (second <= prefix.Length || second >= trimmed.Length - 1)
+                return false;
+            string festId = trimmed.Substring(prefix.Length, second - prefix.Length).Trim();
+            string entryId = trimmed.Substring(second + 1).Trim();
+            return !string.IsNullOrEmpty(festId) && !string.IsNullOrEmpty(entryId);
+        }
+
+        public static bool TryEncode(HubPresentationSnapshot snapshot, out byte[] payload, out string error)
+        {
+            payload = null;
+            if (!ValidateSnapshotSemantics(snapshot, out error))
+                return false;
+
+            try
+            {
+                using var ms = new MemoryStream(512);
+                using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+                {
+                    w.Write(MagicSnapshot);
+                    w.Write(HubPresentationSnapshot.CurrentSchemaVersion);
+                    w.Write(snapshot.Revision);
+                    WriteBoundedString(w, snapshot.OwnerId);
+                    WriteBoundedString(w, snapshot.ActiveFestivalId);
+                    w.Write(snapshot.IsFestivalPeakDay);
+                    w.Write((ushort)snapshot.Rooms.Count);
+
+                    for (int r = 0; r < snapshot.Rooms.Count; r++)
+                    {
+                        var room = snapshot.Rooms[r];
+                        WriteBoundedString(w, room.RoomBindingId);
+                        WriteBoundedString(w, room.BaseThemeId);
+                        w.Write((byte)room.OverlayMode);
+                        w.Write((ushort)room.SuppressedLegacyLayerIds.Count);
+                        for (int s = 0; s < room.SuppressedLegacyLayerIds.Count; s++)
+                            WriteBoundedString(w, room.SuppressedLegacyLayerIds[s]);
+                        w.Write((ushort)room.Entries.Count);
+
+                        for (int i = 0; i < room.Entries.Count; i++)
+                        {
+                            var e = room.Entries[i];
+                            WriteBoundedString(w, e.InstanceKey);
+                            w.Write((byte)e.Kind);
+                            WriteBoundedString(w, e.TargetId);
+                            WriteBoundedString(w, e.ParentInstanceKey);
+                            w.Write((byte)e.AssetRefKind);
+                            WriteBoundedString(w, e.DecorationId);
+                            WriteBoundedString(w, e.VariantId);
+                            WritePose(w, e.LocalPose);
+                            w.Write((byte)e.SourceLayer);
+                        }
+                    }
+
+                    w.Write(snapshot.ContentHash);
+                }
+
+                byte[] result = ms.ToArray();
+                if (result.Length > MaxPayloadBytes)
+                {
+                    error = $"Encoded HubPresentationSnapshot size {result.Length} exceeds limit {MaxPayloadBytes} bytes.";
+                    return false;
+                }
+                payload = result;
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
         }
 
         public static byte[] Encode(HubPresentationSnapshot snapshot)
         {
             if (snapshot == null)
                 throw new ArgumentNullException(nameof(snapshot));
-            if (snapshot.Rooms.Count > MaxRooms)
-                throw new InvalidOperationException($"Snapshot exceeds MaxRooms ({MaxRooms}).");
-
-            using var ms = new MemoryStream(512);
-            using (var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
-            {
-                w.Write(MagicSnapshot);
-                w.Write(snapshot.SchemaVersion);
-                w.Write(snapshot.Revision);
-                WriteBoundedString(w, snapshot.OwnerId);
-                WriteBoundedString(w, snapshot.ActiveFestivalId);
-                w.Write(snapshot.IsFestivalPeakDay);
-                w.Write((ushort)snapshot.Rooms.Count);
-
-                for (int r = 0; r < snapshot.Rooms.Count; r++)
-                {
-                    var room = snapshot.Rooms[r];
-                    if (room.Entries.Count > MaxEntriesPerRoom)
-                        throw new InvalidOperationException($"Room '{room.RoomBindingId}' exceeds MaxEntriesPerRoom ({MaxEntriesPerRoom}).");
-
-                    WriteBoundedString(w, room.RoomBindingId);
-                    WriteBoundedString(w, room.BaseThemeId);
-                    w.Write((byte)room.OverlayMode);
-                    if (room.SuppressedLegacyLayerIds.Count > MaxSuppressedLayersPerRoom)
-                        throw new InvalidOperationException($"Room '{room.RoomBindingId}' exceeds MaxSuppressedLayersPerRoom ({MaxSuppressedLayersPerRoom}).");
-                    w.Write((ushort)room.SuppressedLegacyLayerIds.Count);
-                    for (int s = 0; s < room.SuppressedLegacyLayerIds.Count; s++)
-                        WriteBoundedString(w, room.SuppressedLegacyLayerIds[s]);
-                    w.Write((ushort)room.Entries.Count);
-
-                    for (int i = 0; i < room.Entries.Count; i++)
-                    {
-                        var e = room.Entries[i];
-                        if (!e.LocalPose.IsFinite)
-                            throw new InvalidOperationException("Snapshot entry contains non-finite pose.");
-
-                        WriteBoundedString(w, e.InstanceKey);
-                        w.Write((byte)e.Kind);
-                        WriteBoundedString(w, e.TargetId);
-                        WriteBoundedString(w, e.ParentInstanceKey);
-                        w.Write((byte)e.AssetRefKind);
-                        WriteBoundedString(w, e.DecorationId);
-                        WriteBoundedString(w, e.VariantId);
-                        WritePose(w, e.LocalPose);
-                        w.Write((byte)e.SourceLayer);
-                    }
-                }
-
-                w.Write(snapshot.ContentHash);
-            }
-
-            byte[] bytes = ms.ToArray();
-            if (bytes.Length > MaxPayloadBytes)
-                throw new InvalidOperationException($"Encoded snapshot exceeds MaxPayloadBytes ({MaxPayloadBytes}).");
+            if (!TryEncode(snapshot, out byte[] bytes, out string error))
+                throw new InvalidOperationException(error ?? "Failed to encode HubPresentationSnapshot.");
             return bytes;
         }
 
@@ -694,6 +771,11 @@ namespace ZeroEngine.HubDecoration
                 error = $"Preset count {doc.Presets.Count} exceeds limit {MaxPresets}.";
                 return false;
             }
+            if (!IsValidOverlayMode(doc.FestivalOverlayMode))
+            {
+                error = $"Invalid festival overlay mode {(byte)doc.FestivalOverlayMode}.";
+                return false;
+            }
 
             try
             {
@@ -899,6 +981,16 @@ namespace ZeroEngine.HubDecoration
                 if (p == null || string.IsNullOrWhiteSpace(p.PlacementId) || string.IsNullOrWhiteSpace(p.DecorationId))
                 {
                     error = "Empty placement or decoration ID in document.";
+                    return false;
+                }
+                if (!IsValidPlacementKind(p.Kind))
+                {
+                    error = $"Invalid placement kind {(byte)p.Kind} on placement '{p.PlacementId}'.";
+                    return false;
+                }
+                if (Encoding.UTF8.GetByteCount(p.PlacementId) > MaxPlacementIdUtf8Bytes)
+                {
+                    error = $"PlacementId '{p.PlacementId}' exceeds MaxPlacementIdUtf8Bytes ({MaxPlacementIdUtf8Bytes}).";
                     return false;
                 }
                 if (!p.LocalPose.IsFinite)

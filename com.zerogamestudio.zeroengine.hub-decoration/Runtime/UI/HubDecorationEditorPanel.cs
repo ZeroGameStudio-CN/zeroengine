@@ -90,6 +90,7 @@ namespace ZeroEngine.HubDecoration.UI
         private bool _ownsGhostPreview;
         private IHubDecorationThumbnailProvider _thumbnailProvider;
         private bool _ownsThumbnailProvider;
+        private int _thumbnailProviderGeneration;
 
         private Canvas _canvas;
         private RectTransform _canvasRoot;
@@ -361,6 +362,7 @@ namespace ZeroEngine.HubDecoration.UI
                 _thumbnailProvider = new DefaultHubDecorationThumbnailProvider();
                 _ownsThumbnailProvider = true;
             }
+            _thumbnailProviderGeneration++;
 
             if (EventSystem.current != null)
                 _previousSelectedGo = EventSystem.current.currentSelectedGameObject;
@@ -410,6 +412,8 @@ namespace ZeroEngine.HubDecoration.UI
             _viewModel != null ? _viewModel.MoveSelectedByGridDelta(stepPrimary, stepSecondary, stepVertical) : PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
         public PlacementValidationResult RotateSelectedStep() =>
             _viewModel != null ? _viewModel.RotateSelectedStep() : PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
+        public void CycleFree3DRotationAxis() => _viewModel?.CycleFree3DRotationAxis();
+        public void StartPlaceNewOnActiveTarget() => _viewModel?.StartPlaceNewOnActiveTarget();
         public void ToggleGridVisible() => _viewModel?.ToggleGridVisible();
         public void HoverDecoration(string decorationId) => _viewModel?.HoverDecoration(decorationId);
         public void ClearHoverDecoration() => _viewModel?.ClearHoverDecoration();
@@ -565,11 +569,17 @@ namespace ZeroEngine.HubDecoration.UI
             }
         }
 
-        private void HandleBeforeInstanceVisualUpdate(GameObject go) =>
-            _selectionHighlighter?.PrepareForExternalVisualChange(go);
+        private void HandleBeforeInstanceVisualUpdate(GameObject go)
+        {
+            if (_selectionHighlighter is IHubSelectionHighlighterRefreshable refreshable)
+                refreshable.PrepareForExternalVisualChange(go);
+        }
 
-        private void HandleAfterInstanceVisualUpdate(GameObject go) =>
-            _selectionHighlighter?.RefreshTargetBaseline(go);
+        private void HandleAfterInstanceVisualUpdate(GameObject go)
+        {
+            if (_selectionHighlighter is IHubSelectionHighlighterRefreshable refreshable)
+                refreshable.RefreshTargetBaseline(go);
+        }
 
         private void ReleaseSpatialHelpers()
         {
@@ -619,6 +629,7 @@ namespace ZeroEngine.HubDecoration.UI
             {
                 if (_ownsThumbnailProvider) _thumbnailProvider.Dispose();
                 _thumbnailProvider = null;
+                _thumbnailProviderGeneration++;
             }
             _ownsThumbnailProvider = false;
         }
@@ -1097,14 +1108,40 @@ namespace ZeroEngine.HubDecoration.UI
                             _roomBinding,
                             HubPlacementKind.Zone,
                             state.SelectedZone.ZoneId,
-                            new HubLocalPose(state.GridCursorPosition, state.GridCursorEuler, HubVec3.One),
+                            new HubLocalPose(state.GridCursorPosition, state.GridCursorEuler, HubVec3.One, state.HoverPreviewFlipX),
                             state.SelectedZone.Orientation,
                             state.HoveredDecorationId,
                             zoneValid);
                     }
+                    else if (state.TargetKind == HubEditorTargetKind.Track && state.HasSelectedTrack)
+                    {
+                        bool trackValid = canPlace && state.GridCursorValidation.IsValid;
+                        _ghostPreview.ShowGhostAtPose(
+                            _roomBinding,
+                            HubPlacementKind.Track,
+                            state.SelectedTrack.TrackId,
+                            new HubLocalPose(state.GridCursorPosition, state.GridCursorEuler, HubVec3.One, state.HoverPreviewFlipX),
+                            HubZoneOrientation.FloorXZ,
+                            state.HoveredDecorationId,
+                            trackValid);
+                    }
                     else if (state.HasSelectedSlot)
                     {
-                        _ghostPreview.ShowGhost(_roomBinding, state.SelectedSlot, state.HoveredDecorationId, canPlace);
+                        if (state.HoverPreviewFlipX)
+                        {
+                            _ghostPreview.ShowGhostAtPose(
+                                _roomBinding,
+                                HubPlacementKind.Slot,
+                                state.SelectedSlot.SlotId,
+                                new HubLocalPose(HubVec3.Zero, HubVec3.Zero, HubVec3.One, flipX: true),
+                                HubZoneOrientation.FloorXZ,
+                                state.HoveredDecorationId,
+                                canPlace);
+                        }
+                        else
+                        {
+                            _ghostPreview.ShowGhost(_roomBinding, state.SelectedSlot, state.HoveredDecorationId, canPlace);
+                        }
                     }
                     else
                     {

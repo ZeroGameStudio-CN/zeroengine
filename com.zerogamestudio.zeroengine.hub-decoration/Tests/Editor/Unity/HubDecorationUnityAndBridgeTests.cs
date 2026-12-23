@@ -785,9 +785,22 @@ namespace ZeroEngine.HubDecoration.Tests
                 panel.ClearHoverDecoration();
                 Assert.IsFalse(ghost.IsShowing);
 
-                // Closing panel restores original MaterialPropertyBlock & hides grid cleanly
+                // Closing panel restores original color baseline in MaterialPropertyBlock & hides grid cleanly
+                Color origColor = p2Renderer.sharedMaterial != null && p2Renderer.sharedMaterial.HasProperty("_BaseColor")
+                    ? p2Renderer.sharedMaterial.GetColor("_BaseColor")
+                    : (p2Renderer.sharedMaterial != null && p2Renderer.sharedMaterial.HasProperty("_Color")
+                        ? p2Renderer.sharedMaterial.GetColor("_Color")
+                        : Color.white);
                 panel.Close();
-                Assert.IsFalse(p2Renderer.HasPropertyBlock(), "Deselect/Close must cleanly restore renderer MPB.");
+                if (p2Renderer.HasPropertyBlock())
+                {
+                    var restoredBlock = new MaterialPropertyBlock();
+                    p2Renderer.GetPropertyBlock(restoredBlock);
+                    if (p2Renderer.sharedMaterial != null && p2Renderer.sharedMaterial.HasProperty("_BaseColor"))
+                        Assert.That(restoredBlock.GetColor("_BaseColor"), Is.EqualTo(origColor));
+                    else if (p2Renderer.sharedMaterial != null && p2Renderer.sharedMaterial.HasProperty("_Color"))
+                        Assert.That(restoredBlock.GetColor("_Color"), Is.EqualTo(origColor));
+                }
                 Assert.IsFalse(gridViz.IsVisible);
                 Assert.IsFalse(selHigh.IsHighlighting);
             }
@@ -976,7 +989,7 @@ namespace ZeroEngine.HubDecoration.Tests
                 Assert.IsFalse(guestCoord.ReceiveRemoteSnapshot(9, cachedRev, cachedWire).Accepted, "Late packet after EndSession must be rejected.");
 #endif
 
-#if ZE_HUBDECOR_HAS_FESTIVAL
+#if ZE_HUBDECOR_HAS_FESTIVAL && ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL
                 // I24: FestivalPresentationLeaseContributor suppresses FestivalMountPoint double-spawn & forces Host festival!
                 var mpAnchor = new GameObject("MountPointAnchor");
                 mpAnchor.transform.SetParent(roomGo.transform, false);
@@ -1014,6 +1027,314 @@ namespace ZeroEngine.HubDecoration.Tests
                 UnityEngine.Object.DestroyImmediate(defTable);
                 UnityEngine.Object.DestroyImmediate(defTrophy);
                 UnityEngine.Object.DestroyImmediate(defSprite);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
+
+        private sealed class LegacyThreeMemberHighlighter : IHubSelectionHighlighter
+        {
+            public void HighlightTarget(GameObject mountedInstance, Color accentColor, bool isInvalidPreview) { }
+            public void Clear() { }
+            public void Tick(float unscaledDeltaTime) { }
+            public void Dispose() { }
+        }
+
+        private sealed class RecordingVariantReceiver : MonoBehaviour, IHubDecorationVariantReceiver
+        {
+            public string LastVariant = string.Empty;
+            public void ApplyHubDecorationVariant(string variantId) => LastVariant = variantId ?? string.Empty;
+        }
+
+        private sealed class ChildAnchorMarker : MonoBehaviour, IHubDecorationSurfaceAnchor
+        {
+            public Transform Anchor;
+            public Transform SurfaceAnchorTransform => Anchor;
+        }
+
+        private sealed class SuppressionOrderContributor : IHubPresentationLifecycleContributor
+        {
+            public int LiveCountWhenEvergreenDroppedInBeforeMount = -1;
+            public int LiveCountWhenEvergreenDroppedInApply = -1;
+            private readonly HubDecorationSession _session;
+            public SuppressionOrderContributor(HubDecorationSession session) => _session = session;
+
+            public void BeforeMount(in HubPresentationPreMountContext context)
+            {
+                bool hasEvergreen = false;
+                foreach (var id in context.Composition.SuppressedLegacyLayerIds)
+                    if (string.Equals(id, "evergreen", StringComparison.OrdinalIgnoreCase)) hasEvergreen = true;
+                if (!hasEvergreen)
+                    LiveCountWhenEvergreenDroppedInBeforeMount = _session.MountedInstances.Count;
+            }
+
+            public void Apply(in HubPresentationApplyContext context)
+            {
+                bool hasEvergreen = false;
+                foreach (var id in context.Composition.SuppressedLegacyLayerIds)
+                    if (string.Equals(id, "evergreen", StringComparison.OrdinalIgnoreCase)) hasEvergreen = true;
+                if (!hasEvergreen)
+                    LiveCountWhenEvergreenDroppedInApply = _session.MountedInstances.Count;
+            }
+
+            public void AfterUnmountAll() { }
+            public void Dispose() { }
+        }
+
+        [Test]
+        public void AstraR2Regression_UnitySession_Highlighter_PanelReopen_AndMultiplayerHardening()
+        {
+            // R2-06: Legacy 3-member IHubSelectionHighlighter compiles cleanly
+            IHubSelectionHighlighter legacyHl = new LegacyThreeMemberHighlighter();
+            legacyHl.Dispose();
+
+            var roomGo = new GameObject("R2UnityRoom");
+            var rotAnchor = new GameObject("RotatedSlotAnchor");
+            rotAnchor.transform.SetParent(roomGo.transform, false);
+            rotAnchor.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("r2_room", new[] { "Test" },
+                slotList: new[]
+                {
+                    new HubRoomAnchorBinding.SlotAuthoring
+                    {
+                        slotId = "s_rot",
+                        allowedTags = new[] { "floor" },
+                        anchorTransform = rotAnchor.transform,
+                        localOffset = new Vector3(1f, 0f, 0f),
+                        spatialConflictGroup = "deck"
+                    }
+                },
+                zoneList: new[]
+                {
+                    new HubRoomAnchorBinding.ZoneAuthoring
+                    {
+                        zoneId = "z1",
+                        orientation = HubZoneOrientation.FloorXZ,
+                        boundsMin = new Vector3(-4f, 0f, -4f),
+                        boundsMax = new Vector3(4f, 0f, 4f),
+                        gridCellSize = 1f,
+                        allowedTags = new[] { "floor", "table" },
+                        allowStacking = true,
+                        spatialConflictGroup = "deck"
+                    }
+                });
+
+            var prefabParent = new GameObject("ParentTablePrefab");
+            prefabParent.AddComponent<RecordingVariantReceiver>();
+            var parentSr = prefabParent.AddComponent<SpriteRenderer>();
+            parentSr.color = Color.white;
+            var anchorChild = new GameObject("SurfaceTopAnchor");
+            anchorChild.transform.SetParent(prefabParent.transform, false);
+            var anchorComp = prefabParent.AddComponent<ChildAnchorMarker>();
+            anchorComp.Anchor = anchorChild.transform;
+
+            var prefabChild = new GameObject("ChildCupPrefab");
+            prefabChild.AddComponent<RecordingVariantReceiver>();
+            var childSr = prefabChild.AddComponent<SpriteRenderer>();
+            childSr.color = Color.cyan;
+
+            var defParent = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defParent.ConfigureForScript("parent_tbl", "Parent", "f", new[] { "floor", "table" }, prefabParent, mask: HubPlacementMask.Zone, providedSurface: "top", surfaceBounds: new Vector3(2f, 1f, 2f), variants: new[] { "warm", "gold" });
+            var defChild = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defChild.ConfigureForScript("child_cup", "Cup", "s", new[] { "small" }, prefabChild, mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" }, variants: new[] { "frost", "warm" });
+
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalogAsset.SetDefinitionsForScript(new[] { defParent, defChild });
+
+            HubDecorationSession variantSession = null;
+            HubDecorationSession cancelSession = null;
+            HubDecorationSession suppressSession = null;
+            DefaultHubSelectionHighlighter hl = null;
+            HubDecorationEditorPanel panel = null;
+
+            try
+            {
+                // R2-11: Rotated slot anchor localOffset=(1,0,0) rotated 90 deg Y maps to room (0,0,-1)
+                var desc = binding.BuildRoomDescriptor();
+                Assert.IsTrue(desc.TryGetSlot("s_rot", out var rotSlot));
+                Assert.That(rotSlot.AnchorLocalPosition.X, Is.EqualTo(0f).Within(0.01f));
+                Assert.That(rotSlot.AnchorLocalPosition.Z, Is.EqualTo(-1f).Within(0.01f));
+                Assert.That(rotSlot.AnchorEulerAngles.Y, Is.EqualTo(90f).Within(0.1f));
+
+                // R2-32: Parent variant update MUST NOT overwrite stacked child's independent variant!
+                variantSession = new HubDecorationSession(binding, catalogAsset);
+                var comp1 = new ResolvedHubComposition("r2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("p_tbl", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z1", "", "parent_tbl", "warm", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("p_cup", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "p_tbl", "child_cup", "frost", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                variantSession.ApplyComposition(comp1);
+                var parentInst = variantSession.MountedInstances["p_tbl"];
+                var childInst = variantSession.MountedInstances["p_cup"];
+                Assert.That(parentInst.GetComponent<RecordingVariantReceiver>().LastVariant, Is.EqualTo("warm"));
+                Assert.That(childInst.GetComponent<RecordingVariantReceiver>().LastVariant, Is.EqualTo("frost"));
+
+                var comp2 = new ResolvedHubComposition("r2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("p_tbl", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z1", "", "parent_tbl", "gold", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("p_cup", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "p_tbl", "child_cup", "frost", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                variantSession.ApplyComposition(comp2);
+                Assert.That(parentInst.GetComponent<RecordingVariantReceiver>().LastVariant, Is.EqualTo("gold"));
+                Assert.That(childInst.GetComponent<RecordingVariantReceiver>().LastVariant, Is.EqualTo("frost"), "Child variant must remain frost after parent switches to gold.");
+
+                // R2-32: Highlighting parent MUST NOT tint stacked child mounted inside parent's SurfaceAnchor!
+                hl = new DefaultHubSelectionHighlighter();
+                hl.HighlightTarget(parentInst, Color.green, isInvalidPreview: false);
+                Assert.That(hl.HighlightedRendererCount, Is.EqualTo(1), "Parent highlight must stop at child PoseRoot boundary.");
+                Assert.That(childInst.GetComponent<SpriteRenderer>().color, Is.EqualTo(Color.cyan), "Stacked child renderer color must remain untouched when parent is highlighted.");
+                hl.Clear();
+
+                // R2-16: Initial NO-MPB renderer preserves custom float added while highlighted + preserves Color.clear
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var r = cube.GetComponent<Renderer>();
+                Assert.IsFalse(r.HasPropertyBlock());
+                hl.HighlightTarget(cube, Color.green, isInvalidPreview: false);
+                int propId = Shader.PropertyToID("_AddedDuringHighlight");
+                var mb = new MaterialPropertyBlock();
+                r.GetPropertyBlock(mb);
+                mb.SetFloat(propId, 42f);
+                r.SetPropertyBlock(mb);
+                hl.Clear();
+                var after = new MaterialPropertyBlock();
+                r.GetPropertyBlock(after);
+                Assert.That(after.GetFloat(propId), Is.EqualTo(42f).Within(0.01f), "Initial no-MPB renderer must preserve external properties added during selection.");
+
+                // R2-16: Explicit transparent black (Color.clear) MPB color baseline is preserved verbatim
+                var clearCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var clearRenderer = clearCube.GetComponent<Renderer>();
+                int colorProp = clearRenderer.sharedMaterial != null && clearRenderer.sharedMaterial.HasProperty("_BaseColor")
+                    ? Shader.PropertyToID("_BaseColor")
+                    : Shader.PropertyToID("_Color");
+                var clearBlock = new MaterialPropertyBlock();
+                clearBlock.SetColor(colorProp, Color.clear);
+                clearRenderer.SetPropertyBlock(clearBlock);
+                hl.HighlightTarget(clearCube, Color.green, isInvalidPreview: false);
+                hl.Clear();
+                var afterClear = new MaterialPropertyBlock();
+                clearRenderer.GetPropertyBlock(afterClear);
+                Assert.That(afterClear.GetColor(colorProp), Is.EqualTo(Color.clear), "Transparent black Color.clear MPB baseline must not be treated as absent.");
+                UnityEngine.Object.DestroyImmediate(clearCube);
+                UnityEngine.Object.DestroyImmediate(cube);
+
+                // R2-17: Externally SetCanceled() async mount registers as failed & retryable
+                var deferred = new DeferredAssetLoader();
+                cancelSession = new HubDecorationSession(binding, catalogAsset, deferred);
+                var singleComp = new ResolvedHubComposition("r2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[] { new ResolvedDecorationEntry("p_cancel", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z1", "", "parent_tbl", "warm", HubLocalPose.Identity) },
+                    Array.Empty<SuspendedPersonalEntry>());
+                cancelSession.ApplyComposition(singleComp);
+                Assert.That(deferred.Pending.Count, Is.EqualTo(1));
+                deferred.Pending[0].SetCanceled();
+                Assert.That(cancelSession.FailedEntryKeys, Does.Contain("p_cancel"), "Externally canceled mount must register as failed/retryable.");
+                cancelSession.ReconcilePendingOrFailedMounts();
+                Assert.That(deferred.Pending.Count, Is.EqualTo(2), "Reconcile must retry externally canceled mount.");
+
+                // R2-23: Transitioning out of suppression keeps suppression in BeforeMount while old unified prop is still alive, releasing only in Apply AFTER unmount!
+                suppressSession = new HubDecorationSession(binding, catalogAsset);
+                var orderContrib = new SuppressionOrderContributor(suppressSession);
+                suppressSession.AddContributor(orderContrib);
+                var compSuppressed = new ResolvedHubComposition("r2_room", "", "christmas", false, HubFestivalOverlayMode.BlendWithPolicy,
+                    new[] { new ResolvedDecorationEntry("f_tree", HubEntrySourceLayer.Festival, HubPlacementKind.Zone, "z1", "", "parent_tbl", "warm", HubLocalPose.Identity) },
+                    Array.Empty<SuspendedPersonalEntry>(),
+                    suppressedLegacyLayerIds: new[] { "evergreen" });
+                suppressSession.ApplyComposition(compSuppressed);
+                var compCleared = new ResolvedHubComposition("r2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    Array.Empty<ResolvedDecorationEntry>(),
+                    Array.Empty<SuspendedPersonalEntry>(),
+                    suppressedLegacyLayerIds: Array.Empty<string>());
+                suppressSession.ApplyComposition(compCleared);
+                Assert.That(orderContrib.LiveCountWhenEvergreenDroppedInBeforeMount, Is.EqualTo(-1), "BeforeMount must hold union of old+new suppression while old unified props are alive.");
+                Assert.That(orderContrib.LiveCountWhenEvergreenDroppedInApply, Is.EqualTo(0), "Suppression must release in Apply only after old unified props unmount.");
+
+                // R2-15: Reopening panel with new thumbnail provider replaces disposed card sprites!
+                var coreCatalog = catalogAsset.BuildCatalog();
+                var editSession = new HubEditSession(new[] { desc }, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+                var vm = new HubDecorationEditorViewModel(desc, editSession, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance);
+                Assert.IsTrue(vm.SelectZoneById("z1"));
+                panel = HubDecorationEditorPanel.CreateRuntimeInstance(HubDecorationEditorTheme.CreateBottomDockPreset(), ownsTheme: true);
+                var thumb1 = new DefaultHubDecorationThumbnailProvider(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance, enableOffscreenRender: false);
+                panel.Open(vm, binding, thumbnailProvider: thumb1, ownsThumbnailProvider: true);
+                panel.Close(); // disposes thumb1 and destroys its generated sprites!
+                var thumb2 = new DefaultHubDecorationThumbnailProvider(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance, enableOffscreenRender: false);
+                panel.Open(vm, binding, thumbnailProvider: thumb2, ownsThumbnailProvider: true);
+                var cardImages = panel.GetComponentsInChildren<UnityEngine.UI.Image>(true);
+                int liveThumbCount = 0;
+                foreach (var img in cardImages)
+                {
+                    if (img.name == "ThumbIcon")
+                    {
+                        Assert.IsTrue(img.sprite != null, "Reused card ThumbIcon must have a live non-destroyed Sprite after panel reopen.");
+                        liveThumbCount++;
+                    }
+                }
+                Assert.That(liveThumbCount, Is.GreaterThanOrEqualTo(1));
+                panel.Close();
+
+#if ZE_HUBDECOR_HAS_MULTIPLAYER
+                // R2-26 & R2-27: strict explicit guest session, idempotent BeginGuestSession revision fence, atomic TryBeginHostSession
+                var strictAuth = new HubPresentationAuthorityController();
+                var strictCoord = new HubMultiplayerSyncCoordinator(strictAuth, null, requireExplicitGuestSession: true);
+                var hAuth = new HubPresentationAuthorityController();
+                var hCoord = new HubMultiplayerSyncCoordinator(hAuth);
+                var goodSnap = new HubPresentationSnapshot(12, "host", "", false, Array.Empty<HubRoomSnapshot>());
+                Assert.IsTrue(hCoord.TryBeginHostSession(11, goodSnap, out _));
+                Assert.IsTrue(hCoord.TryGetCachedHostWire(out uint r12, out byte[] w12));
+                Assert.IsFalse(strictCoord.ReceiveRemoteSnapshot(11, r12, w12).Accepted, "Strict guest mode must reject unsolicited packets before BeginGuestSession.");
+                Assert.IsTrue(strictCoord.BeginGuestSession(11));
+                Assert.IsTrue(strictCoord.ReceiveRemoteSnapshot(11, r12, w12).Accepted);
+                // Re-entering same epoch 11 MUST NOT wipe revision 12 fence
+                Assert.IsTrue(strictCoord.BeginGuestSession(11));
+                var staleRevSnap = new HubPresentationSnapshot(2, "host", "", false, Array.Empty<HubRoomSnapshot>());
+                byte[] staleWire = HubPresentationSnapshotCodec.Encode(staleRevSnap);
+                Assert.IsFalse(strictCoord.ReceiveRemoteSnapshot(11, 2, staleWire).Accepted, "Duplicate BeginGuestSession(11) must preserve revision 12 fence.");
+
+                // Failed TryBeginHostSession preserves previous valid host wire
+                var badSnap = new HubPresentationSnapshot(13, "host", "", false, new[]
+                {
+                    new HubRoomSnapshot("r2_room", "", new[] { new HubSnapshotEntry("k", HubPlacementKind.Zone, "", "", "parent_tbl", "", HubLocalPose.Identity, HubEntrySourceLayer.Personal) })
+                });
+                Assert.IsFalse(hCoord.TryBeginHostSession(12, badSnap, out _));
+                Assert.That(hCoord.HostSessionEpoch, Is.EqualTo(11u), "Failed TryBeginHostSession must not corrupt prior active host session.");
+                Assert.That(hCoord.HostPublishedRevision, Is.EqualTo(12u));
+#endif
+
+#if ZE_HUBDECOR_HAS_FESTIVAL && ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL
+                // R2-20: LocalOwned Host whose FestivalRuntime.Current is empty still forces FestivalPresentationControl from EffectiveFestivalId!
+                var hostLeaseContrib = new FestivalPresentationLeaseContributor(scopeToRoomHierarchy: true);
+                try
+                {
+                    var hostFestComp = new ResolvedHubComposition("r2_room", "", "christmas", true, HubFestivalOverlayMode.BlendWithPolicy,
+                        Array.Empty<ResolvedDecorationEntry>(), Array.Empty<SuspendedPersonalEntry>());
+                    hostLeaseContrib.BeforeMount(new HubPresentationPreMountContext(binding, hostFestComp, catalogAsset, HubAuthorityMode.LocalOwned, 1));
+                    var emptyLocalSnap = new FestivalSnapshot(new DateTime(2026, 6, 1), FestivalPreferenceMode.Auto, false, null, Array.Empty<FestivalActiveEntry>());
+                    var resolved = FestivalPresentationControl.ResolveEffectiveSnapshot(emptyLocalSnap, roomGo.transform);
+                    Assert.IsTrue(resolved.HasActiveFestival && resolved.PrimaryFestivalId == "christmas",
+                        "Host with cleared local calendar must still drive generic Festival components via EffectiveFestivalId.");
+                }
+                finally
+                {
+                    hostLeaseContrib.Dispose();
+                }
+#endif
+            }
+            finally
+            {
+                if (panel != null) UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                variantSession?.Dispose();
+                cancelSession?.Dispose();
+                suppressSession?.Dispose();
+                hl?.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(prefabParent);
+                UnityEngine.Object.DestroyImmediate(prefabChild);
+                UnityEngine.Object.DestroyImmediate(defParent);
+                UnityEngine.Object.DestroyImmediate(defChild);
                 UnityEngine.Object.DestroyImmediate(catalogAsset);
             }
         }

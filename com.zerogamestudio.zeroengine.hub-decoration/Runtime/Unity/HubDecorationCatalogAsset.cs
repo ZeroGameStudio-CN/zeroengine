@@ -17,6 +17,7 @@ namespace ZeroEngine.HubDecoration.Unity
         [SerializeField, TextArea(2, 4)] private string description = string.Empty;
         [SerializeField] private string category = "general";
         [SerializeField] private string[] tags = Array.Empty<string>();
+        [SerializeField] private bool isSeasonal;
         [SerializeField] private Sprite previewIcon;
 
         [Header("Asset Reference (Direct Prefab or Async Loader Key)")]
@@ -50,6 +51,7 @@ namespace ZeroEngine.HubDecoration.Unity
         public string Description => description ?? string.Empty;
         public string Category => string.IsNullOrWhiteSpace(category) ? "general" : category.Trim();
         public IReadOnlyList<string> Tags => tags ?? Array.Empty<string>();
+        public bool IsSeasonal => isSeasonal;
         public Sprite PreviewIcon => previewIcon;
         public GameObject DirectPrefab => directPrefab;
         public string AssetKey => (assetKey ?? string.Empty).Trim();
@@ -76,7 +78,8 @@ namespace ZeroEngine.HubDecoration.Unity
             complexityCost: complexityCost,
             supportedVariants: supportedVariants,
             defaultVariantId: defaultVariantId,
-            allowFlipX: allowFlipX);
+            allowFlipX: allowFlipX,
+            isSeasonal: isSeasonal);
 
         public bool TryGetExtension<T>(out T extension) where T : ScriptableObject
         {
@@ -115,12 +118,14 @@ namespace ZeroEngine.HubDecoration.Unity
             string[] requiredSurfaces = null,
             IEnumerable<ScriptableObject> extensionAssets = null,
             Sprite icon = null,
-            string desc = "")
+            string desc = "",
+            bool seasonal = false)
         {
             decorationId = id ?? string.Empty;
             displayName = title ?? string.Empty;
             category = itemCategory ?? "general";
             tags = itemTags ?? Array.Empty<string>();
+            isSeasonal = seasonal;
             directPrefab = prefab;
             assetKey = key ?? string.Empty;
             placementMask = mask;

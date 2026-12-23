@@ -43,8 +43,14 @@ namespace ZeroEngine.HubDecoration
         {
             if (sessionEpoch == 0u)
                 return false;
-            if (_mode != HubAuthorityMode.LocalOwned && sessionEpoch < _remoteEpoch)
-                return false;
+            if (_mode != HubAuthorityMode.LocalOwned)
+            {
+                if (sessionEpoch < _remoteEpoch)
+                    return false;
+                // Idempotent re-entry for the same active epoch: preserve existing RemoteReadOnly snapshot & revision fence!
+                if (sessionEpoch == _remoteEpoch)
+                    return true;
+            }
 
             _mode = HubAuthorityMode.GuestPending;
             _remoteEpoch = sessionEpoch;
@@ -64,7 +70,8 @@ namespace ZeroEngine.HubDecoration
 
             if (_mode == HubAuthorityMode.GuestPending)
             {
-                if (sessionEpoch < _remoteEpoch)
+                // In GuestPending, strictly require exact match to the authorized session epoch!
+                if (sessionEpoch != _remoteEpoch)
                     return HubSnapshotApplyOutcome.RejectedStaleEpoch;
             }
             else if (_mode == HubAuthorityMode.RemoteReadOnly)

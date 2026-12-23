@@ -148,6 +148,8 @@ namespace ZeroEngine.HubDecoration
         public IReadOnlyList<string> AllowedTags { get; }
         public string ExclusiveGroup { get; }
         public HubVec3 AnchorLocalPosition { get; }
+        public HubVec3 AnchorEulerAngles { get; }
+        public HubVec3 AnchorScale { get; }
         public HubVec3 OffsetMin { get; }
         public HubVec3 OffsetMax { get; }
         public HubRotationMode RotationMode { get; }
@@ -183,7 +185,9 @@ namespace ZeroEngine.HubDecoration
             string defaultDecorationId = null,
             string defaultVariantId = null,
             bool isPlayerEditable = true,
-            string spatialConflictGroup = null)
+            string spatialConflictGroup = null,
+            HubVec3 anchorEulerAngles = default,
+            HubVec3? anchorScale = null)
         {
             if (string.IsNullOrWhiteSpace(slotId))
                 throw new ArgumentException("SlotId is required.", nameof(slotId));
@@ -193,6 +197,8 @@ namespace ZeroEngine.HubDecoration
             AllowedTags = HubDescriptorHelpers.CopyNormalizedTags(allowedTags);
             ExclusiveGroup = (exclusiveGroup ?? string.Empty).Trim();
             AnchorLocalPosition = anchorLocalPosition;
+            AnchorEulerAngles = anchorEulerAngles;
+            AnchorScale = anchorScale.HasValue ? anchorScale.Value : HubVec3.One;
             OffsetMin = HubVec3.Min(offsetMin, offsetMax);
             OffsetMax = HubVec3.Max(offsetMin, offsetMax);
             RotationMode = rotationMode;
@@ -206,6 +212,103 @@ namespace ZeroEngine.HubDecoration
             DefaultVariantId = (defaultVariantId ?? string.Empty).Trim();
             IsPlayerEditable = isPlayerEditable;
             SpatialConflictGroup = (spatialConflictGroup ?? string.Empty).Trim();
+        }
+
+        /// <summary>
+        /// Transforms a slot-local <see cref="HubLocalPose"/> into room-local space using the anchor's
+        /// full TRS (<see cref="AnchorLocalPosition"/>, <see cref="AnchorEulerAngles"/>, <see cref="AnchorScale"/>),
+        /// matching Unity's mounted transform hierarchy for cross-kind conflict checks.
+        /// </summary>
+        public HubLocalPose ComposeRoomLocalPose(HubLocalPose slotLocalPose)
+        {
+            HubVec3 scaledOffset = new HubVec3(
+                slotLocalPose.Position.X * AnchorScale.X,
+                slotLocalPose.Position.Y * AnchorScale.Y,
+                slotLocalPose.Position.Z * AnchorScale.Z);
+            HubVec3 rotatedOffset = RotateEulerZXY(scaledOffset, AnchorEulerAngles);
+            HubVec3 roomPos = AnchorLocalPosition + rotatedOffset;
+            HubVec3 roomEuler = ComposeEulerZXY(AnchorEulerAngles, slotLocalPose.EulerAngles);
+            HubVec3 roomScale = new HubVec3(
+                slotLocalPose.Scale.X * AnchorScale.X,
+                slotLocalPose.Scale.Y * AnchorScale.Y,
+                slotLocalPose.Scale.Z * AnchorScale.Z);
+            return new HubLocalPose(roomPos, roomEuler, roomScale, slotLocalPose.FlipX);
+        }
+
+        private static HubVec3 ComposeEulerZXY(HubVec3 parentEulerDeg, HubVec3 childEulerDeg)
+        {
+            bool parentZero = Math.Abs(parentEulerDeg.X) < 1e-4f && Math.Abs(parentEulerDeg.Y) < 1e-4f && Math.Abs(parentEulerDeg.Z) < 1e-4f;
+            if (parentZero)
+                return childEulerDeg;
+            bool childZero = Math.Abs(childEulerDeg.X) < 1e-4f && Math.Abs(childEulerDeg.Y) < 1e-4f && Math.Abs(childEulerDeg.Z) < 1e-4f;
+            if (childZero)
+                return parentEulerDeg;
+
+            EulerToQuaternionZXY(parentEulerDeg, out double px, out double py, out double pz, out double pw);
+            EulerToQuaternionZXY(childEulerDeg, out double cx, out double cy, out double cz, out double cw);
+
+            // q = qParent * qChild
+            double qw = pw * cw - px * cx - py * cy - pz * cz;
+            double qx = pw * cx + px * cw + py * cz - pz * cy;
+            double qy = pw * cy - px * cz + py * cw + pz * cx;
+            double qz = pw * cz + px * cy - py * cx + pz * cw;
+
+            // Extract Unity ZXY Euler (R = Ry * Rx * Rz) from composed quaternion
+            double sinX = Math.Max(-1.0, Math.Min(1.0, 2.0 * (qw * qx - qy * qz)));
+            double rx = Math.Asin(sinX);
+            double ry, rz;
+            if (Math.Abs(sinX) < 0.999999)
+            {
+                ry = Math.Atan2(2.0 * (qw * qy + qx * qz), 1.0 - 2.0 * (qx * qx + qy * qy));
+                rz = Math.Atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qx * qx + qz * qz));
+            }
+            else
+            {
+                ry = Math.Atan2(-2.0 * (qx * qz - qw * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
+                rz = 0.0;
+            }
+
+            const double r2d = 180.0 / Math.PI;
+            return new HubVec3((float)(rx * r2d), (float)(ry * r2d), (float)(rz * r2d));
+        }
+
+        private static void EulerToQuaternionZXY(HubVec3 deg, out double x, out double y, out double z, out double w)
+        {
+            const double halfD2r = Math.PI / 360.0;
+            double hx = deg.X * halfD2r, hy = deg.Y * halfD2r, hz = deg.Z * halfD2r;
+            double cx = Math.Cos(hx), sx = Math.Sin(hx);
+            double cy = Math.Cos(hy), sy = Math.Sin(hy);
+            double cz = Math.Cos(hz), sz = Math.Sin(hz);
+            // qY * qX * qZ (Unity Quaternion.Euler order)
+            w = cy * cx * cz + sy * sx * sz;
+            x = cy * sx * cz + sy * cx * sz;
+            y = sy * cx * cz - cy * sx * sz;
+            z = cy * cx * sz - sy * sx * cz;
+        }
+
+        private static HubVec3 RotateEulerZXY(HubVec3 v, HubVec3 eulerDeg)
+        {
+            if (Math.Abs(eulerDeg.X) < 1e-4f && Math.Abs(eulerDeg.Y) < 1e-4f && Math.Abs(eulerDeg.Z) < 1e-4f)
+                return v;
+            const double d2r = Math.PI / 180.0;
+            float cx = (float)Math.Cos(eulerDeg.X * d2r), sx = (float)Math.Sin(eulerDeg.X * d2r);
+            float cy = (float)Math.Cos(eulerDeg.Y * d2r), sy = (float)Math.Sin(eulerDeg.Y * d2r);
+            float cz = (float)Math.Cos(eulerDeg.Z * d2r), sz = (float)Math.Sin(eulerDeg.Z * d2r);
+
+            float r00 = cy * cz + sy * sx * sz;
+            float r01 = -cy * sz + sy * sx * cz;
+            float r02 = sy * cx;
+            float r10 = cx * sz;
+            float r11 = cx * cz;
+            float r12 = -sx;
+            float r20 = -sy * cz + cy * sx * sz;
+            float r21 = sy * sz + cy * sx * cz;
+            float r22 = cy * cx;
+
+            return new HubVec3(
+                r00 * v.X + r01 * v.Y + r02 * v.Z,
+                r10 * v.X + r11 * v.Y + r12 * v.Z,
+                r20 * v.X + r21 * v.Y + r22 * v.Z);
         }
     }
 
@@ -272,6 +375,31 @@ namespace ZeroEngine.HubDecoration
                 Math.Abs(Direction.Y) * half.Y +
                 Math.Abs(Direction.Z) * half.Z;
             return Math.Max(0.05f, projected + Math.Max(0f, clearanceMargin));
+        }
+
+        /// <summary>
+        /// Projects the ACTUAL rotated &amp; scaled bounding box center and half-extents onto the track axis,
+        /// accurately accounting for bottom-center pivot offsets along vertical (Y) and tilted tracks.
+        /// Shared by both <see cref="HubPlacementValidator"/> and <see cref="HubLayerComposer"/>.
+        /// </summary>
+        public void ComputeProjectedInterval(
+            HubLocalPose pose,
+            HubVec3 baseFootprintSize,
+            float clearanceMargin,
+            out float minDistance,
+            out float maxDistance)
+        {
+            HubBounds3 box = HubBounds3.ComputeFootprint(pose, baseFootprintSize, HubZoneOrientation.Volume3D, 0f);
+            HubVec3 boxCenter = (box.Min + box.Max) * 0.5f;
+            float centerProj = HubVec3.Dot(boxCenter - StartLocal, Direction);
+            HubVec3 half = box.Size * 0.5f;
+            float halfProj =
+                Math.Abs(Direction.X) * half.X +
+                Math.Abs(Direction.Y) * half.Y +
+                Math.Abs(Direction.Z) * half.Z;
+            float extent = Math.Max(0.05f, halfProj + Math.Max(0f, clearanceMargin));
+            minDistance = centerProj - extent;
+            maxDistance = centerProj + extent;
         }
 
         public HubVec3 EvaluatePosition(float distanceAlongTrack)

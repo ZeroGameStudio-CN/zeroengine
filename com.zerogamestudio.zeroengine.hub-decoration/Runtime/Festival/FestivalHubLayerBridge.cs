@@ -261,6 +261,28 @@ namespace ZeroEngine.HubDecoration.Festival
     /// </summary>
     public static class FestivalHubLayerBridge
     {
+        public static HubFestivalLayerInput BuildFromFestivalId(
+            string festivalId,
+            bool isPeakDay,
+            FestivalCatalogAsset catalog,
+            IHubRoomBinding roomBinding)
+        {
+            if (string.IsNullOrWhiteSpace(festivalId))
+                return null;
+
+            string primaryId = festivalId.Trim();
+            if (catalog != null &&
+                catalog.TryGetDefinition(primaryId, out FestivalDefinitionAsset def) &&
+                def != null &&
+                def.TryGetExtension<FestivalHubLayerExtension>(out var ext) &&
+                ext != null)
+            {
+                return ext.BuildLayerInput(primaryId, isPeakDay, roomBinding);
+            }
+
+            return new HubFestivalLayerInput(primaryId, isPeakDay);
+        }
+
         public static HubFestivalLayerInput BuildFromSnapshot(
             FestivalSnapshot snapshot,
             FestivalCatalogAsset catalog,
@@ -269,19 +291,8 @@ namespace ZeroEngine.HubDecoration.Festival
             if (snapshot == null || !snapshot.HasActiveFestival || string.IsNullOrEmpty(snapshot.PrimaryFestivalId))
                 return null;
 
-            string primaryId = snapshot.PrimaryFestivalId;
             bool isPeak = snapshot.PrimaryFestival != null && snapshot.PrimaryFestival.IsPeakDay;
-
-            if (catalog != null &&
-                catalog.TryGetDefinition(primaryId, out FestivalDefinitionAsset def) &&
-                def != null &&
-                def.TryGetExtension<FestivalHubLayerExtension>(out var ext) &&
-                ext != null)
-            {
-                return ext.BuildLayerInput(primaryId, isPeak, roomBinding);
-            }
-
-            return new HubFestivalLayerInput(primaryId, isPeak);
+            return BuildFromFestivalId(snapshot.PrimaryFestivalId, isPeak, catalog, roomBinding);
         }
 
         public static HubFestivalLayerInput BuildLocalOrNull(
@@ -299,12 +310,14 @@ namespace ZeroEngine.HubDecoration.Festival
         }
     }
 
+#if ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL
     /// <summary>
     /// Universal zero-glue contributor that coordinates <see cref="FestivalPresentationControl"/> leases
     /// for <see cref="FestivalMountPoint"/>, <see cref="FestivalActiveToggle"/>, and <see cref="FestivalVisualSwap"/>
     /// inside a <see cref="HubDecorationSession"/>'s room hierarchy.
     /// Automatically prevents double-spawning, respects <see cref="HubFestivalOverlayMode"/>, and blocks guest
     /// local calendar bleed during <see cref="HubAuthorityMode.GuestPending"/> and <see cref="HubAuthorityMode.RemoteReadOnly"/>.
+    /// Requires <c>com.zerogamestudio.zeroengine.festival &gt;= 0.3.0</c>.
     /// </summary>
     public sealed class FestivalPresentationLeaseContributor : IHubPresentationLifecycleContributor
     {
@@ -367,6 +380,20 @@ namespace ZeroEngine.HubDecoration.Festival
             {
                 policy = FestivalPresentationPolicy.Suppress(scopeRoot, suppressed);
             }
+            else if (composition != null && !string.IsNullOrEmpty(composition.EffectiveFestivalId))
+            {
+                // When LocalOwned (e.g. Coop Host whose local FestivalRuntime.Current was cleared by game
+                // network policy while the composition carries an active EffectiveFestivalId), force the
+                // composition's effective festival so generic FestivalMountPoint/Toggle/Swap stay in sync.
+                bool localMatches = FestivalRuntime.IsInitialized &&
+                                    FestivalRuntime.Current != null &&
+                                    FestivalRuntime.Current.HasActiveFestival &&
+                                    string.Equals(FestivalRuntime.Current.PrimaryFestivalId, composition.EffectiveFestivalId, StringComparison.OrdinalIgnoreCase) &&
+                                    (FestivalRuntime.Current.PrimaryFestival != null && FestivalRuntime.Current.PrimaryFestival.IsPeakDay) == composition.IsFestivalPeakDay;
+                policy = localMatches
+                    ? FestivalPresentationPolicy.FollowLocal(scopeRoot, suppressed)
+                    : FestivalPresentationPolicy.Force(composition.EffectiveFestivalId, composition.IsFestivalPeakDay, scopeRoot, suppressed);
+            }
             else
             {
                 policy = FestivalPresentationPolicy.FollowLocal(scopeRoot, suppressed);
@@ -387,4 +414,5 @@ namespace ZeroEngine.HubDecoration.Festival
             }
         }
     }
+#endif
 }

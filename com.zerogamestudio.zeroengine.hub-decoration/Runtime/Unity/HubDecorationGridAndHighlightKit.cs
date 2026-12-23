@@ -25,10 +25,18 @@ namespace ZeroEngine.HubDecoration.Unity
     public interface IHubSelectionHighlighter : IDisposable
     {
         void HighlightTarget(GameObject mountedInstance, Color accentColor, bool isInvalidPreview);
-        void PrepareForExternalVisualChange(GameObject mountedInstance);
-        void RefreshTargetBaseline(GameObject mountedInstance);
         void Clear();
         void Tick(float unscaledDeltaTime);
+    }
+
+    /// <summary>
+    /// Optional extension implemented by highlighters that can suspend/refresh captured renderer color baselines
+    /// across external in-place visual changes (such as decoration variant swaps).
+    /// </summary>
+    public interface IHubSelectionHighlighterRefreshable : IHubSelectionHighlighter
+    {
+        void PrepareForExternalVisualChange(GameObject mountedInstance);
+        void RefreshTargetBaseline(GameObject mountedInstance);
     }
 
     /// <summary>
@@ -630,7 +638,7 @@ namespace ZeroEngine.HubDecoration.Unity
     /// Applies a subtle pulsing highlight via <see cref="MaterialPropertyBlock"/> (never mutating shared materials,
     /// cleanly restoring every renderer on Clear/Dispose) plus a crisp 3D corner-bracket wireframe bounding box.
     /// </summary>
-    public sealed class DefaultHubSelectionHighlighter : IHubSelectionHighlighter
+    public sealed class DefaultHubSelectionHighlighter : IHubSelectionHighlighterRefreshable
     {
         private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
@@ -771,8 +779,9 @@ namespace ZeroEngine.HubDecoration.Unity
         private void CaptureRenderers(GameObject root)
         {
             _backups.Clear();
-            var renderers = root.GetComponentsInChildren<Renderer>(true);
-            for (int i = 0; i < renderers.Length; i++)
+            var renderers = new List<Renderer>();
+            CollectOwnedRenderers(root.transform, root.transform, renderers);
+            for (int i = 0; i < renderers.Count; i++)
             {
                 Renderer r = renderers[i];
                 if (r == null) continue;
@@ -829,10 +838,27 @@ namespace ZeroEngine.HubDecoration.Unity
             }
         }
 
+        private static void CollectOwnedRenderers(Transform root, Transform current, List<Renderer> output)
+        {
+            if (current == null)
+                return;
+            if (current != root && current.GetComponent<HubDecorationPoseRootMarker>() != null)
+                return;
+            var localRenderers = current.GetComponents<Renderer>();
+            for (int i = 0; i < localRenderers.Length; i++)
+            {
+                if (localRenderers[i] != null)
+                    output.Add(localRenderers[i]);
+            }
+            for (int i = 0; i < current.childCount; i++)
+                CollectOwnedRenderers(root, current.GetChild(i), output);
+        }
+
         private static Color ReadOrFallbackColor(MaterialPropertyBlock block, int propId, Color fallback)
         {
-            Color c = block.GetColor(propId);
-            return c.a <= 0f && c.r <= 0f && c.g <= 0f && c.b <= 0f ? fallback : c;
+            if (block != null && (block.HasColor(propId) || block.HasVector(propId)))
+                return block.GetColor(propId);
+            return fallback;
         }
 
         private void RestoreRenderers()
@@ -847,14 +873,12 @@ namespace ZeroEngine.HubDecoration.Unity
                     continue;
                 }
 
-                if (!b.HadPropertyBlock)
-                {
-                    b.Renderer.SetPropertyBlock(null);
+                if (!b.Renderer.HasPropertyBlock())
                     continue;
-                }
 
-                // Preserve any unrelated MPB properties updated by other controllers while this object was selected,
-                // restoring only the highlight color keys we modified.
+                // Always read the current MPB and restore ONLY the color keys we modified so any
+                // external properties written during selection are preserved even if the renderer
+                // originally had no MaterialPropertyBlock.
                 _workBlock.Clear();
                 b.Renderer.GetPropertyBlock(_workBlock);
                 if (b.HasEmission)
@@ -934,10 +958,11 @@ namespace ZeroEngine.HubDecoration.Unity
             EnsureBoxObjects();
             if (_boxGo == null || _boxMesh == null) return;
 
-            var renderers = root.GetComponentsInChildren<Renderer>(true);
+            var renderers = new List<Renderer>();
+            CollectOwnedRenderers(root.transform, root.transform, renderers);
             Bounds bounds = default;
             bool hasBounds = false;
-            for (int i = 0; i < renderers.Length; i++)
+            for (int i = 0; i < renderers.Count; i++)
             {
                 var r = renderers[i];
                 if (r == null || !r.enabled) continue;
