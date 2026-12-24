@@ -2505,14 +2505,36 @@ export default {
             "com.unity.modules.screencapture": "1.0.0",
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-ee521cd7-16e9731f5a69/"
+        },
+        "2.5.0-ze-core.2140.1": {
+          "asset": "com.zerogamestudio.zeroengine.persistence-2.5.0-ze-core.2140.1.tgz",
+          "bytes": 224916,
+          "sha256": "e3ee07ceafab3cb807605813884aeee88e8ce1b61656005f82d9ca5e693d4c7d",
+          "sha512": "sha512-Y48I0AUmo9aqYYgFMK8xTyZrIR1SdZt8RVPCcON0TYF1WCNFpxfpZHzbkovJ0ey78FBhXkrslY81kcL7C3tI1w==",
+          "sourceCommit": "49424c10a5227f9e25f4cc1a23ddf1d53cd73a85",
+          "sourceTree": "c9432f7c8aa29c048334ff05617e5bbac5e98400",
+          "matchedSourceFiles": 131,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.14.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-ee521cd7-16e9731f5a69/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-49424c10-66775d94cf65/",
       "metadataAsset": "com.zerogamestudio.zeroengine.persistence-registry.json",
       "tags": {
         "latest": "2.5.0",
-        "preview": "2.2.2-ze-core.240.1"
+        "preview": "2.5.0-ze-core.2140.1"
       },
       "summary": {
         "displayName": "ZeroEngine Persistence",
@@ -4066,13 +4088,42 @@ export default {
             "com.unity.modules.physics": "1.0.0",
             "com.unity.modules.physics2d": "1.0.0",
             "com.unity.modules.animation": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/"
+        },
+        "2.6.0": {
+          "asset": "com.zerogamestudio.zeroengine.gameplay-2.6.0.tgz",
+          "bytes": 146220,
+          "sha256": "723c2f35b6e7e6f0473c2d138eefc9b69bbecfebb68dbd13effe9ee59528a5fa",
+          "sha512": "sha512-ZlNGWeHiA5eaIKooYhNwQESrZLK5d/wyX2QPgka2NQVeE4Caj8a2rPRz1Eyi5+j4aONb8YWF6xcWQ+VRg6fp/Q==",
+          "sourceCommit": "49424c10a5227f9e25f4cc1a23ddf1d53cd73a85",
+          "sourceTree": "3d720399342abd575f0fb1feea88b363263bb042",
+          "matchedSourceFiles": 233,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.14.0",
+            "com.zerogamestudio.zeroengine.persistence": "2.5.0-ze-core.2140.1",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.inputsystem": "1.7.0",
+            "com.unity.textmeshpro": "3.0.6",
+            "com.unity.modules.video": "1.0.0",
+            "com.unity.modules.director": "1.0.0",
+            "com.unity.modules.screencapture": "1.0.0",
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.animation": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-40e099e4-e2a3037f2eee/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-49424c10-66775d94cf65/",
       "metadataAsset": "com.zerogamestudio.zeroengine.gameplay-registry.json",
       "tags": {
-        "latest": "2.5.0",
+        "latest": "2.6.0",
         "preview": "2.1.2-ze-pob.create-menus.1"
       },
       "summary": {
@@ -8131,5 +8182,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-24T07:41:52Z"
+  "updatedAt": "2026-12-24T10:02:13Z"
 };
