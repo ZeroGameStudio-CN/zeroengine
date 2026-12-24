@@ -3460,13 +3460,33 @@ export default {
             "com.zerogamestudio.zeroengine.core": "2.12.0",
             "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.3",
             "com.unity.textmeshpro": "3.0.6"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e241008b-03d79fe774e3/"
+        },
+        "2.13.0": {
+          "asset": "com.zerogamestudio.zeroengine.ui-2.13.0.tgz",
+          "bytes": 329805,
+          "sha256": "b22eb069d6e3884ce871225e1f090bce7541d3c42e816e93f24c00df9c9a5378",
+          "sha512": "sha512-SDT8/blfEi0r9tABnKUUXg+vq9g0RifMc7KxoQTWWvSzUL2Fje6zBMdStkI2kQNXp+gOjeNu9ZdXLghvhviFKw==",
+          "sourceCommit": "c00ffa0b32d101ad0c3d1b6f8c150543284251c2",
+          "sourceTree": "a86dfbbb4095fcc737fda0d1f4760db9e6859212",
+          "matchedSourceFiles": 348,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.14.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.4",
+            "com.unity.textmeshpro": "3.0.6"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e241008b-03d79fe774e3/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-c00ffa0b-f090713d6d4e/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ui-registry.json",
       "tags": {
-        "latest": "2.12.0",
+        "latest": "2.13.0",
         "preview": "2.9.1-ze-core.251.1"
       },
       "summary": {
@@ -8297,7 +8317,40 @@ export default {
         "description": "Personal grouped asset & prefab favorites, quick-switcher popup, and prefab history for Unity Editor with per-workspace UserSettings persistence and ZeroEngine Dashboard / Data Toolkit integration.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.description": {
+      "versions": {
+        "0.1.0-preview.1": {
+          "asset": "com.zerogamestudio.zeroengine.description-0.1.0-preview.1.tgz",
+          "bytes": 78678,
+          "sha256": "f98d9e6d4d0e8573b65bebd00e190ef1572edf359f0f117ca90b31b290a8cc70",
+          "sha512": "sha512-i7OirIJfXVBLDh+Pp4ioaWY23tgFFvRhOvUIpGUOga/MtW8jRwbEqZ78mI5Fp/gcDYBhoQczjc31/gSJTMawzw==",
+          "sourceCommit": "c00ffa0b32d101ad0c3d1b6f8c150543284251c2",
+          "sourceTree": "fefa83ca65bebb39c057a2dec1d40b79f6f091f4",
+          "matchedSourceFiles": 65,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.ugui": "2.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-c00ffa0b-f090713d6d4e/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.description-registry.json",
+      "tags": {
+        "preview": "0.1.0-preview.1"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Description",
+        "description": "Data-driven semantic template compiler, pluggable glossary/value resolution engine, immutable structured description documents, and reusable Unity chip/card presentation.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-24T13:52:15Z"
+  "updatedAt": "2026-12-24T14:12:08Z"
 };
