@@ -1,0 +1,27 @@
+{
+  "name": "com.zerogamestudio.zeroengine.description",
+  "version": "0.1.0-preview.1",
+  "displayName": "ZeroEngine Description",
+  "description": "Data-driven semantic template compiler, pluggable glossary/value resolution engine, immutable structured description documents, and reusable Unity chip/card presentation.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.unity.ugui": "2.0.0"
+  },
+  "keywords": [
+    "zeroengine",
+    "description",
+    "localization",
+    "glossary",
+    "tooltip",
+    "richtext"
+  ],
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.description"
+  }
+}

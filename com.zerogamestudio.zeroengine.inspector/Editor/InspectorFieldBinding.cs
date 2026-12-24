@@ -13,6 +13,7 @@ namespace ZeroEngine.Inspector
         internal readonly InspectorDisplay Display;
         private readonly Type memberType;
         private readonly string[] enumNames;
+        private readonly string[] enumDisplayNames;
         private readonly InspectorWidgetGUI widget;
 
         private InspectorFieldBinding(SerializedProperty property, Type type, InspectorDisplay display)
@@ -21,7 +22,8 @@ namespace ZeroEngine.Inspector
             memberType = type;
             Display = display;
             enumNames = type.IsEnum ? property.enumNames : null;
-            widget = new InspectorWidgetGUI(display, type, enumNames, type.IsEnum ? property.enumDisplayNames : null);
+            enumDisplayNames = type.IsEnum ? property.enumDisplayNames : null;
+            widget = new InspectorWidgetGUI(display, type, enumNames, enumDisplayNames);
         }
 
         internal static InspectorFieldBinding Create(SerializedProperty property, FieldInfo field, InspectorDisplay display)

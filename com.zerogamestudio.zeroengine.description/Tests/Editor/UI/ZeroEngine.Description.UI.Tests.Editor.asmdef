@@ -1,0 +1,36 @@
+{
+  "name": "ZeroEngine.Description.UI.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Description.Unity.UI.Tests",
+  "references": [
+    "ZeroEngine.Description",
+    "ZeroEngine.Description.Unity",
+    "ZeroEngine.Description.Unity.UI",
+    "ZeroEngine.UI",
+    "Unity.TextMeshPro",
+    "UnityEngine.UI",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZEROENGINE_UI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.ui",
+      "expression": "2.13.0",
+      "define": "ZEROENGINE_UI"
+    }
+  ],
+  "noEngineReferences": false
+}

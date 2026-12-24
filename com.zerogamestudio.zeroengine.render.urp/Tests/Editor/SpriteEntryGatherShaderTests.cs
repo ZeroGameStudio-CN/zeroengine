@@ -37,6 +37,29 @@ namespace ZeroEngine.Render.Tests
                 Assert.That(mat.HasProperty("_PeelPattern"), Is.True);
                 Assert.That(mat.HasProperty("_GlitchBands"), Is.True);
                 Assert.That(mat.HasProperty("_GlitchMaxPixels"), Is.True);
+                Assert.That(mat.HasProperty("_FlowCraft"), Is.True);
+                Assert.That(mat.HasProperty("_FlowTiming"), Is.True);
+                Assert.That(mat.HasProperty("_EntryGridState"), Is.True);
+                Assert.That(mat.HasProperty("_EntryGridBounds"), Is.True);
+                Assert.That(mat.HasProperty("_EntryGridTiming"), Is.True);
+                Assert.That(mat.HasProperty("_GridBoss"), Is.True);
+                Assert.That(mat.HasProperty("_GridStyle"), Is.True);
+                Assert.That(mat.HasProperty("_GridCondense"), Is.True);
+                Assert.That(mat.HasProperty("_GridSettleFlash"), Is.True);
+                Assert.That(mat.HasProperty("_GridSparkle"), Is.True);
+                Assert.That(mat.HasProperty("_GridFx"), Is.True);
+                Assert.That(EntryPresentationShaderIds.UsesGridCondense(mat), Is.False);
+                Assert.That(EntryPresentationShaderIds.ReadGridSettleFlash(mat), Is.EqualTo(EntryPresentationShaderIds.GridSettleFlashOff));
+                Assert.That(EntryPresentationShaderIds.ReadGridSparkle(mat), Is.EqualTo(EntryPresentationShaderIds.GridSparkleOff));
+                Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.False);
+                Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultLegacyFlowTiming));
+
+                mat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+                mat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+                mat.SetVector(EntryPresentationShaderIds.FlowTiming, EntryPresentationShaderIds.DefaultFlowCraftTiming);
+                Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.True);
+                Assert.That(EntryPresentationShaderIds.UsesFastBodyReveal(mat), Is.False);
+                Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultFlowCraftTiming));
             }
             finally
             {

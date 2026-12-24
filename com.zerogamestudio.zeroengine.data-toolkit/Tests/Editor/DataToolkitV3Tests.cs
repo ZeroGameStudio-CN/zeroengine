@@ -12,6 +12,7 @@ using UnityEngine;
 using UnityEngine.TestTools;
 using UnityEngine.UIElements;
 using ZeroEngine.EditorUI;
+using ZeroEngine.EditorUI.Toolkit;
 using Object = UnityEngine.Object;
 
 namespace ZGS.DataToolkit.Editor.Tests
@@ -1202,21 +1203,47 @@ namespace ZGS.DataToolkit.Editor.Tests
             Assert.That(remainingInspector, Is.GreaterThanOrEqualTo(DataToolkitWorkspaceView.MinInspectorPaneWidth - 0.1f),
                 "Inspector pane must keep at least 320px at 870px even when saved sidebars total 900px.");
 
-            // Collapsing left rail hides type rail while keeping asset + inspector panes visible.
+            // Collapsing left rail hides type rail, shows searchable medium type picker & expand-rail action, and keeps asset + inspector visible.
             session.SetLeftRailCollapsed(true);
             Assert.That(view.Q("ze-dt-type-rail").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(view.Q("ze-dt-medium-type-bar").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(view.Q("ze-dt-expand-rail-btn").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(view.Q<Button>("ze-dt-medium-type-picker"), Is.Not.Null);
             Assert.That(view.Q("ze-dt-inspector-pane").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            var pickerOptions = view.BuildMediumTypePickerOptions();
+            var filteredPicker = ZeTypePickerPopup.FilterOptions(pickerOptions, nameof(SelectedToolkitTestData));
+            Assert.That(filteredPicker.Any(opt => ReferenceEquals(opt.Payload, typeof(SelectedToolkitTestData))), Is.True,
+                "Searchable type picker must expose fuzzy-filterable options for manageable types.");
             session.SetLeftRailCollapsed(false);
 
-            // Medium tier (600..859) hides left rail and shows compact type dropdown bar.
+            // Wide tier stays active at 740px (e.g. embedded inside Dashboard) so the searchable left type column remains visible!
             view.ApplyWorkspaceWidth(740f, lockWidth: true);
+            Assert.That(view.ResponsiveTier, Is.EqualTo(DataToolkitResponsiveTier.Wide));
+            Assert.That(view.Q("ze-dt-type-rail").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            float wideTypeW = view.Q("ze-dt-type-rail").style.width.value.value;
+            float wideAssetW = view.Q("ze-dt-asset-pane").style.width.value.value;
+            Assert.That(740f - wideTypeW - wideAssetW - 10f, Is.GreaterThanOrEqualTo(DataToolkitWorkspaceView.MinInspectorPaneWidth - 0.1f));
+
+            // Medium tier (520..699) hides left rail and shows searchable type picker bar.
+            view.ApplyWorkspaceWidth(620f, lockWidth: true);
             Assert.That(view.ResponsiveTier, Is.EqualTo(DataToolkitResponsiveTier.Medium));
             Assert.That(view.Q("ze-dt-type-rail").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(view.Q("ze-dt-medium-type-bar").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(view.Q("ze-dt-expand-rail-btn").style.display.value, Is.EqualTo(DisplayStyle.None));
             Assert.That(view.Q("ze-dt-asset-pane").style.display.value, Is.EqualTo(DisplayStyle.Flex));
 
-            // Narrow tier (<600) switches to single-pane drill-down.
+            // Narrow tier (<520) switches to single-pane drill-down.
             view.ApplyWorkspaceWidth(480f, lockWidth: true);
             Assert.That(view.ResponsiveTier, Is.EqualTo(DataToolkitResponsiveTier.Narrow));
+
+            // Duplicate asset context action creates a sibling copy and selects it.
+            session.SelectType(typeof(SelectedToolkitTestData));
+            var entryA = session.GetVisibleAssets().First(a => string.Equals(a.AssetPath, pathA, StringComparison.OrdinalIgnoreCase));
+            string duplicatedPath = view.DuplicateAssetEntry(entryA);
+            Assert.That(duplicatedPath, Is.Not.Null.And.Not.Empty);
+            Assert.That(duplicatedPath, Is.Not.EqualTo(pathA));
+            Assert.That(AssetDatabase.LoadMainAssetAtPath(duplicatedPath), Is.InstanceOf<SelectedToolkitTestData>());
+            Assert.That(session.SelectedAssetPath, Is.EqualTo(duplicatedPath));
 
             // 2. Command palette Enter within debounce window flushes current query synchronously instead of opening stale result!
             view.OpenCommandPalette();

@@ -125,6 +125,7 @@ namespace ZeroEngine.Render.Entry
         public SpriteRenderer Renderer { get; }
         public int Revision { get; private set; }
         public Bounds WorldBounds { get; private set; }
+        public bool UsesGpuCopy => gpuCopy;
 
         /// <summary>
         /// Computes a negative world-Z offset placing a foreground overlay strictly in front of the captured mesh's closest vertex.
@@ -151,13 +152,15 @@ namespace ZeroEngine.Render.Entry
                 baked = new Mesh { name = "ZeroEngine skin pose", hideFlags = HideFlags.HideAndDontSave };
         }
 
-        public bool Capture()
+        public bool Capture() => Capture(useMeshBoundsDirectly: false, requireGpuCopy: false);
+
+        public bool Capture(bool useMeshBoundsDirectly, bool requireGpuCopy = false)
         {
             if (disposed || !source || !source.enabled || !source.gameObject.activeInHierarchy) return false;
             Mesh mesh;
             if (source is SkinnedMeshRenderer skinned)
             {
-                if (!skinned.sharedMesh) return false;
+                if (requireGpuCopy || !skinned.sharedMesh) return false;
                 skinned.BakeMesh(baked);
                 mesh = baked;
             }
@@ -168,13 +171,14 @@ namespace ZeroEngine.Render.Entry
             if (!mesh || mesh.vertexCount == 0) return false;
 
             var model = source.transform.localToWorldMatrix;
-            var bounds = mesh.isReadable ? CalculateWorldBounds(mesh, model) : TransformBounds(mesh.bounds, model);
+            var bounds = !useMeshBoundsDirectly && mesh.isReadable ? CalculateWorldBounds(mesh, model) : TransformBounds(mesh.bounds, model);
             if (bounds.size.x < 0.0001f || bounds.size.y < 0.0001f) return false;
 
             float ppu = Mathf.Min(48f, 192f / Mathf.Max(bounds.size.x, bounds.size.y));
             int width = Mathf.Clamp(Mathf.CeilToInt(bounds.size.x * ppu) + 2, 4, 194);
             int height = Mathf.Clamp(Mathf.CeilToInt(bounds.size.y * ppu) + 2, 4, 194);
             EnsureTarget(width, height, ppu);
+            if (requireGpuCopy && !gpuCopy) return false;
 
             float distance = Mathf.Max(10f, bounds.size.z + 2f);
             float halfW = width / ppu * 0.5f;
@@ -208,12 +212,15 @@ namespace ZeroEngine.Render.Entry
             source.GetPropertyBlock(properties);
             for (int i = 0; i < mesh.subMeshCount; i++)
             {
-                var material = materials.Length > 0 ? materials[Mathf.Min(i, materials.Length - 1)] : null;
+                int matIndex = Mathf.Min(i, materials.Length - 1);
+                var material = materials.Length > 0 ? materials[matIndex] : null;
                 if (!material) continue;
                 materialProperties.Clear();
-                source.GetPropertyBlock(materialProperties, Mathf.Min(i, materials.Length - 1));
-                commands.DrawMesh(mesh, model, material, i, 0,
-                    materialProperties.isEmpty ? properties : materialProperties);
+                source.GetPropertyBlock(materialProperties, matIndex);
+                if (materialProperties.isEmpty)
+                    source.GetPropertyBlock(materialProperties);
+                materialProperties.SetVector(EntryPresentationShaderIds.EntryGridState, Vector4.zero);
+                commands.DrawMesh(mesh, model, material, i, 0, materialProperties);
                 drewBody = true;
             }
 

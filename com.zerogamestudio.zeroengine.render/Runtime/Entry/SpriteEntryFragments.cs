@@ -132,6 +132,8 @@ namespace ZeroEngine.Render.Entry
         private readonly int reconstructionStyle;
         private readonly int entryMode;
         private readonly bool usesFastBodyReveal;
+        private readonly bool flowCraft;
+        private readonly Vector4 flowTiming;
         private readonly float bodyRevealAt;
         private readonly float settleAt;
         private float depthOffset;
@@ -171,10 +173,12 @@ namespace ZeroEngine.Render.Entry
             reconstructionStyle = style;
             entryMode = EntryPresentationShaderIds.ReadEntryMode(material);
             usesFastBodyReveal = style == 1 && entryMode > EntryPresentationShaderIds.ModeLegacy;
+            flowCraft = EntryPresentationShaderIds.UsesFlowCraft(material);
+            flowTiming = EntryPresentationShaderIds.ReadFlowTiming(material);
             bodyRevealAt = EntryPresentationShaderIds.ReadBodyRevealAt(material);
             settleAt = EntryPresentationShaderIds.ReadSettleAt(material);
 
-            PreparedCells prepared = style is 1 or 2 ? GetPreparedCells(geometry, source.sprite, style, originalBody) : null;
+            PreparedCells prepared = style is 1 or 2 ? GetPreparedCells(geometry, source.sprite, style, originalBody, flowCraft, flowTiming) : null;
             bool needsNativeBody = prepared?.DrawsBody == true && !originalBody.HasProperty(EntryPresentationShaderIds.BodyMesh);
             bool sharesMesh = prepared != null && (needsNativeBody || !prepared.DrawsBody);
             var rentedMesh = mesh = sharesMesh
@@ -302,7 +306,9 @@ namespace ZeroEngine.Render.Entry
             if (geometry == null) return;
             int style = EntryPresentationShaderIds.ReadTechStyle(material);
             if (style is not (1 or 2)) return;
-            var prepared = GetPreparedCells(geometry, source.sprite, style, source.sharedMaterial);
+            bool prewarmFlowCraft = EntryPresentationShaderIds.UsesFlowCraft(material);
+            Vector4 prewarmFlowTiming = EntryPresentationShaderIds.ReadFlowTiming(material);
+            var prepared = GetPreparedCells(geometry, source.sprite, style, source.sharedMaterial, prewarmFlowCraft, prewarmFlowTiming);
             if (prepared.DrawsBody && !EntryPresentationShaderIds.UsesFastBodyReveal(material) &&
                 !source.sharedMaterial.HasProperty(EntryPresentationShaderIds.BodyMesh))
             {
@@ -378,6 +384,8 @@ namespace ZeroEngine.Render.Entry
             (!nativeSprite || nativeSprite.texture == target.sprite.texture) &&
             reconstructionStyle == EntryPresentationShaderIds.ReadTechStyle(material) &&
             entryMode == EntryPresentationShaderIds.ReadEntryMode(material) &&
+            flowCraft == EntryPresentationShaderIds.UsesFlowCraft(material) &&
+            flowTiming.Equals(EntryPresentationShaderIds.ReadFlowTiming(material)) &&
             Mathf.Approximately(bodyRevealAt, EntryPresentationShaderIds.ReadBodyRevealAt(material)) &&
             Mathf.Approximately(settleAt, EntryPresentationShaderIds.ReadSettleAt(material)) &&
             body && !body.HasProperty(EntryPresentationShaderIds.BodyMesh);
@@ -474,15 +482,40 @@ namespace ZeroEngine.Render.Entry
             }
         }
 
+        private readonly struct PreparedKey : IEquatable<PreparedKey>
+        {
+            internal readonly int Style;
+            internal readonly bool DrawsBody;
+            internal readonly bool FlowCraft;
+            internal readonly Vector4 FlowTiming;
+
+            internal PreparedKey(int style, bool drawsBody, bool flowCraft, Vector4 flowTiming)
+            {
+                Style = style;
+                DrawsBody = drawsBody;
+                FlowCraft = flowCraft;
+                FlowTiming = flowTiming;
+            }
+
+            public bool Equals(PreparedKey other) =>
+                Style == other.Style && DrawsBody == other.DrawsBody &&
+                FlowCraft == other.FlowCraft && FlowTiming.Equals(other.FlowTiming);
+
+            public override bool Equals(object obj) => obj is PreparedKey other && Equals(other);
+
+            public override int GetHashCode() => HashCode.Combine(Style, DrawsBody, FlowCraft, FlowTiming);
+        }
+
         private sealed class PreparedCells
         {
             internal readonly Geometry Owner;
-            internal readonly int Key;
+            internal readonly PreparedKey Key;
             internal readonly bool DrawsBody;
             internal readonly Vector3[] Targets, Positions, Centers, Normals;
             internal readonly Vector4[] Tangents;
             internal readonly float[] Arrivals;
-            internal readonly int[] GroupEnds, Indices, BodyIndices;
+            internal readonly int[] GroupStarts, GroupEnds, SortedGroupOrder, Indices, BodyIndices;
+            internal readonly float[] SortedGroupArrivals;
             internal readonly Color[] Colors;
             internal readonly List<Vector2> Samples, Contours, Corners;
             internal readonly List<Vector4> Paths, Cells, Timing;
@@ -490,6 +523,9 @@ namespace ZeroEngine.Render.Entry
             internal readonly Vector3[] NativeNormals;
             internal readonly Vector4[] NativeTangents;
             internal readonly ushort[] NativeIndices;
+            internal readonly ushort[] SortedNativeIndices;
+            internal readonly float[] SortedTriArrivals, SortedTriRowY;
+            internal readonly int[] MinTriIndexAfterRow;
             internal readonly Vector3[] NativeInitialPositions;
             internal readonly float FirstLanding, LastLanding;
             internal readonly Vector4 OpaqueBodyRect;
@@ -518,7 +554,7 @@ namespace ZeroEngine.Render.Entry
             private bool nativeUploadCompact;
             private uint compactRevision, nativeUploadRevision;
 
-            internal PreparedCells(Geometry geometry, Sprite sprite, int style, bool drawsBody, int key)
+            internal PreparedCells(Geometry geometry, Sprite sprite, int style, bool drawsBody, bool flowCraft, Vector4 flowTiming, PreparedKey key)
             {
                 Owner = geometry;
                 Key = key;
@@ -555,9 +591,11 @@ namespace ZeroEngine.Render.Entry
                     float seed = cell.w;
                     float secondary = Mathf.Repeat(seed * 15.31f + 0.17f, 1f);
                     float arrival = style == 1
-                        ? 0.42f + row * 0.39f + seed * 0.05f
+                        ? EntryPresentationShaderIds.ComputeFlowArrival(row, seed, flowTiming)
                         : 0.40f + Mathf.Floor(row * 7f) / 7f * 0.34f + secondary * 0.12f + seed * 0.06f;
-                    float launch = style == 1 ? 0.01f + row * 0.08f + secondary * 0.03f : 0.015f + secondary * 0.12f;
+                    float launch = style == 1
+                        ? EntryPresentationShaderIds.ComputeFlowLaunch(arrival, row, seed, secondary, flowCraft, flowTiming)
+                        : 0.015f + secondary * 0.12f;
                     Centers[i] = new Vector3(cell.x, cell.y);
                     Arrivals[i] = arrival;
                     if (drawsBody) Positions[i + count] = Centers[i];
@@ -575,15 +613,26 @@ namespace ZeroEngine.Render.Entry
                     ? new Vector4(bodyMinX, bodyMinY, bodyMaxX, bodyMaxY)
                     : new Vector4(fallbackMin.x, fallbackMin.y, fallbackMax.x, fallbackMax.y);
 
+                var groupStarts = new List<int>();
                 var groups = new List<int>();
                 for (int start = 0; start < count;)
                 {
                     int end = start + 1;
                     while (end < count && Centers[end].Equals(Centers[start]) && Arrivals[end].Equals(Arrivals[start])) end++;
+                    groupStarts.Add(start);
                     groups.Add(end);
                     start = end;
                 }
+                GroupStarts = groupStarts.ToArray();
                 GroupEnds = groups.ToArray();
+                SortedGroupOrder = new int[GroupEnds.Length];
+                SortedGroupArrivals = new float[GroupEnds.Length];
+                for (int g = 0; g < GroupEnds.Length; g++)
+                {
+                    SortedGroupOrder[g] = g;
+                    SortedGroupArrivals[g] = Arrivals[GroupStarts[g]];
+                }
+                Array.Sort(SortedGroupArrivals, SortedGroupOrder);
 
                 Indices = geometry.Indices.ToArray();
                 BodyIndices = new int[Indices.Length];
@@ -592,6 +641,28 @@ namespace ZeroEngine.Render.Entry
                 {
                     BodyIndices[i] = Indices[i] + count;
                     NativeIndices[i] = checked((ushort)Indices[i]);
+                }
+
+                int triCount = NativeIndices.Length / 3;
+                var triOrder = new int[triCount];
+                SortedTriArrivals = new float[triCount];
+                for (int t = 0; t < triCount; t++)
+                {
+                    triOrder[t] = t;
+                    SortedTriArrivals[t] = Arrivals[NativeIndices[t * 3]];
+                }
+                Array.Sort(SortedTriArrivals, triOrder);
+                SortedNativeIndices = new ushort[NativeIndices.Length];
+                SortedTriRowY = new float[triCount];
+                for (int t = 0; t < triCount; t++)
+                {
+                    int srcBase = triOrder[t] * 3;
+                    int dstBase = t * 3;
+                    ushort i0 = NativeIndices[srcBase];
+                    SortedNativeIndices[dstBase] = i0;
+                    SortedNativeIndices[dstBase + 1] = NativeIndices[srcBase + 1];
+                    SortedNativeIndices[dstBase + 2] = NativeIndices[srcBase + 2];
+                    SortedTriRowY[t] = Centers[i0].y;
                 }
 
                 Samples = new List<Vector2>(geometry.Samples);
@@ -689,6 +760,18 @@ namespace ZeroEngine.Render.Entry
                         NativeNormals[i] = Vector3.back;
                         NativeTangents[i] = new Vector4(1f, 0f, 0f, -1f);
                     }
+                    MinTriIndexAfterRow = new int[mergedRowCenters.Length];
+                    int scanStart = 0;
+                    for (int r = 0; r < mergedRowCenters.Length; r++)
+                    {
+                        float cutoffY = mergedRowCenters[r];
+                        while (scanStart < triCount && SortedTriRowY[scanStart] <= cutoffY) scanStart++;
+                        MinTriIndexAfterRow[r] = scanStart;
+                    }
+                }
+                else
+                {
+                    MinTriIndexAfterRow = Array.Empty<int>();
                 }
             }
 
@@ -724,6 +807,49 @@ namespace ZeroEngine.Render.Entry
                 if (CompactNativeTangents.IsCreated) CompactNativeTangents.Dispose();
             }
 
+            private int FirstSortedTriNotStarted(float progress)
+            {
+                int lo = 0, hi = SortedTriArrivals.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (progress > SortedTriArrivals[mid] - 0.02f) lo = mid + 1;
+                    else hi = mid;
+                }
+                return lo;
+            }
+
+            private int FirstSortedGroupNotSettled(float phase)
+            {
+                int lo = 0, hi = SortedGroupArrivals.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (phase >= SortedGroupArrivals[mid] + 0.025f) lo = mid + 1;
+                    else hi = mid;
+                }
+                return lo;
+            }
+
+            private int FirstSortedGroupNotStarted(float phase)
+            {
+                int lo = 0, hi = SortedGroupArrivals.Length;
+                while (lo < hi)
+                {
+                    int mid = (lo + hi) >> 1;
+                    if (phase > SortedGroupArrivals[mid] - 0.02f) lo = mid + 1;
+                    else hi = mid;
+                }
+                return lo;
+            }
+
+            internal bool HasDirtyGroupsBetween(float previousPhase, float currentPhase)
+            {
+                float minPhase = Mathf.Min(previousPhase, currentPhase);
+                float maxPhase = Mathf.Max(previousPhase, currentPhase);
+                return FirstSortedGroupNotSettled(minPhase) < FirstSortedGroupNotStarted(maxPhase);
+            }
+
             internal NativeArray<ushort> VisibleNativeIndices(float progress, bool mergeRows = false)
             {
                 if (!visibleNativeIndices.IsCreated)
@@ -738,13 +864,16 @@ namespace ZeroEngine.Render.Entry
                         while (MergedRow + 1 < mergedRowArrivals.Length && progress >= mergedRowArrivals[MergedRow + 1]) MergedRow++;
                     if (MergedRow >= 0)
                         foreach (var index in mergedRowIndices[MergedRow]) visibleNativeIndices[visibleNativeCount++] = index;
-                    for (int i = 0; i < NativeIndices.Length; i += 3)
+                    int startTri = MergedRow >= 0 && MergedRow < MinTriIndexAfterRow.Length ? MinTriIndexAfterRow[MergedRow] : 0;
+                    int endTri = FirstSortedTriNotStarted(progress);
+                    float mergedY = MergedRow >= 0 ? mergedRowCenters[MergedRow] : float.NegativeInfinity;
+                    for (int t = startTri; t < endTri; t++)
                     {
-                        if (progress <= Arrivals[NativeIndices[i]] - 0.02f) continue;
-                        if (MergedRow >= 0 && Centers[NativeIndices[i]].y <= mergedRowCenters[MergedRow]) continue;
-                        visibleNativeIndices[visibleNativeCount++] = NativeIndices[i];
-                        visibleNativeIndices[visibleNativeCount++] = NativeIndices[i + 1];
-                        visibleNativeIndices[visibleNativeCount++] = NativeIndices[i + 2];
+                        if (MergedRow >= 0 && SortedTriRowY[t] <= mergedY) continue;
+                        int baseIdx = t * 3;
+                        visibleNativeIndices[visibleNativeCount++] = SortedNativeIndices[baseIdx];
+                        visibleNativeIndices[visibleNativeCount++] = SortedNativeIndices[baseIdx + 1];
+                        visibleNativeIndices[visibleNativeCount++] = SortedNativeIndices[baseIdx + 2];
                     }
                 }
                 return visibleNativeIndices.GetSubArray(0, visibleNativeCount);
@@ -790,7 +919,28 @@ namespace ZeroEngine.Render.Entry
                 nativePose ??= (Vector3[])NativeInitialPositions.Clone();
                 if (phase != nativePosePhase)
                 {
-                    ApplyLanding(nativePose, 0, phase);
+                    int lo = float.IsNaN(nativePosePhase) ? 0 : FirstSortedGroupNotSettled(Mathf.Min(nativePosePhase, phase));
+                    int hi = FirstSortedGroupNotStarted(float.IsNaN(nativePosePhase) ? phase : Mathf.Max(nativePosePhase, phase));
+                    for (int k = lo; k < hi; k++)
+                    {
+                        int g = SortedGroupOrder[k];
+                        int start = GroupStarts[g];
+                        int end = GroupEnds[g];
+                        float arrival = SortedGroupArrivals[k];
+                        float landed = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(arrival - 0.02f, arrival + 0.025f, phase));
+                        if (landed >= 1f)
+                        {
+                            for (int i = start; i < end; i++) nativePose[i] = Targets[i];
+                        }
+                        else if (landed <= 0f)
+                        {
+                            for (int i = start; i < end; i++) nativePose[i] = Centers[i];
+                        }
+                        else
+                        {
+                            for (int i = start; i < end; i++) nativePose[i] = Vector3.LerpUnclamped(Centers[i], Targets[i], landed);
+                        }
+                    }
                     nativePosePhase = phase;
                 }
                 return nativePose;
@@ -870,6 +1020,7 @@ namespace ZeroEngine.Render.Entry
             private readonly Bounds bounds;
             private Color lastColor = Color.clear;
             private float lastProgress = float.NaN;
+            private float lastUploadedProgress = float.NaN;
             private bool nativeDirty = true;
             private int nativeIndexCount = -1, nativeVertexCount;
             private int nativeMergedRow = -1;
@@ -911,6 +1062,7 @@ namespace ZeroEngine.Render.Entry
             {
                 if (!sprite || !nativeBody || (lastProgress == prepared.FirstLanding && !nativeDirty)) return;
                 lastProgress = prepared.FirstLanding;
+                lastUploadedProgress = float.NaN;
                 nativeDirty = true;
                 ApplyNativeGeometry(sprite);
             }
@@ -955,7 +1107,14 @@ namespace ZeroEngine.Render.Entry
                     }
                     if (!nativeDirty && !layoutChanged) return;
                 }
+                if (!layoutChanged && !float.IsNaN(lastUploadedProgress) &&
+                    !prepared.HasDirtyGroupsBetween(lastUploadedProgress, lastProgress))
+                {
+                    nativeDirty = false;
+                    return;
+                }
                 sprite.SetVertexAttribute(VertexAttribute.Position, prepared.NativeUpload(lastProgress, compact));
+                lastUploadedProgress = lastProgress;
                 nativeDirty = false;
             }
 
@@ -1129,7 +1288,7 @@ namespace ZeroEngine.Render.Entry
 
         private sealed class Geometry
         {
-            internal readonly Dictionary<int, PreparedCells> Prepared = new();
+            internal readonly Dictionary<PreparedKey, PreparedCells> Prepared = new();
             internal EntityId SpriteId;
             internal Vector2 Size, Pivot;
             internal float PixelsPerUnit;
@@ -1162,16 +1321,16 @@ namespace ZeroEngine.Render.Entry
             }
         }
 
-        private static PreparedCells GetPreparedCells(Geometry geometry, Sprite sprite, int style, bool drawsBody)
+        private static PreparedCells GetPreparedCells(Geometry geometry, Sprite sprite, int style, bool drawsBody, bool flowCraft, Vector4 flowTiming)
         {
-            int key = style * 2 + (drawsBody ? 1 : 0);
+            var key = new PreparedKey(style, drawsBody, flowCraft, flowTiming);
             if (geometry.Prepared.TryGetValue(key, out var cached))
             {
                 preparedCache.Remove(cached);
                 preparedCache.Add(cached);
                 return cached;
             }
-            var prepared = new PreparedCells(geometry, sprite, style, drawsBody, key);
+            var prepared = new PreparedCells(geometry, sprite, style, drawsBody, flowCraft, flowTiming, key);
             while (preparedVertices + prepared.Positions.Length > MaximumPreparedVertices)
             {
                 var oldest = preparedCache[0];

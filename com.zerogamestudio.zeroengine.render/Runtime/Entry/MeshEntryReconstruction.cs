@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using Unity.Collections;
 using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -23,6 +24,10 @@ namespace ZeroEngine.Render.Entry
         private const int MaximumPersistentTemplates = 16;
         private const int MaximumPersistentTemplateVertices = 262144;
         private const int MaximumPooledSurfacesPerTemplate = 8;
+        private const MeshUpdateFlags FastMeshUpdateFlags =
+            MeshUpdateFlags.DontRecalculateBounds |
+            MeshUpdateFlags.DontValidateIndices |
+            MeshUpdateFlags.DontResetBoneBounds;
 
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         public interface ICutAudit
@@ -170,17 +175,23 @@ namespace ZeroEngine.Render.Entry
         private readonly List<Vector4> sourceTangents = new();
         private readonly List<Color> sourceColors = new();
         private readonly List<Vector4>[] uv = new List<Vector4>[8];
-        private readonly List<int> uvChannels = new(8);
+        private readonly int[] uvChannels = new int[8];
+        private int uvChannelCount;
         private readonly List<Vertex> sourceVertices = new(), previousVertices = new();
-        private readonly List<Vector3> restPositions = new(), positions = new(), cellCenters = new();
+        private readonly List<Vector3> restPositions = new(), cellCenters = new();
+        private NativeArray<Vector3> uploadPositions;
         private List<List<int>> previousIndices = new(), currentIndices = new();
         private readonly List<Material> observedMaterials = new();
-        private readonly List<float> cellArrivals = new();
+        private readonly List<float> cellArrivals = new(), prefixMaxArrival = new(), suffixMinArrival = new();
         private Vector3[] boundsVertices = Array.Empty<Vector3>();
         private Matrix4x4 boundsTransform, arrivalTransform;
         private Bounds arrivalBounds;
+        private Vector4 arrivalTiming;
         private float firstArrival, lastArrival;
         private int boundsRevision = -1, arrivalRevision = -1, arrivalStyle;
+        private bool sweepInitialized;
+        private float sweepLastProgress;
+        private int sweepDoneCell, sweepStartedCell;
         private readonly List<int> cellVertexEnds = new();
         private readonly Vertex[] clipA = new Vertex[8], clipB = new Vertex[8];
         private Material[] materials = Array.Empty<Material>();
@@ -313,14 +324,14 @@ namespace ZeroEngine.Render.Entry
             hasColors = sourceColors.Count == count;
             int layout = (hasNormals ? 1 : 0) | (hasTangents ? 2 : 0) | (hasColors ? 4 : 0);
 
-            uvChannels.Clear();
+            uvChannelCount = 0;
             for (int channel = 0; channel < uv.Length; channel++)
             {
                 if (!currentMesh.HasVertexAttribute(VertexAttribute.TexCoord0 + channel)) continue;
                 layout |= 1 << (channel + 3);
                 uv[channel].Clear();
                 currentMesh.GetUVs(channel, uv[channel]);
-                uvChannels.Add(channel);
+                uvChannels[uvChannelCount++] = channel;
             }
 
             sourceVertices.Clear();
@@ -333,7 +344,11 @@ namespace ZeroEngine.Render.Entry
                     Tangent = hasTangents ? sourceTangents[i] : default,
                     Color = hasColors ? sourceColors[i] : Color.white
                 };
-                foreach (int channel in uvChannels) vertex.SetUv(channel, uv[channel][i]);
+                for (int u = 0; u < uvChannelCount; u++)
+                {
+                    int channel = uvChannels[u];
+                    vertex.SetUv(channel, uv[channel][i]);
+                }
                 sourceVertices.Add(vertex);
             }
 
@@ -496,14 +511,12 @@ namespace ZeroEngine.Render.Entry
                 surface = copy;
                 ownedSurfaceTemplate = template.Evicted ? null : template;
                 surfaceAtRest = !fromPool;
+                sweepInitialized = false;
 
                 restPositions.Clear();
                 if (restPositions.Capacity < template.RestPositions.Length) restPositions.Capacity = template.RestPositions.Length;
                 restPositions.AddRange(template.RestPositions);
-
-                positions.Clear();
-                if (positions.Capacity < template.RestPositions.Length) positions.Capacity = template.RestPositions.Length;
-                positions.AddRange(template.RestPositions);
+                EnsureUploadPositions(template.RestPositions.Length);
 
                 cellCenters.Clear();
                 if (cellCenters.Capacity < template.CellCenters.Length) cellCenters.Capacity = template.CellCenters.Length;
@@ -569,8 +582,9 @@ namespace ZeroEngine.Render.Entry
 
         private bool TryReuseCut(int layout)
         {
-            foreach (var donor in cutsThisFrame)
+            for (int d = 0; d < cutsThisFrame.Count; d++)
             {
+                var donor = cutsThisFrame[d];
                 if (!donor.surface || donor.previousLayout != layout || !donor.cutBounds.Equals(bounds) ||
                     donor.previousVertices.Count != sourceVertices.Count ||
                     donor.previousIndices.Count != currentIndices.Count) continue;
@@ -578,16 +592,21 @@ namespace ZeroEngine.Render.Entry
 
                 using var sample = ReuseTiming.Auto();
                 var copy = CreateSurface(donor.surface);
-                if (!donor.surfaceAtRest) copy.SetVertices(donor.restPositions);
+                restPositions.Clear();
+                if (restPositions.Capacity < donor.restPositions.Count) restPositions.Capacity = donor.restPositions.Count;
+                restPositions.AddRange(donor.restPositions);
+                EnsureUploadPositions(restPositions.Count);
+                if (!donor.surfaceAtRest)
+                {
+                    for (int i = 0; i < restPositions.Count; i++) uploadPositions[i] = restPositions[i];
+                    copy.SetVertexBufferData(uploadPositions, 0, 0, restPositions.Count, 0, FastMeshUpdateFlags);
+                }
                 copy.bounds = bounds;
                 ReturnOrReleaseSurface();
                 surface = copy;
                 ownedSurfaceTemplate = null;
                 surfaceAtRest = true;
-                restPositions.Clear();
-                restPositions.AddRange(donor.restPositions);
-                positions.Clear();
-                positions.AddRange(restPositions);
+                sweepInitialized = false;
                 cellCenters.Clear();
                 cellCenters.AddRange(donor.cellCenters);
                 cellVertexEnds.Clear();
@@ -646,6 +665,9 @@ namespace ZeroEngine.Render.Entry
             int columns = Mathf.CeilToInt(bounds.size.x / tile);
             int rows = Mathf.CeilToInt(bounds.size.y / tile);
 
+            using var rawRestLease = Pool.ListPool<Vector3>.Get(out var rawRestPositions);
+            using var rawCenterLease = Pool.ListPool<Vector3>.Get(out var rawCellCenters);
+            using var rawEndLease = Pool.ListPool<int>.Get(out var rawCellVertexEnds);
             using var normalLease = Pool.ListPool<Vector3>.Get(out var normals);
             using var tangentLease = Pool.ListPool<Vector4>.Get(out var tangents);
             using var colorLease = Pool.ListPool<Color>.Get(out var colors);
@@ -654,9 +676,9 @@ namespace ZeroEngine.Render.Entry
             Vector3 meshMin = bounds.min;
 
             restPositions.Clear();
-            positions.Clear();
             cellCenters.Clear();
             cellVertexEnds.Clear();
+            sweepInitialized = false;
             Vertex[] columnVertices = null;
             ColumnSlice[] columnSlices = null;
             try
@@ -666,8 +688,8 @@ namespace ZeroEngine.Render.Entry
                     columnVertices = ArrayPool<Vertex>.Shared.Rent(columns * clipA.Length);
                     columnSlices = ArrayPool<ColumnSlice>.Shared.Rent(columns);
                 }
-                foreach (int channel in uvChannels)
-                    clippedUvs[channel] = Pool.ListPool<Vector4>.Get();
+                for (int u = 0; u < uvChannelCount; u++)
+                    clippedUvs[uvChannels[u]] = Pool.ListPool<Vector4>.Get();
 
                 for (int submesh = 0; submesh < triangles.Count; submesh++)
                 {
@@ -711,23 +733,26 @@ namespace ZeroEngine.Render.Entry
                             }
                             count = Clip(clipB, count, clipA, 1, bottom + tile, -1);
                             if (count < 3) continue;
-                            if (restPositions.Count + count > MaximumVertices) return false;
+                            if (rawRestPositions.Count + count > MaximumVertices) return false;
 
-                            int first = restPositions.Count;
+                            int first = rawRestPositions.Count;
                             Vector3 center = Vector3.zero;
                             for (int k = 0; k < count; k++)
                             {
                                 ref var vertex = ref clipA[k];
                                 center += vertex.Position;
-                                restPositions.Add(vertex.Position);
-                                positions.Add(vertex.Position);
+                                rawRestPositions.Add(vertex.Position);
                                 if (hasNormals) normals.Add(vertex.Normal);
                                 if (hasTangents) tangents.Add(vertex.Tangent);
                                 if (hasColors) colors.Add(vertex.Color);
-                                foreach (int channel in uvChannels) clippedUvs[channel].Add(vertex.GetUv(channel));
+                                for (int u = 0; u < uvChannelCount; u++)
+                                {
+                                    int channel = uvChannels[u];
+                                    clippedUvs[channel].Add(vertex.GetUv(channel));
+                                }
                             }
-                            cellCenters.Add(center / count);
-                            cellVertexEnds.Add(restPositions.Count);
+                            rawCellCenters.Add(center / count);
+                            rawCellVertexEnds.Add(rawRestPositions.Count);
                             for (int k = 1; k < count - 1; k++)
                             {
                                 result.Add(first);
@@ -738,20 +763,140 @@ namespace ZeroEngine.Render.Entry
                     }
                 }
 
-                if (restPositions.Count == 0) return false;
-                if (!surface) surface = CreateSurface();
-                surface.Clear();
-                surface.SetVertices(positions);
-                surfaceAtRest = true;
-                if (hasNormals) surface.SetNormals(normals);
-                if (hasTangents) surface.SetTangents(tangents);
-                if (hasColors) surface.SetColors(colors);
-                foreach (int channel in uvChannels) surface.SetUVs(channel, clippedUvs[channel]);
+                int vertexCount = rawRestPositions.Count;
+                int cellCount = rawCellCenters.Count;
+                if (vertexCount == 0 || cellCount == 0) return false;
 
-                surface.subMeshCount = output.Length;
-                for (int i = 0; i < output.Length; i++) surface.SetTriangles(output[i], i, false);
-                surface.bounds = bounds;
-                return true;
+                // Order vertex storage by canonical upright arrival while keeping original submesh triangle draw order intact.
+                int[] cellOrder = ArrayPool<int>.Shared.Rent(cellCount);
+                float[] cellSortKeys = ArrayPool<float>.Shared.Rent(cellCount);
+                int[] vertexRemap = ArrayPool<int>.Shared.Rent(vertexCount);
+                try
+                {
+                    float localBottom = bounds.min.y;
+                    float localHeight = Mathf.Max(0.001f, bounds.size.y);
+                    for (int c = 0; c < cellCount; c++)
+                    {
+                        Vector3 ctr = rawCellCenters[c];
+                        float rowLocal = Mathf.Clamp01((ctr.y - localBottom) / localHeight);
+                        float seed = Mathf.Repeat(Mathf.Sin(ctr.x * 127.1f + ctr.y * 311.7f) * 43758.5453f, 1f);
+                        cellOrder[c] = c;
+                        cellSortKeys[c] = rowLocal * 0.56f + seed * 0.06f;
+                    }
+                    Array.Sort(cellSortKeys, cellOrder, 0, cellCount);
+
+                    if (restPositions.Capacity < vertexCount) restPositions.Capacity = vertexCount;
+                    if (cellCenters.Capacity < cellCount) cellCenters.Capacity = cellCount;
+                    if (cellVertexEnds.Capacity < cellCount) cellVertexEnds.Capacity = cellCount;
+                    EnsureUploadPositions(vertexCount);
+
+                    int floatsPerVertex = (hasNormals ? 3 : 0) + (hasTangents ? 4 : 0) + (hasColors ? 4 : 0) + uvChannelCount * 4;
+                    NativeArray<float> staticFloats = floatsPerVertex > 0
+                        ? new NativeArray<float>(vertexCount * floatsPerVertex, Allocator.Temp, NativeArrayOptions.UninitializedMemory)
+                        : default;
+                    try
+                    {
+                        int outV = 0;
+                        int floatCursor = 0;
+                        for (int sortedIdx = 0; sortedIdx < cellCount; sortedIdx++)
+                        {
+                            int srcCell = cellOrder[sortedIdx];
+                            int srcStart = srcCell == 0 ? 0 : rawCellVertexEnds[srcCell - 1];
+                            int srcEnd = rawCellVertexEnds[srcCell];
+                            cellCenters.Add(rawCellCenters[srcCell]);
+                            for (int srcV = srcStart; srcV < srcEnd; srcV++)
+                            {
+                                vertexRemap[srcV] = outV;
+                                Vector3 pos = rawRestPositions[srcV];
+                                restPositions.Add(pos);
+                                uploadPositions[outV] = pos;
+                                if (hasNormals)
+                                {
+                                    Vector3 n = normals[srcV];
+                                    staticFloats[floatCursor++] = n.x;
+                                    staticFloats[floatCursor++] = n.y;
+                                    staticFloats[floatCursor++] = n.z;
+                                }
+                                if (hasTangents)
+                                {
+                                    Vector4 tg = tangents[srcV];
+                                    staticFloats[floatCursor++] = tg.x;
+                                    staticFloats[floatCursor++] = tg.y;
+                                    staticFloats[floatCursor++] = tg.z;
+                                    staticFloats[floatCursor++] = tg.w;
+                                }
+                                if (hasColors)
+                                {
+                                    Color col = colors[srcV];
+                                    staticFloats[floatCursor++] = col.r;
+                                    staticFloats[floatCursor++] = col.g;
+                                    staticFloats[floatCursor++] = col.b;
+                                    staticFloats[floatCursor++] = col.a;
+                                }
+                                for (int u = 0; u < uvChannelCount; u++)
+                                {
+                                    Vector4 sampleUv = clippedUvs[uvChannels[u]][srcV];
+                                    staticFloats[floatCursor++] = sampleUv.x;
+                                    staticFloats[floatCursor++] = sampleUv.y;
+                                    staticFloats[floatCursor++] = sampleUv.z;
+                                    staticFloats[floatCursor++] = sampleUv.w;
+                                }
+                                outV++;
+                            }
+                            cellVertexEnds.Add(outV);
+                        }
+
+                        for (int sub = 0; sub < output.Length; sub++)
+                        {
+                            var idxList = output[sub];
+                            for (int k = 0; k < idxList.Count; k++)
+                                idxList[k] = vertexRemap[idxList[k]];
+                        }
+
+                        if (!surface) surface = CreateSurface();
+                        surface.Clear();
+                        int descriptorCount = 1 + (hasNormals ? 1 : 0) + (hasTangents ? 1 : 0) + (hasColors ? 1 : 0) + uvChannelCount;
+                        var descriptors = new NativeArray<VertexAttributeDescriptor>(descriptorCount, Allocator.Temp);
+                        try
+                        {
+                            int d = 0;
+                            descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3, 0);
+                            if (hasNormals) descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Normal, VertexAttributeFormat.Float32, 3, 1);
+                            if (hasTangents) descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Tangent, VertexAttributeFormat.Float32, 4, 1);
+                            if (hasColors) descriptors[d++] = new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.Float32, 4, 1);
+                            for (int u = 0; u < uvChannelCount; u++)
+                                descriptors[d++] = new VertexAttributeDescriptor(
+                                    (VertexAttribute)((int)VertexAttribute.TexCoord0 + uvChannels[u]),
+                                    VertexAttributeFormat.Float32, 4, 1);
+
+                            surface.SetVertexBufferParams(vertexCount, descriptors);
+                        }
+                        finally { descriptors.Dispose(); }
+
+                        surface.SetVertexBufferData(uploadPositions, 0, 0, vertexCount, 0, FastMeshUpdateFlags);
+                        if (floatsPerVertex > 0)
+                        {
+                            var staticBytes = staticFloats.Reinterpret<byte>(sizeof(float));
+                            surface.SetVertexBufferData(staticBytes, 0, 0, staticBytes.Length, 1, FastMeshUpdateFlags);
+                        }
+                        surfaceAtRest = true;
+
+                        surface.subMeshCount = output.Length;
+                        for (int i = 0; i < output.Length; i++) surface.SetTriangles(output[i], i, false);
+                        surface.bounds = bounds;
+                        return true;
+                    }
+                    finally
+                    {
+                        if (staticFloats.IsCreated) staticFloats.Dispose();
+                    }
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(cellOrder);
+                    ArrayPool<float>.Shared.Return(cellSortKeys);
+                    ArrayPool<int>.Shared.Return(vertexRemap);
+                }
             }
             finally
             {
@@ -796,8 +941,11 @@ namespace ZeroEngine.Render.Entry
                 Tangent = hasTangents ? Vector4.LerpUnclamped(a.Tangent, b.Tangent, t) : default,
                 Color = hasColors ? Color.LerpUnclamped(a.Color, b.Color, t) : Color.white
             };
-            foreach (int channel in uvChannels)
+            for (int u = 0; u < uvChannelCount; u++)
+            {
+                int channel = uvChannels[u];
                 vertex.SetUv(channel, Vector4.LerpUnclamped(a.GetUv(channel), b.GetUv(channel), t));
+            }
             return vertex;
         }
 
@@ -883,7 +1031,17 @@ namespace ZeroEngine.Render.Entry
             boundsRevision = Revision;
         }
 
-        public void Apply(float progress, int style = 1, bool fastReveal = false, float revealAt = EntryPresentationShaderIds.DefaultOverlayRevealAt)
+        private void EnsureUploadPositions(int vertexCount)
+        {
+            if (uploadPositions.IsCreated && uploadPositions.Length >= vertexCount) return;
+            if (uploadPositions.IsCreated) uploadPositions.Dispose();
+            uploadPositions = new NativeArray<Vector3>(Mathf.Max(1, vertexCount), Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+        }
+
+        public void Apply(float progress, int style = 1, bool fastReveal = false, float revealAt = EntryPresentationShaderIds.DefaultOverlayRevealAt) =>
+            Apply(progress, style, fastReveal, revealAt, EntryPresentationShaderIds.DefaultLegacyFlowTiming);
+
+        public void Apply(float progress, int style, bool fastReveal, float revealAt, Vector4 flowTiming)
         {
             if (disposed || !source || !currentMesh || !view) return;
             bool visible = source.enabled && source.gameObject.activeInHierarchy;
@@ -907,7 +1065,7 @@ namespace ZeroEngine.Render.Entry
                 return;
             }
 
-            UpdateCellArrivals(style);
+            UpdateCellArrivals(style, flowTiming);
             if (progress <= firstArrival)
             {
                 view.enabled = false;
@@ -921,56 +1079,155 @@ namespace ZeroEngine.Render.Entry
                 return;
             }
 
-            filter.sharedMesh = surface;
-            int firstVertex = 0;
-            bool settled = true;
-            for (int cell = 0; cell < cellCenters.Count; cell++)
-            {
-                Vector3 center = cellCenters[cell];
-                float arrival = cellArrivals[cell];
-                float landed = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(arrival - 0.02f, arrival + 0.025f, progress));
-                settled &= landed >= 1f;
-                int endVertex = cellVertexEnds[cell];
-                for (int i = firstVertex; i < endVertex; i++)
-                    positions[i] = Vector3.LerpUnclamped(center, restPositions[i], landed);
-                firstVertex = endVertex;
-            }
-            if (settled)
+            int cellCount = cellCenters.Count;
+            int vertexCount = restPositions.Count;
+            EnsureUploadPositions(vertexCount);
+
+            int doneCell = FindFirstNotSettledCell(progress);
+            if (doneCell >= cellCount)
             {
                 filter.sharedMesh = currentMesh;
                 return;
             }
-            surface.SetVertices(positions);
-            surfaceAtRest = false;
-            surface.bounds = bounds;
+            int startedCell = FindFirstNotStartedCell(progress);
+
+            filter.sharedMesh = surface;
+            if (!sweepInitialized)
+            {
+                int firstVertex = 0;
+                bool settled = true;
+                for (int cell = 0; cell < cellCount; cell++)
+                {
+                    Vector3 center = cellCenters[cell];
+                    float arrival = cellArrivals[cell];
+                    float landed = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(arrival - 0.02f, arrival + 0.025f, progress));
+                    settled &= landed >= 1f;
+                    int endVertex = cellVertexEnds[cell];
+                    for (int i = firstVertex; i < endVertex; i++)
+                        uploadPositions[i] = Vector3.LerpUnclamped(center, restPositions[i], landed);
+                    firstVertex = endVertex;
+                }
+                if (settled)
+                {
+                    filter.sharedMesh = currentMesh;
+                    return;
+                }
+                surface.SetVertexBufferData(uploadPositions, 0, 0, vertexCount, 0, FastMeshUpdateFlags);
+                surfaceAtRest = false;
+                surface.bounds = bounds;
+                sweepInitialized = true;
+                sweepLastProgress = progress;
+                sweepDoneCell = doneCell;
+                sweepStartedCell = startedCell;
+                return;
+            }
+
+            if (progress == sweepLastProgress) return;
+
+            int dirtyStart = progress > sweepLastProgress ? sweepDoneCell : doneCell;
+            int dirtyEnd = progress > sweepLastProgress ? startedCell : sweepStartedCell;
+            dirtyStart = Mathf.Clamp(dirtyStart, 0, cellCount);
+            dirtyEnd = Mathf.Clamp(dirtyEnd, 0, cellCount);
+
+            if (dirtyStart < dirtyEnd)
+            {
+                int firstVertex = dirtyStart == 0 ? 0 : cellVertexEnds[dirtyStart - 1];
+                int uploadStart = firstVertex;
+                for (int cell = dirtyStart; cell < dirtyEnd; cell++)
+                {
+                    Vector3 center = cellCenters[cell];
+                    float arrival = cellArrivals[cell];
+                    float landed = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(arrival - 0.02f, arrival + 0.025f, progress));
+                    int endVertex = cellVertexEnds[cell];
+                    for (int i = firstVertex; i < endVertex; i++)
+                        uploadPositions[i] = Vector3.LerpUnclamped(center, restPositions[i], landed);
+                    firstVertex = endVertex;
+                }
+                int uploadCount = firstVertex - uploadStart;
+                if (uploadCount > 0)
+                {
+                    surface.SetVertexBufferData(uploadPositions, uploadStart, uploadStart, uploadCount, 0, FastMeshUpdateFlags);
+                    surfaceAtRest = false;
+                }
+            }
+
+            sweepLastProgress = progress;
+            sweepDoneCell = doneCell;
+            sweepStartedCell = startedCell;
         }
 
-        private void UpdateCellArrivals(int style)
+        private int FindFirstNotSettledCell(float progress)
+        {
+            int lo = 0, hi = prefixMaxArrival.Count;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                float a = prefixMaxArrival[mid];
+                if (Mathf.InverseLerp(a - 0.02f, a + 0.025f, progress) >= 1f) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        }
+
+        private int FindFirstNotStartedCell(float progress)
+        {
+            int lo = 0, hi = suffixMinArrival.Count;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                float a = suffixMinArrival[mid];
+                if (Mathf.InverseLerp(a - 0.02f, a + 0.025f, progress) <= 0f) hi = mid;
+                else lo = mid + 1;
+            }
+            return lo;
+        }
+
+        private void UpdateCellArrivals(int style, Vector4 flowTiming)
         {
             var model = source.transform.localToWorldMatrix;
-            if (arrivalRevision == Revision && arrivalStyle == style && arrivalTransform.Equals(model) &&
-                arrivalBounds.Equals(worldBounds)) return;
+            if (arrivalRevision == Revision && arrivalStyle == style && arrivalTiming.Equals(flowTiming) &&
+                arrivalTransform.Equals(model) && arrivalBounds.Equals(worldBounds)) return;
 
+            int count = cellCenters.Count;
             cellArrivals.Clear();
+            if (cellArrivals.Capacity < count) cellArrivals.Capacity = count;
+            prefixMaxArrival.Clear();
+            if (prefixMaxArrival.Capacity < count) prefixMaxArrival.Capacity = count;
+            suffixMinArrival.Clear();
+            if (suffixMinArrival.Capacity < count) suffixMinArrival.Capacity = count;
+
             float bottom = worldBounds.min.y;
             float height = Mathf.Max(0.001f, worldBounds.size.y);
             firstArrival = float.PositiveInfinity;
             lastArrival = float.NegativeInfinity;
-            foreach (var center in cellCenters)
+            float runningMax = float.NegativeInfinity;
+            for (int i = 0; i < count; i++)
             {
+                var center = cellCenters[i];
                 float row = Mathf.Clamp01((source.transform.TransformPoint(center).y - bottom) / height);
                 float seed = Mathf.Repeat(Mathf.Sin(center.x * 127.1f + center.y * 311.7f) * 43758.5453f, 1f);
                 float arrival = style == 2
                     ? 0.40f + Mathf.Floor(row * 7f) / 7f * 0.34f + Mathf.Repeat(seed * 15.31f + 0.17f, 1f) * 0.12f + seed * 0.06f
-                    : 0.42f + row * 0.39f + seed * 0.05f;
+                    : flowTiming.x + row * flowTiming.y + seed * flowTiming.z;
                 cellArrivals.Add(arrival);
+                runningMax = Mathf.Max(runningMax, arrival);
+                prefixMaxArrival.Add(runningMax);
+                suffixMinArrival.Add(arrival);
                 firstArrival = Mathf.Min(firstArrival, arrival - 0.02f);
                 lastArrival = Mathf.Max(lastArrival, arrival + 0.025f);
             }
+            float runningMin = float.PositiveInfinity;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                runningMin = Mathf.Min(runningMin, suffixMinArrival[i]);
+                suffixMinArrival[i] = runningMin;
+            }
             arrivalStyle = style;
+            arrivalTiming = flowTiming;
             arrivalTransform = model;
             arrivalBounds = worldBounds;
             arrivalRevision = Revision;
+            sweepInitialized = false;
         }
 
         public void Hide()
@@ -993,6 +1250,7 @@ namespace ZeroEngine.Render.Entry
                 return;
             }
             filter.sharedMesh = surface;
+            EnsureUploadPositions(restPositions.Count);
             VisibleCells = 0;
             int firstVertex = 0;
             for (int cell = 0; cell < cellCenters.Count; cell++)
@@ -1010,12 +1268,13 @@ namespace ZeroEngine.Render.Entry
                         world.y = Mathf.Min(world.y, ceilingYAtWorldX(world.x));
                         point = source.transform.InverseTransformPoint(world);
                     }
-                    positions[i] = point;
+                    uploadPositions[i] = point;
                 }
                 firstVertex = endVertex;
             }
-            surface.SetVertices(positions);
+            surface.SetVertexBufferData(uploadPositions, 0, 0, restPositions.Count, 0, FastMeshUpdateFlags);
             surfaceAtRest = false;
+            sweepInitialized = false;
             surface.bounds = bounds;
         }
 
@@ -1032,17 +1291,19 @@ namespace ZeroEngine.Render.Entry
             }
             VisibleCells = coverage > 0f ? CellCount : 0;
             filter.sharedMesh = surface;
+            EnsureUploadPositions(restPositions.Count);
             int firstVertex = 0;
             for (int cell = 0; cell < cellCenters.Count; cell++)
             {
                 Vector3 center = cellCenters[cell];
                 int endVertex = cellVertexEnds[cell];
                 for (int i = firstVertex; i < endVertex; i++)
-                    positions[i] = Vector3.LerpUnclamped(center, restPositions[i], coverage);
+                    uploadPositions[i] = Vector3.LerpUnclamped(center, restPositions[i], coverage);
                 firstVertex = endVertex;
             }
-            surface.SetVertices(positions);
+            surface.SetVertexBufferData(uploadPositions, 0, 0, restPositions.Count, 0, FastMeshUpdateFlags);
             surfaceAtRest = false;
+            sweepInitialized = false;
             surface.bounds = bounds;
         }
 
@@ -1065,6 +1326,7 @@ namespace ZeroEngine.Render.Entry
                 Release(view.gameObject);
             }
             ReturnOrReleaseSurface();
+            if (uploadPositions.IsCreated) uploadPositions.Dispose();
             Release(baked);
         }
     }
