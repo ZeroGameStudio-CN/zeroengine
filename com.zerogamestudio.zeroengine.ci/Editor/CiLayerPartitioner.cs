@@ -101,6 +101,8 @@ namespace ZeroEngine.CI
                     continue;
                 if (seen.Contains(alias))
                     throw new ArgumentException($"CI quality gate layer alias '{alias}' collides with a category name.");
+                if (CanonicalLayerNames.Contains(alias) && !string.Equals(alias, FastLayer, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException($"CI quality gate layer alias '{alias}' collides with non-Fast canonical layer name.");
             }
         }
 

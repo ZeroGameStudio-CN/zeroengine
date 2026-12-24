@@ -20,12 +20,14 @@ namespace ZeroEngine.CI
     /// </summary>
     public static class CiQualityGateRunner
     {
-        public const string PackageVersion = "0.1.7";
+        public const string PackageVersion = "0.1.8";
         public const int SuccessExitCode = 0;
         public const int GateFailureExitCode = 2;
         public const int ConfigurationExitCode = 3;
 
         private static CiGateSession activeSession;
+        private static bool singletonQuittingFieldResolved;
+        private static FieldInfo cachedSingletonQuittingField;
 
         [InitializeOnLoadMethod]
         private static void RegisterPlayModeStateResetHook()
@@ -46,10 +48,15 @@ namespace ZeroEngine.CI
                 return;
             try
             {
-                Type stateType = Type.GetType("ZeroEngine.Core.SingletonRuntimeState, ZeroEngine.Core", throwOnError: false);
-                FieldInfo field = stateType?.GetField("ApplicationIsQuitting", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-                if (field != null && field.FieldType == typeof(bool) && field.GetValue(null) is bool isQuitting && isQuitting)
-                    field.SetValue(null, false);
+                if (!singletonQuittingFieldResolved)
+                {
+                    singletonQuittingFieldResolved = true;
+                    Type stateType = Type.GetType("ZeroEngine.Core.SingletonRuntimeState, ZeroEngine.Core", throwOnError: false);
+                    FieldInfo field = stateType?.GetField("ApplicationIsQuitting", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                    cachedSingletonQuittingField = (field != null && field.FieldType == typeof(bool)) ? field : null;
+                }
+                if (cachedSingletonQuittingField != null && cachedSingletonQuittingField.GetValue(null) is bool isQuitting && isQuitting)
+                    cachedSingletonQuittingField.SetValue(null, false);
             }
             catch
             {
@@ -461,11 +468,36 @@ namespace ZeroEngine.CI
                     if (discoveryCoverage == null)
                     {
                         discoveryCoverage = currentCoverage;
-                        sessionBaselineLayerIdentities = currentLayerIdentities;
+                        sessionBaselineLayerIdentities = new Dictionary<string, Dictionary<string, int>>(currentLayerIdentities, StringComparer.Ordinal);
+                        // Cache baseline expected identities for any non-canonical layers in plan.Layers
+                        // (e.g. Fast / Slow in Full mode) so subsequent re-discoveries cannot silently drift.
+                        if (plan.Layers != null)
+                        {
+                            for (int li = 0; li < plan.Layers.Length; li++)
+                            {
+                                string plannedLayer = plan.Layers[li];
+                                if (string.IsNullOrWhiteSpace(plannedLayer) || sessionBaselineLayerIdentities.ContainsKey(plannedLayer))
+                                    continue;
+                                CiLayerPartitioner.CreateLayerFiltersWithIdentities(
+                                    plannedLayer, testRoot, 0, 1,
+                                    out _, out _, out Dictionary<string, int> plannedIds, out _,
+                                    plan.TestAssemblyPrefixes, effectiveCategories);
+                                sessionBaselineLayerIdentities[plannedLayer] = plannedIds;
+                            }
+                        }
                     }
-                    else if (sessionBaselineLayerIdentities != null && sessionBaselineLayerIdentities.TryGetValue(layer, out Dictionary<string, int> baselineForLayer)
-                             && currentLayerIdentities.TryGetValue(layer, out Dictionary<string, int> currentForLayer))
+                    else
                     {
+                        if (sessionBaselineLayerIdentities == null || !sessionBaselineLayerIdentities.TryGetValue(layer, out Dictionary<string, int> baselineForLayer))
+                            throw new InvalidOperationException($"EditMode discovery baseline missing for layer '{layer}'.");
+                        Dictionary<string, int> currentForLayer;
+                        if (!currentLayerIdentities.TryGetValue(layer, out currentForLayer))
+                        {
+                            CiLayerPartitioner.CreateLayerFiltersWithIdentities(
+                                layer, testRoot, 0, 1,
+                                out _, out _, out currentForLayer, out _,
+                                plan.TestAssemblyPrefixes, effectiveCategories);
+                        }
                         string drift = CompareLeafIdentityMultisets(baselineForLayer, currentForLayer);
                         if (!string.IsNullOrEmpty(drift))
                             throw new InvalidOperationException($"EditMode discovery drift detected on layer '{layer}': {drift}");

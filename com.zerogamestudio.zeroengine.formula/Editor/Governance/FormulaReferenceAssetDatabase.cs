@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using UnityEditor;
 
 namespace ZeroEngine.Formula.Editor
@@ -34,12 +36,50 @@ namespace ZeroEngine.Formula.Editor
             string formulaGuid,
             FormulaEditorProfile profile)
         {
-            var documents = CollectTextDocuments(profile);
-            var options = new FormulaReferenceSearchOptions(
-                profile?.ReferenceRoots,
-                profile?.ExcludedReferenceRoots);
-            return new List<FormulaAssetReference>(
-                FormulaReferenceIndexer.FindGuidReferences(formulaGuid, documents, options));
+            if (string.IsNullOrWhiteSpace(formulaGuid))
+                return Array.Empty<FormulaAssetReference>();
+
+            return FindGuidReferences(new[] { formulaGuid }, profile);
+        }
+
+        public static IReadOnlyList<FormulaAssetReference> FindGuidReferences(
+            IEnumerable<string> formulaGuids,
+            FormulaEditorProfile profile)
+        {
+            var distinctGuids = (formulaGuids ?? Array.Empty<string>())
+                .Where(guid => !string.IsNullOrWhiteSpace(guid))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(guid => guid, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (distinctGuids.Length == 0)
+                return Array.Empty<FormulaAssetReference>();
+
+            var candidatePaths = CollectCandidateAssetPaths(profile);
+            if (candidatePaths.Count == 0)
+                return Array.Empty<FormulaAssetReference>();
+
+            var snapshots = CollectFileSnapshots(candidatePaths);
+            if (snapshots.Count == 0)
+                return Array.Empty<FormulaAssetReference>();
+
+            var generation = FormulaReferenceIndexCache.GetGeneration();
+            var fingerprint = FormulaReferenceIndexCache.CreateProfileFingerprint(profile, distinctGuids);
+            var cachePath = FormulaReferenceIndexCache.GetCachePath(profile?.ProfileId);
+            var cached = FormulaReferenceIndexCache.Load(cachePath);
+            if (FormulaReferenceIndexCache.IsCurrent(cached, generation, fingerprint))
+                return cached.CreateReferences();
+
+            bool forceFull = cached == null
+                || !string.Equals(cached.ProfileFingerprint, fingerprint, StringComparison.Ordinal);
+            var rebuilt = FormulaReferenceIndexCache.BuildFromDisk(
+                generation,
+                fingerprint,
+                snapshots,
+                distinctGuids,
+                cached,
+                forceFull);
+            FormulaReferenceIndexCache.Save(cachePath, rebuilt);
+            return rebuilt.CreateReferences();
         }
 
         public static IReadOnlyList<FormulaReferenceTextDocument> CollectTextDocuments(FormulaEditorProfile profile)
@@ -188,10 +228,8 @@ namespace ZeroEngine.Formula.Editor
             bool forceFull,
             Func<string, string> readText)
         {
-            var canonicalGuids = (formulaGuids ?? Array.Empty<string>())
-                .Where(guid => !string.IsNullOrWhiteSpace(guid))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(guid => guid, guid => guid, StringComparer.OrdinalIgnoreCase);
+            var lookup = FormulaGuidLookup.Create(formulaGuids);
+            var canonicalGuids = lookup.CanonicalGuids;
             var documents = new Dictionary<string, FormulaReferenceIndexDocument>(StringComparer.OrdinalIgnoreCase);
             foreach (var snapshot in snapshots ?? Array.Empty<FormulaReferenceFileSnapshot>())
             {
@@ -236,7 +274,7 @@ namespace ZeroEngine.Formula.Editor
                         snapshot.AssetPath,
                         snapshot.Length,
                         snapshot.LastWriteUtcTicks,
-                        FormulaReferenceIndexer.FindKnownFormulaGuids(text, canonicalGuids));
+                        FormulaReferenceIndexer.FindKnownFormulaGuids(text, lookup));
                 }
 
                 documents[document.AssetPath] = document;
@@ -247,6 +285,75 @@ namespace ZeroEngine.Formula.Editor
                 profileFingerprint,
                 DateTime.UtcNow.Ticks,
                 documents);
+        }
+
+        internal static FormulaReferenceIndexData BuildFromDisk(
+            int generation,
+            string profileFingerprint,
+            IReadOnlyList<FormulaReferenceFileSnapshot> snapshots,
+            IReadOnlyList<string> formulaGuids,
+            FormulaReferenceIndexData cached,
+            bool forceFull)
+        {
+            var lookup = FormulaGuidLookup.Create(formulaGuids);
+            var canonicalGuids = lookup.CanonicalGuids;
+            var snapshotList = snapshots ?? Array.Empty<FormulaReferenceFileSnapshot>();
+            var documents = new ConcurrentDictionary<string, FormulaReferenceIndexDocument>(StringComparer.OrdinalIgnoreCase);
+            var options = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Max(1, Math.Min(Environment.ProcessorCount, 8)),
+            };
+
+            Parallel.ForEach(snapshotList, options, snapshot =>
+            {
+                if (snapshot == null || string.IsNullOrEmpty(snapshot.AssetPath))
+                    return;
+
+                if (!forceFull
+                    && cached?.Documents.TryGetValue(snapshot.AssetPath, out var previous) == true
+                    && previous.Length == snapshot.Length
+                    && previous.LastWriteUtcTicks == snapshot.LastWriteUtcTicks)
+                {
+                    var retainedGuids = previous.FormulaGuids
+                        .Where(canonicalGuids.ContainsKey)
+                        .Select(guid => canonicalGuids[guid])
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(guid => guid, StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    documents[snapshot.AssetPath] = new FormulaReferenceIndexDocument(
+                        snapshot.AssetPath,
+                        snapshot.Length,
+                        snapshot.LastWriteUtcTicks,
+                        retainedGuids);
+                    return;
+                }
+
+                IReadOnlyList<string> foundGuids;
+                try
+                {
+                    foundGuids = FormulaReferenceIndexer.FindKnownFormulaGuidsInFile(snapshot.FullPath, lookup);
+                }
+                catch (IOException)
+                {
+                    return;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return;
+                }
+
+                documents[snapshot.AssetPath] = new FormulaReferenceIndexDocument(
+                    snapshot.AssetPath,
+                    snapshot.Length,
+                    snapshot.LastWriteUtcTicks,
+                    foundGuids);
+            });
+
+            return new FormulaReferenceIndexData(
+                generation,
+                profileFingerprint,
+                DateTime.UtcNow.Ticks,
+                new Dictionary<string, FormulaReferenceIndexDocument>(documents, StringComparer.OrdinalIgnoreCase));
         }
 
         internal static bool IsCurrent(
@@ -429,6 +536,27 @@ namespace ZeroEngine.Formula.Editor
             FormulaEditorProfile profile,
             IReadOnlyList<FormulaCatalogAssetRecord> records)
         {
+            var formulaKeys = (records ?? Array.Empty<FormulaCatalogAssetRecord>())
+                .Select(record => $"{record.FormulaGuid}:{record.AssetPath}")
+                .OrderBy(value => value, StringComparer.OrdinalIgnoreCase);
+            return ComputeProfileFingerprint(profile, formulaKeys);
+        }
+
+        internal static string CreateProfileFingerprint(
+            FormulaEditorProfile profile,
+            IReadOnlyList<string> formulaGuids)
+        {
+            var formulaKeys = (formulaGuids ?? Array.Empty<string>())
+                .Where(guid => !string.IsNullOrWhiteSpace(guid))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(value => value, StringComparer.OrdinalIgnoreCase);
+            return ComputeProfileFingerprint(profile, formulaKeys);
+        }
+
+        private static string ComputeProfileFingerprint(
+            FormulaEditorProfile profile,
+            IEnumerable<string> orderedFormulaKeys)
+        {
             var values = new List<string>
             {
                 profile?.ProfileId ?? string.Empty,
@@ -438,9 +566,7 @@ namespace ZeroEngine.Formula.Editor
             values.Add("--excluded--");
             values.AddRange((profile?.ExcludedReferenceRoots ?? Array.Empty<string>()).OrderBy(value => value, StringComparer.OrdinalIgnoreCase));
             values.Add("--formulas--");
-            values.AddRange((records ?? Array.Empty<FormulaCatalogAssetRecord>())
-                .Select(record => $"{record.FormulaGuid}:{record.AssetPath}")
-                .OrderBy(value => value, StringComparer.OrdinalIgnoreCase));
+            values.AddRange(orderedFormulaKeys);
 
             ulong hash = 14695981039346656037UL;
             foreach (var value in values)
