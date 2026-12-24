@@ -993,73 +993,73 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float2 lo = 0.0;
                 float2 hi = 0.0;
 
-                if (mode == 1) // S1: Iconic Opening Cross-Star Flash + crisp satellite twinkles (p = 0.00 -> 0.25)
+                if (mode == 1) // S1: Iconic Blazing HDR Opening Cross-Star Flash + crisp satellite twinkles (p = 0.00 -> 0.25)
                 {
                     float maxSat = big > 0.5 ? 8.0 : floor(lerp(5.0, 7.5, sizeT) + 0.5);
                     if (idx > maxSat) return output;
 
                     if (idx < 0.5)
                     {
-                        float tEnd = min(T.x, 0.23);
+                        float tEnd = min(T.x, 0.24);
                         if (p < 0.0 || p >= tEnd) return output;
                         lifeU = saturate(p / max(0.01, tEnd));
-                        float rise = smoothstep(0.0, 0.22, lifeU);
-                        float fallX = 1.0 - smoothstep(0.32, 0.90, lifeU);
-                        float fallY = 1.0 - smoothstep(0.38, 1.00, lifeU);
+                        float rise = smoothstep(0.0, 0.18, lifeU);
+                        float fallX = 1.0 - smoothstep(0.36, 0.92, lifeU);
+                        float fallY = 1.0 - smoothstep(0.42, 1.00, lifeU);
                         float envX = rise * fallX;
                         float envY = rise * fallY;
                         intensity = max(envX, envY);
                         if (intensity < 0.05) return output;
 
-                        float armXMax = min(max(6.0, safeHalf - 1.5), lerp(12.0, 22.0, bodyScale));
-                        float armYMax = lerp(14.0, 26.0, bodyScale);
-                        float armX = floor(armXMax * pow(max(0.001, envX), 0.62) + 0.5);
-                        float armY = floor(armYMax * pow(max(0.001, envY), 0.72) + 0.5);
-                        float coreR = max(1.0, floor(lerp(2.2, 3.6, bodyScale) * intensity + 0.5));
+                        float armXMax = min(max(8.0, safeHalf - 1.5), lerp(16.0, 28.0, bodyScale));
+                        float armYMax = lerp(18.0, 32.0, bodyScale);
+                        float armX = floor(armXMax * pow(max(0.001, envX), 0.52) + 0.5);
+                        float armY = floor(armYMax * pow(max(0.001, envY), 0.62) + 0.5);
+                        float coreR = max(2.0, floor(lerp(3.5, 5.5, bodyScale) * pow(intensity, 0.60) + 0.5));
                         if (armX < 1.0 && armY < 1.0) return output;
 
                         shapeType = 0.0;
                         centerArt = float2(a, floor(0.50 * H + 0.5));
                         paramA = armX;
                         cornerPack = float2(armY, coreR);
-                        float padX = armX + 2.0;
-                        float padY = armY + 2.0;
+                        float padX = armX + 3.0;
+                        float padY = armY + 3.0;
                         lo = floor(centerArt - float2(padX, padY));
                         hi = ceil(centerArt + float2(padX, padY));
                     }
                     else
                     {
-                        float tStart = lerp(0.01, 0.08, h0);
-                        float tEnd = min(T.x + 0.01, tStart + lerp(0.12, 0.17, h1));
+                        float tStart = lerp(0.01, 0.07, h0);
+                        float tEnd = min(T.x + 0.02, tStart + lerp(0.14, 0.19, h1));
                         if (p < tStart || p >= tEnd) return output;
                         lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
                         float env = sin(3.14159265 * lifeU);
-                        intensity = pow(max(0.0, env), 0.65);
+                        intensity = pow(max(0.0, env), 0.50);
                         if (intensity < 0.08) return output;
 
                         float side = (fmod(idx, 2.0) < 0.5 ? 1.0 : -1.0) * v;
                         float Rs = side < 0.0 ? Rminus : Rplus;
                         if (Rs < 3.0) return output;
 
-                        float rStart = min(Rs - 2.0, gatherR * lerp(0.28, 0.80, h2));
-                        float rNow = lerp(rStart, rStart * 0.42, lifeU * lifeU);
+                        float rStart = min(Rs - 2.0, gatherR * lerp(0.28, 0.82, h2));
+                        float rNow = lerp(rStart, rStart * 0.40, lifeU * lifeU);
                         float cx = clamp(floor(a + side * rNow + 0.5), minSafeX, maxSafeX);
-                        float cy = clamp(floor(H * lerp(0.16, 0.86, h3) + (0.5 - lifeU) * 1.5 + 0.5), 3.0, H + 4.0);
-                        float maxRad = (big > 0.5 || sizeT > 0.5) ? (h1 > 0.45 ? 3.0 : 2.0) : (h1 > 0.65 ? 3.0 : 2.0);
+                        float cy = clamp(floor(H * lerp(0.16, 0.86, h3) + (0.5 - lifeU) * 1.5 + 0.5), 3.0, H + 5.0);
+                        float maxRad = (big > 0.5 || sizeT > 0.45) ? (h1 > 0.40 ? 4.0 : 3.0) : (h1 > 0.50 ? 4.0 : 3.0);
                         float rad = floor(maxRad * intensity + 0.45);
-                        if (rad < 0.5) return output;
+                        if (rad < 1.0) return output;
 
                         shapeType = 2.0;
                         centerArt = float2(cx, cy);
                         paramA = rad;
-                        cornerPack = float2(rad, 1.0);
+                        cornerPack = float2(rad, 1.5);
                         crimsonMix = h2 > 0.55 ? 0.25 : 0.0;
-                        float pad = rad + 2.0;
+                        float pad = rad + 3.0;
                         lo = floor(centerArt - pad);
                         hi = ceil(centerArt + pad);
                     }
                 }
-                else if (mode == 2) // S2: Blood-Born Glitter & Radial Spark Burst (pure scattered sparkle particles, p = 0.00 -> 0.34)
+                else if (mode == 2) // S2: Blood-Born Blazing Glitter & Radial Flare Burst (pure scattered sparkle particles, p = 0.00 -> 0.34)
                 {
                     bool isNeedle = idx >= 12.0;
                     float localIdx = isNeedle ? (idx - 12.0) : idx;
@@ -1073,12 +1073,12 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     if (!isNeedle)
                     {
                         bool wave2 = localIdx >= (maxPerHalf * 0.55);
-                        float tStart = wave2 ? lerp(0.09, 0.16, h0) : lerp(0.00, 0.06, h0);
-                        float tEnd = tStart + lerp(0.13, 0.18, h1);
+                        float tStart = wave2 ? lerp(0.08, 0.15, h0) : lerp(0.00, 0.05, h0);
+                        float tEnd = tStart + lerp(0.15, 0.20, h1);
                         if (p < tStart || p >= tEnd) return output;
                         lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
                         float env = sin(3.14159265 * lifeU);
-                        intensity = pow(max(0.0, env), 0.58);
+                        intensity = pow(max(0.0, env), 0.46);
                         if (intensity < 0.08) return output;
 
                         float yFrac = frac((localIdx + 0.5) * 0.6180339887 + seed * 0.17);
@@ -1086,87 +1086,87 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         float rNow = lerp(r0, r0 * (wave2 ? 0.34 : 0.52), lifeU * lifeU);
                         float cx = clamp(floor(a + side * rNow + 0.5), minSafeX, maxSafeX);
                         float cy = clamp(floor(H * (0.10 + 0.82 * yFrac) + (h3 - 0.5) * 4.0 + 0.5), 3.0, H + 6.0);
-                        float maxRad = h1 > 0.40 ? (bodyScale > 0.45 ? 4.0 : 3.0) : 2.0;
+                        float maxRad = h1 > 0.35 ? (bodyScale > 0.40 ? 5.0 : 4.0) : 3.0;
                         float rad = floor(maxRad * intensity + 0.45);
-                        if (rad < 0.5) return output;
+                        if (rad < 1.0) return output;
 
                         shapeType = 2.0;
                         centerArt = float2(cx, cy);
                         paramA = rad;
-                        cornerPack = float2(rad, maxRad >= 3.5 ? 1.5 : 1.0);
+                        cornerPack = float2(rad, maxRad >= 4.0 ? 2.0 : 1.5);
                         crimsonMix = h2 > 0.50 ? 0.20 : 0.0;
-                        float pad = rad + 2.0;
+                        float pad = rad + 3.0;
                         lo = floor(centerArt - pad);
                         hi = ceil(centerArt + pad);
                     }
                     else
                     {
-                        float tStart = lerp(0.00, 0.07, h0);
-                        float tEnd = tStart + lerp(0.14, 0.20, h1);
+                        float tStart = lerp(0.00, 0.06, h0);
+                        float tEnd = tStart + lerp(0.15, 0.22, h1);
                         if (p < tStart || p >= tEnd) return output;
                         lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
                         float easeOut = 1.0 - (1.0 - lifeU) * (1.0 - lifeU);
-                        intensity = smoothstep(0.0, 0.18, lifeU) * (1.0 - smoothstep(0.45, 1.0, lifeU));
+                        intensity = smoothstep(0.0, 0.15, lifeU) * (1.0 - smoothstep(0.45, 1.0, lifeU));
                         if (intensity < 0.06) return output;
 
                         float angle = lerp(-0.95, 1.15, h2);
                         float2 dir = normalize(float2(side * cos(angle), sin(angle) * 0.92 + 0.12));
-                        float2 origin = float2(a + side * min(Rs * 0.28, gatherR * lerp(0.08, 0.24, h3)), H * lerp(0.24, 0.76, h1));
-                        float travel = min(max(4.0, Rs - 3.0), gatherR * lerp(0.42, 0.88, h0));
+                        float2 origin = float2(a + side * min(Rs * 0.26, gatherR * lerp(0.08, 0.22, h3)), H * lerp(0.22, 0.78, h1));
+                        float travel = min(max(5.0, Rs - 3.0), gatherR * lerp(0.46, 0.92, h0));
                         float2 headPos = origin + dir * (travel * easeOut);
                         headPos.x = clamp(headPos.x, minSafeX, maxSafeX);
                         headPos.y = clamp(headPos.y, 2.5, H + 8.0);
                         headPos = floor(headPos + 0.5);
 
-                        float needleLen = lerp(3.5, 7.5, bodyScale * 0.55 + h2 * 0.45) * (0.45 + 0.55 * sin(3.14159265 * lifeU));
-                        needleLen = min(needleLen, max(2.0, travel * 0.55));
+                        float needleLen = lerp(5.0, 10.5, bodyScale * 0.55 + h2 * 0.45) * (0.45 + 0.55 * sin(3.14159265 * lifeU));
+                        needleLen = min(needleLen, max(3.0, travel * 0.65));
                         float2 tailEnd = headPos - dir * needleLen;
 
                         shapeType = 3.0;
                         centerArt = headPos;
                         paramA = needleLen;
                         cornerPack = dir;
-                        crimsonMix = h3 > 0.50 ? 0.30 : 0.0;
-                        lo = floor(min(headPos, tailEnd) - 2.0);
-                        hi = ceil(max(headPos, tailEnd) + 2.0);
+                        crimsonMix = h3 > 0.50 ? 0.25 : 0.0;
+                        lo = floor(min(headPos, tailEnd) - 3.0);
+                        hi = ceil(max(headPos, tailEnd) + 3.0);
                     }
                 }
-                else // S3 (mode == 3): Dual-Beat Sparkle Particles (Opening Glint 0.00..0.21 + Foreground Settle Burst 0.74..0.93, ZERO entity flash!)
+                else // S3 (mode == 3): Dual-Beat Sparkle Particles (Opening Glint 0.00..0.21 + Foreground Lock-In Burst 0.62..0.77, ZERO entity flash!)
                 {
                     if (idx < 9.0)
                     {
-                        // Beat A: Opening blood-spawn glint (p = 0.00 -> 0.21)
+                        // Beat A: Compact sharp opening blood-spawn glint (p = 0.00 -> 0.21)
                         float maxOpenSat = big > 0.5 ? 8.0 : floor(lerp(5.0, 7.0, sizeT) + 0.5);
                         if (idx > maxOpenSat) return output;
 
                         if (idx < 0.5)
                         {
-                            float tEnd = 0.20;
+                            float tEnd = 0.21;
                             if (p < 0.0 || p >= tEnd) return output;
                             lifeU = saturate(p / tEnd);
-                            float env = smoothstep(0.0, 0.22, lifeU) * (1.0 - smoothstep(0.35, 1.0, lifeU));
+                            float env = smoothstep(0.0, 0.18, lifeU) * (1.0 - smoothstep(0.38, 1.0, lifeU));
                             intensity = env;
                             if (intensity < 0.06) return output;
 
-                            float armX = floor(min(max(5.0, safeHalf - 1.5), lerp(9.0, 16.0, bodyScale)) * pow(env, 0.65) + 0.5);
-                            float armY = floor(lerp(10.0, 19.0, bodyScale) * pow(env, 0.75) + 0.5);
-                            float coreR = max(1.0, floor(lerp(1.8, 2.8, bodyScale) * env + 0.5));
+                            float armX = floor(min(max(7.0, safeHalf - 1.5), lerp(11.0, 19.0, bodyScale)) * pow(env, 0.55) + 0.5);
+                            float armY = floor(lerp(13.0, 22.0, bodyScale) * pow(env, 0.65) + 0.5);
+                            float coreR = max(2.0, floor(lerp(2.6, 4.0, bodyScale) * pow(env, 0.60) + 0.5));
                             if (armX < 1.0 && armY < 1.0) return output;
 
                             shapeType = 0.0;
                             centerArt = float2(a, floor(0.48 * H + 0.5));
                             paramA = armX;
                             cornerPack = float2(armY, coreR);
-                            lo = floor(centerArt - float2(armX + 2.0, armY + 2.0));
-                            hi = ceil(centerArt + float2(armX + 2.0, armY + 2.0));
+                            lo = floor(centerArt - float2(armX + 3.0, armY + 3.0));
+                            hi = ceil(centerArt + float2(armX + 3.0, armY + 3.0));
                         }
                         else
                         {
                             float tStart = lerp(0.01, 0.06, h0);
-                            float tEnd = tStart + lerp(0.11, 0.15, h1);
+                            float tEnd = tStart + lerp(0.12, 0.16, h1);
                             if (p < tStart || p >= tEnd) return output;
                             lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
-                            intensity = pow(max(0.0, sin(3.14159265 * lifeU)), 0.65);
+                            intensity = pow(max(0.0, sin(3.14159265 * lifeU)), 0.50);
                             if (intensity < 0.08) return output;
 
                             float side = (fmod(idx, 2.0) < 0.5 ? 1.0 : -1.0) * v;
@@ -1174,45 +1174,45 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             if (Rs < 3.0) return output;
                             float rNow = lerp(min(Rs - 2.0, gatherR * lerp(0.28, 0.78, h2)), gatherR * 0.20, lifeU * lifeU);
                             float cx = clamp(floor(a + side * rNow + 0.5), minSafeX, maxSafeX);
-                            float cy = clamp(floor(H * lerp(0.16, 0.84, h3) + 0.5), 3.0, H + 3.0);
-                            float rad = floor(lerp(1.8, 2.8, h1) * intensity + 0.45);
-                            if (rad < 0.5) return output;
+                            float cy = clamp(floor(H * lerp(0.16, 0.84, h3) + 0.5), 3.0, H + 4.0);
+                            float rad = floor(lerp(2.5, 3.6, h1) * intensity + 0.45);
+                            if (rad < 1.0) return output;
 
                             shapeType = 2.0;
                             centerArt = float2(cx, cy);
                             paramA = rad;
-                            cornerPack = float2(rad, 1.0);
-                            lo = floor(centerArt - (rad + 2.0));
-                            hi = ceil(centerArt + (rad + 2.0));
+                            cornerPack = float2(rad, 1.5);
+                            lo = floor(centerArt - (rad + 3.0));
+                            hi = ceil(centerArt + (rad + 3.0));
                         }
                     }
                     else
                     {
-                        // Beat B: Crisp foreground Ready/Settle Sparkle Burst (p = 0.74 -> 0.93, unoccluded in front of body!)
-                        float settleStart = T.y + 0.06; // 0.74
-                        float settleEnd = min(0.935, T.y + T.z + T.w);
+                        // Beat B: Crisp foreground Ready/Lock-In Sparkle Burst firing right as the top pixel band locks solid (p = 0.62 -> 0.77, before UseLiveBody handoff!)
+                        float settleStart = max(0.56, T.y - 0.06); // 0.62
+                        float settleEnd = min(0.775, T.y + 0.095); // 0.775
                         if (p < settleStart || p >= settleEnd) return output;
 
                         float bIdx = idx - 9.0; // 0..14
                         if (bIdx < 0.5)
                         {
-                            // Main 8-Point Burst Glint right at upper chest / shoulder line
-                            lifeU = saturate((p - settleStart) / max(0.02, settleEnd - settleStart - 0.02));
-                            float env = smoothstep(0.0, 0.24, lifeU) * (1.0 - smoothstep(0.38, 1.0, lifeU));
+                            // Main Blazing 8-Point Burst Glint right at upper chest / shoulder line
+                            lifeU = saturate((p - settleStart) / max(0.02, settleEnd - settleStart - 0.01));
+                            float env = smoothstep(0.0, 0.22, lifeU) * (1.0 - smoothstep(0.42, 1.0, lifeU));
                             intensity = env;
                             if (intensity < 0.06) return output;
 
-                            float armX = floor(min(max(6.0, safeHalf - 1.5), lerp(11.0, 19.0, bodyScale)) * pow(env, 0.62) + 0.5);
-                            float armY = floor(lerp(12.0, 21.0, bodyScale) * pow(env, 0.70) + 0.5);
-                            float coreR = max(1.0, floor(lerp(2.2, 3.4, bodyScale) * env + 0.5));
+                            float armX = floor(min(max(8.0, safeHalf - 1.5), lerp(14.0, 24.0, bodyScale)) * pow(env, 0.52) + 0.5);
+                            float armY = floor(lerp(15.0, 26.0, bodyScale) * pow(env, 0.60) + 0.5);
+                            float coreR = max(2.0, floor(lerp(3.2, 5.0, bodyScale) * pow(env, 0.60) + 0.5));
                             if (armX < 1.0 && armY < 1.0) return output;
 
                             shapeType = 1.0;
-                            centerArt = float2(a, floor(0.62 * H + 0.5));
+                            centerArt = float2(a, floor(0.60 * H + 0.5));
                             paramA = armX;
                             cornerPack = float2(armY, coreR);
-                            lo = floor(centerArt - float2(armX + 2.0, armY + 2.0));
-                            hi = ceil(centerArt + float2(armX + 2.0, armY + 2.0));
+                            lo = floor(centerArt - float2(armX + 3.0, armY + 3.0));
+                            hi = ceil(centerArt + float2(armX + 3.0, armY + 3.0));
                         }
                         else if (bIdx < 8.0)
                         {
@@ -1221,45 +1221,45 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             float maxPop = big > 0.5 ? 7.0 : floor(lerp(5.0, 6.5, sizeT) + 0.5);
                             if (sLocal >= maxPop) return output;
 
-                            float tStart = settleStart + lerp(0.00, 0.04, h0);
-                            float tEnd = min(settleEnd, tStart + lerp(0.11, 0.15, h1));
+                            float tStart = settleStart + lerp(0.00, 0.03, h0);
+                            float tEnd = min(settleEnd, tStart + lerp(0.10, 0.13, h1));
                             if (p < tStart || p >= tEnd) return output;
                             lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
-                            intensity = pow(max(0.0, sin(3.14159265 * lifeU)), 0.60);
+                            intensity = pow(max(0.0, sin(3.14159265 * lifeU)), 0.48);
                             if (intensity < 0.08) return output;
 
                             float side = (fmod(sLocal, 2.0) < 0.5 ? 1.0 : -1.0) * v;
                             float Rs = side < 0.0 ? Rminus : Rplus;
                             if (Rs < 3.0) return output;
                             float rStart = min(Rs - 2.0, W * lerp(0.24, 0.52, h2));
-                            float rEnd = min(Rs - 1.5, rStart + lerp(4.0, 9.0, bodyScale * 0.5 + h3 * 0.5));
+                            float rEnd = min(Rs - 1.5, rStart + lerp(5.0, 11.0, bodyScale * 0.5 + h3 * 0.5));
                             float easeOut = 1.0 - (1.0 - lifeU) * (1.0 - lifeU);
                             float cx = clamp(floor(a + side * lerp(rStart, rEnd, easeOut) + 0.5), minSafeX, maxSafeX);
-                            float cy = clamp(floor(H * lerp(0.30, 0.94, h1) + easeOut * lerp(1.0, 4.5, h0) + 0.5), 3.0, H + 6.0);
-                            float rad = floor(lerp(2.0, 3.2, bodyScale * 0.4 + h2 * 0.6) * intensity + 0.45);
-                            if (rad < 0.5) return output;
+                            float cy = clamp(floor(H * lerp(0.30, 0.94, h1) + easeOut * lerp(1.5, 5.0, h0) + 0.5), 3.0, H + 7.0);
+                            float rad = floor(lerp(2.8, 4.2, bodyScale * 0.4 + h2 * 0.6) * intensity + 0.45);
+                            if (rad < 1.0) return output;
 
                             shapeType = 2.0;
                             centerArt = float2(cx, cy);
                             paramA = rad;
-                            cornerPack = float2(rad, 1.0);
+                            cornerPack = float2(rad, 1.5);
                             crimsonMix = h2 > 0.50 ? 0.25 : 0.0;
-                            lo = floor(centerArt - (rad + 2.0));
-                            hi = ceil(centerArt + (rad + 2.0));
+                            lo = floor(centerArt - (rad + 3.0));
+                            hi = ceil(centerArt + (rad + 3.0));
                         }
                         else
                         {
-                            // 5..7 Short Radial Spark Needles snapping outward from chest/torso at ready pop
+                            // 5..7 Crisp Radial Spark Needles snapping outward from chest/torso at ready pop
                             float nLocal = bIdx - 8.0;
                             float maxN = big > 0.5 ? 7.0 : floor(lerp(5.0, 6.5, sizeT) + 0.5);
                             if (nLocal >= maxN) return output;
 
-                            float tStart = settleStart + lerp(0.00, 0.03, h0);
-                            float tEnd = min(settleEnd, tStart + lerp(0.11, 0.14, h1));
+                            float tStart = settleStart + lerp(0.00, 0.025, h0);
+                            float tEnd = min(settleEnd, tStart + lerp(0.10, 0.13, h1));
                             if (p < tStart || p >= tEnd) return output;
                             lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
                             float easeOut = 1.0 - (1.0 - lifeU) * (1.0 - lifeU);
-                            intensity = smoothstep(0.0, 0.18, lifeU) * (1.0 - smoothstep(0.45, 1.0, lifeU));
+                            intensity = smoothstep(0.0, 0.16, lifeU) * (1.0 - smoothstep(0.45, 1.0, lifeU));
                             if (intensity < 0.06) return output;
 
                             float side = (fmod(nLocal, 2.0) < 0.5 ? -1.0 : 1.0) * v;
@@ -1269,22 +1269,22 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             float angle = lerp(-0.75, 1.15, h2);
                             float2 dir = normalize(float2(side * cos(angle), sin(angle) + 0.18));
                             float2 origin = float2(a + side * min(Rs * 0.22, W * 0.18), H * lerp(0.42, 0.78, h3));
-                            float travel = min(max(4.0, Rs - 2.5), lerp(8.0, 16.0, bodyScale * 0.6 + h0 * 0.4));
+                            float travel = min(max(5.0, Rs - 2.5), lerp(10.0, 19.0, bodyScale * 0.6 + h0 * 0.4));
                             float2 headPos = origin + dir * (travel * easeOut);
                             headPos.x = clamp(headPos.x, minSafeX, maxSafeX);
                             headPos.y = clamp(headPos.y, 3.0, H + 8.0);
                             headPos = floor(headPos + 0.5);
 
-                            float needleLen = lerp(3.0, 6.0, bodyScale * 0.5 + h1 * 0.5) * (0.40 + 0.60 * sin(3.14159265 * lifeU));
+                            float needleLen = lerp(4.5, 8.5, bodyScale * 0.5 + h1 * 0.5) * (0.45 + 0.55 * sin(3.14159265 * lifeU));
                             float2 tailEnd = headPos - dir * needleLen;
 
                             shapeType = 3.0;
                             centerArt = headPos;
                             paramA = needleLen;
                             cornerPack = dir;
-                            crimsonMix = h2 > 0.55 ? 0.30 : 0.0;
-                            lo = floor(min(headPos, tailEnd) - 2.0);
-                            hi = ceil(max(headPos, tailEnd) + 2.0);
+                            crimsonMix = h2 > 0.55 ? 0.25 : 0.0;
+                            lo = floor(min(headPos, tailEnd) - 3.0);
+                            hi = ceil(max(headPos, tailEnd) + 3.0);
                         }
                     }
                 }
@@ -1650,7 +1650,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             discard;
                     }
 
-                    // Foreground pure-GPU 48-PPU pixel sparkle / flash particles (0 texture reads, zero yellow cast, body-size scaled).
+                    // Foreground pure-GPU 48-PPU pixel sparkle / flash particles (blazing HDR bloom-ready silver-white + arterial crimson rim, zero yellow cast).
                     if (input.tech.w < -3.5)
                     {
                         float2 i = floor(input.bodyPos);
@@ -1660,12 +1660,12 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         float intensity = input.gather.z;
                         half crimsonMix = input.color.r;
 
-                        half3 coreHot = lerp(half3(1.68h, 1.72h, 1.82h), half3(1.66h, 1.28h, 1.32h), crimsonMix);
-                        half3 midFlare = half3(1.52h, 0.62h, 0.68h);
-                        half3 rimCrimson = half3(1.42h, 0.09h, 0.14h);
+                        half3 coreHot = lerp(half3(4.80h, 4.70h, 5.10h), half3(4.60h, 3.30h, 3.55h), crimsonMix);
+                        half3 midFlare = half3(3.60h, 1.35h, 1.48h);
+                        half3 rimCrimson = half3(3.20h, 0.12h, 0.16h);
 
-                        int tone = 0; // 0=discard, 1=crimson rim/tip, 2=mid flare, 3=dazzling white-silver core
-                        if (shapeType < 1.5) // Shape 0 (4-pt cross star) or Shape 1 (8-pt burst star)
+                        int tone = 0; // 0=discard, 1=HDR arterial crimson rim/tip, 2=HDR rose-silver flare, 3=blazing HDR white-silver core
+                        if (shapeType < 1.5) // Shape 0 (4-pt sculpted cross star) or Shape 1 (8-pt burst star)
                         {
                             float armX = paramA;
                             float armY = input.corner.x;
@@ -1674,68 +1674,85 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             float dy = abs(i.y - cPos.y);
                             float manh = dx + dy;
 
-                            bool onH = (dy < 0.5) && (dx <= armX + 0.1);
-                            bool onV = (dx < 0.5) && (dy <= armY + 0.1);
+                            // Sculpted 3px-root tapered arms (wide diamond base -> crisp 1px needle tips) for strong 1080p readability!
+                            float fx = saturate(dx / max(1.0, armX));
+                            float fy = saturate(dy / max(1.0, armY));
+                            float hHalf = lerp(1.55, 0.42, pow(fx, 0.65));
+                            float vHalf = lerp(1.55, 0.42, pow(fy, 0.65));
+                            bool onH = (dx <= armX + 0.1) && (dy <= hHalf);
+                            bool onV = (dy <= armY + 0.1) && (dx <= vHalf);
                             bool inCore = manh <= coreR + 0.1;
+
                             bool onDiag = false;
+                            float diagFrac = 1.0;
                             if (shapeType > 0.5)
                             {
-                                float diagArm = max(2.0, floor(min(armX, armY) * 0.55 + 0.5));
-                                onDiag = (abs(dx - dy) < 0.55) && (max(dx, dy) <= diagArm + 0.1);
+                                float diagArm = max(3.0, floor(min(armX, armY) * 0.62 + 0.5));
+                                float dMax = max(dx, dy);
+                                diagFrac = dMax / diagArm;
+                                float dTol = lerp(1.15, 0.52, diagFrac);
+                                onDiag = (abs(dx - dy) <= dTol) && (dMax <= diagArm + 0.1);
                             }
 
                             if (inCore)
                             {
-                                tone = (manh <= max(0.5, coreR - 0.5)) ? 3 : 2;
+                                tone = (manh <= max(1.0, coreR - 1.0)) ? 3 : 2;
                             }
                             else if (onH || onV)
                             {
-                                float fracArm = onH ? (dx / max(1.0, armX)) : (dy / max(1.0, armY));
-                                tone = fracArm < 0.58 ? 3 : (fracArm < 0.84 ? 2 : 1);
+                                float fracArm = onH ? fx : fy;
+                                bool innerAxis = onH ? (dy < 0.55) : (dx < 0.55);
+                                if (innerAxis)
+                                    tone = fracArm < 0.68 ? 3 : (fracArm < 0.88 ? 2 : 1);
+                                else
+                                    tone = fracArm < 0.35 ? 2 : 1;
                             }
                             else if (onDiag)
                             {
-                                float diagArm = max(2.0, floor(min(armX, armY) * 0.55 + 0.5));
-                                float df = max(dx, dy) / diagArm;
-                                tone = df < 0.50 ? 2 : 1;
+                                tone = diagFrac < 0.45 ? 3 : (diagFrac < 0.78 ? 2 : 1);
                             }
-                            else if (manh <= coreR + 1.15)
+                            else if (manh <= coreR + 1.65)
                             {
                                 tone = 1;
                             }
                         }
-                        else if (shapeType < 2.5) // Shape 2: Crisp twinkle mini-star / pixel diamond sparkle
+                        else if (shapeType < 2.5) // Shape 2: Bold twinkling HDR mini-star / diamond sparkle (5x5 -> 9x9)
                         {
                             float rad = paramA;
                             float dx = abs(i.x - cPos.x);
                             float dy = abs(i.y - cPos.y);
                             float manh = dx + dy;
 
-                            if (manh < 0.5)
+                            if (manh <= 1.15)
                             {
                                 tone = 3;
                             }
-                            else if ((dy < 0.5 && dx <= rad + 0.1) || (dx < 0.5 && dy <= rad + 0.1))
+                            else if ((dy < 0.55 && dx <= rad + 0.1) || (dx < 0.55 && dy <= rad + 0.1))
                             {
-                                tone = (max(dx, dy) <= max(1.0, rad - 1.0)) ? 3 : (rad >= 2.5 ? 2 : 1);
+                                tone = (max(dx, dy) <= max(1.5, rad - 1.2)) ? 3 : 2;
                             }
-                            else if (rad >= 1.5 && dx <= 1.1 && dy <= 1.1 && manh <= 2.1)
+                            else if (rad >= 2.5 && manh <= 2.25)
+                            {
+                                tone = 2;
+                            }
+                            else if (rad >= 2.0 && dx <= 1.55 && dy <= 1.55 && manh <= 3.1)
                             {
                                 tone = 1;
                             }
                         }
-                        else // Shape 3: Velocity-aligned radial spark needle
+                        else // Shape 3: Bold velocity-aligned HDR radial spark needle (2px hot head -> tapered crimson tail)
                         {
-                            float needleLen = max(1.0, paramA);
+                            float needleLen = max(2.0, paramA);
                             float2 dir = normalize(input.corner + float2(0.0001, 0.0));
                             float2 nDir = float2(-dir.y, dir.x);
                             float2 rel = i - cPos;
                             float along = dot(rel, dir);
                             float perp = abs(dot(rel, nDir));
-                            if (perp <= 0.58 && along >= -needleLen && along <= 0.65)
+                            float tFrac = saturate(-along / needleLen);
+                            float halfW = lerp(1.15, 0.48, tFrac);
+                            if (perp <= halfW && along >= -needleLen && along <= 1.1)
                             {
-                                float tFrac = saturate(-along / needleLen);
-                                tone = tFrac < 0.34 ? 3 : (tFrac < 0.68 ? 2 : 1);
+                                tone = (tFrac < 0.38 && perp <= 0.72) ? 3 : (tFrac < 0.72 ? 2 : 1);
                             }
                         }
 
@@ -1744,7 +1761,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         half3 col = tone == 3 ? coreHot : (tone == 2 ? midFlare : rimCrimson);
                         if (_PaletteApply > 0.5 && _VisualPaletteMode > 0.5)
                             col = ZEVisualColor(col, (half)_VisualPaletteMode, _VisualPaletteInk.rgb);
-                        half alpha = (tone == 3 ? 1.0h : (tone == 2 ? 0.94h : 0.88h)) * (half)saturate(intensity * 1.35 + 0.15);
+                        half alpha = (tone == 3 ? 1.0h : (tone == 2 ? 0.96h : 0.90h)) * (half)saturate(intensity * 1.65 + 0.20);
                         return half4(col, alpha);
                     }
 
