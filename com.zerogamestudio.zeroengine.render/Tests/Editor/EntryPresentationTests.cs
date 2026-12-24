@@ -58,7 +58,10 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         _BodyRevealAt (""Body Reveal At"", Float) = 0.365
         _EntrySettleAt (""Settle At"", Float) = 0.90
         _EntryGridTiming (""Grid Timing"", Vector) = (0.16, 0.68, 0.14, 0.12)
+        _GridStyle (""Grid Style"", Float) = 1
         _GridCondense (""Grid Condense"", Float) = 0
+        _GridSettleFlash (""Grid Settle Flash"", Float) = 0
+        _GridSparkle (""Grid Sparkle"", Float) = 0
         _GridBoss (""Grid Boss"", Float) = 0
         _GatherGpuProjection (""Gpu"", Float) = 0
         _VisualPaletteMode (""Palette Mode"", Float) = 0
@@ -804,6 +807,32 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             var meshL = viewL.ShardRenderer.GetComponent<MeshFilter>().sharedMesh;
             Assert.That(meshL.vertexCount, Is.EqualTo(EntryGridShardView.TotalVertexCount));
             Assert.That(meshL.triangles.Length, Is.EqualTo(EntryGridShardView.TotalIndexCount));
+            Assert.That(EntryPresentationShaderIds.ReadGridCondenseTier(styleMat), Is.EqualTo(EntryPresentationShaderIds.GridCondenseBalanced));
+            Assert.That(EntryPresentationShaderIds.ReadGridSparkle(styleMat), Is.EqualTo(EntryPresentationShaderIds.GridSparkleOff));
+
+            // Verify PureBlood style lifts sortingOrder above owner so foreground blood & sparkle particles render unoccluded,
+            // while legacy RitualPillar stays behind owner.
+            styleMat.SetFloat(EntryPresentationShaderIds.GridStyle, EntryPresentationShaderIds.GridStylePureBlood);
+            viewL.Apply(0.15f);
+            Assert.That(viewL.ShardRenderer.sortingOrder, Is.EqualTo(srLeft.sortingOrder + 1));
+            styleMat.SetFloat(EntryPresentationShaderIds.GridStyle, EntryPresentationShaderIds.GridStyleRitualPillar);
+            viewL.Apply(0.15f);
+            Assert.That(viewL.ShardRenderer.sortingOrder, Is.EqualTo(srLeft.sortingOrder - 1));
+
+            // Verify higher blood-condensation tiers widen gatherR monotonically while still obeying strict neighbor clamping.
+            viewL.Apply(0.15f);
+            float tier1R = viewL.EffectiveRPlus;
+            styleMat.SetFloat(EntryPresentationShaderIds.GridCondense, EntryPresentationShaderIds.GridCondenseBloodSurge);
+            Assert.That(EntryPresentationShaderIds.ReadGridCondenseTier(styleMat), Is.EqualTo(EntryPresentationShaderIds.GridCondenseBloodSurge));
+            viewL.Apply(0.15f);
+            float tier2R = viewL.EffectiveRPlus;
+            styleMat.SetFloat(EntryPresentationShaderIds.GridCondense, EntryPresentationShaderIds.GridCondenseBloodVortexBurst);
+            Assert.That(EntryPresentationShaderIds.ReadGridCondenseTier(styleMat), Is.EqualTo(EntryPresentationShaderIds.GridCondenseBloodVortexBurst));
+            viewL.Apply(0.15f);
+            float tier3R = viewL.EffectiveRPlus;
+            Assert.That(tier2R, Is.GreaterThanOrEqualTo(tier1R));
+            Assert.That(tier3R, Is.GreaterThanOrEqualTo(tier2R));
+            styleMat.SetFloat(EntryPresentationShaderIds.GridCondense, EntryPresentationShaderIds.GridCondenseBalanced);
 
             viewL.Apply(0.15f);
             viewR.Apply(0.15f);

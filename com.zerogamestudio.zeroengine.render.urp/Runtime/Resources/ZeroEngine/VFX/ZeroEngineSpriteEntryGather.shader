@@ -57,8 +57,10 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [HideInInspector][PerRendererData] _EntryGridBounds ("Entry Grid Bounds", Vector) = (0,0,0,0)
         [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.16,0.68,0.14,0.12)
         [Toggle] _GridBoss ("Entry Grid Boss Tier", Float) = 0
-        [Enum(RitualPillar,1,RiftSlash,2,BloodFlame,3,MatrixScan,4)] _GridStyle ("Entry Grid VFX Style", Float) = 1
-        [Toggle] _GridCondense ("Entry Grid Pre-Condense Shards", Float) = 0
+        [Enum(PureBlood,0,RitualPillar,1,RiftSlash,2,BloodFlame,3,MatrixScan,4)] _GridStyle ("Entry Grid VFX Style", Float) = 1
+        [Enum(Off,0,Balanced,1,BloodSurge,2,BloodVortex,3)] _GridCondense ("Entry Grid Blood Condense Tier", Float) = 0
+        [Enum(Off,0,SoftSheen,1,RazorSweep,2,CombatSnapGlint,3)] _GridSettleFlash ("Settle Alert Flash", Float) = 0
+        [Enum(Off,0,OpeningStar,1,BloodBurst,2,DualGlint,3)] _GridSparkle ("Entry Sparkle Particles", Float) = 0
         [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (zBackRel, zFrontRel, AnchorArtX, ArtRadiusR)", Vector) = (0.015,-0.045,16,14)
     }
 
@@ -120,6 +122,8 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float _GridBoss;
                 float _GridStyle;
                 float _GridCondense;
+                float _GridSettleFlash;
+                float _GridSparkle;
                 float4 _GridFx;
             CBUFFER_END
 
@@ -615,6 +619,18 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 }
             }
 
+            float2 EvalBloodSwirlPoint(float2 p0, float2 p1, float u, float swirlAmp, float swirlSign, float minSafeX, float maxSafeX)
+            {
+                float2 delta = p1 - p0;
+                float dist = max(1.0, length(delta));
+                float2 perpDir = float2(-delta.y, delta.x) / dist;
+                float ease = u * u * (0.40 + 0.60 * u);
+                float2 pos = lerp(p0, p1, ease) + perpDir * (sin(3.14159265 * u) * swirlAmp * swirlSign);
+                pos.x = clamp(pos.x, minSafeX, maxSafeX);
+                pos.y = max(1.5, pos.y);
+                return pos;
+            }
+
             Varyings BuildCondenseVertex(Attributes input, Varyings output)
             {
                 float4 S = _EntryGridState;
@@ -622,85 +638,189 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float4 T = _EntryGridTiming;
                 float p = S.y;
                 float zBackRel = _GridFx.x;
+                float zFrontRel = _GridFx.y;
                 float a = _GridFx.z;
                 float R = _GridFx.w;
+                float W = max(12.0, _GatherSpriteRect.x);
                 float H = max(16.0, _GatherSpriteRect.y);
                 float k = max(2.0, _GatherSpriteRect.z);
+                float gatherR = _GatherSpriteRect.w > 1.0 ? _GatherSpriteRect.w : max(16.0, R * 1.6);
                 float N = max(1.0, B.w);
                 float big = step(0.5, _GridBoss);
 
-                if (R < 6.0) return output;
+                if (R < 5.0) return output;
 
                 bool hasClamp = _GatherBodyRect.w > 0.5;
-                float Rminus = hasClamp ? min(R, max(0.0, _GatherBodyRect.x)) : R;
-                float Rplus = hasClamp ? min(R, max(0.0, _GatherBodyRect.y)) : R;
+                float Rminus = hasClamp ? min(gatherR, max(0.0, _GatherBodyRect.x)) : gatherR;
+                float Rplus = hasClamp ? min(gatherR, max(0.0, _GatherBodyRect.y)) : gatherR;
                 float seed = hasClamp ? floor(_GatherBodyRect.z + 0.5) : 0.0;
                 float v = fmod(seed, 2.0) < 1.0 ? 1.0 : -1.0;
 
                 bool isBeat2 = input.piece.z > 0.5;
-                float j, s, lane, launch, arrive, d1, y1, y0, g, goldEligible, m0, maxTravel;
-                g = 0.5;
-                y0 = 8.0;
-                m0 = 1.0;
-                maxTravel = 5.0;
-                float h = 0.0;
+                bool isFrontLayer = input.piece.w > 2.5;
+                float zRel = isFrontLayer ? zFrontRel : zBackRel;
+                int condenseMode = clamp((int)round(_GridCondense), 1, 3);
+                bool pureBloodStyle = _GridStyle < 0.5;
+                float sizeT = saturate((H - 28.0) / 48.0);
 
                 if (!isBeat2)
                 {
-                    float n = clamp(floor(H / 16.0), 1.0, big > 0.5 ? 4.0 : 3.0);
-                    j = input.piece.x;
-                    s = input.piece.y;
-                    lane = 0.0;
-                    if (j >= n) return output;
+                    float idx = input.piece.x;
+                    float tier = input.piece.y; // 2 = Large teardrop (0..51), 1 = Mid drop (52..143), 0 = Fine blood spray (144..199)
 
-                    float q = 0.5 * (s * v + 1.0);
-                    g = (j + 0.15 + 0.70 * q) / n;
-                    float Hp = clamp(floor(0.15 * H + 0.5), 8.0, min(12.0, max(8.0, H - 2.0)));
-                    launch = T.x * (0.04 * j + 0.10 * q);
-                    arrive = T.x * (0.46 + 0.54 * g);
-                    d1 = 1.0;
-                    y1 = floor(lerp(5.0, Hp, g) + 0.5);
-                    y0 = clamp(floor(H * (0.22 + 0.42 * g) + 0.5), y1 + 3.0, H - 3.0);
-                    goldEligible = ((j < 0.5 && q < 0.5) || (abs(j - (n - 1.0)) < 0.5 && q > 0.5)) ? 1.0 : 0.0;
+                    // Continuous body-size scaling across dense blood swarm (200 quads max):
+                    // Tier 1 (Balanced): ~96 normal / ~120 Boss.
+                    // Tier 2 (BloodSurge) & Tier 3 (BloodVortex): small ~150..160, medium/large ~178..188, Boss 200 full dense cloud!
+                    float localIdx = tier > 1.5 ? idx : (tier > 0.5 ? (idx - 52.0) : (idx - 144.0));
+                    float tierCap = tier > 1.5 ? 52.0 : (tier > 0.5 ? 92.0 : 56.0);
+                    float activeMax;
+                    if (condenseMode <= 1)
+                    {
+                        float frac1 = big > 0.5 ? 0.60 : lerp(0.46, 0.56, sizeT);
+                        activeMax = ceil(tierCap * frac1);
+                    }
+                    else
+                    {
+                        float fracCount = big > 0.5 ? 1.0 : lerp(condenseMode >= 3 ? 0.80 : 0.75, 0.94, sizeT);
+                        activeMax = ceil(tierCap * fracCount);
+                    }
+                    if (localIdx >= activeMax) return output;
 
+                    float h0 = frac(sin((idx + 1.0) * 12.9898 + seed * 78.233) * 43758.5453);
+                    float h1 = frac(sin((idx + 1.0) * 39.3468 + seed * 11.135) * 24634.6345);
+                    float h2 = frac(sin((idx + 1.0) * 73.1561 + seed * 52.719) * 19283.4712);
+                    float h3 = frac(sin((idx + 1.0) * 91.7324 + seed * 29.417) * 31415.9265);
+
+                    float side = (fmod(idx, 2.0) < 0.5 ? -1.0 : 1.0) * v;
+                    float Rs = side < 0.0 ? Rminus : Rplus;
+                    if (Rs < 2.0) return output;
+
+                    // Stratified golden-ratio vertical coverage across the full silhouette (above grass tips -> crown).
+                    float yFrac = frac((idx + 0.5) * 0.6180339887 + seed * 0.142857);
+
+                    // Seamless 2-wave blood convergence: Wave A blooms immediately and slams into lower silhouette as grid ignites;
+                    // Wave B synchronizes with ascending mid/upper silhouette bands so blood flows continuously straight into the pixel grid.
+                    bool waveB = fmod(floor(idx * 0.5), 2.0) > 0.5;
+                    float launch = waveB
+                        ? T.x * lerp(0.24, 0.68, h1)
+                        : T.x * lerp(0.00, 0.15, h1);
+                    float bandTarget = lerp(T.x, T.y, yFrac * 0.72);
+                    float arrive = waveB
+                        ? min(T.y - 0.04, lerp(T.x * 1.15, max(T.x * 1.38, bandTarget + 0.06), h2))
+                        : T.x * lerp(0.76, 1.24, h2);
                     if (p < launch || p >= arrive || arrive <= launch + 0.001) return output;
 
-                    float Rs = s < 0.0 ? Rminus : Rplus;
-                    if (Rs - d1 < 5.0) return output;
-
-                    h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0), 7.0);
-                    m0 = (Rs - d1 >= 7.0) ? 2.0 : 1.0;
-                    float D = Rs - m0 - 2.0;
-                    float reach = 0.78 + 0.11 * fmod(h, 3.0);
-                    float d0 = clamp(d1 + floor((D - d1) * reach + 0.5), d1 + 2.0, D);
-
                     float u = saturate((p - launch) / max(0.001, arrive - launch));
-                    float w = 1.0 - u;
-                    float d = d1 + floor((d0 - d1) * w * (1.0 + 0.45 * u) + 0.5);
-                    float y = y1 + floor((y0 - y1) * w * (1.0 - 0.20 * u) + 0.5);
-                    float x = a + s * d;
-                    float m = u >= 0.72 ? 1.0 : m0;
 
-                    float2 lo = float2(s > 0.0 ? x : x - m - 2.0, y - 1.0);
-                    float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 1.0, y + 3.0);
+                    // Target lands across the actual character silhouette width (condensing straight into the emerging grid body!).
+                    float y1 = clamp(floor(H * (0.10 + 0.80 * yFrac) + 0.5), 3.0, H - 2.0);
+                    float targetSpanW = pureBloodStyle ? 0.36 : 0.28;
+                    float coreHalfW = min(max(1.5, W * (condenseMode >= 2 ? targetSpanW : 0.24)), max(1.5, Rs - 1.5));
+                    float x1 = a + side * floor(lerp(0.0, coreHalfW, h1) + 0.5);
+
+                    // Dense 3-zone volume fill (center plunge + tight inner aura + outer whip ring) for rich cohesive blood mass.
+                    bool centerPlunge = condenseMode >= 2 && h0 < 0.26;
+                    bool innerRing = !centerPlunge && h0 < 0.56;
+                    float radFrac;
+                    if (centerPlunge)
+                    {
+                        radFrac = lerp(0.02, 0.28, h0 / 0.26);
+                    }
+                    else if (condenseMode >= 2)
+                    {
+                        float tOuter = saturate((h0 - 0.56) / 0.44);
+                        float tInner = saturate((h0 - 0.26) / 0.30);
+                        radFrac = tier > 1.5
+                            ? (innerRing ? lerp(0.28, 0.62, tInner) : lerp(0.62, 1.00, tOuter))
+                            : (tier > 0.5
+                                ? (innerRing ? lerp(0.24, 0.58, tInner) : lerp(0.58, 0.96, tOuter))
+                                : lerp(0.16, 1.00, h0));
+                    }
+                    else
+                    {
+                        bool t1Inner = h0 < 0.44;
+                        radFrac = tier > 1.5
+                            ? (t1Inner ? lerp(0.38, 0.68, h0 / 0.44) : lerp(0.68, 0.98, (h0 - 0.44) / 0.56))
+                            : (tier > 0.5
+                                ? (t1Inner ? lerp(0.28, 0.62, h0 / 0.44) : lerp(0.62, 0.94, (h0 - 0.44) / 0.56))
+                                : lerp(0.24, 0.95, h0));
+                    }
+
+                    float ovalScale = (yFrac > 0.78 || yFrac < 0.14) ? 0.76 : 1.0;
+                    float safeReach = max(1.5, Rs - 2.0);
+                    float dxMag = min(gatherR * radFrac * ovalScale, safeReach);
+                    float x0 = a + side * (centerPlunge ? dxMag : max(2.0, dxMag));
+
+                    // Dense-wave lane compression boosts vertical pull so 8-enemy waves stay juicy inside their own lanes.
+                    float laneTight = saturate(1.0 - Rs / max(1.0, gatherR));
+                    float haloLift = condenseMode >= 3 ? lerp(0.20, 0.40, h2)
+                                   : (condenseMode == 2 ? lerp(0.16, 0.34, h2) : lerp(0.14, 0.26, h2));
+                    float dyHalo = (yFrac - 0.38) * H * haloLift
+                                 + (centerPlunge ? ((yFrac >= 0.40 ? 1.0 : -0.55) * lerp(0.18, 0.34, h2) * H) : 0.0)
+                                 + laneTight * ((yFrac >= 0.36 ? 1.0 : -0.40) * 0.16 * H)
+                                 + (h3 - 0.5) * 4.5;
+                    float yCap = H + (condenseMode >= 3 ? 11.0 : (condenseMode == 2 ? 8.0 : 4.5));
+                    float y0 = clamp(y1 + dyHalo, 2.5, yCap);
+
+                    float2 p0 = float2(x0, y0);
+                    float2 p1 = float2(x1, y1);
+                    float flightDist = max(1.0, length(p1 - p0));
+
+                    // Tier 3 uses unified coherent vortex chirality + stronger spiral sweep; Tier 1/2 use lively organic arcs.
+                    float swirlMul = condenseMode >= 3 ? 1.55 : (condenseMode == 2 ? 1.15 : 1.0);
+                    float swirlCap = condenseMode >= 3 ? lerp(3.5, 10.5, h0)
+                                   : (condenseMode == 2 ? lerp(2.4, 7.2, h0) : lerp(2.0, 6.0, h0));
+                    float swirlAmp = min(flightDist * (condenseMode >= 3 ? 0.42 : 0.30), swirlCap)
+                                   * (1.0 - 0.55 * laneTight) * (centerPlunge ? 0.45 : 1.0);
+                    float swirlSign = condenseMode >= 3
+                        ? v
+                        : ((h3 < 0.5 ? -1.0 : 1.0) * side);
+                    swirlAmp = min(swirlAmp * swirlMul, flightDist * 0.52);
+
+                    float minSafeX = a - max(0.0, Rminus - 1.5);
+                    float maxSafeX = a + max(0.0, Rplus - 1.5);
+
+                    float2 pos = EvalBloodSwirlPoint(p0, p1, u, swirlAmp, swirlSign, minSafeX, maxSafeX);
+                    float2 posPrev = EvalBloodSwirlPoint(p0, p1, max(0.0, u - 0.03), swirlAmp, swirlSign, minSafeX, maxSafeX);
+                    float2 posNext = EvalBloodSwirlPoint(p0, p1, min(1.0, u + 0.03), swirlAmp, swirlSign, minSafeX, maxSafeX);
+                    float2 vel = posNext - posPrev;
+                    float speed = length(vel);
+                    float2 tailDir = speed > 0.001 ? (-vel / speed) : normalize((p0 - p1) + float2(0.001, 0.0));
+
+                    float2 head = floor(pos + 0.5);
+                    float tailBoost = condenseMode >= 3 ? 1.62 : (condenseMode == 2 ? 1.38 : 1.0);
+                    float tailMax = (tier > 1.5 ? 5.6 : (tier > 0.5 ? 3.8 : 2.4)) * tailBoost;
+                    float tailMin = (tier > 1.5 ? 1.5 : (tier > 0.5 ? 1.0 : 0.6)) * lerp(1.0, tailBoost, 0.55);
+                    float tailLen = lerp(tailMin, tailMax, smoothstep(0.10, 0.72, u))
+                                  * (1.0 - 0.40 * smoothstep(0.88, 1.0, u));
+                    tailLen = min(tailLen, max(1.5, flightDist * (condenseMode >= 2 ? 0.64 : 0.55)));
+
+                    // Pure arterial blood crimson (subtle bright scarlet impact sheen only).
+                    float hotImpact = (tier > 1.5 && h2 > 0.58) ? 1.0 : 0.0;
+
+                    float2 tailEnd = head + tailDir * tailLen;
+                    float pad = tier > 1.5 ? (condenseMode >= 2 ? 3.5 : 3.0) : (tier > 0.5 ? (condenseMode >= 2 ? 3.0 : 2.5) : 1.5);
+                    float2 lo = floor(min(head, tailEnd) - pad);
+                    float2 hi = ceil(max(head, tailEnd) + pad);
                     float2 artPos = lerp(lo, hi, input.corner);
 
                     float4 clipPos;
-                    if (!ProjectEntryArtPos(artPos, k, zBackRel, clipPos))
+                    if (!ProjectEntryArtPos(artPos, k, zRel, clipPos))
                         return output;
 
                     output.positionCS = clipPos;
                     output.bodyPos = artPos;
-                    output.corner = input.corner;
-                    output.tech = float4(x, y, s, -2.0);
-                    output.gather = float3(m, u, goldEligible);
+                    output.corner = tailDir;
+                    output.tech = float4(head.x, head.y, tailLen, -3.0);
+                    output.gather = float3(tier, u, hotImpact);
+                    output.color = half4(0, 0, 0, isFrontLayer ? 1.0h : 0.0h);
                     return output;
                 }
                 else
                 {
                     float b = input.piece.x;
-                    lane = input.piece.y;
-                    j = b;
+                    float lane = input.piece.y; // 0..3 (4 dense grid-feeding blood droplets per band)
+                    float j = b;
 
                     float row = ceil(b * N * 0.125 - 0.5);
                     if (row < 0.0 || row >= N || floor(8.0 * (row + 0.5) / N) != b)
@@ -708,90 +828,108 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
 
                     float bandStep = (T.y - T.x) / 7.0;
                     float Tb = T.x + b * bandStep;
-                    s = v * (fmod(b, 2.0) < 1.0 ? 1.0 : -1.0);
+                    float s = v * (fmod(b + lane, 2.0) < 1.0 ? 1.0 : -1.0);
 
                     float Rs = s < 0.0 ? Rminus : Rplus;
                     float P = max(2.0, floor(0.24 * max(5.0, R - 1.0) + 0.5));
-                    bool bossSubBand = big > 0.5 && (abs(b - 2.0) < 0.5 || abs(b - 5.0) < 0.5) && (Rs >= P + 9.0);
                     bool isTopBand = b >= 6.5;
 
-                    if (isTopBand && lane > 0.5) return output;
-                    if (lane > 1.5 && !bossSubBand) return output;
-                    if (lane > 0.5 && lane < 1.5 && bossSubBand) return output;
+                    // Keep crown band (band 7) clean (2 light droplets max so face/helmet stay crisp).
+                    if (isTopBand && lane > 1.5) return output;
+                    // Tier 1 keeps 3 lanes (0..2); Tier 2/3 activate all 4 lanes per band for dense grid-feeding blood streams!
+                    if (condenseMode <= 1 && lane > 2.5) return output;
 
-                    h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0) + 2.0 * lane, 7.0);
+                    float h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0) + 2.0 * lane, 7.0);
                     float rowBaseY = clamp(k * row, 1.0, H - 3.0);
                     float rowTopY = clamp(k * (row + 1.0) - 1.0, 1.0, H - 3.0);
 
+                    float d1, y1, y0, launch, maxTravel, tier, goldEligible;
                     if (isTopBand)
                     {
-                        d1 = min(P, R - 5.0);
+                        d1 = min(P, max(1.0, R - 4.0));
                         y1 = rowBaseY;
-                        y0 = y1;
-                        launch = max(T.x * 0.85, Tb - bandStep);
-                        m0 = 1.0;
-                        maxTravel = 3.0;
+                        y0 = y1 + 1.5;
+                        launch = max(T.x * 0.85, Tb - bandStep * 1.15);
+                        maxTravel = 6.0;
+                        tier = 0.0;
                         goldEligible = 0.0;
                     }
                     else if (lane < 0.5)
                     {
-                        d1 = min(P, R - 5.0);
+                        d1 = min(P, max(1.0, R - 4.0));
                         y1 = rowTopY;
-                        y0 = min(H - 3.0, y1 + 1.0);
-                        launch = max(T.x * 0.85, Tb - bandStep);
-                        m0 = (Rs - d1 >= 7.0) ? 2.0 : 1.0;
-                        maxTravel = 5.0 + fmod(h, 3.0);
-                        goldEligible = (abs(b - 2.0) < 0.5 || abs(b - 5.0) < 0.5) ? 1.0 : 0.0;
+                        y0 = min(H - 1.5, y1 + 2.5 + fmod(h, 3.0));
+                        launch = max(T.x * 0.78, Tb - bandStep * 1.55);
+                        maxTravel = 11.0 + fmod(h, 5.0);
+                        tier = condenseMode >= 2 ? 2.0 : 1.0;
+                        goldEligible = 1.0;
                     }
                     else if (lane < 1.5)
                     {
-                        d1 = min(P, R - 5.0);
+                        d1 = min(P, max(1.0, R - 4.0));
                         y1 = rowBaseY;
-                        y0 = y1;
-                        launch = max(T.x * 0.85, Tb - 0.5 * bandStep);
-                        m0 = 1.0;
-                        maxTravel = 3.0;
+                        y0 = min(H - 1.5, y1 + 2.0);
+                        launch = max(T.x * 0.80, Tb - bandStep * 1.25);
+                        maxTravel = 9.0 + fmod(h, 4.0);
+                        tier = 1.0;
+                        goldEligible = 0.0;
+                    }
+                    else if (lane < 2.5)
+                    {
+                        d1 = min(P + 2.0, max(1.0, R - 3.0));
+                        y1 = lerp(rowBaseY, rowTopY, 0.5);
+                        y0 = min(H - 1.5, y1 + 3.0);
+                        launch = max(T.x * 0.82, Tb - bandStep * 1.05);
+                        maxTravel = 13.0 + fmod(h, 4.0);
+                        tier = 1.0;
                         goldEligible = 0.0;
                     }
                     else
                     {
-                        d1 = P + 4.0;
-                        y1 = rowBaseY;
-                        y0 = y1;
-                        launch = max(T.x * 0.85, Tb - 0.5 * bandStep);
-                        m0 = 1.0;
-                        maxTravel = 3.0;
-                        goldEligible = 1.0;
+                        d1 = min(P + 1.0, max(1.0, R - 3.0));
+                        y1 = rowTopY;
+                        y0 = min(H - 1.5, y1 + 1.5);
+                        launch = max(T.x * 0.84, Tb - bandStep * 0.90);
+                        maxTravel = 7.0 + fmod(h, 4.0);
+                        tier = 0.0;
+                        goldEligible = 0.0;
                     }
 
-                    if (Rs - d1 < 5.0) return output;
+                    if (Rs - d1 < 3.0) return output;
 
                     float col = clamp(floor((a + s * d1) / k), 0.0, max(0.0, B.z - 1.0));
-                    arrive = min(T.y, ZEGridAt(float2(col, row), B, T));
+                    float arrive = min(T.y, ZEGridAt(float2(col, row), B, T));
                     if (p < launch || p >= arrive || arrive <= launch + 0.005) return output;
 
-                    float D = Rs - m0 - 2.0;
+                    float D = min(gatherR, Rs) - 2.0;
                     float d0 = min(D, d1 + maxTravel);
                     if (d0 < d1 + 1.0) return output;
 
                     bool pillarOff;
                     float pTop = RitualPillarTopY(p, T, N, k, H, pillarOff);
-                    if (pillarOff) return output;
+                    if (!pureBloodStyle && pillarOff) return output;
+                    float frontierTop = pureBloodStyle ? max(pTop, EntryScanLineY(p, T, H - 2.0)) : pTop;
 
                     float u = saturate((p - launch) / max(0.001, arrive - launch));
                     float w = 1.0 - u;
-                    float d = d1 + floor((d0 - d1) * w * (1.0 + 0.45 * u) + 0.5);
-                    float y = y1 + floor((y0 - y1) * w * (1.0 - 0.20 * u) + 0.5);
-                    float m = u >= 0.72 ? 1.0 : m0;
-                    // Account for full brushstroke upward pixel span (e=1 for m=1, e=2 for m=2) so zero Beat-2 pixels exceed pTop+1.
-                    float topExtent = m > 1.5 ? 2.0 : 1.0;
-                    float maxAnchorY = min(H - 3.0, pTop + 1.0 - topExtent);
+                    float d = d1 + (d0 - d1) * w * (1.0 + 0.45 * u);
+                    float y = y1 + (y0 - y1) * w * (1.0 - 0.18 * u);
+                    float topExtent = tier > 1.5 ? 2.0 : (tier > 0.5 ? 1.5 : 1.0);
+                    float maxAnchorY = min(H - 2.0, frontierTop + 2.0 - topExtent);
                     if (maxAnchorY < 1.0) return output;
                     y = clamp(min(y, maxAnchorY), 1.0, maxAnchorY);
                     float x = a + s * d;
 
-                    float2 lo = float2(s > 0.0 ? x : x - m - 2.0, y - 1.0);
-                    float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 1.0, y + 3.0);
+                    float2 head = floor(float2(x, y) + 0.5);
+                    float2 tailDir = normalize(float2(s * (d0 - d1), max(0.0, y0 - y1) * 0.65) + float2(s * 0.001, 0.0));
+                    float b2Boost = condenseMode >= 2 ? 1.60 : 1.0;
+                    float tailLen = (tier > 1.5 ? 3.4 : (tier > 0.5 ? 2.6 : 1.5)) * b2Boost * smoothstep(0.08, 0.65, u) * (1.0 - 0.50 * smoothstep(0.84, 1.0, u));
+                    tailLen = min(tailLen, (d0 - d1) * 0.68);
+
+                    float2 tailEnd = head + tailDir * tailLen;
+                    float pad = tier > 1.5 ? 3.0 : (tier > 0.5 ? 2.5 : 1.5);
+                    float2 lo = floor(min(head, tailEnd) - pad);
+                    float2 hi = ceil(max(head, tailEnd) + pad);
                     float2 artPos = lerp(lo, hi, input.corner);
 
                     float4 clipPos;
@@ -800,11 +938,369 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
 
                     output.positionCS = clipPos;
                     output.bodyPos = artPos;
-                    output.corner = input.corner;
-                    output.tech = float4(x, y, s, -2.0);
-                    output.gather = float3(m, u, goldEligible);
+                    output.corner = tailDir;
+                    output.tech = float4(head.x, head.y, tailLen, -3.0);
+                    output.gather = float3(tier, u, goldEligible);
+                    output.color = half4(0, 0, 0, 0.0h);
                     return output;
                 }
+            }
+
+            Varyings BuildSparkleVertex(Attributes input, Varyings output)
+            {
+                int mode = clamp((int)round(_GridSparkle), 0, 3);
+                if (mode <= 0) return output;
+
+                float4 S = _EntryGridState;
+                float4 T = _EntryGridTiming;
+                float p = S.y;
+                float zFrontRel = _GridFx.y;
+                float a = _GridFx.z;
+                float R = _GridFx.w;
+                float W = max(12.0, _GatherSpriteRect.x);
+                float H = max(16.0, _GatherSpriteRect.y);
+                float k = max(2.0, _GatherSpriteRect.z);
+                float gatherR = _GatherSpriteRect.w > 1.0 ? _GatherSpriteRect.w : max(18.0, R * 1.6);
+                float big = step(0.5, _GridBoss);
+                if (R < 5.0) return output;
+
+                bool hasClamp = _GatherBodyRect.w > 0.5;
+                float Rminus = hasClamp ? min(gatherR, max(0.0, _GatherBodyRect.x)) : gatherR;
+                float Rplus = hasClamp ? min(gatherR, max(0.0, _GatherBodyRect.y)) : gatherR;
+                float seed = hasClamp ? floor(_GatherBodyRect.z + 0.5) : 0.0;
+                float v = fmod(seed, 2.0) < 1.0 ? 1.0 : -1.0;
+
+                float idx = input.piece.x; // 0..23
+                float sizeT = saturate((H - 28.0) / 48.0);
+                float bodyScale = max(sizeT, big * 0.65);
+
+                float h0 = frac(sin((idx + 17.0) * 19.317 + seed * 41.137) * 43758.5453);
+                float h1 = frac(sin((idx + 17.0) * 53.719 + seed * 17.893) * 24634.6345);
+                float h2 = frac(sin((idx + 17.0) * 89.123 + seed * 63.271) * 19283.4712);
+                float h3 = frac(sin((idx + 17.0) * 113.41 + seed * 29.731) * 31415.9265);
+
+                float minSafeX = a - max(0.0, Rminus - 1.5);
+                float maxSafeX = a + max(0.0, Rplus - 1.5);
+                float safeHalf = min(Rminus, Rplus);
+
+                float shapeType = 2.0; // 0=4-pt main cross star, 1=8-pt burst star, 2=twinkle mini-star, 3=radial needle
+                float2 centerArt = float2(a, floor(0.50 * H + 0.5));
+                float paramA = 0.0;
+                float2 cornerPack = float2(0.0, 0.0);
+                float lifeU = 0.0;
+                float intensity = 0.0;
+                float crimsonMix = 0.0;
+                float2 lo = 0.0;
+                float2 hi = 0.0;
+
+                if (mode == 1) // S1: Iconic Opening Cross-Star Flash + crisp satellite twinkles (p = 0.00 -> 0.25)
+                {
+                    float maxSat = big > 0.5 ? 8.0 : floor(lerp(5.0, 7.5, sizeT) + 0.5);
+                    if (idx > maxSat) return output;
+
+                    if (idx < 0.5)
+                    {
+                        float tEnd = min(T.x, 0.23);
+                        if (p < 0.0 || p >= tEnd) return output;
+                        lifeU = saturate(p / max(0.01, tEnd));
+                        float rise = smoothstep(0.0, 0.22, lifeU);
+                        float fallX = 1.0 - smoothstep(0.32, 0.90, lifeU);
+                        float fallY = 1.0 - smoothstep(0.38, 1.00, lifeU);
+                        float envX = rise * fallX;
+                        float envY = rise * fallY;
+                        intensity = max(envX, envY);
+                        if (intensity < 0.05) return output;
+
+                        float armXMax = min(max(6.0, safeHalf - 1.5), lerp(12.0, 22.0, bodyScale));
+                        float armYMax = lerp(14.0, 26.0, bodyScale);
+                        float armX = floor(armXMax * pow(max(0.001, envX), 0.62) + 0.5);
+                        float armY = floor(armYMax * pow(max(0.001, envY), 0.72) + 0.5);
+                        float coreR = max(1.0, floor(lerp(2.2, 3.6, bodyScale) * intensity + 0.5));
+                        if (armX < 1.0 && armY < 1.0) return output;
+
+                        shapeType = 0.0;
+                        centerArt = float2(a, floor(0.50 * H + 0.5));
+                        paramA = armX;
+                        cornerPack = float2(armY, coreR);
+                        float padX = armX + 2.0;
+                        float padY = armY + 2.0;
+                        lo = floor(centerArt - float2(padX, padY));
+                        hi = ceil(centerArt + float2(padX, padY));
+                    }
+                    else
+                    {
+                        float tStart = lerp(0.01, 0.08, h0);
+                        float tEnd = min(T.x + 0.01, tStart + lerp(0.12, 0.17, h1));
+                        if (p < tStart || p >= tEnd) return output;
+                        lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
+                        float env = sin(3.14159265 * lifeU);
+                        intensity = pow(max(0.0, env), 0.65);
+                        if (intensity < 0.08) return output;
+
+                        float side = (fmod(idx, 2.0) < 0.5 ? 1.0 : -1.0) * v;
+                        float Rs = side < 0.0 ? Rminus : Rplus;
+                        if (Rs < 3.0) return output;
+
+                        float rStart = min(Rs - 2.0, gatherR * lerp(0.28, 0.80, h2));
+                        float rNow = lerp(rStart, rStart * 0.42, lifeU * lifeU);
+                        float cx = clamp(floor(a + side * rNow + 0.5), minSafeX, maxSafeX);
+                        float cy = clamp(floor(H * lerp(0.16, 0.86, h3) + (0.5 - lifeU) * 1.5 + 0.5), 3.0, H + 4.0);
+                        float maxRad = (big > 0.5 || sizeT > 0.5) ? (h1 > 0.45 ? 3.0 : 2.0) : (h1 > 0.65 ? 3.0 : 2.0);
+                        float rad = floor(maxRad * intensity + 0.45);
+                        if (rad < 0.5) return output;
+
+                        shapeType = 2.0;
+                        centerArt = float2(cx, cy);
+                        paramA = rad;
+                        cornerPack = float2(rad, 1.0);
+                        crimsonMix = h2 > 0.55 ? 0.25 : 0.0;
+                        float pad = rad + 2.0;
+                        lo = floor(centerArt - pad);
+                        hi = ceil(centerArt + pad);
+                    }
+                }
+                else if (mode == 2) // S2: Blood-Born Glitter & Radial Spark Burst (pure scattered sparkle particles, p = 0.00 -> 0.34)
+                {
+                    bool isNeedle = idx >= 12.0;
+                    float localIdx = isNeedle ? (idx - 12.0) : idx;
+                    float maxPerHalf = big > 0.5 ? 12.0 : floor(lerp(8.0, 11.0, sizeT) + 0.5);
+                    if (localIdx >= maxPerHalf) return output;
+
+                    float side = (fmod(localIdx, 2.0) < 0.5 ? -1.0 : 1.0) * v;
+                    float Rs = side < 0.0 ? Rminus : Rplus;
+                    if (Rs < 3.0) return output;
+
+                    if (!isNeedle)
+                    {
+                        bool wave2 = localIdx >= (maxPerHalf * 0.55);
+                        float tStart = wave2 ? lerp(0.09, 0.16, h0) : lerp(0.00, 0.06, h0);
+                        float tEnd = tStart + lerp(0.13, 0.18, h1);
+                        if (p < tStart || p >= tEnd) return output;
+                        lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
+                        float env = sin(3.14159265 * lifeU);
+                        intensity = pow(max(0.0, env), 0.58);
+                        if (intensity < 0.08) return output;
+
+                        float yFrac = frac((localIdx + 0.5) * 0.6180339887 + seed * 0.17);
+                        float r0 = min(Rs - 2.0, gatherR * lerp(0.18, 0.90, h2));
+                        float rNow = lerp(r0, r0 * (wave2 ? 0.34 : 0.52), lifeU * lifeU);
+                        float cx = clamp(floor(a + side * rNow + 0.5), minSafeX, maxSafeX);
+                        float cy = clamp(floor(H * (0.10 + 0.82 * yFrac) + (h3 - 0.5) * 4.0 + 0.5), 3.0, H + 6.0);
+                        float maxRad = h1 > 0.40 ? (bodyScale > 0.45 ? 4.0 : 3.0) : 2.0;
+                        float rad = floor(maxRad * intensity + 0.45);
+                        if (rad < 0.5) return output;
+
+                        shapeType = 2.0;
+                        centerArt = float2(cx, cy);
+                        paramA = rad;
+                        cornerPack = float2(rad, maxRad >= 3.5 ? 1.5 : 1.0);
+                        crimsonMix = h2 > 0.50 ? 0.20 : 0.0;
+                        float pad = rad + 2.0;
+                        lo = floor(centerArt - pad);
+                        hi = ceil(centerArt + pad);
+                    }
+                    else
+                    {
+                        float tStart = lerp(0.00, 0.07, h0);
+                        float tEnd = tStart + lerp(0.14, 0.20, h1);
+                        if (p < tStart || p >= tEnd) return output;
+                        lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
+                        float easeOut = 1.0 - (1.0 - lifeU) * (1.0 - lifeU);
+                        intensity = smoothstep(0.0, 0.18, lifeU) * (1.0 - smoothstep(0.45, 1.0, lifeU));
+                        if (intensity < 0.06) return output;
+
+                        float angle = lerp(-0.95, 1.15, h2);
+                        float2 dir = normalize(float2(side * cos(angle), sin(angle) * 0.92 + 0.12));
+                        float2 origin = float2(a + side * min(Rs * 0.28, gatherR * lerp(0.08, 0.24, h3)), H * lerp(0.24, 0.76, h1));
+                        float travel = min(max(4.0, Rs - 3.0), gatherR * lerp(0.42, 0.88, h0));
+                        float2 headPos = origin + dir * (travel * easeOut);
+                        headPos.x = clamp(headPos.x, minSafeX, maxSafeX);
+                        headPos.y = clamp(headPos.y, 2.5, H + 8.0);
+                        headPos = floor(headPos + 0.5);
+
+                        float needleLen = lerp(3.5, 7.5, bodyScale * 0.55 + h2 * 0.45) * (0.45 + 0.55 * sin(3.14159265 * lifeU));
+                        needleLen = min(needleLen, max(2.0, travel * 0.55));
+                        float2 tailEnd = headPos - dir * needleLen;
+
+                        shapeType = 3.0;
+                        centerArt = headPos;
+                        paramA = needleLen;
+                        cornerPack = dir;
+                        crimsonMix = h3 > 0.50 ? 0.30 : 0.0;
+                        lo = floor(min(headPos, tailEnd) - 2.0);
+                        hi = ceil(max(headPos, tailEnd) + 2.0);
+                    }
+                }
+                else // S3 (mode == 3): Dual-Beat Sparkle Particles (Opening Glint 0.00..0.21 + Foreground Settle Burst 0.74..0.93, ZERO entity flash!)
+                {
+                    if (idx < 9.0)
+                    {
+                        // Beat A: Opening blood-spawn glint (p = 0.00 -> 0.21)
+                        float maxOpenSat = big > 0.5 ? 8.0 : floor(lerp(5.0, 7.0, sizeT) + 0.5);
+                        if (idx > maxOpenSat) return output;
+
+                        if (idx < 0.5)
+                        {
+                            float tEnd = 0.20;
+                            if (p < 0.0 || p >= tEnd) return output;
+                            lifeU = saturate(p / tEnd);
+                            float env = smoothstep(0.0, 0.22, lifeU) * (1.0 - smoothstep(0.35, 1.0, lifeU));
+                            intensity = env;
+                            if (intensity < 0.06) return output;
+
+                            float armX = floor(min(max(5.0, safeHalf - 1.5), lerp(9.0, 16.0, bodyScale)) * pow(env, 0.65) + 0.5);
+                            float armY = floor(lerp(10.0, 19.0, bodyScale) * pow(env, 0.75) + 0.5);
+                            float coreR = max(1.0, floor(lerp(1.8, 2.8, bodyScale) * env + 0.5));
+                            if (armX < 1.0 && armY < 1.0) return output;
+
+                            shapeType = 0.0;
+                            centerArt = float2(a, floor(0.48 * H + 0.5));
+                            paramA = armX;
+                            cornerPack = float2(armY, coreR);
+                            lo = floor(centerArt - float2(armX + 2.0, armY + 2.0));
+                            hi = ceil(centerArt + float2(armX + 2.0, armY + 2.0));
+                        }
+                        else
+                        {
+                            float tStart = lerp(0.01, 0.06, h0);
+                            float tEnd = tStart + lerp(0.11, 0.15, h1);
+                            if (p < tStart || p >= tEnd) return output;
+                            lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
+                            intensity = pow(max(0.0, sin(3.14159265 * lifeU)), 0.65);
+                            if (intensity < 0.08) return output;
+
+                            float side = (fmod(idx, 2.0) < 0.5 ? 1.0 : -1.0) * v;
+                            float Rs = side < 0.0 ? Rminus : Rplus;
+                            if (Rs < 3.0) return output;
+                            float rNow = lerp(min(Rs - 2.0, gatherR * lerp(0.28, 0.78, h2)), gatherR * 0.20, lifeU * lifeU);
+                            float cx = clamp(floor(a + side * rNow + 0.5), minSafeX, maxSafeX);
+                            float cy = clamp(floor(H * lerp(0.16, 0.84, h3) + 0.5), 3.0, H + 3.0);
+                            float rad = floor(lerp(1.8, 2.8, h1) * intensity + 0.45);
+                            if (rad < 0.5) return output;
+
+                            shapeType = 2.0;
+                            centerArt = float2(cx, cy);
+                            paramA = rad;
+                            cornerPack = float2(rad, 1.0);
+                            lo = floor(centerArt - (rad + 2.0));
+                            hi = ceil(centerArt + (rad + 2.0));
+                        }
+                    }
+                    else
+                    {
+                        // Beat B: Crisp foreground Ready/Settle Sparkle Burst (p = 0.74 -> 0.93, unoccluded in front of body!)
+                        float settleStart = T.y + 0.06; // 0.74
+                        float settleEnd = min(0.935, T.y + T.z + T.w);
+                        if (p < settleStart || p >= settleEnd) return output;
+
+                        float bIdx = idx - 9.0; // 0..14
+                        if (bIdx < 0.5)
+                        {
+                            // Main 8-Point Burst Glint right at upper chest / shoulder line
+                            lifeU = saturate((p - settleStart) / max(0.02, settleEnd - settleStart - 0.02));
+                            float env = smoothstep(0.0, 0.24, lifeU) * (1.0 - smoothstep(0.38, 1.0, lifeU));
+                            intensity = env;
+                            if (intensity < 0.06) return output;
+
+                            float armX = floor(min(max(6.0, safeHalf - 1.5), lerp(11.0, 19.0, bodyScale)) * pow(env, 0.62) + 0.5);
+                            float armY = floor(lerp(12.0, 21.0, bodyScale) * pow(env, 0.70) + 0.5);
+                            float coreR = max(1.0, floor(lerp(2.2, 3.4, bodyScale) * env + 0.5));
+                            if (armX < 1.0 && armY < 1.0) return output;
+
+                            shapeType = 1.0;
+                            centerArt = float2(a, floor(0.62 * H + 0.5));
+                            paramA = armX;
+                            cornerPack = float2(armY, coreR);
+                            lo = floor(centerArt - float2(armX + 2.0, armY + 2.0));
+                            hi = ceil(centerArt + float2(armX + 2.0, armY + 2.0));
+                        }
+                        else if (bIdx < 8.0)
+                        {
+                            // 5..7 Foreground Twinkle Stars popping around silhouette shoulders/crown
+                            float sLocal = bIdx - 1.0;
+                            float maxPop = big > 0.5 ? 7.0 : floor(lerp(5.0, 6.5, sizeT) + 0.5);
+                            if (sLocal >= maxPop) return output;
+
+                            float tStart = settleStart + lerp(0.00, 0.04, h0);
+                            float tEnd = min(settleEnd, tStart + lerp(0.11, 0.15, h1));
+                            if (p < tStart || p >= tEnd) return output;
+                            lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
+                            intensity = pow(max(0.0, sin(3.14159265 * lifeU)), 0.60);
+                            if (intensity < 0.08) return output;
+
+                            float side = (fmod(sLocal, 2.0) < 0.5 ? 1.0 : -1.0) * v;
+                            float Rs = side < 0.0 ? Rminus : Rplus;
+                            if (Rs < 3.0) return output;
+                            float rStart = min(Rs - 2.0, W * lerp(0.24, 0.52, h2));
+                            float rEnd = min(Rs - 1.5, rStart + lerp(4.0, 9.0, bodyScale * 0.5 + h3 * 0.5));
+                            float easeOut = 1.0 - (1.0 - lifeU) * (1.0 - lifeU);
+                            float cx = clamp(floor(a + side * lerp(rStart, rEnd, easeOut) + 0.5), minSafeX, maxSafeX);
+                            float cy = clamp(floor(H * lerp(0.30, 0.94, h1) + easeOut * lerp(1.0, 4.5, h0) + 0.5), 3.0, H + 6.0);
+                            float rad = floor(lerp(2.0, 3.2, bodyScale * 0.4 + h2 * 0.6) * intensity + 0.45);
+                            if (rad < 0.5) return output;
+
+                            shapeType = 2.0;
+                            centerArt = float2(cx, cy);
+                            paramA = rad;
+                            cornerPack = float2(rad, 1.0);
+                            crimsonMix = h2 > 0.50 ? 0.25 : 0.0;
+                            lo = floor(centerArt - (rad + 2.0));
+                            hi = ceil(centerArt + (rad + 2.0));
+                        }
+                        else
+                        {
+                            // 5..7 Short Radial Spark Needles snapping outward from chest/torso at ready pop
+                            float nLocal = bIdx - 8.0;
+                            float maxN = big > 0.5 ? 7.0 : floor(lerp(5.0, 6.5, sizeT) + 0.5);
+                            if (nLocal >= maxN) return output;
+
+                            float tStart = settleStart + lerp(0.00, 0.03, h0);
+                            float tEnd = min(settleEnd, tStart + lerp(0.11, 0.14, h1));
+                            if (p < tStart || p >= tEnd) return output;
+                            lifeU = saturate((p - tStart) / max(0.01, tEnd - tStart));
+                            float easeOut = 1.0 - (1.0 - lifeU) * (1.0 - lifeU);
+                            intensity = smoothstep(0.0, 0.18, lifeU) * (1.0 - smoothstep(0.45, 1.0, lifeU));
+                            if (intensity < 0.06) return output;
+
+                            float side = (fmod(nLocal, 2.0) < 0.5 ? -1.0 : 1.0) * v;
+                            float Rs = side < 0.0 ? Rminus : Rplus;
+                            if (Rs < 3.0) return output;
+
+                            float angle = lerp(-0.75, 1.15, h2);
+                            float2 dir = normalize(float2(side * cos(angle), sin(angle) + 0.18));
+                            float2 origin = float2(a + side * min(Rs * 0.22, W * 0.18), H * lerp(0.42, 0.78, h3));
+                            float travel = min(max(4.0, Rs - 2.5), lerp(8.0, 16.0, bodyScale * 0.6 + h0 * 0.4));
+                            float2 headPos = origin + dir * (travel * easeOut);
+                            headPos.x = clamp(headPos.x, minSafeX, maxSafeX);
+                            headPos.y = clamp(headPos.y, 3.0, H + 8.0);
+                            headPos = floor(headPos + 0.5);
+
+                            float needleLen = lerp(3.0, 6.0, bodyScale * 0.5 + h1 * 0.5) * (0.40 + 0.60 * sin(3.14159265 * lifeU));
+                            float2 tailEnd = headPos - dir * needleLen;
+
+                            shapeType = 3.0;
+                            centerArt = headPos;
+                            paramA = needleLen;
+                            cornerPack = dir;
+                            crimsonMix = h2 > 0.55 ? 0.30 : 0.0;
+                            lo = floor(min(headPos, tailEnd) - 2.0);
+                            hi = ceil(max(headPos, tailEnd) + 2.0);
+                        }
+                    }
+                }
+
+                float2 artPos = lerp(lo, hi, input.corner);
+                float4 clipPos;
+                if (!ProjectEntryArtPos(artPos, k, zFrontRel, clipPos))
+                    return output;
+
+                output.positionCS = clipPos;
+                output.bodyPos = artPos;
+                output.corner = cornerPack;
+                output.tech = float4(centerArt.x, centerArt.y, paramA, -4.0);
+                output.gather = float3(shapeType, lifeU, intensity);
+                output.color = half4((half)crimsonMix, 0.0h, 0.0h, 1.0h);
+                return output;
             }
 
             Varyings GatherVertex(Attributes input)
@@ -827,17 +1323,28 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     float H = max(16.0, _GatherSpriteRect.y);
                     float k = max(2.0, _GatherSpriteRect.z);
                     float endAt = T.y + T.z + T.w;
-                    int style = clamp((int)round(_GridStyle), 1, 4);
+                    int style = clamp((int)round(_GridStyle), 0, 4);
 
                     output.positionCS = float4(0, 0, 0, 1);
                     if (p >= endAt || R < 4.0) return output;
 
+                    if (F > 3.5)
+                    {
+                        if (_GridSparkle < 0.5)
+                            return output;
+                        return BuildSparkleVertex(input, output);
+                    }
+
                     if (F > 1.5)
                     {
-                        if (_GridCondense < 0.5 || style != 1 || p >= T.y)
+                        if (_GridCondense < 0.5 || (style != 0 && style != 1) || p >= T.y)
                             return output;
                         return BuildCondenseVertex(input, output);
                     }
+
+                    // Style 0 (PureBlood): skip pillar/sigil overlay quads completely (blood particles -> pixel grid only).
+                    if (style == 0)
+                        return output;
 
                     // Tight dynamic per-layer art-pixel bounding box to minimize fragment overdraw.
                     float xMin = a - R - 1.0;
@@ -1143,55 +1650,192 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             discard;
                     }
 
-                    // Handcrafted 48-PPU bent brushstroke pixel condense shards (zero texture reads, local dark-crimson underside ink).
-                    if (input.tech.w < -1.5)
+                    // Foreground pure-GPU 48-PPU pixel sparkle / flash particles (0 texture reads, zero yellow cast, body-size scaled).
+                    if (input.tech.w < -3.5)
+                    {
+                        float2 i = floor(input.bodyPos);
+                        float2 cPos = input.tech.xy;
+                        float paramA = input.tech.z;
+                        float shapeType = input.gather.x;
+                        float intensity = input.gather.z;
+                        half crimsonMix = input.color.r;
+
+                        half3 coreHot = lerp(half3(1.68h, 1.72h, 1.82h), half3(1.66h, 1.28h, 1.32h), crimsonMix);
+                        half3 midFlare = half3(1.52h, 0.62h, 0.68h);
+                        half3 rimCrimson = half3(1.42h, 0.09h, 0.14h);
+
+                        int tone = 0; // 0=discard, 1=crimson rim/tip, 2=mid flare, 3=dazzling white-silver core
+                        if (shapeType < 1.5) // Shape 0 (4-pt cross star) or Shape 1 (8-pt burst star)
+                        {
+                            float armX = paramA;
+                            float armY = input.corner.x;
+                            float coreR = input.corner.y;
+                            float dx = abs(i.x - cPos.x);
+                            float dy = abs(i.y - cPos.y);
+                            float manh = dx + dy;
+
+                            bool onH = (dy < 0.5) && (dx <= armX + 0.1);
+                            bool onV = (dx < 0.5) && (dy <= armY + 0.1);
+                            bool inCore = manh <= coreR + 0.1;
+                            bool onDiag = false;
+                            if (shapeType > 0.5)
+                            {
+                                float diagArm = max(2.0, floor(min(armX, armY) * 0.55 + 0.5));
+                                onDiag = (abs(dx - dy) < 0.55) && (max(dx, dy) <= diagArm + 0.1);
+                            }
+
+                            if (inCore)
+                            {
+                                tone = (manh <= max(0.5, coreR - 0.5)) ? 3 : 2;
+                            }
+                            else if (onH || onV)
+                            {
+                                float fracArm = onH ? (dx / max(1.0, armX)) : (dy / max(1.0, armY));
+                                tone = fracArm < 0.58 ? 3 : (fracArm < 0.84 ? 2 : 1);
+                            }
+                            else if (onDiag)
+                            {
+                                float diagArm = max(2.0, floor(min(armX, armY) * 0.55 + 0.5));
+                                float df = max(dx, dy) / diagArm;
+                                tone = df < 0.50 ? 2 : 1;
+                            }
+                            else if (manh <= coreR + 1.15)
+                            {
+                                tone = 1;
+                            }
+                        }
+                        else if (shapeType < 2.5) // Shape 2: Crisp twinkle mini-star / pixel diamond sparkle
+                        {
+                            float rad = paramA;
+                            float dx = abs(i.x - cPos.x);
+                            float dy = abs(i.y - cPos.y);
+                            float manh = dx + dy;
+
+                            if (manh < 0.5)
+                            {
+                                tone = 3;
+                            }
+                            else if ((dy < 0.5 && dx <= rad + 0.1) || (dx < 0.5 && dy <= rad + 0.1))
+                            {
+                                tone = (max(dx, dy) <= max(1.0, rad - 1.0)) ? 3 : (rad >= 2.5 ? 2 : 1);
+                            }
+                            else if (rad >= 1.5 && dx <= 1.1 && dy <= 1.1 && manh <= 2.1)
+                            {
+                                tone = 1;
+                            }
+                        }
+                        else // Shape 3: Velocity-aligned radial spark needle
+                        {
+                            float needleLen = max(1.0, paramA);
+                            float2 dir = normalize(input.corner + float2(0.0001, 0.0));
+                            float2 nDir = float2(-dir.y, dir.x);
+                            float2 rel = i - cPos;
+                            float along = dot(rel, dir);
+                            float perp = abs(dot(rel, nDir));
+                            if (perp <= 0.58 && along >= -needleLen && along <= 0.65)
+                            {
+                                float tFrac = saturate(-along / needleLen);
+                                tone = tFrac < 0.34 ? 3 : (tFrac < 0.68 ? 2 : 1);
+                            }
+                        }
+
+                        if (tone <= 0) discard;
+
+                        half3 col = tone == 3 ? coreHot : (tone == 2 ? midFlare : rimCrimson);
+                        if (_PaletteApply > 0.5 && _VisualPaletteMode > 0.5)
+                            col = ZEVisualColor(col, (half)_VisualPaletteMode, _VisualPaletteInk.rgb);
+                        half alpha = (tone == 3 ? 1.0h : (tone == 2 ? 0.94h : 0.88h)) * (half)saturate(intensity * 1.35 + 0.15);
+                        return half4(col, alpha);
+                    }
+
+                    // Velocity-aligned 48-PPU pixel-art blood condensation droplets (0 texture reads, vivid arterial crimson + local underside contrast).
+                    if (input.tech.w < -2.5)
                     {
                         float2 i = floor(input.bodyPos);
                         float pCond = _EntryGridState.y;
                         float4 TCond = _EntryGridTiming;
                         float kCond = max(2.0, _GatherSpriteRect.z);
 
-                        if (pCond >= TCond.x)
+                        // Back-layer droplets discard cleanly behind already-solidified grid cells once Beat 2 starts.
+                        if (input.color.a < 0.5h && pCond >= TCond.x)
                         {
                             float2 cell = floor((i + 0.5) / kCond);
                             if (pCond >= ZEGridAt(cell, _EntryGridBounds, TCond))
                                 discard;
                         }
 
-                        float headX = input.tech.x;
-                        float headY = input.tech.y;
-                        float side = input.tech.z;
-                        float m = input.gather.x;
+                        float2 head = input.tech.xy;
+                        float tailLen = input.tech.z;
+                        float2 tDir = normalize(input.corner + float2(0.0001, 0.0));
+                        float2 nDir = float2(-tDir.y, tDir.x);
+                        float tier = input.gather.x;
                         float u = input.gather.y;
                         float goldEligible = input.gather.z;
 
-                        float d = round((i.x - headX) * side);
-                        float e = round(i.y - headY);
-                        bool row0 = abs(e) < 0.5 && d >= -0.5 && d <= m + 0.5;
-                        bool row1 = abs(e - 1.0) < 0.5 && d >= -0.5 && d <= m + 1.5;
-                        bool tip  = m > 1.5 && abs(e - 2.0) < 0.5 && abs(d - (m + 1.0)) < 0.5;
-                        bool core = row0 || row1 || tip;
-                        bool ink  = (abs(e + 1.0) < 0.5 && d >= -0.5 && d <= m + 0.5)
-                                 || (abs(e - 1.0) < 0.5 && abs(d - (m + 2.0)) < 0.5);
+                        float2 rel = i - head;
+                        float along = dot(rel, tDir);
+                        float perp = abs(dot(rel, nDir));
+                        float rDist = length(rel);
+
+                        bool birthPop = u < 0.08;
+                        bool impactEnd = u > 0.92;
+                        bool core = false;
+                        bool ink = false;
+                        bool isHeadPix = false;
+                        bool boldTier = _GridCondense >= 1.5;
+
+                        if (tier > 1.5) // Large plump blood teardrop (3x3 Balanced / 4x4 Bold + tapered crimson blood streak)
+                        {
+                            float headRad = birthPop ? (boldTier ? 1.05 : 0.85) : (impactEnd ? (boldTier ? 1.20 : 1.05) : (boldTier ? 1.78 : 1.48));
+                            bool headCore = rDist <= headRad;
+                            float halfW = lerp(boldTier ? 1.28 : 1.08, boldTier ? 0.52 : 0.46, saturate(along / max(1.0, tailLen)));
+                            bool tailCore = tailLen > 0.4 && along >= 0.0 && along <= tailLen && perp <= halfW;
+                            core = headCore || tailCore;
+                            isHeadPix = rDist <= (boldTier ? 1.18 : 1.02);
+                            ink = !core && !birthPop && !impactEnd && abs(rel.y + (boldTier ? 2.0 : 1.5)) <= 0.65 && abs(rel.x) <= (boldTier ? 1.35 : 1.05);
+                        }
+                        else if (tier > 0.5) // Mid arterial blood droplet (5-px / chunky 3x3 drop + trailing crimson streak)
+                        {
+                            float headRad = birthPop ? (boldTier ? 0.78 : 0.65) : (impactEnd ? 0.82 : (boldTier ? 1.32 : 1.12));
+                            bool headCore = rDist <= headRad;
+                            float halfW = lerp(boldTier ? 0.88 : 0.72, boldTier ? 0.46 : 0.42, saturate(along / max(1.0, tailLen)));
+                            bool tailCore = tailLen > 0.35 && along >= 0.0 && along <= tailLen && perp <= halfW;
+                            core = headCore || tailCore;
+                            isHeadPix = rDist <= (boldTier ? 0.80 : 0.65);
+                            ink = !core && !birthPop && !impactEnd && abs(rel.y + 1.2) <= 0.6 && abs(rel.x) <= (boldTier ? 0.85 : 0.6);
+                        }
+                        else // Fine crimson blood spray streak (crisp 2-4px moving blood fleck, zero black outline)
+                        {
+                            bool headCore = rDist <= (boldTier ? 0.78 : 0.65);
+                            bool tailCore = tailLen > 0.35 && along >= 0.0 && along <= tailLen && perp <= (boldTier ? 0.55 : 0.48);
+                            core = headCore || tailCore;
+                            isHeadPix = headCore;
+                        }
+
                         if (!core && !ink) discard;
 
-                        bool head = abs(d) < 0.5 && (abs(e) < 0.5 || abs(e - 1.0) < 0.5);
-                        half3 tailCol = lerp(_PrimaryColor.rgb, _EdgeColor.rgb, 0.55h);
-                        half3 bodyCol = lerp(_EdgeColor.rgb, _AccentColor.rgb, 0.35h);
-                        half3 hotCol  = _FlashColor.rgb * half3(1.15h, 1.28h, 1.0h);
+                        half3 tailCol = lerp(_PrimaryColor.rgb, _EdgeColor.rgb, 0.78h);
+                        half3 bodyCol = lerp(_EdgeColor.rgb, _AccentColor.rgb, 0.72h);
+                        half3 brightBlood = _AccentColor.rgb * half3(1.38h, 1.45h, 1.0h) + half3(0.10h, 0.025h, 0.0h);
+                        half3 crimsonFlare = lerp(brightBlood, _FlashColor.rgb * half3(1.20h, 0.58h, 0.40h), 0.42h);
 
-                        half3 cCond = d >= m - 0.5 ? tailCol : bodyCol;
-                        if (head)
-                            cCond = lerp(_AccentColor.rgb, hotCol, 0.18h);
-                        if (head && goldEligible > 0.5 && u >= 0.68)
-                            cCond = hotCol;
+                        float tailFrac = saturate(along / max(1.0, tailLen));
+                        half3 cCond = lerp(bodyCol, tailCol, (half)smoothstep(0.32, 0.95, tailFrac));
+                        if (isHeadPix)
+                            cCond = lerp(brightBlood, crimsonFlare, (half)(0.12 + 0.35 * smoothstep(0.76, 0.98, u)));
+                        if (isHeadPix && goldEligible > 0.5 && u >= 0.84)
+                            cCond = crimsonFlare;
                         if (ink)
-                            cCond = lerp(_ShadowColor.rgb, _PrimaryColor.rgb, 0.50h);
+                            cCond = lerp(_ShadowColor.rgb, _PrimaryColor.rgb, 0.75h);
 
                         half modeCond = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
                         cCond = ZEVisualColor(cCond, modeCond, _VisualPaletteInk.rgb);
                         cCond.b = clamp(cCond.b, 0.0h, 0.01171875h);
-                        return half4(cCond, ink ? 0.68h : 1.0h);
+
+                        half fadeBirth = (half)smoothstep(0.0, 0.07, u);
+                        half fadeEnd = (half)(1.0 - 0.30 * smoothstep(0.93, 1.0, u));
+                        half alpha = (ink ? 0.80h : (tailFrac > 0.68 ? 0.90h : 1.0h)) * fadeBirth * fadeEnd;
+                        return half4(cCond, alpha);
                     }
 
                     // 2-quad pure-GPU 48-PPU procedural pixel-art VFX overlay (zero texture samples, 8-neighbor 1px obsidian ink).

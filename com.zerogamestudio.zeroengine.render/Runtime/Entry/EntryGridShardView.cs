@@ -8,19 +8,22 @@ namespace ZeroEngine.Render.Entry
 {
     /// <summary>
     /// Zero-CPU-cut, zero-texture-sample procedural GPU entry VFX view paired with EntryGridBodyDriver.
-    /// Draws either the 2-quad (8 vertices) Ritual/Rift/Flame/Matrix overlay, or when _GridCondense is enabled,
-    /// a unified 34-quad (136 vertices, 204 indices, 1 draw call) static shared Mesh combining 32 handcrafted
-    /// 48-PPU inward-converging pixel shards (8 Beat-1 opening + 24 Beat-2 grid-synchronized) with the 2-quad
-    /// Back/Front RitualPillar overlay, plus lightweight per-camera screen-space neighbor clamping to prevent
-    /// cross-actor bleed in dense waves.
+    /// Draws either the 2-quad (8 vertices) Ritual/Rift/Flame/Matrix overlay, or when _GridCondense or _GridSparkle is enabled,
+    /// a unified 258-quad (1032 vertices, 1548 indices, 1 draw call) static shared Mesh combining up to 200 velocity-aligned
+    /// 48-PPU inward-swirling blood condensation droplets (Back + Front layered, scaled continuously by body size), 32 Beat-2
+    /// grid-synchronized arterial feed droplets, 24 pure-GPU body-scaled pixel flash/sparkle particles, and the optional 2-quad
+    /// Back/Front overlay (skipped in PureBlood style = 0), plus per-camera screen-space neighbor clamping.
     /// </summary>
     public sealed class EntryGridShardView : IDisposable
     {
         public const string ViewName = "ZeroEngine entry grid shards";
         public const int OverlayQuadCount = 2;
         public const int OverlayVertexCount = OverlayQuadCount * 4;
-        public const int CondenseQuadCount = 32;
-        public const int TotalQuadCount = OverlayQuadCount + CondenseQuadCount;
+        public const int Beat1BloodQuadCount = 200;
+        public const int Beat2BandQuadCount = 32;
+        public const int SparkleQuadCount = 24;
+        public const int CondenseQuadCount = Beat1BloodQuadCount + Beat2BandQuadCount;
+        public const int TotalQuadCount = OverlayQuadCount + CondenseQuadCount + SparkleQuadCount;
         public const int TotalVertexCount = TotalQuadCount * 4;
         public const int TotalIndexCount = TotalQuadCount * 6;
         private const float ArtPixelsPerUnit = 48f;
@@ -140,7 +143,7 @@ namespace ZeroEngine.Render.Entry
                     if (!TryProjectView(camera, nearClip, v, out var proj))
                     {
                         // Visible view partially behind nearClip: reset to camera-local safe fallback so it never inherits a prior camera's clamp.
-                        v.WriteCameraClamp(v.currentR, v.currentR, 0f, 1f, false);
+                        v.WriteCameraClamp(v.currentGatherR, v.currentGatherR, 0f, 1f, false);
                         continue;
                     }
                     scratchProjections.Add(proj);
@@ -187,16 +190,16 @@ namespace ZeroEngine.Render.Entry
                     float rRightArt = axisOverlapped
                         ? 0f
                         : float.IsPositiveInfinity(maxRightDist)
-                            ? v.currentR
+                            ? v.currentGatherR
                             : Mathf.Max(0f, Mathf.Floor(maxRightDist / pI.MaxPxPerArtX - 0.5f));
                     float rLeftArt = axisOverlapped
                         ? 0f
                         : float.IsPositiveInfinity(maxLeftDist)
-                            ? v.currentR
+                            ? v.currentGatherR
                             : Mathf.Max(0f, Mathf.Floor(maxLeftDist / pI.MaxPxPerArtX - 0.5f));
 
-                    float effPlus = Mathf.Clamp(pI.PlusIsScreenRight ? rRightArt : rLeftArt, 0f, v.currentR);
-                    float effMinus = Mathf.Clamp(pI.PlusIsScreenRight ? rLeftArt : rRightArt, 0f, v.currentR);
+                    float effPlus = Mathf.Clamp(pI.PlusIsScreenRight ? rRightArt : rLeftArt, 0f, v.currentGatherR);
+                    float effMinus = Mathf.Clamp(pI.PlusIsScreenRight ? rLeftArt : rRightArt, 0f, v.currentGatherR);
 
                     bool clipActive = axisOverlapped
                         || !float.IsPositiveInfinity(maxLeftDist)
@@ -325,6 +328,15 @@ namespace ZeroEngine.Render.Entry
             return mesh;
         }
 
+        private static bool IsFrontBloodDroplet(int idx)
+        {
+            if (idx < 52) return (idx % 3) == 0;       // 18 front + 34 back large blood teardrops
+            if (idx < 144) return ((idx - 52) % 3) == 0; // 31 front + 61 back mid blood droplets
+            return ((idx - 144) % 2) == 0;             // 28 front + 28 back fine blood spray
+        }
+
+        private static float BloodDropletTier(int idx) => idx < 52 ? 2f : (idx < 144 ? 1f : 0f);
+
         private static Mesh BuildSharedCondenseMesh()
         {
             var positions = new Vector3[TotalVertexCount];
@@ -333,28 +345,40 @@ namespace ZeroEngine.Render.Entry
             var indices = new int[TotalIndexCount];
 
             int v = 0, t = 0;
-            // Deterministic transparent index order: Condense shards (w = 2) -> RitualPillar Back (w = 0) -> Front (w = 1).
-            // 1) Beat 1 opening gather (8 quads: j in 0..3, side in {-1, +1})
-            for (int j = 0; j < 4; j++)
+            // Deterministic transparent index order:
+            // Back Beat-1 blood droplets (w = 2) -> Back Beat-2 band droplets (w = 2) -> Optional Overlay Back (w = 0)
+            // -> Optional Overlay Front (w = 1) -> Front Beat-1 blood droplets (w = 3).
+            for (int idx = 0; idx < Beat1BloodQuadCount; idx++)
             {
-                EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(j, -1f, 0f, 2f));
-                EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(j, 1f, 0f, 2f));
+                if (!IsFrontBloodDroplet(idx))
+                    EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(idx, BloodDropletTier(idx), 0f, 2f));
             }
 
-            // 2) Beat 2 8-band grid-synchronized gather (24 quads: band in 0..7, lane in 0..2)
+            // Beat 2: 8-band grid-synchronized arterial feed droplets (32 quads: band in 0..7, lane in 0..3)
             for (int band = 0; band < 8; band++)
             {
-                for (int lane = 0; lane < 3; lane++)
+                for (int lane = 0; lane < 4; lane++)
                     EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(band, lane, 1f, 2f));
             }
 
-            // 3) RitualPillar Back & Front overlays
+            // Optional RitualPillar/Sigil Back & Front overlays (culled in vertex shader when _GridStyle == 0 PureBlood)
             EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(0f, 0f, 1f, 0f));
             EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(0f, 0f, 1f, 1f));
 
+            // Front-layered Beat-1 blood droplets wrapping across the converging silhouette
+            for (int idx = 0; idx < Beat1BloodQuadCount; idx++)
+            {
+                if (IsFrontBloodDroplet(idx))
+                    EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(idx, BloodDropletTier(idx), 0f, 3f));
+            }
+
+            // Foreground pure-GPU body-scaled pixel flash/sparkle particles (w = 4, drawn last over blood & body)
+            for (int idx = 0; idx < SparkleQuadCount; idx++)
+                EmitQuad(positions, pieces, corners, indices, ref v, ref t, new Vector4(idx, 0f, 0f, 4f));
+
             var mesh = new Mesh
             {
-                name = "ZeroEngine Entry Grid Condense + Overlay (34-Quad)",
+                name = "ZeroEngine Entry Grid Blood Condense + Sparkles (258-Quad)",
                 hideFlags = HideFlags.HideAndDontSave
             };
             mesh.SetVertices(positions);
@@ -382,6 +406,7 @@ namespace ZeroEngine.Render.Entry
         private float currentTrueH;
         private float currentA;
         private float currentR;
+        private float currentGatherR;
         private float currentSigma = 1f;
         private float currentCenterZ;
         private Vector2 currentOriginWorld;
@@ -398,7 +423,8 @@ namespace ZeroEngine.Render.Entry
             if (!owner || driver == null || !styleMaterial || !EntryPresentationShaderIds.SupportsFragments(styleMaterial))
                 return null;
             if (!driver.HasLockedGeometry) return null;
-            bool includeCondense = EntryPresentationShaderIds.UsesGridCondense(styleMaterial);
+            bool includeCondense = EntryPresentationShaderIds.UsesGridCondense(styleMaterial)
+                || EntryPresentationShaderIds.ReadGridSparkle(styleMaterial) > EntryPresentationShaderIds.GridSparkleOff;
             var mesh = GetSharedMesh(includeCondense);
             if (!mesh) return null;
             return new EntryGridShardView(owner, driver, styleMaterial, mesh);
@@ -437,7 +463,10 @@ namespace ZeroEngine.Render.Entry
             }
 
             var mat = renderer.sharedMaterial;
-            bool includeCondense = EntryPresentationShaderIds.UsesGridCondense(mat);
+            int condenseTier = EntryPresentationShaderIds.ReadGridCondenseTier(mat);
+            int sparkleMode = EntryPresentationShaderIds.ReadGridSparkle(mat);
+            bool includeCondense = condenseTier > EntryPresentationShaderIds.GridCondenseOff
+                || sparkleMode > EntryPresentationShaderIds.GridSparkleOff;
             var mesh = GetSharedMesh(includeCondense);
             if (!mesh)
             {
@@ -478,6 +507,24 @@ namespace ZeroEngine.Render.Entry
             float R = Mathf.Min(
                 Mathf.Min(a - L, U - a),
                 Mathf.Min(Mathf.Max(7f, Mathf.Floor(0.30f * H)), maxR));
+            float maxGatherR = condenseTier >= EntryPresentationShaderIds.GridCondenseBloodVortexBurst
+                ? (isBoss ? 68f : 52f)
+                : condenseTier == EntryPresentationShaderIds.GridCondenseBloodSurge
+                    ? (isBoss ? 62f : 46f)
+                    : (isBoss ? 50f : 36f);
+            float gatherScale = condenseTier >= EntryPresentationShaderIds.GridCondenseBloodVortexBurst
+                ? 0.98f
+                : condenseTier == EntryPresentationShaderIds.GridCondenseBloodSurge
+                    ? 0.86f
+                    : 0.62f;
+            float gatherMin = condenseTier >= EntryPresentationShaderIds.GridCondenseBloodVortexBurst
+                ? Mathf.Max(26f, R + 10f)
+                : condenseTier == EntryPresentationShaderIds.GridCondenseBloodSurge
+                    ? Mathf.Max(24f, R + 8f)
+                    : Mathf.Max(18f, R + 4f);
+            float gatherR = includeCondense
+                ? Mathf.Clamp(Mathf.Floor(Mathf.Max(gatherScale * W, gatherScale * H) + 0.5f), gatherMin, maxGatherR)
+                : R;
 
             if (!seedLocked)
             {
@@ -495,11 +542,12 @@ namespace ZeroEngine.Render.Entry
             currentTrueH = Mathf.Max(0f, ArtPixelsPerUnit * bodyBounds.size.y);
             currentA = a;
             currentR = R;
+            currentGatherR = gatherR;
             currentSigma = sigma;
             currentCenterZ = bodyBounds.center.z;
             currentOriginWorld = driver.OriginWorld;
-            lastAppliedRMinus = R;
-            lastAppliedRPlus = R;
+            lastAppliedRMinus = gatherR;
+            lastAppliedRPlus = gatherR;
             lastScreenClip = new Vector4(0f, 1f, 0f, 0f);
 
             RegisterEntryView();
@@ -514,12 +562,13 @@ namespace ZeroEngine.Render.Entry
                 Quaternion.identity);
             viewTransform.localScale = new Vector3(sigma * cell, cell, 1f);
 
-            // Tighten per-instance bounds in local cell units to exact overlay + condense envelope.
+            // Tighten per-instance bounds in local cell units to exact overlay + blood condense envelope.
             float invK = 1f / k;
-            float minX = (a - R - 2f) * invK;
-            float maxX = (a + R + 2f) * invK;
+            float boundR = includeCondense ? gatherR : R;
+            float minX = (a - boundR - 10f) * invK;
+            float maxX = (a + boundR + 10f) * invK;
             float minY = -2f * invK;
-            float maxY = (H + 3f) * invK;
+            float maxY = (H + (includeCondense ? 20f : 3f)) * invK;
             float depthSpan = (bodyBounds.extents.z + 0.15f) * 2f;
             renderer.localBounds = new Bounds(
                 new Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, 0f),
@@ -537,7 +586,7 @@ namespace ZeroEngine.Render.Entry
             properties.SetVector(EntryPresentationShaderIds.EntryGridBounds, driver.CurrentBounds);
             properties.SetVector(EntryPresentationShaderIds.EntryGridTiming, driver.CurrentTiming);
             properties.SetVector(EntryPresentationShaderIds.GridFx, new Vector4(zBackRel, zFrontRel, a, R));
-            properties.SetVector(EntryPresentationShaderIds.SpriteRect, new Vector4(W, H, k, 0f));
+            properties.SetVector(EntryPresentationShaderIds.SpriteRect, new Vector4(W, H, k, gatherR));
             properties.SetVector(EntryPresentationShaderIds.BodyRect, new Vector4(lastAppliedRMinus, lastAppliedRPlus, frozenSeed, 1f));
             properties.SetVector(EntryPresentationShaderIds.UvBasis, lastScreenClip);
             EntryPresentationShaderIds.ApplyPaletteWithBlueCap(properties, palette);
@@ -587,7 +636,9 @@ namespace ZeroEngine.Render.Entry
         {
             renderer.gameObject.layer = owner.gameObject.layer;
             renderer.sortingLayerID = owner.sortingLayerID;
-            renderer.sortingOrder = owner.sortingOrder - 1;
+            bool pureBloodForeground = renderer.sharedMaterial
+                && EntryPresentationShaderIds.ReadGridStyle(renderer.sharedMaterial) == EntryPresentationShaderIds.GridStylePureBlood;
+            renderer.sortingOrder = pureBloodForeground ? owner.sortingOrder + 1 : owner.sortingOrder - 1;
             renderer.renderingLayerMask = owner.renderingLayerMask;
             renderer.lightProbeUsage = LightProbeUsage.Off;
             renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;

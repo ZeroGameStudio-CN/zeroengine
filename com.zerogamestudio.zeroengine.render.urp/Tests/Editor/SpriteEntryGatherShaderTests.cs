@@ -45,8 +45,12 @@ namespace ZeroEngine.Render.Tests
                 Assert.That(mat.HasProperty("_GridBoss"), Is.True);
                 Assert.That(mat.HasProperty("_GridStyle"), Is.True);
                 Assert.That(mat.HasProperty("_GridCondense"), Is.True);
+                Assert.That(mat.HasProperty("_GridSettleFlash"), Is.True);
+                Assert.That(mat.HasProperty("_GridSparkle"), Is.True);
                 Assert.That(mat.HasProperty("_GridFx"), Is.True);
                 Assert.That(EntryPresentationShaderIds.UsesGridCondense(mat), Is.False);
+                Assert.That(EntryPresentationShaderIds.ReadGridSettleFlash(mat), Is.EqualTo(EntryPresentationShaderIds.GridSettleFlashOff));
+                Assert.That(EntryPresentationShaderIds.ReadGridSparkle(mat), Is.EqualTo(EntryPresentationShaderIds.GridSparkleOff));
                 Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.False);
                 Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultLegacyFlowTiming));
 

@@ -13,10 +13,26 @@ namespace ZeroEngine.Render.Entry
         public const int ModeOverlaySlashRift = 1;
         public const int ModeOpaqueShellSlashRift = 2;
 
+        public const int GridStylePureBlood = 0;
         public const int GridStyleRitualPillar = 1;
         public const int GridStyleRiftSlash = 2;
         public const int GridStyleBloodFlame = 3;
         public const int GridStyleMatrixScan = 4;
+
+        public const int GridCondenseOff = 0;
+        public const int GridCondenseBalanced = 1;
+        public const int GridCondenseBloodSurge = 2;
+        public const int GridCondenseBloodVortexBurst = 3;
+
+        public const int GridSettleFlashOff = 0;
+        public const int GridSettleFlashSoftSheen = 1;
+        public const int GridSettleFlashRazorSweep = 2;
+        public const int GridSettleFlashCombatSnapGlint = 3;
+
+        public const int GridSparkleOff = 0;
+        public const int GridSparkleOpeningStar = 1;
+        public const int GridSparkleBloodBurst = 2;
+        public const int GridSparkleDualGlint = 3;
 
         public const float EntryBlueCap = 0.01171875f; // Exact 3/256 in both float and fp16
         public const float DefaultDurationSeconds = 0.65f;
@@ -45,6 +61,8 @@ namespace ZeroEngine.Render.Entry
         public static readonly int GridBoss = Shader.PropertyToID("_GridBoss");
         public static readonly int GridStyle = Shader.PropertyToID("_GridStyle");
         public static readonly int GridCondense = Shader.PropertyToID("_GridCondense");
+        public static readonly int GridSettleFlash = Shader.PropertyToID("_GridSettleFlash");
+        public static readonly int GridSparkle = Shader.PropertyToID("_GridSparkle");
         public static readonly int ChunkMode = Shader.PropertyToID("_GatherChunks");
         public static readonly int Progress = Shader.PropertyToID("_GatherProgress");
         public static readonly int TechStyle = Shader.PropertyToID("_ReconstructStyle");
@@ -103,8 +121,40 @@ namespace ZeroEngine.Render.Entry
         public static bool UsesGpuEntryGrid(Material styleMaterial, Renderer renderer) =>
             UsesFlowCraft(styleMaterial) && SupportsGpuEntryGrid(renderer);
 
+        public static int ReadGridCondenseTier(Material styleMaterial)
+        {
+            if (!styleMaterial || !styleMaterial.HasProperty(GridCondense)) return GridCondenseOff;
+            float raw = styleMaterial.GetFloat(GridCondense);
+            if (!float.IsFinite(raw) || raw <= 0.5f) return GridCondenseOff;
+            return Mathf.Clamp(Mathf.RoundToInt(raw), GridCondenseBalanced, GridCondenseBloodVortexBurst);
+        }
+
         public static bool UsesGridCondense(Material styleMaterial) =>
-            styleMaterial && styleMaterial.HasProperty(GridCondense) && styleMaterial.GetFloat(GridCondense) > 0.5f;
+            ReadGridCondenseTier(styleMaterial) > GridCondenseOff;
+
+        public static int ReadGridStyle(Material styleMaterial)
+        {
+            if (!styleMaterial || !styleMaterial.HasProperty(GridStyle)) return GridStyleRitualPillar;
+            float raw = styleMaterial.GetFloat(GridStyle);
+            if (!float.IsFinite(raw)) return GridStyleRitualPillar;
+            return Mathf.Clamp(Mathf.RoundToInt(raw), GridStylePureBlood, GridStyleMatrixScan);
+        }
+
+        public static int ReadGridSettleFlash(Material styleMaterial)
+        {
+            if (!styleMaterial || !styleMaterial.HasProperty(GridSettleFlash)) return GridSettleFlashOff;
+            float raw = styleMaterial.GetFloat(GridSettleFlash);
+            if (!float.IsFinite(raw) || raw <= 0.5f) return GridSettleFlashOff;
+            return Mathf.Clamp(Mathf.RoundToInt(raw), GridSettleFlashSoftSheen, GridSettleFlashCombatSnapGlint);
+        }
+
+        public static int ReadGridSparkle(Material styleMaterial)
+        {
+            if (!styleMaterial || !styleMaterial.HasProperty(GridSparkle)) return GridSparkleOff;
+            float raw = styleMaterial.GetFloat(GridSparkle);
+            if (!float.IsFinite(raw) || raw <= 0.5f) return GridSparkleOff;
+            return Mathf.Clamp(Mathf.RoundToInt(raw), GridSparkleOpeningStar, GridSparkleDualGlint);
+        }
 
         public static Vector4 ReadGpuGridTiming(Material styleMaterial)
         {

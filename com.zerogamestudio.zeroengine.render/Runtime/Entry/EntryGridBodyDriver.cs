@@ -15,7 +15,6 @@ namespace ZeroEngine.Render.Entry
     {
         private const float ReferencePixelsPerUnit = 72f;
         private const float ArtPixelsPerUnit = 48f;
-        private const float BorderScreenPixels = 1.2f;
 
         private static readonly List<EntryGridBodyDriver> activeDrivers = new(16);
         private static bool hooksRegistered;
@@ -229,8 +228,8 @@ namespace ZeroEngine.Render.Entry
                 new Vector3(frozenWidth, frozenHeight, frozenExtentsZ * 2f));
 
             float invCell = 1f / Mathf.Max(0.0001f, cellWorldSize);
-            float borderInCells = BorderScreenPixels / Mathf.Max(1f, screenPixelsPerUnit * cellWorldSize);
-            currentState = new Vector4(1f, progress, sigma * invCell, borderInCells);
+            int settleFlashMode = EntryPresentationShaderIds.ReadGridSettleFlash(styleMaterial);
+            currentState = new Vector4(1f, progress, sigma * invCell, settleFlashMode);
             currentBounds = new Vector4(currentOriginWorld.x, currentOriginWorld.y, gridCols, gridRows);
             EntryPresentationShaderIds.ReadGpuGridColors(styleMaterial, palette, out currentPrimaryColor, out currentHotColor);
         }
