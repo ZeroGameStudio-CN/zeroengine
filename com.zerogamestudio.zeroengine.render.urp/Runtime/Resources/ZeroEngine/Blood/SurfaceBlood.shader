@@ -117,56 +117,13 @@ Shader "Hidden/ZeroEngine/Blood/Surface"
 
                 uint shade=(pattern>>8)%3u;
                 half light=dot(body.rgb,half3(.2126,.7152,.0722));
-                int artStyle=(int)round(_StainArtParams.w);
 
-                // Baseline (artStyle == 0): 100% pixel-exact parity with original ZeroEngine SurfaceBlood.shader.
-                if (artStyle <= 0)
-                {
-                    half pigment=shade==0u?.32:shade==1u?.64:1.0;
-                    half alpha=mask.a*_StainOpacity*density*sourceAlpha;
-                    clip(alpha-.005);
-                    return half4(_BloodColor.rgb*pigment*(.82+.18*light),alpha);
-                }
-
-                // Upgraded art styles preserve the progressive multi-kill accumulation curve
-                // while enriching arterial depth and adding a progressive wet sheen that dries before fading.
-                half minY=_StainSpriteBounds.x, maxY=_StainSpriteBounds.y;
-                half minX=_StainSpriteBounds.z, maxX=_StainSpriteBounds.w;
-                half bodyY=saturate((v.sourcePosition.y-minY)/max(.01,maxY-minY));
-                half midX=.5*(minX+maxX);
-                half halfW=max(.01,.5*(maxX-minX));
-                half bodyX=clamp((v.sourcePosition.x-midX)/halfW,-1.0,1.0);
-
-                // Subtle directional hit-side bias (mean = 1.0, never reduces coverage) + profile-weighted hem pooling.
-                half sideLean=lerp(0.93,1.07,saturate(0.5+bodyX*_StainArtParams.z*0.5));
-                half heavyHem=1.0+heavy*(1.0-bodyY)*(0.06+saturate(_StainArtParams.y)*0.08);
-                density=saturate(density*sideLean*heavyHem);
-
-                bool isInk=(_ZeroBloodPalette > 0.5);
-                half headSheenGuard=1.0-saturate(_StainArtParams.x)*smoothstep(0.76,0.96,bodyY)*0.28;
-                half wetness=smoothstep(.52,.98,_StainOpacity)*smoothstep(.18,.72,_StainLoad)*headSheenGuard;
-
-                half3 stainCol;
-                if (isInk)
-                {
-                    half pigment=shade==0u?.42:shade==1u?.76:1.12;
-                    stainCol=_BloodColor.rgb*pigment*(.84+.20*light);
-                    if (shade==2u && wetness>.05 && ((pattern>>11)&3u)==0u)
-                        stainCol=lerp(stainCol,half3(.46,.58,.74),.34*wetness);
-                }
-                else
-                {
-                    half3 tier=shade==0u?half3(.36,.10,.18):shade==1u?half3(.76,.36,.42):half3(1.04,.86,.88);
-                    half dryShift=1.0-smoothstep(.35,.95,_StainOpacity);
-                    tier*=lerp(1.0,0.84,dryShift);
-                    stainCol=_BloodColor.rgb*tier*(.84+.18*light);
-                    if (shade==2u && wetness>.05 && light>.34 && ((pattern>>11)%5u)==0u)
-                        stainCol=lerp(stainCol,half3(1.0,.32,.34),.36*wetness);
-                }
-
+                // Unified pure Baseline body-stain rendering across all art directions:
+                // preserves soft, full-body translucent glazing, sprite legibility, and mirror/pose stability.
+                half pigment=shade==0u?.32:shade==1u?.64:1.0;
                 half alpha=mask.a*_StainOpacity*density*sourceAlpha;
                 clip(alpha-.005);
-                return half4(stainCol,alpha);
+                return half4(_BloodColor.rgb*pigment*(.82+.18*light),alpha);
             }
             ENDHLSL
         }

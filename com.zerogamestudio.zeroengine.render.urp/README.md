@@ -1,9 +1,14 @@
 # ZeroEngine Render URP
 
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
-Version 0.13.1 requires `com.zerogamestudio.zeroengine.render` 0.15.0 and `com.unity.modules.animation` 1.0.0.
+Version 0.13.2 requires `com.zerogamestudio.zeroengine.render` 0.16.1 and `com.unity.modules.animation` 1.0.0.
 Gameplay classes, actor discovery, configuration and project assets stay in
 the consumer. The underlying Render package remains independent of URP.
+
+## Blood shader depth fade & unified stain response (0.13.2)
+
+- `ZeroEngine/Blood/SurfaceBlood` unifies art-direction stain response on the proven Baseline silhouette shading so dark/lit characters avoid over-saturated neon red highlights across Linear and Gamma pipelines.
+- `ZeroEngine/Blood/BloodDecal` consumes `_WallDepthParams.w` (`fadeEnd`, matching `BloodVisualContext.WallDepthFadeEnd`) for configurable 3D depth attenuation on far-Z wall splatters.
 
 ## Idle Room & Wallpaper Presentation Pipeline (0.13.1)
 

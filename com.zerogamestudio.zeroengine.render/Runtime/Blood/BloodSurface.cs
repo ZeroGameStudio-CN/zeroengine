@@ -33,11 +33,15 @@ namespace ZeroEngine.Render
         public float Coverage=>Intensity*.72f;
         public int Tier=>mask.Tier;
         public int Deposits=>mask.Deposits;
+        public float HoldSeconds=>mask.HoldSeconds;
+        public float FadeSeconds=>mask.FadeSeconds;
+        public bool HasPending=>mask.HasPending;
         public int MaskUploads { get; private set; }
         public int LastUpdatedColours=>mask.LastUpdatedColours;
         public int OverlayCount=>layers.Count;
         public BloodSurface(BloodVisualResources resources,uint seed)
         {this.resources=resources??throw new System.ArgumentNullException(nameof(resources));mask=new BloodStainMask(seed);block=new MaterialPropertyBlock();}
+        public void ConfigureRetention(float holdSeconds,float fadeSeconds)=>mask.ConfigureRetention(holdSeconds,fadeSeconds);
         public void Bind()
         {
             material = resources.SurfaceMaterial;

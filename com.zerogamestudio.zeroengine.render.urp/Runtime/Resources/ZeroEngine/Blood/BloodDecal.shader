@@ -7,7 +7,7 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
         _DecalTiming ("Oxidation Fade DripProgress DirX", Vector) = (0, 1, 0, 0)
         _QuadSize ("World quad size XY", Vector) = (1.6, 0.9, 0, 0)
         _WallClipRect ("World XY Clip Rect (minX, minY, maxX, maxY)", Vector) = (-100000, -100000, 100000, 100000)
-        _WallDepthParams ("WallDepthMeters DepthFactor01 Unused2", Vector) = (0, 0, 0, 0)
+        _WallDepthParams ("WallDepthMeters DepthFactor01 PaletteOverride FadeEnd", Vector) = (0, 0, 0, 0)
     }
     SubShader
     {
@@ -24,7 +24,7 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
         float4 _DecalTiming; // x=oxidation(0..1), y=fade(0..1), z=dripProgress(0..1), w=dirX(-1..1)
         float4 _QuadSize;        // x=worldWidth, y=worldHeight
         float4 _WallClipRect;    // x=minX, y=minY, z=maxX, w=maxY (world XY bounds for wall/pillar clipping)
-        float4 _WallDepthParams; // x=wallDepth(m behind actor), y=depthT(0..1), z/w=unused
+        float4 _WallDepthParams; // x=wallDepth(m behind actor), y=depthT(0..1), z=paletteOverride, w=fadeEnd(m, <=0.5 falls back to 5.6)
         CBUFFER_END
 
         struct Attributes
@@ -375,7 +375,8 @@ Shader "Hidden/ZeroEngine/Blood/Decal"
 
                 float wallDepth = max(0.0, _WallDepthParams.x);
                 float fogVis = ResolveSceneFogVisibility(fogFactor);
-                float nearShoulder = 1.0 - smoothstep(1.2, 5.6, wallDepth);
+                float fadeEnd = _WallDepthParams.w > 0.5 ? _WallDepthParams.w : 5.6;
+                float nearShoulder = 1.0 - smoothstep(1.2, fadeEnd, wallDepth);
                 float nearPigment = (0.16 + 0.84 * pow(nearShoulder, 1.25)) * fogVis;
                 float nearWet = pow(nearShoulder, 1.90) * wetStrength * fogVis;
                 float stainStrength = fadeBoost * lerp(0.76, 0.64, oxAmount) * lerp(0.46, 1.0, nearShoulder) * lerp(0.48, 1.0, fogVis);
