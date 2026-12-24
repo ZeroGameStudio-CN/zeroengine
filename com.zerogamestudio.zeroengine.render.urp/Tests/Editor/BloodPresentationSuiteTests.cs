@@ -808,5 +808,70 @@ namespace ZeroEngine.Render.Tests
                 Object.DestroyImmediate(host);
             }
         }
+
+        [Test]
+        public void Pixel16Shader_SurfaceQueries_ZeroLegacyDeathWalls_AndFloorWetness_WorkCleanly()
+        {
+            using var context = new BloodVisualContext(BloodVisualResourcesLoader.Load());
+            Assert.That(context.Resources.Pixel16Shader, Is.Not.Null, "BloodVisualResourcesLoader must load PixelBlood16 shader.");
+            Assert.That(context.Resources.Pixel16Shader.isSupported, Is.True);
+            Assert.That(context.Resources.Pixel16Shader.renderQueue, Is.InRange(2501, 2999),
+                "PixelBlood16 wall decals must render after opaque walls/AlphaTest entities and strictly before Queue=3000 transparent entities/VFX.");
+            Assert.That(context.Resources.DecalShader.renderQueue, Is.InRange(2501, 2999),
+                "BloodDecal world splatters must render after opaque geometry and strictly before Queue=3000 transparent entities/VFX.");
+
+            var room = new GameObject("ZE_Stage2BloodQueryRoom");
+            var farWall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            farWall.name = "FarBackdropWall";
+            farWall.transform.SetParent(room.transform, false);
+            farWall.transform.position = new Vector3(1.2f, 1.5f, 12.5f);
+            farWall.transform.localScale = new Vector3(8f, 6f, 0.4f);
+
+            var floor = new GameObject("FloorCollider2D");
+            floor.transform.SetParent(room.transform, false);
+            floor.transform.position = new Vector3(0f, -0.5f, 0f);
+            var floorCol = floor.AddComponent<BoxCollider2D>();
+            floorCol.size = new Vector2(20f, 1f);
+
+            try
+            {
+                context.ResidueParent = room.transform;
+                context.TerrainMask = ~0;
+                context.ExcludedWallMask = 0;
+                context.WallProbeMaxDistance = 15f;
+                context.WallProbeFallbackOffsets = true;
+                context.DeathWallSplatterCount = 0;
+                context.FloorDepthSpread = 0.9f;
+                context.SetArtDirection(BloodArtDirection.KatanaCrisp);
+
+                // 1) DeathWallSplatterCount == 0 skips procedural wall decals while keeping floor puddles.
+                context.OnDeathBurst(new Vector3(0f, 0.8f, 0f), Vector2.right, new Vector2(0.0625f, 0.0625f), 501u);
+                Assert.That(context.ActiveWallSplatters, Is.Zero, "DeathWallSplatterCount=0 must skip legacy procedural wall decals.");
+                Assert.That(context.ActiveFloorPuddles, Is.GreaterThanOrEqualTo(1), "Floor puddles must still spawn when legacy wall decals are delegated.");
+
+                // 2) Floor blood proximity query detects active floor puddles and rejects distant spots.
+                Assert.That(context.HasFloorBloodNear(new Vector2(0.3f, 0f), 0.45f), Is.True);
+                Assert.That(context.HasFloorBloodNear(new Vector2(8.5f, 0f), 0.25f), Is.False);
+
+                // 3) Unified wall/backdrop surface queries find the 12.5m wall and reject open air.
+                bool foundWall = context.TryProbeWallSurface(new Vector3(0f, 1.0f, 0f), Vector2.right, 15f, true,
+                    out var hitPoint, out var hitNormal, out _, out var clipRect);
+                Assert.That(foundWall, Is.True);
+                Assert.That(hitPoint.z, Is.InRange(12.0f, 12.6f));
+                Assert.That(hitNormal.z, Is.LessThan(-0.5f));
+                Assert.That(clipRect.z - clipRect.x, Is.GreaterThan(4f));
+
+                bool foundOpen = context.TryProbeBackdropSurface(new Vector3(18f, 1.0f, 0f), 15f, out _, out _, out _, out _);
+                Assert.That(foundOpen, Is.False);
+
+                // 4) ClearScope clears floor puddles so wetness immediately returns false.
+                context.ClearScope();
+                Assert.That(context.HasFloorBloodNear(new Vector2(0.3f, 0f), 0.45f), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(room);
+            }
+        }
     }
 }

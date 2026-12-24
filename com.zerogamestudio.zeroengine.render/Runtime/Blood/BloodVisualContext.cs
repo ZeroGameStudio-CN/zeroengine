@@ -119,6 +119,18 @@ namespace ZeroEngine.Render
         public bool TryProbeBackdrop(Vector3 origin, float maxDist, out float wallZ) =>
             BloodWorldSplatterPool.TryProbeBackdrop(this, origin, maxDist, out wallZ);
 
+        public bool TryProbeBackdropSurface(Vector3 origin, float maxDist, out float wallZ, out Vector3 hitNormal, out Quaternion rotation, out Vector4 clipRect) =>
+            BloodWorldSplatterPool.TryProbeBackdropSurface(this, origin, maxDist, out wallZ, out hitNormal, out rotation, out clipRect);
+
+        public bool TryProbeWallSurface(Vector3 origin, Vector2 direction, float maxDist, bool allowFallbacks, out Vector3 hitPoint, out Vector3 hitNormal, out Quaternion rotation, out Vector4 clipRect) =>
+            BloodWorldSplatterPool.TryProbeWallSurface(this, origin, direction, maxDist, allowFallbacks, out hitPoint, out hitNormal, out rotation, out clipRect);
+
+        public bool TryProbeSideWall(Vector3 origin, Vector2 direction, float maxDist, out Vector3 hitPoint, out Vector3 hitNormal, out Vector4 clipRect) =>
+            BloodWorldSplatterPool.TryProbeSideWall(this, origin, direction, maxDist, out hitPoint, out hitNormal, out clipRect);
+
+        public bool HasFloorBloodNear(Vector2 worldPos, float radius = 0.25f) =>
+            BloodWorldSplatterPool.HasFloorBloodNear(this, worldPos, radius);
+
         public void ClearScope()
         {
             ScopeVersion++;
