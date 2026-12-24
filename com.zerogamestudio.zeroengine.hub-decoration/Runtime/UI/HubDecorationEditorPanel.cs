@@ -137,6 +137,8 @@ namespace ZeroEngine.HubDecoration.UI
         private RectTransform _catalogContentRoot;
         private RectTransform _quickActionRowRoot;
         private readonly List<CategoryTabWidget> _categoryTabs = new List<CategoryTabWidget>();
+        private RectTransform _categoryTabsOwnerRow;
+        private string _categoryTabsSignature = string.Empty;
         private readonly List<EditorialRowWidget> _catalogRows = new List<EditorialRowWidget>();
         private readonly List<EditorialRowWidget> _staticRows = new List<EditorialRowWidget>();
         private readonly List<EditorialRowWidget> _quickActionRows = new List<EditorialRowWidget>();
@@ -685,6 +687,9 @@ namespace ZeroEngine.HubDecoration.UI
         private void RebuildChrome()
         {
             ReleaseOwnedChromeAssets();
+            _categoryTabsOwnerRow = null;
+            _categoryTabsSignature = string.Empty;
+            _categoryTabs.Clear();
 
             for (int i = transform.childCount - 1; i >= 0; i--)
                 DestroyUnityObject(transform.GetChild(i).gameObject);
@@ -1353,9 +1358,50 @@ namespace ZeroEngine.HubDecoration.UI
         private void RebuildCategories(RectTransform targetRow, HubEditorViewState state)
         {
             if (targetRow == null) return;
+
+            var sigBuilder = new System.Text.StringBuilder(64);
+            for (int i = 0; i < state.Categories.Count; i++)
+            {
+                if (i > 0) sigBuilder.Append('|');
+                sigBuilder.Append(state.Categories[i]);
+            }
+            string sig = sigBuilder.ToString();
+
+            // Fast in-place update when category tabs are structurally unchanged — eliminates
+            // per-interaction destroy/rebuild layout jitter and preserves EventSystem hover state.
+            if (ReferenceEquals(_categoryTabsOwnerRow, targetRow) &&
+                string.Equals(_categoryTabsSignature, sig, StringComparison.Ordinal) &&
+                _categoryTabs.Count == state.Categories.Count)
+            {
+                bool allAlive = true;
+                for (int i = 0; i < _categoryTabs.Count; i++)
+                {
+                    if (_categoryTabs[i] == null || _categoryTabs[i].Label == null || _categoryTabs[i].Underline == null)
+                    {
+                        allAlive = false;
+                        break;
+                    }
+                }
+                if (allAlive)
+                {
+                    for (int i = 0; i < _categoryTabs.Count; i++)
+                    {
+                        bool active = i == state.SelectedCategoryIndex;
+                        var tab = _categoryTabs[i];
+                        tab.IsActive = active;
+                        tab.Label.color = active ? _theme.inkFocused : _theme.inkSecondary;
+                        tab.Label.fontStyle = active ? FontStyles.Bold : FontStyles.Normal;
+                        tab.Underline.color = active ? _theme.accent : Color.clear;
+                    }
+                    return;
+                }
+            }
+
             for (int i = targetRow.childCount - 1; i >= 0; i--)
                 DestroyUnityObject(targetRow.GetChild(i).gameObject);
             _categoryTabs.Clear();
+            _categoryTabsOwnerRow = targetRow;
+            _categoryTabsSignature = sig;
 
             for (int i = 0; i < state.Categories.Count; i++)
             {
@@ -1375,7 +1421,9 @@ namespace ZeroEngine.HubDecoration.UI
                 Stretch(label.rectTransform, bottom: 4f);
 
                 var le = tabGo.GetComponent<LayoutElement>();
-                le.preferredWidth = Mathf.Max(52f, state.Categories[idx].Length * 18f + 16f);
+                float tabWidth = Mathf.Max(52f, state.Categories[idx].Length * 18f + 16f);
+                le.minWidth = tabWidth;
+                le.preferredWidth = tabWidth;
                 le.preferredHeight = 32f;
 
                 var lineGo = new GameObject("Underline", typeof(RectTransform), typeof(Image));
@@ -1729,6 +1777,7 @@ namespace ZeroEngine.HubDecoration.UI
             var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
             go.transform.SetParent(parent, false);
             var le = go.GetComponent<LayoutElement>();
+            le.minWidth = width;
             le.preferredWidth = width;
             le.preferredHeight = height;
 
@@ -1854,8 +1903,23 @@ namespace ZeroEngine.HubDecoration.UI
         private static void DestroyUnityObject(UnityEngine.Object obj)
         {
             if (obj == null) return;
-            if (Application.isPlaying) Destroy(obj);
-            else DestroyImmediate(obj);
+            if (Application.isPlaying)
+            {
+                // Detach & deactivate GameObjects synchronously BEFORE deferred Destroy() so
+                // HorizontalLayoutGroup/VerticalLayoutGroup/RectTransform never count old + new
+                // children on the same frame (eliminates 1-frame layout explosion/jitter).
+                if (obj is GameObject go)
+                {
+                    go.SetActive(false);
+                    if (go.transform.parent != null)
+                        go.transform.SetParent(null, false);
+                }
+                Destroy(obj);
+            }
+            else
+            {
+                DestroyImmediate(obj);
+            }
         }
 
         private static float SmoothStepEdge(float edge0, float edge1, float x)

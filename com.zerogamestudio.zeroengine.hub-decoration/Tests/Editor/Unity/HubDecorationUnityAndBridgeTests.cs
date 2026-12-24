@@ -1274,6 +1274,49 @@ namespace ZeroEngine.HubDecoration.Tests
                     }
                 }
                 Assert.That(liveThumbCount, Is.GreaterThanOrEqualTo(1));
+
+                // Layout-stability regression: TopFloatingBar & DockHeader must reuse pills/tabs in place
+                // with zero duplicate children and zero horizontal drift across edits & festival mode toggles.
+                var canvasRt = panel.CanvasRoot;
+                canvasRt.sizeDelta = new Vector2(1920f, 1080f);
+                var topBar = canvasRt.Find("BottomDockWorkbench/TopFloatingBar") as RectTransform;
+                var titleRt = topBar?.Find("Title") as RectTransform;
+                var loadRt = topBar?.Find("LoadMeter") as RectTransform;
+                var zoneRow = topBar?.Find("ZoneRow") as RectTransform;
+                var catRow = canvasRt.Find("BottomDockWorkbench/BottomVisualDock/DockHeader/DockCategoryRow") as RectTransform;
+                var slotCaptionRt = canvasRt.Find("BottomDockWorkbench/BottomVisualDock/DockHeader/SlotCaption") as RectTransform;
+                Assert.That(titleRt, Is.Not.Null);
+                Assert.That(loadRt, Is.Not.Null);
+                Assert.That(zoneRow, Is.Not.Null);
+                Assert.That(catRow, Is.Not.Null);
+                Assert.That(slotCaptionRt, Is.Not.Null);
+
+                UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(topBar);
+                UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(catRow.parent as RectTransform);
+                float baseTitleX = titleRt.anchoredPosition.x;
+                float baseLoadX = loadRt.anchoredPosition.x;
+                float baseCaptionX = slotCaptionRt.anchoredPosition.x;
+                int baseZoneChildCount = zoneRow.childCount;
+                int baseCatChildCount = catRow.childCount;
+                GameObject firstZonePillGo = baseZoneChildCount > 0 ? zoneRow.GetChild(0).gameObject : null;
+                GameObject firstCatTabGo = baseCatChildCount > 0 ? catRow.GetChild(0).gameObject : null;
+
+                Assert.IsTrue(vm.PlaceInActiveTarget("parent_tbl").IsValid);
+                vm.MoveSelectedByGridDelta(1, 0);
+                vm.CycleFestivalOverlayMode();
+                vm.CycleFestivalOverlayMode();
+                UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(topBar);
+                UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(catRow.parent as RectTransform);
+
+                Assert.That(zoneRow.childCount, Is.EqualTo(baseZoneChildCount), "ZoneRow must not accumulate duplicate pills across edits.");
+                Assert.That(catRow.childCount, Is.EqualTo(baseCatChildCount), "DockCategoryRow must not accumulate duplicate tabs across edits.");
+                if (firstZonePillGo != null)
+                    Assert.That(zoneRow.GetChild(0).gameObject, Is.SameAs(firstZonePillGo), "Unchanged ZoneRow pills must be updated in place without destroy/recreate.");
+                if (firstCatTabGo != null)
+                    Assert.That(catRow.GetChild(0).gameObject, Is.SameAs(firstCatTabGo), "Unchanged category tabs must be updated in place without destroy/recreate.");
+                Assert.That(titleRt.anchoredPosition.x, Is.EqualTo(baseTitleX).Within(0.1f), "TopFloatingBar Title must not shift horizontally.");
+                Assert.That(loadRt.anchoredPosition.x, Is.EqualTo(baseLoadX).Within(0.1f), "TopFloatingBar LoadMeter must not shift horizontally.");
+                Assert.That(slotCaptionRt.anchoredPosition.x, Is.EqualTo(baseCaptionX).Within(0.1f), "DockHeader SlotCaption must not shift horizontally.");
                 panel.Close();
 
 #if ZE_HUBDECOR_HAS_MULTIPLAYER

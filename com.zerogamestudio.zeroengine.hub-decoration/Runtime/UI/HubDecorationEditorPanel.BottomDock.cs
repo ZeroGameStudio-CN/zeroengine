@@ -36,6 +36,7 @@ namespace ZeroEngine.HubDecoration.UI
 
         private sealed class TopPillButton
         {
+            public string Key;
             public Button Button;
             public Image Background;
             public Image AccentBar;
@@ -167,7 +168,9 @@ namespace ZeroEngine.HubDecoration.UI
 
         // Dynamic lists
         private readonly List<TopPillButton> _zonePills = new List<TopPillButton>();
+        private string _zonePillsSignature = string.Empty;
         private readonly List<TopPillButton> _presetPills = new List<TopPillButton>();
+        private string _presetPillsSignature = string.Empty;
         private readonly List<TopPillButton> _staticTopPills = new List<TopPillButton>();
         private readonly List<CatalogCardWidget> _catalogCards = new List<CatalogCardWidget>();
         private readonly List<WorldSlotPinWidget> _worldPinWidgets = new List<WorldSlotPinWidget>();
@@ -183,7 +186,9 @@ namespace ZeroEngine.HubDecoration.UI
             for (int i = 0; i < _catalogCards.Count; i++) _catalogCards[i]?.Relay?.ClearCallbacks();
             for (int i = 0; i < _worldPinWidgets.Count; i++) _worldPinWidgets[i]?.Relay?.ClearCallbacks();
             _zonePills.Clear();
+            _zonePillsSignature = string.Empty;
             _presetPills.Clear();
+            _presetPillsSignature = string.Empty;
             _staticTopPills.Clear();
             _catalogCards.Clear();
             _worldPinWidgets.Clear();
@@ -279,19 +284,25 @@ namespace ZeroEngine.HubDecoration.UI
             hlg.childForceExpandWidth = false;
             hlg.childForceExpandHeight = true;
 
-            // Left: Title + crisp visual load meter
+            // Left: Title + crisp visual load meter (fixed minWidth so layout never crushes or jitters)
             var leftAccent = new GameObject("TitleBar", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             leftAccent.transform.SetParent(_topBarRoot, false);
             leftAccent.GetComponent<Image>().color = _theme.accent;
-            leftAccent.GetComponent<LayoutElement>().preferredWidth = 3f;
+            var accentLe = leftAccent.GetComponent<LayoutElement>();
+            accentLe.minWidth = 3f;
+            accentLe.preferredWidth = 3f;
 
             _topTitleLabel = CreateLabel("Title", _topBarRoot, _theme.Localize(_theme.titleText), 20f, _theme.inkFocused, FontStyles.Bold);
             _topTitleLabel.overflowMode = TextOverflowModes.Overflow;
-            _topTitleLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 92f;
+            var titleLe = _topTitleLabel.gameObject.AddComponent<LayoutElement>();
+            titleLe.minWidth = 92f;
+            titleLe.preferredWidth = 92f;
 
             var loadGroup = new GameObject("LoadMeter", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(LayoutElement));
             loadGroup.transform.SetParent(_topBarRoot, false);
-            loadGroup.GetComponent<LayoutElement>().preferredWidth = 172f;
+            var loadLe = loadGroup.GetComponent<LayoutElement>();
+            loadLe.minWidth = 172f;
+            loadLe.preferredWidth = 172f;
             var loadVlg = loadGroup.GetComponent<VerticalLayoutGroup>();
             loadVlg.spacing = 3f;
             loadVlg.childAlignment = TextAnchor.MiddleLeft;
@@ -355,7 +366,7 @@ namespace ZeroEngine.HubDecoration.UI
 
             AddVerticalDivider(_topBarRoot);
 
-            _topFestivalPill = CreateTopPillButton("FestivalPill", _topBarRoot, "节日装扮 · 开", 124f, () => _viewModel?.CycleFestivalOverlayMode(), isWarning: true);
+            _topFestivalPill = CreateTopPillButton("FestivalPill", _topBarRoot, "节日装扮 · 开", 132f, () => _viewModel?.CycleFestivalOverlayMode(), isWarning: true);
             _staticTopPills.Add(_topFestivalPill);
 
             AddFlexSpacer(_topBarRoot);
@@ -363,7 +374,7 @@ namespace ZeroEngine.HubDecoration.UI
             // Right: Undo / Redo / Camera Mode / Cancel / Save & Exit
             _topUndoPill = CreateTopPillButton("UndoPill", _topBarRoot, "撤销", 56f, () => _viewModel?.Undo());
             _topRedoPill = CreateTopPillButton("RedoPill", _topBarRoot, "重做", 56f, () => _viewModel?.Redo());
-            _topCameraModePill = CreateTopPillButton("CameraPill", _topBarRoot, "全景视角", 86f, () => _viewModel?.ToggleOverviewCameraMode());
+            _topCameraModePill = CreateTopPillButton("CameraPill", _topBarRoot, "全景视角", 92f, () => _viewModel?.ToggleOverviewCameraMode());
             AddVerticalDivider(_topBarRoot);
             _topCancelPill = CreateTopPillButton("CancelPill", _topBarRoot, _theme.Localize(_theme.cancelButtonText), 64f, () => _viewModel?.CancelAndClose());
             _topCommitPill = CreateTopPillButton("CommitPill", _topBarRoot, _theme.Localize(_theme.commitButtonText), 98f, () => _viewModel?.CommitAndClose(), isPrimary: true);
@@ -429,12 +440,16 @@ namespace ZeroEngine.HubDecoration.UI
             _dockToastLabel = CreateLabel("DockToast", (RectTransform)headerGo.transform, string.Empty, 13.5f, _theme.warningAccent, FontStyles.Bold);
             _dockToastLabel.alignment = TextAlignmentOptions.MidlineRight;
             _dockToastLabel.overflowMode = TextOverflowModes.Overflow;
-            _dockToastLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 270f;
+            var toastLe = _dockToastLabel.gameObject.AddComponent<LayoutElement>();
+            toastLe.minWidth = 270f;
+            toastLe.preferredWidth = 270f;
 
             _dockSlotCaption = CreateLabel("SlotCaption", (RectTransform)headerGo.transform, "甲板平面 (XZ)", 14f, _theme.inkFocused, FontStyles.Bold);
             _dockSlotCaption.alignment = TextAlignmentOptions.MidlineRight;
             _dockSlotCaption.overflowMode = TextOverflowModes.Overflow;
-            _dockSlotCaption.gameObject.AddComponent<LayoutElement>().preferredWidth = 280f;
+            var captionLe = _dockSlotCaption.gameObject.AddComponent<LayoutElement>();
+            captionLe.minWidth = 280f;
+            captionLe.preferredWidth = 280f;
 
             _dockPrevSlotBtn = CreateCompactStepButton("DockPrevSlot", (RectTransform)headerGo.transform, "< Q", () => _viewModel?.SelectPreviousSlot(), width: 46f, height: 26f);
             _dockNextSlotBtn = CreateCompactStepButton("DockNextSlot", (RectTransform)headerGo.transform, "E >", () => _viewModel?.SelectNextSlot(), width: 46f, height: 26f);
@@ -530,8 +545,14 @@ namespace ZeroEngine.HubDecoration.UI
 
             _ctxTitleLabel = CreateLabel("CtxTitle", _worldContextBarRoot, string.Empty, 13.5f, _theme.inkFocused, FontStyles.Bold);
             _ctxTitleLabel.alignment = TextAlignmentOptions.Center;
-            _ctxTitleLabel.overflowMode = TextOverflowModes.Overflow;
-            SetPreferredHeight(_ctxTitleLabel.gameObject, 20f);
+            _ctxTitleLabel.overflowMode = TextOverflowModes.Ellipsis;
+            _ctxTitleLabel.enableAutoSizing = true;
+            _ctxTitleLabel.fontSizeMin = 11.5f;
+            _ctxTitleLabel.fontSizeMax = 13.5f;
+            var ctxTitleLe = _ctxTitleLabel.gameObject.AddComponent<LayoutElement>();
+            ctxTitleLe.minWidth = 340f;
+            ctxTitleLe.preferredWidth = 340f;
+            ctxTitleLe.preferredHeight = 20f;
 
             _ctxSuspendNoteRoot = new GameObject("CtxSuspendNote", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             _ctxSuspendNoteRoot.transform.SetParent(_worldContextBarRoot, false);
@@ -639,11 +660,15 @@ namespace ZeroEngine.HubDecoration.UI
 
             _visitorTitleLabel = CreateLabel("VisitorTitle", _visitorBannerRoot, "正在参观 房主 的基地", 17f, _theme.inkFocused, FontStyles.Bold);
             _visitorTitleLabel.overflowMode = TextOverflowModes.Overflow;
-            _visitorTitleLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 258f;
+            var visitorTitleLe = _visitorTitleLabel.gameObject.AddComponent<LayoutElement>();
+            visitorTitleLe.minWidth = 258f;
+            visitorTitleLe.preferredWidth = 258f;
 
             _visitorFestivalChip = new GameObject("VisitorFestChip", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             _visitorFestivalChip.transform.SetParent(_visitorBannerRoot, false);
-            _visitorFestivalChip.GetComponent<LayoutElement>().preferredWidth = 112f;
+            var festChipLe = _visitorFestivalChip.GetComponent<LayoutElement>();
+            festChipLe.minWidth = 112f;
+            festChipLe.preferredWidth = 112f;
             _visitorFestivalChip.GetComponent<Image>().color = _theme.warningWashColor;
             _visitorFestivalLabel = CreateLabel("FestLabel", (RectTransform)_visitorFestivalChip.transform, "圣诞节装扮", 13f, _theme.warningAccent, FontStyles.Bold);
             _visitorFestivalLabel.alignment = TextAlignmentOptions.Center;
@@ -792,18 +817,104 @@ namespace ZeroEngine.HubDecoration.UI
 
         private void RebuildZonePills(HubEditorViewState state)
         {
-            for (int i = 0; i < _zonePills.Count; i++) _zonePills[i]?.Relay?.ClearCallbacks();
-            _zonePills.Clear();
             if (_zonePillRow == null) return;
-            for (int i = _zonePillRow.childCount - 1; i >= 0; i--)
-                DestroyUnityObject(_zonePillRow.GetChild(i).gameObject);
 
             bool hasZones = state.AllZones != null && state.AllZones.Count > 0;
             bool hasTracks = state.AllTracks != null && state.AllTracks.Count > 0;
             bool showSlotReturnPill = state.HasEditablePersonalSlots && (hasZones || hasTracks);
             bool anyTargetPill = hasZones || hasTracks || showSlotReturnPill;
             _zonePillRow.gameObject.SetActive(anyTargetPill);
-            if (!anyTargetPill) return;
+
+            if (!anyTargetPill)
+            {
+                if (_zonePills.Count > 0 || _zonePillRow.childCount > 0)
+                {
+                    for (int i = 0; i < _zonePills.Count; i++) _zonePills[i]?.Relay?.ClearCallbacks();
+                    _zonePills.Clear();
+                    _zonePillsSignature = string.Empty;
+                    for (int i = _zonePillRow.childCount - 1; i >= 0; i--)
+                        DestroyUnityObject(_zonePillRow.GetChild(i).gameObject);
+                }
+                return;
+            }
+
+            var sigBuilder = new System.Text.StringBuilder(128);
+            int expectedCount = 0;
+            if (hasZones)
+            {
+                for (int i = 0; i < state.AllZones.Count; i++)
+                {
+                    var z = state.AllZones[i];
+                    sigBuilder.Append("Z:").Append(z.ZoneId).Append(':').Append(FormatZonePillLabel(z)).Append('|');
+                    expectedCount++;
+                }
+            }
+            if (hasTracks)
+            {
+                for (int i = 0; i < state.AllTracks.Count; i++)
+                {
+                    var tr = state.AllTracks[i];
+                    sigBuilder.Append("T:").Append(tr.TrackId).Append(':').Append(tr.DisplayName).Append('|');
+                    expectedCount++;
+                }
+            }
+            if (showSlotReturnPill)
+            {
+                sigBuilder.Append("S:slot|");
+                expectedCount++;
+            }
+            string sig = sigBuilder.ToString();
+
+            // Fast in-place update: eliminates per-edit destroy/recreate layout jitter on TopFloatingBar!
+            if (string.Equals(_zonePillsSignature, sig, StringComparison.Ordinal) && _zonePills.Count == expectedCount)
+            {
+                int idx = 0;
+                bool allAlive = true;
+                for (int i = 0; i < _zonePills.Count; i++)
+                {
+                    if (_zonePills[i] == null || _zonePills[i].Button == null) { allAlive = false; break; }
+                }
+                if (allAlive)
+                {
+                    if (hasZones)
+                    {
+                        for (int i = 0; i < state.AllZones.Count; i++)
+                        {
+                            var z = state.AllZones[i];
+                            var pill = _zonePills[idx++];
+                            pill.IsActive = state.TargetKind == HubEditorTargetKind.Zone &&
+                                            state.HasSelectedZone &&
+                                            string.Equals(state.SelectedZone.ZoneId, z.ZoneId, StringComparison.OrdinalIgnoreCase);
+                            SetPillInteractable(pill, !state.IsReadOnly);
+                        }
+                    }
+                    if (hasTracks)
+                    {
+                        for (int i = 0; i < state.AllTracks.Count; i++)
+                        {
+                            var tr = state.AllTracks[i];
+                            var pill = _zonePills[idx++];
+                            pill.IsActive = state.TargetKind == HubEditorTargetKind.Track &&
+                                            state.HasSelectedTrack &&
+                                            string.Equals(state.SelectedTrack.TrackId, tr.TrackId, StringComparison.OrdinalIgnoreCase);
+                            SetPillInteractable(pill, !state.IsReadOnly);
+                        }
+                    }
+                    if (showSlotReturnPill)
+                    {
+                        var slotPill = _zonePills[idx];
+                        slotPill.IsActive = state.TargetKind == HubEditorTargetKind.Slot;
+                        SetPillInteractable(slotPill, !state.IsReadOnly);
+                    }
+                    return;
+                }
+            }
+
+            for (int i = 0; i < _zonePills.Count; i++) _zonePills[i]?.Relay?.ClearCallbacks();
+            _zonePills.Clear();
+            for (int i = _zonePillRow.childCount - 1; i >= 0; i--)
+                DestroyUnityObject(_zonePillRow.GetChild(i).gameObject);
+            _zonePillsSignature = sig;
 
             if (hasZones)
             {
@@ -814,6 +925,7 @@ namespace ZeroEngine.HubDecoration.UI
                     string shortLabel = FormatZonePillLabel(z);
                     float w = Mathf.Max(84f, shortLabel.Length * 13f + 22f);
                     var pill = CreateTopPillButton($"Zone_{i}", _zonePillRow, shortLabel, w, () => _viewModel?.SelectZoneById(zoneId));
+                    pill.Key = "Z:" + zoneId;
                     pill.IsActive = state.TargetKind == HubEditorTargetKind.Zone &&
                                     state.HasSelectedZone &&
                                     string.Equals(state.SelectedZone.ZoneId, zoneId, StringComparison.OrdinalIgnoreCase);
@@ -831,6 +943,7 @@ namespace ZeroEngine.HubDecoration.UI
                     string lbl = string.IsNullOrEmpty(tr.DisplayName) ? "导轨" : (tr.DisplayName.Length <= 6 ? tr.DisplayName : tr.DisplayName.Substring(0, 6));
                     float w = Mathf.Max(68f, lbl.Length * 13f + 22f);
                     var pill = CreateTopPillButton($"Track_{i}", _zonePillRow, lbl, w, () => _viewModel?.SelectTrackById(trackId));
+                    pill.Key = "T:" + trackId;
                     pill.IsActive = state.TargetKind == HubEditorTargetKind.Track &&
                                     state.HasSelectedTrack &&
                                     string.Equals(state.SelectedTrack.TrackId, trackId, StringComparison.OrdinalIgnoreCase);
@@ -858,6 +971,7 @@ namespace ZeroEngine.HubDecoration.UI
                         }
                     }
                 });
+                slotPill.Key = "S:slot";
                 slotPill.IsActive = state.TargetKind == HubEditorTargetKind.Slot;
                 SetPillInteractable(slotPill, !state.IsReadOnly);
                 _zonePills.Add(slotPill);
@@ -885,14 +999,52 @@ namespace ZeroEngine.HubDecoration.UI
 
         private void RebuildPresetPills(HubEditorViewState state)
         {
+            if (_presetPillRow == null) return;
+
+            bool hasPresets = state.Presets != null && state.Presets.Count > 0;
+            _presetPillRow.gameObject.SetActive(hasPresets);
+            if (!hasPresets)
+            {
+                if (_presetPills.Count > 0 || _presetPillRow.childCount > 0)
+                {
+                    for (int i = 0; i < _presetPills.Count; i++) _presetPills[i]?.Relay?.ClearCallbacks();
+                    _presetPills.Clear();
+                    _presetPillsSignature = string.Empty;
+                    for (int i = _presetPillRow.childCount - 1; i >= 0; i--)
+                        DestroyUnityObject(_presetPillRow.GetChild(i).gameObject);
+                }
+                return;
+            }
+
+            var sigBuilder = new System.Text.StringBuilder(64);
+            for (int i = 0; i < state.Presets.Count; i++)
+                sigBuilder.Append(state.Presets[i].PresetId).Append(':').Append(state.Presets[i].DisplayName).Append('|');
+            string sig = sigBuilder.ToString();
+
+            if (string.Equals(_presetPillsSignature, sig, StringComparison.Ordinal) && _presetPills.Count == state.Presets.Count)
+            {
+                bool allAlive = true;
+                for (int i = 0; i < _presetPills.Count; i++)
+                {
+                    if (_presetPills[i] == null || _presetPills[i].Button == null) { allAlive = false; break; }
+                }
+                if (allAlive)
+                {
+                    for (int i = 0; i < state.Presets.Count; i++)
+                    {
+                        var pill = _presetPills[i];
+                        pill.IsActive = state.Presets[i].IsActive;
+                        SetPillInteractable(pill, !state.IsReadOnly);
+                    }
+                    return;
+                }
+            }
+
             for (int i = 0; i < _presetPills.Count; i++) _presetPills[i]?.Relay?.ClearCallbacks();
             _presetPills.Clear();
             for (int i = _presetPillRow.childCount - 1; i >= 0; i--)
                 DestroyUnityObject(_presetPillRow.GetChild(i).gameObject);
-
-            bool hasPresets = state.Presets != null && state.Presets.Count > 0;
-            _presetPillRow.gameObject.SetActive(hasPresets);
-            if (!hasPresets) return;
+            _presetPillsSignature = sig;
 
             for (int i = 0; i < state.Presets.Count; i++)
             {
@@ -900,6 +1052,7 @@ namespace ZeroEngine.HubDecoration.UI
                 string presetId = preset.PresetId;
                 float w = Mathf.Max(64f, preset.DisplayName.Length * 14f + 20f);
                 var pill = CreateTopPillButton($"Preset_{i}", _presetPillRow, preset.DisplayName, w, () => _viewModel?.SelectPreset(presetId));
+                pill.Key = presetId;
                 pill.IsActive = preset.IsActive;
                 SetPillInteractable(pill, !state.IsReadOnly);
                 _presetPills.Add(pill);
@@ -2081,6 +2234,7 @@ namespace ZeroEngine.HubDecoration.UI
             var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
             go.transform.SetParent(parent, false);
             var le = go.GetComponent<LayoutElement>();
+            le.minWidth = preferredWidth;
             le.preferredWidth = preferredWidth;
             le.minHeight = 28f;
 
@@ -2205,7 +2359,9 @@ namespace ZeroEngine.HubDecoration.UI
         {
             var go = new GameObject("VDivider", typeof(RectTransform), typeof(Image), typeof(LayoutElement));
             go.transform.SetParent(parent, false);
-            go.GetComponent<LayoutElement>().preferredWidth = 1f;
+            var le = go.GetComponent<LayoutElement>();
+            le.minWidth = 1f;
+            le.preferredWidth = 1f;
             var img = go.GetComponent<Image>();
             img.color = _theme.hairlineColor;
             img.raycastTarget = false;
