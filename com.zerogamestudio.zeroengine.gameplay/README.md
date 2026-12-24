@@ -80,3 +80,14 @@ an authored `AnimationCurve` or linear card-count ramp). `RewardSelection.Simula
 runs deterministic multi-step Monte Carlo batches over `SelectTieredOffers` (or a custom
 drawer for baseline/director A/B comparisons) to inspect per-step tier distributions,
 cumulative picks, extra build metrics, and pity trigger rates.
+
+### Joint exponential-family tier progression (2.7)
+
+`TierProgressionCurve` provides a single-parameter exponential-family Softmax tier tilt
+combining caller-evaluated `[0, 1]` progression and logarithmic luck inside a shared
+hyperbolic-tangent saturation ceiling (`theta = C * tanh((A * x + B * sgn(L) * ln(1 + |L| / S)) / C)`,
+`w_r = a_r * exp((r - center) * theta)`). This prevents unbounded `progression * luck`
+compounding while keeping zero-luck late-game progression responsive and strictly monotonic.
+`TierProgressionCurve.ComputeStrictOrderCeiling` computes the exact upper bound on `C`
+(`min_r ln(a_r / a_{r+1})`) that guarantees descending rarity order for all finite positive luck.
+Do not stack `TierLuckCurve.Apply` on top of `TierProgressionCurve.ApplyWeight`.

@@ -406,6 +406,50 @@ namespace ZeroEngine.Gameplay.Tests.Editor
             Assert.That(customReport.StepsReport[0].OfferedTierRates[0], Is.EqualTo(1d).Within(1e-9));
         }
 
+        [Test]
+        public void TierProgressionCurve_MatchesClosedFormPreservesOrderAndIsMonotonic()
+        {
+            double[] start = { 73d, 20d, 5.5d, 1.1d, 0.4d };
+            double strictCeiling = TierProgressionCurve.ComputeStrictOrderCeiling(start);
+            Assert.That(strictCeiling, Is.EqualTo(Math.Log(1.1d / 0.4d)).Within(1e-9));
+
+            var curve = new TierProgressionCurve(progressionStrength: 1.0d, luckSlope: 1.25d, saturationLimit: 1.0d, luckScale: 40d);
+            Assert.That(curve.IsValid, Is.True);
+
+            // (progress=0, luck=0) reproduces exact Start distribution.
+            double[] p0 = curve.EvaluateProbabilities(start, 0d, 0d);
+            Assert.That(p0, Is.EqualTo(new[] { 0.73d, 0.20d, 0.055d, 0.011d, 0.004d }).Within(1e-9));
+
+            // (progress=1, luck=0): V rises to ~5.25%, I drops to ~45.54%.
+            double[] pLate0 = curve.EvaluateProbabilities(start, 1d, 0d);
+            Assert.That(pLate0[0], Is.EqualTo(0.4554d).Within(0.001d));
+            Assert.That(pLate0[4], Is.EqualTo(0.0525d).Within(0.001d));
+
+            // Extreme luck (+1e6): saturates below C=1.0 and preserves strict descending order P(0) > P(1) > P(2) > P(3) > P(4).
+            double[] pInf = curve.EvaluateProbabilities(start, 1d, 1_000_000d);
+            Assert.That(pInf.Sum(), Is.EqualTo(1d).Within(1e-9));
+            for (int r = 0; r < 4; r++)
+                Assert.That(pInf[r], Is.GreaterThan(pInf[r + 1]));
+            Assert.That(pInf[4], Is.EqualTo(0.1030d).Within(0.001d));
+
+            // Expected tier rank increases monotonically across luck and progress.
+            double prevMean = double.NegativeInfinity;
+            foreach (double luck in new[] { -80d, -20d, 0d, 30d, 60d, 120d })
+            {
+                double[] probs = curve.EvaluateProbabilities(start, 0.5d, luck);
+                double mean = 0d;
+                for (int r = 0; r < probs.Length; r++) mean += r * probs[r];
+                Assert.That(mean, Is.GreaterThan(prevMean));
+                prevMean = mean;
+            }
+
+            // ApplyWeight keeps zero disabled and fails closed on invalid parameters.
+            Assert.That(curve.ApplyWeight(0d, 4, 5, 1d, 60d), Is.EqualTo(0d));
+            Assert.That(double.IsNaN(curve.ApplyWeight(-1d, 0, 5, 0d, 0d)), Is.True);
+            Assert.That(double.IsNaN(new TierProgressionCurve(1d, 1.25d, 0d, 40d).EvaluateTilt(0.5d, 0d)), Is.True);
+            Assert.That(curve.EvaluateProbabilities(new[] { 10d, -1d }, 0.5d, 0d), Is.Empty);
+        }
+
         private sealed class FixedRandom : Random
         {
             public int WeightedDraws { get; private set; }

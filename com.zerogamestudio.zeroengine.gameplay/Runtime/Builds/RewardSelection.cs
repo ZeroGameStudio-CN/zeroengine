@@ -33,6 +33,144 @@ namespace ZeroEngine.Builds
         }
     }
 
+    /// <summary>
+    /// Validated single-parameter exponential-family Softmax tier progression with joint progress+luck
+    /// hyperbolic-tangent saturation:
+    ///   l(L)  = sign(L) * ln(1 + |L| / LuckScale)
+    ///   theta = SaturationLimit * tanh((ProgressionStrength * clamp(progress01, 0, 1) + LuckSlope * l(L)) / SaturationLimit)
+    ///   w_r   = baseWeight_r * exp((r - centerRank) * theta)
+    /// Guarantees monotonic expected tier rank, prevents unbounded progress*luck compounding,
+    /// and preserves strict descending tier hierarchy whenever SaturationLimit &lt;= min_r ln(a_r / a_{r+1}).
+    /// </summary>
+    public readonly struct TierProgressionCurve
+    {
+        public double ProgressionStrength { get; }
+        public double LuckSlope { get; }
+        public double SaturationLimit { get; }
+        public double LuckScale { get; }
+
+        public TierProgressionCurve(
+            double progressionStrength,
+            double luckSlope,
+            double saturationLimit,
+            double luckScale)
+        {
+            ProgressionStrength = progressionStrength;
+            LuckSlope = luckSlope;
+            SaturationLimit = saturationLimit;
+            LuckScale = luckScale;
+        }
+
+        public bool IsValid =>
+            WeightedSelection.IsFinite(ProgressionStrength) && ProgressionStrength >= 0d
+            && WeightedSelection.IsFinite(LuckSlope) && LuckSlope >= 0d
+            && WeightedSelection.IsFinite(SaturationLimit) && SaturationLimit > 0d
+            && WeightedSelection.IsFinite(LuckScale) && LuckScale > 0d;
+
+        /// <summary>Evaluates the bounded joint tilt parameter theta in (-SaturationLimit, +SaturationLimit). Returns NaN on invalid input.</summary>
+        public double EvaluateTilt(double progress01, double luck)
+        {
+            if (!IsValid || !WeightedSelection.IsFinite(progress01) || !WeightedSelection.IsFinite(luck))
+                return double.NaN;
+
+            double x = progress01 <= 0d ? 0d : (progress01 >= 1d ? 1d : progress01);
+            double luckTerm = luck == 0d
+                ? 0d
+                : Math.Sign(luck) * Math.Log(1d + Math.Abs(luck) / LuckScale);
+            double drive = (ProgressionStrength * x + LuckSlope * luckTerm) / SaturationLimit;
+            double theta = SaturationLimit * Math.Tanh(drive);
+            return WeightedSelection.IsFinite(theta) ? theta : double.NaN;
+        }
+
+        /// <summary>Applies the joint exponential-family tilt to a single tier weight; keeps zero weights disabled and fails closed on invalid input.</summary>
+        public double ApplyWeight(double baseWeight, int rank, int rankCount, double progress01, double luck)
+        {
+            if (!WeightedSelection.IsFinite(baseWeight) || baseWeight < 0d
+                || rankCount < 1 || rank < 0 || rank >= rankCount)
+                return double.NaN;
+
+            double theta = EvaluateTilt(progress01, luck);
+            if (!WeightedSelection.IsFinite(theta))
+                return double.NaN;
+
+            if (baseWeight == 0d)
+                return 0d;
+
+            if (rankCount == 1)
+                return baseWeight;
+
+            double center = (rankCount - 1) * 0.5d;
+            double scaled = baseWeight * Math.Exp((rank - center) * theta);
+            return WeightedSelection.IsFinite(scaled) ? scaled : double.NaN;
+        }
+
+        /// <summary>Evaluates normalized tier probabilities over all positive base weights. Returns empty array on invalid input or zero total.</summary>
+        public double[] EvaluateProbabilities(IReadOnlyList<double> baseWeights, double progress01, double luck)
+        {
+            if (baseWeights == null || baseWeights.Count == 0)
+                return Array.Empty<double>();
+
+            double theta = EvaluateTilt(progress01, luck);
+            if (!WeightedSelection.IsFinite(theta))
+                return Array.Empty<double>();
+
+            int count = baseWeights.Count;
+            double center = (count - 1) * 0.5d;
+            var weights = new double[count];
+            double total = 0d;
+
+            for (int r = 0; r < count; r++)
+            {
+                double bw = baseWeights[r];
+                if (!WeightedSelection.IsFinite(bw) || bw < 0d)
+                    return Array.Empty<double>();
+                if (bw == 0d)
+                {
+                    weights[r] = 0d;
+                    continue;
+                }
+
+                double w = count == 1 ? bw : bw * Math.Exp((r - center) * theta);
+                if (!WeightedSelection.IsFinite(w) || w < 0d)
+                    return Array.Empty<double>();
+                weights[r] = w;
+                total += w;
+            }
+
+            if (!WeightedSelection.IsFinite(total) || total <= 0d)
+                return Array.Empty<double>();
+
+            for (int r = 0; r < count; r++)
+                weights[r] /= total;
+
+            return weights;
+        }
+
+        /// <summary>
+        /// Computes the maximum SaturationLimit that strictly preserves descending tier order
+        /// P(0) &gt;= P(1) &gt;= ... &gt;= P(n-1) for all finite positive drives, i.e. min_r ln(a_r / a_{r+1}).
+        /// Returns NaN if baseWeights has fewer than 2 positive entries.
+        /// </summary>
+        public static double ComputeStrictOrderCeiling(IReadOnlyList<double> baseWeights)
+        {
+            if (baseWeights == null || baseWeights.Count < 2)
+                return double.NaN;
+
+            double minLogRatio = double.PositiveInfinity;
+            for (int r = 0; r < baseWeights.Count - 1; r++)
+            {
+                double cur = baseWeights[r];
+                double next = baseWeights[r + 1];
+                if (!WeightedSelection.IsFinite(cur) || !WeightedSelection.IsFinite(next) || cur <= 0d || next <= 0d)
+                    return double.NaN;
+                double ratio = Math.Log(cur / next);
+                if (ratio < minLogRatio)
+                    minLogRatio = ratio;
+            }
+            return WeightedSelection.IsFinite(minLogRatio) ? minLogRatio : double.NaN;
+        }
+    }
+
     /// <summary>Optional multi-slot constraints for two-stage tiered offer selection.</summary>
     public sealed class TieredOfferOptions<T, TTier>
     {
