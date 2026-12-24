@@ -28,6 +28,8 @@ namespace ZeroEngine.Festival
         private TimeSpan _debugTimeElapsedOrigin;
         private string _debugFestivalOverrideId;
         private bool _debugDisableOverride;
+        private FestivalSnapshot _remoteAuthoritySnapshot;
+        private bool _remoteRespectLocalOffPreference = true;
         private bool _currentHasCalendarContext;
         private CalendarContext _currentCalendarContext;
 
@@ -40,6 +42,8 @@ namespace ZeroEngine.Festival
         public DateTimeOffset? DebugTimeOverride => TryResolveDebugTimeOverride(out var now) ? now : (DateTimeOffset?)null;
         public string DebugFestivalOverrideId => _debugFestivalOverrideId;
         public bool IsDebugDisabled => _debugDisableOverride;
+        public bool IsRemoteAuthorityActive => _remoteAuthoritySnapshot != null;
+        public FestivalSnapshot RemoteAuthoritySnapshot => _remoteAuthoritySnapshot;
         public IReadOnlyList<FestivalRuleDefinition> Definitions => _definitions;
 
         public event Action<FestivalSnapshot> OnChanged;
@@ -227,6 +231,48 @@ namespace ZeroEngine.Festival
             ClearDebugTimeState();
             _debugFestivalOverrideId = null;
             _debugDisableOverride = false;
+            OnScheduleInputChanged?.Invoke();
+            Refresh();
+        }
+
+        /// <summary>
+        /// Applies an authoritative remote festival snapshot (for example, synchronized from a multiplayer host).
+        /// While active, local clock/date/forced preferences and debug overrides are suspended in favor of the
+        /// remote snapshot, except when <paramref name="respectLocalOffPreference"/> is true and the local player
+        /// explicitly chose <see cref="FestivalPreferenceMode.Off"/>.
+        /// </summary>
+        public void SetRemoteAuthoritySnapshot(FestivalSnapshot snapshot, bool respectLocalOffPreference = true)
+        {
+            if (snapshot == null)
+            {
+                ClearRemoteAuthoritySnapshot();
+                return;
+            }
+
+            bool unchanged = _remoteAuthoritySnapshot != null
+                && _remoteRespectLocalOffPreference == respectLocalOffPreference
+                && _remoteAuthoritySnapshot.ContentEquals(snapshot);
+
+            _remoteAuthoritySnapshot = snapshot;
+            _remoteRespectLocalOffPreference = respectLocalOffPreference;
+
+            if (!unchanged)
+                OnScheduleInputChanged?.Invoke();
+
+            Refresh();
+        }
+
+        /// <summary>
+        /// Clears any active remote authority override and restores local evaluation from clock, preferences,
+        /// and debug overrides.
+        /// </summary>
+        public void ClearRemoteAuthoritySnapshot()
+        {
+            if (_remoteAuthoritySnapshot == null)
+                return;
+
+            _remoteAuthoritySnapshot = null;
+            _remoteRespectLocalOffPreference = true;
             OnScheduleInputChanged?.Invoke();
             Refresh();
         }
@@ -573,6 +619,20 @@ namespace ZeroEngine.Festival
         {
             hasContext = false;
             context = default;
+
+            if (_remoteAuthoritySnapshot != null)
+            {
+                if (_remoteRespectLocalOffPreference && _preference.Mode == FestivalPreferenceMode.Off)
+                {
+                    return FestivalSnapshot.Empty(
+                        _remoteAuthoritySnapshot.EvaluatedDate,
+                        FestivalPreferenceMode.Off,
+                        _remoteAuthoritySnapshot.ClockSource,
+                        _remoteAuthoritySnapshot.ClockTrust);
+                }
+
+                return _remoteAuthoritySnapshot;
+            }
 
             if (!_debugDisableOverride
                 && string.IsNullOrEmpty(_debugFestivalOverrideId)
@@ -1071,7 +1131,7 @@ namespace ZeroEngine.Festival
         private bool TryResolveCountdownEvaluation(out CountdownEvaluation evaluation)
         {
             evaluation = default;
-            if (_debugDisableOverride || !string.IsNullOrEmpty(_debugFestivalOverrideId))
+            if (_remoteAuthoritySnapshot != null || _debugDisableOverride || !string.IsNullOrEmpty(_debugFestivalOverrideId))
                 return false;
 
             if (!TryResolveCalendarContext(out var context))

@@ -143,6 +143,18 @@ namespace ZeroEngine.Festival.Unity
         public static bool IsActive(string festivalId) => Service.IsActive(festivalId);
         public static bool IsPrimary(string festivalId) => Service.IsPrimary(festivalId);
         public static bool IsPeakDay(string festivalId) => Service.IsPeakDay(festivalId);
+        public static bool IsRemoteAuthorityActive => Service.IsRemoteAuthorityActive;
+        public static FestivalSnapshot RemoteAuthoritySnapshot => Service.RemoteAuthoritySnapshot;
+
+        public static void SetRemoteAuthoritySnapshot(FestivalSnapshot snapshot, bool respectLocalOffPreference = true)
+        {
+            Service.SetRemoteAuthoritySnapshot(snapshot, respectLocalOffPreference);
+        }
+
+        public static void ClearRemoteAuthoritySnapshot()
+        {
+            Service.ClearRemoteAuthoritySnapshot();
+        }
 
         public static bool TryGetPrimaryDefinition(out FestivalDefinitionAsset definition)
         {

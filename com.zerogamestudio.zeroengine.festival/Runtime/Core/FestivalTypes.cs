@@ -219,7 +219,7 @@ namespace ZeroEngine.Festival
         public IReadOnlyList<FestivalActiveEntry> ActiveFestivals { get; }
         public FestivalClockSource ClockSource { get; }
         public FestivalClockTrust ClockTrust { get; }
-        internal bool IsForcedSnapshot { get; }
+        public bool IsForcedSnapshot { get; }
 
         public string PrimaryFestivalId => PrimaryFestival?.Id ?? string.Empty;
         public bool HasActiveFestival => ActiveFestivals.Count > 0;
