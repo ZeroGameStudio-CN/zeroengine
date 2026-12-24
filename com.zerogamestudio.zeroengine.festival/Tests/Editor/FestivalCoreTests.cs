@@ -857,5 +857,70 @@ namespace ZeroEngine.Festival.Tests
             Assert.That(posService.Current.EvaluatedDate, Is.EqualTo(DateTime.MinValue.Date));
             Assert.IsFalse(posService.TryGetTimeUntilNextCalendarDay(out _));
         }
+
+        [Test]
+        public void RemoteAuthoritySnapshot_OverridesLocalEvaluationRespectsLocalOffAndRestoresCleanly()
+        {
+            var christmas = new FestivalRuleDefinition(
+                "christmas", "圣诞节", 100, true,
+                new IFestivalDateRule[] { new FixedGregorianRule(12, 20, 12, 30, peakMonth: 12, peakDay: 25) });
+            var spring = new FestivalRuleDefinition(
+                "spring_festival", "春节", 110, true,
+                new IFestivalDateRule[] { new ChineseLunarRule(1, 1, daysBefore: 5, daysAfter: 7) });
+
+            var localClock = new FixedFestivalClock(new DateTime(2026, 6, 15));
+            var prefStore = new InMemoryFestivalPreferenceStore(FestivalPreferenceState.Auto);
+            var clientService = new FestivalService(new[] { christmas, spring }, localClock, prefStore);
+            var hostService = new FestivalService(new[] { christmas, spring }, new FixedFestivalClock(new DateTime(2026, 12, 25)));
+
+            int changes = 0;
+            clientService.OnChanged += _ => changes++;
+
+            Assert.IsFalse(clientService.Current.HasActiveFestival);
+            Assert.IsFalse(clientService.IsRemoteAuthorityActive);
+            Assert.IsTrue(clientService.TryGetNextStartCountdown(out _));
+
+            // Host's Christmas snapshot overrides Client's summer clock and pauses local countdowns.
+            FestivalSnapshot hostXmas = hostService.Current;
+            clientService.SetRemoteAuthoritySnapshot(hostXmas);
+            Assert.IsTrue(clientService.IsRemoteAuthorityActive);
+            Assert.IsTrue(clientService.IsPrimary("christmas"));
+            Assert.IsTrue(clientService.IsPeakDay("christmas"));
+            Assert.IsFalse(clientService.TryGetNextStartCountdown(out _));
+            Assert.That(changes, Is.EqualTo(1));
+
+            // Re-applying identical snapshot does not emit redundant OnChanged events.
+            clientService.SetRemoteAuthoritySnapshot(hostXmas);
+            Assert.That(changes, Is.EqualTo(1));
+
+            // Local Force preference and debug overrides do not override active remote authority, nor corrupt saved preferences.
+            clientService.SetDebugFestivalOverride("spring_festival");
+            Assert.IsTrue(clientService.IsPrimary("christmas"));
+
+            // Local Off preference is respected when respectLocalOffPreference == true.
+            clientService.SetPreference(FestivalPreferenceState.Off);
+            Assert.IsFalse(clientService.Current.HasActiveFestival);
+            Assert.IsTrue(clientService.IsRemoteAuthorityActive);
+            Assert.That(prefStore.Load().Mode, Is.EqualTo(FestivalPreferenceMode.Off));
+
+            // Opting back in immediately restores the active remote snapshot.
+            clientService.SetPreference(FestivalPreferenceState.Auto);
+            Assert.IsTrue(clientService.IsPrimary("christmas"));
+
+            // When respectLocalOffPreference == false, remote snapshot applies even if local preference is Off.
+            clientService.SetPreference(FestivalPreferenceState.Off);
+            clientService.SetRemoteAuthoritySnapshot(hostXmas, respectLocalOffPreference: false);
+            Assert.IsTrue(clientService.IsPrimary("christmas"));
+
+            // Clearing remote authority restores local evaluation (which still has debug override spring_festival).
+            clientService.ClearRemoteAuthoritySnapshot();
+            Assert.IsFalse(clientService.IsRemoteAuthorityActive);
+            Assert.IsTrue(clientService.IsPrimary("spring_festival"));
+
+            clientService.ClearDebugOverride();
+            Assert.IsFalse(clientService.Current.HasActiveFestival);
+            clientService.SetPreference(FestivalPreferenceState.Auto);
+            Assert.IsTrue(clientService.TryGetNextStartCountdown(out _));
+        }
     }
 }

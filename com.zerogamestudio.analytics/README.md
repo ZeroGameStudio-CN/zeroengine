@@ -2,8 +2,12 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.4.2
+**版本** 3.5.1
 **Unity**: 6000.6+
+
+3.5.1 修复 `bug_report` 在空冻结身份快照下被实时 `IdentityManager` 回填的边界问题、新增 `AnalyticsBootstrap.ConfigureStoreChannel` 统一 Events v2 与反馈上下文的渠道解析（避免 Editor/Steam 分流），并收紧 `UploadManifest.json` 64 KiB 裁剪保护为精确规范路径以杜绝嵌套同名文件绕过上限。
+
+3.5.0 新增标准反馈上下文快照 `Diagnostics/FeedbackContext.json`（`schema_version=1`，`<=16 KiB`，提交瞬间冻结应用/平台/渠道/设备/会话与脱敏多平台身份，不含昵称等 PII，未初始化 Analytics 时不主动创建用户标识），并支持游戏适配层通过 `FeedbackSubmissionService.ContextSupplementProvider` 或 `FeedbackSubmissionRequest.ContextSupplement` 提供平台与构建补充信号（SDK 保持平台中立）。同时对齐 `UploadManifest.json` 64 KiB 预算并保护保留文件名，新增 `DeviceInfo.DeviceIdCollectionPolicy`（`Disabled` 不静默回退硬件哈希）、`IdentityManager.RemoveIdentity` / `SnapshotIdentities`（日志脱敏）、`SessionManager.StopSession` 幂等解绑，以及 `bug_report` 保留字段防覆盖保护。
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
 
@@ -303,6 +307,16 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v3.5.1
+- [FeedbackSubmission] 当存在冻结 `FeedbackContextSnapshot` 时无条件写入脱敏 `identities` 数组（含空数组 `[]`），防止 `ZGSServerProvider` 在提交瞬间无身份且回调期间登录后回填实时 `IdentityManager`。
+- [AnalyticsBootstrap] 新增 `AnalyticsBootstrap.ConfigureStoreChannel(string storeChannel)`，使游戏启动期注入的有效分发渠道同时作用于 Events v2 与 `FeedbackContext.json`，消除 Editor 错标与 Steam PC 渠道分流。
+- [ZipAttachmentUploader] 清单 64 KiB 裁剪保护改为精确匹配规范 `Feedback.txt` / `Diagnostics/FeedbackContext.json` 已包含条目，并增加紧凑序列化与最小化截断清单兜底，严格保证最终 `UploadManifest.json` UTF-8 长度 `<= 64 KiB`。
+
+### v3.5.0
+- [FeedbackContext] 新增标准反馈上下文快照 `Diagnostics/FeedbackContext.json`（`schema_version=1`，`<=16 KiB`，提交瞬间冻结应用/平台/渠道/设备/会话与脱敏多平台身份，不含昵称等 PII，未初始化 Analytics 时不主动创建 `SessionInfo`），并开放平台中立的 `FeedbackSubmissionService.ContextSupplementProvider` 与 `FeedbackSubmissionRequest.ContextSupplement`。
+- [ZipAttachmentUploader] 将 `UploadManifest.json` 预留上限与服务端 64 KiB 对齐，并保护 `Feedback.txt`、`UploadManifest.json` 与 `Diagnostics/FeedbackContext.json` 保留条目名。
+- [Core/Lifecycle] 新增 `DeviceInfo.DeviceIdCollectionPolicy`（`Disabled` 不回退硬件哈希）、`IdentityManager.RemoveIdentity` / `SnapshotIdentities`（线程安全且日志脱敏）、`SessionManager.StopSession` 幂等解绑与 `bug_report` 保留键保护。
 
 ### v3.4.0
 - [CrashSentinel] 新增纯 C# 有界随机访问 Windows Minidump（`crash.dmp`）头/流摘要解析器与公共入口 `CrashSentinel.TryParseWindowsMinidumpSummary`：当 `error.log` 缺失或不完整时自动从 `crash.dmp` 补齐 `native_crash_code`、`native_crash_reason`、`native_crash_module`、`native_crash_module_origin`、`native_crash_module_hash`，并补充 `native_crash_summary_source`、`native_crash_parse_status`、`native_crash_access_kind`、`native_crash_module_version` 与 `native_crash_module_rva`；严格复用脱敏与重放校验，不整文件载入、不输出路径/绝对地址/寄存器。

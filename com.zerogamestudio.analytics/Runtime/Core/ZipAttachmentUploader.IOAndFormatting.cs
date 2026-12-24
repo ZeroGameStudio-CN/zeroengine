@@ -56,6 +56,15 @@ namespace ZGS.Analytics
 
         private static byte[] BuildManifestBytesWithinBudget(UploadManifest manifest, long maxManifestBytes)
         {
+            return BuildManifestBytesWithinBudgetForEntries(manifest, maxManifestBytes, null, null);
+        }
+
+        private static byte[] BuildManifestBytesWithinBudgetForEntries(
+            UploadManifest manifest,
+            long maxManifestBytes,
+            string canonicalFeedbackEntry,
+            string canonicalContextEntry)
+        {
             byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(manifest, true));
             if (bytes.Length <= maxManifestBytes)
                 return bytes;
@@ -67,10 +76,48 @@ namespace ZGS.Analytics
 
             while (bytes.Length > maxManifestBytes)
             {
-                if (!TryOmitLastManifestAttachment(manifest) && !TryOmitLastManifestMetadata(manifest))
+                if (!TryOmitLastManifestAttachment(manifest, canonicalFeedbackEntry, canonicalContextEntry) &&
+                    !TryOmitLastManifestMetadata(manifest))
+                {
                     break;
+                }
 
                 bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(manifest, true));
+            }
+
+            if (bytes.Length > maxManifestBytes)
+                bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(manifest, false));
+
+            while (bytes.Length > maxManifestBytes && manifest.attachments.Count > 0)
+            {
+                int last = manifest.attachments.Count - 1;
+                UploadManifestAttachment dropped = manifest.attachments[last];
+                manifest.omittedAttachmentRecords++;
+                manifest.omittedAttachmentOriginalBytes += dropped.originalBytes;
+                manifest.omittedAttachmentIncludedBytes += dropped.includedBytes;
+                manifest.attachments.RemoveAt(last);
+                bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(manifest, false));
+            }
+
+            if (bytes.Length > maxManifestBytes)
+            {
+                var minimal = new UploadManifest
+                {
+                    clientPolicyVersion = manifest.clientPolicyVersion,
+                    submissionId = manifest.submissionId,
+                    partial = true,
+                    truncated = manifest.truncated,
+                    skipped = true,
+                    manifestTruncated = true,
+                    manifestTruncationReason = "manifest_budget_exceeded",
+                    maxEntries = manifest.maxEntries,
+                    maxUncompressedBytes = manifest.maxUncompressedBytes,
+                    maxLogBytes = manifest.maxLogBytes,
+                    omittedAttachmentRecords = manifest.omittedAttachmentRecords,
+                    omittedAttachmentOriginalBytes = manifest.omittedAttachmentOriginalBytes,
+                    omittedAttachmentIncludedBytes = manifest.omittedAttachmentIncludedBytes
+                };
+                bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(minimal, false));
             }
 
             return bytes;
@@ -85,17 +132,36 @@ namespace ZGS.Analytics
             return true;
         }
 
-        private static bool TryOmitLastManifestAttachment(UploadManifest manifest)
+        private static bool IsProtectedCanonicalAttachment(
+            UploadManifestAttachment attachment,
+            string canonicalFeedbackEntry,
+            string canonicalContextEntry)
+        {
+            if (attachment == null || !string.Equals(attachment.status, "included", StringComparison.Ordinal))
+                return false;
+
+            if (!string.IsNullOrEmpty(canonicalFeedbackEntry) || !string.IsNullOrEmpty(canonicalContextEntry))
+            {
+                return (!string.IsNullOrEmpty(canonicalFeedbackEntry) &&
+                        string.Equals(attachment.entryName, canonicalFeedbackEntry, StringComparison.Ordinal)) ||
+                       (!string.IsNullOrEmpty(canonicalContextEntry) &&
+                        string.Equals(attachment.entryName, canonicalContextEntry, StringComparison.Ordinal));
+            }
+
+            return string.Equals(attachment.path, FeedbackFileName, StringComparison.Ordinal) ||
+                   string.Equals(attachment.path, FeedbackContextEntryPath, StringComparison.Ordinal);
+        }
+
+        private static bool TryOmitLastManifestAttachment(
+            UploadManifest manifest,
+            string canonicalFeedbackEntry,
+            string canonicalContextEntry)
         {
             for (int i = manifest.attachments.Count - 1; i >= 0; i--)
             {
                 UploadManifestAttachment attachment = manifest.attachments[i];
-                if ((attachment.entryName != null &&
-                     attachment.entryName.EndsWith("/" + FeedbackFileName, StringComparison.Ordinal)) ||
-                    string.Equals(attachment.path, FeedbackFileName, StringComparison.Ordinal))
-                {
+                if (IsProtectedCanonicalAttachment(attachment, canonicalFeedbackEntry, canonicalContextEntry))
                     continue;
-                }
 
                 manifest.omittedAttachmentRecords++;
                 manifest.omittedAttachmentOriginalBytes += attachment.originalBytes;
@@ -399,6 +465,14 @@ namespace ZGS.Analytics
         private static string MakeUniqueEntryName(string entryName, HashSet<string> usedEntryNames)
         {
             entryName = NormalizeEntryName(entryName);
+            string baseFileName = Path.GetFileName(entryName);
+            if (string.Equals(baseFileName, ManifestFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                string dir = NormalizeEntryName(Path.GetDirectoryName(entryName) ?? string.Empty);
+                string dirPrefix = string.IsNullOrEmpty(dir) ? string.Empty : dir + "/";
+                entryName = dirPrefix + "UploadManifest_attachment.json";
+            }
+
             if (usedEntryNames.Add(entryName))
                 return entryName;
 

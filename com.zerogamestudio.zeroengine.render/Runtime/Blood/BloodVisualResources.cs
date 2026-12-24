@@ -20,12 +20,16 @@ namespace ZeroEngine.Render
         private Shader SpatialShader {get;}
         public Shader DecalShader {get;}
         public Shader DeathLensShader {get;}
+        public Shader Pixel16Shader {get;}
         public BloodVisualResources(Shader surface, Shader spatial, ParticleSystem authoredSprayTemplate=null)
-            : this(surface, spatial, authoredSprayTemplate, null, null) { }
+            : this(surface, spatial, authoredSprayTemplate, null, null, null) { }
 
         public BloodVisualResources(Shader surface, Shader spatial, ParticleSystem authoredSprayTemplate, Shader decal, Shader deathLens)
+            : this(surface, spatial, authoredSprayTemplate, decal, deathLens, null) { }
+
+        public BloodVisualResources(Shader surface, Shader spatial, ParticleSystem authoredSprayTemplate, Shader decal, Shader deathLens, Shader pixel16)
         {
-            SurfaceShader=surface;SpatialShader=spatial;AuthoredSprayTemplate=authoredSprayTemplate;DecalShader=decal;DeathLensShader=deathLens;
+            SurfaceShader=surface;SpatialShader=spatial;AuthoredSprayTemplate=authoredSprayTemplate;DecalShader=decal;DeathLensShader=deathLens;Pixel16Shader=pixel16;
         }
         private static Material Make(Shader shader,string name,int queue)
         {

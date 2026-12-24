@@ -17,12 +17,6 @@ namespace ZGS.Analytics
     /// </summary>
     public sealed class ZGSServerProvider : IAnalyticsEnqueueProvider, IAnalyticsFlushProvider, IDisposable
     {
-        private static readonly HashSet<string> ValidStoreChannels = new(StringComparer.Ordinal)
-        {
-            "steam", "epic", "appstore", "googleplay", "taptap",
-            "nintendo", "psn", "xbox", "direct", "editor", "other"
-        };
-
         private readonly string _canonicalAppId;
         private readonly string _storeChannel;
         private readonly IAnalyticsEventStore _eventStore;
@@ -371,16 +365,7 @@ namespace ZGS.Analytics
 
         private static string ResolveStoreChannel(string explicitChannel)
         {
-            string candidate = !string.IsNullOrWhiteSpace(explicitChannel)
-                ? explicitChannel
-                : AnalyticsConfig.StoreChannel;
-            if (!string.IsNullOrWhiteSpace(candidate))
-            {
-                string lower = candidate.Trim().ToLowerInvariant();
-                if (ValidStoreChannels.Contains(lower))
-                    return lower;
-            }
-            return DeviceInfo.GetCachedOrCaptureSnapshot().DefaultStoreChannel;
+            return DeviceInfo.ResolveEffectiveStoreChannel(explicitChannel, out _);
         }
 
         private static bool TryNormalizeEventName(string rawName, out string normalized)

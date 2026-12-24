@@ -5,10 +5,12 @@
     <IsPackable>false</IsPackable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <LangVersion>9.0</LangVersion>
+    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_FESTIVAL</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Combat.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Festival.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.FogOfWar.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.GameFeel.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Local.csproj" />
@@ -22,6 +24,7 @@
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Core.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.MultiPart.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Projectiles.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.festival/Tools~/PortableCore/ZeroEngine.Festival.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.fogofwar/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.gamefeel/Tools~/PortableCore/ZeroEngine.GameFeel.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.persistence/Tools~/PortableCore/ZeroEngine.Persistence.Core.csproj" />
@@ -31,6 +34,7 @@
     <Compile Include="../../Tests/Editor/CombatBridge/CombatBridgeTests.cs" />
     <Compile Include="../../Tests/Editor/CompatibilityValidatorTests.cs" />
     <Compile Include="../../Tests/Editor/Dlc/MultiplayerDlcBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/Festival/ReplicatedFestivalSyncTests.cs" />
     <Compile Include="../../Tests/Editor/FishNet/FishNetNetworkSimulatorTests.cs" />
     <Compile Include="../../Tests/Editor/FishNet/FishNetSessionChannelsTests.cs" />
     <Compile Include="../../Tests/Editor/FogOfWar/MultiplayerFogOfWarBridgeTests.cs" />

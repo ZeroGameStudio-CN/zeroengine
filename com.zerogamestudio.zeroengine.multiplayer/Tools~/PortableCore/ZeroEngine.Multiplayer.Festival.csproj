@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Festival</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_FESTIVAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Festival/FestivalSessionSyncBridge.cs" />
+    <Compile Include="../../Runtime/Festival/ReplicatedFestivalState.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.festival/Tools~/PortableCore/ZeroEngine.Festival.csproj" />
+  </ItemGroup>
+</Project>
