@@ -638,9 +638,12 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float v = fmod(seed, 2.0) < 1.0 ? 1.0 : -1.0;
 
                 bool isBeat2 = input.piece.z > 0.5;
-                float j, s, lane, launch, arrive, d1, y1, y0, g, goldEligible;
+                float j, s, lane, launch, arrive, d1, y1, y0, g, goldEligible, m0, maxTravel;
                 g = 0.5;
                 y0 = 8.0;
+                m0 = 1.0;
+                maxTravel = 5.0;
+                float h = 0.0;
 
                 if (!isBeat2)
                 {
@@ -650,84 +653,154 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     lane = 0.0;
                     if (j >= n) return output;
 
-                    g = (j + 0.5 + 0.16 * s * v) / n;
+                    float q = 0.5 * (s * v + 1.0);
+                    g = (j + 0.15 + 0.70 * q) / n;
                     float Hp = clamp(floor(0.15 * H + 0.5), 8.0, min(12.0, max(8.0, H - 2.0)));
-                    launch = 0.0;
+                    launch = T.x * (0.04 * j + 0.10 * q);
                     arrive = T.x * (0.46 + 0.54 * g);
                     d1 = 1.0;
-                    y1 = 5.0 + floor((Hp - 5.0) * g + 0.5);
-                    y0 = 8.0 + floor(min(max(0.0, H - 11.0), 8.0 * n) * g + 0.5);
-                    goldEligible = (abs(j - (n - 1.0)) < 0.5 && s * v > 0.0) ? 1.0 : 0.0;
+                    y1 = floor(lerp(5.0, Hp, g) + 0.5);
+                    y0 = clamp(floor(H * (0.22 + 0.42 * g) + 0.5), y1 + 3.0, H - 3.0);
+                    goldEligible = ((j < 0.5 && q < 0.5) || (abs(j - (n - 1.0)) < 0.5 && q > 0.5)) ? 1.0 : 0.0;
+
+                    if (p < launch || p >= arrive || arrive <= launch + 0.001) return output;
+
+                    float Rs = s < 0.0 ? Rminus : Rplus;
+                    if (Rs - d1 < 5.0) return output;
+
+                    h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0), 7.0);
+                    m0 = (Rs - d1 >= 7.0) ? 2.0 : 1.0;
+                    float D = Rs - m0 - 2.0;
+                    float reach = 0.78 + 0.11 * fmod(h, 3.0);
+                    float d0 = clamp(d1 + floor((D - d1) * reach + 0.5), d1 + 2.0, D);
+
+                    float u = saturate((p - launch) / max(0.001, arrive - launch));
+                    float w = 1.0 - u;
+                    float d = d1 + floor((d0 - d1) * w * (1.0 + 0.45 * u) + 0.5);
+                    float y = y1 + floor((y0 - y1) * w * (1.0 - 0.20 * u) + 0.5);
+                    float x = a + s * d;
+                    float m = u >= 0.72 ? 1.0 : m0;
+
+                    float2 lo = float2(s > 0.0 ? x : x - m - 2.0, y - 1.0);
+                    float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 1.0, y + 3.0);
+                    float2 artPos = lerp(lo, hi, input.corner);
+
+                    float4 clipPos;
+                    if (!ProjectEntryArtPos(artPos, k, zBackRel, clipPos))
+                        return output;
+
+                    output.positionCS = clipPos;
+                    output.bodyPos = artPos;
+                    output.corner = input.corner;
+                    output.tech = float4(x, y, s, -2.0);
+                    output.gather = float3(m, u, goldEligible);
+                    return output;
                 }
                 else
                 {
                     float b = input.piece.x;
                     lane = input.piece.y;
                     j = b;
-                    if (lane > 1.5 && big < 0.5) return output;
-
-                    s = v * (fmod(b, 2.0) < 1.0 ? 1.0 : -1.0);
-                    if (lane > 0.5 && lane < 1.5) s = -s;
 
                     float row = ceil(b * N * 0.125 - 0.5);
                     if (row < 0.0 || row >= N || floor(8.0 * (row + 0.5) / N) != b)
                         return output;
 
+                    float bandStep = (T.y - T.x) / 7.0;
+                    float Tb = T.x + b * bandStep;
+                    s = v * (fmod(b, 2.0) < 1.0 ? 1.0 : -1.0);
+
+                    float Rs = s < 0.0 ? Rminus : Rplus;
                     float P = max(2.0, floor(0.24 * max(5.0, R - 1.0) + 0.5));
-                    d1 = lane > 1.5 ? (P + 4.0) : min(P, R - 5.0);
-                    y1 = k * (row + 1.0) - 1.0;
-                    if (y1 > H - 3.0) y1 = k * row;
-                    if (y1 < 1.0 || y1 > H - 3.0) return output;
+                    bool bossSubBand = big > 0.5 && (abs(b - 2.0) < 0.5 || abs(b - 5.0) < 0.5) && (Rs >= P + 9.0);
+                    bool isTopBand = b >= 6.5;
+
+                    if (isTopBand && lane > 0.5) return output;
+                    if (lane > 1.5 && !bossSubBand) return output;
+                    if (lane > 0.5 && lane < 1.5 && bossSubBand) return output;
+
+                    h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0) + 2.0 * lane, 7.0);
+                    float rowBaseY = clamp(k * row, 1.0, H - 3.0);
+                    float rowTopY = clamp(k * (row + 1.0) - 1.0, 1.0, H - 3.0);
+
+                    if (isTopBand)
+                    {
+                        d1 = min(P, R - 5.0);
+                        y1 = rowBaseY;
+                        y0 = y1;
+                        launch = max(T.x * 0.85, Tb - bandStep);
+                        m0 = 1.0;
+                        maxTravel = 3.0;
+                        goldEligible = 0.0;
+                    }
+                    else if (lane < 0.5)
+                    {
+                        d1 = min(P, R - 5.0);
+                        y1 = rowTopY;
+                        y0 = min(H - 3.0, y1 + 1.0);
+                        launch = max(T.x * 0.85, Tb - bandStep);
+                        m0 = (Rs - d1 >= 7.0) ? 2.0 : 1.0;
+                        maxTravel = 5.0 + fmod(h, 3.0);
+                        goldEligible = (abs(b - 2.0) < 0.5 || abs(b - 5.0) < 0.5) ? 1.0 : 0.0;
+                    }
+                    else if (lane < 1.5)
+                    {
+                        d1 = min(P, R - 5.0);
+                        y1 = rowBaseY;
+                        y0 = y1;
+                        launch = max(T.x * 0.85, Tb - 0.5 * bandStep);
+                        m0 = 1.0;
+                        maxTravel = 3.0;
+                        goldEligible = 0.0;
+                    }
+                    else
+                    {
+                        d1 = P + 4.0;
+                        y1 = rowBaseY;
+                        y0 = y1;
+                        launch = max(T.x * 0.85, Tb - 0.5 * bandStep);
+                        m0 = 1.0;
+                        maxTravel = 3.0;
+                        goldEligible = 1.0;
+                    }
+
+                    if (Rs - d1 < 5.0) return output;
 
                     float col = clamp(floor((a + s * d1) / k), 0.0, max(0.0, B.z - 1.0));
                     arrive = min(T.y, ZEGridAt(float2(col, row), B, T));
-                    float flight = lane < 0.5 ? 0.150 : (lane < 1.5 ? 0.130 : 0.115);
-                    launch = arrive - flight;
-                    goldEligible = (lane < 0.5 && (abs(b - 2.0) < 0.5 || abs(b - 5.0) < 0.5)) ? 1.0 : 0.0;
-                }
+                    if (p < launch || p >= arrive || arrive <= launch + 0.005) return output;
 
-                if (p < launch || p >= arrive) return output;
+                    float D = Rs - m0 - 2.0;
+                    float d0 = min(D, d1 + maxTravel);
+                    if (d0 < d1 + 1.0) return output;
 
-                float Rs = s < 0.0 ? Rminus : Rplus;
-                if (Rs - d1 < 5.0) return output;
+                    bool pillarOff;
+                    float pTop = RitualPillarTopY(p, T, N, k, H, pillarOff);
+                    if (pillarOff) return output;
 
-                float h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0) + 2.0 * lane, 7.0);
-                bool wing = lane > 1.5;
-                float m = (!wing && Rs - d1 >= 7.0) ? 2.0 : 1.0;
-                float d0 = min(Rs - m - 2.0, d1 + (wing ? 4.0 : 7.0) + fmod(h, 3.0) + (big > 0.5 ? 2.0 : 0.0));
+                    float u = saturate((p - launch) / max(0.001, arrive - launch));
+                    float w = 1.0 - u;
+                    float d = d1 + floor((d0 - d1) * w * (1.0 + 0.45 * u) + 0.5);
+                    float y = y1 + floor((y0 - y1) * w * (1.0 - 0.20 * u) + 0.5);
+                    y = clamp(min(y, pTop + 1.0), 1.0, H - 3.0);
+                    float x = a + s * d;
+                    float m = u >= 0.72 ? 1.0 : m0;
 
-                if (!isBeat2)
-                {
-                    float taper = (2.0 * g - 1.0) * (2.0 * g - 1.0);
-                    d0 = max(d1 + 2.0, d0 - floor(taper * min(4.0, 0.55 * (d0 - d1)) + 0.5));
-                }
-                else
-                {
-                    float rise = lane < 0.5 ? 6.0 : (lane < 1.5 ? 4.0 : 2.0);
-                    y0 = min(H - 3.0, y1 + rise + fmod(h, 2.0));
-                }
+                    float2 lo = float2(s > 0.0 ? x : x - m - 2.0, y - 1.0);
+                    float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 1.0, y + 3.0);
+                    float2 artPos = lerp(lo, hi, input.corner);
 
-                float u = saturate((p - launch) / max(0.001, arrive - launch - 0.032));
-                float remain = 1.0 - u;
-                float d = d1 + floor((d0 - d1) * remain * (1.0 + 0.5 * u) + 0.5);
-                float y = y1 + floor((y0 - y1) * remain * remain + 0.5);
-                float x = a + s * d;
-                if (u >= 0.72) m = 1.0;
+                    float4 clipPos;
+                    if (!ProjectEntryArtPos(artPos, k, zBackRel, clipPos))
+                        return output;
 
-                float2 lo = float2(s > 0.0 ? x - 1.0 : x - m - 2.0, y - 1.0);
-                float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 2.0, y + 3.0);
-                float2 artPos = lerp(lo, hi, input.corner);
-
-                float4 clipPos;
-                if (!ProjectEntryArtPos(artPos, k, zBackRel, clipPos))
+                    output.positionCS = clipPos;
+                    output.bodyPos = artPos;
+                    output.corner = input.corner;
+                    output.tech = float4(x, y, s, -2.0);
+                    output.gather = float3(m, u, goldEligible);
                     return output;
-
-                output.positionCS = clipPos;
-                output.bodyPos = artPos;
-                output.corner = input.corner;
-                output.tech = float4(x, y, s, -2.0);
-                output.gather = float3(m, u, goldEligible);
-                return output;
+                }
             }
 
             Varyings GatherVertex(Attributes input)
@@ -1058,7 +1131,15 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 if (_EntryGridState.x > .5)
                 {
-                    // Handcrafted 48-PPU bent brushstroke pixel condense shards (zero texture reads, analytic 1px ink).
+                    // Per-camera screen-space horizontal safety clip across ALL external procedural VFX (shards + pillar + sigil).
+                    if (_GatherUvBasis.z > 0.5)
+                    {
+                        float screenNormX = GetNormalizedScreenSpaceUV(input.positionCS.xy).x;
+                        if (_GatherUvBasis.x >= _GatherUvBasis.y || screenNormX < _GatherUvBasis.x || screenNormX > _GatherUvBasis.y)
+                            discard;
+                    }
+
+                    // Handcrafted 48-PPU bent brushstroke pixel condense shards (zero texture reads, local dark-crimson underside ink).
                     if (input.tech.w < -1.5)
                     {
                         float2 i = floor(input.bodyPos);
@@ -1080,31 +1161,33 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                         float u = input.gather.y;
                         float goldEligible = input.gather.z;
 
-                        float d = (i.x - headX) * side;
-                        float e = i.y - headY;
+                        float d = round((i.x - headX) * side);
+                        float e = round(i.y - headY);
                         bool row0 = abs(e) < 0.5 && d >= -0.5 && d <= m + 0.5;
-                        bool row1 = abs(e - 1.0) < 0.5 && d >= 0.5 && d <= m + 1.5;
-                        bool ink0 = abs(e) <= 1.25 && d >= -1.25 && d <= m + 1.25;
-                        bool ink1 = abs(e - 1.0) <= 1.25 && d >= -0.25 && d <= m + 2.25;
-                        if (!ink0 && !ink1) discard;
+                        bool row1 = abs(e - 1.0) < 0.5 && d >= -0.5 && d <= m + 1.5;
+                        bool tip  = m > 1.5 && abs(e - 2.0) < 0.5 && abs(d - (m + 1.0)) < 0.5;
+                        bool core = row0 || row1 || tip;
+                        bool ink  = (abs(e + 1.0) < 0.5 && d >= -0.5 && d <= m + 0.5)
+                                 || (abs(e - 1.0) < 0.5 && abs(d - (m + 2.0)) < 0.5);
+                        if (!core && !ink) discard;
 
-                        bool core = row0 || row1;
-                        bool head = abs(d) < 0.5 && abs(e) < 0.5;
-                        half3 cCond = _ShadowColor.rgb;
-                        if (core)
-                        {
-                            cCond = d <= 1.5 ? _EdgeColor.rgb : _PrimaryColor.rgb;
-                            if (head)
-                                cCond = _AccentColor.rgb;
-                            if (head && goldEligible > 0.5 && u >= 0.90)
-                                cCond = _FlashColor.rgb;
-                        }
+                        bool head = abs(d) < 0.5 && (abs(e) < 0.5 || abs(e - 1.0) < 0.5);
+                        half3 tailCol = lerp(_PrimaryColor.rgb, _EdgeColor.rgb, 0.55h);
+                        half3 bodyCol = lerp(_EdgeColor.rgb, _AccentColor.rgb, 0.35h);
+                        half3 hotCol  = _FlashColor.rgb * half3(1.15h, 1.28h, 1.0h);
+
+                        half3 cCond = d >= m - 0.5 ? tailCol : bodyCol;
+                        if (head)
+                            cCond = lerp(_AccentColor.rgb, hotCol, 0.18h);
+                        if (head && goldEligible > 0.5 && u >= 0.68)
+                            cCond = hotCol;
+                        if (ink)
+                            cCond = lerp(_ShadowColor.rgb, _PrimaryColor.rgb, 0.50h);
 
                         half modeCond = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
                         cCond = ZEVisualColor(cCond, modeCond, _VisualPaletteInk.rgb);
                         cCond.b = clamp(cCond.b, 0.0h, 0.01171875h);
-                        half alphaCond = core ? (head ? 1.0h : 0.98h) : 0.94h;
-                        return half4(cCond, alphaCond);
+                        return half4(cCond, ink ? 0.68h : 1.0h);
                     }
 
                     // 2-quad pure-GPU 48-PPU procedural pixel-art VFX overlay (zero texture samples, 8-neighbor 1px obsidian ink).

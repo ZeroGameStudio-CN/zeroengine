@@ -842,5 +842,135 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             Assert.That(driverL.CurrentHotColor.z, Is.LessThanOrEqualTo(EntryPresentationShaderIds.EntryBlueCap));
             cam.targetTexture = null;
         }
+
+        [Test]
+        public void EntryGridShardView_ContinuousEdges_OverlappingAxes_StaggeredOccluder_DualCameraIsolation_AndScratchRelease()
+        {
+            var bodyShader = CreateSyntheticGpuGridBodyShader();
+            var gridBodyMat = Track(new Material(bodyShader));
+            var styleShader = CreateSyntheticEntryShader();
+            var styleMat = Track(new Material(styleShader));
+            styleMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowGather, 1f);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+            styleMat.SetFloat(EntryPresentationShaderIds.GridCondense, 1f);
+            styleMat.SetVector(EntryPresentationShaderIds.EntryGridTiming, new Vector4(0.26f, 0.68f, 0.14f, 0.12f));
+
+            // Exact 3 screen pixels per 48-PPU art pixel on 1920x1080 ortho camera: 1080 / (2 * 180) = 3.0 px/art-px.
+            var camRt = Track(new RenderTexture(1920, 1080, 0));
+            var camAllGo = Track(new GameObject("CamAll"));
+            camAllGo.transform.position = new Vector3(0f, 0f, -10f);
+            var camAll = camAllGo.AddComponent<Camera>();
+            camAll.orthographic = true;
+            camAll.orthographicSize = 180f / 48f;
+            camAll.cameraType = CameraType.Game;
+            camAll.cullingMask = ~0;
+            camAll.targetTexture = camRt;
+
+            var camLeftOnlyGo = Track(new GameObject("CamLeftOnly"));
+            camLeftOnlyGo.transform.position = new Vector3(0f, 0f, -10f);
+            var camLeftOnly = camLeftOnlyGo.AddComponent<Camera>();
+            camLeftOnly.orthographic = true;
+            camLeftOnly.orthographicSize = 180f / 48f;
+            camLeftOnly.cameraType = CameraType.Game;
+            camLeftOnly.cullingMask = 1 << 0;
+            camLeftOnly.targetTexture = camRt;
+
+            // Exact 64x64 solid sprite at 48 PPU (Astra I3 flipped counterexample: 40 art-px root spacing).
+            var tex64 = Track(new Texture2D(64, 64, TextureFormat.RGBA32, false));
+            var solid = new Color32[64 * 64];
+            for (int i = 0; i < solid.Length; i++) solid[i] = new Color32(255, 255, 255, 255);
+            tex64.SetPixels32(solid);
+            tex64.Apply();
+            var sprite64 = Track(Sprite.Create(tex64, new Rect(0f, 0f, 64f, 64f), new Vector2(0.5f, 0.5f), 48f, 0, SpriteMeshType.FullRect));
+
+            var goLeft = Track(new GameObject("Left64"));
+            goLeft.layer = 0;
+            goLeft.transform.position = new Vector3(0f, 0f, 0f);
+            var srLeft = goLeft.AddComponent<SpriteRenderer>();
+            srLeft.sprite = sprite64;
+            srLeft.sharedMaterial = gridBodyMat;
+
+            var goRight = Track(new GameObject("Right64Flipped"));
+            goRight.layer = 1;
+            goRight.transform.position = new Vector3(40f / 48f, 0f, 0f);
+            var srRight = goRight.AddComponent<SpriteRenderer>();
+            srRight.sprite = sprite64;
+            srRight.sharedMaterial = gridBodyMat;
+            srRight.flipX = true;
+
+            try
+            {
+                using (var driverL = EntryGridBodyDriver.TryCreate(srLeft, styleMat))
+                using (var driverR = EntryGridBodyDriver.TryCreate(srRight, styleMat))
+                using (var viewL = EntryGridShardView.TryCreate(srLeft, driverL, styleMat))
+                using (var viewR = EntryGridShardView.TryCreate(srRight, driverR, styleMat))
+                {
+                    driverL.Update(0.03f);
+                    driverR.Update(0.03f);
+                    viewL.Apply(0.03f);
+                    viewR.Apply(0.03f);
+
+                    float unClampedR = viewL.EffectiveRPlus;
+
+                    // 1) I3-1: Flipped 64x64 counterexample at 40 art-px spacing -> continuous left edge of Right64 is at +8 art-px.
+                    // With 1 screen-px gap and 0.5 art-px conservative margin, Left64 EffectiveRPlus must be <= 7 (preventing 8th-column bleed).
+                    EntryGridShardView.ApplyNeighborClampForCamera(camAll);
+                    Assert.That(viewL.EffectiveRPlus, Is.LessThanOrEqualTo(7f),
+                        "Continuous body edge + half-art-px margin must clamp Left64 Rplus to <= 7 against flipped Right64 at 40 art-px spacing.");
+                    Assert.That(viewL.EffectiveScreenClip.z, Is.EqualTo(1f).Within(0.001f));
+                    float rightTrueLeftPx = camAll.WorldToScreenPoint(new Vector3((40f - 32f) / 48f, 0f, 0f)).x;
+                    Assert.That(viewL.EffectiveScreenClip.y * 1920f, Is.LessThanOrEqualTo(rightTrueLeftPx - 0.95f),
+                        "Final screen-space horizontal clip must stay >= 1 screen px clear of Right64's continuous true left edge.");
+
+                    // 2) M1: Dual Game camera order independence (camAll must not permanently tighten camLeftOnly).
+                    EntryGridShardView.ApplyNeighborClampForCamera(camLeftOnly);
+                    float leftOnlyAfterAll = viewL.EffectiveRPlus;
+                    Vector4 leftOnlyClipAfterAll = viewL.EffectiveScreenClip;
+                    Assert.That(leftOnlyAfterAll, Is.EqualTo(unClampedR).Within(0.001f),
+                        "CamLeftOnly (which hides Right64) must recover full un-clamped R regardless of prior CamAll render.");
+                    Assert.That(leftOnlyClipAfterAll.z, Is.EqualTo(0f).Within(0.001f));
+
+                    // Reverse camera order and verify identical results.
+                    EntryGridShardView.ApplyNeighborClampForCamera(camLeftOnly);
+                    Assert.That(viewL.EffectiveRPlus, Is.EqualTo(leftOnlyAfterAll).Within(0.001f));
+                    EntryGridShardView.ApplyNeighborClampForCamera(camAll);
+                    Assert.That(viewL.EffectiveRPlus, Is.LessThanOrEqualTo(7f));
+
+                    // 3) I3-3: Staggered spawn occluder (Right64 at p=0.78 > ShardCutoff 0.68 still occludes Left64 at p=0.05).
+                    driverR.Update(0.78f);
+                    viewR.Apply(0.78f);
+                    driverL.Update(0.05f);
+                    viewL.Apply(0.05f);
+                    EntryGridShardView.ApplyNeighborClampForCamera(camAll);
+                    Assert.That(viewL.EffectiveRPlus, Is.LessThanOrEqualTo(7f),
+                        "Staggered neighbor past ShardCutoff (0.68) but before SettleAt (0.94) must still occlude newly spawning actor.");
+
+                    // 4) I3-2: Overlapping axes (same X, same facing) -> both sides clamp to 0 and external VFX clip becomes empty.
+                    goRight.transform.position = Vector3.zero;
+                    srRight.flipX = false;
+                    driverR.TryLockGeometry();
+                    driverR.Update(0.10f);
+                    viewR.Apply(0.10f);
+                    driverL.Update(0.10f);
+                    viewL.Apply(0.10f);
+                    EntryGridShardView.ApplyNeighborClampForCamera(camAll);
+                    Assert.That(viewL.EffectiveRMinus, Is.EqualTo(0f).Within(0.001f));
+                    Assert.That(viewL.EffectiveRPlus, Is.EqualTo(0f).Within(0.001f));
+                    Assert.That(viewL.EffectiveScreenClip.z, Is.EqualTo(1f).Within(0.001f));
+                    Assert.That(viewL.EffectiveScreenClip.x, Is.GreaterThan(viewL.EffectiveScreenClip.y),
+                        "Overlapping axes must emit an empty screen-space clip interval to disable external procedural VFX on both sides.");
+                }
+
+                // 5) M2: Disposing all active views must immediately clear static scratchProjections & active registry.
+                Assert.That(EntryGridShardView.ActiveEntryViewCount, Is.EqualTo(0));
+                Assert.That(EntryGridShardView.ScratchProjectionCount, Is.EqualTo(0));
+            }
+            finally
+            {
+                camAll.targetTexture = null;
+                camLeftOnly.targetTexture = null;
+            }
+        }
     }
 }

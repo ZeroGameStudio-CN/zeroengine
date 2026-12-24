@@ -27,9 +27,12 @@ namespace ZeroEngine.Render.Entry
 
         private static Mesh sharedOverlayMesh;
         private static Mesh sharedCondenseMesh;
-        private static readonly List<EntryGridShardView> activeCondenseViews = new(16);
+        private static readonly List<EntryGridShardView> activeEntryViews = new(16);
         private static readonly List<ScreenProjection> scratchProjections = new(16);
         private static bool cameraHookRegistered;
+
+        internal static int ActiveEntryViewCount => activeEntryViews.Count;
+        internal static int ScratchProjectionCount => scratchProjections.Count;
 
         private struct ScreenProjection
         {
@@ -44,7 +47,7 @@ namespace ZeroEngine.Render.Entry
         public static void ResetSharedMeshes()
         {
             UnregisterCameraHook();
-            activeCondenseViews.Clear();
+            activeEntryViews.Clear();
             scratchProjections.Clear();
             ReleaseMesh(ref sharedOverlayMesh);
             ReleaseMesh(ref sharedCondenseMesh);
@@ -95,103 +98,127 @@ namespace ZeroEngine.Render.Entry
         }
 
         /// <summary>
-        /// Computes pairwise screen-space horizontal bounds across active condensing entry views for the given
-        /// camera so shards stay strictly within each actor's silhouette lane and never bleed onto neighbors.
+        /// Computes camera-isolated pairwise screen-space horizontal safe bounds across all active entry views
+        /// for the given camera so shards, pillar, and floor sigil stay strictly inside each actor's safe lane
+        /// without bleeding onto neighbors or mutating other cameras' state.
         /// </summary>
         public static void ApplyNeighborClampForCamera(Camera camera)
         {
-            if (activeCondenseViews.Count == 0 || !camera) return;
+            if (activeEntryViews.Count == 0 || !camera) return;
             if (camera.cameraType != CameraType.Game && camera.cameraType != CameraType.SceneView) return;
 
-            for (int i = activeCondenseViews.Count - 1; i >= 0; i--)
+            for (int i = activeEntryViews.Count - 1; i >= 0; i--)
             {
-                var v = activeCondenseViews[i];
-                if (v == null || v.disposed || !v.renderer || !v.owner || !v.condenseRegistered)
+                var v = activeEntryViews[i];
+                if (v == null || v.disposed || !v.renderer || !v.owner || !v.entryRegistered)
                 {
-                    if (v != null) v.condenseRegistered = false;
-                    activeCondenseViews.RemoveAt(i);
+                    if (v != null) v.entryRegistered = false;
+                    activeEntryViews.RemoveAt(i);
                 }
             }
-            if (activeCondenseViews.Count == 0)
+            if (activeEntryViews.Count == 0)
             {
+                scratchProjections.Clear();
                 UnregisterCameraHook();
                 return;
             }
 
             scratchProjections.Clear();
-            int mask = camera.cullingMask;
-            float nearClip = camera.nearClipPlane;
-
-            for (int i = 0; i < activeCondenseViews.Count; i++)
+            try
             {
-                var v = activeCondenseViews[i];
-                if (!v.renderer.enabled || !v.currentCondenseActive) continue;
-                if ((mask & (1 << v.renderer.gameObject.layer)) == 0) continue;
-                if (!TryProjectView(camera, nearClip, v, out var proj)) continue;
-                scratchProjections.Add(proj);
+                int mask = camera.cullingMask;
+                float nearClip = camera.nearClipPlane;
+                float targetWidth = camera.targetTexture
+                    ? camera.targetTexture.width
+                    : Mathf.Max(1f, camera.pixelWidth / Mathf.Max(0.0001f, camera.rect.width));
+
+                for (int i = 0; i < activeEntryViews.Count; i++)
+                {
+                    var v = activeEntryViews[i];
+                    if (!v.renderer.enabled) continue;
+                    if ((mask & (1 << v.renderer.gameObject.layer)) == 0) continue;
+                    if (!TryProjectView(camera, nearClip, v, out var proj)) continue;
+                    scratchProjections.Add(proj);
+                }
+
+                int count = scratchProjections.Count;
+                if (count == 0) return;
+
+                for (int i = 0; i < count; i++)
+                {
+                    var pI = scratchProjections[i];
+                    var v = pI.View;
+                    float maxRightDist = float.PositiveInfinity;
+                    float maxLeftDist = float.PositiveInfinity;
+                    bool axisOverlapped = false;
+
+                    for (int j = 0; j < count; j++)
+                    {
+                        if (i == j) continue;
+                        var pJ = scratchProjections[j];
+                        if (pI.MinY > pJ.MaxY || pJ.MinY > pI.MaxY) continue;
+
+                        if (pJ.MinX <= pI.AxisScreenX && pI.AxisScreenX <= pJ.MaxX)
+                        {
+                            // Axis falls inside a neighbor's body lane: disable external procedural VFX on both sides.
+                            axisOverlapped = true;
+                            maxLeftDist = 0f;
+                            maxRightDist = 0f;
+                            break;
+                        }
+                        if (pJ.CenterX > pI.AxisScreenX)
+                        {
+                            float limitRight = Mathf.Min(0.5f * (pI.AxisScreenX + pJ.CenterX), pJ.MinX) - 1f;
+                            maxRightDist = Mathf.Min(maxRightDist, Mathf.Max(0f, limitRight - pI.AxisScreenX));
+                        }
+                        else
+                        {
+                            float limitLeft = Mathf.Max(0.5f * (pI.AxisScreenX + pJ.CenterX), pJ.MaxX) + 1f;
+                            maxLeftDist = Mathf.Min(maxLeftDist, Mathf.Max(0f, pI.AxisScreenX - limitLeft));
+                        }
+                    }
+
+                    // Conservative frontal-ortho half-art-pixel margin so outermost stroke pixels stay strictly inside safe lane.
+                    float rRightArt = axisOverlapped
+                        ? 0f
+                        : float.IsPositiveInfinity(maxRightDist)
+                            ? v.currentR
+                            : Mathf.Max(0f, Mathf.Floor(maxRightDist / pI.MaxPxPerArtX - 0.5f));
+                    float rLeftArt = axisOverlapped
+                        ? 0f
+                        : float.IsPositiveInfinity(maxLeftDist)
+                            ? v.currentR
+                            : Mathf.Max(0f, Mathf.Floor(maxLeftDist / pI.MaxPxPerArtX - 0.5f));
+
+                    float effPlus = Mathf.Clamp(pI.PlusIsScreenRight ? rRightArt : rLeftArt, 0f, v.currentR);
+                    float effMinus = Mathf.Clamp(pI.PlusIsScreenRight ? rLeftArt : rRightArt, 0f, v.currentR);
+
+                    bool clipActive = axisOverlapped
+                        || !float.IsPositiveInfinity(maxLeftDist)
+                        || !float.IsPositiveInfinity(maxRightDist);
+                    float clipMinNormX = 0f;
+                    float clipMaxNormX = 1f;
+                    if (axisOverlapped)
+                    {
+                        clipMinNormX = 1f;
+                        clipMaxNormX = 0f;
+                    }
+                    else if (clipActive)
+                    {
+                        clipMinNormX = float.IsPositiveInfinity(maxLeftDist)
+                            ? 0f
+                            : Mathf.Clamp01((pI.AxisScreenX - maxLeftDist) / targetWidth);
+                        clipMaxNormX = float.IsPositiveInfinity(maxRightDist)
+                            ? 1f
+                            : Mathf.Clamp01((pI.AxisScreenX + maxRightDist) / targetWidth);
+                    }
+
+                    v.WriteCameraClamp(effMinus, effPlus, clipMinNormX, clipMaxNormX, clipActive);
+                }
             }
-
-            int count = scratchProjections.Count;
-            if (count == 0) return;
-
-            bool isPrimary = camera.cameraType == CameraType.Game;
-
-            for (int i = 0; i < count; i++)
+            finally
             {
-                var pI = scratchProjections[i];
-                var v = pI.View;
-                float maxRightDist = float.PositiveInfinity;
-                float maxLeftDist = float.PositiveInfinity;
-
-                for (int j = 0; j < count; j++)
-                {
-                    if (i == j) continue;
-                    var pJ = scratchProjections[j];
-                    if (pI.MinY > pJ.MaxY || pJ.MinY > pI.MaxY) continue;
-
-                    if (pJ.MinX <= pI.AxisScreenX && pI.AxisScreenX <= pJ.MaxX)
-                    {
-                        if (pJ.CenterX > pI.AxisScreenX + 0.001f) maxRightDist = 0f;
-                        else if (pJ.CenterX < pI.AxisScreenX - 0.001f) maxLeftDist = 0f;
-                        else { maxRightDist = 0f; maxLeftDist = 0f; }
-                    }
-                    else if (pJ.CenterX > pI.AxisScreenX)
-                    {
-                        float limitRight = Mathf.Min(0.5f * (pI.AxisScreenX + pJ.CenterX), pJ.MinX) - 1f;
-                        maxRightDist = Mathf.Min(maxRightDist, Mathf.Max(0f, limitRight - pI.AxisScreenX));
-                    }
-                    else
-                    {
-                        float limitLeft = Mathf.Max(0.5f * (pI.AxisScreenX + pJ.CenterX), pJ.MaxX) + 1f;
-                        maxLeftDist = Mathf.Min(maxLeftDist, Mathf.Max(0f, pI.AxisScreenX - limitLeft));
-                    }
-                }
-
-                float rRightArt = float.IsPositiveInfinity(maxRightDist)
-                    ? v.currentR
-                    : Mathf.Floor(maxRightDist / pI.MaxPxPerArtX);
-                float rLeftArt = float.IsPositiveInfinity(maxLeftDist)
-                    ? v.currentR
-                    : Mathf.Floor(maxLeftDist / pI.MaxPxPerArtX);
-
-                float candPlus = Mathf.Clamp(pI.PlusIsScreenRight ? rRightArt : rLeftArt, 0f, v.currentR);
-                float candMinus = Mathf.Clamp(pI.PlusIsScreenRight ? rLeftArt : rRightArt, 0f, v.currentR);
-
-                float effMinus, effPlus;
-                if (isPrimary)
-                {
-                    v.tightenedRMinus = Mathf.Min(v.tightenedRMinus, candMinus);
-                    v.tightenedRPlus = Mathf.Min(v.tightenedRPlus, candPlus);
-                    effMinus = v.tightenedRMinus;
-                    effPlus = v.tightenedRPlus;
-                }
-                else
-                {
-                    effMinus = Mathf.Min(v.tightenedRMinus, candMinus);
-                    effPlus = Mathf.Min(v.tightenedRPlus, candPlus);
-                }
-
-                v.WriteCondenseBounds(effMinus, effPlus);
+                scratchProjections.Clear();
             }
         }
 
@@ -202,19 +229,20 @@ namespace ZeroEngine.Render.Entry
             float sigma = v.currentSigma;
             float originX = v.currentOriginWorld.x;
             float botY = v.currentOriginWorld.y;
-            float topY = botY + v.currentH * invPpu;
+            float topY = botY + v.currentTrueH * invPpu;
             float z = v.currentCenterZ;
 
-            float worldL = originX + sigma * (v.currentL * invPpu);
-            float worldU = originX + sigma * (v.currentU * invPpu);
+            // Project continuous true body left/right edges rather than discrete pixel column indices.
+            float worldLeftEdge = originX + sigma * (v.currentLeftEdge * invPpu);
+            float worldRightEdge = originX + sigma * (v.currentRightEdge * invPpu);
             float worldAxis = originX + sigma * ((v.currentA + 0.5f) * invPpu);
             float worldPlus = originX + sigma * ((v.currentA + 1.5f) * invPpu);
 
-            Vector3 sLB = camera.WorldToScreenPoint(new Vector3(worldL, botY, z));
-            Vector3 sLT = camera.WorldToScreenPoint(new Vector3(worldL, topY, z));
-            Vector3 sUB = camera.WorldToScreenPoint(new Vector3(worldU, botY, z));
-            Vector3 sUT = camera.WorldToScreenPoint(new Vector3(worldU, topY, z));
-            if (sLB.z <= nearClip || sLT.z <= nearClip || sUB.z <= nearClip || sUT.z <= nearClip)
+            Vector3 sLB = camera.WorldToScreenPoint(new Vector3(worldLeftEdge, botY, z));
+            Vector3 sLT = camera.WorldToScreenPoint(new Vector3(worldLeftEdge, topY, z));
+            Vector3 sRB = camera.WorldToScreenPoint(new Vector3(worldRightEdge, botY, z));
+            Vector3 sRT = camera.WorldToScreenPoint(new Vector3(worldRightEdge, topY, z));
+            if (sLB.z <= nearClip || sLT.z <= nearClip || sRB.z <= nearClip || sRT.z <= nearClip)
                 return false;
 
             Vector3 sAB = camera.WorldToScreenPoint(new Vector3(worldAxis, botY, z));
@@ -222,10 +250,10 @@ namespace ZeroEngine.Render.Entry
             Vector3 sPB = camera.WorldToScreenPoint(new Vector3(worldPlus, botY, z));
             Vector3 sPT = camera.WorldToScreenPoint(new Vector3(worldPlus, topY, z));
 
-            float minX = Mathf.Min(Mathf.Min(sLB.x, sLT.x), Mathf.Min(sUB.x, sUT.x));
-            float maxX = Mathf.Max(Mathf.Max(sLB.x, sLT.x), Mathf.Max(sUB.x, sUT.x));
-            float minY = Mathf.Min(Mathf.Min(sLB.y, sLT.y), Mathf.Min(sUB.y, sUT.y));
-            float maxY = Mathf.Max(Mathf.Max(sLB.y, sLT.y), Mathf.Max(sUB.y, sUT.y));
+            float minX = Mathf.Min(Mathf.Min(sLB.x, sLT.x), Mathf.Min(sRB.x, sRT.x));
+            float maxX = Mathf.Max(Mathf.Max(sLB.x, sLT.x), Mathf.Max(sRB.x, sRT.x));
+            float minY = Mathf.Min(Mathf.Min(sLB.y, sLT.y), Mathf.Min(sRB.y, sRT.y));
+            float maxY = Mathf.Max(Mathf.Max(sLB.y, sLT.y), Mathf.Max(sRB.y, sRT.y));
 
             float dxBot = sPB.x - sAB.x;
             float dxTop = sPT.x - sAT.x;
@@ -341,24 +369,24 @@ namespace ZeroEngine.Render.Entry
         private readonly MaterialPropertyBlock properties = new();
         private bool seedLocked;
         private int frozenSeed;
-        private bool clampInitialized;
-        private float tightenedRMinus;
-        private float tightenedRPlus;
-        private float currentL;
-        private float currentU;
+        private float lastAppliedRMinus;
+        private float lastAppliedRPlus;
+        private Vector4 lastScreenClip;
+        private float currentLeftEdge;
+        private float currentRightEdge;
+        private float currentTrueH;
         private float currentA;
         private float currentR;
-        private float currentH;
         private float currentSigma = 1f;
         private float currentCenterZ;
         private Vector2 currentOriginWorld;
-        private bool currentCondenseActive;
-        private bool condenseRegistered;
+        private bool entryRegistered;
         private bool disposed;
 
         public MeshRenderer ShardRenderer => renderer;
-        public float EffectiveRMinus => tightenedRMinus;
-        public float EffectiveRPlus => tightenedRPlus;
+        public float EffectiveRMinus => lastAppliedRMinus;
+        public float EffectiveRPlus => lastAppliedRPlus;
+        public Vector4 EffectiveScreenClip => lastScreenClip;
 
         public static EntryGridShardView TryCreate(Renderer owner, EntryGridBodyDriver driver, Material styleMaterial)
         {
@@ -457,30 +485,19 @@ namespace ZeroEngine.Render.Entry
                 seedLocked = true;
             }
 
-            if (!clampInitialized)
-            {
-                tightenedRMinus = R;
-                tightenedRPlus = R;
-                clampInitialized = true;
-            }
-            else
-            {
-                tightenedRMinus = Mathf.Min(tightenedRMinus, R);
-                tightenedRPlus = Mathf.Min(tightenedRPlus, R);
-            }
-
-            currentL = L;
-            currentU = U;
+            currentLeftEdge = (G - W) * 0.5f;
+            currentRightEdge = (G + W) * 0.5f;
+            currentTrueH = Mathf.Max(0f, ArtPixelsPerUnit * bodyBounds.size.y);
             currentA = a;
             currentR = R;
-            currentH = H;
             currentSigma = sigma;
             currentCenterZ = bodyBounds.center.z;
             currentOriginWorld = driver.OriginWorld;
-            currentCondenseActive = includeCondense && progress < driver.ShardCutoff;
+            lastAppliedRMinus = R;
+            lastAppliedRPlus = R;
+            lastScreenClip = new Vector4(0f, 1f, 0f, 0f);
 
-            if (currentCondenseActive) RegisterCondenseView();
-            else UnregisterCondenseView();
+            RegisterEntryView();
 
             // Depth offsets relative to bodyBounds.center.z (Back behind body, Front in front of body).
             float zBackRel = bodyBounds.extents.z + 0.015f;
@@ -516,40 +533,48 @@ namespace ZeroEngine.Render.Entry
             properties.SetVector(EntryPresentationShaderIds.EntryGridTiming, driver.CurrentTiming);
             properties.SetVector(EntryPresentationShaderIds.GridFx, new Vector4(zBackRel, zFrontRel, a, R));
             properties.SetVector(EntryPresentationShaderIds.SpriteRect, new Vector4(W, H, k, 0f));
-            properties.SetVector(EntryPresentationShaderIds.BodyRect, new Vector4(tightenedRMinus, tightenedRPlus, frozenSeed, 1f));
+            properties.SetVector(EntryPresentationShaderIds.BodyRect, new Vector4(lastAppliedRMinus, lastAppliedRPlus, frozenSeed, 1f));
+            properties.SetVector(EntryPresentationShaderIds.UvBasis, lastScreenClip);
             EntryPresentationShaderIds.ApplyPaletteWithBlueCap(properties, palette);
 
             renderer.SetPropertyBlock(properties);
             renderer.enabled = true;
         }
 
-        private void WriteCondenseBounds(float rMinus, float rPlus)
+        private void WriteCameraClamp(float rMinus, float rPlus, float clipMinNormX, float clipMaxNormX, bool clipActive)
         {
             if (disposed || !renderer) return;
+            lastAppliedRMinus = rMinus;
+            lastAppliedRPlus = rPlus;
+            lastScreenClip = new Vector4(clipMinNormX, clipMaxNormX, clipActive ? 1f : 0f, 0f);
             properties.SetVector(EntryPresentationShaderIds.BodyRect, new Vector4(rMinus, rPlus, frozenSeed, 1f));
+            properties.SetVector(EntryPresentationShaderIds.UvBasis, lastScreenClip);
             renderer.SetPropertyBlock(properties);
         }
 
-        private void RegisterCondenseView()
+        private void RegisterEntryView()
         {
-            if (condenseRegistered) return;
-            activeCondenseViews.Add(this);
-            condenseRegistered = true;
+            if (entryRegistered) return;
+            activeEntryViews.Add(this);
+            entryRegistered = true;
             RegisterCameraHookIfNeeded();
         }
 
-        private void UnregisterCondenseView()
+        private void UnregisterEntryView()
         {
-            if (!condenseRegistered) return;
-            condenseRegistered = false;
-            activeCondenseViews.Remove(this);
-            if (activeCondenseViews.Count == 0) UnregisterCameraHook();
+            if (!entryRegistered) return;
+            entryRegistered = false;
+            activeEntryViews.Remove(this);
+            if (activeEntryViews.Count == 0)
+            {
+                scratchProjections.Clear();
+                UnregisterCameraHook();
+            }
         }
 
         private void DisableView()
         {
-            currentCondenseActive = false;
-            UnregisterCondenseView();
+            UnregisterEntryView();
             if (renderer) renderer.enabled = false;
         }
 
@@ -567,8 +592,7 @@ namespace ZeroEngine.Render.Entry
         {
             if (disposed) return;
             disposed = true;
-            currentCondenseActive = false;
-            UnregisterCondenseView();
+            UnregisterEntryView();
             if (renderer)
             {
                 if (Application.isPlaying) Object.Destroy(renderer.gameObject);
