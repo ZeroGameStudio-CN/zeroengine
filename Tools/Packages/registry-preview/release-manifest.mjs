@@ -5893,18 +5893,39 @@ export default {
             "com.zerogamestudio.zeroengine.render": "0.16.3",
             "com.unity.modules.animation": "1.0.0",
             "com.unity.modules.terrain": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e4662afa-e59744a29a85/"
+        },
+        "0.13.5": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-0.13.5.tgz",
+          "bytes": 328461,
+          "sha256": "4e89d43fb09e949d351b904ce57acce43a664c27519eaf590463a97288fd063d",
+          "sha512": "sha512-xGojww1xHnTDwBQxOmTZ9mp9KZKE3lymfWu96NggwQkxmBjDAQJnRBBVOn2n6DK1lM08CCk0v1woVUB0fgU5sg==",
+          "sourceCommit": "833fbfedeb4d8a0a8c785ad7c4529ad32ed5aadf",
+          "sourceTree": "bfbf61d2fb5f991c23a2ca8fc2d572f85df08e90",
+          "matchedSourceFiles": 260,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "0.16.3",
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.terrain": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-e4662afa-e59744a29a85/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-833fbfed-53a45e3fa179/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "tags": {
-        "latest": "0.13.4",
+        "latest": "0.13.5",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "summary": {
         "displayName": "ZeroEngine Render URP",
-        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, HD-2D cutaway transition/shader contracts, pixel character layout, RenderGraph cinematic impact features, and portable 2D beam/contact/afterimage/entry VFX shaders.",
+        "description": "URP actor lighting, highlight Bloom guard, body visuals, portable footstep shapes, weather-aware ground material adapters, baked XZ surface influence maps, reversible scene look override leases, HD-2D cutaway transition/shader contracts, pixel character layout, RenderGraph cinematic impact features, and portable 2D beam/contact/afterimage/entry VFX shaders.",
         "unity": "6000.6"
       }
     },
@@ -7176,13 +7197,33 @@ export default {
             "com.zerogamestudio.zeroengine.clock": "1.1.0",
             "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.4",
             "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f282174-9153a9ca1ac9/"
+        },
+        "0.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.festival-0.5.0.tgz",
+          "bytes": 84043,
+          "sha256": "0a9fa9b7707fe6c7e5994610c2a15c21c37b3c2169a1066f7246101cdd8273d7",
+          "sha512": "sha512-Uuadjv6/nB1bnRROECTsqh4h8iLOt8YfvcZNqNy2b6E5Y1qSI/4yFmKSbJwI+2XG4yxlsep5aXN3bzIpv0U8XA==",
+          "sourceCommit": "833fbfedeb4d8a0a8c785ad7c4529ad32ed5aadf",
+          "sourceTree": "851cc034766e9130db5449f4c5c0965cc2f6017d",
+          "matchedSourceFiles": 78,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.clock": "1.1.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.4",
+            "com.unity.modules.jsonserialize": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f282174-9153a9ca1ac9/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-833fbfed-53a45e3fa179/",
       "metadataAsset": "com.zerogamestudio.zeroengine.festival-registry.json",
       "tags": {
-        "latest": "0.4.0"
+        "latest": "0.5.0"
       },
       "summary": {
         "displayName": "ZeroEngine Festival",
@@ -8412,7 +8453,39 @@ export default {
         "description": "Data-driven semantic template compiler, pluggable glossary/value resolution engine, immutable structured description documents, and reusable Unity chip/card presentation.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.hub-decoration": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.hub-decoration-0.1.0.tgz",
+          "bytes": 210212,
+          "sha256": "005d44b402a28cd72ce38b385f894f60ed3fa075e31e61decc7ba7b088380f14",
+          "sha512": "sha512-oZ2jouTLGL0Kw8HBR73AKSYCyDIhYOjTrILIsy9JWYWJYkMtF+K7sRneEZMBEUzuK1/y3tTJS+H9YMbPMX8lUg==",
+          "sourceCommit": "833fbfedeb4d8a0a8c785ad7c4529ad32ed5aadf",
+          "sourceTree": "b2661151a18c42bebb281649c37c074d9b7f3591",
+          "matchedSourceFiles": 96,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.4",
+            "com.unity.modules.jsonserialize": "1.0.0"
+          }
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-833fbfed-53a45e3fa179/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.hub-decoration-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Hub Decoration",
+        "description": "Universal game-independent hub/base decoration system with unified Slot/Track/Zone + surface-stacking placement, transactional Undo/Redo editing, layered Festival conflict arbitration, incremental zero-residue Unity mounting, URP surface-influence integration, and a compact pure-C# host-to-guest multiplayer snapshot contract.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-24T15:57:41Z"
+  "updatedAt": "2026-12-24T17:34:40Z"
 };
