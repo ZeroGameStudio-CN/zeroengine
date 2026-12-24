@@ -3,6 +3,16 @@ using System.Collections.Generic;
 
 namespace ZeroEngine.HubDecoration
 {
+    public enum HubEditHistoryChangeKind : byte
+    {
+        None = 0,
+        Edit = 1,
+        Undo = 2,
+        Redo = 3,
+        Commit = 4,
+        Revert = 5
+    }
+
     /// <summary>
     /// Transactional hub editing session with deterministic validation, bounded Undo/Redo stack,
     /// preset management, atomic Commit/Revert, and fail-closed read-only enforcement when visiting
@@ -16,6 +26,7 @@ namespace ZeroEngine.HubDecoration
             new Dictionary<string, HubRoomDescriptor>(StringComparer.OrdinalIgnoreCase);
         private readonly HubDecorationCatalog _catalog;
         private readonly IDecorationOwnershipProvider _ownership;
+        private readonly IDecorationOwnershipProvider _commitOwnership;
         private readonly IHubLayoutStore _store;
         private readonly Func<HubAuthorityMode> _authorityReader;
         private readonly int _maxUndoDepth;
@@ -41,6 +52,9 @@ namespace ZeroEngine.HubDecoration
         public bool CanRedo => !IsReadOnly && _redoStack.Count > 0;
         public int CommitAttemptCount { get; private set; }
         public PlacementValidationResult LastCommitResult { get; private set; } = PlacementValidationResult.Valid;
+        public long HistoryVersion { get; private set; }
+        public HubEditHistoryChangeKind LastHistoryChange { get; private set; } = HubEditHistoryChangeKind.None;
+        public int MaxUndoDepth => _maxUndoDepth;
 
         public event Action<HubLayoutDocument> OnWorkingDocumentChanged;
 
@@ -51,7 +65,8 @@ namespace ZeroEngine.HubDecoration
             IHubLayoutStore store,
             HubLayoutDocument initialDocument,
             Func<HubAuthorityMode> authorityReader = null,
-            int maxUndoDepth = DefaultMaxUndoDepth)
+            int maxUndoDepth = DefaultMaxUndoDepth,
+            IDecorationOwnershipProvider commitOwnership = null)
         {
             if (roomDescriptors != null)
             {
@@ -64,6 +79,7 @@ namespace ZeroEngine.HubDecoration
 
             _catalog = catalog ?? new HubDecorationCatalog(Array.Empty<DecorationSpec>());
             _ownership = ownership ?? UnlockAllDecorationOwnershipProvider.Instance;
+            _commitOwnership = commitOwnership ?? _ownership;
             _store = store;
             _authorityReader = authorityReader;
             _maxUndoDepth = Math.Max(4, maxUndoDepth);
@@ -90,7 +106,7 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TryExecuteBatch(Func<HubEditSession, PlacementValidationResult> batchAction)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in read-only mode.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot edit in read-only mode."));
             if (batchAction == null)
                 return PlacementValidationResult.Valid;
 
@@ -109,7 +125,7 @@ namespace ZeroEngine.HubDecoration
 
             PlacementValidationResult result = batchAction(sandbox);
             if (!result.IsValid)
-                return result;
+                return RecordBatchResult(result);
 
             PushUndoSnapshot();
             _workingDocument = sandbox._workingDocument;
@@ -161,14 +177,19 @@ namespace ZeroEngine.HubDecoration
         }
 
         /// <summary>
-        /// Generates a unique temporary preview PlacementId guaranteed not to collide with any persisted or preserved ID.
+        /// Side-effect-free peek of the exact next auto-generated PlacementId that <see cref="TryPlace"/> will assign
+        /// for <paramref name="roomId"/>, guaranteeing preview and real placement validate identical ID lengths.
         /// </summary>
-        public string GenerateNonCollidingPreviewId(string roomId)
+        public string GenerateNonCollidingPreviewId(string roomId) =>
+            PreviewNextPlacementId(roomId);
+
+        public string PreviewNextPlacementId(string roomId)
         {
-            int idx = 1;
+            string prefix = BuildBoundedPlacementPrefix(roomId);
+            int seq = _nextGeneratedId;
             while (true)
             {
-                string candidate = $"__pv_{idx++}__";
+                string candidate = $"{prefix}_p{seq++:D4}";
                 if (!_workingDocument.TryGetRoom(roomId, out var r) || !r.ContainsOrReferencesPlacementId(candidate))
                     return candidate;
             }
@@ -374,7 +395,7 @@ namespace ZeroEngine.HubDecoration
             var removalSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             HubPlacementValidator.CollectSubtreeIds(roomLayout, existing.PlacementId, removalSet);
 
-            var result = HubPlacementValidator.ValidatePlacement(
+            var result = HubPlacementValidator.ValidatePlacementExcludingSet(
                 roomDesc,
                 _workingDocument,
                 _catalog,
@@ -559,17 +580,17 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TrySavePreset(string presetId, string displayName = null)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (string.IsNullOrWhiteSpace(presetId))
-                return PlacementValidationResult.Fail(PlacementFailureReason.PresetNotFound);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.PresetNotFound));
 
             string trimmedId = presetId.Trim();
             if (!_workingDocument.Presets.ContainsKey(trimmedId) &&
                 _workingDocument.Presets.Count >= HubPresentationSnapshotCodec.MaxPresets)
             {
-                return PlacementValidationResult.Fail(
+                return RecordBatchResult(PlacementValidationResult.Fail(
                     PlacementFailureReason.DocumentLimitExceeded,
-                    $"Preset count cannot exceed {HubPresentationSnapshotCodec.MaxPresets}.");
+                    $"Preset count cannot exceed {HubPresentationSnapshotCodec.MaxPresets}."));
             }
 
             HubLayoutDocument candidate = _workingDocument.Clone();
@@ -580,7 +601,7 @@ namespace ZeroEngine.HubDecoration
             candidate.ActivePresetId = preset.PresetId;
 
             if (!HubPresentationSnapshotCodec.TryEncodeDocument(candidate, out _, out string limitErr))
-                return PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, limitErr);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, limitErr));
 
             PushUndoSnapshot();
             _workingDocument = candidate;
@@ -591,15 +612,23 @@ namespace ZeroEngine.HubDecoration
         public PlacementValidationResult TryApplyPreset(string presetId)
         {
             if (IsReadOnly)
-                return PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority));
             if (string.IsNullOrWhiteSpace(presetId) || !_workingDocument.Presets.TryGetValue(presetId.Trim(), out HubLayoutPreset preset))
-                return PlacementValidationResult.Fail(PlacementFailureReason.PresetNotFound, $"Preset '{presetId}' not found.");
+                return RecordBatchResult(PlacementValidationResult.Fail(PlacementFailureReason.PresetNotFound, $"Preset '{presetId}' not found."));
 
             // Validate preset against current ownership, budgets, and room descriptors on a candidate copy before mutating.
+            // Preserve untouched unregistered baseline rooms when omitted by a preset so switching presets never silently
+            // destroys rooms whose descriptors are not loaded in the current session.
             HubLayoutDocument candidate = _workingDocument.Clone();
             candidate.Rooms.Clear();
             foreach (var kv in preset.Rooms)
                 candidate.Rooms[kv.Key] = kv.Value.Clone();
+            foreach (var kv in _baselineDocument.Rooms)
+            {
+                if (kv.Value == null) continue;
+                if (!_roomsById.ContainsKey(kv.Value.RoomBindingId) && !candidate.Rooms.ContainsKey(kv.Value.RoomBindingId))
+                    candidate.Rooms[kv.Value.RoomBindingId] = kv.Value.Clone();
+            }
             candidate.ActivePresetId = preset.PresetId;
             candidate.ReconcileWithCatalog(_catalog);
 
@@ -622,6 +651,8 @@ namespace ZeroEngine.HubDecoration
             _workingDocument = _undoStack[_undoStack.Count - 1];
             _undoStack.RemoveAt(_undoStack.Count - 1);
             IsDirty = ComputeDocumentFingerprint(_workingDocument) != _baselineFingerprint;
+            HistoryVersion++;
+            LastHistoryChange = HubEditHistoryChangeKind.Undo;
             OnWorkingDocumentChanged?.Invoke(_workingDocument);
             return true;
         }
@@ -635,6 +666,8 @@ namespace ZeroEngine.HubDecoration
             _workingDocument = _redoStack[_redoStack.Count - 1];
             _redoStack.RemoveAt(_redoStack.Count - 1);
             IsDirty = ComputeDocumentFingerprint(_workingDocument) != _baselineFingerprint;
+            HistoryVersion++;
+            LastHistoryChange = HubEditHistoryChangeKind.Redo;
             OnWorkingDocumentChanged?.Invoke(_workingDocument);
             return true;
         }
@@ -646,28 +679,36 @@ namespace ZeroEngine.HubDecoration
             if (IsReadOnly)
             {
                 LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "Cannot commit in read-only mode.");
-                return LastCommitResult;
+                return RecordBatchResult(LastCommitResult);
             }
 
             HubLayoutDocument candidate = _workingDocument.Clone();
             candidate.ReconcileWithCatalog(_catalog);
 
             // Re-validate current stock/budgets/rules/enums/room descriptors before persisting.
-            var docValidation = HubPlacementValidator.ValidateDocument(candidate, _roomsById, _catalog, _ownership, _baselineDocument);
+            // Uses commitOwnership (which may exclude temporary preview unlocks) so preview grants cannot poison saves.
+            var docValidation = HubPlacementValidator.ValidateDocument(candidate, _roomsById, _catalog, _commitOwnership, _baselineDocument);
             if (!docValidation.IsValid)
             {
                 LastCommitResult = docValidation;
-                return LastCommitResult;
+                return RecordBatchResult(LastCommitResult);
             }
 
             candidate.Revision = unchecked(_baselineDocument.Revision + 1u);
             if (candidate.Revision == 0u) candidate.Revision = 1u;
 
-            // Pre-flight persistence codec limits BEFORE writing so we can never emit a document our own decoder rejects.
+            // Pre-flight persistence codec limits AND derived multiplayer snapshot budget BEFORE writing
+            // so a committed layout can never fail persistence decoding or host snapshot publication.
             if (!HubPresentationSnapshotCodec.TryEncodeDocument(candidate, out _, out string encodeErr))
             {
                 LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, encodeErr);
-                return LastCommitResult;
+                return RecordBatchResult(LastCommitResult);
+            }
+
+            if (!HubPresentationSnapshotCodec.TryValidateComposedSnapshotBudget(candidate, _roomsById, _catalog, out string snapBudgetErr))
+            {
+                LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.DocumentLimitExceeded, snapBudgetErr);
+                return RecordBatchResult(LastCommitResult);
             }
 
             if (_store is IVersionedHubLayoutStore versionedStore)
@@ -677,16 +718,16 @@ namespace ZeroEngine.HubDecoration
                     if (versionedStore.HasStoredDocument && actualRev != _baselineDocument.Revision)
                     {
                         LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.RevisionConflict, $"Expected baseline revision {_baselineDocument.Revision}, but store is at revision {actualRev}.");
-                        return LastCommitResult;
+                        return RecordBatchResult(LastCommitResult);
                     }
                     LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Layout store rejected save (write-protected, corrupted, or I/O error).");
-                    return LastCommitResult;
+                    return RecordBatchResult(LastCommitResult);
                 }
             }
             else if (_store != null && !_store.TrySave(candidate))
             {
                 LastCommitResult = PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Layout store rejected save (write-protected or I/O error).");
-                return LastCommitResult;
+                return RecordBatchResult(LastCommitResult);
             }
 
             _baselineDocument = candidate.Clone();
@@ -697,6 +738,8 @@ namespace ZeroEngine.HubDecoration
             IsDirty = false;
             committedDocument = candidate;
             LastCommitResult = PlacementValidationResult.Valid;
+            HistoryVersion++;
+            LastHistoryChange = HubEditHistoryChangeKind.Commit;
             OnWorkingDocumentChanged?.Invoke(_workingDocument);
             return LastCommitResult;
         }
@@ -707,6 +750,8 @@ namespace ZeroEngine.HubDecoration
             _undoStack.Clear();
             _redoStack.Clear();
             IsDirty = false;
+            HistoryVersion++;
+            LastHistoryChange = HubEditHistoryChangeKind.Revert;
             OnWorkingDocumentChanged?.Invoke(_workingDocument);
         }
 
@@ -739,11 +784,34 @@ namespace ZeroEngine.HubDecoration
             return _catalog.TryGet(decorationId, out DecorationSpec spec) ? spec.DefaultVariantId : string.Empty;
         }
 
+        private static string BuildBoundedPlacementPrefix(string roomId)
+        {
+            string raw = string.IsNullOrWhiteSpace(roomId) ? "room" : roomId.Trim();
+            // Keep generated PlacementId prefix strictly bounded (<= 48 UTF-8 bytes) so arbitrary valid
+            // RoomBindingIds (even 91+ UTF-8 bytes) never overflow MaxPlacementIdUtf8Bytes when suffixed with _pNNNN.
+            if (System.Text.Encoding.UTF8.GetByteCount(raw) <= 48)
+                return raw;
+
+            ulong hash = HubHashUtility.CombineString(HubHashUtility.FnvOffsetBasis, raw);
+            var sb = new System.Text.StringBuilder(32);
+            int bytes = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                int charBytes = System.Text.Encoding.UTF8.GetByteCount(raw, i, 1);
+                if (bytes + charBytes > 32)
+                    break;
+                sb.Append(raw[i]);
+                bytes += charBytes;
+            }
+            return $"{sb}_{hash:x8}";
+        }
+
         private string GeneratePlacementId(string roomId)
         {
+            string prefix = BuildBoundedPlacementPrefix(roomId);
             while (true)
             {
-                string candidate = $"{roomId}_p{_nextGeneratedId++:D4}";
+                string candidate = $"{prefix}_p{_nextGeneratedId++:D4}";
                 if (!_workingDocument.TryGetRoom(roomId, out var r) || !r.ContainsOrReferencesPlacementId(candidate))
                     return candidate;
             }
@@ -792,6 +860,8 @@ namespace ZeroEngine.HubDecoration
             if (_undoStack.Count > _maxUndoDepth)
                 _undoStack.RemoveAt(0);
             _redoStack.Clear();
+            HistoryVersion++;
+            LastHistoryChange = HubEditHistoryChangeKind.Edit;
         }
 
         private void MarkDirtyAndNotify()

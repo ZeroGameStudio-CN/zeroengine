@@ -155,6 +155,7 @@ namespace ZeroEngine.HubDecoration.UI
         private float _enterElapsed = 1f;
         private bool _enterAnimating;
         private bool _isOpen;
+        private bool _ownsViewModel;
         private bool _chromeBuilt;
         private bool _isDestroyed;
 
@@ -241,7 +242,8 @@ namespace ZeroEngine.HubDecoration.UI
             bool ownsGridVisualizer = true,
             IHubSelectionHighlighter selectionHighlighter = null,
             bool ownsSelectionHighlighter = true,
-            Func<IReadOnlyDictionary<string, GameObject>> mountedInstancesProvider = null)
+            Func<IReadOnlyDictionary<string, GameObject>> mountedInstancesProvider = null,
+            bool ownsViewModel = false)
         {
             if (_isDestroyed) return;
             if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
@@ -250,6 +252,7 @@ namespace ZeroEngine.HubDecoration.UI
             ReleaseSpatialHelpers();
 
             _viewModel = viewModel;
+            _ownsViewModel = ownsViewModel;
             _roomBinding = roomBinding;
             _mountedInstancesProvider = mountedInstancesProvider ?? _theme?.MountedInstancesProvider;
             _lastCameraFocusKey = string.Empty;
@@ -544,8 +547,11 @@ namespace ZeroEngine.HubDecoration.UI
             if (_viewModel != null)
             {
                 _viewModel.OnStateChanged -= OnViewModelStateChanged;
+                if (_ownsViewModel)
+                    _viewModel.Dispose();
                 _viewModel = null;
             }
+            _ownsViewModel = false;
         }
 
         private void BindActiveDecorationSession(HubDecorationSession session)
@@ -1116,32 +1122,38 @@ namespace ZeroEngine.HubDecoration.UI
                     else if (state.TargetKind == HubEditorTargetKind.Track && state.HasSelectedTrack)
                     {
                         bool trackValid = canPlace && state.GridCursorValidation.IsValid;
+                        HubLocalPose trackPose = state.SelectedPlacement != null && state.SelectedPlacement.Kind == HubPlacementKind.Track
+                            ? new HubLocalPose(state.SelectedPlacement.LocalPose.Position, state.SelectedPlacement.LocalPose.EulerAngles, HubVec3.One, state.HoverPreviewFlipX)
+                            : new HubLocalPose(state.GridCursorPosition, state.GridCursorEuler, HubVec3.One, false);
                         _ghostPreview.ShowGhostAtPose(
                             _roomBinding,
                             HubPlacementKind.Track,
                             state.SelectedTrack.TrackId,
-                            new HubLocalPose(state.GridCursorPosition, state.GridCursorEuler, HubVec3.One, state.HoverPreviewFlipX),
+                            trackPose,
                             HubZoneOrientation.FloorXZ,
                             state.HoveredDecorationId,
                             trackValid);
                     }
-                    else if (state.HasSelectedSlot)
+                    else if (state.TargetKind == HubEditorTargetKind.AttachedSurface && state.HasSelectedSurfaceParent)
                     {
-                        if (state.HoverPreviewFlipX)
-                        {
-                            _ghostPreview.ShowGhostAtPose(
-                                _roomBinding,
-                                HubPlacementKind.Slot,
-                                state.SelectedSlot.SlotId,
-                                new HubLocalPose(HubVec3.Zero, HubVec3.Zero, HubVec3.One, flipX: true),
-                                HubZoneOrientation.FloorXZ,
-                                state.HoveredDecorationId,
-                                canPlace);
-                        }
-                        else
-                        {
-                            _ghostPreview.ShowGhost(_roomBinding, state.SelectedSlot, state.HoveredDecorationId, canPlace);
-                        }
+                        // Surface ghost uses exact candidate pose in surface-local space (or selected child's pose on replace)
+                        // instead of falling through to a Slot target.
+                        HubLocalPose surfPose = state.SelectedPlacement != null && state.SelectedPlacement.Kind == HubPlacementKind.AttachedSurface
+                            ? new HubLocalPose(state.SelectedPlacement.LocalPose.Position, state.SelectedPlacement.LocalPose.EulerAngles, HubVec3.One, state.HoverPreviewFlipX)
+                            : new HubLocalPose(new HubVec3(state.GridCursorPosition.X, 0f, state.GridCursorPosition.Z), state.GridCursorEuler, HubVec3.One, false);
+                        _ghostPreview.ShowGhostAtPose(
+                            _roomBinding,
+                            HubPlacementKind.AttachedSurface,
+                            state.SelectedSurfaceParent.ParentPlacementId,
+                            surfPose,
+                            HubZoneOrientation.FloorXZ,
+                            state.HoveredDecorationId,
+                            canPlace);
+                    }
+                    else if (state.TargetKind == HubEditorTargetKind.Slot && state.HasSelectedSlot)
+                    {
+                        // PlaceInSelectedSlot always places at HubLocalPose.Identity (FlipX=false).
+                        _ghostPreview.ShowGhost(_roomBinding, state.SelectedSlot, state.HoveredDecorationId, canPlace);
                     }
                     else
                     {
@@ -1210,7 +1222,9 @@ namespace ZeroEngine.HubDecoration.UI
                 _bannerRoot.gameObject.SetActive(true);
                 _bannerLeftBar.color = _theme.warningAccent;
                 _bannerWash.color = _theme.warningWashColor;
-                string festName = HubDecorationEditorViewModel.TranslateFestivalLabel(state.SelectedSlot.BlockingFestivalId);
+                string festName = _viewModel != null
+                    ? _viewModel.LocalizeFestivalLabel(state.SelectedSlot.BlockingFestivalId)
+                    : HubDecorationEditorViewModel.TranslateFestivalLabel(state.SelectedSlot.BlockingFestivalId);
                 if (string.IsNullOrEmpty(festName)) festName = "节日";
                 _bannerLabel.text = $"{festName}主景暂代展示 · 个人装饰完好保留";
             }
@@ -1229,7 +1243,7 @@ namespace ZeroEngine.HubDecoration.UI
                 {
                     string variantSuffix = string.IsNullOrEmpty(state.SelectedPlacement.VariantId)
                         ? string.Empty
-                        : $" · {HubDecorationEditorViewModel.TranslateVariantLabel(state.SelectedPlacement.VariantId)}";
+                        : $" · {(_viewModel != null ? _viewModel.LocalizeVariantLabel(state.SelectedPlacement.VariantId) : HubDecorationEditorViewModel.TranslateVariantLabel(state.SelectedPlacement.VariantId))}";
                     string flipSuffix = state.SelectedPlacement.LocalPose.FlipX ? " · 翻转" : string.Empty;
                     _slotOccupantLabel.text = $"当前：{ResolveDisplayName(state, state.SelectedPlacement.DecorationId)}{variantSuffix}{flipSuffix} ({state.CoordinateReadout})";
                 }
@@ -1269,7 +1283,7 @@ namespace ZeroEngine.HubDecoration.UI
                 {
                     string variantSuffix = string.IsNullOrEmpty(slot.Occupant.VariantId)
                         ? string.Empty
-                        : $" · {HubDecorationEditorViewModel.TranslateVariantLabel(slot.Occupant.VariantId)}";
+                        : $" · {(_viewModel != null ? _viewModel.LocalizeVariantLabel(slot.Occupant.VariantId) : HubDecorationEditorViewModel.TranslateVariantLabel(slot.Occupant.VariantId))}";
                     string flipSuffix = slot.Occupant.LocalPose.FlipX ? " · 翻转" : string.Empty;
                     _slotOccupantLabel.text = $"当前：{ResolveDisplayName(state, slot.Occupant.DecorationId)}{variantSuffix}{flipSuffix}";
                 }

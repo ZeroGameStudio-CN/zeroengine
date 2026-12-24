@@ -99,6 +99,7 @@ namespace ZeroEngine.HubDecoration.Unity
             public Transform AnchorParent;
             public Vector3 BaseLocalOffset;
             public Vector3 SurfaceLocalOffset;
+            public bool NormalizeInstanceRootTransform;
             public HubZoneOrientation Orientation;
         }
 
@@ -307,7 +308,7 @@ namespace ZeroEngine.HubDecoration.Unity
             if (_mountedByKey.ContainsKey(entry.InstanceKey))
                 return;
 
-            if (!TryResolveEntryAsset(entry, out string assetKey, out GameObject directPrefab, out Vector3 surfaceOffset, out string resolveErr))
+            if (!TryResolveEntryAsset(entry, out string assetKey, out GameObject directPrefab, out Vector3 surfaceOffset, out bool normalizeRootTransform, out string resolveErr))
             {
                 _failedRetryKeys.Add(entry.InstanceKey);
                 if (_skippedUnknownIds.Add(entry.DecorationId))
@@ -365,6 +366,7 @@ namespace ZeroEngine.HubDecoration.Unity
                 AnchorParent = parentTf,
                 BaseLocalOffset = baseOffset,
                 SurfaceLocalOffset = surfaceOffset,
+                NormalizeInstanceRootTransform = normalizeRootTransform,
                 Orientation = orientation,
                 LoadCts = new CancellationTokenSource()
             };
@@ -495,9 +497,16 @@ namespace ZeroEngine.HubDecoration.Unity
 
             record.Handle = handle;
             _failedRetryKeys.Remove(key);
-            // Preserve the prefab's own authored local transform under PoseRoot.
+            // Preserve the prefab's own authored local transform under PoseRoot unless the asset resolver
+            // explicitly requested root normalization (for legacy scene-dressing layers that overwrite prefab TRS).
             if (handle.Instance.transform.parent != record.PoseRoot.transform)
                 handle.Instance.transform.SetParent(record.PoseRoot.transform, false);
+            if (record.NormalizeInstanceRootTransform)
+            {
+                handle.Instance.transform.localPosition = Vector3.zero;
+                handle.Instance.transform.localRotation = Quaternion.identity;
+                handle.Instance.transform.localScale = Vector3.one;
+            }
             ApplyEntryPoseAndVariant(record.PoseRoot, handle.Instance, record.Entry, record.BaseLocalOffset, record.Orientation);
             if (_markDontSavePreview)
                 SetHideFlagsRecursive(record.PoseRoot, HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable);
@@ -560,11 +569,13 @@ namespace ZeroEngine.HubDecoration.Unity
             out string assetKey,
             out GameObject directPrefab,
             out Vector3 surfaceLocalOffset,
+            out bool normalizeInstanceRootTransform,
             out string error)
         {
             assetKey = null;
             directPrefab = null;
             surfaceLocalOffset = Vector3.zero;
+            normalizeInstanceRootTransform = false;
             error = null;
 
             if (entry.AssetRefKind == HubAssetRefKind.FestivalPrefab)
@@ -577,6 +588,7 @@ namespace ZeroEngine.HubDecoration.Unity
                     assetKey = resolved.AssetKey;
                     directPrefab = resolved.DirectPrefab;
                     surfaceLocalOffset = resolved.SurfaceLocalOffset;
+                    normalizeInstanceRootTransform = resolved.NormalizeInstanceRootTransform;
                     return true;
                 }
 
@@ -743,27 +755,40 @@ namespace ZeroEngine.HubDecoration.Unity
         private void ReleaseRecord(string key, MountedRecord record)
         {
             record.MountGeneration++;
-            if (record.LoadCts != null)
+            var cts = record.LoadCts;
+            record.LoadCts = null;
+            var handle = record.Handle;
+            record.Handle = null;
+            var root = record.PoseRoot;
+            record.PoseRoot = null;
+
+            if (cts != null)
             {
-                record.LoadCts.Cancel();
-                record.LoadCts.Dispose();
-                record.LoadCts = null;
+                try { cts.Cancel(); }
+                catch (Exception ex) { Debug.LogWarning($"[HubDecorationSession] Ignoring exception from cancellation callback on '{key}': {ex.Message}"); }
+                try { cts.Dispose(); }
+                catch (Exception ex) { Debug.LogWarning($"[HubDecorationSession] Ignoring exception disposing CTS on '{key}': {ex.Message}"); }
             }
 
-            if (record.Handle != null)
+            if (handle != null)
             {
-                record.Handle.Release();
-                record.Handle = null;
                 UnmountCallCount++;
+                try { handle.Release(); }
+                catch (Exception ex) { Debug.LogWarning($"[HubDecorationSession] Ignoring exception releasing handle on '{key}': {ex.Message}"); }
             }
 
-            if (record.PoseRoot != null)
+            if (root != null)
             {
-                GameObject root = record.PoseRoot;
-                record.PoseRoot = null;
-                root.SetActive(false);
-                if (Application.isPlaying) UnityEngine.Object.Destroy(root);
-                else UnityEngine.Object.DestroyImmediate(root);
+                try
+                {
+                    root.SetActive(false);
+                    if (Application.isPlaying) UnityEngine.Object.Destroy(root);
+                    else UnityEngine.Object.DestroyImmediate(root);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[HubDecorationSession] Ignoring exception destroying PoseRoot on '{key}': {ex.Message}");
+                }
             }
         }
 
@@ -790,9 +815,19 @@ namespace ZeroEngine.HubDecoration.Unity
 
             for (int i = _contributors.Count - 1; i >= 0; i--)
             {
-                if (_contributors[i] is IHubPresentationLifecycleContributor lc)
-                    lc.AfterUnmountAll();
-                _contributors[i]?.Dispose();
+                var c = _contributors[i];
+                if (c == null) continue;
+                try
+                {
+                    if (c is IHubPresentationLifecycleContributor lc)
+                        lc.AfterUnmountAll();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[HubDecorationSession] Contributor AfterUnmountAll failed: {ex.Message}");
+                }
+                try { c.Dispose(); }
+                catch (Exception ex) { Debug.LogWarning($"[HubDecorationSession] Contributor Dispose failed: {ex.Message}"); }
             }
             _contributors.Clear();
         }

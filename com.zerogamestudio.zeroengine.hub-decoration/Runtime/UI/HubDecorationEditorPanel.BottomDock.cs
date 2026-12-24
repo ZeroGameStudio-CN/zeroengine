@@ -151,6 +151,7 @@ namespace ZeroEngine.HubDecoration.UI
         private int _dragPointerId = int.MinValue;
         private string _dragPlacementId = string.Empty;
         private string _dragZoneId = string.Empty;
+        private HubEditSession _dragSession;
         private Vector3 _dragGrabOffsetLocal;
         private float _dragPlaneElevationY;
         private bool _dragMoved;
@@ -675,7 +676,9 @@ namespace ZeroEngine.HubDecoration.UI
             {
                 string host = string.IsNullOrWhiteSpace(state.HostDisplayName) ? "房主" : state.HostDisplayName;
                 _visitorTitleLabel.text = $"正在参观 {host} 的基地";
-                string festName = HubDecorationEditorViewModel.TranslateFestivalLabel(state.ActiveFestivalId);
+                string festName = _viewModel != null
+                    ? _viewModel.LocalizeFestivalLabel(state.ActiveFestivalId)
+                    : HubDecorationEditorViewModel.TranslateFestivalLabel(state.ActiveFestivalId);
                 bool hasFest = !string.IsNullOrEmpty(festName);
                 _visitorFestivalChip.SetActive(hasFest);
                 if (hasFest)
@@ -1468,8 +1471,9 @@ namespace ZeroEngine.HubDecoration.UI
             if (_worldContextBarRoot == null) return;
 
             DecorationPlacement sel = state.SelectedPlacement;
-            bool showEmptyCursorElevation = !state.IsReadOnly && !state.IsOverviewCameraMode && sel == null && state.CanNudgeVertical;
-            bool show = (!state.IsReadOnly && !state.IsOverviewCameraMode && sel != null) || showEmptyCursorElevation;
+            bool showEmptyCursorControls = !state.IsReadOnly && !state.IsOverviewCameraMode && sel == null &&
+                                           (state.CanNudgeVertical || state.CanNudgePrimary || state.CanNudgeSecondary);
+            bool show = (!state.IsReadOnly && !state.IsOverviewCameraMode && sel != null) || showEmptyCursorControls;
             _worldContextBarRoot.gameObject.SetActive(show);
             if (!show) return;
 
@@ -1482,9 +1486,13 @@ namespace ZeroEngine.HubDecoration.UI
                 string flipSuffix = sel.LocalPose.FlipX ? " · 翻转" : string.Empty;
                 _ctxTitleLabel.text = $"{itemName}{coordSuffix}{flipSuffix}";
             }
-            else
+            else if (state.CanNudgeVertical)
             {
                 _ctxTitleLabel.text = $"高度层游标  ·  {state.CoordinateReadout}";
+            }
+            else
+            {
+                _ctxTitleLabel.text = $"放置游标  ·  {state.CoordinateReadout}";
             }
 
             bool suspended = false;
@@ -1513,7 +1521,9 @@ namespace ZeroEngine.HubDecoration.UI
             _ctxSuspendNoteRoot.SetActive(suspended);
             if (suspended)
             {
-                string fest = HubDecorationEditorViewModel.TranslateFestivalLabel(blockingFest);
+                string fest = _viewModel != null
+                    ? _viewModel.LocalizeFestivalLabel(blockingFest)
+                    : HubDecorationEditorViewModel.TranslateFestivalLabel(blockingFest);
                 _ctxSuspendNoteLabel.text = $"{(string.IsNullOrEmpty(fest) ? "节日" : fest)}景物暂代此位 · 个人件完好保留";
             }
 
@@ -1568,9 +1578,12 @@ namespace ZeroEngine.HubDecoration.UI
 
             if (hasSelectedItem)
             {
+                string localizedVariant = _viewModel != null
+                    ? _viewModel.LocalizeVariantLabel(sel.VariantId)
+                    : HubDecorationEditorViewModel.TranslateVariantLabel(sel.VariantId);
                 string variantLabel = string.IsNullOrEmpty(sel.VariantId)
                     ? "配色"
-                    : $"配色 · {HubDecorationEditorViewModel.TranslateVariantLabel(sel.VariantId)}";
+                    : $"配色 · {localizedVariant}";
                 _ctxVariantPill.Label.text = variantLabel;
             }
 
@@ -1587,6 +1600,7 @@ namespace ZeroEngine.HubDecoration.UI
             _dragPointerId = int.MinValue;
             _dragPlacementId = string.Empty;
             _dragZoneId = string.Empty;
+            _dragSession = null;
             _dragMoved = false;
             _dragLastTargetValid = false;
             _viewModel?.CancelMovePreview();
@@ -1618,10 +1632,11 @@ namespace ZeroEngine.HubDecoration.UI
             {
                 _viewModel.SelectPlacementById(pickedVol.PlacementId);
                 float dragPlaneY = pickedVol.LocalPose.Position.Y;
-                Vector3 grabAnchor = TryRaycastActiveZone(eventData.position, dragPlaneY, out _, out Vector3 planeHitLocal)
-                    ? planeHitLocal
-                    : hitLocal3D;
-                ArmPointerDrag(eventData.pointerId, pickedVol.PlacementId, activeZone.ZoneId, pickedVol.LocalPose.Position.ToUnity(), grabAnchor);
+                // Intersect the UNCLAMPED support plane at dragPlaneY so edge picks whose plane projection
+                // falls slightly past zone bounds still compute an exact zero-jump grab offset on that plane!
+                if (!TryIntersectActiveZonePlaneUnclamped(eventData.position, dragPlaneY, out _, out Vector3 planeHitLocal))
+                    return;
+                ArmPointerDrag(eventData.pointerId, pickedVol.PlacementId, activeZone.ZoneId, pickedVol.LocalPose.Position.ToUnity(), planeHitLocal);
                 return;
             }
 
@@ -1668,6 +1683,7 @@ namespace ZeroEngine.HubDecoration.UI
             _dragPointerId = pointerId;
             _dragPlacementId = placementId;
             _dragZoneId = zoneId;
+            _dragSession = _viewModel?.EditSession;
             _dragGrabOffsetLocal = propLocalPos - hitLocalPos;
             _dragPlaneElevationY = propLocalPos.y;
             _dragMoved = false;
@@ -1678,13 +1694,16 @@ namespace ZeroEngine.HubDecoration.UI
         {
             if (!_isDraggingPlacement || eventData == null || eventData.pointerId != _dragPointerId)
                 return;
-            if (_viewModel == null || _viewModel.State == null || _viewModel.State.IsReadOnly)
+            if (_viewModel == null || _viewModel.State == null || _viewModel.State.IsReadOnly ||
+                !ReferenceEquals(_viewModel.EditSession, _dragSession))
             {
                 CancelActivePointerDrag();
                 return;
             }
             if (_viewModel.State.SelectedPlacement == null ||
-                !string.Equals(_viewModel.State.SelectedPlacement.PlacementId, _dragPlacementId, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(_viewModel.State.SelectedPlacement.PlacementId, _dragPlacementId, StringComparison.OrdinalIgnoreCase) ||
+                !_viewModel.State.HasSelectedZone ||
+                !string.Equals(_viewModel.State.SelectedZone.ZoneId, _dragZoneId, StringComparison.OrdinalIgnoreCase))
             {
                 CancelActivePointerDrag();
                 return;
@@ -1712,22 +1731,39 @@ namespace ZeroEngine.HubDecoration.UI
                 return;
 
             bool hadValidMove = _dragMoved && _dragLastTargetValid;
+            string expectedPlacementId = _dragPlacementId;
+            string expectedZoneId = _dragZoneId;
+            HubEditSession expectedSession = _dragSession;
             float planeY = _dragPlaneElevationY;
             Vector3 grabOffset = _dragGrabOffsetLocal;
             _isDraggingPlacement = false;
             _dragPointerId = int.MinValue;
             _dragPlacementId = string.Empty;
             _dragZoneId = string.Empty;
+            _dragSession = null;
             _dragMoved = false;
             _dragLastTargetValid = false;
 
-            if (hadValidMove && TryRaycastActiveZone(eventData.position, planeY, out HubZoneDescriptor releaseZone, out Vector3 releaseLocal))
+            // Verify authority, session generation, active zone, and active placement identity BEFORE committing
+            // so switching selection mid-drag (e.g. via Q/E hotkey) NEVER moves the newly selected item!
+            bool identityIntact = _viewModel != null &&
+                                  _viewModel.State != null &&
+                                  !_viewModel.State.IsReadOnly &&
+                                  ReferenceEquals(_viewModel.EditSession, expectedSession) &&
+                                  _viewModel.State.SelectedPlacement != null &&
+                                  string.Equals(_viewModel.State.SelectedPlacement.PlacementId, expectedPlacementId, StringComparison.OrdinalIgnoreCase) &&
+                                  _viewModel.State.HasSelectedZone &&
+                                  string.Equals(_viewModel.State.SelectedZone.ZoneId, expectedZoneId, StringComparison.OrdinalIgnoreCase);
+
+            if (hadValidMove && identityIntact &&
+                TryRaycastActiveZone(eventData.position, planeY, out HubZoneDescriptor releaseZone, out Vector3 releaseLocal) &&
+                string.Equals(releaseZone.ZoneId, expectedZoneId, StringComparison.OrdinalIgnoreCase))
             {
                 Vector3 releaseTarget = releaseLocal + grabOffset;
                 if (releaseZone.Orientation == HubZoneOrientation.Volume3D)
                     releaseTarget.y = planeY;
-                _viewModel?.PreviewMoveSelectedToZonePosition(releaseZone.ZoneId, releaseTarget.ToHub());
-                _viewModel?.CommitMovePreview();
+                _viewModel.PreviewMoveSelectedToZonePosition(releaseZone.ZoneId, releaseTarget.ToHub());
+                _viewModel.CommitMovePreview();
             }
             else
             {
@@ -1820,7 +1856,7 @@ namespace ZeroEngine.HubDecoration.UI
             return tMax >= 0f;
         }
 
-        private bool TryRaycastActiveZone(Vector2 screenPosition, float elevationSliceY, out HubZoneDescriptor zone, out Vector3 roomLocal)
+        private bool TryIntersectActiveZonePlaneUnclamped(Vector2 screenPosition, float elevationSliceY, out HubZoneDescriptor zone, out Vector3 roomLocal)
         {
             zone = null;
             roomLocal = Vector3.zero;
@@ -1865,6 +1901,13 @@ namespace ZeroEngine.HubDecoration.UI
 
             Vector3 worldHit = ray.GetPoint(enter);
             roomLocal = root.InverseTransformPoint(worldHit);
+            return true;
+        }
+
+        private bool TryRaycastActiveZone(Vector2 screenPosition, float elevationSliceY, out HubZoneDescriptor zone, out Vector3 roomLocal)
+        {
+            if (!TryIntersectActiveZonePlaneUnclamped(screenPosition, elevationSliceY, out zone, out roomLocal))
+                return false;
 
             const float pad = 0.65f;
             bool nearBounds = zone.Orientation switch

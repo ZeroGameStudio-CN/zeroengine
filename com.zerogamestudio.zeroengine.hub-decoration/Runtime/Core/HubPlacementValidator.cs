@@ -71,6 +71,57 @@ namespace ZeroEngine.HubDecoration
     /// </summary>
     public static class HubPlacementValidator
     {
+        /// <summary>
+        /// Catalog-independent structural relation check shared by editing, validation, and formal persistence
+        /// so malformed direct store writes (e.g. non-AttachedSurface with ParentPlacementId or empty TargetId)
+        /// are rejected consistently.
+        /// </summary>
+        public static bool ValidateStructuralPlacement(DecorationPlacement placement, out string error)
+        {
+            error = null;
+            if (placement == null || string.IsNullOrWhiteSpace(placement.PlacementId) || string.IsNullOrWhiteSpace(placement.DecorationId))
+            {
+                error = "Empty placement or decoration ID.";
+                return false;
+            }
+            if (!HubPresentationSnapshotCodec.IsValidPlacementKind(placement.Kind))
+            {
+                error = $"Invalid placement kind {(byte)placement.Kind} on placement '{placement.PlacementId}'.";
+                return false;
+            }
+            if (System.Text.Encoding.UTF8.GetByteCount(placement.PlacementId) > HubPresentationSnapshotCodec.MaxPlacementIdUtf8Bytes)
+            {
+                error = $"PlacementId '{placement.PlacementId}' exceeds MaxPlacementIdUtf8Bytes ({HubPresentationSnapshotCodec.MaxPlacementIdUtf8Bytes}).";
+                return false;
+            }
+            if (placement.Kind != HubPlacementKind.AttachedSurface && string.IsNullOrWhiteSpace(placement.TargetId))
+            {
+                error = $"Non-AttachedSurface placement '{placement.PlacementId}' ({placement.Kind}) requires a non-empty TargetId.";
+                return false;
+            }
+            if (placement.Kind != HubPlacementKind.AttachedSurface && !string.IsNullOrWhiteSpace(placement.ParentPlacementId))
+            {
+                error = $"Non-AttachedSurface placement '{placement.PlacementId}' ({placement.Kind}) must not specify ParentPlacementId.";
+                return false;
+            }
+            if (placement.Kind == HubPlacementKind.AttachedSurface && string.IsNullOrWhiteSpace(placement.ParentPlacementId))
+            {
+                error = $"AttachedSurface placement '{placement.PlacementId}' requires a non-empty ParentPlacementId.";
+                return false;
+            }
+            if (!placement.LocalPose.IsFinite)
+            {
+                error = $"Non-finite pose on placement '{placement.PlacementId}'.";
+                return false;
+            }
+            if (placement.LocalPose.Scale.X <= 0.01f || placement.LocalPose.Scale.Y <= 0.01f || placement.LocalPose.Scale.Z <= 0.01f)
+            {
+                error = $"Placement '{placement.PlacementId}' scale components must be strictly positive (> 0.01).";
+                return false;
+            }
+            return true;
+        }
+
         public static PlacementValidationResult ValidatePlacement(
             HubRoomDescriptor roomDescriptor,
             HubLayoutDocument document,
@@ -83,17 +134,28 @@ namespace ZeroEngine.HubDecoration
             HashSet<string> ignoreSet = string.IsNullOrWhiteSpace(ignorePlacementId)
                 ? null
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ignorePlacementId.Trim() };
-            return ValidatePlacement(roomDescriptor, document, catalog, ownership, candidate, ignoreSet, allowReplaceOccupiedSlot);
+            return ValidatePlacementInternal(roomDescriptor, document, catalog, ownership, candidate, ignoreSet, allowReplaceOccupiedSlot, isRevalidatingExistingPlacement: false);
         }
 
-        public static PlacementValidationResult ValidatePlacement(
+        public static PlacementValidationResult ValidatePlacementExcludingSet(
             HubRoomDescriptor roomDescriptor,
             HubLayoutDocument document,
             HubDecorationCatalog catalog,
             IDecorationOwnershipProvider ownership,
             DecorationPlacement candidate,
             IReadOnlyCollection<string> ignorePlacementIds,
-            bool allowReplaceOccupiedSlot = false)
+            bool allowReplaceOccupiedSlot = false) =>
+            ValidatePlacementInternal(roomDescriptor, document, catalog, ownership, candidate, ignorePlacementIds, allowReplaceOccupiedSlot, isRevalidatingExistingPlacement: false);
+
+        private static PlacementValidationResult ValidatePlacementInternal(
+            HubRoomDescriptor roomDescriptor,
+            HubLayoutDocument document,
+            HubDecorationCatalog catalog,
+            IDecorationOwnershipProvider ownership,
+            DecorationPlacement candidate,
+            IReadOnlyCollection<string> ignorePlacementIds,
+            bool allowReplaceOccupiedSlot,
+            bool isRevalidatingExistingPlacement)
         {
             if (roomDescriptor == null)
                 return PlacementValidationResult.Fail(PlacementFailureReason.UnknownRoom, "Room descriptor is null.");
@@ -136,15 +198,23 @@ namespace ZeroEngine.HubDecoration
                 }
             }
 
-            // Reject duplicate PlacementId against active entries, preserved-unknown entries, and orphaned preserved parent refs.
-            if (roomLayout != null &&
-                !effectiveIgnored.Contains(candidate.PlacementId) &&
-                roomLayout.ContainsOrReferencesPlacementId(candidate.PlacementId))
+            // Reject duplicate PlacementId:
+            // - For newly created placements, block colliding with active IDs, preserved IDs, AND preserved parent references
+            //   so a new placement cannot hijack an absent DLC parent's ID.
+            // - When re-validating an existing persisted placement inside ValidateDocument, allow preserved children (e.g.
+            //   missing DLC cup) to legitimately reference this active parent's PlacementId without self-colliding!
+            if (roomLayout != null && !effectiveIgnored.Contains(candidate.PlacementId))
             {
-                return PlacementValidationResult.Fail(
-                    PlacementFailureReason.DuplicatePlacementId,
-                    $"PlacementId '{candidate.PlacementId}' already exists or is referenced by preserved items in room '{roomDescriptor.RoomBindingId}'.",
-                    candidate.PlacementId);
+                bool idCollision = isRevalidatingExistingPlacement
+                    ? roomLayout.ContainsPlacementId(candidate.PlacementId)
+                    : roomLayout.ContainsOrReferencesPlacementId(candidate.PlacementId);
+                if (idCollision)
+                {
+                    return PlacementValidationResult.Fail(
+                        PlacementFailureReason.DuplicatePlacementId,
+                        $"PlacementId '{candidate.PlacementId}' already exists or is referenced by preserved items in room '{roomDescriptor.RoomBindingId}'.",
+                        candidate.PlacementId);
+                }
             }
 
             // Identify an existing slot occupant (and all of its stacked descendants) that will be removed on slot replacement.
@@ -330,10 +400,30 @@ namespace ZeroEngine.HubDecoration
                 for (int i = 0; i < ordered.Count; i++)
                 {
                     var p = ordered[i];
-                    var res = ValidatePlacement(roomDesc, sandbox, catalog, ownership, p, (IReadOnlyCollection<string>)null, allowReplaceOccupiedSlot: false);
+                    var res = ValidatePlacementInternal(roomDesc, sandbox, catalog, ownership, p, null, allowReplaceOccupiedSlot: false, isRevalidatingExistingPlacement: true);
                     if (!res.IsValid)
                         return res;
                     sandbox.Rooms[roomDesc.RoomBindingId].Placements.Add(p.Clone());
+                }
+            }
+
+            // Also inspect baseline rooms omitted from document.Rooms: deleting an unregistered room without
+            // its HubRoomDescriptor (e.g. via a preset that omitted that room) must never pass silently.
+            if (baselineForUnregisteredRooms != null)
+            {
+                foreach (var kv in baselineForUnregisteredRooms.Rooms)
+                {
+                    var baseRoom = kv.Value;
+                    if (baseRoom == null)
+                        continue;
+                    if (roomsById.ContainsKey(baseRoom.RoomBindingId))
+                        continue;
+                    if (!document.Rooms.ContainsKey(baseRoom.RoomBindingId))
+                    {
+                        return PlacementValidationResult.Fail(
+                            PlacementFailureReason.UnknownRoom,
+                            $"Cannot delete unregistered room '{baseRoom.RoomBindingId}' without its HubRoomDescriptor.");
+                    }
                 }
             }
 
@@ -625,7 +715,8 @@ namespace ZeroEngine.HubDecoration
                 return PlacementValidationResult.Fail(PlacementFailureReason.ParentSurfaceTagMismatch, $"Surface '{parentSpec.ProvidedSurfaceTag}' does not match required tags of '{spec.DecorationId}'.");
 
             // Child pose is expressed in parent surface local space (centered on surface, resting on Y=0).
-            float surfaceMaxY = Math.Max(0.5f, parentSpec.SurfaceBoundsSize.Y);
+            // Only apply default 0.5f fallback when SurfaceBoundsSize.Y is unset/non-positive; strictly enforce any positive height.
+            float surfaceMaxY = parentSpec.SurfaceBoundsSize.Y > 0.001f ? parentSpec.SurfaceBoundsSize.Y : 0.5f;
             HubBounds3 surfaceLocalBounds = HubBounds3.FromCenterAndSize(
                 new HubVec3(0f, surfaceMaxY * 0.5f, 0f),
                 new HubVec3(parentSpec.SurfaceBoundsSize.X, surfaceMaxY, parentSpec.SurfaceBoundsSize.Z));
@@ -726,11 +817,11 @@ namespace ZeroEngine.HubDecoration
                     if (!room.TryGetSlot(placement.TargetId, out HubSlotDescriptor slot))
                         return false;
                     conflictGroup = slot.SpatialConflictGroup;
-                    box = HubBounds3.ComputeFootprint(
-                        slot.ComposeRoomLocalPose(placement.LocalPose),
+                    box = slot.ComputeRoomLocalFootprint(
+                        placement.LocalPose,
                         size,
-                        HubZoneOrientation.FloorXZ,
-                        margin);
+                        margin,
+                        HubZoneOrientation.FloorXZ);
                     return true;
 
                 case HubPlacementKind.Track:

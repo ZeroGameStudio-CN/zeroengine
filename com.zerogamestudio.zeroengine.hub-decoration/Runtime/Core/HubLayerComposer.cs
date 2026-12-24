@@ -366,31 +366,60 @@ namespace ZeroEngine.HubDecoration
                     personalSlotIds.Add(p.TargetId);
             }
 
-            // Determine which festival entries are admitted & which slots/groups/tracks/zones they claim
+            // Determine which festival entries are structurally valid for this room, which are admitted,
+            // and which legacy layers HubDecoration legitimately claims ownership over.
             var festivalOverridingSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var festivalOverridingGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var festivalOverridingTrackIntervals = new List<(string trackId, float min, float max)>();
             var festivalOverridingZoneBoxes = new List<(string zoneId, HubBounds3 box)>();
             var admittedFestivalEntries = new List<HubFestivalDecorationEntry>();
+            var claimedSuppressedLegacy = new List<string>();
+            var claimedSuppressedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            if (includeFestivalObjects && festivalLayer.Entries != null)
+            void ClaimLegacyLayer(string layerId)
+            {
+                if (!string.IsNullOrWhiteSpace(layerId))
+                {
+                    string trimmed = layerId.Trim();
+                    if (claimedSuppressedSet.Add(trimmed))
+                        claimedSuppressedLegacy.Add(trimmed);
+                }
+            }
+
+            if (festivalLayer != null && festivalLayer.HasFestival && festivalLayer.Entries != null)
             {
                 for (int i = 0; i < festivalLayer.Entries.Count; i++)
                 {
                     var fe = festivalLayer.Entries[i];
-                    if (fe == null)
+                    if (fe == null || string.IsNullOrWhiteSpace(fe.EntryId) || string.IsNullOrWhiteSpace(fe.TargetId) ||
+                        string.IsNullOrWhiteSpace(fe.AssetRef.AssetId) || !fe.LocalPose.IsFinite)
                         continue;
 
-                    if (fe.Kind == HubPlacementKind.Slot && room.TryGetSlot(fe.TargetId, out HubSlotDescriptor slot))
+                    // Festival entries have no parent placement; reject AttachedSurface and invalid kinds.
+                    if (fe.Kind != HubPlacementKind.Slot && fe.Kind != HubPlacementKind.Track && fe.Kind != HubPlacementKind.Zone)
+                        continue;
+
+                    if (fe.AssetRefKind == HubAssetRefKind.FestivalPrefab)
                     {
+                        if (!HubPresentationSnapshotCodec.TryParseFestivalAssetKey(fe.AssetRef.AssetId, out string keyFest, out _) ||
+                            !string.Equals(keyFest, festivalLayer.FestivalId, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+
+                    if (fe.Kind == HubPlacementKind.Slot)
+                    {
+                        if (!room.TryGetSlot(fe.TargetId, out HubSlotDescriptor slot))
+                            continue;
+
+                        ClaimLegacyLayer(fe.SourceLegacyLayerId);
+                        if (!includeFestivalObjects)
+                            continue;
+
                         HubSlotFestivalPolicy policy = fe.ExplicitPolicyOverride ?? slot.FestivalPolicy;
                         bool hasPersonal = personalSlotIds.Contains(slot.SlotId);
 
                         if (policy == HubSlotFestivalPolicy.PersonalOverridesFestival && hasPersonal)
-                        {
-                            // Personal item wins this slot; festival skips its slot entry.
                             continue;
-                        }
 
                         if (policy == HubSlotFestivalPolicy.FestivalOverridesPersonal)
                         {
@@ -399,30 +428,40 @@ namespace ZeroEngine.HubDecoration
                                 festivalOverridingGroups.Add(slot.ExclusiveGroup);
                         }
                     }
-                    else if (fe.Kind == HubPlacementKind.Track && room.TryGetTrack(fe.TargetId, out HubTrackDescriptor track))
+                    else if (fe.Kind == HubPlacementKind.Track)
                     {
+                        if (!room.TryGetTrack(fe.TargetId, out HubTrackDescriptor track))
+                            continue;
+
+                        ClaimLegacyLayer(fe.SourceLegacyLayerId);
+                        if (!includeFestivalObjects)
+                            continue;
+
                         HubSlotFestivalPolicy policy = fe.ExplicitPolicyOverride ?? track.FestivalPolicy;
                         ComputeFestivalTrackInterval(track, fe, catalog, out float fMin, out float fMax);
 
                         if (policy == HubSlotFestivalPolicy.PersonalOverridesFestival &&
                             HasOverlappingPersonalTrackItem(track, personalPlacements, catalog, fMin, fMax))
-                        {
                             continue;
-                        }
 
                         if (policy == HubSlotFestivalPolicy.FestivalOverridesPersonal)
                             festivalOverridingTrackIntervals.Add((track.TrackId, fMin, fMax));
                     }
-                    else if (fe.Kind == HubPlacementKind.Zone && room.TryGetZone(fe.TargetId, out HubZoneDescriptor zone))
+                    else if (fe.Kind == HubPlacementKind.Zone)
                     {
+                        if (!room.TryGetZone(fe.TargetId, out HubZoneDescriptor zone))
+                            continue;
+
+                        ClaimLegacyLayer(fe.SourceLegacyLayerId);
+                        if (!includeFestivalObjects)
+                            continue;
+
                         HubSlotFestivalPolicy policy = fe.ExplicitPolicyOverride ?? zone.FestivalPolicy;
                         HubBounds3 fBox = ComputeFestivalZoneBox(zone, fe, catalog);
 
                         if (policy == HubSlotFestivalPolicy.PersonalOverridesFestival &&
                             HasOverlappingPersonalZoneItem(zone, personalPlacements, catalog, fBox))
-                        {
                             continue;
-                        }
 
                         if (policy == HubSlotFestivalPolicy.FestivalOverridesPersonal)
                             festivalOverridingZoneBoxes.Add((zone.ZoneId, fBox));
@@ -582,11 +621,30 @@ namespace ZeroEngine.HubDecoration
                     assetRefKind: HubAssetRefKind.Catalog));
             }
 
-            // Ownership of matched legacy layers stays claimed across BlendWithPolicy / AtmosphereOnly / Off
-            // so the legacy theme session never re-spawns a seasonal prop that HubDecoration intentionally owns or hides.
+            // Also include any explicit room-level SuppressedLegacyLayerIds that were not attached to invalid entries
+            if (festivalLayer != null && festivalLayer.HasFestival && festivalLayer.SuppressedLegacyLayerIds != null)
+            {
+                var invalidEntryLayers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (festivalLayer.Entries != null)
+                {
+                    for (int i = 0; i < festivalLayer.Entries.Count; i++)
+                    {
+                        var fe = festivalLayer.Entries[i];
+                        if (fe != null && !string.IsNullOrWhiteSpace(fe.SourceLegacyLayerId) && !claimedSuppressedSet.Contains(fe.SourceLegacyLayerId.Trim()))
+                            invalidEntryLayers.Add(fe.SourceLegacyLayerId.Trim());
+                    }
+                }
+                for (int i = 0; i < festivalLayer.SuppressedLegacyLayerIds.Count; i++)
+                {
+                    string lid = festivalLayer.SuppressedLegacyLayerIds[i];
+                    if (!string.IsNullOrWhiteSpace(lid) && !invalidEntryLayers.Contains(lid.Trim()))
+                        ClaimLegacyLayer(lid);
+                }
+            }
+
             IReadOnlyList<string> suppressedLegacy =
-                festivalLayer != null && festivalLayer.HasFestival
-                    ? festivalLayer.SuppressedLegacyLayerIds
+                claimedSuppressedLegacy.Count > 0
+                    ? claimedSuppressedLegacy
                     : Array.Empty<string>();
 
             return new ResolvedHubComposition(
@@ -715,29 +773,33 @@ namespace ZeroEngine.HubDecoration
             IReadOnlyList<HubFestivalExclusionVolume> volumes,
             HubDecorationCatalog catalog)
         {
-            HubLocalPose roomLocalPose = placement.LocalPose;
+            HubVec3 size = catalog != null && catalog.TryGet(placement.DecorationId, out DecorationSpec spec)
+                ? spec.FootprintSize
+                : HubVec3.One;
+            HubBounds3 box;
             if (placement.Kind == HubPlacementKind.Slot && room.TryGetSlot(placement.TargetId, out HubSlotDescriptor slot))
             {
                 // Respect slot policy if explicitly PersonalOverridesFestival
                 if (slot.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
                     return false;
-                roomLocalPose = slot.ComposeRoomLocalPose(placement.LocalPose);
+                box = slot.ComputeRoomLocalFootprint(placement.LocalPose, size, 0f, HubZoneOrientation.FloorXZ);
             }
             else if (placement.Kind == HubPlacementKind.Track && room.TryGetTrack(placement.TargetId, out HubTrackDescriptor track))
             {
                 if (track.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
                     return false;
+                box = HubBounds3.ComputeFootprint(placement.LocalPose, size);
             }
             else if (placement.Kind == HubPlacementKind.Zone && room.TryGetZone(placement.TargetId, out HubZoneDescriptor zone))
             {
                 if (zone.FestivalPolicy == HubSlotFestivalPolicy.PersonalOverridesFestival)
                     return false;
+                box = HubBounds3.ComputeFootprint(placement.LocalPose, size, zone.Orientation);
             }
-
-            HubVec3 size = catalog != null && catalog.TryGet(placement.DecorationId, out DecorationSpec spec)
-                ? spec.FootprintSize
-                : HubVec3.One;
-            HubBounds3 box = HubBounds3.ComputeFootprint(roomLocalPose, size);
+            else
+            {
+                box = HubBounds3.ComputeFootprint(placement.LocalPose, size);
+            }
 
             for (int i = 0; i < volumes.Count; i++)
             {

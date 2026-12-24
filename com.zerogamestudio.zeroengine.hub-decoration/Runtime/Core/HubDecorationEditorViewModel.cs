@@ -518,7 +518,7 @@ namespace ZeroEngine.HubDecoration
     /// live collision validation, directional &amp; depth nudging, rotation, presets, Undo/Redo, and fail-closed
     /// <see cref="HubAuthorityMode.RemoteReadOnly"/> enforcement at the command layer.
     /// </summary>
-    public sealed class HubDecorationEditorViewModel
+    public sealed class HubDecorationEditorViewModel : IDisposable
     {
         private readonly struct EditorSelectionSnapshot
         {
@@ -588,7 +588,8 @@ namespace ZeroEngine.HubDecoration
         private bool _filterIncompatibleItems;
         private int _selectedFree3DAxis;
         private bool _insideViewModelMutation;
-        private int _lastObservedSessionUndoCount;
+        private long _lastObservedHistoryVersion;
+        private bool _disposed;
         private string _toastMessage = string.Empty;
         private HubEditorViewState _state;
 
@@ -673,35 +674,67 @@ namespace ZeroEngine.HubDecoration
                 _gridCursorPosition = ComputeDefaultCursorForZone(_room.Zones[0]);
 
             InitializeDefaultTargetFromLayout();
-            _lastObservedSessionUndoCount = _editSession.UndoCount;
+            _lastObservedHistoryVersion = _editSession.HistoryVersion;
             _editSession.OnWorkingDocumentChanged += HandleExternalSessionDocumentChanged;
             RebuildState(notify: false);
         }
 
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _editSession.OnWorkingDocumentChanged -= HandleExternalSessionDocumentChanged;
+            OnStateChanged = null;
+        }
+
         private void HandleExternalSessionDocumentChanged(HubLayoutDocument _)
         {
-            if (_insideViewModelMutation)
+            if (_disposed || _insideViewModelMutation)
                 return;
 
-            int curUndo = _editSession.UndoCount;
-            if (curUndo > _lastObservedSessionUndoCount)
+            long curVersion = _editSession.HistoryVersion;
+            if (curVersion != _lastObservedHistoryVersion)
             {
-                // Synchronize selection undo history when an external caller mutates _editSession directly.
-                EditorSelectionSnapshot snap = CaptureSelectionSnapshot();
-                for (int i = _lastObservedSessionUndoCount; i < curUndo; i++)
+                int maxDepth = Math.Max(4, _editSession.MaxUndoDepth);
+                switch (_editSession.LastHistoryChange)
                 {
-                    _selectionUndoStack.Add(snap);
-                    if (_selectionUndoStack.Count > HubEditSession.DefaultMaxUndoDepth)
-                        _selectionUndoStack.RemoveAt(0);
+                    case HubEditHistoryChangeKind.Edit:
+                        _selectionUndoStack.Add(CaptureSelectionSnapshot());
+                        while (_selectionUndoStack.Count > maxDepth)
+                            _selectionUndoStack.RemoveAt(0);
+                        _selectionRedoStack.Clear();
+                        break;
+
+                    case HubEditHistoryChangeKind.Undo:
+                        if (_selectionUndoStack.Count > 0)
+                        {
+                            _selectionRedoStack.Add(CaptureSelectionSnapshot());
+                            RestoreSelectionSnapshot(_selectionUndoStack[_selectionUndoStack.Count - 1]);
+                            _selectionUndoStack.RemoveAt(_selectionUndoStack.Count - 1);
+                        }
+                        break;
+
+                    case HubEditHistoryChangeKind.Redo:
+                        if (_selectionRedoStack.Count > 0)
+                        {
+                            _selectionUndoStack.Add(CaptureSelectionSnapshot());
+                            while (_selectionUndoStack.Count > maxDepth)
+                                _selectionUndoStack.RemoveAt(0);
+                            RestoreSelectionSnapshot(_selectionRedoStack[_selectionRedoStack.Count - 1]);
+                            _selectionRedoStack.RemoveAt(_selectionRedoStack.Count - 1);
+                        }
+                        break;
+
+                    case HubEditHistoryChangeKind.Commit:
+                    case HubEditHistoryChangeKind.Revert:
+                        _selectionUndoStack.Clear();
+                        _selectionRedoStack.Clear();
+                        break;
                 }
-                _selectionRedoStack.Clear();
+                _lastObservedHistoryVersion = curVersion;
             }
-            else if (curUndo == 0 && _editSession.RedoCount == 0)
-            {
-                _selectionUndoStack.Clear();
-                _selectionRedoStack.Clear();
-            }
-            _lastObservedSessionUndoCount = curUndo;
+
             ReconcileSelectionWithWorkingDocument();
             RebuildState(notify: true);
         }
@@ -1224,17 +1257,19 @@ namespace ZeroEngine.HubDecoration
 
         public PlacementValidationResult PlaceInActiveTarget(string decorationId)
         {
+            string normalizedId = (decorationId ?? string.Empty).Trim();
             return _targetKind switch
             {
-                HubEditorTargetKind.Zone => PlaceInActiveZone(decorationId),
-                HubEditorTargetKind.Track => PlaceInActiveTrack(decorationId),
-                HubEditorTargetKind.AttachedSurface => PlaceInActiveSurface(decorationId),
-                _ => PlaceInSelectedSlot(decorationId)
+                HubEditorTargetKind.Zone => PlaceInActiveZone(normalizedId),
+                HubEditorTargetKind.Track => PlaceInActiveTrack(normalizedId),
+                HubEditorTargetKind.AttachedSurface => PlaceInActiveSurface(normalizedId),
+                _ => PlaceInSelectedSlot(normalizedId)
             };
         }
 
         public PlacementValidationResult PlaceInSelectedSlot(string decorationId)
         {
+            decorationId = (decorationId ?? string.Empty).Trim();
             if (_editSession.IsReadOnly)
             {
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "RemoteReadOnly");
@@ -1276,6 +1311,7 @@ namespace ZeroEngine.HubDecoration
 
         public PlacementValidationResult PlaceInActiveTrack(string decorationId)
         {
+            decorationId = (decorationId ?? string.Empty).Trim();
             if (_editSession.IsReadOnly)
             {
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
@@ -1331,6 +1367,7 @@ namespace ZeroEngine.HubDecoration
 
         public PlacementValidationResult PlaceInActiveSurface(string decorationId)
         {
+            decorationId = (decorationId ?? string.Empty).Trim();
             if (_editSession.IsReadOnly)
             {
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority);
@@ -1385,6 +1422,7 @@ namespace ZeroEngine.HubDecoration
 
         public PlacementValidationResult PlaceInActiveZone(string decorationId)
         {
+            decorationId = (decorationId ?? string.Empty).Trim();
             if (_editSession.IsReadOnly)
             {
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "RemoteReadOnly");
@@ -1794,7 +1832,7 @@ namespace ZeroEngine.HubDecoration
             string nextVariant = variants[(curIdx + 1) % variants.Count];
             var result = ExecuteTrackedSessionMutation(() => _editSession.TrySetVariant(_room.RoomBindingId, occ.PlacementId, nextVariant));
             _hasMovePreview = false;
-            Refresh(result.IsValid ? $"配色已切换：{LocalizeOrFallback(nextVariant, TranslateVariantLabel(nextVariant))}" : TranslateFailure(result.Reason));
+            Refresh(result.IsValid ? $"配色已切换：{LocalizeVariantLabel(nextVariant)}" : TranslateFailure(result.Reason));
             return result;
         }
 
@@ -1834,7 +1872,7 @@ namespace ZeroEngine.HubDecoration
             try
             {
                 undone = _editSession.Undo();
-                _lastObservedSessionUndoCount = _editSession.UndoCount;
+                _lastObservedHistoryVersion = _editSession.HistoryVersion;
             }
             finally
             {
@@ -1868,7 +1906,7 @@ namespace ZeroEngine.HubDecoration
             try
             {
                 redone = _editSession.Redo();
-                _lastObservedSessionUndoCount = _editSession.UndoCount;
+                _lastObservedHistoryVersion = _editSession.HistoryVersion;
             }
             finally
             {
@@ -1880,7 +1918,10 @@ namespace ZeroEngine.HubDecoration
 
             if (_selectionRedoStack.Count > 0)
             {
+                int maxDepth = Math.Max(4, _editSession.MaxUndoDepth);
                 _selectionUndoStack.Add(CaptureSelectionSnapshot());
+                while (_selectionUndoStack.Count > maxDepth)
+                    _selectionUndoStack.RemoveAt(0);
                 RestoreSelectionSnapshot(_selectionRedoStack[_selectionRedoStack.Count - 1]);
                 _selectionRedoStack.RemoveAt(_selectionRedoStack.Count - 1);
             }
@@ -2020,18 +2061,17 @@ namespace ZeroEngine.HubDecoration
                 {
                     int attemptsBefore = _editSession.CommitAttemptCount;
                     _onCommit(_editSession);
-                    if (_editSession.CommitAttemptCount > attemptsBefore)
-                        commitResult = _editSession.LastCommitResult;
-                    else
-                        commitResult = _editSession.IsDirty
-                            ? PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Commit callback did not clear dirty state.")
-                            : PlacementValidationResult.Valid;
+                    // Require an actual verifiable TryCommit attempt by the legacy callback;
+                    // a no-op or Revert()-only callback must NEVER masquerade as a successful save.
+                    commitResult = _editSession.CommitAttemptCount > attemptsBefore
+                        ? _editSession.LastCommitResult
+                        : PlacementValidationResult.Fail(PlacementFailureReason.StoreWriteRejected, "Legacy commit callback did not perform a commit attempt.");
                 }
                 else
                 {
                     commitResult = _editSession.TryCommit(out _);
                 }
-                _lastObservedSessionUndoCount = _editSession.UndoCount;
+                _lastObservedHistoryVersion = _editSession.HistoryVersion;
             }
             finally
             {
@@ -2057,7 +2097,7 @@ namespace ZeroEngine.HubDecoration
             {
                 if (!_editSession.IsReadOnly)
                     _editSession.Revert();
-                _lastObservedSessionUndoCount = _editSession.UndoCount;
+                _lastObservedHistoryVersion = _editSession.HistoryVersion;
             }
             finally
             {
@@ -2139,24 +2179,26 @@ namespace ZeroEngine.HubDecoration
         private PlacementValidationResult ExecuteTrackedSessionMutation(Func<PlacementValidationResult> mutation)
         {
             EditorSelectionSnapshot before = CaptureSelectionSnapshot();
-            int undoBefore = _editSession.UndoCount;
+            long historyBefore = _editSession.HistoryVersion;
             _insideViewModelMutation = true;
             PlacementValidationResult result;
             try
             {
                 result = mutation();
-                _lastObservedSessionUndoCount = _editSession.UndoCount;
+                _lastObservedHistoryVersion = _editSession.HistoryVersion;
             }
             finally
             {
                 _insideViewModelMutation = false;
             }
 
-            // Commit selection snapshot and clear selection Redo ONLY when the edit actually created a new document Undo entry!
-            if (_editSession.UndoCount > undoBefore)
+            // Commit selection snapshot and clear selection Redo whenever a new document edit history entry was recorded,
+            // including when the Undo stack is already at MaxUndoDepth and evicts its oldest item.
+            if (_editSession.HistoryVersion != historyBefore && _editSession.LastHistoryChange == HubEditHistoryChangeKind.Edit)
             {
+                int maxDepth = Math.Max(4, _editSession.MaxUndoDepth);
                 _selectionUndoStack.Add(before);
-                if (_selectionUndoStack.Count > HubEditSession.DefaultMaxUndoDepth)
+                while (_selectionUndoStack.Count > maxDepth)
                     _selectionUndoStack.RemoveAt(0);
                 _selectionRedoStack.Clear();
             }
@@ -2204,27 +2246,38 @@ namespace ZeroEngine.HubDecoration
 
         private float FindOpenTrackCursorDistance(HubTrackDescriptor track)
         {
+            if (track == null || track.Length <= 0.001f || !float.IsFinite(track.Length))
+                return 0f;
             var existing = CollectPlacementsOnTrack(track.TrackId);
             if (existing.Count == 0)
                 return track.Length * 0.5f;
 
-            float step = track.SnapStep > 0.05f ? track.SnapStep : Math.Max(0.5f, track.Length / 8f);
-            // Keep interior margin from track endpoints so standard props placed at the suggested cursor
-            // stay strictly inside [0, track.Length] instead of protruding past either end.
-            float edgeMargin = Math.Min(track.Length * 0.25f, Math.Max(0.5f, step));
-            float startD = track.SnapStep > 0.05f ? (float)Math.Ceiling(edgeMargin / step) * step : edgeMargin;
-            float endD = track.Length - startD;
+            double step = track.SnapStep > 0.05f ? track.SnapStep : Math.Max(0.5, track.Length / 8.0);
+            double edgeMargin = Math.Min(track.Length * 0.25, Math.Max(0.5, step));
+            double startD = track.SnapStep > 0.05f ? Math.Ceiling(edgeMargin / step) * step : edgeMargin;
+            double endD = track.Length - startD;
             if (startD > endD)
             {
-                startD = track.Length * 0.5f;
+                startD = track.Length * 0.5;
                 endD = startD;
             }
 
-            float bestDist = track.Length * 0.5f;
+            // Strictly bounded integer index scan (<= 256 samples) so arbitrarily huge track lengths
+            // (e.g. 20,000,000 with SnapStep=1) never stall at float ULP precision or block the main thread.
+            const int maxSamples = 256;
+            double span = Math.Max(0.0, endD - startD);
+            long rawSteps = step > 1e-6 ? (long)Math.Floor(span / step) : 0L;
+            int sampleCount = rawSteps <= 0L ? 0 : (int)Math.Min(maxSamples, rawSteps);
+            double sampleStride = sampleCount > 0 ? Math.Max(step, Math.Ceiling((double)rawSteps / sampleCount) * step) : 0.0;
+
+            float bestDist = (float)(track.Length * 0.5);
             float bestClearance = -1f;
-            for (float d = startD; d <= endD + 0.001f; d += step)
+            for (int idx = 0; idx <= sampleCount; idx++)
             {
-                float clamped = Math.Min(d, endD);
+                double rawD = idx == sampleCount ? endD : Math.Min(endD, startD + idx * sampleStride);
+                if (track.SnapStep > 0.05f)
+                    rawD = Math.Round(rawD / step) * step;
+                float clamped = (float)Math.Max(startD, Math.Min(endD, rawD));
                 float minGap = float.MaxValue;
                 for (int i = 0; i < existing.Count; i++)
                 {
@@ -2252,41 +2305,117 @@ namespace ZeroEngine.HubDecoration
             if (parent == null || !_catalog.TryGet(parent.DecorationId, out var pSpec))
                 return HubVec3.Zero;
 
-            float hx = Math.Max(0.25f, pSpec.SurfaceBoundsSize.X * 0.35f);
-            float hz = Math.Max(0.25f, pSpec.SurfaceBoundsSize.Z * 0.35f);
-            var candidates = new[]
+            // Find a representative surface-compatible catalog item (if any) to validate candidate open spots
+            // against true footprint bounds & sibling collisions.
+            DecorationSpec probeSpec = null;
+            var defs = _catalog.Definitions;
+            for (int i = 0; i < defs.Count; i++)
             {
-                new HubVec3(-hx, 0f, 0f),
-                new HubVec3(hx, 0f, 0f),
-                new HubVec3(0f, 0f, -hz),
-                new HubVec3(0f, 0f, hz),
-                new HubVec3(-hx, 0f, -hz),
-                new HubVec3(hx, 0f, hz),
-                HubVec3.Zero
-            };
-            HubVec3 best = HubVec3.Zero;
-            float bestGap = -1f;
-            for (int c = 0; c < candidates.Length; c++)
+                var d = defs[i];
+                if (d == null || (d.PlacementMask & HubPlacementMask.AttachedSurface) == 0)
+                    continue;
+                if (d.RequiredSurfaceTags.Count > 0 && !HubDescriptorHelpers.ContainsTag(d.RequiredSurfaceTags, pSpec.ProvidedSurfaceTag))
+                    continue;
+                probeSpec = d;
+                break;
+            }
+
+            float halfX = Math.Max(0.1f, pSpec.SurfaceBoundsSize.X * 0.5f);
+            float halfZ = Math.Max(0.1f, pSpec.SurfaceBoundsSize.Z * 0.5f);
+            float marginX = probeSpec != null ? Math.Min(halfX * 0.9f, Math.Max(0.05f, probeSpec.FootprintSize.X * 0.5f + probeSpec.ClearanceMargin)) : halfX * 0.25f;
+            float marginZ = probeSpec != null ? Math.Min(halfZ * 0.9f, Math.Max(0.05f, probeSpec.FootprintSize.Z * 0.5f + probeSpec.ClearanceMargin)) : halfZ * 0.25f;
+            float usableX = Math.Max(0f, halfX - marginX);
+            float usableZ = Math.Max(0f, halfZ - marginZ);
+
+            // Sample bounded 5x5 interior grid strictly within usable half-extents (e.g. X=0.5, Z=0 on 2x2 table).
+            const int gridN = 5;
+            string previewId = _editSession.PreviewNextPlacementId(_room.RoomBindingId);
+            HubVec3 bestValid = HubVec3.Zero;
+            float bestValidGap = -1f;
+            bool foundValid = false;
+            HubVec3 bestFallback = HubVec3.Zero;
+            float bestFallbackGap = -1f;
+
+            for (int ix = 0; ix < gridN; ix++)
             {
-                float minSq = float.MaxValue;
-                for (int i = 0; i < existing.Count; i++)
+                float tx = gridN > 1 ? (ix / (float)(gridN - 1)) * 2f - 1f : 0f;
+                float cx = tx * usableX;
+                for (int iz = 0; iz < gridN; iz++)
                 {
-                    float sq = (candidates[c] - existing[i].LocalPose.Position).SqrMagnitude;
-                    if (sq < minSq) minSq = sq;
-                }
-                if (minSq > bestGap)
-                {
-                    bestGap = minSq;
-                    best = candidates[c];
+                    float tz = gridN > 1 ? (iz / (float)(gridN - 1)) * 2f - 1f : 0f;
+                    float cz = tz * usableZ;
+                    var candPos = new HubVec3(cx, 0f, cz);
+
+                    float minSq = float.MaxValue;
+                    for (int i = 0; i < existing.Count; i++)
+                    {
+                        float sq = (candPos - existing[i].LocalPose.Position).SqrMagnitude;
+                        if (sq < minSq) minSq = sq;
+                    }
+
+                    if (minSq > bestFallbackGap)
+                    {
+                        bestFallbackGap = minSq;
+                        bestFallback = candPos;
+                    }
+
+                    if (probeSpec != null)
+                    {
+                        var candPlacement = new DecorationPlacement(
+                            previewId,
+                            HubPlacementKind.AttachedSurface,
+                            string.Empty,
+                            probeSpec.DecorationId,
+                            new HubLocalPose(candPos, _gridCursorEuler, HubVec3.One),
+                            probeSpec.DefaultVariantId,
+                            parentId);
+                        var val = HubPlacementValidator.ValidatePlacement(
+                            _room, _editSession.WorkingDocument, _catalog, _ownership, candPlacement,
+                            ignorePlacementId: null, allowReplaceOccupiedSlot: false);
+                        if (val.IsValid && minSq > bestValidGap)
+                        {
+                            bestValidGap = minSq;
+                            bestValid = candPos;
+                            foundValid = true;
+                        }
+                    }
                 }
             }
-            return best;
+
+            return foundValid ? bestValid : bestFallback;
         }
 
-        private List<HubEditorZonePlacementSummary> BuildTrackOrSurfacePlacements(HubRoomLayout roomLayout, HubPlacementKind kind, string targetOrParentId)
+        private List<HubEditorZonePlacementSummary> BuildTrackOrSurfacePlacements(
+            HubRoomLayout roomLayout,
+            ResolvedHubComposition activeComp,
+            bool mirrorRemoteComp,
+            HubPlacementKind kind,
+            string targetOrParentId)
         {
             var list = new List<HubEditorZonePlacementSummary>();
-            if (roomLayout == null || string.IsNullOrEmpty(targetOrParentId))
+            if (string.IsNullOrEmpty(targetOrParentId))
+                return list;
+
+            if (mirrorRemoteComp)
+            {
+                if (activeComp == null)
+                    return list;
+                for (int i = 0; i < activeComp.Entries.Count; i++)
+                {
+                    var e = activeComp.Entries[i];
+                    if (e.Kind != kind) continue;
+                    string matchKey = kind == HubPlacementKind.AttachedSurface ? e.ParentInstanceKey : e.TargetId;
+                    if (!string.Equals(matchKey, targetOrParentId, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    HubVec3 fp = _catalog.TryGet(e.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
+                    string title = ResolveSpecTitle(e.DecorationId);
+                    list.Add(new HubEditorZonePlacementSummary(
+                        e.InstanceKey, matchKey, e.DecorationId, title, e.VariantId, e.LocalPose, fp, HubZoneOrientation.FloorXZ, isSelected: false));
+                }
+                return list;
+            }
+
+            if (roomLayout == null)
                 return list;
             for (int i = 0; i < roomLayout.Placements.Count; i++)
             {
@@ -2296,7 +2425,7 @@ namespace ZeroEngine.HubDecoration
                 if (!string.Equals(matchKey, targetOrParentId, StringComparison.OrdinalIgnoreCase))
                     continue;
                 HubVec3 fp = _catalog.TryGet(p.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
-                string title = spec != null && !string.IsNullOrEmpty(spec.DisplayName) ? spec.DisplayName : p.DecorationId;
+                string title = ResolveSpecTitle(p.DecorationId);
                 bool isSel = string.Equals(p.PlacementId, _selectedPlacementId, StringComparison.OrdinalIgnoreCase);
                 list.Add(new HubEditorZonePlacementSummary(
                     p.PlacementId, matchKey, p.DecorationId, title, p.VariantId, p.LocalPose, fp, HubZoneOrientation.FloorXZ, isSelected: isSel));
@@ -2614,11 +2743,47 @@ namespace ZeroEngine.HubDecoration
             return Math.Abs(m - 360f) < 0.01f ? 0f : m;
         }
 
-        private string ResolveSpecTitle(string decorationId)
+        public string LocalizeVariantLabel(string variantId)
         {
-            return _catalog.TryGet(decorationId, out var spec) && !string.IsNullOrEmpty(spec.DisplayName)
+            string trimmed = (variantId ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+                return string.Empty;
+            if (_labelLocalizer != null)
+            {
+                string scoped = _labelLocalizer($"variant:{trimmed}");
+                if (!string.IsNullOrWhiteSpace(scoped) && !string.Equals(scoped, $"variant:{trimmed}", StringComparison.Ordinal))
+                    return scoped;
+                string direct = _labelLocalizer(trimmed);
+                if (!string.IsNullOrWhiteSpace(direct) && !string.Equals(direct, trimmed, StringComparison.Ordinal))
+                    return direct;
+            }
+            return TranslateVariantLabel(trimmed);
+        }
+
+        public string LocalizeFestivalLabel(string festivalId)
+        {
+            string trimmed = (festivalId ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+                return string.Empty;
+            if (_labelLocalizer != null)
+            {
+                string scoped = _labelLocalizer($"festival:{trimmed}");
+                if (!string.IsNullOrWhiteSpace(scoped) && !string.Equals(scoped, $"festival:{trimmed}", StringComparison.Ordinal))
+                    return scoped;
+                string direct = _labelLocalizer(trimmed);
+                if (!string.IsNullOrWhiteSpace(direct) && !string.Equals(direct, trimmed, StringComparison.Ordinal))
+                    return direct;
+            }
+            return TranslateFestivalLabel(trimmed);
+        }
+
+        public string ResolveSpecTitle(string decorationId)
+        {
+            string id = (decorationId ?? string.Empty).Trim();
+            string fallback = _catalog.TryGet(id, out var spec) && !string.IsNullOrEmpty(spec.DisplayName)
                 ? spec.DisplayName
-                : (decorationId ?? string.Empty);
+                : id;
+            return LocalizeOrFallback($"deco:{id}", fallback);
         }
 
         private static bool IsDedicatedFestivalSlotDescriptor(HubSlotDescriptor slot) =>
@@ -2999,16 +3164,25 @@ namespace ZeroEngine.HubDecoration
 
             string hostName = _hostDisplayNameReader != null ? _hostDisplayNameReader() : string.Empty;
 
-            var trackPlacements = isTrackActive ? BuildTrackOrSurfacePlacements(roomLayout, HubPlacementKind.Track, activeTrackDesc.TrackId) : new List<HubEditorZonePlacementSummary>();
-            var surfacePlacements = isSurfaceActive ? BuildTrackOrSurfacePlacements(roomLayout, HubPlacementKind.AttachedSurface, _selectedSurfaceParentId) : new List<HubEditorZonePlacementSummary>();
+            var trackPlacements = isTrackActive ? BuildTrackOrSurfacePlacements(roomLayout, activeComp, mirrorRemoteComp, HubPlacementKind.Track, activeTrackDesc.TrackId) : new List<HubEditorZonePlacementSummary>();
+            var surfacePlacements = isSurfaceActive ? BuildTrackOrSurfacePlacements(roomLayout, activeComp, mirrorRemoteComp, HubPlacementKind.AttachedSurface, _selectedSurfaceParentId) : new List<HubEditorZonePlacementSummary>();
 
             bool hoverPreviewFlipX = false;
-            if (!string.IsNullOrEmpty(_hoveredDecorationId) && isZoneActive)
-                hoverPreviewFlipX = BuildZoneCandidatePose(activeZoneDesc, _hoveredDecorationId, selectedPlacement).FlipX;
-            else if (!string.IsNullOrEmpty(_hoveredDecorationId) && selectedPlacement != null &&
-                     selectedPlacement.LocalPose.FlipX &&
-                     (!_catalog.TryGet(_hoveredDecorationId, out var hfSpec) || hfSpec.AllowFlipX))
-                hoverPreviewFlipX = true;
+            if (!string.IsNullOrEmpty(_hoveredDecorationId))
+            {
+                if (isZoneActive)
+                {
+                    hoverPreviewFlipX = BuildZoneCandidatePose(activeZoneDesc, _hoveredDecorationId, selectedPlacement).FlipX;
+                }
+                else if ((isTrackActive || isSurfaceActive) && selectedPlacement != null &&
+                         selectedPlacement.LocalPose.FlipX &&
+                         (!_catalog.TryGet(_hoveredDecorationId, out var hfSpec) || hfSpec.AllowFlipX))
+                {
+                    // Replacing an existing Track or AttachedSurface item preserves FlipX;
+                    // Slot placement ALWAYS uses Identity (FlipX = false), and empty-cursor add uses FlipX = false.
+                    hoverPreviewFlipX = true;
+                }
+            }
 
             _state = new HubEditorViewState(
                 _room.RoomBindingId,
@@ -3114,7 +3288,7 @@ namespace ZeroEngine.HubDecoration
                 }
                 HubLocalPose pose = BuildZoneCandidatePose(activeZone, spec.DecorationId, selectedPlacement);
                 var cand = new DecorationPlacement(previewId, HubPlacementKind.Zone, activeZone.ZoneId, spec.DecorationId, pose, spec.DefaultVariantId);
-                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+                return HubPlacementValidator.ValidatePlacementExcludingSet(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
             }
 
             if (_targetKind == HubEditorTargetKind.Track && activeTrack != null)
@@ -3129,7 +3303,7 @@ namespace ZeroEngine.HubDecoration
                     pose = new HubLocalPose(selectedPlacement.LocalPose.Position, selectedPlacement.LocalPose.EulerAngles, HubVec3.One, selectedPlacement.LocalPose.FlipX && spec.AllowFlipX);
                 }
                 var cand = new DecorationPlacement(previewId, HubPlacementKind.Track, activeTrack.TrackId, spec.DecorationId, pose, spec.DefaultVariantId);
-                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+                return HubPlacementValidator.ValidatePlacementExcludingSet(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
             }
 
             if (_targetKind == HubEditorTargetKind.AttachedSurface && !string.IsNullOrEmpty(_selectedSurfaceParentId))
@@ -3144,7 +3318,7 @@ namespace ZeroEngine.HubDecoration
                     pose = new HubLocalPose(selectedPlacement.LocalPose.Position, selectedPlacement.LocalPose.EulerAngles, HubVec3.One, selectedPlacement.LocalPose.FlipX && spec.AllowFlipX);
                 }
                 var cand = new DecorationPlacement(previewId, HubPlacementKind.AttachedSurface, string.Empty, spec.DecorationId, pose, spec.DefaultVariantId, _selectedSurfaceParentId);
-                return HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+                return HubPlacementValidator.ValidatePlacementExcludingSet(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
             }
 
             return PlacementValidationResult.Fail(PlacementFailureReason.UnknownTarget);
@@ -3179,7 +3353,7 @@ namespace ZeroEngine.HubDecoration
                     hovSpec.DecorationId,
                     candPose,
                     hovSpec.DefaultVariantId);
-                validation = HubPlacementValidator.ValidatePlacement(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
+                validation = HubPlacementValidator.ValidatePlacementExcludingSet(_room, doc, _catalog, _ownership, cand, ignoreIds, allowReplaceOccupiedSlot: false);
                 return;
             }
 
@@ -3257,7 +3431,7 @@ namespace ZeroEngine.HubDecoration
                     if (e.Kind != HubPlacementKind.Zone) continue;
                     var orientation = _room.TryGetZone(e.TargetId, out var z) ? z.Orientation : HubZoneOrientation.FloorXZ;
                     HubVec3 fp = _catalog.TryGet(e.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
-                    string title = spec != null && !string.IsNullOrEmpty(spec.DisplayName) ? spec.DisplayName : e.DecorationId;
+                    string title = ResolveSpecTitle(e.DecorationId);
                     zoneCounts.TryGetValue(e.TargetId, out int c);
                     zoneCounts[e.TargetId] = c + 1;
                     list.Add(new HubEditorZonePlacementSummary(
@@ -3275,7 +3449,7 @@ namespace ZeroEngine.HubDecoration
                 if (p.Kind != HubPlacementKind.Zone) continue;
                 var orientation = _room.TryGetZone(p.TargetId, out var z) ? z.Orientation : HubZoneOrientation.FloorXZ;
                 HubVec3 fp = _catalog.TryGet(p.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
-                string title = spec != null && !string.IsNullOrEmpty(spec.DisplayName) ? spec.DisplayName : p.DecorationId;
+                string title = ResolveSpecTitle(p.DecorationId);
 
                 bool suspended = false;
                 string blockingFest = string.Empty;
@@ -3415,25 +3589,11 @@ namespace ZeroEngine.HubDecoration
             _ => $"X {pos.X:0.0} · Y {pos.Y:0.0} · Z {pos.Z:+0.0;-0.0;0.0}"
         };
 
-        public static string TranslateVariantLabel(string variantId) => (variantId ?? string.Empty).Trim().ToLowerInvariant() switch
-        {
-            "warm" => "暖金",
-            "frost" => "霜蓝",
-            "crimson" => "绯红",
-            "gold" => "鎏金",
-            "emerald" => "翠霓",
-            _ => variantId ?? string.Empty
-        };
+        public static string TranslateVariantLabel(string variantId) =>
+            (variantId ?? string.Empty).Trim();
 
-        public static string TranslateFestivalLabel(string festivalId) => (festivalId ?? string.Empty).Trim().ToLowerInvariant() switch
-        {
-            "christmas" => "圣诞节",
-            "new_year" => "元旦",
-            "spring_festival" => "春节",
-            "mid_autumn" => "中秋",
-            "" => string.Empty,
-            _ => festivalId
-        };
+        public static string TranslateFestivalLabel(string festivalId) =>
+            (festivalId ?? string.Empty).Trim();
 
         public static string TranslateFailure(PlacementFailureReason reason) => reason switch
         {

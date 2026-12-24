@@ -652,14 +652,22 @@ namespace ZeroEngine.HubDecoration.Unity
             public bool HadPropertyBlock;
             public MaterialPropertyBlock OriginalBlock;
             public bool HasEmission;
+            public bool OriginalMpbHadEmission;
             public Color BaseEmission;
             public bool HasBaseColor;
+            public bool OriginalMpbHadBaseColor;
             public Color BaseColor;
             public bool HasLegacyColor;
+            public bool OriginalMpbHadLegacyColor;
             public Color LegacyColor;
         }
 
         private readonly List<RendererBackup> _backups = new List<RendererBackup>();
+        // Preserves which color keys were authored in the renderer's MPB BEFORE the highlighter ever touched it,
+        // so RefreshTargetBaseline() after a sharedMaterial variant swap reads the fresh material color instead of
+        // the highlight's restored MPB color.
+        private readonly Dictionary<Renderer, (bool hadEmission, bool hadBaseColor, bool hadLegacyColor)> _preHighlightMpbKeyPresence =
+            new Dictionary<Renderer, (bool, bool, bool)>();
         private readonly MaterialPropertyBlock _workBlock = new MaterialPropertyBlock();
 
         private GameObject _currentTarget;
@@ -694,10 +702,13 @@ namespace ZeroEngine.HubDecoration.Unity
             if (targetChanged || _suspendedForExternalUpdate)
             {
                 if (targetChanged)
+                {
                     RestoreRenderers();
+                    _preHighlightMpbKeyPresence.Clear();
+                }
                 _suspendedForExternalUpdate = false;
                 _currentTarget = mountedInstance;
-                CaptureRenderers(mountedInstance);
+                CaptureRenderers(mountedInstance, isExternalRefresh: !targetChanged);
             }
 
             _accentColor = effectiveAccent;
@@ -731,7 +742,7 @@ namespace ZeroEngine.HubDecoration.Unity
             if (!_suspendedForExternalUpdate)
                 RestoreRenderers();
             _suspendedForExternalUpdate = false;
-            CaptureRenderers(mountedInstance);
+            CaptureRenderers(mountedInstance, isExternalRefresh: true);
             RebuildCornerBracketBox(mountedInstance);
             ApplyHighlightPulse(0.85f);
         }
@@ -739,6 +750,7 @@ namespace ZeroEngine.HubDecoration.Unity
         public void Clear()
         {
             RestoreRenderers();
+            _preHighlightMpbKeyPresence.Clear();
             _currentTarget = null;
             _suspendedForExternalUpdate = false;
             _isInvalidPreview = false;
@@ -765,6 +777,7 @@ namespace ZeroEngine.HubDecoration.Unity
             if (_disposed) return;
             _disposed = true;
             RestoreRenderers();
+            _preHighlightMpbKeyPresence.Clear();
             _currentTarget = null;
             DestroySafe(_boxGo);
             DestroySafe(_boxMesh);
@@ -776,7 +789,7 @@ namespace ZeroEngine.HubDecoration.Unity
             _boxMaterial = null;
         }
 
-        private void CaptureRenderers(GameObject root)
+        private void CaptureRenderers(GameObject root, bool isExternalRefresh = false)
         {
             _backups.Clear();
             var renderers = new List<Renderer>();
@@ -805,13 +818,34 @@ namespace ZeroEngine.HubDecoration.Unity
                         r.GetPropertyBlock(backup.OriginalBlock);
                     }
 
+                    bool origHadEmission;
+                    bool origHadBase;
+                    bool origHadLegacy;
+                    if (isExternalRefresh && _preHighlightMpbKeyPresence.TryGetValue(r, out var prevPresence))
+                    {
+                        origHadEmission = prevPresence.hadEmission;
+                        origHadBase = prevPresence.hadBaseColor;
+                        origHadLegacy = prevPresence.hadLegacyColor;
+                    }
+                    else
+                    {
+                        origHadEmission = HasMpbColorKey(backup.OriginalBlock, EmissionColorId);
+                        origHadBase = HasMpbColorKey(backup.OriginalBlock, BaseColorId);
+                        origHadLegacy = HasMpbColorKey(backup.OriginalBlock, ColorId);
+                        _preHighlightMpbKeyPresence[r] = (origHadEmission, origHadBase, origHadLegacy);
+                    }
+
+                    backup.OriginalMpbHadEmission = origHadEmission;
+                    backup.OriginalMpbHadBaseColor = origHadBase;
+                    backup.OriginalMpbHadLegacyColor = origHadLegacy;
+
                     Material sm = r.sharedMaterial;
                     if (sm != null)
                     {
                         backup.HasEmission = sm.HasProperty(EmissionColorId);
                         if (backup.HasEmission)
                         {
-                            backup.BaseEmission = backup.HadPropertyBlock && backup.OriginalBlock != null
+                            backup.BaseEmission = origHadEmission && backup.OriginalBlock != null
                                 ? ReadOrFallbackColor(backup.OriginalBlock, EmissionColorId, sm.GetColor(EmissionColorId))
                                 : sm.GetColor(EmissionColorId);
                         }
@@ -819,7 +853,7 @@ namespace ZeroEngine.HubDecoration.Unity
                         backup.HasBaseColor = sm.HasProperty(BaseColorId);
                         if (backup.HasBaseColor)
                         {
-                            backup.BaseColor = backup.HadPropertyBlock && backup.OriginalBlock != null
+                            backup.BaseColor = origHadBase && backup.OriginalBlock != null
                                 ? ReadOrFallbackColor(backup.OriginalBlock, BaseColorId, sm.GetColor(BaseColorId))
                                 : sm.GetColor(BaseColorId);
                         }
@@ -827,7 +861,7 @@ namespace ZeroEngine.HubDecoration.Unity
                         backup.HasLegacyColor = sm.HasProperty(ColorId);
                         if (backup.HasLegacyColor)
                         {
-                            backup.LegacyColor = backup.HadPropertyBlock && backup.OriginalBlock != null
+                            backup.LegacyColor = origHadLegacy && backup.OriginalBlock != null
                                 ? ReadOrFallbackColor(backup.OriginalBlock, ColorId, sm.GetColor(ColorId))
                                 : sm.GetColor(ColorId);
                         }
@@ -837,6 +871,9 @@ namespace ZeroEngine.HubDecoration.Unity
                 _backups.Add(backup);
             }
         }
+
+        private static bool HasMpbColorKey(MaterialPropertyBlock block, int propId) =>
+            block != null && (block.HasColor(propId) || block.HasVector(propId));
 
         private static void CollectOwnedRenderers(Transform root, Transform current, List<Renderer> output)
         {
@@ -877,16 +914,33 @@ namespace ZeroEngine.HubDecoration.Unity
                     continue;
 
                 // Always read the current MPB and restore ONLY the color keys we modified so any
-                // external properties written during selection are preserved even if the renderer
-                // originally had no MaterialPropertyBlock.
+                // external properties written during selection are preserved. For color keys that did NOT
+                // originate from an authored MPB, restore from the renderer's CURRENT sharedMaterial so
+                // variant updates made to sharedMaterial are never shadowed by stale pre-variant colors.
                 _workBlock.Clear();
                 b.Renderer.GetPropertyBlock(_workBlock);
+                Material sm = b.Renderer.sharedMaterial;
                 if (b.HasEmission)
-                    _workBlock.SetColor(EmissionColorId, b.BaseEmission);
+                {
+                    Color restoreEm = !b.OriginalMpbHadEmission && sm != null && sm.HasProperty(EmissionColorId)
+                        ? sm.GetColor(EmissionColorId)
+                        : b.BaseEmission;
+                    _workBlock.SetColor(EmissionColorId, restoreEm);
+                }
                 if (b.HasBaseColor)
-                    _workBlock.SetColor(BaseColorId, b.BaseColor);
+                {
+                    Color restoreBase = !b.OriginalMpbHadBaseColor && sm != null && sm.HasProperty(BaseColorId)
+                        ? sm.GetColor(BaseColorId)
+                        : b.BaseColor;
+                    _workBlock.SetColor(BaseColorId, restoreBase);
+                }
                 else if (b.HasLegacyColor)
-                    _workBlock.SetColor(ColorId, b.LegacyColor);
+                {
+                    Color restoreLegacy = !b.OriginalMpbHadLegacyColor && sm != null && sm.HasProperty(ColorId)
+                        ? sm.GetColor(ColorId)
+                        : b.LegacyColor;
+                    _workBlock.SetColor(ColorId, restoreLegacy);
+                }
                 b.Renderer.SetPropertyBlock(_workBlock);
             }
             _backups.Clear();

@@ -1305,7 +1305,7 @@ namespace ZeroEngine.HubDecoration.Tests
 #endif
 
 #if ZE_HUBDECOR_HAS_FESTIVAL && ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL
-                // R2-20: LocalOwned Host whose FestivalRuntime.Current is empty still forces FestivalPresentationControl from EffectiveFestivalId!
+                // R2-20 & I20: LocalOwned Host whose FestivalRuntime.Current clears AFTER start stays Forced to EffectiveFestivalId!
                 var hostLeaseContrib = new FestivalPresentationLeaseContributor(scopeToRoomHierarchy: true);
                 try
                 {
@@ -1321,6 +1321,100 @@ namespace ZeroEngine.HubDecoration.Tests
                 {
                     hostLeaseContrib.Dispose();
                 }
+
+                // I19 & I28: FestivalHubLayerExtension resolves offline via HubRoomDescriptor AND rejects invalid AttachedSurface festival rules!
+                var festExt = ScriptableObject.CreateInstance<FestivalHubLayerExtension>();
+                try
+                {
+                    festExt.ConfigureForScript("christmas", new[]
+                    {
+                        new FestivalHubLayerExtension.FestivalDecorationRule
+                        {
+                            entryId = "bad_surface",
+                            requiredRoomTag = "CatBar",
+                            kind = HubPlacementKind.AttachedSurface,
+                            targetId = "s_rot",
+                            decorationId = "parent_tbl",
+                            sourceLegacyLayerId = "should_not_suppress"
+                        },
+                        new FestivalHubLayerExtension.FestivalDecorationRule
+                        {
+                            entryId = "valid_slot",
+                            requiredRoomTag = "CatBar",
+                            kind = HubPlacementKind.Slot,
+                            targetId = "s_rot",
+                            decorationId = "parent_tbl",
+                            sourceLegacyLayerId = "valid_legacy"
+                        }
+                    });
+                    var offlineDesc = new HubRoomDescriptor("catbar", new[] { "CatBar" }, slots: new[] { new HubSlotDescriptor("s_rot", allowedTags: new[] { "floor" }) });
+                    var extInput = festExt.BuildLayerInput("christmas", true, offlineDesc);
+                    Assert.That(extInput.Entries.Count, Is.EqualTo(1));
+                    Assert.That(extInput.Entries[0].EntryId, Is.EqualTo("valid_slot"));
+                    Assert.That(extInput.SuppressedLegacyLayerIds, Does.Not.Contain("should_not_suppress"));
+                    Assert.That(extInput.SuppressedLegacyLayerIds, Does.Contain("valid_legacy"));
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(festExt);
+                }
+#endif
+
+                // I17: No-MPB renderer + external MPB float + sharedMaterial variant change during selection -> Deselect preserves BOTH external float AND new gold color!
+                var matObj = new GameObject("NoMpbVariantTest");
+                var mf = matObj.AddComponent<MeshFilter>();
+                mf.sharedMesh = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+                var mr = matObj.AddComponent<MeshRenderer>();
+                var testMat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+                Color warmCol = new Color(0.95f, 0.55f, 0.2f, 1f);
+                Color goldCol = new Color(1.0f, 0.88f, 0.22f, 1f);
+                if (testMat.HasProperty("_BaseColor")) testMat.SetColor("_BaseColor", warmCol);
+                if (testMat.HasProperty("_Color")) testMat.SetColor("_Color", warmCol);
+                mr.sharedMaterial = testMat;
+                Assert.IsFalse(mr.HasPropertyBlock());
+                using (var hlVar = new DefaultHubSelectionHighlighter())
+                {
+                    hlVar.HighlightTarget(matObj, Color.cyan, false);
+                    var extMpb = new MaterialPropertyBlock();
+                    mr.GetPropertyBlock(extMpb);
+                    extMpb.SetFloat("_CustomExtFloat", 42f);
+                    mr.SetPropertyBlock(extMpb);
+
+                    hlVar.PrepareForExternalVisualChange(matObj);
+                    if (testMat.HasProperty("_BaseColor")) testMat.SetColor("_BaseColor", goldCol);
+                    if (testMat.HasProperty("_Color")) testMat.SetColor("_Color", goldCol);
+                    hlVar.RefreshTargetBaseline(matObj);
+                    hlVar.Clear();
+
+                    var finalMpb = new MaterialPropertyBlock();
+                    mr.GetPropertyBlock(finalMpb);
+                    Assert.That(finalMpb.GetFloat("_CustomExtFloat"), Is.EqualTo(42f).Within(0.001f), "External MPB float must survive deselect.");
+                    if (testMat.HasProperty("_BaseColor"))
+                        Assert.That(finalMpb.GetColor("_BaseColor").g, Is.EqualTo(goldCol.g).Within(0.01f), "Restored MPB color must match updated gold variant, not stale warm.");
+                }
+                UnityEngine.Object.DestroyImmediate(matObj);
+                UnityEngine.Object.DestroyImmediate(testMat);
+
+                // I18: Throwing cancellation callback in HubDecorationSession must not break Dispose or contributor teardown!
+                var throwLoader = new ThrowingCancelAssetLoader();
+                var throwSession = new HubDecorationSession(binding, catalogAsset, throwLoader);
+                var throwComp = new ResolvedHubComposition("r2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[] { new ResolvedDecorationEntry("personal:t1", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "s_rot", "", "parent_tbl", "", HubLocalPose.Identity) },
+                    Array.Empty<SuspendedPersonalEntry>());
+                throwSession.ApplyComposition(throwComp, HubAuthorityMode.LocalOwned);
+                Assert.DoesNotThrow(() => throwSession.Dispose());
+
+#if ZE_HUBDECOR_HAS_MULTIPLAYER
+                // C01 & I23: Coordinator rejects TryBeginHostSession while Guest active, and stale BeginGuestSession(10) leaves active epoch 11 untouched!
+                var c01Auth = new HubPresentationAuthorityController();
+                var c01Coord = new HubMultiplayerSyncCoordinator(c01Auth, requireExplicitGuestSession: true);
+                Assert.IsTrue(c01Coord.BeginGuestSession(11u));
+                var dummyHostSnap = new HubPresentationSnapshot(1u, "host", "", false, Array.Empty<HubRoomSnapshot>());
+                Assert.IsFalse(c01Coord.TryBeginHostSession(11u, dummyHostSnap, out _), "TryBeginHostSession must refuse while Guest session is active.");
+                Assert.IsTrue(c01Auth.IsReadOnly);
+                Assert.IsFalse(c01Coord.BeginGuestSession(10u), "Older epoch 10 must be rejected without corrupting active epoch 11.");
+                byte[] valid11Wire = HubPresentationSnapshotCodec.Encode(dummyHostSnap);
+                Assert.IsTrue(c01Coord.ReceiveRemoteSnapshot(11u, 1u, valid11Wire).Accepted, "Active epoch 11 must still accept snapshots after rejected stale epoch 10.");
 #endif
             }
             finally
@@ -1336,6 +1430,16 @@ namespace ZeroEngine.HubDecoration.Tests
                 UnityEngine.Object.DestroyImmediate(defParent);
                 UnityEngine.Object.DestroyImmediate(defChild);
                 UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
+
+        private sealed class ThrowingCancelAssetLoader : IHubDecorationAssetLoader
+        {
+            public Task<IHubDecorationHandle> MountAsync(string assetKey, GameObject directPrefab, Transform parent, CancellationToken ct)
+            {
+                var tcs = new TaskCompletionSource<IHubDecorationHandle>();
+                ct.Register(() => throw new InvalidOperationException("Simulated throwing cancel callback"));
+                return tcs.Task;
             }
         }
 #endif

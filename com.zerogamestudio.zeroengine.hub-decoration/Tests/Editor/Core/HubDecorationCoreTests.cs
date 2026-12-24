@@ -1190,9 +1190,11 @@ namespace ZeroEngine.HubDecoration.Tests
             var snapOld = new HubPresentationSnapshot(2, "host", "", false, Array.Empty<HubRoomSnapshot>());
             Assert.That(auth.ApplyRemoteSnapshot(10, snapOld), Is.EqualTo(HubSnapshotApplyOutcome.RejectedStaleRevision));
 
-            // R2-27, R2-28, R2-29: 120-byte ID rejected, non-surface parent rejected, empty TargetId & festival: :tree rejected, immutable Rooms, Off rejects festival entry
+            // R2-27 / I26: 120-byte legacy PlacementId succeeds AND encodes into snapshot (derived InstanceKey <= 256B), while 129-byte ID is rejected
             string id120 = new string('a', 120);
-            Assert.IsFalse(sV.TryPlace("v_room", HubPlacementKind.Track, "v_rail", "unit_box", new HubLocalPose(new HubVec3(0f, 1f, 0f)), out _, explicitPlacementId: id120).IsValid);
+            string id129 = new string('a', 129);
+            Assert.IsFalse(sV.TryPlace("v_room", HubPlacementKind.Track, "v_rail", "unit_box", new HubLocalPose(new HubVec3(0f, 1f, 0f)), out _, explicitPlacementId: id129).IsValid);
+            Assert.IsTrue(sV.TryPlace("v_room", HubPlacementKind.Track, "v_rail", "unit_box", new HubLocalPose(new HubVec3(0f, 1f, 0f)), out _, explicitPlacementId: id120).IsValid);
             Assert.IsFalse(sRot.TryPlace("rot_r", HubPlacementKind.Slot, "rot_s", "star_lantern", HubLocalPose.Identity, out _, parentPlacementId: "dangling_parent").IsValid);
 
             var snapEmptyTarget = new HubPresentationSnapshot(1, "h", "", false, new[]
@@ -1229,6 +1231,235 @@ namespace ZeroEngine.HubDecoration.Tests
             var vmLeg = new HubDecorationEditorViewModel(room, sLeg, catalog, stock, presetSlots: legPresets);
             Assert.IsFalse(vmLeg.SelectPreset("broken_legacy"), "Legacy CustomApply with any failed mutation must fail and roll back.");
             Assert.IsFalse(sLeg.WorkingDocument.Presets.ContainsKey("broken_legacy"));
+        }
+
+        [Test]
+        public void AstraR3Regression_AllCoreCodecValidationAndViewModelFindings()
+        {
+            var stock = UnlockAllDecorationOwnershipProvider.Instance;
+            var tableSpec = new DecorationSpec("table", "Table", "Prop", new[] { "floor" }, HubPlacementMask.Slot | HubPlacementMask.Zone,
+                footprintSize: new HubVec3(2f, 1f, 2f), providedSurfaceTag: "tabletop", surfaceBoundsSize: new HubVec3(2f, 2f, 2f));
+            var lowShelfSpec = new DecorationSpec("low_shelf", "LowShelf", "Prop", new[] { "floor" }, HubPlacementMask.Slot,
+                footprintSize: new HubVec3(3f, 1f, 3f), providedSurfaceTag: "tabletop", surfaceBoundsSize: new HubVec3(3f, 0.1f, 3f));
+            var cupSpec = new DecorationSpec("cup", "Cup", "Prop", new[] { "small" }, HubPlacementMask.AttachedSurface,
+                footprintSize: new HubVec3(0.4f, 0.4f, 0.4f), requiredSurfaceTags: new[] { "tabletop" });
+            var unitSpec = new DecorationSpec("unit_box", "Unit", "Prop", new[] { "floor" }, HubPlacementMask.Slot | HubPlacementMask.Track | HubPlacementMask.Zone,
+                footprintSize: new HubVec3(1f, 1f, 1f), supportedVariants: new[] { "warm", "gold" });
+            var fullCat = new HubDecorationCatalog(new[] { tableSpec, lowShelfSpec, cupSpec, unitSpec });
+
+            // C03: Two ACTIVE compatible parents with duplicate ID 'dup' -> cup is quarantined (not claimed by either!), deleting either table keeps cup preserved!
+            var docDupActive = new HubLayoutDocument();
+            var rDup = docDupActive.GetOrCreateRoom("r");
+            rDup.Placements.Add(new DecorationPlacement("dup", HubPlacementKind.Slot, "a", "table", HubLocalPose.Identity));
+            rDup.Placements.Add(new DecorationPlacement("dup", HubPlacementKind.Slot, "b", "table", HubLocalPose.Identity));
+            rDup.Placements.Add(new DecorationPlacement("cup1", HubPlacementKind.AttachedSurface, "", "cup", HubLocalPose.Identity, parentPlacementId: "dup"));
+            docDupActive.ReconcileWithCatalog(fullCat);
+            Assert.That(rDup.Placements.Count, Is.EqualTo(2), "Ambiguous child must be quarantined rather than silently claimed by either active duplicate parent.");
+            Assert.That(rDup.PreservedUnknownPlacements.Count, Is.EqualTo(1));
+            Assert.That(rDup.PreservedUnknownPlacements[0].ParentPlacementId, Does.StartWith("__ambiguous__:"));
+
+            // C03 (active + restored compatible parents): ALSO quarantined!
+            var docDupMix = new HubLayoutDocument();
+            var rMix = docDupMix.GetOrCreateRoom("r");
+            rMix.Placements.Add(new DecorationPlacement("dup", HubPlacementKind.Slot, "a", "table", HubLocalPose.Identity));
+            rMix.PreservedUnknownPlacements.Add(new DecorationPlacement("dup", HubPlacementKind.Slot, "b", "table", HubLocalPose.Identity));
+            rMix.PreservedUnknownPlacements.Add(new DecorationPlacement("cup1", HubPlacementKind.AttachedSurface, "", "cup", HubLocalPose.Identity, parentPlacementId: "dup"));
+            docDupMix.ReconcileWithCatalog(fullCat);
+            Assert.That(rMix.Placements.Count, Is.EqualTo(2));
+            Assert.That(rMix.PreservedUnknownPlacements.Count, Is.EqualTo(1));
+            Assert.That(rMix.PreservedUnknownPlacements[0].ParentPlacementId, Does.StartWith("__ambiguous__:"));
+
+            // I01: Partial DLC missing (table present + cup missing, AND table missing + cup present) both commit cleanly!
+            var rSimple = new HubRoomDescriptor("r", slots: new[] { new HubSlotDescriptor("a", allowedTags: new[] { "floor" }), new HubSlotDescriptor("b", allowedTags: new[] { "floor" }) });
+            var dlcDoc = new HubLayoutDocument();
+            dlcDoc.GetOrCreateRoom("r").Placements.Add(new DecorationPlacement("t1", HubPlacementKind.Slot, "a", "table", HubLocalPose.Identity));
+            dlcDoc.GetOrCreateRoom("r").Placements.Add(new DecorationPlacement("c1", HubPlacementKind.AttachedSurface, "", "cup", HubLocalPose.Identity, parentPlacementId: "t1"));
+
+            var tableOnlyCat = new HubDecorationCatalog(new[] { tableSpec, unitSpec });
+            var sTableOnly = new HubEditSession(new[] { rSimple }, tableOnlyCat, stock, null, dlcDoc);
+            Assert.IsTrue(sTableOnly.TryCommit(out var committedTableOnly).IsValid, "Missing DLC child must not block re-committing active parent.");
+            Assert.That(committedTableOnly.Rooms["r"].PreservedUnknownPlacements.Count, Is.EqualTo(1));
+
+            var cupOnlyCat = new HubDecorationCatalog(new[] { cupSpec, unitSpec });
+            var sCupOnly = new HubEditSession(new[] { rSimple }, cupOnlyCat, stock, null, dlcDoc);
+            Assert.IsTrue(sCupOnly.TryCommit(out var committedCupOnly).IsValid, "Missing DLC parent must quarantine known dependent child so rest of room commits.");
+            Assert.That(committedCupOnly.Rooms["r"].Placements.Count, Is.EqualTo(0));
+            Assert.That(committedCupOnly.Rooms["r"].PreservedUnknownPlacements.Count, Is.EqualTo(2));
+            committedCupOnly.ReconcileWithCatalog(fullCat);
+            Assert.That(committedCupOnly.Rooms["r"].Placements.Count, Is.EqualTo(2), "When DLC parent returns, both parent and child restore together.");
+
+            // R2-03: Preset omitting unregistered room 'away' preserves 'away' (never drops it!), and direct ValidateDocument rejects deleting unregistered room!
+            var baseWithAway = new HubLayoutDocument();
+            baseWithAway.GetOrCreateRoom("r").Placements.Add(new DecorationPlacement("r_p1", HubPlacementKind.Slot, "a", "unit_box", HubLocalPose.Identity));
+            baseWithAway.GetOrCreateRoom("away").Placements.Add(new DecorationPlacement("away_p1", HubPlacementKind.Slot, "x", "unit_box", HubLocalPose.Identity));
+            var partialPreset = new HubLayoutPreset("p_only_r", "Only R");
+            partialPreset.Rooms["r"] = new HubRoomLayout("r");
+            baseWithAway.Presets["p_only_r"] = partialPreset;
+            var sPreset = new HubEditSession(new[] { rSimple }, fullCat, stock, null, baseWithAway);
+            Assert.IsTrue(sPreset.TryApplyPreset("p_only_r").IsValid);
+            Assert.IsTrue(sPreset.WorkingDocument.TryGetRoom("away", out var preservedAway) && preservedAway.Placements.Count == 1,
+                "Applying a preset that omits an unregistered room must preserve that room intact.");
+            var deletedAwayDoc = baseWithAway.Clone();
+            deletedAwayDoc.Rooms.Remove("away");
+            Assert.That(HubPlacementValidator.ValidateDocument(deletedAwayDoc, new Dictionary<string, HubRoomDescriptor> { ["r"] = rSimple }, fullCat, stock, baseWithAway).Reason,
+                Is.EqualTo(PlacementFailureReason.UnknownRoom), "ValidateDocument must reject deleting an unregistered room.");
+
+            // I02: Mismatched Rooms/Presets dictionary keys rejected on encode (no silent overwrite)
+            var badDictDoc = new HubLayoutDocument();
+            badDictDoc.Rooms["one"] = new HubRoomLayout("r", "themeA");
+            Assert.IsFalse(HubPresentationSnapshotCodec.TryEncodeDocument(badDictDoc, out _, out _));
+
+            // I03: Legacy onCommit callback that performs ZERO TryCommit attempts fails CommitAndClose!
+            var sZero = new HubEditSession(new[] { rSimple }, fullCat, stock, null, new HubLayoutDocument());
+            using (var vmZero = new HubDecorationEditorViewModel(rSimple, sZero, fullCat, stock, onCommit: _ => { }))
+            {
+                Assert.IsFalse(vmZero.CommitAndClose(), "Zero-commit legacy callback must not report success.");
+            }
+
+            // I06: Positive shelf height 0.1 strictly rejects 0.4 tall cup (not clamped to 0.5!)
+            var sShelf = new HubEditSession(new[] { rSimple }, fullCat, stock, null, new HubLayoutDocument());
+            Assert.IsTrue(sShelf.TryPlace("r", HubPlacementKind.Slot, "a", "low_shelf", HubLocalPose.Identity, out var shelfP).IsValid);
+            Assert.That(sShelf.TryPlace("r", HubPlacementKind.AttachedSurface, "", "cup", HubLocalPose.Identity, out _, parentPlacementId: shelfP.PlacementId).Reason,
+                Is.EqualTo(PlacementFailureReason.OutOfBounds));
+
+            // I07 & I08: Bounded 20M track scan finishes instantly & 2x2 surface finds valid open spot (not out-of-bounds corner)
+            var bigTrackRoom = new HubRoomDescriptor("tr_r",
+                slots: new[] { new HubSlotDescriptor("s1", allowedTags: new[] { "floor" }) },
+                tracks: new[] { new HubTrackDescriptor("long_t", new HubVec3(0f, 0f, 0f), new HubVec3(20000000f, 0f, 0f), "Long", snapStep: 1f, allowedTags: new[] { "floor" }) });
+            var sBigT = new HubEditSession(new[] { bigTrackRoom }, fullCat, stock, null, new HubLayoutDocument());
+            Assert.IsTrue(sBigT.TryPlace("tr_r", HubPlacementKind.Track, "long_t", "unit_box", new HubLocalPose(new HubVec3(10f, 0f, 0f)), out _).IsValid);
+            Assert.IsTrue(sBigT.TryPlace("tr_r", HubPlacementKind.Slot, "s1", "table", HubLocalPose.Identity, out var surfTbl).IsValid);
+            Assert.IsTrue(sBigT.TryPlace("tr_r", HubPlacementKind.AttachedSurface, "", "cup", new HubLocalPose(new HubVec3(-0.5f, 0f, 0f)), out _, parentPlacementId: surfTbl.PlacementId).IsValid);
+            using (var vmBigT = new HubDecorationEditorViewModel(bigTrackRoom, sBigT, fullCat, stock))
+            {
+                Assert.IsTrue(vmBigT.SelectTrackById("long_t"));
+                vmBigT.StartPlaceNewOnActiveTarget(); // Must return promptly without ULP stall!
+                Assert.IsTrue(vmBigT.SelectSurfaceParentById(surfTbl.PlacementId));
+                vmBigT.StartPlaceNewOnActiveTarget();
+                Assert.IsTrue(vmBigT.PlaceInActiveTarget("cup").IsValid, "Surface open cursor must find a valid interior position on 2x2 table.");
+            }
+
+            // I09: ValidatePlacement with null 6th argument compiles unambiguously
+            Assert.IsTrue(HubPlacementValidator.ValidatePlacement(rSimple, new HubLayoutDocument(), fullCat, stock,
+                new DecorationPlacement("ok1", HubPlacementKind.Slot, "a", "unit_box", HubLocalPose.Identity), null).IsValid);
+
+            // I12: Non-uniform anchor scale (3,1,1) + child Y-rotation 90 deg computes exact room footprint (detects overlap at X=1.2)
+            var nonUnifRoom = new HubRoomDescriptor("nu_r",
+                slots: new[] { new HubSlotDescriptor("nu_s", allowedTags: new[] { "floor" }, rotationMode: HubRotationMode.Step90Yaw, anchorScale: new HubVec3(3f, 1f, 1f), spatialConflictGroup: "g") },
+                zones: new[] { new HubZoneDescriptor("nu_z", new HubBounds3(new HubVec3(-5f, 0f, -5f), new HubVec3(5f, 0f, 5f)), HubZoneOrientation.FloorXZ, allowedTags: new[] { "floor" }, spatialConflictGroup: "g") });
+            var sNu = new HubEditSession(new[] { nonUnifRoom }, fullCat, stock, null, new HubLayoutDocument());
+            Assert.IsTrue(sNu.TryPlace("nu_r", HubPlacementKind.Slot, "nu_s", "unit_box", new HubLocalPose(HubVec3.Zero, new HubVec3(0f, 90f, 0f), HubVec3.One), out _).IsValid);
+            // Under anchor scale (3,1,1), a 1x1x1 unit box spans X=[-1.5, +1.5] regardless of child Y=90 rotation -> Zone box at X=1.5 (min X=1.0) MUST collide!
+            Assert.IsFalse(sNu.TryPlace("nu_r", HubPlacementKind.Zone, "nu_z", "unit_box", new HubLocalPose(new HubVec3(1.5f, 0f, 0f)), out _).IsValid,
+                "Non-uniform anchor scale (3,1,1) with rotated child must detect collision at X=1.5.");
+
+            // I13 & I14 & I16: Full undo stack selection history + VM Dispose unsubscribes + whitespace decorationId preserves children
+            var zRoom = new HubRoomDescriptor("zr",
+                slots: new[] { new HubSlotDescriptor("s1", allowedTags: new[] { "floor" }) },
+                zones: new[] { new HubZoneDescriptor("z1", new HubBounds3(new HubVec3(0f, 0f, 0f), new HubVec3(20f, 0f, 20f)), HubZoneOrientation.FloorXZ, gridCellSize: 1f, allowedTags: new[] { "floor" }) });
+            var sFull = new HubEditSession(new[] { zRoom }, fullCat, stock, null, new HubLayoutDocument(), maxUndoDepth: 4);
+            var vmFull = new HubDecorationEditorViewModel(zRoom, sFull, fullCat, stock);
+            Assert.IsTrue(vmFull.SelectZoneById("z1", new HubVec3(2f, 0f, 2f)));
+            Assert.IsTrue(vmFull.PlaceInActiveTarget("unit_box").IsValid);
+            string pA = vmFull.SelectedPlacementId;
+            Assert.IsTrue(vmFull.SetGridCursor("z1", new HubVec3(10f, 0f, 2f), clearSelectedPlacement: true));
+            Assert.IsTrue(vmFull.PlaceInActiveTarget("unit_box").IsValid);
+            string pB = vmFull.SelectedPlacementId;
+            Assert.IsTrue(vmFull.SelectPlacementById(pA));
+            Assert.IsTrue(vmFull.MoveSelectedByGridDelta(1, 0).IsValid);
+            Assert.IsTrue(vmFull.MoveSelectedByGridDelta(1, 0).IsValid); // Stack now at MaxUndoDepth=4
+            Assert.IsTrue(vmFull.SelectPlacementById(pB));
+            Assert.IsTrue(vmFull.MoveSelectedByGridDelta(1, 0).IsValid); // Evicts oldest entry while advancing HistoryVersion!
+            Assert.IsTrue(vmFull.Undo());
+            Assert.That(vmFull.SelectedPlacementId, Is.EqualTo(pB), "Undo after full-stack eviction must still track selection B.");
+            // I16: Whitespace-suffixed decorationId on Slot must NOT delete children
+            Assert.IsTrue(vmFull.SelectSlotById("s1"));
+            Assert.IsTrue(vmFull.PlaceInActiveTarget("table").IsValid);
+            string tId = sFull.WorkingDocument.Rooms["zr"].FindInSlot("s1").PlacementId;
+            Assert.IsTrue(sFull.TryPlace("zr", HubPlacementKind.AttachedSurface, "", "cup", HubLocalPose.Identity, out _, parentPlacementId: tId).IsValid);
+            Assert.IsTrue(vmFull.PlaceInActiveTarget("table\r\n").IsValid);
+            Assert.That(sFull.WorkingDocument.Rooms["zr"].Placements.FindAll(p => p.ParentPlacementId == tId).Count, Is.EqualTo(1));
+            // I14: Dispose unsubscribes from session events
+            int stateChangedAfterDispose = 0;
+            vmFull.OnStateChanged += _ => stateChangedAfterDispose++;
+            vmFull.Dispose();
+            Assert.IsTrue(sFull.TrySetFestivalOverlayMode(HubFestivalOverlayMode.Off).IsValid);
+            Assert.That(stateChangedAfterDispose, Is.EqualTo(0), "Disposed ViewModel must not continue receiving session notifications.");
+
+            // I25, I26, I27, I29, I30, I35: Large 5-room snapshot & 97B legacy ID & Off suppressed layers & contradictory festival & direct Store check
+            var legacy97Doc = new HubLayoutDocument();
+            string id97 = new string('z', 97);
+            legacy97Doc.GetOrCreateRoom("r").Placements.Add(new DecorationPlacement(id97, HubPlacementKind.Slot, "a", "unit_box", HubLocalPose.Identity));
+            var s97 = new HubEditSession(new[] { rSimple }, fullCat, stock, null, legacy97Doc);
+            Assert.IsTrue(s97.TryCommit(out _).IsValid, "Legacy 97-byte PlacementId must load and re-commit cleanly.");
+
+            // I27: SchemaVersion=1 rejected; default(HubLocalPose) round-trips with identical ContentHash
+            var badSchemaSnap = new HubPresentationSnapshot(1, "h", "", false, Array.Empty<HubRoomSnapshot>(), schemaVersion: 1);
+            Assert.IsFalse(HubPresentationSnapshotCodec.TryEncode(badSchemaSnap, out _, out _));
+            var defPoseSnap = new HubPresentationSnapshot(1, "h", "", false, new[]
+            {
+                new HubRoomSnapshot("r", "", new[] { new HubSnapshotEntry("personal:a", HubPlacementKind.Slot, "a", "", "unit_box", "", default, HubEntrySourceLayer.Personal) })
+            });
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryEncode(defPoseSnap, out byte[] defWire, out string defErr), defErr);
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryDecode(defWire, out var defDecoded, out string defDecErr), defDecErr);
+            Assert.That(defDecoded.ContentHash, Is.EqualTo(defPoseSnap.ContentHash));
+
+            // I29: Off room with SuppressedLegacyLayerIds encodes & decodes cleanly!
+            var offFestLayer = new HubFestivalLayerInput("christmas", true, "christmas",
+                new[] { new HubFestivalDecorationEntry("tree", HubPlacementKind.Slot, "a", HubAssetRef.FestivalPrefab("christmas", "tree"), HubLocalPose.Identity, sourceLegacyLayerId: "evergreen") });
+            var offComp = HubLayerComposer.Compose(rSimple, null, offFestLayer, HubFestivalOverlayMode.Off, fullCat);
+            var offSnap = HubPresentationSnapshot.FromCompositions(2, "h", "", false, new[] { offComp });
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryEncode(offSnap, out byte[] offWire, out string offErr), offErr);
+            Assert.IsTrue(HubPresentationSnapshotCodec.TryDecode(offWire, out var offDecoded, out string offDecErr), offDecErr);
+            Assert.That(offDecoded.ToResolvedComposition("r").SuppressedLegacyLayerIds, Does.Contain("evergreen"));
+
+            // I30: Contradictory FestivalPrefab festivalId vs ActiveFestivalId rejected
+            var mismatchFestSnap = new HubPresentationSnapshot(1, "h", "new_year", false, new[]
+            {
+                new HubRoomSnapshot("r", "", new[] { new HubSnapshotEntry("festival:christmas:tree", HubPlacementKind.Slot, "a", "", "festival:christmas:tree", "", HubLocalPose.Identity, HubEntrySourceLayer.Festival, HubAssetRefKind.FestivalPrefab) })
+            });
+            Assert.IsFalse(HubPresentationSnapshotCodec.TryEncode(mismatchFestSnap, out _, out _));
+
+            // I31: Legacy CustomApply calling TryApplyPreset(missing) rolls back atomically
+            var sL31 = new HubEditSession(new[] { rSimple }, fullCat, stock, null, new HubLayoutDocument());
+            Assert.IsTrue(sL31.TryPlace("r", HubPlacementKind.Slot, "a", "unit_box", HubLocalPose.Identity, out _).IsValid);
+            var l31Res = sL31.TryExecuteTrackedAction(sb =>
+            {
+                sb.TryClearRoom("r");
+                sb.TryApplyPreset("missing_preset_id");
+            });
+            Assert.IsFalse(l31Res.IsValid);
+            Assert.That(sL31.WorkingDocument.Rooms["r"].Placements.Count, Is.EqualTo(1), "TrackedAction failure in TryApplyPreset must roll back TryClearRoom.");
+
+            // I32 & I33 & I34: Localizer overrides all labels + Guest TrackPlacements reads Host comp + 91B RoomBindingId preview matches commit
+            string room91 = new string('r', 91);
+            var longRoom = new HubRoomDescriptor(room91,
+                slots: new[] { new HubSlotDescriptor("a", allowedTags: new[] { "floor" }) },
+                tracks: new[] { new HubTrackDescriptor("t1", HubVec3.Zero, new HubVec3(10f, 0f, 0f), "Rail", allowedTags: new[] { "floor" }) });
+            var s91 = new HubEditSession(new[] { longRoom }, fullCat, stock, null, new HubLayoutDocument());
+            using (var vm91 = new HubDecorationEditorViewModel(longRoom, s91, fullCat, stock,
+                labelLocalizer: key => key == "deco:unit_box" ? "CUSTOM_UNIT" : (key == "variant:warm" ? "CUSTOM_WARM" : (key == "festival:christmas" ? "CUSTOM_XMAS" : key))))
+            {
+                Assert.That(vm91.LocalizeVariantLabel("warm"), Is.EqualTo("CUSTOM_WARM"));
+                Assert.That(vm91.LocalizeFestivalLabel("christmas"), Is.EqualTo("CUSTOM_XMAS"));
+                Assert.That(vm91.ResolveSpecTitle("unit_box"), Is.EqualTo("CUSTOM_UNIT"));
+                Assert.IsTrue(vm91.PlaceInActiveTarget("unit_box").IsValid, "91-byte RoomBindingId must generate bounded PlacementId so preview & commit both succeed.");
+            }
+            // I33: Guest TrackPlacements must reflect empty Host composition, NOT local track items
+            var guestTrackDoc = new HubLayoutDocument();
+            guestTrackDoc.GetOrCreateRoom(room91).Placements.Add(new DecorationPlacement("lt1", HubPlacementKind.Track, "t1", "unit_box", new HubLocalPose(new HubVec3(2f, 0f, 0f))));
+            var sGuestTrack = new HubEditSession(new[] { longRoom }, fullCat, stock, null, guestTrackDoc, authorityReader: () => HubAuthorityMode.RemoteReadOnly);
+            var emptyHostComp = new ResolvedHubComposition(room91, "", "", false, HubFestivalOverlayMode.Off, Array.Empty<ResolvedDecorationEntry>(), Array.Empty<SuspendedPersonalEntry>());
+            using (var vmGuestTrack = new HubDecorationEditorViewModel(longRoom, sGuestTrack, fullCat, stock, compositionReader: () => emptyHostComp))
+            {
+                Assert.IsTrue(vmGuestTrack.SelectTrackById("t1"));
+                Assert.That(vmGuestTrack.State.TrackPlacements.Count, Is.EqualTo(0), "Guest TrackPlacements must mirror Host composition, not local layout.");
+            }
+
+            // I35: Direct Store/Codec document encoding rejects non-AttachedSurface with ParentPlacementId
+            var badParentDoc = new HubLayoutDocument();
+            badParentDoc.GetOrCreateRoom("r").Placements.Add(new DecorationPlacement("bad1", HubPlacementKind.Slot, "a", "unit_box", HubLocalPose.Identity, parentPlacementId: "p"));
+            Assert.IsFalse(HubPresentationSnapshotCodec.TryEncodeDocument(badParentDoc, out _, out _));
         }
     }
 }

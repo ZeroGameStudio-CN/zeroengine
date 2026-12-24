@@ -12,14 +12,25 @@ namespace ZeroEngine.HubDecoration.Unity
         public readonly GameObject DirectPrefab;
         public readonly string AssetKey;
         public readonly Vector3 SurfaceLocalOffset;
+        /// <summary>
+        /// When true, <see cref="HubDecorationSession"/> resets the instantiated root transform to local identity
+        /// under PoseRoot so legacy scene-dressing layers that overwrite prefab root TRS reproduce their exact
+        /// 4x4 world matrix even under rotated prefabs and non-uniform scales.
+        /// </summary>
+        public readonly bool NormalizeInstanceRootTransform;
 
         public bool IsValid => DirectPrefab != null || !string.IsNullOrWhiteSpace(AssetKey);
 
-        public HubFestivalResolvedAsset(GameObject directPrefab, string assetKey = null, Vector3 surfaceLocalOffset = default)
+        public HubFestivalResolvedAsset(
+            GameObject directPrefab,
+            string assetKey = null,
+            Vector3 surfaceLocalOffset = default,
+            bool normalizeInstanceRootTransform = false)
         {
             DirectPrefab = directPrefab;
             AssetKey = (assetKey ?? string.Empty).Trim();
             SurfaceLocalOffset = surfaceLocalOffset;
+            NormalizeInstanceRootTransform = normalizeInstanceRootTransform;
         }
     }
 

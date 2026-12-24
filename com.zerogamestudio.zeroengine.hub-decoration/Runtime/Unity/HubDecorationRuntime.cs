@@ -16,7 +16,10 @@ namespace ZeroEngine.HubDecoration.Unity
         private static IHubFestivalEntryAssetResolver _festivalAssetResolver;
         private static IHubLayoutStore _layoutStore;
         private static IDecorationOwnershipProvider _ownership;
+        private static IDecorationOwnershipProvider _commitOwnership;
         private static HubLayoutDocument _localDocument;
+        private static int _editSessionEpoch;
+        private static Func<bool> _editSessionAllowedPredicate;
 
         public static HubPresentationAuthorityController Authority => _authority ??= new HubPresentationAuthorityController();
         public static HubDecorationCatalogAsset CatalogAsset => _catalogAsset;
@@ -44,7 +47,10 @@ namespace ZeroEngine.HubDecoration.Unity
             _festivalAssetResolver = null;
             _layoutStore = null;
             _ownership = null;
+            _commitOwnership = null;
             _localDocument = null;
+            _editSessionEpoch = 0;
+            _editSessionAllowedPredicate = null;
             IsInitialized = false;
             OnLocalDocumentCommitted = null;
             HubDecorationSession.ResetTokenCounter();
@@ -54,14 +60,17 @@ namespace ZeroEngine.HubDecoration.Unity
             HubDecorationCatalogAsset catalogAsset,
             IHubLayoutStore layoutStore = null,
             IDecorationOwnershipProvider ownership = null,
-            IHubDecorationAssetLoader assetLoader = null)
+            IHubDecorationAssetLoader assetLoader = null,
+            IDecorationOwnershipProvider commitOwnership = null)
         {
             _catalogAsset = catalogAsset;
             _catalog = catalogAsset != null ? catalogAsset.BuildCatalog() : new HubDecorationCatalog(Array.Empty<DecorationSpec>());
             _layoutStore = layoutStore ?? new InMemoryHubLayoutStore();
             _ownership = ownership ?? UnlockAllDecorationOwnershipProvider.Instance;
+            _commitOwnership = commitOwnership;
             _assetLoader = assetLoader ?? DefaultPrefabHubDecorationAssetLoader.Instance;
             _authority ??= new HubPresentationAuthorityController();
+            _editSessionEpoch++;
 
             if (!_layoutStore.TryLoad(out _localDocument) || _localDocument == null)
                 _localDocument = new HubLayoutDocument();
@@ -70,8 +79,34 @@ namespace ZeroEngine.HubDecoration.Unity
             IsInitialized = true;
         }
 
+        /// <summary>
+        /// Replaces the active layout store (e.g., on save-slot switch or feature reactivation),
+        /// invalidating any previously issued edit sessions so stale sessions become read-only immediately.
+        /// </summary>
+        public static void ReplaceLayoutStore(IHubLayoutStore layoutStore, bool reloadDocument = true)
+        {
+            _layoutStore = layoutStore ?? new InMemoryHubLayoutStore();
+            _editSessionEpoch++;
+            if (reloadDocument)
+                ReloadLocalDocumentFromStore();
+        }
+
+        /// <summary>
+        /// Optional predicate evaluated dynamically by issued <see cref="HubEditSession"/> instances.
+        /// When returning false (e.g., feature gate disabled), sessions fail closed as read-only.
+        /// </summary>
+        public static void SetEditSessionAllowedPredicate(Func<bool> predicate) =>
+            _editSessionAllowedPredicate = predicate;
+
+        /// <summary>
+        /// Immediately invalidates all previously issued <see cref="HubEditSession"/> instances so they
+        /// cannot mutate or commit after a lifecycle boundary (feature deactivation, slot switch, etc.).
+        /// </summary>
+        public static void InvalidateActiveEditSessions() => _editSessionEpoch++;
+
         public static void ReloadLocalDocumentFromStore()
         {
+            _editSessionEpoch++;
             if (_layoutStore != null && _layoutStore.TryLoad(out HubLayoutDocument loaded) && loaded != null)
                 _localDocument = loaded;
             else
@@ -81,14 +116,28 @@ namespace ZeroEngine.HubDecoration.Unity
                 _localDocument.ReconcileWithCatalog(_catalog);
         }
 
-        public static HubEditSession BeginEditSession(params HubRoomDescriptor[] rooms) =>
-            new HubEditSession(
+        public static HubEditSession BeginEditSession(params HubRoomDescriptor[] rooms)
+        {
+            int capturedEpoch = _editSessionEpoch;
+            IHubLayoutStore boundStore = _layoutStore;
+            return new HubEditSession(
                 rooms,
                 _catalog,
                 Ownership,
-                _layoutStore,
+                boundStore,
                 LocalDocument,
-                authorityReader: () => Authority.Mode);
+                authorityReader: () =>
+                {
+                    if (Authority.IsReadOnly)
+                        return Authority.Mode;
+                    if (capturedEpoch != _editSessionEpoch)
+                        return HubAuthorityMode.RemoteReadOnly;
+                    if (_editSessionAllowedPredicate != null && !_editSessionAllowedPredicate())
+                        return HubAuthorityMode.RemoteReadOnly;
+                    return Authority.Mode;
+                },
+                commitOwnership: _commitOwnership);
+        }
 
         public static void NotifyLocalDocumentCommitted(HubLayoutDocument committed)
         {

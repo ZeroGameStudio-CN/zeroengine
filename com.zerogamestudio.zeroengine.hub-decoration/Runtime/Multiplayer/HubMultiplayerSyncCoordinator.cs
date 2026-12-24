@@ -97,12 +97,20 @@ namespace ZeroEngine.HubDecoration.Multiplayer
         /// Atomically validates &amp; encodes <paramref name="initialSnapshot"/> BEFORE mutating any host state,
         /// preserving previous valid state on failure.
         /// </summary>
+        public string LastHostPublishError { get; private set; } = string.Empty;
+        public bool LastHostPublishFailed { get; private set; }
+
         public bool TryBeginHostSession(uint stateEpoch, HubPresentationSnapshot initialSnapshot, out string error)
         {
             error = null;
             if (stateEpoch == 0u)
             {
                 error = "StateEpoch must be non-zero.";
+                return false;
+            }
+            if (_isGuestSessionActive || _authority.IsReadOnly)
+            {
+                error = "Cannot begin Host session while an active Guest read-only session is in progress; call EndSession first.";
                 return false;
             }
             if (initialSnapshot == null)
@@ -115,7 +123,6 @@ namespace ZeroEngine.HubDecoration.Multiplayer
 
             _isGuestSessionActive = false;
             _guestSessionEpoch = 0u;
-            _authority.ExitRemoteSession();
             _guestMirror.Reset();
             _guestEventCounter = 0u;
 
@@ -124,13 +131,16 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             _hostPublishedRevision = initialSnapshot.Revision;
             _hostPublishedHash = initialSnapshot.ContentHash;
             _cachedHostWirePayload = wire;
+            LastHostPublishError = string.Empty;
+            LastHostPublishFailed = false;
             return true;
         }
 
         /// <summary>
         /// Immediately locks the guest into <see cref="HubAuthorityMode.GuestPending"/> (read-only, zero local writes)
         /// upon joining a host session, even before the initial snapshot packet arrives.
-        /// Idempotent on duplicate calls for the same active epoch (never resets revision fence).
+        /// Idempotent on duplicate calls for the same active epoch (never resets revision fence),
+        /// and rejects older epochs atomically without mutating coordinator or mirror state.
         /// </summary>
         public bool BeginGuestSession(uint stateEpoch)
         {
@@ -141,18 +151,26 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             if (_isGuestSessionActive && _guestSessionEpoch == stateEpoch)
                 return _authority.EnterGuestPending(stateEpoch);
 
+            // Reject stale/lower epochs BEFORE mutating ANY coordinator or mirror state!
+            if (_isGuestSessionActive && stateEpoch < _guestSessionEpoch)
+                return false;
+            if (!_authority.EnterGuestPending(stateEpoch))
+                return false;
+
             _isHostSessionActive = false;
             _hostSessionEpoch = 0u;
             _hostPublishedRevision = 0u;
             _hostPublishedHash = 0UL;
             _cachedHostWirePayload = null;
+            LastHostPublishError = string.Empty;
+            LastHostPublishFailed = false;
 
             _explicitGuestLifecycleUsed = true;
             _isGuestSessionActive = true;
             _guestSessionEpoch = stateEpoch;
             _guestEventCounter = 0u;
             _guestMirror.Reset();
-            return _authority.EnterGuestPending(stateEpoch);
+            return true;
         }
 
         /// <summary>
@@ -185,10 +203,22 @@ namespace ZeroEngine.HubDecoration.Multiplayer
         /// <summary>
         /// Publishes a live update from Host while peers are connected (deduplicates identical content hashes).
         /// </summary>
-        public bool TryPublishHostUpdate(HubPresentationSnapshot nextSnapshot)
+        public bool TryPublishHostUpdate(HubPresentationSnapshot nextSnapshot) =>
+            TryPublishHostUpdate(nextSnapshot, out _);
+
+        public bool TryPublishHostUpdate(HubPresentationSnapshot nextSnapshot, out string error)
         {
+            error = string.Empty;
+            LastHostPublishError = string.Empty;
+            LastHostPublishFailed = false;
+
             if (!_isHostSessionActive || nextSnapshot == null)
+            {
+                error = "Host session is not active or snapshot is null.";
+                LastHostPublishError = error;
+                LastHostPublishFailed = true;
                 return false;
+            }
 
             if (nextSnapshot.ContentHash == _hostPublishedHash && _cachedHostWirePayload != null)
                 return false;
@@ -208,8 +238,13 @@ namespace ZeroEngine.HubDecoration.Multiplayer
                     nextSnapshot.Rooms,
                     nextSnapshot.SchemaVersion);
 
-            if (!HubPresentationSnapshotCodec.TryEncode(normalized, out byte[] wire, out _))
+            if (!HubPresentationSnapshotCodec.TryEncode(normalized, out byte[] wire, out string encodeErr))
+            {
+                error = encodeErr ?? "Failed to encode host snapshot.";
+                LastHostPublishError = error;
+                LastHostPublishFailed = true;
                 return false;
+            }
 
             _hostPublishedRevision = normalized.Revision;
             _hostPublishedHash = normalized.ContentHash;

@@ -56,7 +56,13 @@ namespace ZeroEngine.HubDecoration.Festival
         public FestivalDecorationRule[] DecorationRules => decorationRules;
         public FestivalExclusionRule[] ExclusionRules => exclusionRules;
 
-        public HubFestivalLayerInput BuildLayerInput(string festivalId, bool isPeakDay, IHubRoomBinding roomBinding)
+        public HubFestivalLayerInput BuildLayerInput(string festivalId, bool isPeakDay, IHubRoomBinding roomBinding) =>
+            BuildLayerInputForTags(festivalId, isPeakDay, roomBinding?.RoomTags);
+
+        public HubFestivalLayerInput BuildLayerInput(string festivalId, bool isPeakDay, HubRoomDescriptor roomDescriptor) =>
+            BuildLayerInputForTags(festivalId, isPeakDay, roomDescriptor?.RoomTags);
+
+        private HubFestivalLayerInput BuildLayerInputForTags(string festivalId, bool isPeakDay, IReadOnlyList<string> roomTags)
         {
             var entries = new List<HubFestivalDecorationEntry>();
             var suppressedLegacy = new List<string>();
@@ -67,12 +73,24 @@ namespace ZeroEngine.HubDecoration.Festival
                 for (int i = 0; i < decorationRules.Length; i++)
                 {
                     var rule = decorationRules[i];
-                    if (!MatchesRoom(roomBinding, rule.requiredRoomTag)) continue;
+                    if (!MatchesRoomTags(roomTags, rule.requiredRoomTag)) continue;
 
                     // Network-visible rules require an explicit stable entryId (never array-index fabricated IDs).
                     if (string.IsNullOrWhiteSpace(rule.entryId))
                     {
                         Debug.LogWarning($"[FestivalHubLayerExtension] Skipping rule #{i} on '{name}' because entryId is empty.");
+                        continue;
+                    }
+
+                    // Festival entries have no parent placement; reject AttachedSurface and empty TargetId before claiming legacy layers.
+                    if (rule.kind != HubPlacementKind.Slot && rule.kind != HubPlacementKind.Track && rule.kind != HubPlacementKind.Zone)
+                    {
+                        Debug.LogWarning($"[FestivalHubLayerExtension] Skipping rule '{rule.entryId}' on '{name}' because kind '{rule.kind}' is not valid for festival entries.");
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(rule.targetId))
+                    {
+                        Debug.LogWarning($"[FestivalHubLayerExtension] Skipping rule '{rule.entryId}' on '{name}' because targetId is empty.");
                         continue;
                     }
 
@@ -97,6 +115,11 @@ namespace ZeroEngine.HubDecoration.Festival
 
                     Vector3 scale = rule.localScale.sqrMagnitude > 1e-5f ? rule.localScale : Vector3.one;
                     var pose = new HubLocalPose(rule.localPosition.ToHub(), rule.localEulerAngles.ToHub(), scale.ToHub(), rule.flipX);
+                    if (!pose.IsFinite)
+                    {
+                        Debug.LogWarning($"[FestivalHubLayerExtension] Skipping rule '{id}' on '{name}' because pose is non-finite.");
+                        continue;
+                    }
 
                     entries.Add(new HubFestivalDecorationEntry(
                         id,
@@ -119,7 +142,7 @@ namespace ZeroEngine.HubDecoration.Festival
                 for (int i = 0; i < exclusionRules.Length; i++)
                 {
                     var ex = exclusionRules[i];
-                    if (!MatchesRoom(roomBinding, ex.requiredRoomTag)) continue;
+                    if (!MatchesRoomTags(roomTags, ex.requiredRoomTag)) continue;
                     exclusions.Add(new HubFestivalExclusionVolume(
                         ex.volumeId,
                         new HubBounds3(ex.localMin.ToHub(), ex.localMax.ToHub())));
@@ -160,17 +183,17 @@ namespace ZeroEngine.HubDecoration.Festival
             exclusionRules = exclusions ?? Array.Empty<FestivalExclusionRule>();
         }
 
-        private static bool MatchesRoom(IHubRoomBinding binding, string requiredTag)
+        private static bool MatchesRoomTags(IReadOnlyList<string> roomTags, string requiredTag)
         {
             if (string.IsNullOrWhiteSpace(requiredTag))
                 return true;
-            if (binding == null || binding.RoomTags == null)
+            if (roomTags == null)
                 return false;
 
             string trimmed = requiredTag.Trim();
-            for (int i = 0; i < binding.RoomTags.Count; i++)
+            for (int i = 0; i < roomTags.Count; i++)
             {
-                if (string.Equals(binding.RoomTags[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(roomTags[i], trimmed, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
             return false;
@@ -193,12 +216,17 @@ namespace ZeroEngine.HubDecoration.Festival
             _catalogAccessor = catalogAccessor ?? (() => FestivalRuntime.IsInitialized ? FestivalRuntime.Catalog : null);
         }
 
-        public void RegisterRuntimePrefab(string festivalId, string entryId, GameObject prefab, Vector3 surfaceLocalOffset = default)
+        public void RegisterRuntimePrefab(
+            string festivalId,
+            string entryId,
+            GameObject prefab,
+            Vector3 surfaceLocalOffset = default,
+            bool normalizeInstanceRootTransform = false)
         {
             var assetRef = HubAssetRef.FestivalPrefab(festivalId, entryId);
             if (!assetRef.IsValid || prefab == null)
                 return;
-            _runtimePrefabs[assetRef.AssetId] = new HubFestivalResolvedAsset(prefab, null, surfaceLocalOffset);
+            _runtimePrefabs[assetRef.AssetId] = new HubFestivalResolvedAsset(prefab, null, surfaceLocalOffset, normalizeInstanceRootTransform);
         }
 
         public void ClearRuntimePrefabs() => _runtimePrefabs.Clear();
@@ -278,6 +306,28 @@ namespace ZeroEngine.HubDecoration.Festival
                 ext != null)
             {
                 return ext.BuildLayerInput(primaryId, isPeakDay, roomBinding);
+            }
+
+            return new HubFestivalLayerInput(primaryId, isPeakDay);
+        }
+
+        public static HubFestivalLayerInput BuildFromFestivalId(
+            string festivalId,
+            bool isPeakDay,
+            FestivalCatalogAsset catalog,
+            HubRoomDescriptor roomDescriptor)
+        {
+            if (string.IsNullOrWhiteSpace(festivalId))
+                return null;
+
+            string primaryId = festivalId.Trim();
+            if (catalog != null &&
+                catalog.TryGetDefinition(primaryId, out FestivalDefinitionAsset def) &&
+                def != null &&
+                def.TryGetExtension<FestivalHubLayerExtension>(out var ext) &&
+                ext != null)
+            {
+                return ext.BuildLayerInput(primaryId, isPeakDay, roomDescriptor);
             }
 
             return new HubFestivalLayerInput(primaryId, isPeakDay);
@@ -382,17 +432,11 @@ namespace ZeroEngine.HubDecoration.Festival
             }
             else if (composition != null && !string.IsNullOrEmpty(composition.EffectiveFestivalId))
             {
-                // When LocalOwned (e.g. Coop Host whose local FestivalRuntime.Current was cleared by game
-                // network policy while the composition carries an active EffectiveFestivalId), force the
-                // composition's effective festival so generic FestivalMountPoint/Toggle/Swap stay in sync.
-                bool localMatches = FestivalRuntime.IsInitialized &&
-                                    FestivalRuntime.Current != null &&
-                                    FestivalRuntime.Current.HasActiveFestival &&
-                                    string.Equals(FestivalRuntime.Current.PrimaryFestivalId, composition.EffectiveFestivalId, StringComparison.OrdinalIgnoreCase) &&
-                                    (FestivalRuntime.Current.PrimaryFestival != null && FestivalRuntime.Current.PrimaryFestival.IsPeakDay) == composition.IsFestivalPeakDay;
-                policy = localMatches
-                    ? FestivalPresentationPolicy.FollowLocal(scopeRoot, suppressed)
-                    : FestivalPresentationPolicy.Force(composition.EffectiveFestivalId, composition.IsFestivalPeakDay, scopeRoot, suppressed);
+                // Always force the composition's explicit EffectiveFestivalId so generic Festival components
+                // (FestivalMountPoint / FestivalActiveToggle / FestivalVisualSwap) stay strictly aligned with
+                // the room's HubDecoration composition even if a Host's FestivalRuntime.Current is later cleared
+                // by game-specific multiplayer calendar policies while composition/sourceKey stay unchanged.
+                policy = FestivalPresentationPolicy.Force(composition.EffectiveFestivalId, composition.IsFestivalPeakDay, scopeRoot, suppressed);
             }
             else
             {

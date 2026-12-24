@@ -235,6 +235,77 @@ namespace ZeroEngine.HubDecoration
             return new HubLocalPose(roomPos, roomEuler, roomScale, slotLocalPose.FlipX);
         }
 
+        /// <summary>
+        /// Computes the exact room-local AABB of a placed decoration under this anchor by evaluating
+        /// the true hierarchical transform <c>M_anchor * M_child</c> (preserving non-commutative
+        /// non-uniform anchor scale + child rotation) across all 8 local bounding corners.
+        /// </summary>
+        public HubBounds3 ComputeRoomLocalFootprint(
+            HubLocalPose slotLocalPose,
+            HubVec3 baseFootprintSize,
+            float clearanceMargin = 0f,
+            HubZoneOrientation orientation = HubZoneOrientation.FloorXZ)
+        {
+            float hx = Math.Max(0.005f, Math.Abs(baseFootprintSize.X * slotLocalPose.Scale.X) * 0.5f);
+            float hy = Math.Max(0.005f, Math.Abs(baseFootprintSize.Y * slotLocalPose.Scale.Y) * 0.5f);
+            float hz = Math.Max(0.005f, Math.Abs(baseFootprintSize.Z * slotLocalPose.Scale.Z) * 0.5f);
+
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+
+            for (int ix = -1; ix <= 1; ix += 2)
+            {
+                for (int iy = 0; iy <= 2; iy += 2)
+                {
+                    for (int iz = -1; iz <= 1; iz += 2)
+                    {
+                        // Decoration local corner (bottom-center pivot: X in [-hx,+hx], Y in [0, 2*hy], Z in [-hz,+hz])
+                        var localCorner = new HubVec3(ix * hx, iy * hy, iz * hz);
+                        // M_child: R_child * localCorner + T_child (scale already applied to hx/hy/hz)
+                        HubVec3 slotSpace = RotateEulerZXY(localCorner, slotLocalPose.EulerAngles) + slotLocalPose.Position;
+                        // M_anchor: R_anchor * (S_anchor * slotSpace) + T_anchor
+                        var scaledInAnchor = new HubVec3(
+                            slotSpace.X * AnchorScale.X,
+                            slotSpace.Y * AnchorScale.Y,
+                            slotSpace.Z * AnchorScale.Z);
+                        HubVec3 roomSpace = RotateEulerZXY(scaledInAnchor, AnchorEulerAngles) + AnchorLocalPosition;
+
+                        if (roomSpace.X < minX) minX = roomSpace.X;
+                        if (roomSpace.Y < minY) minY = roomSpace.Y;
+                        if (roomSpace.Z < minZ) minZ = roomSpace.Z;
+                        if (roomSpace.X > maxX) maxX = roomSpace.X;
+                        if (roomSpace.Y > maxY) maxY = roomSpace.Y;
+                        if (roomSpace.Z > maxZ) maxZ = roomSpace.Z;
+                    }
+                }
+            }
+
+            float pad = Math.Max(0f, clearanceMargin);
+            switch (orientation)
+            {
+                case HubZoneOrientation.FloorXZ:
+                    minX -= pad; maxX += pad;
+                    minZ -= pad; maxZ += pad;
+                    break;
+                case HubZoneOrientation.WallXY:
+                    minX -= pad; maxX += pad;
+                    minY -= pad; maxY += pad;
+                    break;
+                case HubZoneOrientation.WallZY:
+                    minZ -= pad; maxZ += pad;
+                    minY -= pad; maxY += pad;
+                    break;
+                case HubZoneOrientation.Volume3D:
+                default:
+                    minX -= pad; maxX += pad;
+                    minY -= pad; maxY += pad;
+                    minZ -= pad; maxZ += pad;
+                    break;
+            }
+
+            return new HubBounds3(new HubVec3(minX, minY, minZ), new HubVec3(maxX, maxY, maxZ));
+        }
+
         private static HubVec3 ComposeEulerZXY(HubVec3 parentEulerDeg, HubVec3 childEulerDeg)
         {
             bool parentZero = Math.Abs(parentEulerDeg.X) < 1e-4f && Math.Abs(parentEulerDeg.Y) < 1e-4f && Math.Abs(parentEulerDeg.Z) < 1e-4f;
