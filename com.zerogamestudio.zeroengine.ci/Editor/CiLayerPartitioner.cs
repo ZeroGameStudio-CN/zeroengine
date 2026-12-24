@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor.TestTools.TestRunner.Api;
 
@@ -48,6 +50,28 @@ namespace ZeroEngine.CI
             return asm + "\u001F" + fn;
         }
 
+        public static string ComputeMultisetSha256(IReadOnlyDictionary<string, int> multiset)
+        {
+            var sb = new StringBuilder();
+            if (multiset != null && multiset.Count > 0)
+            {
+                foreach (KeyValuePair<string, int> kv in multiset.OrderBy(k => k.Key, StringComparer.Ordinal))
+                {
+                    if (kv.Value <= 0)
+                        continue;
+                    sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\n');
+                }
+            }
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
+                var hex = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                    hex.Append(hash[i].ToString("x2"));
+                return hex.ToString();
+            }
+        }
+
         public static void ValidateCategoryConfig(CiQualityGateCategoryConfig config)
         {
             CiQualityGateCategoryConfig cfg = config ?? CiQualityGateCategoryConfig.Default;
@@ -68,6 +92,15 @@ namespace ZeroEngine.CI
                     throw new ArgumentException($"CI quality gate category name '{c}' collides with a canonical layer name.");
                 if (!seen.Add(c))
                     throw new ArgumentException($"Duplicate CI quality gate category name '{c}'.");
+            }
+            string[] aliasNames = { cfg.FastEditModeLayer, cfg.AgentDefaultEditModeLayer };
+            for (int i = 0; i < aliasNames.Length; i++)
+            {
+                string alias = (aliasNames[i] ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(alias))
+                    continue;
+                if (seen.Contains(alias))
+                    throw new ArgumentException($"CI quality gate layer alias '{alias}' collides with a category name.");
             }
         }
 
@@ -159,6 +192,32 @@ namespace ZeroEngine.CI
             string[] assemblyPrefixes,
             CiQualityGateCategoryConfig categoryConfig)
         {
+            Filter[] filters = CreateLayerFiltersWithIdentities(
+                layer, testRoot, shardIndex, shardCount,
+                out totalLayerTests, out matchedLeafCount, out expectedLeafIdentities, out _,
+                assemblyPrefixes, categoryConfig);
+            if (filters.Length == 1)
+                return filters[0];
+            return new Filter
+            {
+                testMode = TestMode.EditMode,
+                assemblyNames = filters.SelectMany(f => f.assemblyNames ?? Array.Empty<string>()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(a => a, StringComparer.Ordinal).ToArray(),
+                testNames = filters.SelectMany(f => f.testNames ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToArray(),
+            };
+        }
+
+        public static Filter[] CreateLayerFiltersWithIdentities(
+            string layer,
+            ITestAdaptor testRoot,
+            int shardIndex,
+            int shardCount,
+            out int totalLayerTests,
+            out int matchedLeafCount,
+            out Dictionary<string, int> expectedLeafIdentities,
+            out string filterStrategy,
+            string[] assemblyPrefixes,
+            CiQualityGateCategoryConfig categoryConfig)
+        {
             if (testRoot == null)
                 throw new ArgumentNullException(nameof(testRoot));
             if (shardCount < 1)
@@ -192,10 +251,14 @@ namespace ZeroEngine.CI
             }
             if (matchedLeafCount == 0)
             {
-                return new Filter
+                filterStrategy = "empty";
+                return new[]
                 {
-                    testMode = TestMode.EditMode,
-                    testNames = Array.Empty<string>(),
+                    new Filter
+                    {
+                        testMode = TestMode.EditMode,
+                        testNames = Array.Empty<string>(),
+                    }
                 };
             }
 
@@ -213,18 +276,86 @@ namespace ZeroEngine.CI
             {
                 Filter categoryFilter = TryBuildExactCategoryFilter(layer, testRoot, matchedAssemblies, selectedIdentitySet, matchedLeafCount, cfg);
                 if (categoryFilter != null)
-                    return categoryFilter;
+                {
+                    filterStrategy = "exact-category";
+                    return new[] { categoryFilter };
+                }
             }
 
             // Fast path 2 (universal exact fallback, incl. sharding / GraphicsAssemblyNames / Explicit leaves):
-            // assembly-qualified bottom-up subtree compression to globally-unique homogeneous suites.
-            string[] compressedNames = CompressFilterNamesByIdentity(testRoot, selectedIdentitySet);
-            return new Filter
+            // Per-assembly scoped filters prevent cross-assembly assemblyNames x testNames Cartesian over-matching!
+            filterStrategy = "per-assembly-fallback";
+            if (matchedAssemblies.Length == 0)
             {
-                testMode = TestMode.EditMode,
-                assemblyNames = matchedAssemblies.Length > 0 ? matchedAssemblies : null,
-                testNames = compressedNames,
-            };
+                return new[]
+                {
+                    new Filter
+                    {
+                        testMode = TestMode.EditMode,
+                        testNames = CompressFilterNamesByIdentity(testRoot, selectedIdentitySet),
+                    }
+                };
+            }
+
+            var perAssemblyFilters = new List<Filter>(matchedAssemblies.Length);
+            for (int i = 0; i < matchedAssemblies.Length; i++)
+            {
+                string asm = matchedAssemblies[i];
+                var asmIdentities = new HashSet<string>(StringComparer.Ordinal);
+                for (int j = 0; j < selectedEntries.Count; j++)
+                {
+                    if (string.Equals(selectedEntries[j].AssemblyName, asm, StringComparison.OrdinalIgnoreCase))
+                        asmIdentities.Add(BuildLeafIdentityKey(selectedEntries[j].AssemblyName, selectedEntries[j].FullName));
+                }
+                string[] asmNames = CompressFilterNamesForAssembly(testRoot, asm, asmIdentities);
+                perAssemblyFilters.Add(new Filter
+                {
+                    testMode = TestMode.EditMode,
+                    assemblyNames = new[] { asm },
+                    testNames = asmNames,
+                });
+            }
+            return perAssemblyFilters.ToArray();
+        }
+
+        private static string[] CompressFilterNamesForAssembly(ITestAdaptor testRoot, string targetAssembly, ISet<string> asmSelectedIdentities)
+        {
+            if (testRoot == null || asmSelectedIdentities == null || asmSelectedIdentities.Count == 0)
+                return Array.Empty<string>();
+            ITestAdaptor asmNode = FindAssemblyNode(testRoot, targetAssembly);
+            if (asmNode == null)
+                return CompressFilterNamesByIdentity(testRoot, asmSelectedIdentities);
+            var keyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            CountFilterKeys(asmNode, keyCounts);
+            var emitted = new List<string>();
+            CompressSubtree(asmNode, isRoot: false, currentAssembly: string.Empty, asmSelectedIdentities, useCompositeIdentity: true, keyCounts, emitted);
+            return emitted
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        private static ITestAdaptor FindAssemblyNode(ITestAdaptor node, string targetAssembly)
+        {
+            if (node == null)
+                return null;
+            if (node.IsTestAssembly)
+            {
+                string asm = Path.GetFileNameWithoutExtension(node.Name ?? string.Empty);
+                if (string.Equals(asm, targetAssembly, StringComparison.OrdinalIgnoreCase))
+                    return node;
+                return null;
+            }
+            if (node.HasChildren && node.Children != null)
+            {
+                foreach (ITestAdaptor child in node.Children)
+                {
+                    ITestAdaptor found = FindAssemblyNode(child, targetAssembly);
+                    if (found != null)
+                        return found;
+                }
+            }
+            return null;
         }
 
         public static string[] CompressFilterNames(ITestAdaptor testRoot, ISet<string> selectedLeafFullNames)
@@ -491,6 +622,15 @@ namespace ZeroEngine.CI
             string[] assemblyPrefixes,
             CiQualityGateCategoryConfig categoryConfig)
         {
+            return CollectDiscoveryCoverageWithIdentities(testRoot, assemblyPrefixes, categoryConfig, out _);
+        }
+
+        public static Dictionary<string, object> CollectDiscoveryCoverageWithIdentities(
+            ITestAdaptor testRoot,
+            string[] assemblyPrefixes,
+            CiQualityGateCategoryConfig categoryConfig,
+            out Dictionary<string, Dictionary<string, int>> layerIdentities)
+        {
             CiQualityGateCategoryConfig cfg = categoryConfig ?? CiQualityGateCategoryConfig.Default;
             ValidateCategoryConfig(cfg);
             string[] effectivePrefixes = (assemblyPrefixes != null && assemblyPrefixes.Length > 0)
@@ -498,8 +638,16 @@ namespace ZeroEngine.CI
                 : cfg.DefaultAssemblyPrefixes;
             var perAsm = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
             var notRunnableTests = new List<string>();
+            layerIdentities = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal)
+            {
+                [SourceLayer] = new Dictionary<string, int>(StringComparer.Ordinal),
+                [CoreLayer] = new Dictionary<string, int>(StringComparer.Ordinal),
+                [ExtendedLayer] = new Dictionary<string, int>(StringComparer.Ordinal),
+                [ExtendedGpuLayer] = new Dictionary<string, int>(StringComparer.Ordinal),
+            };
             int total = 0, source = 0, core = 0, extended = 0, extendedGpu = 0;
             int notRunnableCount = 0, explicitCount = 0, unmatchedCount = 0, multiMatchedCount = 0;
+            Dictionary<string, Dictionary<string, int>> localLayerIds = layerIdentities;
 
             void Walk(ITestAdaptor node, string asm)
             {
@@ -556,6 +704,10 @@ namespace ZeroEngine.CI
                 else if (bucket == ExtendedGpuLayer) extendedGpu++;
                 else extended++;
 
+                string leafKey = BuildLeafIdentityKey(nextAsm, node.FullName);
+                Dictionary<string, int> bucketMap = localLayerIds[bucket];
+                bucketMap[leafKey] = bucketMap.TryGetValue(leafKey, out int bc) ? bc + 1 : 1;
+
                 if (!perAsm.TryGetValue(nextAsm, out Dictionary<string, int> counts))
                 {
                     counts = new Dictionary<string, int>(StringComparer.Ordinal)
@@ -569,6 +721,13 @@ namespace ZeroEngine.CI
             }
 
             Walk(testRoot, string.Empty);
+            var layerDigests = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [SourceLayer] = ComputeMultisetSha256(layerIdentities[SourceLayer]),
+                [CoreLayer] = ComputeMultisetSha256(layerIdentities[CoreLayer]),
+                [ExtendedLayer] = ComputeMultisetSha256(layerIdentities[ExtendedLayer]),
+                [ExtendedGpuLayer] = ComputeMultisetSha256(layerIdentities[ExtendedGpuLayer]),
+            };
             return new Dictionary<string, object>
             {
                 ["assemblyPrefixes"] = effectivePrefixes,
@@ -583,6 +742,7 @@ namespace ZeroEngine.CI
                 ["unmatchedCount"] = unmatchedCount,
                 ["multiMatchedCount"] = multiMatchedCount,
                 ["partitionInvariantHolds"] = unmatchedCount == 0 && multiMatchedCount == 0 && notRunnableCount == 0 && (source + core + extended + extendedGpu) == total,
+                ["layerMultisetSha256"] = layerDigests,
                 ["perAssembly"] = perAsm.OrderByDescending(kv => kv.Value["total"])
                     .ToDictionary(kv => kv.Key, kv => (object)kv.Value, StringComparer.Ordinal),
             };

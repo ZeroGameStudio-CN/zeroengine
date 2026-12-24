@@ -20,6 +20,7 @@ namespace ZeroEngine.CI
     /// </summary>
     public static class CiQualityGateRunner
     {
+        public const string PackageVersion = "0.1.7";
         public const int SuccessExitCode = 0;
         public const int GateFailureExitCode = 2;
         public const int ConfigurationExitCode = 3;
@@ -105,7 +106,18 @@ namespace ZeroEngine.CI
                 if (doc?.Profiles == null || doc.Profiles.Count == 0)
                     throw new InvalidOperationException($"Invalid quality gate config (missing profiles): {configPath}");
 
-                // Enforce global case-insensitive uniqueness of keys, canonical profileNames, and aliases across all profiles.
+                // Enforce global case-insensitive uniqueness of mode keys FIRST, then canonical profileNames & aliases.
+                var seenModeKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string modeKey in doc.Profiles.Keys)
+                {
+                    string trimmed = (modeKey ?? string.Empty).Trim();
+                    if (string.IsNullOrEmpty(trimmed))
+                        throw new InvalidOperationException($"Empty quality gate profile key in {configPath}");
+                    if (seenModeKeys.TryGetValue(trimmed, out string existingKey))
+                        throw new InvalidOperationException($"Case-insensitive duplicate quality gate profile key '{existingKey}' and '{modeKey}' in {configPath}");
+                    seenModeKeys[trimmed] = modeKey;
+                }
+
                 var claimedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (KeyValuePair<string, GateConfigProfileEntry> kv in doc.Profiles)
                 {
@@ -118,7 +130,7 @@ namespace ZeroEngine.CI
                         string t = (token ?? string.Empty).Trim();
                         if (string.IsNullOrEmpty(t))
                             return;
-                        if (claimedNames.TryGetValue(t, out string owner) && !string.Equals(owner, kv.Key, StringComparison.OrdinalIgnoreCase))
+                        if (claimedNames.TryGetValue(t, out string owner) && !string.Equals(owner, kv.Key, StringComparison.Ordinal))
                             throw new InvalidOperationException($"Duplicate quality gate profile name/alias '{t}' across profiles '{owner}' and '{kv.Key}' in {configPath}");
                         claimedNames[t] = kv.Key;
                     }
@@ -269,7 +281,9 @@ namespace ZeroEngine.CI
             private Stopwatch layerWatch;
             private int currentLayerIndex;
             private int expectedTestCount;
+            private string currentFilterStrategy = string.Empty;
             private Dictionary<string, int> expectedLeafIdentities;
+            private Dictionary<string, Dictionary<string, int>> sessionBaselineLayerIdentities;
             private readonly Dictionary<string, int> actualLeafIdentities = new Dictionary<string, int>(StringComparer.Ordinal);
             private bool hasFailure;
             private bool finalized;
@@ -437,25 +451,42 @@ namespace ZeroEngine.CI
                 {
                     string layer = CurrentLayer;
                     CiQualityGateCategoryConfig effectiveCategories = BuildEffectiveCategories(adapter.Categories, plan.GraphicsAssemblyNames);
+                    Dictionary<string, object> currentCoverage = CiLayerPartitioner.CollectDiscoveryCoverageWithIdentities(
+                        testRoot, plan.TestAssemblyPrefixes, effectiveCategories, out Dictionary<string, Dictionary<string, int>> currentLayerIdentities);
+                    int notRunnable = currentCoverage.TryGetValue("notRunnableCount", out object nro) && nro is int nr ? nr : 0;
+                    bool invHolds = currentCoverage.TryGetValue("partitionInvariantHolds", out object pi) && pi is bool pb && pb;
+                    if (notRunnable > 0 || !invHolds)
+                        throw new InvalidOperationException($"EditMode discovery invariant failed on layer '{layer}' (notRunnableCount={notRunnable}, partitionInvariantHolds={invHolds}).");
+
                     if (discoveryCoverage == null)
                     {
-                        discoveryCoverage = CiLayerPartitioner.CollectDiscoveryCoverage(testRoot, plan.TestAssemblyPrefixes, effectiveCategories);
-                        int notRunnable = discoveryCoverage.TryGetValue("notRunnableCount", out object nro) && nro is int nr ? nr : 0;
-                        bool invHolds = discoveryCoverage.TryGetValue("partitionInvariantHolds", out object pi) && pi is bool pb && pb;
-                        if (notRunnable > 0 || !invHolds)
-                            throw new InvalidOperationException($"EditMode discovery invariant failed (notRunnableCount={notRunnable}, partitionInvariantHolds={invHolds}).");
+                        discoveryCoverage = currentCoverage;
+                        sessionBaselineLayerIdentities = currentLayerIdentities;
                     }
+                    else if (sessionBaselineLayerIdentities != null && sessionBaselineLayerIdentities.TryGetValue(layer, out Dictionary<string, int> baselineForLayer)
+                             && currentLayerIdentities.TryGetValue(layer, out Dictionary<string, int> currentForLayer))
+                    {
+                        string drift = CompareLeafIdentityMultisets(baselineForLayer, currentForLayer);
+                        if (!string.IsNullOrEmpty(drift))
+                            throw new InvalidOperationException($"EditMode discovery drift detected on layer '{layer}': {drift}");
+                    }
+
                     actualLeafIdentities.Clear();
-                    Filter filter = CiLayerPartitioner.CreateLayerFilterWithIdentities(
+                    Filter[] filters = CiLayerPartitioner.CreateLayerFiltersWithIdentities(
                         layer, testRoot, shardIndex, shardCount,
-                        out int totalLayerTests, out int matchedLeafCount, out expectedLeafIdentities,
+                        out int totalLayerTests, out int matchedLeafCount, out expectedLeafIdentities, out currentFilterStrategy,
                         plan.TestAssemblyPrefixes, effectiveCategories);
                     expectedTestCount = matchedLeafCount;
 
                     if (expectedTestCount == 0 && shardCount > 1 && totalLayerTests > 0 &&
                         string.Equals(plan.ProfileName, "Extended", StringComparison.OrdinalIgnoreCase))
                     {
-                        RecordLayerStage(layer, "PASS", 0, 0, 0, 0, 0, 0, true, $"Valid empty shard bucket ({shardIndex}/{shardCount}, totalLayerTests={totalLayerTests}).", string.Empty);
+                        string emptyHash = CiLayerPartitioner.ComputeMultisetSha256(expectedLeafIdentities);
+                        RecordLayerStage(
+                            layer, "PASS", 0, 0, 0, 0, 0, 0, true,
+                            $"Valid empty shard bucket ({shardIndex}/{shardCount}, totalLayerTests={totalLayerTests}).",
+                            string.Empty, true, "", null, expectedCount: 0,
+                            leafIdentityParityVerified: true, expectedMultisetSha256: emptyHash, actualMultisetSha256: emptyHash, filterStrategy: currentFilterStrategy);
                         AdvanceOrFinalize();
                         return;
                     }
@@ -465,11 +496,10 @@ namespace ZeroEngine.CI
 
                     progressRecorder = new CiTestProgressRecorder(layer, outputDir);
                     activeTestCaseDepth = 0;
-                    string jobId = api.Execute(new ExecutionSettings(filter));
-                    string filterSummary = (filter.testNames != null && filter.testNames.Length > 0)
-                        ? $"compressed(names={filter.testNames.Length},asms={filter.assemblyNames?.Length ?? 0})"
-                        : $"category(cats={filter.categoryNames?.Length ?? 0},asms={filter.assemblyNames?.Length ?? 0})";
-                    Debug.Log($"{Tag} Executing layer '{layer}' ({expectedTestCount} tests, totalLayer={totalLayerTests}, filter={filterSummary}, job={jobId}).");
+                    string jobId = api.Execute(new ExecutionSettings(filters));
+                    int totalFilterNames = filters.Sum(f => f.testNames?.Length ?? 0);
+                    int totalFilterAsms = filters.Sum(f => f.assemblyNames?.Length ?? 0);
+                    Debug.Log($"{Tag} Executing layer '{layer}' ({expectedTestCount} tests, totalLayer={totalLayerTests}, strategy={currentFilterStrategy}, filters={filters.Length}, names={totalFilterNames}, asms={totalFilterAsms}, job={jobId}).");
                 }
                 catch (Exception ex)
                 {
@@ -594,7 +624,10 @@ namespace ZeroEngine.CI
                     string stageMessage = outcome.Message;
 
                     string identityMismatch = CompareLeafIdentityMultisets(expectedLeafIdentities, actualLeafIdentities);
-                    if (!string.IsNullOrEmpty(identityMismatch))
+                    bool identityParityOk = string.IsNullOrEmpty(identityMismatch);
+                    string expectedHash = CiLayerPartitioner.ComputeMultisetSha256(expectedLeafIdentities);
+                    string actualHash = CiLayerPartitioner.ComputeMultisetSha256(actualLeafIdentities);
+                    if (!identityParityOk)
                     {
                         layerFailed = true;
                         if (!failureReasons.Contains("leaf_identity_mismatch"))
@@ -620,7 +653,11 @@ namespace ZeroEngine.CI
                         canContinue,
                         abortReason,
                         failureReasons,
-                        expectedTestCount);
+                        expectedTestCount,
+                        identityParityOk,
+                        expectedHash,
+                        actualHash,
+                        currentFilterStrategy);
                 }
                 catch (Exception ex)
                 {
@@ -787,7 +824,11 @@ namespace ZeroEngine.CI
                 bool canContinue = true,
                 string abortReason = "",
                 List<string> failureReasons = null,
-                int expectedCount = -1)
+                int expectedCount = -1,
+                bool? leafIdentityParityVerified = null,
+                string expectedMultisetSha256 = null,
+                string actualMultisetSha256 = null,
+                string filterStrategy = null)
             {
                 layerWatch?.Stop();
                 var summary = new Dictionary<string, object>
@@ -803,6 +844,14 @@ namespace ZeroEngine.CI
                 };
                 if (expectedCount >= 0)
                     summary["expectedTestCount"] = expectedCount;
+                if (leafIdentityParityVerified.HasValue)
+                    summary["leafIdentityParityVerified"] = leafIdentityParityVerified.Value;
+                if (!string.IsNullOrEmpty(expectedMultisetSha256))
+                    summary["expectedLeafMultisetSha256"] = expectedMultisetSha256;
+                if (!string.IsNullOrEmpty(actualMultisetSha256))
+                    summary["actualLeafMultisetSha256"] = actualMultisetSha256;
+                if (!string.IsNullOrEmpty(filterStrategy))
+                    summary["filterStrategy"] = filterStrategy;
 
                 stages.Add(new Dictionary<string, object>
                 {
@@ -829,6 +878,8 @@ namespace ZeroEngine.CI
                 var doc = new Dictionary<string, object>
                 {
                     ["schemaVersion"] = 2,
+                    ["packageVersion"] = PackageVersion,
+                    ["packageAssembly"] = typeof(CiQualityGateRunner).Assembly.GetName().Name,
                     ["project"] = adapter.ProjectId,
                     ["runId"] = runId,
                     ["profile"] = plan.ProfileName,

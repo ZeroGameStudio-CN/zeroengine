@@ -329,37 +329,45 @@ namespace ZeroEngine.CI.Tests
         [Test]
         public void LayerPartitioner_RejectsCategoryAliasCollision_IsolatesAssemblyLeafIdentities_AndSurfacesNotRunnable()
         {
-            // I3: category name colliding with canonical layer name ("Core") must fail closed.
+            // I3: category name colliding with canonical layer name ("Core") or Fast/AgentDefault alias must fail closed.
             var badCfg = new CiQualityGateCategoryConfig { SourceCheckCategory = "Core" };
             Assert.Throws<ArgumentException>(() => CiLayerPartitioner.ValidateCategoryConfig(badCfg));
             Assert.Throws<ArgumentException>(() =>
                 CiLayerPartitioner.MatchesLayerCategories(CiLayerPartitioner.CoreLayer, Array.Empty<string>(), badCfg));
+            var badAliasCfg = new CiQualityGateCategoryConfig { FastEditModeLayer = "Demo.Source", SourceCheckCategory = "Demo.Source" };
+            Assert.Throws<ArgumentException>(() => CiLayerPartitioner.ValidateCategoryConfig(badAliasCfg));
 
-            // I4: identical leaf FullName across two matched assemblies (selected in A, unselected Source in B)
-            // must NOT allow B.dll to compress as pure, and expectedLeafIdentities must distinguish A vs B.
+            // I4: forced per-assembly fallback with cross-selected identical leaf FullNames across two mixed assemblies
+            // (A selects X, B selects Y; Explicit leaf disables category fast path) MUST produce separate per-assembly Filters!
             var cfg = new CiQualityGateCategoryConfig { DefaultAssemblyPrefixes = new[] { "Game." } };
             var dupLeafRoot = StubTestAdaptor.Suite("root", "root", isAssembly: false,
                 StubTestAdaptor.Suite("Game.A.Tests.dll", "Game.A.Tests.dll", isAssembly: true,
                     StubTestAdaptor.Suite("Shared.F", "Shared.F", isAssembly: false,
-                        StubTestAdaptor.Leaf("Shared.F.X", Array.Empty<string>()))),
+                        StubTestAdaptor.Leaf("Shared.F.X", Array.Empty<string>()),
+                        StubTestAdaptor.Leaf("Shared.F.Y", new[] { cfg.SourceCheckCategory }),
+                        StubTestAdaptor.Leaf("Shared.F.ExpA", Array.Empty<string>(), UnityEditor.TestTools.TestRunner.Api.RunState.Explicit))),
                 StubTestAdaptor.Suite("Game.B.Tests.dll", "Game.B.Tests.dll", isAssembly: true,
                     StubTestAdaptor.Suite("Shared.F", "Shared.F", isAssembly: false,
                         StubTestAdaptor.Leaf("Shared.F.X", new[] { cfg.SourceCheckCategory }),
                         StubTestAdaptor.Leaf("Shared.F.Y", Array.Empty<string>()))));
 
-            Filter extDup = CiLayerPartitioner.CreateLayerFilterWithIdentities(
+            Filter[] extFilters = CiLayerPartitioner.CreateLayerFiltersWithIdentities(
                 CiLayerPartitioner.ExtendedLayer, dupLeafRoot, 0, 1,
-                out int extTotal, out int extMatched, out Dictionary<string, int> expectedIds,
+                out int extTotal, out int extMatched, out Dictionary<string, int> expectedIds, out string strategy,
                 new[] { "Game." }, cfg);
             Assert.That(extTotal, Is.EqualTo(2));
             Assert.That(extMatched, Is.EqualTo(2));
+            Assert.That(strategy, Is.EqualTo("per-assembly-fallback"));
+            Assert.That(extFilters.Length, Is.EqualTo(2));
+            Filter filterA = extFilters.Single(f => f.assemblyNames != null && f.assemblyNames.SequenceEqual(new[] { "Game.A.Tests" }));
+            Filter filterB = extFilters.Single(f => f.assemblyNames != null && f.assemblyNames.SequenceEqual(new[] { "Game.B.Tests" }));
+            CollectionAssert.AreEquivalent(new[] { "Shared.F.X" }, filterA.testNames);
+            CollectionAssert.AreEquivalent(new[] { "Shared.F.Y" }, filterB.testNames);
             Assert.That(expectedIds.ContainsKey(CiLayerPartitioner.BuildLeafIdentityKey("Game.A.Tests", "Shared.F.X")), Is.True);
             Assert.That(expectedIds.ContainsKey(CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.Y")), Is.True);
             Assert.That(expectedIds.ContainsKey(CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.X")), Is.False);
-            if (extDup.testNames != null)
-                CollectionAssert.DoesNotContain(extDup.testNames, "Game.B.Tests.dll");
 
-            // I4 runtime parity: equal count with substituted leaf identity must fail closed!
+            // I4 runtime parity + deterministic SHA-256 multiset digest
             var wrongActual = new Dictionary<string, int>(StringComparer.Ordinal)
             {
                 [CiLayerPartitioner.BuildLeafIdentityKey("Game.B.Tests", "Shared.F.X")] = 1,
@@ -368,6 +376,10 @@ namespace ZeroEngine.CI.Tests
             string mismatch = CiQualityGateRunner.CompareLeafIdentityMultisetsForTests(expectedIds, wrongActual);
             Assert.That(mismatch, Does.Contain("Leaf identity mismatch"));
             Assert.That(CiQualityGateRunner.CompareLeafIdentityMultisetsForTests(expectedIds, expectedIds), Is.Empty);
+            string hExp = CiLayerPartitioner.ComputeMultisetSha256(expectedIds);
+            string hWrong = CiLayerPartitioner.ComputeMultisetSha256(wrongActual);
+            Assert.That(hExp.Length, Is.EqualTo(64));
+            Assert.That(hExp, Is.Not.EqualTo(hWrong));
 
             // I5: NotRunnable leaf must increment notRunnableCount and break partitionInvariantHolds.
             var nrRoot = StubTestAdaptor.Suite("root", "root", isAssembly: false,
@@ -377,6 +389,57 @@ namespace ZeroEngine.CI.Tests
             Dictionary<string, object> cov = CiLayerPartitioner.CollectDiscoveryCoverage(nrRoot, new[] { "Game." }, cfg);
             Assert.That(cov["notRunnableCount"], Is.EqualTo(1));
             Assert.That(cov["partitionInvariantHolds"], Is.EqualTo(false));
+
+            // I11b: case-variant duplicate mode keys in config (ExtendedGpu + extendedgpu) must fail closed!
+            string tempDir = Path.Combine(Path.GetTempPath(), "ze-ci-case-dup-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string caseDupCfg = Path.Combine(tempDir, "dup.json");
+                File.WriteAllText(caseDupCfg,
+                    "{\"profiles\":{\"extendedgpu\":{\"profileName\":\"ExtendedGpu\",\"layers\":[\"ExtendedGpu\"]}," +
+                    "\"ExtendedGpu\":{\"profileName\":\"ExtendedGpu\",\"layers\":[\"ExtendedGpu\"]}}}");
+                Assert.Throws<InvalidOperationException>(() => CiQualityGateRunner.ResolveProfilePlan("ExtendedGpu", caseDupCfg));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+
+            // I14: UVCS crash-recovery journal restores pre-CI EditorPrefs when prior CI process was force-killed!
+            string journalPath = Path.Combine(Path.GetTempPath(), "ze-ci-uvcs-journal-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                CiBatchUvcsGuard.WriteJournal(journalPath, new CiBatchUvcsGuard.UvcsPrefsJournal
+                {
+                    OwnerPid = 999999,
+                    OwnerStartTicksUtc = 123456789L,
+                    CurrentKey = "test_UVCSPluginIsEnabled",
+                    HadCurrentKey = true,
+                    PrevCurrentValue = true,
+                    MutatedCurrentKey = true,
+                    LegacyKey = "test_PlasticPluginIsEnabled",
+                    HadLegacyKey = false,
+                    PrevLegacyValue = false,
+                    MutatedLegacyKey = true,
+                });
+                var restored = new List<(string key, bool had, bool val)>();
+                bool recovered = CiBatchUvcsGuard.RecoverOrphanedJournalIfOwnerDead(
+                    journalPath,
+                    isAliveProbe: (_, __) => false,
+                    restorePrefAction: (k, h, v) => restored.Add((k, h, v)));
+                Assert.That(recovered, Is.True);
+                Assert.That(File.Exists(journalPath), Is.False);
+                Assert.That(restored.Count, Is.EqualTo(2));
+                Assert.That(restored[0], Is.EqualTo(("test_UVCSPluginIsEnabled", true, true)));
+                Assert.That(restored[1], Is.EqualTo(("test_PlasticPluginIsEnabled", false, false)));
+            }
+            finally
+            {
+                if (File.Exists(journalPath))
+                    File.Delete(journalPath);
+            }
         }
 
         private sealed class StubTestAdaptor : ITestAdaptor
