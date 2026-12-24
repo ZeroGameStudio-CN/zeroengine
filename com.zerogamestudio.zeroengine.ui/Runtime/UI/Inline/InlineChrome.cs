@@ -196,7 +196,8 @@ namespace ZeroEngine.UI
         internal static TMP_SpriteAsset TryGetDefaultSpriteAsset()
         {
             var settings = TMP_Settings.LoadDefaultSettings();
-            return settings ? TMP_Settings.defaultSpriteAsset : null;
+            var sheet = settings ? TMP_Settings.defaultSpriteAsset : null;
+            return sheet ? sheet : null;
         }
 
         internal static TMP_SpriteAsset ResolveEffectiveSpriteAsset(TMP_SpriteAsset original, TMP_SpriteAsset overlay)
@@ -206,18 +207,19 @@ namespace ZeroEngine.UI
 
             PruneDestroyedSpriteWrappers();
 
+            var normalizedOriginal = original ? original : null;
             var defaultSheet = TryGetDefaultSpriteAsset();
-            if (!original && !defaultSheet)
+            if (!normalizedOriginal && !defaultSheet)
                 return overlay;
 
-            if (original == overlay)
+            if (normalizedOriginal == overlay)
                 return overlay;
 
-            var key = new SpriteWrapperKey(original, overlay, defaultSheet);
+            var key = new SpriteWrapperKey(normalizedOriginal, overlay, defaultSheet);
             if (spriteWrappers.TryGetValue(key, out var wrapper) && wrapper)
                 return wrapper;
 
-            wrapper = CreateSpriteWrapper(original, overlay, defaultSheet);
+            wrapper = CreateSpriteWrapper(normalizedOriginal, overlay, defaultSheet);
             spriteWrappers[key] = wrapper;
             managedWrappers.Add(wrapper);
             return wrapper;

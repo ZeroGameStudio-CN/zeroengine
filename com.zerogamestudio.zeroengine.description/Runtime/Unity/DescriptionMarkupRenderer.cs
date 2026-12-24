@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.RegularExpressions;
 using UnityEngine;
 
 namespace ZeroEngine.Description.Unity
@@ -10,6 +12,69 @@ namespace ZeroEngine.Description.Unity
     /// </summary>
     public static class DescriptionMarkupRenderer
     {
+        private static readonly Regex ShortCjkUnitRegex = new Regex(
+            @"(?<![A-Za-z0-9_.])(\d+(?:[.,~/-]\d+)?(?:\s?[次秒层把格点名个段发枚颗条%])[。，、！？.,!?]?)",
+            RegexOptions.Compiled);
+
+        /// <summary>
+        /// Wraps short trailing number+unit tokens (such as "6 次。" or "3 秒") outside TMP tags and
+        /// &lt;noparse&gt; blocks in &lt;nobr&gt; so a lone CJK counter/punctuation never orphans on its own line.
+        /// </summary>
+        public static string PreventShortUnitOrphans(string markup)
+        {
+            if (string.IsNullOrEmpty(markup)) return markup;
+            var sb = new StringBuilder(markup.Length + 24);
+            int i = 0;
+            int noParseDepth = 0;
+            int noBreakDepth = 0;
+            int plainStart = 0;
+
+            void FlushPlain(int end)
+            {
+                if (end <= plainStart) return;
+                string seg = markup.Substring(plainStart, end - plainStart);
+                if (noParseDepth == 0 && noBreakDepth == 0)
+                    sb.Append(ShortCjkUnitRegex.Replace(seg, "<nobr>$1</nobr>"));
+                else
+                    sb.Append(seg);
+            }
+
+            while (i < markup.Length)
+            {
+                if (markup[i] == '<')
+                {
+                    int close = markup.IndexOf('>', i + 1);
+                    if (close > i)
+                    {
+                        FlushPlain(i);
+                        string tag = markup.Substring(i, close - i + 1);
+                        if (string.Equals(tag, "<noparse>", StringComparison.OrdinalIgnoreCase))
+                            noParseDepth++;
+                        else if (string.Equals(tag, "</noparse>", StringComparison.OrdinalIgnoreCase) && noParseDepth > 0)
+                            noParseDepth--;
+                        else if (noParseDepth == 0)
+                        {
+                            if (string.Equals(tag, "<nobr>", StringComparison.OrdinalIgnoreCase))
+                                noBreakDepth++;
+                            else if (string.Equals(tag, "</nobr>", StringComparison.OrdinalIgnoreCase) && noBreakDepth > 0)
+                                noBreakDepth--;
+                        }
+                        sb.Append(tag);
+                        i = close + 1;
+                        plainStart = i;
+                        continue;
+                    }
+                }
+                i++;
+            }
+
+            FlushPlain(markup.Length);
+            return sb.ToString();
+        }
+
+        public static string ToHex(Color color, bool includeAlpha = false) =>
+            "#" + (includeAlpha ? ColorUtility.ToHtmlStringRGBA(color) : ColorUtility.ToHtmlStringRGB(color));
+
         public static string RenderSpans(
             IReadOnlyList<InlineSpan> spans,
             DescriptionThemeAsset theme,

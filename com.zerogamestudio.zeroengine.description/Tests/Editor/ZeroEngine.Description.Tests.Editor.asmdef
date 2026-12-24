@@ -3,6 +3,8 @@
   "rootNamespace": "ZeroEngine.Description.Tests",
   "references": [
     "ZeroEngine.Description",
+    "ZeroEngine.Description.Unity",
+    "Unity.TextMeshPro",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

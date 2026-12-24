@@ -1,0 +1,27 @@
+{
+  "name": "ZeroEngine.Description.Unity.UI",
+  "rootNamespace": "ZeroEngine.Description.Unity.UI",
+  "references": [
+    "ZeroEngine.Description",
+    "ZeroEngine.Description.Unity",
+    "ZeroEngine.UI",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZEROENGINE_UI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.ui",
+      "expression": "2.13.0",
+      "define": "ZEROENGINE_UI"
+    }
+  ],
+  "noEngineReferences": false
+}

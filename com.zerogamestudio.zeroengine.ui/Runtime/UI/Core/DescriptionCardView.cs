@@ -11,6 +11,7 @@ namespace ZeroEngine.UI
     {
         const float Gap = 10f;
         public RectTransform Surface => (RectTransform)transform;
+        public TextMeshProUGUI Heading => heading;
         public RectTransform Prompt { get; private set; }
         public Image Glyph { get; private set; }
         public TextMeshProUGUI Body { get; private set; }
