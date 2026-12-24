@@ -75,11 +75,13 @@ namespace ZeroEngine.Editor
                     _page = 1;
                     _showContext = false;
                     SaveViewState();
+                    QueueHostStateSync();
                 }
                 if (GUILayout.Button(new GUIContent(DashboardText.Retry, DashboardText.RetryTooltip)))
                 {
                     _failedWorkspacePanels.Remove(descriptor.FullId);
                     RemoveWorkspaceDiagnostics(descriptor.FullId);
+                    QueueHostStateSync();
                 }
                 EndStableVerticalScrollView(ref _workspaceContentScrollHasVerticalOverflow);
                 return;
@@ -108,12 +110,33 @@ namespace ZeroEngine.Editor
 
             if (EnsureActiveWorkspacePanel(descriptor))
             {
+                if (_activePanel is IEditorWorkspaceVisualElementPanel nativePanel &&
+                    _hostInitialized &&
+                    EnsureNativeWorkspaceViewMounted(nativePanel, _activePanelContext))
+                {
+                    ApplyPendingWorkspaceRoute();
+                    QueueHostStateSync();
+                    EndStableVerticalScrollView(ref _workspaceContentScrollHasVerticalOverflow);
+                    return;
+                }
+
+                if (_activePanel == null || _activePanelContext == null)
+                {
+                    EndStableVerticalScrollView(ref _workspaceContentScrollHasVerticalOverflow);
+                    return;
+                }
+
                 ApplyPendingWorkspaceRoute();
-                float availableWidth = CalculateWorkspaceSplitLayout(
-                    position.width,
-                    _workspaceSidebarWidth).ContentWidth;
-                if (UsesSideContextDrawer())
-                    availableWidth = Mathf.Max(0f, availableWidth - ContextDrawerWidth - EditorUiTokens.SpaceSm);
+                if (_activePanel == null || _activePanelContext == null)
+                {
+                    EndStableVerticalScrollView(ref _workspaceContentScrollHasVerticalOverflow);
+                    return;
+                }
+
+                float availableWidth = _legacyPanelContainer != null && _legacyPanelContainer.layout.width > 1f
+                    ? _legacyPanelContainer.layout.width
+                    : CalculateWorkspaceSplitLayout(GetHostWindowWidth(), _workspaceSidebarWidth).ContentWidth -
+                      (UsesSideContextDrawer() ? ContextDrawerWidth + EditorUiTokens.SpaceSm : 0f);
                 _activePanelContext.AvailableWidth = Mathf.Max(1f, availableWidth);
                 try
                 {
@@ -123,12 +146,9 @@ namespace ZeroEngine.Editor
                     // to the actual splitter width.
                     _activePanel.OnGUI(_activePanelContext);
                 }
-                catch (UnityEngine.ExitGUIException)
-                {
-                    throw;
-                }
                 catch (Exception exception)
                 {
+                    RethrowIfExitGui(exception);
                     RecordWorkspaceFailure("workspace-panel-draw-failed", exception);
                 }
             }
@@ -172,13 +192,33 @@ namespace ZeroEngine.Editor
             _workspaceRouteMessage = string.Empty;
             if (string.IsNullOrWhiteSpace(route.SubrouteId))
                 return;
-            if (_activePanel is IEditorWorkspaceRouteReceiver receiver &&
-                receiver.TryApplyWorkspaceRoute(route.SubrouteId))
+            if (_activePanel is IEditorWorkspaceRouteReceiver receiver)
             {
-                return;
+                try
+                {
+                    if (receiver.TryApplyWorkspaceRoute(route.SubrouteId))
+                        return;
+                }
+                catch (Exception exception)
+                {
+                    RethrowIfExitGui(exception);
+                    RecordWorkspaceFailure("workspace-panel-route-failed", exception);
+                    return;
+                }
             }
 
             _workspaceRouteMessage = "已打开配置工具，但未能定位到具体分类。";
+        }
+
+        private static void RethrowIfExitGui(Exception exception)
+        {
+            for (Exception cursor = exception; cursor != null; cursor = cursor.InnerException)
+            {
+                if (cursor is UnityEngine.ExitGUIException)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cursor).Throw();
+                }
+            }
         }
 
         private static bool UsesFullWidthWorkspaceLayout(IEditorWorkspacePanel panel)
@@ -212,7 +252,8 @@ namespace ZeroEngine.Editor
                 this,
                 descriptor.ModuleId,
                 descriptor.Id,
-                DrawWorkspaceAction);
+                DrawWorkspaceAction,
+                ExecuteWorkspaceAction);
             try
             {
                 _activePanel.Activate(_activePanelContext);
@@ -228,6 +269,7 @@ namespace ZeroEngine.Editor
 
         private void DeactivateWorkspacePanel()
         {
+            UnmountNativeWorkspaceView();
             IEditorWorkspacePanel panel = _activePanel;
             _activePanel = null;
             _activePanelContext = null;
@@ -253,6 +295,15 @@ namespace ZeroEngine.Editor
             }
         }
 
+        private bool ExecuteWorkspaceAction(EditorWorkspaceAction action)
+        {
+            return EditorWorkspaceActionExecutor.Execute(
+                action,
+                DashboardText.ConfirmAction,
+                DashboardText.Continue,
+                DashboardText.Cancel);
+        }
+
         private bool DrawWorkspaceAction(EditorWorkspaceAction action, GUILayoutOption[] options)
         {
             bool clicked;
@@ -274,20 +325,10 @@ namespace ZeroEngine.Editor
 
             if (!clicked)
                 return false;
-            bool needsConfirmation = action.Safety == EditorWorkspaceActionSafety.ProjectWrite ||
-                                     action.Safety == EditorWorkspaceActionSafety.Destructive;
-            if (needsConfirmation && string.IsNullOrWhiteSpace(action.Confirmation))
-                throw new InvalidOperationException("Write-capable workspace actions require confirmation text.");
-            if (!string.IsNullOrWhiteSpace(action.Confirmation) &&
-                !EditorUtility.DisplayDialog(DashboardText.ConfirmAction, action.Confirmation, DashboardText.Continue, DashboardText.Cancel))
-            {
-                return false;
-            }
-            action.Execute();
-            return true;
+            return ExecuteWorkspaceAction(action);
         }
 
-        private void SelectWorkspacePanel(string fullId, bool preserveRouteContext = false)
+        private void SelectWorkspacePanel(string fullId, bool preserveRouteContext = false, bool syncHost = true)
         {
             _deferRestoredPanelActivation = false;
             if (!preserveRouteContext)
@@ -299,6 +340,8 @@ namespace ZeroEngine.Editor
             if (string.Equals(_selectedPanelFullId, fullId, StringComparison.Ordinal))
             {
                 SaveViewState();
+                if (syncHost)
+                    QueueHostStateSync();
                 return;
             }
             _selectedPanelFullId = fullId ?? string.Empty;
@@ -315,10 +358,14 @@ namespace ZeroEngine.Editor
                 if (_helpPanel != null)
                     ClearContext();
                 SaveViewState();
+                if (syncHost)
+                    QueueHostStateSync();
                 return;
             }
             SelectContext(module, null, panel, showDrawer: false);
             SaveViewState();
+            if (syncHost)
+                QueueHostStateSync();
         }
 
         bool IEditorWorkspaceNavigator.TryShowWorkspace(string moduleId, string panelId)
@@ -333,11 +380,13 @@ namespace ZeroEngine.Editor
 
         private bool TryShowWorkspaceInternal(string moduleId, string panelId)
         {
+            if (_catalogRefreshQueued && _catalog.Modules.Count == 0)
+                RefreshCatalogNow();
             string fullId = (moduleId ?? string.Empty) + "/" + (panelId ?? string.Empty);
-            bool exists = _catalog.VisibleWorkspaceModules
+            DashboardPanel target = _catalog.VisibleWorkspaceModules
                 .SelectMany(module => module.Panels)
-                .Any(panel => string.Equals(panel.FullId, fullId, StringComparison.Ordinal));
-            if (!exists)
+                .FirstOrDefault(panel => string.Equals(panel.FullId, fullId, StringComparison.Ordinal));
+            if (!CanNavigateToWorkspacePanel(target))
                 return false;
 
             _page = 0;
@@ -351,10 +400,12 @@ namespace ZeroEngine.Editor
         {
             if (route == null)
                 return false;
-            bool exists = _catalog.VisibleWorkspaceModules
+            if (_catalogRefreshQueued && _catalog.Modules.Count == 0)
+                RefreshCatalogNow();
+            DashboardPanel target = _catalog.VisibleWorkspaceModules
                 .SelectMany(module => module.Panels)
-                .Any(panel => string.Equals(panel.FullId, route.FullId, StringComparison.Ordinal));
-            if (!exists)
+                .FirstOrDefault(panel => string.Equals(panel.FullId, route.FullId, StringComparison.Ordinal));
+            if (!CanNavigateToWorkspacePanel(target))
                 return false;
 
             _page = 0;
@@ -364,6 +415,17 @@ namespace ZeroEngine.Editor
             SelectWorkspacePanel(route.FullId, preserveRouteContext: true);
             SaveViewState();
             Repaint();
+            return true;
+        }
+
+        private bool CanNavigateToWorkspacePanel(DashboardPanel panel)
+        {
+            if (panel == null)
+                return false;
+            if (!IsAvailable(panel) || _failedWorkspacePanels.Contains(panel.FullId))
+                return false;
+            if (_workspaceRegistry != null && !_workspaceRegistry.IsAvailable(panel))
+                return false;
             return true;
         }
 
@@ -457,6 +519,19 @@ namespace ZeroEngine.Editor
                 Debug.LogException(exception);
                 return;
             }
+            RecordWorkspaceFailureForDescriptor(descriptor, code, exception);
+            DeactivateWorkspacePanel();
+            QueueHostStateSync();
+            Repaint();
+        }
+
+        private void RecordWorkspaceFailureForDescriptor(DashboardPanel descriptor, string code, Exception exception)
+        {
+            if (descriptor == null)
+            {
+                Debug.LogException(exception);
+                return;
+            }
             var diagnostic = new DashboardDiagnostic(
                 DashboardDiagnosticSeverity.Error,
                 code,
@@ -466,8 +541,6 @@ namespace ZeroEngine.Editor
                 descriptor.Id);
             _failedWorkspacePanels.Add(descriptor.FullId);
             RecordWorkspaceDiagnostic(descriptor, diagnostic);
-            DeactivateWorkspacePanel();
-            Repaint();
         }
 
         private void RecordWorkspaceDiagnostic(DashboardPanel descriptor, DashboardDiagnostic diagnostic)

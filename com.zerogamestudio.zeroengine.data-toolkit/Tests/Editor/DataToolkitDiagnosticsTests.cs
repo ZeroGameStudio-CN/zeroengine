@@ -10,14 +10,29 @@ namespace ZGS.DataToolkit.Editor.Tests
     [TestFixture]
     public sealed class DataToolkitDiagnosticsTests
     {
-        private const string TestRoot = "Assets/__ZGSDataToolkitDiagnosticsTests";
-        private const string AssetPath = TestRoot + "/Selected.asset";
+        private string testRoot;
+        private string testFolderName;
+        private string assetPath;
+        private string tempStateDir;
+        private DataToolkitUserStateStore previousStateStore;
+        private UnityEngine.Object previousSelection;
+
+        private string TestRoot => testRoot;
+        private string AssetPath => assetPath;
 
         [SetUp]
         public void SetUp()
         {
-            AssetDatabase.DeleteAsset(TestRoot);
-            AssetDatabase.CreateFolder("Assets", "__ZGSDataToolkitDiagnosticsTests");
+            previousSelection = Selection.activeObject;
+            previousStateStore = DataToolkitUserStateStore.TestOverride;
+            tempStateDir = Path.Combine(Path.GetTempPath(), "ZeDtDiagTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempStateDir);
+            DataToolkitUserStateStore.TestOverride = new DataToolkitUserStateStore(Path.Combine(tempStateDir, "state.json"));
+
+            testFolderName = "__ZGSDataToolkitDiagnosticsTests_" + Guid.NewGuid().ToString("N").Substring(0, 10);
+            testRoot = "Assets/" + testFolderName;
+            assetPath = testRoot + "/Selected.asset";
+            AssetDatabase.CreateFolder("Assets", testFolderName);
             ManageableDataTypeDiscovery.ClearCache();
             AssetDiscoveryService.ClearCaches();
         }
@@ -25,8 +40,12 @@ namespace ZGS.DataToolkit.Editor.Tests
         [TearDown]
         public void TearDown()
         {
-            AssetDatabase.DeleteAsset(TestRoot);
-            AssetDatabase.SaveAssets();
+            DataToolkitUserStateStore.TestOverride = previousStateStore;
+            Selection.activeObject = previousSelection;
+            if (!string.IsNullOrEmpty(testRoot) && AssetDatabase.IsValidFolder(testRoot))
+                AssetDatabase.DeleteAsset(testRoot);
+            if (!string.IsNullOrEmpty(tempStateDir) && Directory.Exists(tempStateDir))
+                Directory.Delete(tempStateDir, true);
             ManageableDataTypeDiscovery.ClearCache();
             AssetDiscoveryService.ClearCaches();
         }
@@ -204,8 +223,9 @@ namespace ZGS.DataToolkit.Editor.Tests
         [Test]
         public void BuildReport_ExplicitTypeUsesNativeInspectorCoverage()
         {
-            AssetDatabase.CreateAsset(ScriptableObject.CreateInstance<UnmarkedToolkitTestData>(), AssetPath);
-            AssetDatabase.SaveAssets();
+            var unmarkedAsset = ScriptableObject.CreateInstance<UnmarkedToolkitTestData>();
+            AssetDatabase.CreateAsset(unmarkedAsset, AssetPath);
+            AssetDatabase.SaveAssetIfDirty(unmarkedAsset);
             var settings = CreateSettings(DataToolkitDefaultInspectorMode.FullInspector)
                 .WithAdditionalManageableTypes(new[] { typeof(UnmarkedToolkitTestData) });
 
@@ -288,7 +308,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             }
         }
 
-        private static DataToolkitProjectSettings CreateSettings(DataToolkitDefaultInspectorMode inspectorMode)
+        private DataToolkitProjectSettings CreateSettings(DataToolkitDefaultInspectorMode inspectorMode)
         {
             return new DataToolkitProjectSettings(
                 projectId: "DataToolkitDiagnosticsTests",
@@ -304,7 +324,7 @@ namespace ZGS.DataToolkit.Editor.Tests
         {
             var asset = ScriptableObject.CreateInstance<SelectedToolkitTestData>();
             AssetDatabase.CreateAsset(asset, path);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(asset);
         }
 
         private static void CreateSubAsset(string path)
@@ -314,7 +334,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             var child = ScriptableObject.CreateInstance<SelectedToolkitTestData>();
             child.name = "SelectedSubAsset";
             AssetDatabase.AddObjectToAsset(child, path);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(host);
             AssetDatabase.ImportAsset(path);
         }
 

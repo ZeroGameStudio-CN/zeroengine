@@ -21,6 +21,12 @@ namespace ZeroEngine.Favorites.Editor
         private static readonly Dictionary<Type, bool> AttributedTypes = new();
         private static readonly HashSet<Type> DiscoveredTypes = new();
         private static double _nextDiscovery;
+        private static Func<Object, IEditorWorkspaceRouteNavigator, bool> _typedNavigator;
+
+        public static void RegisterTypedNavigator(Func<Object, IEditorWorkspaceRouteNavigator, bool> navigator)
+        {
+            _typedNavigator = navigator;
+        }
 
         public static bool CanOpenInDataToolkit(Object asset)
         {
@@ -50,8 +56,9 @@ namespace ZeroEngine.Favorites.Editor
                 }
                 return DiscoveredTypes.Contains(type);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                RethrowIfExitGui(exception);
                 // Optional packages and their project adapters can be absent or version-incompatible.
                 return false;
             }
@@ -83,7 +90,26 @@ namespace ZeroEngine.Favorites.Editor
 
         public static bool TryOpenInDataToolkit(Object asset, IEditorWorkspaceRouteNavigator routeNavigator = null)
         {
-            if (!CanOpenInDataToolkit(asset) || WindowType == null)
+            if (!CanOpenInDataToolkit(asset))
+                return false;
+
+            if (_typedNavigator != null)
+            {
+                // When the typed V3 navigator is registered, honor its explicit acceptance or rejection
+                // directly without falling back to legacy reflection (which could bypass scope guards),
+                // while always propagating ExitGUIException control flow.
+                try
+                {
+                    return _typedNavigator(asset, routeNavigator);
+                }
+                catch (Exception exception)
+                {
+                    RethrowIfExitGui(exception);
+                    return false;
+                }
+            }
+
+            if (WindowType == null)
                 return false;
 
             string path = AssetDatabase.GetAssetPath(asset);
@@ -104,8 +130,9 @@ namespace ZeroEngine.Favorites.Editor
                        InvokeSelection(window, "TrySelectWorkspaceType", typeId) &&
                        InvokeSelection(window, "SelectAssetByPath", path);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                RethrowIfExitGui(exception);
                 return false;
             }
         }
@@ -133,9 +160,19 @@ namespace ZeroEngine.Favorites.Editor
                 }
                 return view != null && InvokeSelection(view, "SelectAssetByPath", path);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                RethrowIfExitGui(exception);
                 return false;
+            }
+        }
+
+        private static void RethrowIfExitGui(Exception exception)
+        {
+            for (Exception cursor = exception; cursor != null; cursor = cursor.InnerException)
+            {
+                if (cursor is ExitGUIException)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cursor).Throw();
             }
         }
 

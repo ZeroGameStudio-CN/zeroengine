@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.ci",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "displayName": "ZeroEngine CI",
   "description": "Reusable Editor-only single-process Unity CI Quality Gate runner, UVCS batchmode guard, in-process GPU capability probe, fail-closed read-only asset hygiene guard, disjoint test layer partitioner, and streaming test progress recorder.",
   "unity": "6000.6",

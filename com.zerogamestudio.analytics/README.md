@@ -2,8 +2,10 @@
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.4.2
+**版本** 3.5.0
 **Unity**: 6000.6+
+
+3.5.0 新增标准反馈上下文快照 `Diagnostics/FeedbackContext.json`（`schema_version=1`，`<=16 KiB`，提交瞬间冻结应用/平台/渠道/设备/会话与脱敏多平台身份，不含昵称等 PII，未初始化 Analytics 时不主动创建用户标识），并支持游戏适配层通过 `FeedbackSubmissionService.ContextSupplementProvider` 或 `FeedbackSubmissionRequest.ContextSupplement` 提供平台与构建补充信号（SDK 保持平台中立）。同时对齐 `UploadManifest.json` 64 KiB 预算并保护保留文件名，新增 `DeviceInfo.DeviceIdCollectionPolicy`（`Disabled` 不静默回退硬件哈希）、`IdentityManager.RemoveIdentity` / `SnapshotIdentities`（日志脱敏）、`SessionManager.StopSession` 幂等解绑，以及 `bug_report` 保留字段防覆盖保护。
 
 事件和诊断各用独立的写线程。队列空闲时仍保留目录独占锁，只有写线程真正结束才释放等待对象和目录锁。写线程已退出时拒绝新写入，调用方可以保留事件待重试。
 

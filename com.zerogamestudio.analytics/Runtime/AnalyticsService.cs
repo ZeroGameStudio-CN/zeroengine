@@ -94,6 +94,7 @@ namespace ZGS.Analytics
                 _providers.Clear();
             }
 
+            SessionManager.Instance.StopSession();
             CrashReporter.Shutdown();
             foreach (var provider in providers)
             {
@@ -224,6 +225,14 @@ namespace ZGS.Analytics
         public static UserIdentity GetIdentity(string platform)
         {
             return IdentityManager.GetIdentity(platform);
+        }
+
+        /// <summary>
+        /// 移除单个平台的身份
+        /// </summary>
+        public static bool RemoveIdentity(string platform)
+        {
+            return IdentityManager.RemoveIdentity(platform);
         }
 
         #endregion

@@ -91,8 +91,10 @@ namespace ZGS.Analytics
             {
                 UploadManifestAttachment attachment = manifest.attachments[i];
                 if ((attachment.entryName != null &&
-                     attachment.entryName.EndsWith("/" + FeedbackFileName, StringComparison.Ordinal)) ||
-                    string.Equals(attachment.path, FeedbackFileName, StringComparison.Ordinal))
+                     (attachment.entryName.EndsWith("/" + FeedbackFileName, StringComparison.Ordinal) ||
+                      attachment.entryName.EndsWith("/" + FeedbackContextEntryPath, StringComparison.Ordinal))) ||
+                    string.Equals(attachment.path, FeedbackFileName, StringComparison.Ordinal) ||
+                    string.Equals(attachment.path, FeedbackContextEntryPath, StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -399,6 +401,14 @@ namespace ZGS.Analytics
         private static string MakeUniqueEntryName(string entryName, HashSet<string> usedEntryNames)
         {
             entryName = NormalizeEntryName(entryName);
+            string baseFileName = Path.GetFileName(entryName);
+            if (string.Equals(baseFileName, ManifestFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                string dir = NormalizeEntryName(Path.GetDirectoryName(entryName) ?? string.Empty);
+                string dirPrefix = string.IsNullOrEmpty(dir) ? string.Empty : dir + "/";
+                entryName = dirPrefix + "UploadManifest_attachment.json";
+            }
+
             if (usedEntryNames.Add(entryName))
                 return entryName;
 

@@ -87,6 +87,14 @@
     flex-direction: column;
 }
 
+.ze-root .ze-shell__viewport {
+    flex-grow: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    flex-direction: column;
+}
+
 .ze-root .ze-shell__scroll {
     flex-grow: 1;
     min-height: 0;

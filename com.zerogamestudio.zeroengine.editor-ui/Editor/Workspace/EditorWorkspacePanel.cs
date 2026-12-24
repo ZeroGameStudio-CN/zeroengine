@@ -1,6 +1,7 @@
 using System;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace ZeroEngine.EditorUI
 {
@@ -114,6 +115,48 @@ namespace ZeroEngine.EditorUI
         void Deactivate();
         void Tick(EditorWorkspacePanelContext context, double timeSinceStartup);
         void OnGUI(EditorWorkspacePanelContext context);
+    }
+
+    /// <summary>
+    /// Optional workspace panel contract for native UI Toolkit panels hosted directly
+    /// inside a bounded Dashboard viewport without an outer IMGUI ScrollView.
+    /// </summary>
+    public interface IEditorWorkspaceVisualElementPanel : IEditorWorkspacePanel
+    {
+        VisualElement CreateWorkspaceView(EditorWorkspacePanelContext context);
+    }
+
+    public static class EditorWorkspaceActionExecutor
+    {
+        public static bool Execute(
+            EditorWorkspaceAction action,
+            string confirmTitle = "确认操作",
+            string continueLabel = "继续",
+            string cancelLabel = "取消")
+        {
+            if (action == null)
+                throw new ArgumentNullException(nameof(action));
+            if (!action.Enabled)
+                return false;
+
+            bool needsConfirmation = action.Safety == EditorWorkspaceActionSafety.ProjectWrite ||
+                                     action.Safety == EditorWorkspaceActionSafety.Destructive;
+            if (needsConfirmation && string.IsNullOrWhiteSpace(action.Confirmation))
+                throw new InvalidOperationException("Write-capable workspace actions require confirmation text.");
+
+            if (!string.IsNullOrWhiteSpace(action.Confirmation) &&
+                !EditorUtility.DisplayDialog(
+                    string.IsNullOrWhiteSpace(confirmTitle) ? "确认操作" : confirmTitle,
+                    action.Confirmation,
+                    string.IsNullOrWhiteSpace(continueLabel) ? "继续" : continueLabel,
+                    string.IsNullOrWhiteSpace(cancelLabel) ? "取消" : cancelLabel))
+            {
+                return false;
+            }
+
+            action.Execute();
+            return true;
+        }
     }
 
     public interface IEditorWorkspaceFullWidthPanel
@@ -318,17 +361,30 @@ namespace ZeroEngine.EditorUI
     public sealed class EditorWorkspacePanelContext
     {
         private readonly Func<EditorWorkspaceAction, GUILayoutOption[], bool> _drawAction;
+        private readonly Func<EditorWorkspaceAction, bool> _executeAction;
 
+        // Preserve exact 4-parameter binary constructor signature for precompiled consumers.
         public EditorWorkspacePanelContext(
             EditorWindow owner,
             string moduleId,
             string panelId,
             Func<EditorWorkspaceAction, GUILayoutOption[], bool> drawAction)
+            : this(owner, moduleId, panelId, drawAction, executeAction: null)
+        {
+        }
+
+        public EditorWorkspacePanelContext(
+            EditorWindow owner,
+            string moduleId,
+            string panelId,
+            Func<EditorWorkspaceAction, GUILayoutOption[], bool> drawAction,
+            Func<EditorWorkspaceAction, bool> executeAction)
         {
             Owner = owner ? owner : throw new ArgumentNullException(nameof(owner));
             ModuleId = moduleId ?? string.Empty;
             PanelId = panelId ?? string.Empty;
             _drawAction = drawAction ?? throw new ArgumentNullException(nameof(drawAction));
+            _executeAction = executeAction;
         }
 
         public EditorWindow Owner { get; }
@@ -341,6 +397,15 @@ namespace ZeroEngine.EditorUI
             if (action == null)
                 throw new ArgumentNullException(nameof(action));
             return _drawAction(action, options ?? Array.Empty<GUILayoutOption>());
+        }
+
+        public bool ExecuteAction(EditorWorkspaceAction action)
+        {
+            if (action == null)
+                throw new ArgumentNullException(nameof(action));
+            return _executeAction != null
+                ? _executeAction(action)
+                : EditorWorkspaceActionExecutor.Execute(action);
         }
 
         public void RequestRepaint()

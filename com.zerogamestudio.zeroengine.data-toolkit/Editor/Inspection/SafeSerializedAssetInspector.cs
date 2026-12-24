@@ -37,9 +37,14 @@ namespace ZGS.DataToolkit.Editor
 
         public void Draw()
         {
+            DrawAndReturnModified();
+        }
+
+        internal bool DrawAndReturnModified()
+        {
             if (serializedObject == null || rule == null)
             {
-                return;
+                return false;
             }
 
             skippedPropertyNames.Clear();
@@ -62,8 +67,9 @@ namespace ZGS.DataToolkit.Editor
                 }
             }
 
-            serializedObject.ApplyModifiedProperties();
+            bool modified = serializedObject.ApplyModifiedProperties();
             DrawSkippedPropertySummary();
+            return modified;
         }
 
         public void Dispose()

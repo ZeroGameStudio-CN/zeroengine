@@ -336,6 +336,11 @@ namespace ZeroEngine.CI.Tests
                 CiLayerPartitioner.MatchesLayerCategories(CiLayerPartitioner.CoreLayer, Array.Empty<string>(), badCfg));
             var badAliasCfg = new CiQualityGateCategoryConfig { FastEditModeLayer = "Demo.Source", SourceCheckCategory = "Demo.Source" };
             Assert.Throws<ArgumentException>(() => CiLayerPartitioner.ValidateCategoryConfig(badAliasCfg));
+            // R3-F8: Fast/AgentDefault custom alias colliding with a non-Fast canonical layer name ("Core") must fail closed.
+            var badCanonicalAliasCfg = new CiQualityGateCategoryConfig { FastEditModeLayer = "Core" };
+            Assert.Throws<ArgumentException>(() => CiLayerPartitioner.ValidateCategoryConfig(badCanonicalAliasCfg));
+            var badAgentCanonicalAliasCfg = new CiQualityGateCategoryConfig { AgentDefaultEditModeLayer = "Slow" };
+            Assert.Throws<ArgumentException>(() => CiLayerPartitioner.ValidateCategoryConfig(badAgentCanonicalAliasCfg));
 
             // I4: forced per-assembly fallback with cross-selected identical leaf FullNames across two mixed assemblies
             // (A selects X, B selects Y; Explicit leaf disables category fast path) MUST produce separate per-assembly Filters!
@@ -434,11 +439,77 @@ namespace ZeroEngine.CI.Tests
                 Assert.That(restored.Count, Is.EqualTo(2));
                 Assert.That(restored[0], Is.EqualTo(("test_UVCSPluginIsEnabled", true, true)));
                 Assert.That(restored[1], Is.EqualTo(("test_PlasticPluginIsEnabled", false, false)));
+
+                // R3-F2: Same-PID domain reload must re-attach existing journal baseline; other live PID must be rejected;
+                // WriteJournal must return false on unwriteable path.
+                var reloadJournal = new CiBatchUvcsGuard.UvcsPrefsJournal
+                {
+                    OwnerPid = 4242,
+                    OwnerStartTicksUtc = 777777L,
+                    CurrentKey = "k_cur",
+                    HadCurrentKey = true,
+                    PrevCurrentValue = true,
+                    MutatedCurrentKey = true,
+                    LegacyKey = "k_leg",
+                    HadLegacyKey = false,
+                    PrevLegacyValue = false,
+                    MutatedLegacyKey = true,
+                };
+                bool inheritedSelf = CiBatchUvcsGuard.TryResolveBaselineFromJournal(
+                    reloadJournal, 4242, 777777L, "k_cur", "k_leg",
+                    isAliveProbe: (_, __) => true,
+                    out bool reattachedSelf, out bool otherLive1);
+                Assert.That(inheritedSelf, Is.True);
+                Assert.That(reattachedSelf, Is.True);
+                Assert.That(otherLive1, Is.False);
+
+                bool inheritedOther = CiBatchUvcsGuard.TryResolveBaselineFromJournal(
+                    reloadJournal, 9999, 888888L, "k_cur", "k_leg",
+                    isAliveProbe: (_, __) => true,
+                    out bool reattachedOther, out bool otherLive2);
+                Assert.That(inheritedOther, Is.False);
+                Assert.That(reattachedOther, Is.False);
+                Assert.That(otherLive2, Is.True);
+
+                Assert.That(CiBatchUvcsGuard.WriteJournal(string.Empty, reloadJournal), Is.False);
             }
             finally
             {
                 if (File.Exists(journalPath))
                     File.Delete(journalPath);
+            }
+        }
+
+        [Test]
+        public void ProgressRecorder_BufferedStreamWritesExactNdjsonAndFlushesOnComplete()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ze-ci-progress-buf-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var now = DateTime.UtcNow;
+                string progressPath;
+                using (var recorder = new CiTestProgressRecorder("Extended", tempDir))
+                {
+                    progressPath = recorder.ProgressPath;
+                    for (int i = 0; i < 50; i++)
+                    {
+                        string name = $"Demo.Tests.FastFixture.Case{i}";
+                        recorder.RecordStarted(name, "Demo.Tests.dll", "Unclassified", now);
+                        recorder.RecordFinished(name, "Demo.Tests.dll", "Unclassified", now, 0.001d, i == 49 ? "Failed" : "Passed");
+                    }
+                    recorder.Complete();
+                    Assert.That(recorder.Failure, Is.Null.Or.Empty);
+                }
+                string[] lines = File.ReadAllLines(progressPath);
+                Assert.That(lines.Length, Is.EqualTo(100));
+                StringAssert.Contains("\"eventType\":\"started\"", lines[0]);
+                StringAssert.Contains("\"resultState\":\"Failed\"", lines[99]);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
             }
         }
 

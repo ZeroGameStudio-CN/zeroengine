@@ -47,6 +47,7 @@ namespace ZeroEngine.Formula.Editor
     public sealed class FormulaAssetScanContext
     {
         private readonly IReadOnlyDictionary<string, string> formulaGuidsByAssetPath;
+        private readonly HashSet<string> referencedFormulaGuids;
 
         public FormulaAssetScanContext(
             FormulaCatalogLookup catalogLookup,
@@ -57,10 +58,22 @@ namespace ZeroEngine.Formula.Editor
             References = references ?? System.Array.Empty<FormulaAssetReference>();
             this.formulaGuidsByAssetPath = formulaGuidsByAssetPath
                 ?? new Dictionary<string, string>();
+            referencedFormulaGuids = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < References.Count; i++)
+            {
+                string guid = References[i]?.FormulaGuid;
+                if (!string.IsNullOrEmpty(guid))
+                    referencedFormulaGuids.Add(guid);
+            }
         }
 
         public FormulaCatalogLookup CatalogLookup { get; }
         public IReadOnlyList<FormulaAssetReference> References { get; }
+
+        public bool HasReferences(string formulaGuid)
+        {
+            return !string.IsNullOrEmpty(formulaGuid) && referencedFormulaGuids.Contains(formulaGuid);
+        }
 
         public string GetFormulaGuid(string assetPath)
         {
@@ -235,7 +248,7 @@ namespace ZeroEngine.Formula.Editor
 
             if (rules.WarnOnUnreferencedFormula
                 && !string.IsNullOrEmpty(formulaGuid)
-                && scanContext?.References.Any(reference => reference.FormulaGuid == formulaGuid) != true)
+                && scanContext?.HasReferences(formulaGuid) != true)
             {
                 report.AddIssue(
                     FormulaAssetScanSeverity.Warning,
@@ -275,15 +288,9 @@ namespace ZeroEngine.Formula.Editor
                     formulaGuidsByPath[path] = guid;
             }
 
-            var references = new List<FormulaAssetReference>();
-            var referenceDocuments = FormulaReferenceAssetDatabase.CollectTextDocuments(profile);
-            var referenceSearchOptions = new FormulaReferenceSearchOptions(
-                profile.ReferenceRoots,
-                profile.ExcludedReferenceRoots);
-            references.AddRange(FormulaReferenceIndexer.FindGuidReferences(
+            var references = FormulaReferenceAssetDatabase.FindGuidReferences(
                 formulaGuidsByPath.Values,
-                referenceDocuments,
-                referenceSearchOptions));
+                profile);
 
             return new FormulaAssetScanContext(catalogLookup, references, formulaGuidsByPath);
         }

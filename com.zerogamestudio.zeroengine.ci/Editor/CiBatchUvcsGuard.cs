@@ -134,28 +134,33 @@ namespace ZeroEngine.CI
             }
         }
 
-        public static void WriteJournal(string journalPath, UvcsPrefsJournal journal)
+        public static bool WriteJournal(string journalPath, UvcsPrefsJournal journal)
         {
             if (string.IsNullOrEmpty(journalPath) || journal == null)
-                return;
+                return false;
             try
             {
                 CiQualityGateUtilities.WriteAtomicText(journalPath, JsonConvert.SerializeObject(journal, Formatting.Indented));
+                return true;
             }
             catch (Exception ex)
             {
                 Debug.LogWarning($"[ZeroEngine.CI] Could not persist UVCS backup journal: {ex.Message}");
+                return false;
             }
         }
 
-        internal static void DeleteJournalIfOwned(string journalPath, int expectedPid)
+        internal static void DeleteJournalIfOwned(string journalPath, int expectedPid, long expectedStartTicksUtc = 0)
         {
             if (string.IsNullOrEmpty(journalPath) || !File.Exists(journalPath))
                 return;
             try
             {
                 UvcsPrefsJournal existing = TryReadJournal(journalPath);
-                if (existing == null || existing.OwnerPid == expectedPid || !IsProcessAlive(existing.OwnerPid, existing.OwnerStartTicksUtc))
+                bool ownedBySelf = existing != null
+                    && existing.OwnerPid == expectedPid
+                    && (expectedStartTicksUtc <= 0 || existing.OwnerStartTicksUtc <= 0 || existing.OwnerStartTicksUtc == expectedStartTicksUtc);
+                if (existing == null || ownedBySelf || !IsProcessAlive(existing.OwnerPid, existing.OwnerStartTicksUtc))
                     File.Delete(journalPath);
             }
             catch (Exception ex)
@@ -201,6 +206,56 @@ namespace ZeroEngine.CI
             else EditorPrefs.DeleteKey(prefKey);
         }
 
+        internal static (int Pid, long StartTicksUtc) GetCurrentProcessIdentity()
+        {
+            try
+            {
+                using (Process self = Process.GetCurrentProcess())
+                    return (self.Id, self.StartTime.ToUniversalTime().Ticks);
+            }
+            catch
+            {
+                return (0, 0L);
+            }
+        }
+
+        public static bool TryResolveBaselineFromJournal(
+            UvcsPrefsJournal existing,
+            int selfPid,
+            long selfStartTicksUtc,
+            string targetCurrentKey,
+            string targetLegacyKey,
+            Func<int, long, bool> isAliveProbe,
+            out bool reattachedSameOwner,
+            out bool otherLiveOwner)
+        {
+            reattachedSameOwner = false;
+            otherLiveOwner = false;
+            if (existing == null)
+                return false;
+
+            bool keysMatch = string.Equals(existing.CurrentKey, targetCurrentKey, StringComparison.Ordinal)
+                && string.Equals(existing.LegacyKey, targetLegacyKey, StringComparison.Ordinal);
+
+            bool sameOwner = selfPid > 0
+                && existing.OwnerPid == selfPid
+                && (selfStartTicksUtc <= 0 || existing.OwnerStartTicksUtc <= 0 || existing.OwnerStartTicksUtc == selfStartTicksUtc);
+            if (sameOwner && keysMatch)
+            {
+                reattachedSameOwner = true;
+                return true;
+            }
+
+            Func<int, long, bool> aliveFn = isAliveProbe ?? IsProcessAlive;
+            if (aliveFn(existing.OwnerPid, existing.OwnerStartTicksUtc))
+            {
+                otherLiveOwner = true;
+                return false;
+            }
+
+            return keysMatch;
+        }
+
         public static void EngageIfConfigured()
         {
             if (!ShouldDisableUvcs(
@@ -218,20 +273,29 @@ namespace ZeroEngine.CI
                     currentKey = guid + "_UVCSPluginIsEnabled";
                     legacyKey = guid + "_PlasticPluginIsEnabled";
 
-                    // If a prior force-killed CI run left an orphaned backup journal for the same keys,
-                    // inherit its original pre-CI baseline so we never permanently overwrite true -> false!
-                    UvcsPrefsJournal orphan = TryReadJournal(journalPath);
-                    if (orphan != null
-                        && !IsProcessAlive(orphan.OwnerPid, orphan.OwnerStartTicksUtc)
-                        && string.Equals(orphan.CurrentKey, currentKey, StringComparison.Ordinal)
-                        && string.Equals(orphan.LegacyKey, legacyKey, StringComparison.Ordinal))
+                    (int selfPid, long selfStartTicks) = GetCurrentProcessIdentity();
+
+                    // Inherit original pre-CI baseline both across same-PID Unity domain reloads
+                    // and after a prior force-killed CI run; never overwrite another live owner's journal.
+                    UvcsPrefsJournal existing = TryReadJournal(journalPath);
+                    bool inherited = TryResolveBaselineFromJournal(
+                        existing, selfPid, selfStartTicks, currentKey, legacyKey, IsProcessAlive,
+                        out bool reattachedSameOwner, out bool otherLiveOwner);
+                    if (otherLiveOwner)
                     {
-                        hadCurrentKey = orphan.HadCurrentKey;
-                        prevCurrentValue = orphan.PrevCurrentValue;
-                        mutatedCurrentKey = orphan.MutatedCurrentKey;
-                        hadLegacyKey = orphan.HadLegacyKey;
-                        prevLegacyValue = orphan.PrevLegacyValue;
-                        mutatedLegacyKey = orphan.MutatedLegacyKey;
+                        Debug.LogWarning($"[ZeroEngine.CI] Skipping UVCS EditorPrefs mutation because active owner pid={existing.OwnerPid} owns '{journalPath}'.");
+                        ShutdownUvcsPluginIfEnabled();
+                        return;
+                    }
+
+                    if (inherited)
+                    {
+                        hadCurrentKey = existing.HadCurrentKey;
+                        prevCurrentValue = existing.PrevCurrentValue;
+                        mutatedCurrentKey = existing.MutatedCurrentKey;
+                        hadLegacyKey = existing.HadLegacyKey;
+                        prevLegacyValue = existing.PrevLegacyValue;
+                        mutatedLegacyKey = existing.MutatedLegacyKey;
                     }
                     else
                     {
@@ -243,23 +307,9 @@ namespace ZeroEngine.CI
                         mutatedLegacyKey = !hadLegacyKey || prevLegacyValue;
                     }
 
-                    if (mutatedCurrentKey || mutatedLegacyKey)
+                    if ((mutatedCurrentKey || mutatedLegacyKey) && !reattachedSameOwner)
                     {
-                        int selfPid = 0;
-                        long selfStartTicks = 0;
-                        try
-                        {
-                            using (Process self = Process.GetCurrentProcess())
-                            {
-                                selfPid = self.Id;
-                                selfStartTicks = self.StartTime.ToUniversalTime().Ticks;
-                            }
-                        }
-                        catch
-                        {
-                            // Best-effort process metadata.
-                        }
-                        WriteJournal(journalPath, new UvcsPrefsJournal
+                        bool persisted = WriteJournal(journalPath, new UvcsPrefsJournal
                         {
                             OwnerPid = selfPid,
                             OwnerStartTicksUtc = selfStartTicks,
@@ -272,6 +322,14 @@ namespace ZeroEngine.CI
                             PrevLegacyValue = prevLegacyValue,
                             MutatedLegacyKey = mutatedLegacyKey,
                         });
+                        if (!persisted)
+                        {
+                            // Fail safe: never persist EditorPrefs mutations without a durable recovery journal.
+                            mutatedCurrentKey = false;
+                            mutatedLegacyKey = false;
+                            Debug.LogWarning("[ZeroEngine.CI] Aborting UVCS EditorPrefs mutation because recovery journal could not be written.");
+                            return;
+                        }
                     }
 
                     engaged = true;
@@ -329,9 +387,8 @@ namespace ZeroEngine.CI
                     ApplyPrefRestore(currentKey, hadCurrentKey, prevCurrentValue);
                 if (mutatedLegacyKey)
                     ApplyPrefRestore(legacyKey, hadLegacyKey, prevLegacyValue);
-                int selfPid = 0;
-                try { using (Process self = Process.GetCurrentProcess()) { selfPid = self.Id; } } catch { }
-                DeleteJournalIfOwned(GetDefaultJournalPath(), selfPid);
+                (int selfPid, long selfStartTicks) = GetCurrentProcessIdentity();
+                DeleteJournalIfOwned(GetDefaultJournalPath(), selfPid, selfStartTicks);
             }
             catch (Exception ex)
             {

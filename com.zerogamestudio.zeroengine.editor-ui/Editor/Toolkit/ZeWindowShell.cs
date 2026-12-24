@@ -8,6 +8,7 @@ namespace ZeroEngine.EditorUI.Toolkit
     /// </summary>
     public sealed class ZeWindowShell : VisualElement
     {
+        private readonly VisualElement _header;
         private readonly VisualElement _headerIconWrap;
         private readonly ZeIcon _headerIcon;
         private readonly Label _titleLabel;
@@ -26,6 +27,7 @@ namespace ZeroEngine.EditorUI.Toolkit
         private VisualElement _splitContainer;
         private VisualElement _sidebar;
         private VisualElement _mainPane;
+        private VisualElement _viewportContainer;
 
         public VisualElement HeaderActions => _headerActions;
         public VisualElement Toolbar => _toolbar;
@@ -63,8 +65,8 @@ namespace ZeroEngine.EditorUI.Toolkit
         {
             AddToClassList("ze-shell");
 
-            var header = new VisualElement();
-            header.AddToClassList("ze-shell__header");
+            _header = new VisualElement();
+            _header.AddToClassList("ze-shell__header");
 
             var lead = new VisualElement();
             lead.AddToClassList("ze-shell__header-lead");
@@ -99,13 +101,13 @@ namespace ZeroEngine.EditorUI.Toolkit
             copy.Add(_subtitleLabel);
 
             lead.Add(copy);
-            header.Add(lead);
+            _header.Add(lead);
 
             _headerActions = new VisualElement();
             _headerActions.AddToClassList("ze-shell__header-actions");
-            header.Add(_headerActions);
+            _header.Add(_headerActions);
 
-            Add(header);
+            Add(_header);
 
             _toolbar = new VisualElement();
             _toolbar.AddToClassList("ze-shell__toolbar");
@@ -176,6 +178,37 @@ namespace ZeroEngine.EditorUI.Toolkit
 
         public const float SplitStackThresholdWidth = 600f;
 
+        public void SetHeaderVisible(bool visible)
+        {
+            _header.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        /// <summary>
+        /// Switches the body into a fixed-viewport container (<c>flex-grow: 1; min-height: 0; overflow: hidden</c>)
+        /// without an outer ScrollView, allowing multi-pane virtualized views and hybrid IMGUI inspectors to manage
+        /// their own single-layer scroll bounds.
+        /// </summary>
+        public VisualElement EnableViewportBody()
+        {
+            _scroll.style.display = DisplayStyle.None;
+            if (_splitContainer != null)
+                _splitContainer.style.display = DisplayStyle.None;
+
+            if (_viewportContainer != null)
+            {
+                _viewportContainer.style.display = DisplayStyle.Flex;
+                return _viewportContainer;
+            }
+
+            _viewportContainer = new VisualElement();
+            _viewportContainer.AddToClassList("ze-shell__viewport");
+            _body.Add(_viewportContainer);
+            return _viewportContainer;
+        }
+
+        /// <summary>Exposes the viewport container element once <see cref="EnableViewportBody"/> has been called.</summary>
+        public VisualElement ViewportContainer => _viewportContainer;
+
         /// <summary>
         /// Switches the body into a container-responsive two-pane split layout (sidebar + main pane).
         /// Stacks vertically automatically whenever the split container itself is narrower than 600px,
@@ -184,9 +217,16 @@ namespace ZeroEngine.EditorUI.Toolkit
         public (VisualElement Sidebar, VisualElement Main) EnableSplitBody()
         {
             if (_splitContainer != null)
+            {
+                _splitContainer.style.display = DisplayStyle.Flex;
+                if (_viewportContainer != null)
+                    _viewportContainer.style.display = DisplayStyle.None;
                 return (_sidebar, _mainPane);
+            }
 
             _scroll.style.display = DisplayStyle.None;
+            if (_viewportContainer != null)
+                _viewportContainer.style.display = DisplayStyle.None;
 
             _splitContainer = new VisualElement();
             _splitContainer.AddToClassList("ze-shell__split");

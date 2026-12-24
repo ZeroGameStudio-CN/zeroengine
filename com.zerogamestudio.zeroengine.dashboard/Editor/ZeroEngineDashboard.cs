@@ -151,6 +151,7 @@ namespace ZeroEngine.Editor
             DashboardDescriptorAssetPostprocessor.DescriptorsChanged -= InvalidateAndQueueCatalogRefresh;
             EditorApplication.update -= OnEditorUpdate;
             _catalogRefreshQueued = false;
+            _hostSyncQueued = false;
             SaveViewState();
             DeactivateWorkspacePanel();
             _actionRegistry = null;
@@ -244,6 +245,7 @@ namespace ZeroEngine.Editor
                 if (!sourceExists || string.Equals(_selectedPanelFullId, sourceFullId, StringComparison.Ordinal))
                     _workspaceRouteSource = null;
             }
+            SyncDashboardHostState();
             Repaint();
         }
 
@@ -255,61 +257,52 @@ namespace ZeroEngine.Editor
                 RefreshCatalogNow();
                 return;
             }
+            if (_page == 0 && _hasDrawnShell)
+            {
+                if (_activePanelDescriptor != null && !IsAvailable(_activePanelDescriptor))
+                {
+                    DeactivateWorkspacePanel();
+                    SyncDashboardHostState();
+                    return;
+                }
+
+                if (_activePanel == null &&
+                    !string.IsNullOrEmpty(_selectedPanelFullId) &&
+                    !_failedWorkspacePanels.Contains(_selectedPanelFullId) &&
+                    _workspacePanelsById.TryGetValue(_selectedPanelFullId, out WorkspacePanelView selectedView) &&
+                    CanNavigateToWorkspacePanel(selectedView.Panel))
+                {
+                    SyncDashboardHostState();
+                }
+            }
             if (_page != 0 || _activePanel == null || _activePanelContext == null)
                 return;
             float interval = _activePanel.RefreshInterval;
             if (interval <= 0f || EditorApplication.timeSinceStartup < _nextPanelTick)
                 return;
 
+            IEditorWorkspacePanel tickedPanel = _activePanel;
+            DashboardPanel tickedDescriptor = _activePanelDescriptor;
+            int expectedGeneration = _panelActivationGeneration;
             try
             {
-                _activePanel.Tick(_activePanelContext, EditorApplication.timeSinceStartup);
-                _nextPanelTick = EditorApplication.timeSinceStartup + interval;
-                Repaint();
+                tickedPanel.Tick(_activePanelContext, EditorApplication.timeSinceStartup);
+                if (ReferenceEquals(_activePanel, tickedPanel) && _panelActivationGeneration == expectedGeneration)
+                {
+                    _nextPanelTick = EditorApplication.timeSinceStartup + interval;
+                    Repaint();
+                }
             }
             catch (Exception exception)
             {
-                RecordWorkspaceFailure("workspace-panel-tick-failed", exception);
-            }
-        }
-
-        private void OnGUI()
-        {
-            EditorUiStyles.EnsureCurrent();
-            DrawHeader();
-            DrawNavigation();
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                GUILayout.Space(DashboardPageHorizontalInset);
-                using (new EditorGUILayout.VerticalScope(GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
-                    DrawActivePage();
-                GUILayout.Space(DashboardPageHorizontalInset);
-            }
-
-            if (!_hasDrawnShell)
-            {
-                _hasDrawnShell = true;
-                if (_deferRestoredPanelActivation)
-                    Repaint();
-            }
-        }
-
-        private void DrawActivePage()
-        {
-            if (_catalogLoading && _catalog.Modules.Count == 0 && _catalog.InstalledPackages.Count == 0)
-            {
-                EditorGUILayout.HelpBox(DashboardText.LoadingCatalog, MessageType.Info);
-            }
-            else
-            {
-                if (_page == 0)
+                RethrowIfExitGui(exception);
+                if (ReferenceEquals(_activePanel, tickedPanel) && _panelActivationGeneration == expectedGeneration)
                 {
-                    DrawHome();
+                    RecordWorkspaceFailure("workspace-panel-tick-failed", exception);
                 }
                 else
                 {
-                    DeactivateWorkspacePanel();
-                    DrawSystem();
+                    RecordWorkspaceFailureForDescriptor(tickedDescriptor, "workspace-panel-tick-failed", exception);
                 }
             }
         }
@@ -355,6 +348,7 @@ namespace ZeroEngine.Editor
             _page = nextPage;
             _showContext = false;
             SaveViewState();
+            QueueHostStateSync();
         }
 
         private void DrawWorkspaceSearchControls(float sidebarWidth)

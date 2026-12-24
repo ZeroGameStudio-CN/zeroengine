@@ -522,10 +522,21 @@ namespace ZeroEngine.Favorites.Editor
             if (string.IsNullOrWhiteSpace(guid))
                 return null;
 
-            // Support legacy or folder records stored with localFileId == 0.
-            var zeroEntry = FindEntryByIdentityLocked(guid, 0);
-            if (zeroEntry != null)
-                return zeroEntry;
+            bool hasAnyGuidMatch = false;
+            for (int i = 0; i < _document.entries.Count; i++)
+            {
+                var entry = _document.entries[i];
+                if (!string.Equals(entry.guid, guid, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                // Support legacy or folder records stored with localFileId == 0.
+                if (entry.localFileId == 0)
+                    return entry;
+                hasAnyGuidMatch = true;
+            }
+
+            // Fast zero-load exit: never call AssetDatabase/LoadMainAssetAtPath for un-favorited GUIDs.
+            if (!hasAnyGuidMatch)
+                return null;
 
             string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guid);
             if (string.IsNullOrEmpty(path))

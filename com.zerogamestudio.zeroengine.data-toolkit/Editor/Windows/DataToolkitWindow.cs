@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 using ZeroEngine.EditorUI;
+using ZeroEngine.EditorUI.Toolkit;
 
 namespace ZGS.DataToolkit.Editor
 {
@@ -40,17 +41,20 @@ namespace ZGS.DataToolkit.Editor
         private const string InspectorScrollYPrefSuffix = "InspectorScrollY";
         private const string BodyScrollXPrefSuffix = "BodyScrollX";
 
+        // Legacy IMGUI fallback state preserved for DataToolkitWorkspacePanel.OnGUI & existing layout tests.
         private readonly CompositeAssetInspector inspector = new();
         private readonly SafeSerializedAssetInspector safeInspector = new();
         private readonly LazyPreviewAssetInspector lazyPreviewInspector = new();
-        private readonly Dictionary<Type, int> assetCountCache = new();
-        private readonly Queue<Type> pendingCountTypes = new();
-        private readonly HashSet<IDataToolkitToolbarProvider> disabledToolbarProviders = new();
-        private readonly HashSet<IDataToolkitHeaderActionProvider> disabledHeaderActionProviders = new();
-        private readonly HashSet<string> loggedProviderExceptionKeys = new();
+        private HashSet<IDataToolkitToolbarProvider> disabledToolbarProviders = new();
+        private HashSet<IDataToolkitHeaderActionProvider> disabledHeaderActionProviders = new();
+
+        private static bool creatingEmbeddedInstance;
+        private static bool suppressDefaultEnableInit;
 
         [SerializeField] private string serializedProjectId;
 
+        private DataToolkitWorkspaceSession session;
+        private DataToolkitWorkspaceView workspaceView;
         private DataToolkitContext context;
         private IReadOnlyList<IDataToolkitToolbarProvider> toolbarProviders = Array.Empty<IDataToolkitToolbarProvider>();
         private IReadOnlyList<IDataToolkitHeaderActionProvider> headerActionProviders = Array.Empty<IDataToolkitHeaderActionProvider>();
@@ -65,30 +69,30 @@ namespace ZGS.DataToolkit.Editor
         private Vector2 assetColumnScroll;
         private Vector2 inspectorScroll;
         private Vector2 bodyHorizontalScroll;
+        private Vector2 lastSyncedTypeColumnScroll;
+        private Vector2 lastSyncedAssetColumnScroll;
+        private Vector2 lastSyncedInspectorScroll;
+        private Vector2 lastSyncedBodyHorizontalScroll;
         private float typeColumnWidth = DefaultTypeColumnWidth;
         private float assetColumnWidth = DefaultAssetColumnWidth;
+        private float lastSyncedTypeColumnWidth = DefaultTypeColumnWidth;
+        private float lastSyncedAssetColumnWidth = DefaultAssetColumnWidth;
         private string activeResizeKey;
-        private bool isWarmingAssetCounts;
         private bool allowFullInspectorForSelectedAsset;
         private bool compactHeaderLayout = true;
         private bool embeddedHost;
         private Action repaintRequested;
 
-        private readonly struct SelectionSnapshot
+        internal DataToolkitWorkspaceSession Session
         {
-            public SelectionSnapshot(Type selectedType, string selectedTypeId, string assetPath, string assetGuid)
+            get
             {
-                SelectedType = selectedType;
-                SelectedTypeId = selectedTypeId;
-                AssetPath = assetPath;
-                AssetGuid = assetGuid;
+                EnsureContext();
+                return session;
             }
-
-            public Type SelectedType { get; }
-            public string SelectedTypeId { get; }
-            public string AssetPath { get; }
-            public string AssetGuid { get; }
         }
+
+        internal DataToolkitWorkspaceView WorkspaceView => workspaceView;
 
         private readonly struct BodyLayoutRects
         {
@@ -133,14 +137,69 @@ namespace ZGS.DataToolkit.Editor
             return window;
         }
 
+        internal static DataToolkitWindow OpenIsolatedForTests(DataToolkitProjectProfile profile)
+        {
+            DataToolkitWindow window;
+            suppressDefaultEnableInit = true;
+            try
+            {
+                window = CreateInstance<DataToolkitWindow>();
+            }
+            finally
+            {
+                suppressDefaultEnableInit = false;
+            }
+
+            window.Initialize(profile);
+            return window;
+        }
+
+        internal static DataToolkitWindow CreateUninitializedForTests()
+        {
+            suppressDefaultEnableInit = true;
+            try
+            {
+                return CreateInstance<DataToolkitWindow>();
+            }
+            finally
+            {
+                suppressDefaultEnableInit = false;
+            }
+        }
+
         internal static DataToolkitWindow CreateEmbedded(DataToolkitProjectProfile profile, Action repaint)
         {
-            var view = CreateInstance<DataToolkitWindow>();
-            view.embeddedHost = true;
+            DataToolkitWindow view;
+            creatingEmbeddedInstance = true;
+            try
+            {
+                view = CreateInstance<DataToolkitWindow>();
+                view.embeddedHost = true;
+            }
+            finally
+            {
+                creatingEmbeddedInstance = false;
+            }
+
             view.hideFlags = HideFlags.HideAndDontSave;
             view.repaintRequested = repaint;
             view.Initialize(profile);
             return view;
+        }
+
+        internal void PopOutStandalone()
+        {
+            EnsureContext();
+            var standalone = Open(session.Profile);
+            if (standalone != null && !string.IsNullOrEmpty(session.SelectedAssetGuid))
+            {
+                standalone.TryApplyWorkspaceRoute(
+                    DataToolkitNavigation.FormatAssetRoute(session.SelectedAssetGuid, session.SelectedType));
+            }
+            else if (standalone != null && session.SelectedType != null)
+            {
+                standalone.TrySelectWorkspaceType(session.SelectedType.AssemblyQualifiedName);
+            }
         }
 
         private void Initialize(DataToolkitProjectProfile profile, string serializedProjectIdOverride = null)
@@ -150,33 +209,45 @@ namespace ZGS.DataToolkit.Editor
             serializedProjectId = string.IsNullOrWhiteSpace(serializedProjectIdOverride)
                 ? settings.ProjectId
                 : serializedProjectIdOverride.Trim();
-            context = new DataToolkitContext(settings);
+
+            var hostKind = embeddedHost ? DataToolkitHostKind.Embedded : DataToolkitHostKind.Standalone;
+            if (session != null && session.HostKind != hostKind)
+            {
+                session.SelectionChanged -= SyncCompatFieldsFromSession;
+                session.IndexUpdated -= SyncCompatFieldsFromSession;
+                session.FilterChanged -= SyncCompatFieldsFromSession;
+                session.ProfileChanged -= SyncCompatFieldsFromSession;
+                session.Dispose();
+                session = null;
+            }
+
+            if (session == null)
+            {
+                session = new DataToolkitWorkspaceSession(profile, hostKind);
+                session.SelectionChanged += SyncCompatFieldsFromSession;
+                session.IndexUpdated += SyncCompatFieldsFromSession;
+                session.FilterChanged += SyncCompatFieldsFromSession;
+                session.ProfileChanged += SyncCompatFieldsFromSession;
+            }
+            else
+            {
+                session.Initialize(profile);
+            }
+
             toolbarProviders = profile.ToolbarProviders;
             headerActionProviders = profile.HeaderActionProviders;
             assetInspectorProviders = profile.AssetInspectorProviders;
-            disabledToolbarProviders.Clear();
-            disabledHeaderActionProviders.Clear();
-            loggedProviderExceptionKeys.Clear();
-            inspector.SetCustomInspectors(context, assetInspectorProviders);
+            disabledToolbarProviders = session.DisabledToolbarProviders;
+            disabledHeaderActionProviders = session.DisabledHeaderActionProviders;
+            inspector.SetCustomInspectors(session.Context, assetInspectorProviders);
             titleContent = new GUIContent(settings.WindowTitle);
-            minSize = new Vector2(980f, 560f);
+            minSize = new Vector2(540f, 420f);
             typeColumnWidth = Mathf.Clamp(EditorPrefs.GetFloat(settings.PrefKey("TypeColumnWidth"), DefaultTypeColumnWidth), MinColumnWidth, MaxColumnWidth);
             assetColumnWidth = Mathf.Clamp(EditorPrefs.GetFloat(settings.PrefKey("AssetColumnWidth"), DefaultAssetColumnWidth), MinColumnWidth, MaxColumnWidth);
-            typeSearch = EditorPrefs.GetString(settings.PrefKey(TypeSearchPrefSuffix), string.Empty);
-            assetSearch = EditorPrefs.GetString(settings.PrefKey(AssetSearchPrefSuffix), string.Empty);
-            typeColumnScroll = LoadScroll(settings, TypeScrollXPrefSuffix, TypeScrollYPrefSuffix);
-            assetColumnScroll = LoadScroll(settings, AssetScrollXPrefSuffix, AssetScrollYPrefSuffix);
-            inspectorScroll = LoadScroll(settings, InspectorScrollXPrefSuffix, InspectorScrollYPrefSuffix);
-            bodyHorizontalScroll = new Vector2(
-                EditorPrefs.GetFloat(settings.PrefKey(BodyScrollXPrefSuffix), 0f),
-                0f);
-            typesToDisplay = ManageableDataTypeDiscovery.GetManageableScriptableObjectTypes(settings).ToArray();
-            if (!RestorePersistedSelection())
-            {
-                EnsureSelectedType();
-            }
+            lastSyncedTypeColumnWidth = typeColumnWidth;
+            lastSyncedAssetColumnWidth = assetColumnWidth;
 
-            StartAssetCountWarmup();
+            SyncCompatFieldsFromSession();
         }
 
         private void OnEnable()
@@ -184,56 +255,86 @@ namespace ZGS.DataToolkit.Editor
             DataToolkitProjectRegistry.ProfilesChanged += RestoreRegisteredProfileForSerializedProjectId;
             DataToolkitProjectRegistry.DefaultProfileRegistered += RestoreDefaultProfileIfUsingGenericFallback;
 
+            if (creatingEmbeddedInstance)
+            {
+                embeddedHost = true;
+                return;
+            }
+
+            if (suppressDefaultEnableInit)
+                return;
+
             if (context == null)
             {
                 InitializeFromSerializedProjectId();
             }
         }
 
+        private void CreateGUI()
+        {
+            if (embeddedHost)
+                return;
+
+            EnsureContext();
+            MountStandaloneWorkspaceView();
+        }
+
+        private void MountStandaloneWorkspaceView()
+        {
+            if (rootVisualElement == null)
+                return;
+
+            workspaceView?.Dispose();
+            workspaceView = null;
+            rootVisualElement.Clear();
+
+            DataToolkitUiResources.AttachStyles(rootVisualElement);
+            var shell = new ZeWindowShell(context.Settings.WindowTitle, icon: ZeIconType.Database);
+            shell.SetHeaderVisible(false);
+            var viewport = shell.EnableViewportBody();
+
+            workspaceView = new DataToolkitWorkspaceView(session, isEmbedded: false);
+            viewport.Add(workspaceView);
+            rootVisualElement.Add(shell);
+        }
+
         private void OnDisable()
         {
             if (context != null)
             {
+                SyncCompatScrollFieldsToSession();
                 SavePersistentState();
-                EditorPrefs.SetFloat(context.Settings.PrefKey("TypeColumnWidth"), Mathf.Clamp(typeColumnWidth, MinColumnWidth, MaxColumnWidth));
-                EditorPrefs.SetFloat(context.Settings.PrefKey("AssetColumnWidth"), Mathf.Clamp(assetColumnWidth, MinColumnWidth, MaxColumnWidth));
+                if (!Mathf.Approximately(typeColumnWidth, lastSyncedTypeColumnWidth))
+                {
+                    EditorPrefs.SetFloat(context.Settings.PrefKey("TypeColumnWidth"), Mathf.Clamp(typeColumnWidth, MinColumnWidth, MaxColumnWidth));
+                    lastSyncedTypeColumnWidth = typeColumnWidth;
+                }
+                if (!Mathf.Approximately(assetColumnWidth, lastSyncedAssetColumnWidth))
+                {
+                    EditorPrefs.SetFloat(context.Settings.PrefKey("AssetColumnWidth"), Mathf.Clamp(assetColumnWidth, MinColumnWidth, MaxColumnWidth));
+                    lastSyncedAssetColumnWidth = assetColumnWidth;
+                }
+            }
+
+            workspaceView?.Dispose();
+            workspaceView = null;
+
+            if (session != null)
+            {
+                session.SelectionChanged -= SyncCompatFieldsFromSession;
+                session.IndexUpdated -= SyncCompatFieldsFromSession;
+                session.FilterChanged -= SyncCompatFieldsFromSession;
+                session.ProfileChanged -= SyncCompatFieldsFromSession;
+                session.Dispose();
+                session = null;
             }
 
             inspector.Dispose();
             safeInspector.Dispose();
             lazyPreviewInspector.Dispose();
-            StopAssetCountWarmup();
             DataToolkitProjectRegistry.ProfilesChanged -= RestoreRegisteredProfileForSerializedProjectId;
             DataToolkitProjectRegistry.DefaultProfileRegistered -= RestoreDefaultProfileIfUsingGenericFallback;
             repaintRequested = null;
-        }
-
-        private void OnProjectChange()
-        {
-            RefreshCaches();
-        }
-
-        private void OnGUI()
-        {
-            EnsureContext();
-            ZeroEngine.EditorUI.EditorUiGUILayout.Header(
-                "Data Toolkit",
-                "Browse project data types, assets, and inspectors");
-            var sharedHeaderAnchor = GUILayoutUtility.GetRect(0f, 0f, GUILayout.ExpandWidth(true));
-            var visibleToolbarProviders = GetVisibleToolbarProviders();
-            var visibleHeaderActionProviders = GetVisibleHeaderActionProviders();
-            var contentWidth = Mathf.Max(0f, position.width - WindowPadding * 2f);
-            var headerHeight = CalculateHeaderHeight(visibleToolbarProviders.Count, contentWidth);
-            var sharedHeaderBottom = sharedHeaderAnchor.yMax + HeaderBodySpacing;
-            var headerRect = new Rect(WindowPadding, sharedHeaderBottom, contentWidth, headerHeight);
-            var bodyRect = new Rect(
-                WindowPadding,
-                headerRect.yMax + HeaderBodySpacing,
-                contentWidth,
-                Mathf.Max(0f, position.height - headerRect.yMax - HeaderBodySpacing - WindowPadding));
-
-            DrawHeaderToolbar(headerRect, visibleToolbarProviders, visibleHeaderActionProviders);
-            DrawBodyLayout(bodyRect);
         }
 
         internal void DrawEmbedded(Rect rect)
@@ -263,9 +364,61 @@ namespace ZGS.DataToolkit.Editor
             }
         }
 
+        private void SyncCompatFieldsFromSession()
+        {
+            if (session == null)
+                return;
+
+            context = session.Context;
+            typesToDisplay = session.Index.Types.Select(t => t.Type).ToArray();
+            selectedType = session.SelectedType;
+            selectedAssetPath = string.IsNullOrEmpty(session.SelectedAssetPath) ? null : session.SelectedAssetPath;
+            selectedAsset = session.SelectedAsset;
+            typeSearch = session.TypeSearch;
+            assetSearch = session.AssetSearch;
+            typeColumnScroll = session.TypeColumnScroll;
+            assetColumnScroll = session.AssetColumnScroll;
+            inspectorScroll = session.InspectorScroll;
+            bodyHorizontalScroll = session.BodyHorizontalScroll;
+            lastSyncedTypeColumnScroll = typeColumnScroll;
+            lastSyncedAssetColumnScroll = assetColumnScroll;
+            lastSyncedInspectorScroll = inspectorScroll;
+            lastSyncedBodyHorizontalScroll = bodyHorizontalScroll;
+            allowFullInspectorForSelectedAsset = session.AllowFullInspectorForSelectedAsset;
+        }
+
+        private void SyncCompatScrollFieldsToSession()
+        {
+            if (session == null)
+                return;
+
+            // Only push legacy/compat scroll fields when they were actually mutated outside the UITK view
+            // (e.g. legacy IMGUI fallback or reflection-based persistence tests), preserving live UITK scroll state.
+            if (typeColumnScroll != lastSyncedTypeColumnScroll)
+            {
+                session.TypeColumnScroll = typeColumnScroll;
+                lastSyncedTypeColumnScroll = typeColumnScroll;
+            }
+            if (assetColumnScroll != lastSyncedAssetColumnScroll)
+            {
+                session.AssetColumnScroll = assetColumnScroll;
+                lastSyncedAssetColumnScroll = assetColumnScroll;
+            }
+            if (inspectorScroll != lastSyncedInspectorScroll)
+            {
+                session.InspectorScroll = inspectorScroll;
+                lastSyncedInspectorScroll = inspectorScroll;
+            }
+            if (bodyHorizontalScroll != lastSyncedBodyHorizontalScroll)
+            {
+                session.BodyHorizontalScroll = bodyHorizontalScroll;
+                lastSyncedBodyHorizontalScroll = bodyHorizontalScroll;
+            }
+        }
+
         private void EnsureContext()
         {
-            if (context == null)
+            if (context == null || session == null)
             {
                 InitializeFromSerializedProjectId();
             }
@@ -338,8 +491,6 @@ namespace ZGS.DataToolkit.Editor
 
         private float CalculateHeaderHeight(int visibleToolbarCount, float availableWidth)
         {
-            // A resize can change the resolved width after Layout. Keep the same
-            // control tree until the next Layout, including during Repaint.
             if (Event.current.type == EventType.Layout)
                 compactHeaderLayout = availableWidth < CompactHeaderWidth;
             float baseHeight = compactHeaderLayout ? CompactHeaderHeight : HeaderRowHeight;
@@ -348,56 +499,14 @@ namespace ZGS.DataToolkit.Editor
 
         private IReadOnlyList<IDataToolkitToolbarProvider> GetVisibleToolbarProviders()
         {
-            var visibleProviders = new List<IDataToolkitToolbarProvider>();
-
-            foreach (var toolbarProvider in toolbarProviders)
-            {
-                if (toolbarProvider == null || disabledToolbarProviders.Contains(toolbarProvider))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (toolbarProvider.IsVisible(context))
-                    {
-                        visibleProviders.Add(toolbarProvider);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    DisableProvider(toolbarProvider, disabledToolbarProviders, nameof(IDataToolkitToolbarProvider.IsVisible), exception);
-                }
-            }
-
-            return visibleProviders;
+            EnsureContext();
+            return session.GetLegacyToolbarProviders(excludeCommandProviders: false);
         }
 
         private IReadOnlyList<IDataToolkitHeaderActionProvider> GetVisibleHeaderActionProviders()
         {
-            var visibleProviders = new List<IDataToolkitHeaderActionProvider>();
-
-            foreach (var headerActionProvider in headerActionProviders)
-            {
-                if (headerActionProvider == null || disabledHeaderActionProviders.Contains(headerActionProvider))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    if (headerActionProvider.IsVisible(context))
-                    {
-                        visibleProviders.Add(headerActionProvider);
-                    }
-                }
-                catch (Exception exception)
-                {
-                    DisableProvider(headerActionProvider, disabledHeaderActionProviders, nameof(IDataToolkitHeaderActionProvider.IsVisible), exception);
-                }
-            }
-
-            return visibleProviders;
+            EnsureContext();
+            return session.GetLegacyHeaderActionProviders(excludeCommandProviders: false);
         }
 
         private void DrawHeaderToolbar(
@@ -406,36 +515,42 @@ namespace ZGS.DataToolkit.Editor
             IReadOnlyList<IDataToolkitHeaderActionProvider> visibleHeaderActionProviders)
         {
             GUILayout.BeginArea(rect);
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
+            try
             {
-                if (compactHeaderLayout)
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
                 {
-                    using (new EditorGUILayout.HorizontalScope())
+                    if (compactHeaderLayout)
                     {
-                        GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
-                        GUILayout.Space(HeaderActionSpacing);
-                        GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
+                            GUILayout.Space(HeaderActionSpacing);
+                            GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
+                        }
+
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
+                        }
+                    }
+                    else
+                    {
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
+                            GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
+                            GUILayout.FlexibleSpace();
+                            DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
+                        }
                     }
 
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
-                    }
+                    DrawProjectToolbars(visibleToolbarProviders);
                 }
-                else
-                {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
-                        GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
-                        GUILayout.FlexibleSpace();
-                        DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
-                    }
-                }
-
-                DrawProjectToolbars(visibleToolbarProviders);
             }
-            GUILayout.EndArea();
+            finally
+            {
+                GUILayout.EndArea();
+            }
         }
 
         private void DrawHeaderActionsAndButtons(
@@ -473,7 +588,8 @@ namespace ZGS.DataToolkit.Editor
                 }
                 catch (Exception exception)
                 {
-                    DisableProvider(headerActionProvider, disabledHeaderActionProviders, nameof(IDataToolkitHeaderActionProvider.DrawHeaderActions), exception);
+                    DataToolkitGuiUtility.RethrowIfExitGui(exception);
+                    session.ReportHeaderProviderException(headerActionProvider, exception);
                 }
             }
         }
@@ -493,7 +609,8 @@ namespace ZGS.DataToolkit.Editor
                 }
                 catch (Exception exception)
                 {
-                    DisableProvider(toolbarProvider, disabledToolbarProviders, nameof(IDataToolkitToolbarProvider.DrawToolbar), exception);
+                    DataToolkitGuiUtility.RethrowIfExitGui(exception);
+                    session.ReportToolbarProviderException(toolbarProvider, exception);
                 }
             }
         }
