@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.GameFeel.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZeroEngine.GameFeel.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Editor/AdaptiveFeedbackBudgetTests.cs" />
+    <Compile Include="../../Tests/Editor/CameraShakeMixerTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackChannelPoliciesTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackChannelsTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackCoordinatorTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackFlashFatigueTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackIndexedStorageTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackNumberPolicyTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackPeakCoordinatorTests.cs" />
+    <Compile Include="../../Tests/Editor/FeedbackReservationCoordinatorTests.cs" />
+    <Compile Include="../../Tests/Editor/FloatingTextLayoutTests.cs" />
+    <Compile Include="../../Tests/Editor/FloatingTextPipelineTests.cs" />
+    <Compile Include="../../Tests/Editor/ImpactEnvelopesTests.cs" />
+    <Compile Include="../../Tests/Editor/LayeredContactTests.cs" />
+    <Compile Include="../../Tests/Editor/SecondaryFeedbackTests.cs" />
+    <Compile Include="../../Tests/Editor/VisualEffectBudgetTests.cs" />
+    <Compile Include="../../Tests/Editor/VisualEffectCoalescerTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

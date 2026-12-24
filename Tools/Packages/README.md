@@ -72,7 +72,7 @@ Create a new, disposable test project with a compatible sibling dependency closu
 only for CI, clean package-boundary verification, or release checks:
 
 ```text
-python -B Tools/Packages/create_test_project.py --destination <new-project-path> --lane modular --unity-version 6000.6.4f1 --test-framework 1.8.0
+python -B Tools/Packages/create_test_project.py --destination <new-project-path> --lane modular --unity-version 6000.7.0f1 --test-framework 1.9.0
 ```
 
 The generator refuses a populated destination or a source-package destination.
@@ -81,10 +81,13 @@ packages and dependent exclusions in `package-selection.json`. It never deletes
 an existing project, installs an Editor or runs tests. Package Manager resolves
 registry dependencies when the selected Editor opens the new project.
 
-All maintained packages require Unity 6000.6 or newer. GitHub Actions uses
-6000.6.4f1 and Test Framework 1.8.0, matching the test-project generator defaults.
+All maintained packages require Unity 6000.6 or newer for archive metadata
+compatibility, while the active validation and release baseline is **Unity
+`6000.7.0f1` and Test Framework `1.9.0`** (matching GitHub Actions,
+`dev_host.py`, `create_test_project.py`, and `verify_release.py` defaults). Do
+not run duplicate local `6000.6.x` test passes before push or release.
 The generator rejects older Editors before creating any files; the static audit
-rejects package declarations below this baseline. Packages requiring a newer
+rejects package declarations below the minimum baseline. Packages requiring a newer
 Editor and their dependents remain explicitly excluded in the selection receipt.
 Legacy tests refer to the legacy bundle, including ModSystem, on the same current
 Editor. Dashboard-only and module-removal lanes retain their separate installation

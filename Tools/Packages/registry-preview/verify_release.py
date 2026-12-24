@@ -14,6 +14,15 @@ from publish_release import PUBLIC, dump, get, verify_bytes
 from sign_release import run
 
 AGENT = 'com.zerogamestudio.zeroengine.ai-support'
+DEFAULT_EDITOR_VERSION = '6000.7.0f1'
+EDITOR_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+[a-z]\d+(?:c\d+)?$')
+
+
+def detect_editor_version(editor):
+    for part in reversed(Path(editor).parts):
+        if EDITOR_VERSION_RE.fullmatch(part):
+            return part
+    return DEFAULT_EDITOR_VERSION
 
 
 def verify(prepared, signed, output, unity, editor, public, seconds):
@@ -26,7 +35,8 @@ def verify(prepared, signed, output, unity, editor, public, seconds):
     project = output / 'Project'
     for folder in ('Assets/Editor', 'Packages', 'ProjectSettings'):
         (project / folder).mkdir(parents=True)
-    (project / 'ProjectSettings/ProjectVersion.txt').write_text('m_EditorVersion: 6000.6.9f1\n', encoding='utf-8')
+    editor_version = detect_editor_version(editor)
+    (project / 'ProjectSettings/ProjectVersion.txt').write_text(f'm_EditorVersion: {editor_version}\n', encoding='utf-8')
     source = Path(__file__).with_name('VerifyReleaseSignatures.cs')
     shutil.copyfile(source, project / 'Assets/Editor' / source.name)
     dependencies = dict(plan['resolved'])

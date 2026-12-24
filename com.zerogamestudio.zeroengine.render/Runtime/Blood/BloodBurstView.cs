@@ -40,6 +40,7 @@ namespace ZeroEngine.Render
         private Color sourceTint;
         private Vector2 pixelWorldSize;
         private int scopeVersion;
+        private uint playGeneration;
         private BloodVisualContext context;
         private BloodVisualResources resources=>context.Resources;
         private bool playing;
@@ -86,9 +87,33 @@ namespace ZeroEngine.Render
 
         public void Play(BloodVisualContext visualContext, IDisposable lease, uint seed, Vector2 sourcePixelSize, Vector2 direction = default)
         {
-            Stop();
-            context=visualContext??throw new ArgumentNullException(nameof(visualContext));
-            lifetime=lease;context.PaletteChanged+=OnPaletteChanged;context.ArtDirectionChanged+=OnPaletteChanged;
+            bool ownsLease = false;
+            uint gen = unchecked(++playGeneration);
+            try
+            {
+                Stop();
+                if (playGeneration != gen)
+                {
+                    lease?.Dispose();
+                    return;
+                }
+                lifetime = lease;
+                ownsLease = true;
+                context = visualContext ?? throw new ArgumentNullException(nameof(visualContext));
+                context.PaletteChanged += OnPaletteChanged;
+                context.ArtDirectionChanged += OnPaletteChanged;
+                PlayBody(seed, sourcePixelSize, direction);
+            }
+            catch
+            {
+                try { if (playGeneration == gen) Stop(); }
+                finally { if (!ownsLease) lease?.Dispose(); }
+                throw;
+            }
+        }
+
+        private void PlayBody(uint seed, Vector2 sourcePixelSize, Vector2 direction)
+        {
             properties ??= new MaterialPropertyBlock();
             strandProperties ??= new MaterialPropertyBlock();
             pixelWorldSize = sourcePixelSize;
@@ -667,22 +692,30 @@ namespace ZeroEngine.Render
 
         private void Finish()
         {
-            if(context!=null){context.PaletteChanged-=OnPaletteChanged;context.ArtDirectionChanged-=OnPaletteChanged;}
-            RestoreGroundParticles();
-            if (playing)
+            var oldLifetime = lifetime;
+            lifetime = null;
+            try
             {
-                context.ActiveBursts = Mathf.Max(0, context.ActiveBursts - 1);
+                if (context != null) { context.PaletteChanged -= OnPaletteChanged; context.ArtDirectionChanged -= OnPaletteChanged; }
+                RestoreGroundParticles();
+                if (playing)
+                {
+                    context.ActiveBursts = Mathf.Max(0, context.ActiveBursts - 1);
+                }
+                playing = false;
+                LiveDrops = 0;
+                HideDebris();
+                LiveStrands = 0;
+                if (strandRoot) strandRoot.gameObject.SetActive(false);
+                foreach (var drop in drops)
+                {
+                    if (drop.Body) drop.Body.gameObject.SetActive(false);
+                    if (drop.Rim) drop.Rim.gameObject.SetActive(false);
+                }
             }
-            playing = false;
-            LiveDrops = 0;
-            HideDebris();
-            LiveStrands = 0;
-            if (strandRoot) strandRoot.gameObject.SetActive(false);
-            lifetime?.Dispose(); lifetime = null;
-            foreach (var drop in drops)
+            finally
             {
-                if (drop.Body) drop.Body.gameObject.SetActive(false);
-                if (drop.Rim) drop.Rim.gameObject.SetActive(false);
+                oldLifetime?.Dispose();
             }
         }
 

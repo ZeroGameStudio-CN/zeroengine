@@ -34,11 +34,13 @@ namespace ZeroEngine.Combat.Physics3D
 
         public int QueryBox(Vector3 worldCenter, Vector3 halfExtents, Quaternion orientation, Action<Collider> onCandidate)
         {
-            if (!State.IsActive || halfExtents.x <= 0f || halfExtents.y <= 0f || halfExtents.z <= 0f)
+            var state = State;
+            if (!state.IsEffectivelyActive || halfExtents.x <= 0f || halfExtents.y <= 0f || halfExtents.z <= 0f)
             {
                 LastQueryTruncated = false;
                 return 0;
             }
+            int expectedVersion = state.WindowVersion;
 
             int depth = queryDepth++;
             int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : 512;
@@ -58,7 +60,7 @@ namespace ZeroEngine.Combat.Physics3D
                 LastQueryTruncated = truncated;
                 try
                 {
-                    DispatchCandidates(buf, count, onCandidate);
+                    DispatchCandidates(buf, count, state, expectedVersion, onCandidate);
                 }
                 finally
                 {
@@ -75,11 +77,13 @@ namespace ZeroEngine.Combat.Physics3D
 
         public int QuerySphere(Vector3 worldCenter, float radius, Action<Collider> onCandidate)
         {
-            if (!State.IsActive || radius <= 0f)
+            var state = State;
+            if (!state.IsEffectivelyActive || radius <= 0f)
             {
                 LastQueryTruncated = false;
                 return 0;
             }
+            int expectedVersion = state.WindowVersion;
 
             int depth = queryDepth++;
             int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : 512;
@@ -99,7 +103,7 @@ namespace ZeroEngine.Combat.Physics3D
                 LastQueryTruncated = truncated;
                 try
                 {
-                    DispatchCandidates(buf, count, onCandidate);
+                    DispatchCandidates(buf, count, state, expectedVersion, onCandidate);
                 }
                 finally
                 {
@@ -116,11 +120,13 @@ namespace ZeroEngine.Combat.Physics3D
 
         public int QueryCapsule(Vector3 point0, Vector3 point1, float radius, Action<Collider> onCandidate)
         {
-            if (!State.IsActive || radius <= 0f)
+            var state = State;
+            if (!state.IsEffectivelyActive || radius <= 0f)
             {
                 LastQueryTruncated = false;
                 return 0;
             }
+            int expectedVersion = state.WindowVersion;
 
             int depth = queryDepth++;
             int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : 512;
@@ -140,7 +146,7 @@ namespace ZeroEngine.Combat.Physics3D
                 LastQueryTruncated = truncated;
                 try
                 {
-                    DispatchCandidates(buf, count, onCandidate);
+                    DispatchCandidates(buf, count, state, expectedVersion, onCandidate);
                 }
                 finally
                 {
@@ -201,12 +207,23 @@ namespace ZeroEngine.Combat.Physics3D
                 buf[i] = null;
         }
 
-        private static void DispatchCandidates(Collider[] buf, int count, Action<Collider> onCandidate)
+        private void DispatchCandidates(
+            Collider[] buf,
+            int count,
+            HitboxActivationState state,
+            int expectedVersion,
+            Action<Collider> onCandidate)
         {
             if (onCandidate == null) return;
             int limit = Math.Min(count, buf.Length);
             for (int i = 0; i < limit; i++)
             {
+                if (!ReferenceEquals(activationState, state) ||
+                    state.WindowVersion != expectedVersion ||
+                    !state.IsEffectivelyActive)
+                {
+                    break;
+                }
                 var col = buf[i];
                 if (col) onCandidate(col);
             }

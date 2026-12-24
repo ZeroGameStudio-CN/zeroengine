@@ -64,6 +64,14 @@ namespace ZeroEngine.Combat.Editor
                     if (!string.IsNullOrWhiteSpace(part.GroupId))
                         seenGroups.Add(part.GroupId);
 
+                    if (part.Role == PartRole.Weapon && part.AttackSourcePolicy == PartAttackSourcePolicy.Part)
+                    {
+                        issues.Add(new MultiPartValidationIssue(
+                            MultiPartValidationSeverity.Warning,
+                            "WEAPON_EXPLICIT_PART_SOURCE",
+                            $"Part '{part.SlotId}' has Role=Weapon with AttackSourcePolicy=Part; weapon parts usually inherit Owner stats/reflect unless acting as an autonomous turret."));
+                    }
+
                     if (part.RoleAnchors != null)
                     {
                         var seenRoles = new HashSet<string>(StringComparer.Ordinal);

@@ -30,13 +30,15 @@ namespace ZeroEngine.Combat.Physics2D
 
         public int QueryBox(Vector2 worldCenter, Vector2 size, float angleDegrees, Action<Collider2D> onCandidate)
         {
-            if (!State.IsActive || size.x <= 0f || size.y <= 0f) return 0;
+            var state = State;
+            if (!state.IsEffectivelyActive || size.x <= 0f || size.y <= 0f) return 0;
+            int expectedVersion = state.WindowVersion;
             var buffer = AcquireBuffer();
             try
             {
                 var filter = BuildFilter();
                 int count = UnityEngine.Physics2D.OverlapBox(worldCenter, size, angleDegrees, filter, buffer);
-                DispatchCandidates(buffer, count, onCandidate);
+                DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
                 return count;
             }
             finally
@@ -47,13 +49,15 @@ namespace ZeroEngine.Combat.Physics2D
 
         public int QueryCircle(Vector2 worldCenter, float radius, Action<Collider2D> onCandidate)
         {
-            if (!State.IsActive || radius <= 0f) return 0;
+            var state = State;
+            if (!state.IsEffectivelyActive || radius <= 0f) return 0;
+            int expectedVersion = state.WindowVersion;
             var buffer = AcquireBuffer();
             try
             {
                 var filter = BuildFilter();
                 int count = UnityEngine.Physics2D.OverlapCircle(worldCenter, radius, filter, buffer);
-                DispatchCandidates(buffer, count, onCandidate);
+                DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
                 return count;
             }
             finally
@@ -69,13 +73,15 @@ namespace ZeroEngine.Combat.Physics2D
             float angleDegrees,
             Action<Collider2D> onCandidate)
         {
-            if (!State.IsActive || size.x <= 0f || size.y <= 0f) return 0;
+            var state = State;
+            if (!state.IsEffectivelyActive || size.x <= 0f || size.y <= 0f) return 0;
+            int expectedVersion = state.WindowVersion;
             var buffer = AcquireBuffer();
             try
             {
                 var filter = BuildFilter();
                 int count = UnityEngine.Physics2D.OverlapCapsule(worldCenter, size, direction, angleDegrees, filter, buffer);
-                DispatchCandidates(buffer, count, onCandidate);
+                DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
                 return count;
             }
             finally
@@ -128,12 +134,23 @@ namespace ZeroEngine.Combat.Physics2D
             queryDepth--;
         }
 
-        private static void DispatchCandidates(List<Collider2D> buffer, int count, Action<Collider2D> onCandidate)
+        private void DispatchCandidates(
+            List<Collider2D> buffer,
+            int count,
+            HitboxActivationState state,
+            int expectedVersion,
+            Action<Collider2D> onCandidate)
         {
             if (onCandidate == null) return;
             int limit = Math.Min(count, buffer.Count);
             for (int i = 0; i < limit; i++)
             {
+                if (!ReferenceEquals(activationState, state) ||
+                    state.WindowVersion != expectedVersion ||
+                    !state.IsEffectivelyActive)
+                {
+                    break;
+                }
                 var col = buffer[i];
                 if (col) onCandidate(col);
             }

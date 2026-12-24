@@ -21,7 +21,7 @@ body:
     id: unity
     attributes:
       label: Unity version
-      placeholder: 6000.6.4f1
+      placeholder: 6000.7.0f1
     validations:
       required: true
   - type: textarea

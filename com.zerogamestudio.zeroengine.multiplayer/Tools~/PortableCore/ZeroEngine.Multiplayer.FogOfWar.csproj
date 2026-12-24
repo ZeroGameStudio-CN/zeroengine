@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.FogOfWar</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/FogOfWar/ReplicatedVisionFilter.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.fogofwar/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
+  </ItemGroup>
+</Project>

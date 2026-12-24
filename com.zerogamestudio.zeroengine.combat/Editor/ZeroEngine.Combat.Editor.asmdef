@@ -4,7 +4,9 @@
   "references": [
     "ZeroEngine.EditorUI.Editor",
     "ZeroEngine.Combat",
-    "ZeroEngine.Combat.MultiPart"
+    "ZeroEngine.Combat.Core",
+    "ZeroEngine.Combat.MultiPart",
+    "ZeroEngine.Combat.Projectiles"
   ],
   "includePlatforms": [
     "Editor"

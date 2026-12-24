@@ -423,8 +423,8 @@ namespace ZeroEngine.Persistence
         public string OrphanedStagingFileName;
         public string OrphanedStagingSha256;
 
-        // In-memory proof only. An existing wire codec may already have a field for this.
-        [NonSerialized] public bool BaseCopyVerified;
+        // Durable proof that the base-derived candidate copy was verified as owned by this transaction.
+        public bool BaseCopyVerified;
         public SlotTransactionJournal Copy() => (SlotTransactionJournal)MemberwiseClone();
     }
 
@@ -512,6 +512,13 @@ namespace ZeroEngine.Persistence
         public abstract void CleanupOrphanedTemps(SlotTransactionJournal authoritativeJournal);
         public abstract bool HasUnexpectedArtifacts(IReadOnlyList<string> artifacts, string candidate, string rollback);
         public virtual bool PreserveAllRollbacks => false;
+        /// <summary>
+        /// When true, the coordinator transitions directly from <see cref="SlotTransactionState.CandidateWritten"/>
+        /// to <see cref="SlotTransactionState.Publishing"/> after in-memory candidate validation succeeds,
+        /// eliminating the redundant durable <see cref="SlotTransactionState.CandidateValidated"/> journal write.
+        /// Defaults to false for custom profiles until their journal codecs/tests opt in.
+        /// </summary>
+        public virtual bool SupportsDirectPublishFromWritten => false;
         // A non-null result stops preparation before the first journal write.
         public abstract SlotTransactionResult PlanArtifacts(string transactionId, string baseSha256,
             string rollbackPath, bool boundedRotation, out string expectedRotatedSha256);
@@ -606,6 +613,8 @@ namespace ZeroEngine.Persistence
         public Func<string, SlotContentStatus> InspectSlot;
         public bool SkipCopyLiveToCandidate;
         public bool DeferOnTransientIo;
+        /// <summary>Optional diagnostic sink for non-fatal post-commit hook warnings (avoids UnityEngine logger coupling in pure L0 hosts).</summary>
+        public Action<string> DiagnosticWarning;
     }
 
     public sealed class SlotTransactionResult

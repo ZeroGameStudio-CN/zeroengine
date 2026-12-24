@@ -287,6 +287,23 @@ namespace ZeroEngine.Persistence
                 throw new InvalidOperationException(
                     $"Illegal journal transition: {current.State} -> {next.State}.");
             }
+
+            if (current.State == SlotTransactionState.CandidateWritten &&
+                next.State == SlotTransactionState.Publishing)
+            {
+                if (!VerifiedFileIO.IsSha256Hex(current.CandidateSha256) ||
+                    !VerifiedFileIO.DigestEquals(current.CandidateSha256, next.CandidateSha256))
+                {
+                    throw new InvalidOperationException("Direct transition from CandidateWritten to Publishing requires a matching recorded CandidateSha256.");
+                }
+                if (!string.IsNullOrEmpty(next.RollbackIntentSha256))
+                    throw new InvalidOperationException("Direct transition from CandidateWritten to Publishing cannot introduce RollbackIntentSha256.");
+                if (!SlotTransactionPaths.IsMissingDigest(current.BaseLiveSha256) &&
+                    !VerifiedFileIO.DigestEquals(next.RollbackSha256, current.BaseLiveSha256))
+                {
+                    throw new InvalidOperationException("Direct transition from CandidateWritten to Publishing requires RollbackSha256 matching BaseLiveSha256.");
+                }
+            }
         }
 
         public static bool IsLegalStateTransition(SlotTransactionState current, SlotTransactionState next)
@@ -296,7 +313,9 @@ namespace ZeroEngine.Persistence
                 case SlotTransactionState.Prepared:
                     return next == SlotTransactionState.CandidateWritten || next == SlotTransactionState.Aborted;
                 case SlotTransactionState.CandidateWritten:
-                    return next == SlotTransactionState.CandidateValidated || next == SlotTransactionState.Aborted;
+                    return next == SlotTransactionState.CandidateValidated ||
+                           next == SlotTransactionState.Publishing ||
+                           next == SlotTransactionState.Aborted;
                 case SlotTransactionState.CandidateValidated:
                     return next == SlotTransactionState.Publishing || next == SlotTransactionState.Aborted;
                 case SlotTransactionState.Publishing:
@@ -465,11 +484,14 @@ namespace ZeroEngine.Persistence
                 throw new InvalidOperationException("SupersededRollbackSha256 cannot change once recorded.");
             if (!SameOptionalOrdinal(current.MetadataTag, next.MetadataTag))
                 throw new InvalidOperationException("MetadataTag cannot change within a transaction.");
+            if (current.BaseCopyVerified && !next.BaseCopyVerified)
+                throw new InvalidOperationException("BaseCopyVerified cannot revert within a transaction.");
         }
 
         private static bool IsEquivalentTerminalSnapshot(SlotTransactionJournal current, SlotTransactionJournal next)
         {
-            return SameOptionalDigest(current.CandidateSha256, next.CandidateSha256) &&
+            return current.BaseCopyVerified == next.BaseCopyVerified &&
+                   SameOptionalDigest(current.CandidateSha256, next.CandidateSha256) &&
                    SameOptionalDigest(current.RollbackSha256, next.RollbackSha256) &&
                    SameOptionalDigest(current.RollbackIntentSha256, next.RollbackIntentSha256) &&
                    SameOptionalDigest(current.ExpectedRotatedRollbackSha256, next.ExpectedRotatedRollbackSha256) &&

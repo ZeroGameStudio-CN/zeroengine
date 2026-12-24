@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.GameFeel</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/AdaptiveFeedbackBudget.cs" />
+    <Compile Include="../../Runtime/CameraShakeMixer.cs" />
+    <Compile Include="../../Runtime/CameraShakeTypes.cs" />
+    <Compile Include="../../Runtime/FeedbackAudioBatch.cs" />
+    <Compile Include="../../Runtime/FeedbackAudioFocus.cs" />
+    <Compile Include="../../Runtime/FeedbackAudioLayers.cs" />
+    <Compile Include="../../Runtime/FeedbackAudioMixer.cs" />
+    <Compile Include="../../Runtime/FeedbackAudioPan.cs" />
+    <Compile Include="../../Runtime/FeedbackAudioSamples.cs" />
+    <Compile Include="../../Runtime/FeedbackChannels.cs" />
+    <Compile Include="../../Runtime/FeedbackContactGroups.cs" />
+    <Compile Include="../../Runtime/FeedbackCoordinator.cs" />
+    <Compile Include="../../Runtime/FeedbackDeadlineCoordinator.cs" />
+    <Compile Include="../../Runtime/FeedbackEvaluation.cs" />
+    <Compile Include="../../Runtime/FeedbackFlashFatigue.cs" />
+    <Compile Include="../../Runtime/FeedbackGroupGate.cs" />
+    <Compile Include="../../Runtime/FeedbackKey.cs" />
+    <Compile Include="../../Runtime/FeedbackNumberDensity.cs" />
+    <Compile Include="../../Runtime/FeedbackNumberPolicy.cs" />
+    <Compile Include="../../Runtime/FeedbackOnsetGate.cs" />
+    <Compile Include="../../Runtime/FeedbackPeakCoordinator.cs" />
+    <Compile Include="../../Runtime/FeedbackPresentation.cs" />
+    <Compile Include="../../Runtime/FeedbackRepeatWindow.cs" />
+    <Compile Include="../../Runtime/FeedbackReservationCoordinator.cs" />
+    <Compile Include="../../Runtime/FeedbackScopeIds.cs" />
+    <Compile Include="../../Runtime/FeedbackSecondaryChannel.cs" />
+    <Compile Include="../../Runtime/FeedbackSignalCoordinator.cs" />
+    <Compile Include="../../Runtime/FloatingText/FloatingTextContracts.cs" />
+    <Compile Include="../../Runtime/FloatingText/FloatingTextLayout.cs" />
+    <Compile Include="../../Runtime/FloatingText/FloatingTextPipeline.cs" />
+    <Compile Include="../../Runtime/ImpactEnvelopes.cs" />
+    <Compile Include="../../Runtime/VisualEffectBudget.cs" />
+    <Compile Include="../../Runtime/VisualEffectCoalescer.cs" />
+  </ItemGroup>
+</Project>

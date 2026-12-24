@@ -291,3 +291,19 @@ Focused verification: `ZeroEngine.Render.Tests.Editor.SharedParticleBurstPoolTes
 Focused verification: `ZeroEngine.Render.Tests.Editor.EntryPresentationTests`.
 
 
+
+## Portable budgeted shader/SVC/PSO warmup in 0.16.0
+
+- `ZeroEngine.Render.Warmup.ShaderWarmupScheduler<TJob>`, `WarmupBudget`, `WarmupProgress`: zero-Unity pure C# budgeted scheduler handling variant key deduplication, first-frame/boot-preload gating (`CanDispatch`), fair SVC/material interleaving (`ShouldStepCollection`), in-flight async head retention, explicit SVC failure terminal state (`WarmupCollectionStatus.Failed`), and isolated boot vs runtime batch drain state.
+- `ZeroEngine.Render.Warmup.RuntimeShaderPrewarmer` and `GraphicsStateWarmupBackend`: Unity main-thread executor and Unity 6000.x `GraphicsStateCollection` parallel PSO backend with declaration-order async shader drain, automatic full-pass offscreen 4x4 LDR/HDR fallback on PSO failure, consumer hook injection (no Addressables/URP dependency), and safe `JobHandle.Complete()` before resource disposal on reset.
+
+Focused verification: `ZeroEngine.Render.Tests.Editor.ShaderWarmupSchedulerTests`, `ZeroEngine.Render.Tests.Editor.RuntimeShaderPrewarmerTests`.
+
+## Blood impact tuning, stain retention and 3D depth spread in 0.16.1
+
+- `BloodStainMask.ConfigureRetention(holdSeconds, fadeSeconds)` and `BloodSurface` forwarding (`HasPending`) let consumers set distinct hold and fade timings per actor role without coupling to gameplay code.
+- `BloodImpactTuning` and the 11-parameter `BloodImpactView.Play(..., in BloodImpactTuning tuning)` overload add compact low-intensity hit droplets, depth-spread and arc-jitter tuning, and zero-spray skip while preserving the legacy 10-parameter `Play(...)` signature.
+- `BloodVisualContext` adds configurable `WallProbeMaxDistance`, `WallDepthFadeEnd`, `WallProbeFallbackOffsets`, `DeathWallSplatterCount`, and `FloorDepthSpread` consumed by `BloodWorldSplatterPool` for deeper 3D wall detection, twin death wall splatters, and Z-spread floor satellite puddles.
+- `BloodBurstView` and `BloodImpactView` guard `Finish()` and lease replacement against re-entrant `Play`/`Dispose` callbacks so shared body-visual leases are never released twice.
+
+Focused verification: `ZeroEngine.Render.Tests.Blood.BloodStainMaskTests`, `ZeroEngine.Render.Tests.Blood.BloodPresentationSuiteTests`.

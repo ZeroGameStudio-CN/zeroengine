@@ -11,6 +11,20 @@ namespace ZeroEngine.Combat.MultiPart
         Auxiliary = 3
     }
 
+    /// <summary>
+    /// Controls which logical actor owns attack stats, buffs, and thorns/reflect damage
+    /// when a multi-part slot delivers melee or beam/projectile attacks.
+    /// </summary>
+    public enum PartAttackSourcePolicy : byte
+    {
+        /// <summary>Inherit role default (Weapon/Core/Auxiliary -> Owner; Destructible -> host fallback).</summary>
+        Unspecified = 0,
+        /// <summary>Logical owner (Boss/Root entity) owns stats and receives reflect/kill attribution.</summary>
+        Owner = 1,
+        /// <summary>The part itself owns independent combat stats and receives reflect attribution (e.g. autonomous turret).</summary>
+        Part = 2
+    }
+
     public enum PartSelectionMode
     {
         AliveRandom = 0,
@@ -103,6 +117,7 @@ namespace ZeroEngine.Combat.MultiPart
         public string HomeAnchorId { get; }
         public int DirectionSign { get; }
         public IReadOnlyList<PartAnchorBinding> RoleAnchors { get; }
+        public PartAttackSourcePolicy AttackSourcePolicy { get; }
 
         public PartSlotSpec(
             string slotId,
@@ -112,6 +127,19 @@ namespace ZeroEngine.Combat.MultiPart
             string homeAnchorId = "",
             int directionSign = 1,
             IReadOnlyList<PartAnchorBinding> roleAnchors = null)
+            : this(slotId, groupId, role, initialAnchorId, homeAnchorId, directionSign, roleAnchors, PartAttackSourcePolicy.Unspecified)
+        {
+        }
+
+        public PartSlotSpec(
+            string slotId,
+            string groupId,
+            PartRole role,
+            string initialAnchorId,
+            string homeAnchorId,
+            int directionSign,
+            IReadOnlyList<PartAnchorBinding> roleAnchors,
+            PartAttackSourcePolicy attackSourcePolicy)
         {
             SlotId = slotId ?? string.Empty;
             GroupId = groupId ?? string.Empty;
@@ -120,6 +148,26 @@ namespace ZeroEngine.Combat.MultiPart
             HomeAnchorId = homeAnchorId ?? string.Empty;
             DirectionSign = directionSign == 0 ? 1 : (directionSign > 0 ? 1 : -1);
             RoleAnchors = roleAnchors ?? Array.Empty<PartAnchorBinding>();
+            AttackSourcePolicy = attackSourcePolicy;
+        }
+
+        /// <summary>
+        /// Resolves the effective attack source policy for this slot.
+        /// Weapon/Core/Auxiliary default to <see cref="PartAttackSourcePolicy.Owner"/>;
+        /// Destructible parts with <see cref="PartAttackSourcePolicy.Unspecified"/> use <paramref name="destructibleUnspecifiedFallback"/>.
+        /// </summary>
+        public PartAttackSourcePolicy ResolveEffectiveAttackSourcePolicy(
+            PartAttackSourcePolicy destructibleUnspecifiedFallback = PartAttackSourcePolicy.Owner)
+        {
+            if (AttackSourcePolicy != PartAttackSourcePolicy.Unspecified)
+                return AttackSourcePolicy;
+
+            if (Role == PartRole.Destructible)
+                return destructibleUnspecifiedFallback == PartAttackSourcePolicy.Unspecified
+                    ? PartAttackSourcePolicy.Owner
+                    : destructibleUnspecifiedFallback;
+
+            return PartAttackSourcePolicy.Owner;
         }
 
         public string ResolveRoleAnchor(string roleKey)

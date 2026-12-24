@@ -26,6 +26,12 @@ namespace ZeroEngine.Render
         public bool WorldEnabled {get;set;}
         public bool DebrisEnabled {get;set;} = true;
         public bool RetainResidue {get;set;} = true;
+        public float WallProbeMaxDistance {get;set;} = 6.5f;
+        public float WallDepthFadeEnd {get;set;} = 5.6f;
+        public bool WallProbeFallbackOffsets {get;set;}
+        public int DeathWallSplatterCount {get;set;} = 1;
+        /// <summary>Death floor puddles also scatter satellites in front of / behind the actor (world Z). 0 keeps the legacy single puddle.</summary>
+        public float FloorDepthSpread {get;set;}
         public BloodArtDirection ArtDirection {get;private set;} = BloodArtDirection.Baseline;
         public bool UseInkPalette
         {

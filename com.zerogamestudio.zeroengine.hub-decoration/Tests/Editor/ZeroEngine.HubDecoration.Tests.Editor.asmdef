@@ -29,7 +29,10 @@
   ],
   "autoReferenced": false,
   "defineConstraints": [
-    "UNITY_INCLUDE_TESTS"
+    "UNITY_INCLUDE_TESTS",
+    "ZE_HUBDECOR_HAS_FESTIVAL",
+    "ZE_HUBDECOR_HAS_RENDER_URP",
+    "ZE_HUBDECOR_HAS_MULTIPLAYER"
   ],
   "versionDefines": [
     {
@@ -39,12 +42,12 @@
     },
     {
       "name": "com.zerogamestudio.zeroengine.festival",
-      "expression": "0.3.0",
+      "expression": "0.4.0",
       "define": "ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL"
     },
     {
       "name": "com.zerogamestudio.zeroengine.render.urp",
-      "expression": "0.13.0",
+      "expression": "0.13.3",
       "define": "ZE_HUBDECOR_HAS_RENDER_URP"
     },
     {

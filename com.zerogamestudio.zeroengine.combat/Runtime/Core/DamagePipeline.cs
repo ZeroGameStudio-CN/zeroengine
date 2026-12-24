@@ -29,6 +29,9 @@ namespace ZeroEngine.Combat.Core
         public bool IsDestructibleTarget;
         public bool CanReceiveDamage;
         public float DestructibleFlatDamage;
+        public AttackAttribution Attribution;
+        public AttackGeometry Geometry;
+        public AttackIdentity Identity;
 
         public static DamageApplicationRequest CreateDefault(float amount, CombatActorId sourceActor = default) => new()
         {
@@ -315,6 +318,7 @@ namespace ZeroEngine.Combat.Core
 
             CombatDamageFlags flags = request.Flags;
             if (isDestructible) flags |= CombatDamageFlags.Destructible;
+            if (request.Attribution.NoReflect) flags |= CombatDamageFlags.NoReflect;
 
             float requestedDamage = request.Amount;
             float resolvedDamage = requestedDamage;
@@ -444,10 +448,41 @@ namespace ZeroEngine.Combat.Core
                 flags |= CombatDamageFlags.Lethal;
             }
 
+            // Prefer explicit 3.1 AttackAttribution when supplied; when only legacy SourceActor is provided,
+            // preserve unknown generation (0) and merge any caller-supplied attribution flags/fields cleanly.
+            CombatActorId resolvedSourceActor = request.Attribution.SourceActor.IsValid
+                ? request.Attribution.SourceActor.ActorId
+                : request.SourceActor;
+            AttackAttribution resolvedAttribution = request.Attribution;
+            if (!resolvedAttribution.SourceActor.IsValid && resolvedSourceActor.IsValid)
+            {
+                var legacySource = CombatActorLifetime.FromLegacyUnknownGeneration(resolvedSourceActor);
+                resolvedAttribution.SourceActor = legacySource;
+                if (!resolvedAttribution.CreditActor.IsValid)
+                    resolvedAttribution.CreditActor = legacySource;
+                if (!resolvedAttribution.OriginalActor.IsValid)
+                    resolvedAttribution.OriginalActor = legacySource;
+            }
+
+            // Keep Flags.NoReflect and Attribution.NoReflect strictly synchronized in both directions.
+            bool noReflect = resolvedAttribution.NoReflect || (flags & CombatDamageFlags.NoReflect) != 0;
+            if (noReflect)
+            {
+                flags |= CombatDamageFlags.NoReflect;
+                resolvedAttribution.NoReflect = true;
+            }
+
+            CombatVector3 resolvedHitPoint = request.Geometry.HasHitPoint
+                ? request.Geometry.HitPoint
+                : request.HitPoint;
+            CombatVector3 resolvedHitNormal = request.Geometry.HasHitNormal
+                ? request.Geometry.HitNormal
+                : request.HitNormal;
+
             var receipt = new CombatHitReceipt(
                 sequenceGenerator.Next(),
                 capturedEpoch,
-                request.SourceActor,
+                resolvedSourceActor,
                 capturedTarget,
                 requestedDamage,
                 resolvedDamage,
@@ -456,11 +491,14 @@ namespace ZeroEngine.Combat.Core
                 directShieldBeforeF,
                 directShieldAfterF,
                 flags,
-                request.HitPoint,
-                request.HitNormal,
+                resolvedHitPoint,
+                resolvedHitNormal,
                 request.FeedbackId,
                 exactDirectHealthDelta: exactHealthDeltaF,
-                exactDirectShieldDelta: exactShieldDeltaF);
+                exactDirectShieldDelta: exactShieldDeltaF,
+                attribution: resolvedAttribution,
+                geometry: request.Geometry,
+                identity: request.Identity);
 
             return new DamagePipelineResult(true, blockedByDodge: false, blockedByImmunity: immuneBlocked, receipt);
         }

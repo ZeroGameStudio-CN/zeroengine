@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.Console.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZeroEngine.Console.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Editor/ConsoleArithmeticTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleCollectionTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleInteractionTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleMacroCompletionTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleMacroTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleMethodTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleOverloadTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsolePresentationTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

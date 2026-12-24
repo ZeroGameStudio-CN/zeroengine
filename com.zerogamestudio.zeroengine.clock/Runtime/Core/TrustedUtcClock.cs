@@ -1,6 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+
+[assembly: InternalsVisibleTo("ZeroEngine.Clock.Unity")]
+[assembly: InternalsVisibleTo("ZeroEngine.Clock.Tests.Editor")]
 
 namespace ZeroEngine.Clock
 {
@@ -91,10 +95,11 @@ namespace ZeroEngine.Clock
             return reading.IsVerified;
         }
 
-        public UtcReading GetReading()
+        public UtcReading GetReading() => GetReadingAt(elapsed(), allowPlatformPoll: true);
+
+        internal UtcReading GetReadingAt(TimeSpan now, bool allowPlatformPoll = true)
         {
-            TimeSpan now = elapsed();
-            if (platform != null && now >= nextPoll)
+            if (allowPlatformPoll && platform != null && now >= nextPoll)
                 Poll(now);
 
             if (!HasAnchor) return Offline(now);
@@ -108,10 +113,14 @@ namespace ZeroEngine.Clock
             return new UtcReading(current, source, fresh ? UtcTrust.Verified : UtcTrust.Unverified, note);
         }
 
+        internal bool HasRecentPlatformSampleAt(TimeSpan now) => RecentPlatform(now);
+
         /// <summary>Use on foreground or network change. A failed attempt keeps holdover.</summary>
-        public bool RefreshPlatform()
+        public bool RefreshPlatform() => RefreshPlatformAt(elapsed());
+
+        internal bool RefreshPlatformAt(TimeSpan now)
         {
-            if (platform == null || !Poll(elapsed())) return false;
+            if (platform == null || !Poll(now)) return false;
             Calibrated?.Invoke();
             return true;
         }
@@ -128,14 +137,26 @@ namespace ZeroEngine.Clock
         }
 
         /// <summary>Apply a validated response. A recent platform sample wins an HTTP race.</summary>
-        public bool ApplyNetworkUtcCalibration(DateTime utc)
+        public bool ApplyNetworkUtcCalibration(DateTime utc) => ApplyNetworkUtcCalibrationAt(utc, elapsed());
+
+        internal bool ApplyNetworkUtcCalibrationAt(DateTime utc, TimeSpan now)
         {
             if (!Valid(utc)) return false;
-            TimeSpan now = elapsed();
             if (RecentPlatform(now)) return false;
             Accept(Utc(utc), UtcSource.Https, now);
             Calibrated?.Invoke();
             return true;
+        }
+
+        /// <summary>
+        /// Clears any active verified holdover anchor (for example after a monotonic timer fault)
+        /// while retaining persisted high-water anti-rollback state.
+        /// </summary>
+        public void InvalidateVerifiedAnchor()
+        {
+            source = UtcSource.Unknown;
+            sampleUtc = default;
+            sampledAt = default;
         }
 
         private void Accept(DateTime utc, UtcSource origin, TimeSpan now)
@@ -215,6 +236,7 @@ namespace ZeroEngine.Clock
         private bool Fresh(TimeSpan age) => age >= TimeSpan.Zero && age <= options.MaxVerifiedAge;
         private bool RecentPlatform(TimeSpan now) => source == UtcSource.Platform &&
             now - sampledAt < options.PlatformPollInterval && Fresh(now - sampledAt);
+        internal static bool IsValidUtc(DateTime value) => Valid(value);
         private static bool Valid(DateTime value) => value.Year >= 2020 && value.Year <= 2099;
         private static DateTime Utc(DateTime value) => value.Kind == DateTimeKind.Local ?
             value.ToUniversalTime() : DateTime.SpecifyKind(value, DateTimeKind.Utc);

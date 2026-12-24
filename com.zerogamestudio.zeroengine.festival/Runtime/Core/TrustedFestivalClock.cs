@@ -62,6 +62,8 @@ namespace ZeroEngine.Festival
     public readonly struct FestivalClockReading
     {
         public DateTime ResolvedDate { get; }
+        public DateTimeOffset ResolvedNow { get; }
+        public bool HasResolvedNow { get; }
         public DateTime UtcNow { get; }
         public FestivalClockSource Source { get; }
         public FestivalClockTrust Trust { get; }
@@ -78,6 +80,24 @@ namespace ZeroEngine.Festival
             string diagnosticNote = null)
         {
             ResolvedDate = resolvedDate.Date;
+            ResolvedNow = default;
+            HasResolvedNow = false;
+            UtcNow = DateTime.SpecifyKind(utcNow, DateTimeKind.Utc);
+            Source = source;
+            Trust = trust;
+            DiagnosticNote = diagnosticNote ?? string.Empty;
+        }
+
+        public FestivalClockReading(
+            DateTimeOffset resolvedNow,
+            DateTime utcNow,
+            FestivalClockSource source,
+            FestivalClockTrust trust,
+            string diagnosticNote = null)
+        {
+            ResolvedNow = resolvedNow;
+            HasResolvedNow = true;
+            ResolvedDate = resolvedNow.Date;
             UtcNow = DateTime.SpecifyKind(utcNow, DateTimeKind.Utc);
             Source = source;
             Trust = trust;
@@ -195,6 +215,11 @@ namespace ZeroEngine.Festival
     {
         public FestivalTimezonePolicy TimezonePolicy { get; set; } = FestivalTimezonePolicy.LocalTime;
         public int FixedUtcOffsetMinutes { get; set; } = 0;
+        /// <summary>
+        /// Optional explicit TimeZoneInfo used when <see cref="TimezonePolicy"/> is <see cref="FestivalTimezonePolicy.LocalTime"/>.
+        /// Null defaults to <see cref="TimeZoneInfo.Local"/> dynamically.
+        /// </summary>
+        public TimeZoneInfo LocalTimeZone { get; set; }
         public FestivalOfflinePolicy OfflinePolicy { get; set; } = FestivalOfflinePolicy.AllowOfflineWithAntiTamper;
         public TimeSpan RollbackTolerance { get; set; } = TimeSpan.FromMinutes(10);
         public TimeSpan InSessionDriftTolerance { get; set; } = TimeSpan.FromMinutes(10);
@@ -207,6 +232,7 @@ namespace ZeroEngine.Festival
             {
                 TimezonePolicy = TimezonePolicy,
                 FixedUtcOffsetMinutes = FixedUtcOffsetMinutes,
+                LocalTimeZone = LocalTimeZone,
                 OfflinePolicy = OfflinePolicy,
                 RollbackTolerance = RollbackTolerance,
                 InSessionDriftTolerance = InSessionDriftTolerance,
@@ -220,9 +246,12 @@ namespace ZeroEngine.Festival
     public sealed class TrustedFestivalClock : IFestivalTrustedClock
     {
         private readonly Func<DateTime, DateTime> localTime;
+        private readonly bool hasCustomLocalConverter;
+        private readonly bool customConverterPreservesTime;
         // A shared calendar is a read-only view. Only the owner may calibrate its clock.
         public IUtcClock UtcClock { get; }
         public bool UsesSharedClock { get; }
+        internal bool UsesCustomLocalConverter => hasCustomLocalConverter;
         public TrustedUtcClock OwnedClock => UsesSharedClock ? null : (TrustedUtcClock)UtcClock;
         public FestivalClockOptions Options { get; }
         public bool HasVerifiedAnchor => OwnedClock?.HasFreshAnchor ?? UtcClock.TryGetVerifiedUtc(out _);
@@ -242,7 +271,9 @@ namespace ZeroEngine.Festival
             Func<DateTime, DateTime> localTimeConverter = null)
         {
             Options = options?.Clone() ?? new FestivalClockOptions();
-            localTime = localTimeConverter ?? (utc => utc.ToLocalTime());
+            hasCustomLocalConverter = localTimeConverter != null;
+            customConverterPreservesTime = hasCustomLocalConverter && ProbeConverterPreservesTime(localTimeConverter);
+            localTime = localTimeConverter ?? (utc => ConvertUtcToLocalDateTime(utc, Options.LocalTimeZone));
             DateTime? ReadPlatform() => platformTime.TryGetServerUtcNow(out var now) ? now : (DateTime?)null;
             UtcClock = new TrustedUtcClock(platformTime == null ? null : (Func<DateTime?>)ReadPlatform,
                 anchorStore == null ? null : new AnchorStore(anchorStore),
@@ -260,7 +291,8 @@ namespace ZeroEngine.Festival
             UtcClock = shared ?? throw new ArgumentNullException(nameof(shared));
             UsesSharedClock = true;
             Options = options?.Clone() ?? new FestivalClockOptions();
-            localTime = utc => utc.ToLocalTime();
+            hasCustomLocalConverter = false;
+            localTime = utc => ConvertUtcToLocalDateTime(utc, Options.LocalTimeZone);
         }
 
         public static TrustedFestivalClock FromShared(IUtcClock shared, FestivalClockOptions options = null)
@@ -271,9 +303,7 @@ namespace ZeroEngine.Festival
         public FestivalClockReading GetReading()
         {
             var reading = UtcClock.GetReading();
-            var date = Options.TimezonePolicy == FestivalTimezonePolicy.FixedUtcOffset
-                ? reading.UtcNow.AddMinutes(Options.FixedUtcOffsetMinutes)
-                : localTime(reading.UtcNow);
+            DateTime utc = DateTime.SpecifyKind(reading.UtcNow, DateTimeKind.Utc);
             var source = reading.Source switch
             {
                 UtcSource.Platform => FestivalClockSource.PlatformServer,
@@ -287,8 +317,181 @@ namespace ZeroEngine.Festival
                 UtcTrust.Suspicious => FestivalClockTrust.Tampered,
                 _ => FestivalClockTrust.UnverifiedOffline
             };
-            return new FestivalClockReading(date, reading.UtcNow, source, trust, reading.Reason);
+
+            if (Options.TimezonePolicy == FestivalTimezonePolicy.FixedUtcOffset)
+            {
+                var fixedOffset = TimeSpan.FromMinutes(ClampUtcOffsetMinutes(Options.FixedUtcOffsetMinutes));
+                var resolvedNow = new DateTimeOffset(utc, TimeSpan.Zero).ToOffset(fixedOffset);
+                return new FestivalClockReading(resolvedNow, utc, source, trust, reading.Reason);
+            }
+
+            if (hasCustomLocalConverter)
+            {
+                DateTime converted = localTime(utc);
+                if (customConverterPreservesTime)
+                {
+                    DateTime unspec = DateTime.SpecifyKind(converted, DateTimeKind.Unspecified);
+                    TimeSpan inferredOffset = unspec - DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+                    if (inferredOffset.Ticks % TimeSpan.TicksPerMinute == 0
+                        && inferredOffset >= TimeSpan.FromHours(-14)
+                        && inferredOffset <= TimeSpan.FromHours(14))
+                    {
+                        var resolvedNow = new DateTimeOffset(unspec, inferredOffset);
+                        return new FestivalClockReading(resolvedNow, utc, source, trust, reading.Reason);
+                    }
+                }
+                return new FestivalClockReading(converted, utc, source, trust, reading.Reason);
+            }
+
+            TimeZoneInfo tz = Options.LocalTimeZone ?? TimeZoneInfo.Local;
+            DateTimeOffset localNow = TimeZoneInfo.ConvertTime(new DateTimeOffset(utc, TimeSpan.Zero), tz);
+            return new FestivalClockReading(localNow, utc, source, trust, reading.Reason);
         }
+
+        internal DateTimeOffset ResolveDayStart(DateTime calendarDate)
+        {
+            if (Options.TimezonePolicy == FestivalTimezonePolicy.FixedUtcOffset)
+                return ResolveDayStartFixedOffset(calendarDate, TimeSpan.FromMinutes(ClampUtcOffsetMinutes(Options.FixedUtcOffsetMinutes)));
+
+            if (hasCustomLocalConverter)
+            {
+                // Preserve best-effort offset from current reading when a custom converter is injected without a TimeZoneInfo.
+                var reading = GetReading();
+                TimeSpan offset = reading.HasResolvedNow ? reading.ResolvedNow.Offset : TimeSpan.Zero;
+                return ResolveDayStartFixedOffset(calendarDate, offset);
+            }
+
+            return ResolveDayStartInTimeZone(calendarDate, Options.LocalTimeZone ?? TimeZoneInfo.Local);
+        }
+
+        internal static DateTimeOffset ResolveDayStartFixedOffset(DateTime calendarDate, TimeSpan offset)
+        {
+            DateTime d = calendarDate.Date;
+            return new DateTimeOffset(d.Year, d.Month, d.Day, 0, 0, 0, offset);
+        }
+
+        /// <summary>
+        /// Resolves the first valid instant of <paramref name="calendarDate"/> in <paramref name="timeZone"/>:
+        /// handles normal midnights, ambiguous midnights (earlier instant), nonexistent midnights
+        /// (first valid wall time of that day), and whole-day skips (advances to next valid day).
+        /// </summary>
+        internal static DateTimeOffset ResolveDayStartInTimeZone(DateTime calendarDate, TimeZoneInfo timeZone)
+        {
+            TimeZoneInfo tz = timeZone ?? TimeZoneInfo.Local;
+            DateTime day = calendarDate.Date;
+
+            for (int dayStep = 0; dayStep < 7; dayStep++)
+            {
+                DateTime midnight = new DateTime(day.Year, day.Month, day.Day, 0, 0, 0, DateTimeKind.Unspecified);
+                if (TryResolveValidWallInstant(midnight, tz, out var midnightInstant))
+                    return midnightInstant;
+
+                // Midnight does not exist on this day (spring-forward or base-offset jump across 00:00).
+                // Scan minute-by-minute across the day for the first reachable wall time, then refine to the exact second.
+                for (int minute = 1; minute < 1440; minute++)
+                {
+                    DateTime probe = midnight.AddMinutes(minute);
+                    if (TryResolveValidWallInstant(probe, tz, out _))
+                    {
+                        DateTime refined = RefineFirstValidSecond(midnight.AddMinutes(minute - 1), probe, tz);
+                        if (TryResolveValidWallInstant(refined, tz, out var refinedInstant))
+                            return refinedInstant;
+                    }
+                }
+
+                // Entire calendar date was skipped; advance to the next valid date.
+                if (day >= DateTime.MaxValue.Date)
+                    break;
+                day = day.AddDays(1);
+            }
+
+            DateTime fallback = new DateTime(day.Year, day.Month, day.Day, 0, 0, 0, DateTimeKind.Unspecified);
+            return new DateTimeOffset(fallback, tz.GetUtcOffset(fallback));
+        }
+
+        private static DateTime RefineFirstValidSecond(DateTime invalidLow, DateTime validHigh, TimeZoneInfo tz)
+        {
+            long lo = invalidLow.Ticks;
+            long hi = validHigh.Ticks;
+            const long oneSecond = TimeSpan.TicksPerSecond;
+
+            while (hi - lo > oneSecond)
+            {
+                long mid = lo + ((hi - lo) / 2);
+                mid -= mid % oneSecond;
+                if (mid <= lo) mid = lo + oneSecond;
+                var candidate = new DateTime(mid, DateTimeKind.Unspecified);
+                if (!TryResolveValidWallInstant(candidate, tz, out _))
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+
+            return new DateTime(hi, DateTimeKind.Unspecified);
+        }
+
+        private static bool TryResolveValidWallInstant(DateTime wallTime, TimeZoneInfo tz, out DateTimeOffset instant)
+        {
+            instant = default;
+            if (tz.IsInvalidTime(wallTime))
+                return false;
+
+            if (tz.IsAmbiguousTime(wallTime))
+            {
+                TimeSpan[] offsets = tz.GetAmbiguousTimeOffsets(wallTime);
+                if (offsets != null && offsets.Length > 0)
+                {
+                    // Larger UTC offset represents the earlier UTC instant for the same wall-clock time.
+                    Array.Sort(offsets, (a, b) => b.CompareTo(a));
+                    for (int i = 0; i < offsets.Length; i++)
+                    {
+                        var candidate = new DateTimeOffset(wallTime, offsets[i]);
+                        if (RoundTripsToWallTime(candidate, wallTime, tz))
+                        {
+                            instant = candidate;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+
+            TimeSpan offset = tz.GetUtcOffset(wallTime);
+            var normalCandidate = new DateTimeOffset(wallTime, offset);
+            if (!RoundTripsToWallTime(normalCandidate, wallTime, tz))
+                return false;
+
+            instant = normalCandidate;
+            return true;
+        }
+
+        private static bool RoundTripsToWallTime(DateTimeOffset candidate, DateTime expectedWallTime, TimeZoneInfo tz)
+        {
+            DateTimeOffset roundTrip = TimeZoneInfo.ConvertTime(candidate.ToUniversalTime(), tz);
+            return roundTrip.DateTime == expectedWallTime && roundTrip.Offset == candidate.Offset;
+        }
+
+        private static bool ProbeConverterPreservesTime(Func<DateTime, DateTime> converter)
+        {
+            try
+            {
+                var probeA = new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc);
+                var probeB = new DateTime(2026, 6, 15, 12, 0, 1, DateTimeKind.Utc);
+                DateTime a = DateTime.SpecifyKind(converter(probeA), DateTimeKind.Unspecified);
+                DateTime b = DateTime.SpecifyKind(converter(probeB), DateTimeKind.Unspecified);
+                return b - a == TimeSpan.FromSeconds(1);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static int ClampUtcOffsetMinutes(int minutes) =>
+            minutes < -840 ? -840 : (minutes > 840 ? 840 : minutes);
+
+        private static DateTime ConvertUtcToLocalDateTime(DateTime utc, TimeZoneInfo tz) =>
+            TimeZoneInfo.ConvertTime(new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc), TimeSpan.Zero), tz ?? TimeZoneInfo.Local).DateTime;
 
         public bool ApplyNetworkUtcCalibration(DateTime serverUtc) => OwnedClock?.ApplyNetworkUtcCalibration(serverUtc) == true;
         public static bool TryParseHttpDateHeader(string headerValue, out DateTime utcNow)

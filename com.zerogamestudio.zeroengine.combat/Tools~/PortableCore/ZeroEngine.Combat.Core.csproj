@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Combat.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Core/AttackContext.cs" />
+    <Compile Include="../../Runtime/Core/CombatOwnershipLedgers.cs" />
+    <Compile Include="../../Runtime/Core/CombatPrimitives.cs" />
+    <Compile Include="../../Runtime/Core/CombatReceiptsAndSnapshots.cs" />
+    <Compile Include="../../Runtime/Core/DamagePipeline.cs" />
+    <Compile Include="../../Runtime/Core/HitboxActivationState.cs" />
+    <Compile Include="../../Runtime/Core/KnockBackStateMachine.cs" />
+    <Compile Include="../../Runtime/Core/ParryWindowState.cs" />
+    <Compile Include="../../Runtime/Core/PoiseStateMachine.cs" />
+  </ItemGroup>
+</Project>

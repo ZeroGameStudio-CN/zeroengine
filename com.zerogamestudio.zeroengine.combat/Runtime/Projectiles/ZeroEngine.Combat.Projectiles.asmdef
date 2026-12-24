@@ -1,0 +1,16 @@
+{
+  "name": "ZeroEngine.Combat.Projectiles",
+  "rootNamespace": "ZeroEngine.Combat.Projectiles",
+  "references": [
+    "ZeroEngine.Combat.Core"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": true
+}

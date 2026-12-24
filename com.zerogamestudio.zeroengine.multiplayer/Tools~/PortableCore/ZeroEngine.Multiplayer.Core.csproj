@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Core/IProtocolReconnectTickets.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerContracts.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerModels.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerSessionCoordinator.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerSessionCoordinator.Events.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerSessionCoordinator.Recovery.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerSessionCoordinator.Synchronization.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerSessionRules.cs" />
+    <Compile Include="../../Runtime/Core/MultiplayerSessionSettings.cs" />
+    <Compile Include="../../Runtime/Core/OperationResult.cs" />
+    <Compile Include="../../Runtime/Core/RoomPasswordAccess.cs" />
+    <Compile Include="../../Runtime/Core/SessionOperationQueue.cs" />
+  </ItemGroup>
+</Project>

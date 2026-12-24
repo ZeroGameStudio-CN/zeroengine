@@ -6,6 +6,7 @@ using UnityEngine.UI;
 using ZeroEngine.Multiplayer.Presentation;
 using ZeroEngine.Multiplayer.UI;
 using ZeroEngine.UI.Combat;
+using ZeroEngine.UI.Offscreen;
 
 namespace ZeroEngine.Multiplayer.Tests.UI
 {
@@ -77,6 +78,52 @@ namespace ZeroEngine.Multiplayer.Tests.UI
                 Object.DestroyImmediate(root);
             }
         }
+
+        [Test]
+        public void OffscreenTeammateBridge_SkipsOnScreenAndSubmitsLivingAndDownedOffscreenMarkers()
+        {
+            var camGo = new GameObject("MpOffscreenCam");
+            var overlay = OffscreenMarkerOverlay.CreateStandalone();
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.orthographic = true;
+                cam.orthographicSize = 5f;
+                cam.aspect = 16f / 9f;
+                cam.transform.position = new Vector3(0f, 0f, -10f);
+
+                var teammates = new[]
+                {
+                    new MultiplayerOffscreenTeammateMarker(seatIndex: 1, worldPosition: new Vector3(1f, 0f, 0f), isDowned: false),
+                    new MultiplayerOffscreenTeammateMarker(seatIndex: 2, worldPosition: new Vector3(25f, 0f, 0f), isDowned: false),
+                    new MultiplayerOffscreenTeammateMarker(seatIndex: 3, worldPosition: new Vector3(-28f, 1f, 0f), isDowned: true, isBeingRescued: false),
+                };
+
+                overlay.BeginFrame();
+                int submitted = MultiplayerOffscreenTeammateBridge.Submit(overlay, cam, Vector3.zero, teammates);
+                overlay.EndFrameAndRender(cam);
+
+                Assert.That(submitted, Is.EqualTo(2), "On-screen teammate must be skipped while off-screen living & downed teammates submit.");
+                Assert.That(overlay.CurrentVisibleGuidanceCount, Is.EqualTo(2));
+                Assert.That(overlay.CurrentVisibleAlertCount, Is.EqualTo(0), "Downed teammates keep icons upright without firing enemy combat threat bezel arcs.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(overlay.gameObject);
+                Object.DestroyImmediate(camGo);
+            }
+        }
+
+#if ZE_MULTIPLAYER_HAS_UI_OFFSCREEN_TEAMMATE
+        [Test]
+        public void OffscreenTeammateBridge_BindSharedOverlay_DisposesCleanly()
+        {
+            using var lease = MultiplayerOffscreenTeammateBridge.BindSharedOverlay(
+                () => Vector3.zero,
+                list => list.Add(new MultiplayerOffscreenTeammateMarker(1, new Vector3(30f, 0f, 0f), isDowned: true)));
+            Assert.That(lease, Is.Not.Null);
+        }
+#endif
 
         private sealed class MinimalSettings : IMultiplayerSessionSettings
         {

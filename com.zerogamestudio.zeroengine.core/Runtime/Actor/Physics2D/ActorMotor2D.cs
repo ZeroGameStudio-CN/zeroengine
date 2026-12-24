@@ -16,11 +16,16 @@ namespace ZeroEngine.Actor.Physics2D
 
         private readonly ActorMotionState motionState = new(PhysicsSpaceMode.Planar2D);
         private readonly ActorVisualSmoother visualSmoother = new();
+        private readonly ActorPlatformCarryTracker2D platformCarryTracker = new();
         private float localTimeScale = 1f;
 
         public ActorMotionState State => motionState;
         public ActorVisualSmoother VisualSmoother => visualSmoother;
+        public ActorPlatformCarryTracker2D PlatformCarryTracker => platformCarryTracker;
         public Rigidbody2D Body => body;
+        public bool HasPlatformCarry => platformCarryTracker.HasLiveCarry(motionState);
+        public bool HasPlatformCarryForCurrentStep =>
+            !isStatic && platformCarryTracker.HasCarryForCurrentStep(motionState, body, localTimeScale);
         public PhysicsSpaceMode SpaceMode => PhysicsSpaceMode.Planar2D;
         public ActorVector3 Position => ToActorVector(body ? (Vector3)body.position : transform.position);
         public ActorVector3 Velocity => motionState.CurrentVelocity;
@@ -41,14 +46,78 @@ namespace ZeroEngine.Actor.Physics2D
                 body.gravityScale = motionState.ComputeScaledGravity(initialGravityScale, localTimeScale);
         }
 
+        public void SetPlatformVelocity(ActorVector3 velocity) =>
+            motionState.SetPlatformVelocity(velocity, localTimeScale);
+
+        public void ClearPlatformVelocity()
+        {
+            platformCarryTracker.Reset();
+            motionState.ClearPlatformVelocity();
+        }
+
         public void SyncFromBody()
         {
             if (isStatic || !body) return;
             Vector2 observed = body.linearVelocity;
-            motionState.ObserveBodyVelocity(ToActorVector(observed), localTimeScale, syncWorkspace: true);
-            if (motionState.ShouldWriteHorizontalVelocity(observed.x))
-                body.linearVelocityX = motionState.CurrentVelocity.X;
+            ActorVector3 observedVec = ToActorVector(observed);
+            motionState.ObserveBodyVelocity(observedVec, localTimeScale, syncWorkspace: true);
+            if (motionState.ShouldWriteBodyVelocity(observedVec, localTimeScale, out var corrected))
+                body.linearVelocity = new Vector2(corrected.X, corrected.Y);
             visualSmoother.CommitPhysicsStep(ToActorVector(body.position));
+        }
+
+        public void SyncFromBody(Collider2D supportCollider, Vector2 supportWorldPoint)
+        {
+            if (isStatic || !body) return;
+            Vector2 observed = body.linearVelocity;
+            ActorVector3 observedVec = ToActorVector(observed);
+            motionState.ObserveBodyVelocity(observedVec, localTimeScale, syncWorkspace: true);
+            SyncPlatformCarry(supportCollider, supportWorldPoint);
+            visualSmoother.CommitPhysicsStep(ToActorVector(body.position));
+        }
+
+        /// <summary>
+        /// Zero-glue actor physics-step synchronization using <see cref="ActorPlatformCarryTracker2D"/>
+        /// for load-bearing Box2D contact selection, fast-descent follow grace, and reverse-order step grace.
+        /// </summary>
+        public void SyncFromBody(Collider2D bodyCollider, LayerMask supportMask, bool enablePlatformCarry = true)
+        {
+            if (isStatic || !body) return;
+            platformCarryTracker.BeginPhysicsStep(motionState, body, localTimeScale, enablePlatformCarry);
+            Vector2 observed = body.linearVelocity;
+            ActorVector3 observedVec = ToActorVector(observed);
+            motionState.ObserveBodyVelocity(observedVec, localTimeScale, syncWorkspace: true);
+            platformCarryTracker.SyncCarry(motionState, body, bodyCollider, supportMask, localTimeScale, enablePlatformCarry);
+            if (motionState.ShouldWriteBodyVelocity(observedVec, localTimeScale, out var corrected))
+                body.linearVelocity = new Vector2(corrected.X, corrected.Y);
+            visualSmoother.CommitPhysicsStep(ToActorVector(body.position));
+        }
+
+        /// <summary>
+        /// Samples and applies the supporting platform velocity for the upcoming physics step without
+        /// re-observing actor-relative velocity. Safe to invoke from <see cref="IActorPlatformCarryRider2D"/>.
+        /// </summary>
+        public void SyncPlatformCarry(Collider2D supportCollider, Vector2 supportWorldPoint)
+        {
+            if (isStatic || !body) return;
+            Vector2 observed = body.linearVelocity;
+            ActorVector3 observedVec = ToActorVector(observed);
+            ActorVector3 carry = localTimeScale > 0f && !motionState.IsPlatformCarryDetached
+                ? ActorPlatformUtility2D.SamplePointVelocity(supportCollider, supportWorldPoint, ignoreBody: body)
+                : ActorVector3.Zero;
+            motionState.SetPlatformVelocity(carry, localTimeScale);
+            if (motionState.ShouldWriteBodyVelocity(observedVec, localTimeScale, out var corrected))
+                body.linearVelocity = new Vector2(corrected.X, corrected.Y);
+        }
+
+        /// <summary>
+        /// Zero-glue late-FixedUpdate platform carry synchronization for <see cref="IActorPlatformCarryRider2D"/>.
+        /// </summary>
+        public void SyncPlatformCarry(Collider2D bodyCollider, LayerMask supportMask, bool enablePlatformCarry = true)
+        {
+            if (isStatic || !body) return;
+            platformCarryTracker.SyncAndApplyCarry(motionState, body, bodyCollider, supportMask, localTimeScale,
+                enablePlatformCarry, clearStepStartGrace: true);
         }
 
         public void SetVelocity(ActorVector3 velocity)
@@ -117,6 +186,7 @@ namespace ZeroEngine.Actor.Physics2D
         public void SetLocalTimeScale(float scale)
         {
             localTimeScale = float.IsFinite(scale) && scale > 0f ? scale : 0f;
+            if (localTimeScale <= 0f) platformCarryTracker.Reset();
             var bodyVel = body ? ToActorVector(body.linearVelocity) : ActorVector3.Zero;
             float fallbackGravity = body ? body.gravityScale : initialGravityScale;
             if (motionState.HandleTimeScaleChanged(localTimeScale, bodyVel, fallbackGravity, isStatic, body != null,
@@ -134,6 +204,7 @@ namespace ZeroEngine.Actor.Physics2D
             if (!motionState.TrySuspendActivity(owner, ToActorVector(body.linearVelocity), body.angularVelocity,
                     localTimeScale, isStatic, dynamicSim))
                 return false;
+            platformCarryTracker.Reset();
             body.linearVelocity = Vector2.zero;
             body.gravityScale = 0f;
             body.Sleep();
@@ -163,6 +234,7 @@ namespace ZeroEngine.Actor.Physics2D
             if (!snapshot.IsValid) return;
             var oldPos = Position;
             localTimeScale = snapshot.LocalTimeScale;
+            platformCarryTracker.Reset();
             motionState.ApplySnapshot(in snapshot, out var scaledVel, out float scaledGravity);
 
             if (body)

@@ -235,6 +235,9 @@ namespace ZGS.Analytics.Tests.Editor
                 $"\"nativeCrashCode\":\"AliceCode\",\"nativeCrashModule\":\"C:\\\\Windows\\\\System32\\\\Alice.dll\"," +
                 $"\"nativeCrashModuleOrigin\":\"AliceOrigin\",\"nativeCrashModuleHash\":\"AliceHash\"," +
                 $"\"nativeCrashReason\":\"AliceReason\"," +
+                $"\"nativeCrashSummarySource\":\"AliceSource\",\"nativeCrashParseStatus\":\"AliceStatus\"," +
+                $"\"nativeCrashAccessKind\":\"AliceAccess\",\"nativeCrashModuleVersion\":\"AliceVer\"," +
+                $"\"nativeCrashModuleRva\":\"0xAliceRva\"," +
                 $"\"customFields\":[{{\"key\":\"previous_room\",\"type\":\"string\",\"stringValue\":\"C:\\\\Users\\\\Alice\\\\Room\"}}," +
                 $"{{\"key\":\"crash_kind\",\"type\":\"string\",\"stringValue\":\"spoofed\"}}]}}");
 
@@ -253,6 +256,11 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.That(sanitized.Data["native_crash_module_origin"], Is.EqualTo("unknown"));
             Assert.That(sanitized.Data["native_crash_module_hash"], Is.EqualTo(string.Empty));
             Assert.That(sanitized.Data["native_crash_reason"], Is.EqualTo("unknown"));
+            Assert.That(sanitized.Data["native_crash_summary_source"], Is.EqualTo("unknown"));
+            Assert.That(sanitized.Data["native_crash_parse_status"], Is.EqualTo("unknown"));
+            Assert.That(sanitized.Data["native_crash_access_kind"], Is.EqualTo(string.Empty));
+            Assert.That(sanitized.Data["native_crash_module_version"], Is.EqualTo(string.Empty));
+            Assert.That(sanitized.Data["native_crash_module_rva"], Is.EqualTo(string.Empty));
             foreach (var kv in sanitized.Data)
                 AssertNoLeak(kv.Value?.ToString(), "Alice");
         }
@@ -451,6 +459,624 @@ namespace ZGS.Analytics.Tests.Editor
                 File.ReadAllText(sentinelPath));
             Assert.That(afterDisk.lastPhase, Is.Not.EqualTo("feedback-submit"),
                 "FeedbackSubmissionService finally block must clear feedback-submit phase");
+        }
+
+        [Test]
+        public void Tick_ThrottlesPassiveContextPollingToOneHzWhileHonoringDirtyAndHeartbeat()
+        {
+            int providerCalls = 0;
+            string currentRoom = "Hub";
+            CrashSentinel.Configure(new CrashSentinelOptions
+            {
+                HeartbeatSeconds = 5,
+                ContextProvider = () =>
+                {
+                    providerCalls++;
+                    return new CrashSentinelContext(
+                        "Game",
+                        "gameplay",
+                        new[] { CrashSentinelCustomField.String("previous_room", currentRoom) });
+                }
+            });
+
+            string diagRoot = Path.Combine(tempDir, "diag-tick");
+            string crashRoot = Directory.CreateDirectory(Path.Combine(tempDir, "crashes-tick")).FullName;
+            DateTime t1 = new DateTime(2025, 6, 1, 18, 0, 0, DateTimeKind.Utc);
+
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1, new CrashSentinelContext("Game", "gameplay"),
+                "session-tick-1", DefaultBuild(), (7001, 7001L), ExitedProbe, out _);
+
+            string sentinelPath = Path.Combine(diagRoot, "sentinels", "session-session-tick-1.v1.json");
+            Assert.That(providerCalls, Is.EqualTo(0));
+
+            // First tick initializes poll and heartbeat windows.
+            CrashSentinel.Tick(10.0d);
+            Assert.That(providerCalls, Is.EqualTo(1));
+
+            // Non-finite values must be ignored without poisoning subsequent ticks.
+            CrashSentinel.Tick(double.NaN);
+            CrashSentinel.Tick(double.PositiveInfinity);
+            CrashSentinel.Tick(double.NegativeInfinity);
+            Assert.That(providerCalls, Is.EqualTo(1));
+
+            // 120 rapid frames within < 1.0s skip passive ContextProvider polling completely.
+            for (int i = 1; i <= 120; i++)
+                CrashSentinel.Tick(10.0d + (i * 0.008d));
+            Assert.That(providerCalls, Is.EqualTo(1));
+
+            // NotifyContextChanged(persistImmediately: false) flushes on the very next sub-second tick.
+            currentRoom = "Room_Dirty";
+            CrashSentinel.NotifyContextChanged(persistImmediately: false);
+            CrashSentinel.Tick(10.97d);
+            Assert.That(providerCalls, Is.EqualTo(2));
+            var afterDirty = JsonUtility.FromJson<CrashSentinel.SessionSentinelRecord>(File.ReadAllText(sentinelPath));
+            Assert.That(afterDirty.customFields.Single(f => f.key == "previous_room").stringValue, Is.EqualTo("Room_Dirty"));
+
+            // Sub-second ticks after dirty flush stay throttled.
+            CrashSentinel.Tick(11.50d);
+            Assert.That(providerCalls, Is.EqualTo(2));
+
+            // Passive change without NotifyContextChanged is picked up once >= 1.0s elapses.
+            currentRoom = "Room_Passive";
+            CrashSentinel.Tick(11.98d);
+            Assert.That(providerCalls, Is.EqualTo(3));
+            var afterPassive = JsonUtility.FromJson<CrashSentinel.SessionSentinelRecord>(File.ReadAllText(sentinelPath));
+            Assert.That(afterPassive.customFields.Single(f => f.key == "previous_room").stringValue, Is.EqualTo("Room_Passive"));
+
+            // Non-monotonic clock reset polls cleanly and clamps nextHeartbeat so heartbeats do not starve.
+            CrashSentinel.Tick(5.0d);
+            Assert.That(providerCalls, Is.EqualTo(4));
+            // Clamped nextHeartbeat is 5.0 + 5 = 10.0 (not stale 16.98); sub-second tick at 10.1 after 9.7 must fire heartbeat.
+            CrashSentinel.Tick(9.7d);
+            Assert.That(providerCalls, Is.EqualTo(5));
+            CrashSentinel.Tick(10.1d);
+            Assert.That(providerCalls, Is.EqualTo(6));
+
+            // EnterTransientPhase(persistImmediately: false) also wakes on the next sub-second tick.
+            CrashSentinel.EnterTransientPhase("feedback-submit", persistImmediately: false);
+            CrashSentinel.Tick(10.2d);
+            Assert.That(providerCalls, Is.EqualTo(7));
+            var afterTransient = JsonUtility.FromJson<CrashSentinel.SessionSentinelRecord>(File.ReadAllText(sentinelPath));
+            Assert.That(afterTransient.lastPhase, Is.EqualTo("feedback-submit"));
+
+            // Heartbeat expiry (10.2 + 5 = 15.2) bypasses the 1 Hz poll gate even < 1.0s after a poll at 14.8s.
+            CrashSentinel.Tick(14.8d);
+            Assert.That(providerCalls, Is.EqualTo(8));
+            CrashSentinel.Tick(15.3d);
+            Assert.That(providerCalls, Is.EqualTo(9));
+        }
+
+        [Test]
+        public void MinidumpSummaryParser_ExtractsCodeModuleAccessVersionRvaAndProtectsPrivacy()
+        {
+            string driverDump = Path.Combine(tempDir, "driver-x64.dmp");
+            WriteSyntheticMinidump(
+                driverDump,
+                architecture: 9,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00007FF812352AB4UL,
+                numberParameters: 2,
+                info0: 0UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF812340000UL, 0x00100000u,
+                        @"C:\Windows\System32\DriverStore\FileRepository\u0375580.inf_amd64_abcd\atidxx64.dll",
+                        27, 20, 1034, 6),
+                    new SyntheticModule(0x00007FF820000000UL, 0x00200000u,
+                        @"D:\SteamLibrary\steamapps\common\POB\UnityPlayer.dll",
+                        6000, 7, 0, 1)
+                });
+
+            Assert.That(
+                CrashSentinel.TryParseWindowsMinidumpSummary(driverDump, @"D:\SteamLibrary\steamapps\common\POB", out CrashSentinelMinidumpSummary driver),
+                Is.True);
+            Assert.That(driver.Parsed, Is.True);
+            Assert.That(driver.ParseStatus, Is.EqualTo("ok"));
+            Assert.That(driver.Architecture, Is.EqualTo("x64"));
+            Assert.That(driver.ExceptionCode, Is.EqualTo("0xc0000005"));
+            Assert.That(driver.CrashReason, Is.EqualTo("access-violation"));
+            Assert.That(driver.AccessKind, Is.EqualTo("read"));
+            Assert.That(driver.ModuleName, Is.EqualTo("atidxx64.dll"));
+            Assert.That(driver.ModuleOrigin, Is.EqualTo("windows-driver"));
+            Assert.That(driver.ModuleHash, Does.Match("^[0-9a-f]{8}$"));
+            Assert.That(driver.ModuleVersion, Is.EqualTo("27.20.1034.6"));
+            Assert.That(driver.ModuleRva, Is.EqualTo("0x12ab4"));
+
+            // 32-bit write AV in user directory must redact module name and never leak username or path.
+            string userDump = Path.Combine(tempDir, "user-x86.dmp");
+            WriteSyntheticMinidump(
+                userDump,
+                architecture: 0,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x10004321UL,
+                numberParameters: 2,
+                info0: 1UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x10000000UL, 0x00020000u,
+                        @"C:\Users\Alice\AppData\Local\InjectedHook.dll",
+                        1, 2, 3, 4)
+                });
+
+            Assert.That(
+                CrashSentinel.TryParseWindowsMinidumpSummary(userDump, @"D:\Games\POB", out CrashSentinelMinidumpSummary userMod),
+                Is.True);
+            Assert.That(userMod.ParseStatus, Is.EqualTo("ok"));
+            Assert.That(userMod.Architecture, Is.EqualTo("x86"));
+            Assert.That(userMod.AccessKind, Is.EqualTo("write"));
+            Assert.That(userMod.ModuleName, Is.EqualTo("other-module"));
+            Assert.That(userMod.ModuleOrigin, Is.EqualTo("user-dir"));
+            Assert.That(userMod.ModuleHash, Does.Match("^[0-9a-f]{8}$"));
+            Assert.That(userMod.ModuleRva, Is.EqualTo("0x4321"));
+            AssertNoLeak(userMod.ModuleName, "Alice");
+            AssertNoLeak(userMod.ModuleOrigin, "Alice");
+            AssertNoLeak(userMod.ModuleHash, "Alice");
+
+            // Execute AV with PC outside any module -> partial summary preserving exception code & access kind.
+            string execDump = Path.Combine(tempDir, "exec-unmatched.dmp");
+            WriteSyntheticMinidump(
+                execDump,
+                architecture: 9,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x0000000000000000UL,
+                numberParameters: 2,
+                info0: 8UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF812340000UL, 0x00100000u, @"C:\Windows\System32\ntdll.dll", 10, 0, 19041, 1)
+                });
+
+            Assert.That(
+                CrashSentinel.TryParseWindowsMinidumpSummary(execDump, string.Empty, out CrashSentinelMinidumpSummary execSummary),
+                Is.True);
+            Assert.That(execSummary.ParseStatus, Is.EqualTo("partial"));
+            Assert.That(execSummary.ExceptionCode, Is.EqualTo("0xc0000005"));
+            Assert.That(execSummary.AccessKind, Is.EqualTo("execute"));
+            Assert.That(execSummary.ModuleName, Is.EqualTo("unknown"));
+            Assert.That(execSummary.ModuleRva, Is.EqualTo(string.Empty));
+
+            // Overlapping modules fail closed to partial without guessing module or RVA.
+            string overlapDump = Path.Combine(tempDir, "overlap.dmp");
+            WriteSyntheticMinidump(
+                overlapDump,
+                architecture: 9,
+                exceptionCode: 0xC00000FDu,
+                exceptionAddress: 0x00007FF812345000UL,
+                numberParameters: 0,
+                info0: 0UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF812340000UL, 0x00100000u, @"C:\Windows\System32\ntdll.dll", 10, 0, 19041, 1),
+                    new SyntheticModule(0x00007FF812344000UL, 0x00010000u, @"C:\Windows\System32\kernelbase.dll", 10, 0, 19041, 1)
+                });
+
+            Assert.That(
+                CrashSentinel.TryParseWindowsMinidumpSummary(overlapDump, string.Empty, out CrashSentinelMinidumpSummary overlap),
+                Is.True);
+            Assert.That(overlap.ParseStatus, Is.EqualTo("partial"));
+            Assert.That(overlap.CrashReason, Is.EqualTo("stack-overflow"));
+            Assert.That(overlap.AccessKind, Is.EqualTo(string.Empty));
+            Assert.That(overlap.ModuleName, Is.EqualTo("unknown"));
+            Assert.That(overlap.ModuleRva, Is.EqualTo(string.Empty));
+        }
+
+        [Test]
+        public void MinidumpSummaryParser_FailsClosedOnInvalidCorruptTruncatedAndMissingExceptionStream()
+        {
+            string badHeader = Path.Combine(tempDir, "bad-header.dmp");
+            File.WriteAllText(badHeader, "NOT_A_MINIDUMP_HEADER_AT_ALL_0123456789");
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(badHeader, string.Empty, out var badRes), Is.False);
+            Assert.That(badRes.ParseStatus, Is.EqualTo("invalid_header"));
+
+            string noException = Path.Combine(tempDir, "no-exception.dmp");
+            WriteSyntheticMinidump(
+                noException,
+                architecture: 9,
+                includeExceptionStream: false,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF812340000UL, 0x00100000u, @"C:\Windows\System32\ntdll.dll", 10, 0, 19041, 1)
+                });
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(noException, string.Empty, out var noExcRes), Is.False);
+            Assert.That(noExcRes.ParseStatus, Is.EqualTo("no_exception_stream"));
+            Assert.That(noExcRes.Architecture, Is.EqualTo("x64"));
+
+            string truncated = Path.Combine(tempDir, "truncated.dmp");
+            WriteSyntheticMinidump(
+                truncated,
+                architecture: 9,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00007FF812341000UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF812340000UL, 0x00100000u, @"C:\Windows\System32\ntdll.dll", 10, 0, 19041, 1)
+                });
+            byte[] fullBytes = File.ReadAllBytes(truncated);
+            File.WriteAllBytes(truncated, fullBytes.Take(64).ToArray());
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(truncated, string.Empty, out var truncRes), Is.False);
+            Assert.That(truncRes.ParseStatus, Is.EqualTo("corrupt"));
+
+            Assert.That(
+                CrashSentinel.TryParseWindowsMinidumpSummary(Path.Combine(tempDir, "missing.dmp"), string.Empty, out var missingRes),
+                Is.False);
+            Assert.That(missingRes.ParseStatus, Is.EqualTo("unavailable"));
+        }
+
+        [Test]
+        public void NativeCrashAttribution_FallsBackToMinidumpWithoutErrorLogAndPreservesErrorLogPriority()
+        {
+            string diagRoot = Path.Combine(tempDir, "diag-minidump");
+            string crashRoot = Directory.CreateDirectory(Path.Combine(tempDir, "crashes-minidump")).FullName;
+            CrashSentinel.SetGameInstallDirForTests(@"D:\Games\POB");
+            DateTime t1 = new DateTime(2025, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+
+            // 1. Dump-only crash folder (no error.log) -> attributes via minidump.
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1, new CrashSentinelContext("POBGameScene", "startup"),
+                "session-dmp-1", DefaultBuild(), (8001, 8001L), ExitedProbe, out _);
+
+            string dmpOnlyDir = Directory.CreateDirectory(Path.Combine(crashRoot, "Crash_dump_only")).FullName;
+            string dmpOnlyPath = Path.Combine(dmpOnlyDir, "crash.dmp");
+            WriteSyntheticMinidump(
+                dmpOnlyPath,
+                architecture: 9,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00007FF850012340UL,
+                numberParameters: 2,
+                info0: 0UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF850000000UL, 0x00080000u,
+                        @"D:\Games\POB\UnityPlayer.dll", 6000, 7, 0, 1)
+                });
+            File.SetLastWriteTimeUtc(dmpOnlyPath, t1.AddMinutes(2));
+
+            bool emittedDumpOnly = CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1.AddMinutes(5), new CrashSentinelContext("Start", "startup"),
+                "session-dmp-2", DefaultBuild(), (8002, 8002L), ExitedProbe, out _);
+
+            Assert.That(emittedDumpOnly, Is.True);
+            CapturedEvent evDumpOnly = capture.Events.Single();
+            Assert.That(evDumpOnly.Data["crash_kind"], Is.EqualTo("native_crash"));
+            Assert.That(evDumpOnly.Data["native_crash_has_dump"], Is.EqualTo(true));
+            Assert.That(evDumpOnly.Data["native_crash_has_error_log"], Is.EqualTo(false));
+            Assert.That(evDumpOnly.Data["native_crash_summary_source"], Is.EqualTo("minidump"));
+            Assert.That(evDumpOnly.Data["native_crash_parse_status"], Is.EqualTo("ok"));
+            Assert.That(evDumpOnly.Data["native_crash_code"], Is.EqualTo("0xc0000005"));
+            Assert.That(evDumpOnly.Data["native_crash_reason"], Is.EqualTo("access-violation"));
+            Assert.That(evDumpOnly.Data["native_crash_access_kind"], Is.EqualTo("read"));
+            Assert.That(evDumpOnly.Data["native_crash_module"], Is.EqualTo("UnityPlayer.dll"));
+            Assert.That(evDumpOnly.Data["native_crash_module_origin"], Is.EqualTo("game-dir"));
+            Assert.That(evDumpOnly.Data["native_crash_module_version"], Is.EqualTo("6000.7.0.1"));
+            Assert.That(evDumpOnly.Data["native_crash_module_rva"], Is.EqualTo("0x12340"));
+
+            // 2. Both error.log and crash.dmp -> error.log keeps priority while minidump complements access/version/RVA.
+            capture.Events.Clear();
+            string bothDir = Directory.CreateDirectory(Path.Combine(crashRoot, "Crash_both")).FullName;
+            string bothDumpPath = Path.Combine(bothDir, "crash.dmp");
+            string bothLogPath = Path.Combine(bothDir, "error.log");
+            WriteSyntheticMinidump(
+                bothDumpPath,
+                architecture: 9,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00007FF860000500UL,
+                numberParameters: 2,
+                info0: 1UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF860000000UL, 0x00040000u,
+                        @"C:\Windows\System32\d3d11.dll", 10, 0, 19041, 4355)
+                });
+            File.WriteAllText(bothLogPath,
+                @"C:\Windows\System32\d3d11.dll caused an Access Violation (0xc0000005)" + "\n");
+            File.SetLastWriteTimeUtc(bothDumpPath, t1.AddMinutes(6));
+            File.SetLastWriteTimeUtc(bothLogPath, t1.AddMinutes(6));
+
+            bool emittedBoth = CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1.AddMinutes(10), new CrashSentinelContext("Start", "startup"),
+                "session-dmp-3", DefaultBuild(), (8003, 8003L), ExitedProbe, out _);
+
+            Assert.That(emittedBoth, Is.True);
+            CapturedEvent evBoth = capture.Events.Single();
+            Assert.That(evBoth.Data["native_crash_summary_source"], Is.EqualTo("error_log+minidump"));
+            Assert.That(evBoth.Data["native_crash_parse_status"], Is.EqualTo("ok"));
+            Assert.That(evBoth.Data["native_crash_module"], Is.EqualTo("d3d11.dll"));
+            Assert.That(evBoth.Data["native_crash_access_kind"], Is.EqualTo("write"));
+            Assert.That(evBoth.Data["native_crash_module_version"], Is.EqualTo("10.0.19041.4355"));
+            Assert.That(evBoth.Data["native_crash_module_rva"], Is.EqualTo("0x500"));
+        }
+
+        [Test]
+        public void TryParseWindowsMinidumpSummary_RejectsZeroBaseModuleAndHeaderOverlappingExceptionStream()
+        {
+            // 1. Zero BaseOfImage must never leak raw absolute ExceptionAddress as ModuleRva.
+            string zeroBaseDump = Path.Combine(tempDir, "zero_base.dmp");
+            WriteSyntheticMinidump(
+                zeroBaseDump,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00401234UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0UL, 0x00500000u, @"C:\Windows\System32\d3d11.dll", 10, 0, 19041, 1)
+                });
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(zeroBaseDump, string.Empty, out CrashSentinelMinidumpSummary zeroSummary), Is.True);
+            Assert.That(zeroSummary.ParseStatus, Is.EqualTo("partial"));
+            Assert.That(zeroSummary.ModuleName, Is.EqualTo("unknown"));
+            Assert.That(zeroSummary.ModuleRva, Is.EqualTo(string.Empty));
+
+            // 2. Corrupted 168-byte file with ExceptionStream Rva=0 overlapping header/directory must fail closed.
+            string overlapDump = Path.Combine(tempDir, "overlap_exc.dmp");
+            var crafted = new byte[168];
+            BitConverter.GetBytes(0x504D444Du).CopyTo(crafted, 0); // MDMP
+            BitConverter.GetBytes(0x0000A793u).CopyTo(crafted, 4); // Version
+            BitConverter.GetBytes(1u).CopyTo(crafted, 8);          // NumberOfStreams = 1
+            BitConverter.GetBytes(32u).CopyTo(crafted, 12);        // StreamDirectoryRva = 32
+            // Single directory entry at offset 32: ExceptionStream (6), DataSize=168, Rva=0
+            BitConverter.GetBytes(6u).CopyTo(crafted, 32);
+            BitConverter.GetBytes(168u).CopyTo(crafted, 36);
+            BitConverter.GetBytes(0u).CopyTo(crafted, 40);
+            File.WriteAllBytes(overlapDump, crafted);
+
+            Assert.That(CrashSentinel.TryParseWindowsMinidumpSummary(overlapDump, string.Empty, out CrashSentinelMinidumpSummary overlapSummary), Is.False);
+            Assert.That(overlapSummary.Parsed, Is.False);
+            Assert.That(overlapSummary.ParseStatus, Is.EqualTo("corrupt"));
+            Assert.That(overlapSummary.ExceptionCode, Is.EqualTo("unknown"));
+        }
+
+        [Test]
+        public void ResolveFaultModule_CanonicalizesTraversalAndMatchesExtensionsInvariantOfLocale()
+        {
+            // Dot-dot traversal out of gameInstallDir must not classify as game-dir or expose filename.
+            CrashSentinel.ResolveFaultModule(
+                @"C:\Game\..\Users\Alice\Alice.dll",
+                @"C:\Game",
+                out string modName,
+                out string modOrigin,
+                out string modHash);
+            Assert.That(modOrigin, Is.EqualTo("user-dir"));
+            Assert.That(modName, Is.EqualTo("other-module"));
+            Assert.That(modHash, Has.Length.EqualTo(8));
+            AssertNoLeak(modName, "Alice");
+
+            // UNC traversal and drive-relative paths must fail closed and redact untrusted DLL names.
+            CrashSentinel.ResolveFaultModule(
+                @"\\server\share\..\..\Windows\System32\Private.dll",
+                @"C:\Game",
+                out string uncName,
+                out string uncOrigin,
+                out _);
+            Assert.That(uncOrigin, Is.EqualTo("unknown"));
+            Assert.That(uncName, Is.EqualTo("other-module"));
+            AssertNoLeak(uncName, "Private");
+
+            CrashSentinel.ResolveFaultModule(
+                @"C:Games\POB\Private.dll",
+                @"C:\Games\POB",
+                out string driveRelName,
+                out string driveRelOrigin,
+                out _);
+            Assert.That(driveRelOrigin, Is.EqualTo("unknown"));
+            Assert.That(driveRelName, Is.EqualTo("other-module"));
+            AssertNoLeak(driveRelName, "Private");
+
+            CrashSentinel.ResolveFaultModule(
+                @"\\?\UNC\server\share\..\..\Windows\System32\Private.dll",
+                @"C:\Games\POB",
+                out string extUncName,
+                out string extUncOrigin,
+                out _);
+            Assert.That(extUncOrigin, Is.EqualTo("unknown"));
+            Assert.That(extUncName, Is.EqualTo("other-module"));
+            AssertNoLeak(extUncName, "Private");
+
+            CrashSentinel.ResolveFaultModule(
+                @"\\?\C:\Games\POB\GameNative.dll",
+                @"C:\Games\POB",
+                out string extLocalName,
+                out string extLocalOrigin,
+                out _);
+            Assert.That(extLocalOrigin, Is.EqualTo("game-dir"));
+            Assert.That(extLocalName, Is.EqualTo("GameNative.dll"));
+
+            // Turkish locale (tr-TR) must not break ASCII extension matching (.IME).
+            var previousCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+            try
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("tr-TR");
+                CrashSentinel.ResolveFaultModule(
+                    @"C:\Windows\System32\sample.IME",
+                    @"C:\Game",
+                    out string imeName,
+                    out string imeOrigin,
+                    out _);
+                Assert.That(imeOrigin, Is.EqualTo("windows-system"));
+                Assert.That(imeName, Is.EqualTo("sample.IME"));
+            }
+            finally
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = previousCulture;
+            }
+        }
+
+        [Test]
+        public void ProcessStartup_DoesNotMergeDifferentRedactedModulesOrMismatchedExceptionReasons()
+        {
+            string diagRoot = Path.Combine(tempDir, "diag-mismatch");
+            string crashRoot = Directory.CreateDirectory(Path.Combine(tempDir, "crashes-mismatch")).FullName;
+            DateTime t1 = new DateTime(2025, 7, 2, 12, 0, 0, DateTimeKind.Utc);
+            CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1, new CrashSentinelContext("Start", "startup"),
+                "session-mis-1", DefaultBuild(), (8101, 8101L), ExitedProbe, out _);
+
+            string crashDir = Directory.CreateDirectory(Path.Combine(crashRoot, "Crash_Mismatch")).FullName;
+            string logPath = Path.Combine(crashDir, "error.log");
+            string dumpPath = Path.Combine(crashDir, "crash.dmp");
+            // error.log reports code (0xe0434352) with no parsed reason text (-> crashReason == "unknown")
+            // and module AliceAlpha.dll (-> redacted "other-module", hash A).
+            File.WriteAllText(
+                logPath,
+                "Exception (0xe0434352)\n" +
+                @"in module C:\Users\Alice\AliceAlpha.dll at 0033:00007ff800001000" + "\n");
+            // crash.dmp reports 0xc0000005 (access-violation) in BobBeta.dll (also "other-module", hash B).
+            WriteSyntheticMinidump(
+                dumpPath,
+                exceptionCode: 0xC0000005u,
+                exceptionAddress: 0x00007FF800000500UL,
+                numberParameters: 2u,
+                info0: 1UL,
+                modules: new[]
+                {
+                    new SyntheticModule(0x00007FF800000000UL, 0x00100000u, @"C:\Users\Bob\BobBeta.dll", 1, 2, 3, 4)
+                });
+            File.SetLastWriteTimeUtc(logPath, t1.AddMinutes(2));
+            File.SetLastWriteTimeUtc(dumpPath, t1.AddMinutes(2));
+
+            bool emitted = CrashSentinel.ProcessStartup(
+                diagRoot, crashRoot, t1.AddMinutes(5), new CrashSentinelContext("Start", "startup"),
+                "session-mis-2", DefaultBuild(), (8102, 8102L), ExitedProbe, out _);
+
+            Assert.That(emitted, Is.True);
+            CapturedEvent ev = capture.Events.Single();
+            Assert.That(ev.Data["native_crash_code"], Is.EqualTo("0xe0434352"));
+            Assert.That(ev.Data["native_crash_reason"], Is.EqualTo("unknown"), "Mismatched dump code must not backfill access-violation");
+            Assert.That(ev.Data["native_crash_access_kind"], Is.EqualTo(string.Empty));
+            Assert.That(ev.Data["native_crash_module"], Is.EqualTo("other-module"));
+            Assert.That(ev.Data["native_crash_module_version"], Is.EqualTo(string.Empty), "Different redacted DLLs must not merge version");
+            Assert.That(ev.Data["native_crash_module_rva"], Is.EqualTo(string.Empty), "Different redacted DLLs must not merge RVA");
+        }
+
+        private readonly struct SyntheticModule
+        {
+            public readonly ulong BaseAddress;
+            public readonly uint SizeOfImage;
+            public readonly string Name;
+            public readonly ushort Major;
+            public readonly ushort Minor;
+            public readonly ushort Build;
+            public readonly ushort Revision;
+
+            public SyntheticModule(
+                ulong baseAddress,
+                uint sizeOfImage,
+                string name,
+                ushort major,
+                ushort minor,
+                ushort build,
+                ushort revision)
+            {
+                BaseAddress = baseAddress;
+                SizeOfImage = sizeOfImage;
+                Name = name;
+                Major = major;
+                Minor = minor;
+                Build = build;
+                Revision = revision;
+            }
+        }
+
+        private static void WriteSyntheticMinidump(
+            string path,
+            ushort architecture = 9,
+            uint exceptionCode = 0xC0000005u,
+            ulong exceptionAddress = 0x00007FF800001000UL,
+            uint numberParameters = 2u,
+            ulong info0 = 0UL,
+            bool includeExceptionStream = true,
+            SyntheticModule[] modules = null)
+        {
+            modules ??= Array.Empty<SyntheticModule>();
+            var streams = new List<(uint streamType, byte[] payload)>();
+
+            var sysInfo = new byte[56];
+            BitConverter.GetBytes(architecture).CopyTo(sysInfo, 0);
+            streams.Add((7u, sysInfo));
+
+            if (includeExceptionStream)
+            {
+                var exc = new byte[168];
+                BitConverter.GetBytes(1234u).CopyTo(exc, 0); // ThreadId
+                BitConverter.GetBytes(exceptionCode).CopyTo(exc, 8);
+                BitConverter.GetBytes(exceptionAddress).CopyTo(exc, 24);
+                BitConverter.GetBytes(numberParameters).CopyTo(exc, 32);
+                BitConverter.GetBytes(info0).CopyTo(exc, 40);
+                BitConverter.GetBytes(0xDEADBEEFCAFEBABEUL).CopyTo(exc, 48); // fault address must never leak
+                streams.Add((6u, exc));
+            }
+
+            // Build strings blob placed after all stream payloads.
+            int headerSize = 32;
+            int dirSize = (streams.Count + 1) * 12;
+            int moduleListSize = 4 + modules.Length * 108;
+            int payloadStart = headerSize + dirSize;
+            int cursor = payloadStart;
+
+            var dirEntries = new List<(uint type, uint size, uint rva)>();
+            foreach (var s in streams)
+            {
+                dirEntries.Add((s.streamType, (uint)s.payload.Length, (uint)cursor));
+                cursor += s.payload.Length;
+            }
+
+            int moduleListRva = cursor;
+            dirEntries.Add((4u, (uint)moduleListSize, (uint)moduleListRva));
+            cursor += moduleListSize;
+
+            var stringOffsets = new uint[modules.Length];
+            var stringBlobs = new List<byte[]>();
+            for (int i = 0; i < modules.Length; i++)
+            {
+                byte[] utf16 = System.Text.Encoding.Unicode.GetBytes(modules[i].Name);
+                var blob = new byte[4 + utf16.Length + 2]; // uint32 byteLen + UTF16 + trailing NUL
+                BitConverter.GetBytes((uint)utf16.Length).CopyTo(blob, 0);
+                utf16.CopyTo(blob, 4);
+                stringOffsets[i] = (uint)cursor;
+                stringBlobs.Add(blob);
+                cursor += blob.Length;
+            }
+
+            var moduleList = new byte[moduleListSize];
+            BitConverter.GetBytes((uint)modules.Length).CopyTo(moduleList, 0);
+            for (int i = 0; i < modules.Length; i++)
+            {
+                int off = 4 + i * 108;
+                SyntheticModule m = modules[i];
+                BitConverter.GetBytes(m.BaseAddress).CopyTo(moduleList, off + 0);
+                BitConverter.GetBytes(m.SizeOfImage).CopyTo(moduleList, off + 8);
+                BitConverter.GetBytes(stringOffsets[i]).CopyTo(moduleList, off + 20);
+                BitConverter.GetBytes(0xFEEF04BDu).CopyTo(moduleList, off + 24); // dwSignature
+                uint verMs = ((uint)m.Major << 16) | m.Minor;
+                uint verLs = ((uint)m.Build << 16) | m.Revision;
+                BitConverter.GetBytes(verMs).CopyTo(moduleList, off + 32);
+                BitConverter.GetBytes(verLs).CopyTo(moduleList, off + 36);
+            }
+
+            using var ms = new MemoryStream(cursor);
+            using var bw = new BinaryWriter(ms);
+            // MINIDUMP_HEADER (32 bytes)
+            bw.Write(0x504D444Du); // Signature "MDMP"
+            bw.Write(0x0000A793u); // Version
+            bw.Write((uint)dirEntries.Count);
+            bw.Write((uint)headerSize);
+            bw.Write(0u); // CheckSum
+            bw.Write(1751371200u); // TimeDateStamp
+            bw.Write(0UL); // Flags
+
+            foreach (var d in dirEntries)
+            {
+                bw.Write(d.type);
+                bw.Write(d.size);
+                bw.Write(d.rva);
+            }
+
+            foreach (var s in streams)
+                bw.Write(s.payload);
+
+            bw.Write(moduleList);
+            foreach (byte[] blob in stringBlobs)
+                bw.Write(blob);
+
+            File.WriteAllBytes(path, ms.ToArray());
         }
 
         private sealed class PhaseInspectingContributor : IFeedbackPackageContributor

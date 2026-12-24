@@ -189,16 +189,26 @@ namespace ZeroEngine.Festival.Unity
     }
 
     /// <summary>
-    /// Optional scene-placed bootstrap component for games that want zero-code initialization.
+    /// Optional scene-placed bootstrap component for games that want zero-code initialization
+    /// and automatic midnight boundary refreshes.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class FestivalRuntimeHost : MonoBehaviour
     {
+        private const double MaxRefreshIntervalSeconds = 30d;
+        private const double MidnightPaddingSeconds = 0.05d;
+
         [SerializeField] private FestivalCatalogAsset catalog;
         [SerializeField] private bool dontDestroyOnLoad = true;
         [SerializeField] private bool refreshOnApplicationFocus = true;
 
+        private FestivalService _subscribedService;
+        private double _nextRefreshRealtime;
+        private bool _hasSchedule;
+        private bool _scheduleDirty = true;
+
         public FestivalCatalogAsset Catalog => catalog;
+        public double NextRefreshRealtime => _nextRefreshRealtime;
 
         private void Awake()
         {
@@ -207,12 +217,120 @@ namespace ZeroEngine.Festival.Unity
 
             if (!FestivalRuntime.IsInitialized || (catalog != null && FestivalRuntime.Catalog == null))
                 FestivalRuntime.Initialize(catalog);
+
+            BindScheduleSubscription();
+            _scheduleDirty = true;
+        }
+
+        private void OnEnable()
+        {
+            BindScheduleSubscription();
+            _scheduleDirty = true;
+        }
+
+        private void OnDisable()
+        {
+            UnbindScheduleSubscription();
+        }
+
+        private void Update()
+        {
+            TickAt(Time.realtimeSinceStartupAsDouble);
+        }
+
+        public void TickAt(double realtimeSeconds, FestivalService service = null)
+        {
+            FestivalService svc = service ?? (FestivalRuntime.IsInitialized ? FestivalRuntime.Service : null);
+            if (svc == null)
+                return;
+
+            BindScheduleSubscription(svc);
+
+            if (_hasSchedule && realtimeSeconds >= _nextRefreshRealtime)
+            {
+                _scheduleDirty = false;
+                RefreshAndScheduleFromSingleRead(svc, realtimeSeconds);
+                return;
+            }
+
+            if (_scheduleDirty)
+            {
+                _scheduleDirty = false;
+                RefreshAndScheduleFromSingleRead(svc, realtimeSeconds);
+            }
+        }
+
+        public static double ComputeNextRefreshDelaySeconds(TimeSpan? timeUntilNextCalendarDay)
+        {
+            if (!timeUntilNextCalendarDay.HasValue)
+                return MaxRefreshIntervalSeconds;
+
+            double seconds = timeUntilNextCalendarDay.Value.TotalSeconds;
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds))
+                return MaxRefreshIntervalSeconds;
+
+            return Math.Min(MaxRefreshIntervalSeconds, Math.Max(MidnightPaddingSeconds, seconds + MidnightPaddingSeconds));
         }
 
         private void OnApplicationFocus(bool hasFocus)
         {
             if (hasFocus && refreshOnApplicationFocus && FestivalRuntime.IsInitialized)
-                FestivalRuntime.Service.Refresh();
+                RefreshAndReschedule(forwardPauseToClock: false);
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            if (!pauseStatus && refreshOnApplicationFocus && FestivalRuntime.IsInitialized)
+                RefreshAndReschedule(forwardPauseToClock: true);
+        }
+
+        private void RefreshAndReschedule(bool forwardPauseToClock)
+        {
+            if (forwardPauseToClock &&
+                FestivalRuntime.TrustedClock?.UtcClock is ZeroEngine.Clock.Unity.UnityUtcSynchronizer sync)
+            {
+                sync.OnApplicationPause(false);
+            }
+
+            FestivalService svc = FestivalRuntime.Service;
+            _scheduleDirty = false;
+            RefreshAndScheduleFromSingleRead(svc, Time.realtimeSinceStartupAsDouble);
+        }
+
+        private void RefreshAndScheduleFromSingleRead(FestivalService service, double nowRealtime)
+        {
+            service.RefreshWithNextCalendarDayDelay(out TimeSpan? untilMidnight);
+            _nextRefreshRealtime = nowRealtime + ComputeNextRefreshDelaySeconds(untilMidnight);
+            _hasSchedule = true;
+        }
+
+        private void BindScheduleSubscription(FestivalService target = null)
+        {
+            FestivalService svc = target ?? (FestivalRuntime.IsInitialized ? FestivalRuntime.Service : null);
+            if (svc == null)
+                return;
+
+            if (ReferenceEquals(_subscribedService, svc))
+                return;
+
+            UnbindScheduleSubscription();
+            _subscribedService = svc;
+            _subscribedService.OnScheduleInputChanged += HandleScheduleInputChanged;
+            _scheduleDirty = true;
+        }
+
+        private void UnbindScheduleSubscription()
+        {
+            if (_subscribedService != null)
+            {
+                _subscribedService.OnScheduleInputChanged -= HandleScheduleInputChanged;
+                _subscribedService = null;
+            }
+        }
+
+        private void HandleScheduleInputChanged()
+        {
+            _scheduleDirty = true;
         }
     }
 }

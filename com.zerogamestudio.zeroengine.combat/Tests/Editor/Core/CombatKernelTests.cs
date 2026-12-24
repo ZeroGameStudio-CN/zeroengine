@@ -1095,5 +1095,76 @@ namespace ZeroEngine.Combat.Tests
             Assert.That(hb.CurrentFeedbackId.PulseId, Is.Not.EqualTo(1L));
             Assert.That(hb.CurrentFeedbackId.IsValid, Is.True);
         }
+
+        [Test]
+        public void HitboxActivationState_SuspensionIsOrthogonalToWindowLifecycleAndPausesAdvance()
+        {
+            var hb = new HitboxActivationState();
+            var target = new CombatActorId(42);
+            var ownerA = new object();
+            var ownerB = new object();
+
+            // 1. Active window suspends and resumes cleanly while pausing Advance
+            hb.BeginWindow(windowDuration: 1f, continuous: true, continuousTickInterval: 0.25f);
+            Assert.That(hb.IsEffectivelyActive, Is.True);
+
+            hb.SetSuspended(true);
+            Assert.That(hb.IsActive, Is.True);
+            Assert.That(hb.IsSuspended, Is.True);
+            Assert.That(hb.IsEffectivelyActive, Is.False);
+            Assert.That(hb.TryAdmitTarget(target), Is.False, "Suspended hitbox must reject target admission.");
+            Assert.That(hb.TryAdmitTargetAtTime(target, 0.5f), Is.False);
+            Assert.That(hb.Advance(0.5f, out int suspendedPulses), Is.True);
+            Assert.That(suspendedPulses, Is.EqualTo(0));
+            Assert.That(hb.ElapsedSeconds, Is.EqualTo(0f).Within(1e-5f));
+
+            hb.SetSuspended(false);
+            Assert.That(hb.IsEffectivelyActive, Is.True);
+            Assert.That(hb.TryAdmitTarget(target), Is.True);
+
+            // 2. EndWindow while suspended must NOT resurrect on resume (freeze + interrupt safety)
+            hb.SetSuspended(true);
+            hb.EndWindow();
+            Assert.That(hb.IsActive, Is.False);
+            Assert.That(hb.IsSuspended, Is.True);
+            Assert.That(hb.IsEffectivelyActive, Is.False);
+
+            hb.SetSuspended(false);
+            Assert.That(hb.IsActive, Is.False);
+            Assert.That(hb.IsEffectivelyActive, Is.False);
+            Assert.That(hb.TryAdmitTarget(new CombatActorId(43)), Is.False);
+
+            // 3. BeginWindow while suspended stays suppressed until all owners resume
+            Assert.That(hb.Suspend(ownerA), Is.True);
+            Assert.That(hb.Suspend(ownerB), Is.True);
+            hb.BeginWindow(windowDuration: 1f);
+            Assert.That(hb.IsActive, Is.True);
+            Assert.That(hb.IsEffectivelyActive, Is.False);
+            Assert.That(hb.Resume(ownerA), Is.True);
+            Assert.That(hb.IsEffectivelyActive, Is.False, "Remaining suspend owner must keep hitbox suppressed.");
+            Assert.That(hb.Resume(ownerB), Is.True);
+            Assert.That(hb.IsEffectivelyActive, Is.True);
+
+            // 4. ClearSuspensions resets both default and owned suspensions; owner API is idempotent per owner
+            Assert.That(hb.Suspend(ownerA), Is.True);
+            Assert.That(hb.Suspend(ownerA), Is.False, "Same owner suspend is idempotent (set semantics, not ref-counted).");
+            Assert.That(hb.Resume(ownerA), Is.True);
+            Assert.That(hb.IsSuspended, Is.False);
+            hb.SetSuspended(true);
+            hb.Suspend(ownerA);
+            hb.ClearSuspensions();
+            Assert.That(hb.IsSuspended, Is.False);
+            Assert.That(hb.IsEffectivelyActive, Is.True);
+
+            // 5. Suspending inside the final expiring pulse must still complete window expiry
+            var expHb = new HitboxActivationState();
+            expHb.BeginWindow(windowDuration: 0.25f, continuous: true, continuousTickInterval: 0.25f);
+            Assert.That(expHb.Advance(0.25f, out int expPulses, _ => expHb.SetSuspended(true)), Is.False);
+            Assert.That(expPulses, Is.EqualTo(1));
+            Assert.That(expHb.IsActive, Is.False, "Expired window must end even if final pulse callback suspended it.");
+            expHb.SetSuspended(false);
+            Assert.That(expHb.IsEffectivelyActive, Is.False);
+            Assert.That(expHb.TryAdmitTarget(new CombatActorId(99)), Is.False);
+        }
     }
 }

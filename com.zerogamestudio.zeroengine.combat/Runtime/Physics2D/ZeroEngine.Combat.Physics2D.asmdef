@@ -2,7 +2,8 @@
   "name": "ZeroEngine.Combat.Physics2D",
   "rootNamespace": "ZeroEngine.Combat.Physics2D",
   "references": [
-    "ZeroEngine.Combat.Core"
+    "ZeroEngine.Combat.Core",
+    "ZeroEngine.Combat.Projectiles"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],

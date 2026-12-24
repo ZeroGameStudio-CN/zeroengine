@@ -107,6 +107,84 @@ class PackageAuditTests(unittest.TestCase):
         self.package("tests", references=["UnityEditor.TestRunner"], defineConstraints=["UNITY_INCLUDE_TESTS"])
         self.assertEqual(["dependency.test-framework"], self.codes())
 
+    def test_portable_csproj_contract_rejects_direct_runtime_tests_and_core_drift(self):
+        folder = self.package("portable", noEngineReferences=True)
+        (folder / "Runtime" / "Core.cs").write_text("public class Core {}", encoding="utf-8")
+        (folder / "Tests").mkdir()
+        (folder / "Tests" / "CoreTests.cs").write_text("public class CoreTests {}", encoding="utf-8")
+        core_dir = folder / "Tools~" / "PortableCore"
+        test_dir = folder / "Tools~" / "PortableTests"
+        core_dir.mkdir(parents=True)
+        test_dir.mkdir(parents=True)
+        core_proj = core_dir / "ZeroEngine.portable.csproj"
+        test_proj = test_dir / "ZeroEngine.portable.Tests.csproj"
+        core_proj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.1</TargetFramework>'
+            '<AssemblyName>ZeroEngine.portable</AssemblyName><LangVersion>9.0</LangVersion></PropertyGroup>'
+            '<ItemGroup><Compile Include="../../Runtime/Core.cs" /></ItemGroup></Project>',
+            encoding="utf-8",
+        )
+        test_proj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'
+            '<ItemGroup><ProjectReference Include="../PortableCore/ZeroEngine.portable.csproj" /></ItemGroup>'
+            '<ItemGroup><Compile Include="../../Tests/CoreTests.cs" /></ItemGroup></Project>',
+            encoding="utf-8",
+        )
+        self.assertEqual([], self.codes())
+
+        # Corrupt test to compile Runtime directly without ProjectReference + corrupt Core LangVersion & missing .cs
+        (folder / "Runtime" / "Extra.cs").write_text("public class Extra {}", encoding="utf-8")
+        core_proj.write_text(core_proj.read_text(encoding="utf-8").replace("9.0", "12.0"), encoding="utf-8")
+        test_proj.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'
+            '<ItemGroup><Compile Include="../../Runtime/Core.cs" /></ItemGroup></Project>',
+            encoding="utf-8",
+        )
+        codes = set(self.codes())
+        self.assertIn("portable.test-direct-runtime", codes)
+        self.assertIn("portable.core-langversion", codes)
+        self.assertIn("portable.core-asmdef-drift", codes)
+
+    def test_builtin_unity_define_constraint_does_not_downgrade_undeclared_internal_dep(self):
+        self.package("core")
+        self.package("feature", references=["ZeroEngine.core"], defineConstraints=["UNITY_EDITOR"])
+        self.package("neg-bypass", references=["ZeroEngine.core"], defineConstraints=["!OPT_IN"])
+        self.package("or-bypass", references=["ZeroEngine.core"], defineConstraints=["UNITY_EDITOR || OPT_IN"])
+        self.package("and-valid", references=["ZeroEngine.core"], defineConstraints=["UNITY_EDITOR && OPT_IN"])
+        findings = {f["package"]: (f["code"], f["severity"]) for f in inspect(self.root)["findings"]}
+        self.assertEqual(findings["com.zerogamestudio.feature"], ("dependency.undeclared", "error"))
+        self.assertEqual(findings["com.zerogamestudio.neg-bypass"], ("dependency.undeclared", "error"))
+        self.assertEqual(findings["com.zerogamestudio.or-bypass"], ("dependency.undeclared", "error"))
+        self.assertEqual(findings["com.zerogamestudio.and-valid"], ("dependency.optional-undeclared", "warning"))
+
+    def test_undeclared_external_unity_assembly_reference_is_error_unless_declared_or_version_defined(self):
+        self.package("net", references=["Unity.Netcode.Runtime"])
+        findings = inspect(self.root)["findings"]
+        self.assertEqual(["dependency.external-undeclared"], [f["code"] for f in findings])
+        self.assertEqual("error", findings[0]["severity"])
+
+        self.package(
+            "net-opt",
+            references=["Unity.Netcode.Runtime"],
+            versionDefines=[{"name": "com.unity.netcode.gameobjects", "expression": "", "define": "ZE_NGO"}],
+        )
+        folder = self.package("net-decl", references=["Unity.Netcode.Runtime"])
+        mpath = folder / "package.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["dependencies"]["com.unity.netcode.gameobjects"] = "2.0.0"
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        codes_by_pkg = {f["package"]: f["code"] for f in inspect(self.root)["findings"]}
+        self.assertNotIn("com.zerogamestudio.net-opt", codes_by_pkg)
+        self.assertNotIn("com.zerogamestudio.net-decl", codes_by_pkg)
+
+    def test_unity_version_rejects_trailing_garbage(self):
+        folder = self.package("bad-ver")
+        mpath = folder / "package.json"
+        m = json.loads(mpath.read_text(encoding="utf-8"))
+        m["unity"] = "6000.6-invalid"
+        mpath.write_text(json.dumps(m), encoding="utf-8")
+        self.assertEqual(["metadata.unity-baseline"], self.codes())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,10 +63,12 @@ valid.
 ## Publish a version
 
 Use the ZE main checkout and a tested full source commit. Set `ZE_RELEASE_EDITOR`
-to the validated Unity Editor executable and `ZE_RELEASE_WRANGLER` to the
-installed Wrangler JavaScript entry point. The controller also uses the existing
-`unity`, `node`, `ssh zgs-worker-linux-01`, `gh` and Wrangler operator sessions.
-The signing credentials stay with the installed Worker01 publisher.
+to the validated Unity `6000.7.0f1` Editor executable (`verify_release.py` detects
+the Editor version from `--editor` and defaults to `6000.7.0f1`) and
+`ZE_RELEASE_WRANGLER` to the installed Wrangler JavaScript entry point. The
+controller also uses the existing `unity`, `node`, `ssh zgs-worker-linux-01`, `gh`
+and Wrangler operator sessions. The signing credentials stay with the installed
+Worker01 publisher.
 
 ```text
 python -B Tools/Packages/registry-preview/release.py --commit <tested-commit> --package <changed-package-id> --output <new-external-directory>

@@ -9,11 +9,16 @@ ZeroEngine 框架的核心基础设施包。
 
 ## 包含模块
 
-### 受控角色的横向运动
+### 受控角色的横向运动与移动平台随行
 
 2D 角色可设置 `ActorMotionState.MotorDrivenX = true`，由角色指令、技能和显式冲量决定可延续的横向速度。碰撞产生的位移保持不变，墙面可以减速或挡停角色。物理求解后的横速不能超过原有同向速度，也不会反向弹出；时间缩放为 `0` 时冻结态同样会清零受推横速且保留 `WorkspaceVelocity`。默认关闭，空间模式和纵向速度保持原有行为。
 
-使用 `ActorMotor2D` 时调用 `SyncFromBody()`。自定义驱动需要在下一次物理步前调用 `ObserveBodyVelocity`，仅当 `ShouldWriteHorizontalVelocity(observedX)` 为真时将修正后的 `CurrentVelocity.X` 写回刚体（内置 `1e-4` 浮点容差，未受推零写回）。只在控制端使用。解冻调用 `HandleTimeScaleChanged` 时遵循既有契约：由宿主按冻结前时域传入恢复后的观测速度。需要保留的冲量通过运动内核输入，自然滑行的刚体继续使用默认模式。
+移动平台随行通过 `ActorMotionState.SetPlatformVelocity` / `ClearPlatformVelocity` 与 `ShouldWriteBodyVelocity` 实现参考系解耦（不修改 Transform 父子级，不依赖碰撞体摩擦）：`WorkspaceVelocity` 与 `CurrentVelocity` 始终保持角色相对平台速度，仅在写回刚体时叠加平台世界速度，在 `ObserveBodyVelocity` 时无回弹地扣除平台速度（撞墙不会产生反向残速，且与 `MotorDrivenX` 正交兼容）。向上起跳或施加正向纵向冲量、进入冻结（`timeScale <= 0`）、启用全速覆盖或活动休眠时自动脱离随行；未主动起跳时，上升或旋转平台产生的被动向上推速会被 `SetPlatformVelocity` 识别并重基线，不触发掉随行死循环，也不二次叠加平台纵速，超出被动包络的外部直写上抛仍正常脱离。2D 侧提供：
+- 平台驱动：`IActorPlatformVelocity2D`、`KinematicPlatformVelocity2D`（提供 `Ensure` / `MovePosition` / `MoveRotation` / `StopLinear` / `StopAngular` / `StopAll`，默认对齐 `RigidbodyInterpolation2D.Interpolate` 并提供末步保活）与 `ActorPlatformUtility2D`（`SamplePointVelocity` / `TeleportBodyImmediate` / `StopKinematicLinear` / `StopKinematicAngular` / `StopKinematicBody`）；
+- 承重接触与随行跟踪：`ActorPlatformSupport2D`（按碰撞体汇总 `normalImpulse` 并冲量加权取承重点、零冲量最高点回退、单向平台 `HasDisabledContact` 守卫与物理体对齐的最近射线回退）与 `ActorPlatformCarryTracker2D`（统一管理承重碰撞体、急降窄射线续跟与反序物理步内宽限 `HasCarryForCurrentStep`，已直接内置于 `ActorMotor2D.SyncFromBody(bodyCollider, supportMask)` / `SyncPlatformCarry(bodyCollider, supportMask)`）；
+- 调度：`ActorPlatformCarryScheduler2D` / `IActorPlatformCarryRider2D`（`[DefaultExecutionOrder(2000)]` 后置物理步统一同步，彻底消除角色与 DOTween/移动平台的实例化顺序竞态）。
+
+使用 `ActorMotor2D` 时可直接调用零胶水入口 `SyncFromBody(bodyCollider, supportMask)` 与 `SyncPlatformCarry(bodyCollider, supportMask)`（保留手工传参重载）。自定义驱动（如项目自带 `Movement` / 传感器）只需组合 `ActorMotionState` + `ActorPlatformCarryTracker2D` + `ActorPlatformSupport2D` 并注册至 `ActorPlatformCarryScheduler2D`，无需手写接触排序、单向过滤或反序宽限逻辑（内置 `1e-4` 浮点容差，静止零写回）。只在控制端使用。解冻调用 `HandleTimeScaleChanged` 时遵循既有契约：由宿主按冻结前时域传入恢复后的观测速度。需要保留的冲量通过运动内核输入，自然滑行的刚体继续使用默认模式。
 
 ### Core (核心)
 - `Singleton<T>` - 非持久单例基类
@@ -160,3 +165,6 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 - `ZeroEngine.Entity.EntityComponentRegistry<TBase>` / `IEntityTickableComponent` - 按类型与接口能力查询的实体组件容器及确定性 `LogicUpdate`/`PhysicUpdate` 调度；2.9.0 `ByType` 返回缓存只读视图，迭代期同类型替换延后下轮生效。
 - `ZeroEngine.Entity.EntityActivationLifecycle` - 单调激活代次与先失效代次再 LIFO 幂等清理的失活生命周期；2.9.0 复用内部暂存列表消除池化循环拆箱/数组分配。
 - `ZeroEngine.Entity.DeathLifecyclePipeline<TContext>` / `DeathRecoveryToken` - 重入保护的 4 阶段濒死拦截/同步恢复窗/复活复检/单次确认死亡状态机，2.9.0 新增 `DeathLifecycleOutcome.Cancelled` 与代次夹心保护的可选 `isExecutionValid` 归属复验。
+
+### Throttled Resource Cleanup Gate (2.13.0)
+- `ZeroEngine.Performance.ThrottledResourceCleanupGate` - 纯 C# 单调时钟清理门控（`Request` / `TryBegin` / `Complete` / `Reset`）：合并重复的 `UnloadUnusedAssets` 等清理请求，强制单次在途、成功后冷却、最大延期兜底与紧急内存压力放行，失败时保留待处理状态。单测：`ZeroEngine.Tests.Editor.ThrottledResourceCleanupGateTests`。

@@ -18,7 +18,8 @@ namespace ZeroEngine.Actor
         ActivitySuspended = 1 << 3,
         StaticBody = 1 << 4,
         VelocityOverridden = 1 << 5,
-        HorizontalVelocityOverridden = 1 << 6
+        HorizontalVelocityOverridden = 1 << 6,
+        PlatformCarryDetached = 1 << 7
     }
 
     /// <summary>
@@ -134,6 +135,7 @@ namespace ZeroEngine.Actor
         public bool IsGravityLocked => (Flags & ActorMotionFlags.GravityLocked) != 0;
         public bool IsActivitySuspended => (Flags & ActorMotionFlags.ActivitySuspended) != 0;
         public bool IsStaticBody => (Flags & ActorMotionFlags.StaticBody) != 0;
+        public bool IsPlatformCarryDetached => (Flags & ActorMotionFlags.PlatformCarryDetached) != 0;
 
         public bool IsValid =>
             (SpaceMode == PhysicsSpaceMode.Planar2D || SpaceMode == PhysicsSpaceMode.Spatial3D) &&

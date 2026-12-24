@@ -307,6 +307,46 @@ ramping.
   or Unity types. Clients feed the deterministic `Seed` and local accessibility
   multiplier into their own `CameraShakeMixer`.
 
+## Floating text pipeline and layout (0.16.0)
+
+`FloatingTextPipeline<TTarget, TStyle, TLifetime, TSpec>` (pure System) turns number
+and text requests into readable on-screen displays without owning any rendering:
+
+```csharp
+var pipeline = new FloatingTextPipeline<object, MyStyle, long, MySpec>(sink, settings,
+    target => CaptureLifetime(target), (target, life) => IsCurrent(target, life));
+var handle = pipeline.SubmitNumber(target, style, context, value, now, window, refresh,
+    unscaled, spec, new FloatingTextLayoutKey(groupId, priority));
+pipeline.SubmitText(textSpec, new FloatingTextLayoutKey(groupId), now);
+pipeline.Tick(now, unscaledNow, FloatingTextScreen.FromViewport(width, height, 24f));
+```
+
+- **Merging** reuses `FeedbackNumberMerger`: one commit per successful display;
+  merged requests update the existing display (`TryUpdateNumber`) with no new
+  geometry. `refresh` throttles intermediate totals, and the final total is always
+  flushed by the merge deadline. Expired or retired displays stop accepting totals,
+  so later hits start a new display instead of updating a fading one.
+- **Sink contract** (`IFloatingTextSink<TSpec>`): `TryCreate` (receiving a fixed
+  per-group `FloatingTextSpawnHint` with ordinal and alternating/directional `SideSign`),
+  `TryUpdateNumber`, `TrySample` (`Pending` / `Ready` / `Expired`, exact rotated
+  screen-pixel bounds plus optional target head `FloorY`), `ApplyPlacement`,
+  `Retire` and idempotent `Release`. Handles carry a reuse generation; stale handles
+  never address a newer display. Pending displays are skipped by layout until ready.
+- **Layout** (`FloatingTextLayout`, deterministic, allocation-free after warm-up):
+  supports `Scatter` (free 2D parabolic/burst trajectories with per-item screen
+  clamping and overflow retirement, no vertical stacking), `Fountain` (2D staggered
+  spray with same-side outward nudge), and `VerticalStack` (strict column) modes.
+  In `Fountain` / `VerticalStack`, a fixed-order monotone fixed-point solver keeps
+  high-priority criticals at the focal spot with zero intra-group overlap,
+  compressible spacing (`SpacingPixels` → `MinSpacingPixels`), and
+  `TargetHeadPaddingPixels` head-floor clearance. Pixel values use a 1080p reference.
+- Text requests share the same groups and layout but never merge or count as
+  numbers. Density policies (for example `FeedbackNumberDensity`) stay with the
+  caller, which resolves the context before `SubmitNumber`.
+
+`com.zerogamestudio.zeroengine.floatingtext` provides the Unity renderer, style
+assets and editor preview built on this contract.
+
 ## Unity impact playback
 
 Reference `ZeroEngine.GameFeel.Unity` to play the same response through Unity renderers and cameras. `ImpactEnvelopes` exposes normalized direction, color, screen-shake, peak-hold solid flash (`SolidFlashWeight`), smooth `tanh` soft-saturation (`SoftCompress` / `SoftCompressVector`) and active-envelope dominance (`DominanceWeight`) curves from `ZeroEngine.GameFeel`; these accept the caller's measured impact progress and do not fix the game's clock, damage rules or palette.

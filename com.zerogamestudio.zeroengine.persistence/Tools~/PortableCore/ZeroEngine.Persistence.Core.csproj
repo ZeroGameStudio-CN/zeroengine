@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Persistence.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Core/AssemblyInfo.cs" />
+    <Compile Include="../../Runtime/Core/AtomicFileOps.cs" />
+    <Compile Include="../../Runtime/Core/AtomicSlotJournalFile.cs" />
+    <Compile Include="../../Runtime/Core/AtomicSnapshotFile.cs" />
+    <Compile Include="../../Runtime/Core/AtomicVerifiedFileStore.cs" />
+    <Compile Include="../../Runtime/Core/BinarySlotCodec.cs" />
+    <Compile Include="../../Runtime/Core/CommitHandle.cs" />
+    <Compile Include="../../Runtime/Core/HandleBoundFileOps.cs" />
+    <Compile Include="../../Runtime/Core/IndexedSlotLocks.cs" />
+    <Compile Include="../../Runtime/Core/JsonEnvelopeSlotCodec.cs" />
+    <Compile Include="../../Runtime/Core/ReceiptRecoveryProcessor.cs" />
+    <Compile Include="../../Runtime/Core/SlotCodecContracts.cs" />
+    <Compile Include="../../Runtime/Core/SlotRecoveryPolicy.cs" />
+    <Compile Include="../../Runtime/Core/SnapshotBatchStore.cs" />
+    <Compile Include="../../Runtime/Core/VerifiedFileIO.cs" />
+  </ItemGroup>
+</Project>

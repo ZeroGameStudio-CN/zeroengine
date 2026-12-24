@@ -275,6 +275,7 @@ namespace ZeroEngine.Persistence
                                             SlotTransactionPaths.DigestEquals(evidence.CandidateSha256, journal.CandidateSha256);
                                         bool provenByBaseCopy =
                                             journal.State == SlotTransactionState.Prepared &&
+                                            journal.BaseCopyVerified &&
                                             VerifiedFileIO.IsSha256Hex(journal.BaseLiveSha256) &&
                                             SlotTransactionPaths.DigestEquals(evidence.CandidateSha256, journal.BaseLiveSha256);
                                         bool provenByMarker =

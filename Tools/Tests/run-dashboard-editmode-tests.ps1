@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$UnityPath = 'D:\unity\editors\6000.6.4f1\Editor\Unity.exe',
+    [string]$UnityPath = 'D:\unity\editors\6000.7.0f1\Editor\Unity.exe',
     [string]$ResultsDir = (Join-Path ([IO.Path]::GetTempPath()) ('zeroengine-dashboard-results-' + [guid]::NewGuid().ToString('N'))),
     [ValidateSet('dashboard-only', 'dashboard-with-modules', 'modules-only')]
     [string[]]$Lanes = @('dashboard-only', 'dashboard-with-modules', 'modules-only'),
@@ -42,7 +42,7 @@ foreach ($lane in $selectedLaneDefinitions) {
     }
 
     $dependencies = [ordered]@{
-        'com.unity.test-framework' = '1.8.0'
+        'com.unity.test-framework' = '1.9.0'
         'com.unity.modules.physics' = '1.0.0'
         'com.unity.modules.physics2d' = '1.0.0'
         'com.unity.modules.ai' = '1.0.0'
@@ -68,7 +68,7 @@ foreach ($lane in $selectedLaneDefinitions) {
         testables = @($lane.Packages)
     } | ConvertTo-Json -Depth 8
     Set-Content -LiteralPath (Join-Path $packagesPath 'manifest.json') -Value $manifest -Encoding UTF8
-    Set-Content -LiteralPath (Join-Path $settingsPath 'ProjectVersion.txt') -Value 'm_EditorVersion: 6000.6.4f1' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $settingsPath 'ProjectVersion.txt') -Value 'm_EditorVersion: 6000.7.0f1' -Encoding UTF8
 
     & (Join-Path $PSScriptRoot 'Test-ZeroEngineDashboardDescriptors.ps1') -RootPath $repositoryRoot -ProjectManifest (Join-Path $packagesPath 'manifest.json')
 

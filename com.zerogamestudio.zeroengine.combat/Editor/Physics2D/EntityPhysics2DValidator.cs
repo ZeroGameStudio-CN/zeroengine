@@ -40,6 +40,25 @@ namespace ZeroEngine.Combat.Editor
         /// </summary>
         public IReadOnlyList<MultiPartColliderDescriptor> Colliders { get; set; }
 
+        /// <summary>
+        /// Optional required presence/body collider descriptor (e.g. an entity's root physical presence or aura collider).
+        /// Always enforced with <c>DisabledByDefault = false</c> so pre-disabled or missing presence colliders fail closed
+        /// even when separate hurtboxes remain reachable.
+        /// </summary>
+        public MultiPartColliderDescriptor? PresenceCollider { get; set; }
+
+        /// <summary>
+        /// Optional child transforms (such as an entity's internal Core node) that must remain coaxial with
+        /// <see cref="Root"/> on the 2D XY plane in root local space.
+        /// </summary>
+        public IReadOnlyList<Transform> RequiredCoaxialNodes { get; set; }
+
+        /// <summary>
+        /// Maximum allowed local XY offset for <see cref="RequiredCoaxialNodes"/> relative to <see cref="Root"/>.
+        /// Defaults to <c>0.01f</c>.
+        /// </summary>
+        public float CoaxialToleranceXY { get; set; } = 0.01f;
+
         public bool IsRuntimeInstance { get; set; }
 
         /// <summary>
@@ -135,6 +154,121 @@ namespace ZeroEngine.Combat.Editor
             var explicitlyCovered = new HashSet<Collider2D>();
             int reachableColliderCount = 0;
             bool requireRootActive = !request.AllowInactivePrefabRoot;
+
+            if (request.PresenceCollider.HasValue)
+            {
+                var rawPresence = request.PresenceCollider.Value;
+                string presencePurpose = string.IsNullOrEmpty(rawPresence.Purpose) ? "PresenceCollider" : rawPresence.Purpose;
+                var enforcedPresence = new MultiPartColliderDescriptor(
+                    rawPresence.ColliderTransform,
+                    rawPresence.Collider,
+                    rawPresence.CreatedAtRuntime,
+                    disabledByDefault: false,
+                    rawPresence.RequireNonTrigger,
+                    rawPresence.HasValidAuthoredSize,
+                    presencePurpose,
+                    rawPresence.RequireTrigger);
+
+                if (enforcedPresence.Collider)
+                    explicitlyCovered.Add(enforcedPresence.Collider);
+
+                Transform presenceTf = enforcedPresence.Collider
+                    ? enforcedPresence.Collider.transform
+                    : enforcedPresence.ColliderTransform;
+                int issuesBefore = issues.Count;
+
+                if (presenceTf && !presenceTf.IsChildOf(rootTf))
+                {
+                    string outsidePath = MultiPartRigValidator.BuildHierarchyPath(presenceTf, rootTf);
+                    issues.Add(new MultiPartRigValidationIssue(
+                        MultiPartValidationSeverity.Error,
+                        "COLLIDER_OUTSIDE_ROOT",
+                        $"{presencePurpose} Transform '{outsidePath}' is outside entity root '{rootPath}'.",
+                        nodePath: outsidePath));
+                }
+
+                MultiPartRigValidator.ValidateColliderDescriptor(
+                    slotId: null,
+                    enforcedPresence,
+                    rootTf,
+                    request.IsRuntimeInstance,
+                    issues);
+
+                bool isPresenceActive = presenceTf && (request.IsRuntimeInstance
+                    ? presenceTf.gameObject.activeInHierarchy
+                    : IsActiveRelativeToRoot(presenceTf, rootTf, requireRootActive));
+                if (!request.IsRuntimeInstance && presenceTf && presenceTf.IsChildOf(rootTf) && !isPresenceActive)
+                {
+                    string inactivePath = MultiPartRigValidator.BuildHierarchyPath(presenceTf, rootTf);
+                    var owningRb = MultiPartRigValidator.ResolveOwningRigidbody2D(presenceTf);
+                    string bodyPath = owningRb ? MultiPartRigValidator.BuildHierarchyPath(owningRb.transform, rootTf) : string.Empty;
+                    issues.Add(new MultiPartRigValidationIssue(
+                        MultiPartValidationSeverity.Error,
+                        "COLLIDER_INACTIVE_IN_HIERARCHY",
+                        $"{presencePurpose} GameObject is inactive in prefab hierarchy; Physics2D will not detect it.",
+                        nodePath: inactivePath,
+                        owningBodyPath: bodyPath));
+                }
+
+                if (hasRootRb && presenceTf && presenceTf.IsChildOf(rootTf))
+                {
+                    var presenceOwningRb = MultiPartRigValidator.ResolveOwningRigidbody2D(presenceTf);
+                    if (presenceOwningRb != rootRb)
+                    {
+                        string presencePath = MultiPartRigValidator.BuildHierarchyPath(presenceTf, rootTf);
+                        string bodyPath = presenceOwningRb ? MultiPartRigValidator.BuildHierarchyPath(presenceOwningRb.transform, rootTf) : string.Empty;
+                        issues.Add(new MultiPartRigValidationIssue(
+                            MultiPartValidationSeverity.Error,
+                            "PRESENCE_COLLIDER_BODY_MISMATCH",
+                            $"{presencePurpose} attaches to Rigidbody2D '{(string.IsNullOrEmpty(bodyPath) ? "none" : bodyPath)}' instead of entity root Rigidbody2D '{rootPath}'.",
+                            nodePath: presencePath,
+                            owningBodyPath: bodyPath));
+                    }
+                }
+
+                if (isPresenceActive && !HasErrorSince(issues, issuesBefore))
+                {
+                    reachableColliderCount++;
+                }
+            }
+
+            if (request.RequiredCoaxialNodes != null)
+            {
+                float tolerance = float.IsFinite(request.CoaxialToleranceXY) && request.CoaxialToleranceXY >= 0f
+                    ? request.CoaxialToleranceXY
+                    : 0.01f;
+                for (int i = 0; i < request.RequiredCoaxialNodes.Count; i++)
+                {
+                    Transform node = request.RequiredCoaxialNodes[i];
+                    if (!node) continue;
+
+                    string nodePath = MultiPartRigValidator.BuildHierarchyPath(node, rootTf);
+                    if (!node.IsChildOf(rootTf))
+                    {
+                        issues.Add(new MultiPartRigValidationIssue(
+                            MultiPartValidationSeverity.Error,
+                            "COAXIAL_NODE_OUTSIDE_ROOT",
+                            $"Required coaxial node '{nodePath}' is outside entity root '{rootPath}'.",
+                            nodePath: nodePath,
+                            owningBodyPath: hasRootRb ? rootPath : string.Empty));
+                        continue;
+                    }
+
+                    Vector3 localPos = rootTf.InverseTransformPoint(node.position);
+                    if (!float.IsFinite(localPos.x)
+                        || !float.IsFinite(localPos.y)
+                        || Mathf.Abs(localPos.x) > tolerance
+                        || Mathf.Abs(localPos.y) > tolerance)
+                    {
+                        issues.Add(new MultiPartRigValidationIssue(
+                            MultiPartValidationSeverity.Error,
+                            "ENTITY_COAXIAL_OFFSET",
+                            $"Required coaxial node '{nodePath}' has XY offset ({localPos.x:0.###}, {localPos.y:0.###}) relative to entity root '{rootPath}' (tolerance {tolerance:0.###}); entity core/body must remain coaxial with entity root.",
+                            nodePath: nodePath,
+                            owningBodyPath: hasRootRb ? rootPath : string.Empty));
+                    }
+                }
+            }
 
             if (request.Colliders != null)
             {

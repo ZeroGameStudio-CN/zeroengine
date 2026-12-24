@@ -196,6 +196,24 @@ namespace ZeroEngine.Combat.Tests.Physics2D
             defP.HandleTriggerEnter(atkP.ParryCollider);
             defP.HandleTriggerEnter(atkP.ParryCollider); // duplicate Enter from sibling collider
             Assert.That(matchCount, Is.EqualTo(1));
+
+            // HitboxDriver2D suppresses Physics2D queries while suspended, stops mid-dispatch on suspend, and does not resurrect after EndWindow
+            hitbox.State.SetSuspended(true);
+            Assert.That(hitbox.QueryBox(Vector2.zero, new Vector2(4f, 4f), 0f, null), Is.EqualTo(0));
+            hitbox.State.SetSuspended(false);
+            int dispatchedBeforeSuspend = 0;
+            hitbox.QueryBox(Vector2.zero, new Vector2(4f, 4f), 0f, _ =>
+            {
+                dispatchedBeforeSuspend++;
+                hitbox.State.SetSuspended(true);
+            });
+            Assert.That(dispatchedBeforeSuspend, Is.EqualTo(1), "Suspending mid-query must immediately stop dispatching remaining candidates.");
+            hitbox.State.SetSuspended(false);
+            Assert.That(hitbox.QueryBox(Vector2.zero, new Vector2(4f, 4f), 0f, null), Is.GreaterThanOrEqualTo(2));
+            hitbox.State.SetSuspended(true);
+            hitbox.State.EndWindow();
+            hitbox.State.SetSuspended(false);
+            Assert.That(hitbox.QueryBox(Vector2.zero, new Vector2(4f, 4f), 0f, null), Is.EqualTo(0));
         }
     }
 }

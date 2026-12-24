@@ -35,6 +35,7 @@ namespace ZGS.Analytics
         private const long MaxFutureToleranceMs = 86_400_000L; // 1 day
         private const int UnknownOrphanCleanupDays = 7;
         private const long TransientPhaseExpiryMs = 120_000L;
+        private const double DefaultContextPollIntervalSeconds = 1.0d;
 
         private static CrashSentinelOptions configuredOptions;
         private static string activeSentinelPath;
@@ -44,6 +45,8 @@ namespace ZGS.Analytics
         private static bool contextDirty;
         private static string observedContextSignature;
         private static double nextHeartbeat;
+        private static double lastPollRealtime;
+        private static bool hasLastPollRealtime;
         private static string deferredDiagnosticsRoot;
         private static string deferredNativeCrashRoot;
         private static int deferredPendingRetriesRemaining;
@@ -98,6 +101,8 @@ namespace ZGS.Analytics
             contextDirty = false;
             observedContextSignature = null;
             nextHeartbeat = 0;
+            lastPollRealtime = 0;
+            hasLastPollRealtime = false;
             initialized = false;
             deferredDiagnosticsRoot = null;
             deferredNativeCrashRoot = null;
@@ -116,15 +121,31 @@ namespace ZGS.Analytics
         internal static void SetGameInstallDirForTests(string path) =>
             gameInstallDirOverrideForTests = path;
 
+        internal static bool ShouldAutoInitialize(
+            bool alreadyInitialized,
+            bool isEditor,
+            bool isAutomationIsolated,
+            bool autoInitialize,
+            bool serviceInitialized,
+            bool analyticsConfigured) =>
+            !alreadyInitialized &&
+            !isEditor &&
+            !isAutomationIsolated &&
+            autoInitialize &&
+            serviceInitialized &&
+            analyticsConfigured;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AutoInitialize()
         {
             CrashSentinelOptions options = ActiveOptions;
-            if (initialized ||
-                Application.isEditor ||
-                AnalyticsBootstrap.IsAutomationIsolated ||
-                !options.AutoInitialize ||
-                !AnalyticsService.IsInitialized)
+            if (!ShouldAutoInitialize(
+                    initialized,
+                    Application.isEditor,
+                    AnalyticsBootstrap.IsAutomationIsolated,
+                    options.AutoInitialize,
+                    AnalyticsService.IsInitialized,
+                    AnalyticsConfig.IsConfigured))
             {
                 return;
             }
@@ -221,7 +242,7 @@ namespace ZGS.Analytics
 
         public static void Tick(double realtimeSeconds)
         {
-            if (activeRecord == null)
+            if (activeRecord == null || double.IsNaN(realtimeSeconds) || double.IsInfinity(realtimeSeconds))
                 return;
 
             if (!string.IsNullOrEmpty(transientPhase) &&
@@ -233,7 +254,25 @@ namespace ZGS.Analytics
                 contextDirty = true;
             }
 
+            bool clockMovedBackward = hasLastPollRealtime && realtimeSeconds < lastPollRealtime;
+            bool pollDue = !hasLastPollRealtime ||
+                           clockMovedBackward ||
+                           realtimeSeconds - lastPollRealtime >= DefaultContextPollIntervalSeconds;
+            if (!contextDirty && realtimeSeconds < nextHeartbeat && !pollDue)
+                return;
+
             CrashSentinelOptions options = ActiveOptions;
+            if (clockMovedBackward)
+            {
+                int heartbeatWindow = options.HeartbeatSeconds > 0
+                    ? options.HeartbeatSeconds
+                    : CrashSentinelOptions.DefaultHeartbeatSeconds;
+                if (nextHeartbeat > realtimeSeconds + heartbeatWindow)
+                    nextHeartbeat = realtimeSeconds + heartbeatWindow;
+            }
+
+            lastPollRealtime = realtimeSeconds;
+            hasLastPollRealtime = true;
             CrashSentinelContext context = CaptureContext(options, null);
             CrashSentinelCustomField[] fields = SanitizeCustomFields(context?.CustomFields);
             string scene = CrashSentinelSanitizer.SanitizeIdentifier(context?.Scene, 64, string.Empty);
@@ -367,6 +406,9 @@ namespace ZGS.Analytics
             transientPhase = null;
             transientPhaseStartedUtcMs = 0;
             contextDirty = false;
+            nextHeartbeat = 0;
+            lastPollRealtime = 0;
+            hasLastPollRealtime = false;
             CrashSentinelOptions options = ActiveOptions;
             (string[] baselineDirs, bool baselineComplete, string baselineRootHash) =
                 CaptureBaselineCrashDirs(nativeCrashRoot);
@@ -418,6 +460,9 @@ namespace ZGS.Analytics
                 SceneManager.activeSceneChanged -= HandleActiveSceneChanged;
                 activeSentinelPath = null;
                 activeRecord = null;
+                nextHeartbeat = 0;
+                lastPollRealtime = 0;
+                hasLastPollRealtime = false;
             }
 
             if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(sessionId))

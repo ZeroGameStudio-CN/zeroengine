@@ -79,6 +79,8 @@ namespace ZeroEngine.Combat.Core
         private double continuousAccumulator;
         private double continuousInterval;
         private bool isContinuous;
+        private bool defaultSuspended;
+        private HashSet<object> suspendOwners;
         private bool isAdvancing;
         private int advancingWindowVersion;
         private double pendingAdvanceDt;
@@ -89,6 +91,15 @@ namespace ZeroEngine.Combat.Core
         }
 
         public bool IsActive { get; private set; }
+        /// <summary>
+        /// Orthogonal suspension state (e.g. time-stop, freeze, cutscene pause).
+        /// Preserved independently of window lifecycle so ending a window while suspended never reopens on resume.
+        /// </summary>
+        public bool IsSuspended => defaultSuspended || (suspendOwners != null && suspendOwners.Count > 0);
+        /// <summary>
+        /// Single source of truth for whether hit colliders and overlap queries should be active right now.
+        /// </summary>
+        public bool IsEffectivelyActive => IsActive && !IsSuspended;
         public int WindowVersion { get; private set; }
         public CombatFeedbackId CurrentFeedbackId { get; private set; }
         public float ElapsedSeconds => (float)elapsed;
@@ -139,6 +150,38 @@ namespace ZeroEngine.Combat.Core
             parriedTargets.Clear();
         }
 
+        public void SetSuspended(bool suspended)
+        {
+            defaultSuspended = suspended;
+        }
+
+        /// <summary>
+        /// Adds <paramref name="owner"/> to the orthogonal suspension owner set using idempotent per-owner semantics:
+        /// distinct owners hold suspension independently, while repeated calls for the same owner return false
+        /// and do not reference-count.
+        /// </summary>
+        public bool Suspend(object owner)
+        {
+            if (owner == null) return false;
+            suspendOwners ??= new HashSet<object>();
+            return suspendOwners.Add(owner);
+        }
+
+        /// <summary>
+        /// Removes <paramref name="owner"/> from the orthogonal suspension owner set (idempotent per-owner semantics).
+        /// </summary>
+        public bool Resume(object owner)
+        {
+            if (owner == null || suspendOwners == null) return false;
+            return suspendOwners.Remove(owner);
+        }
+
+        public void ClearSuspensions()
+        {
+            defaultSuspended = false;
+            suspendOwners?.Clear();
+        }
+
         public void MarkParried(CombatActorId targetActor)
         {
             if (targetActor.IsValid) parriedTargets.Add(targetActor);
@@ -152,7 +195,7 @@ namespace ZeroEngine.Combat.Core
         /// </summary>
         public bool TryAdmitTarget(CombatActorId targetActor)
         {
-            if (!IsActive || !targetActor.IsValid) return false;
+            if (!IsEffectivelyActive || !targetActor.IsValid) return false;
             if (parriedTargets.Contains(targetActor)) return false;
             return admittedTargets.Add(targetActor);
         }
@@ -163,7 +206,7 @@ namespace ZeroEngine.Combat.Core
         /// </summary>
         public bool TryAdmitTargetAtTime(CombatActorId targetActor, float now)
         {
-            if (!IsActive || !targetActor.IsValid || !CombatVector3.IsFiniteScalar(now)) return false;
+            if (!IsEffectivelyActive || !targetActor.IsValid || !CombatVector3.IsFiniteScalar(now)) return false;
             if (parriedTargets.Contains(targetActor)) return false;
             if (!isContinuous) return admittedTargets.Add(targetActor);
 
@@ -194,7 +237,7 @@ namespace ZeroEngine.Combat.Core
         public bool Advance(float deltaTime, out int pulseCount, Action<CombatFeedbackId> onPulse = null)
         {
             pulseCount = 0;
-            if (!IsActive || !CombatVector3.IsFiniteScalar(deltaTime) || deltaTime <= 0f)
+            if (!IsEffectivelyActive || !CombatVector3.IsFiniteScalar(deltaTime) || deltaTime <= 0f)
                 return IsActive;
 
             if (isAdvancing && WindowVersion == advancingWindowVersion)
@@ -210,7 +253,7 @@ namespace ZeroEngine.Combat.Core
             try
             {
                 double nextDt = deltaTime;
-                while (IsActive && WindowVersion == advancingWindowVersion && nextDt > 0d)
+                while (IsEffectivelyActive && WindowVersion == advancingWindowVersion && nextDt > 0d)
                 {
                     int expectedVersion = WindowVersion;
                     bool expiresThisStep = duration > 0d && elapsed + nextDt + TimeEpsilon >= duration;
@@ -231,7 +274,7 @@ namespace ZeroEngine.Combat.Core
 
                             for (int i = 0; i < pulses; i++)
                             {
-                                if (!IsActive || WindowVersion != expectedVersion) break;
+                                if (!IsEffectivelyActive || WindowVersion != expectedVersion) break;
                                 admittedTargets.Clear();
                                 CurrentFeedbackId = feedbackGenerator.NextPulse(CurrentFeedbackId);
                                 pulseCount++;
@@ -240,14 +283,17 @@ namespace ZeroEngine.Combat.Core
                         }
                     }
 
-                    if (!IsActive || WindowVersion != expectedVersion)
+                    if (WindowVersion != expectedVersion)
                         break;
 
                     if (expiresThisStep)
                     {
-                        EndWindow();
+                        if (IsActive) EndWindow();
                         break;
                     }
+
+                    if (!IsEffectivelyActive)
+                        break;
 
                     nextDt = pendingAdvanceDt;
                     pendingAdvanceDt = 0d;

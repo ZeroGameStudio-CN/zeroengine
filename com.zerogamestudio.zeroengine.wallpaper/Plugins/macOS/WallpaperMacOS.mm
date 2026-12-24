@@ -9,6 +9,15 @@ static NSWindowCollectionBehavior _origBehavior;
 static BOOL _origIgnoresMouseEvents;
 static BOOL _isAttached = NO;
 
+// Workspace sleep / session visibility state
+static BOOL _observersInstalled = NO;
+static BOOL _isScreenAsleep = NO;
+static BOOL _isSessionInactive = NO;
+static id _screenSleepObserver = nil;
+static id _screenWakeObserver = nil;
+static id _sessionResignObserver = nil;
+static id _sessionBecomeObserver = nil;
+
 static NSWindow *FindUnityWindow() {
     NSApplication *app = [NSApplication sharedApplication];
     NSWindow *window = [app mainWindow];
@@ -22,6 +31,42 @@ static NSWindow *FindUnityWindow() {
     }
 
     return nil;
+}
+
+static void EnsureWorkspaceObserversInstalled() {
+    if (_observersInstalled || ![NSThread isMainThread]) return;
+    NSNotificationCenter *wsCenter = [[NSWorkspace sharedWorkspace] notificationCenter];
+    if (!wsCenter) return;
+
+    _screenSleepObserver = [wsCenter addObserverForName:NSWorkspaceScreensDidSleepNotification
+                                                 object:nil
+                                                  queue:[NSOperationQueue mainQueue]
+                                             usingBlock:^(NSNotification *note) {
+                                                 (void)note;
+                                                 _isScreenAsleep = YES;
+                                             }];
+    _screenWakeObserver = [wsCenter addObserverForName:NSWorkspaceScreensDidWakeNotification
+                                                object:nil
+                                                 queue:[NSOperationQueue mainQueue]
+                                            usingBlock:^(NSNotification *note) {
+                                                (void)note;
+                                                _isScreenAsleep = NO;
+                                            }];
+    _sessionResignObserver = [wsCenter addObserverForName:NSWorkspaceSessionDidResignActiveNotification
+                                                   object:nil
+                                                    queue:[NSOperationQueue mainQueue]
+                                               usingBlock:^(NSNotification *note) {
+                                                   (void)note;
+                                                   _isSessionInactive = YES;
+                                               }];
+    _sessionBecomeObserver = [wsCenter addObserverForName:NSWorkspaceSessionDidBecomeActiveNotification
+                                                   object:nil
+                                                    queue:[NSOperationQueue mainQueue]
+                                               usingBlock:^(NSNotification *note) {
+                                                   (void)note;
+                                                   _isSessionInactive = NO;
+                                               }];
+    _observersInstalled = YES;
 }
 
 extern "C" {
@@ -48,6 +93,8 @@ BOOL WallpaperMac_Attach() {
 
         NSScreen *screen = [window screen] ?: [NSScreen mainScreen];
         if (!screen) return NO;
+
+        EnsureWorkspaceObserversInstalled();
 
         // 备份原始状态（纯 getter，不会抛）
         _cachedWindow = window;
@@ -143,6 +190,42 @@ BOOL WallpaperMac_IsWindowFullScreen() {
         NSWindow *window = _cachedWindow ?: FindUnityWindow();
         if (!window) return NO;
         return (window.styleMask & NSWindowStyleMaskFullScreen) != 0 ? YES : NO;
+    }
+}
+
+// Authoritative macOS occlusion query via NSWindow.occlusionState.
+// Returns: 0 = visible, 1 = fully occluded, -1 = unavailable/uncertain (fail-open visible).
+int WallpaperMac_GetOcclusionState() {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return -1;
+        EnsureWorkspaceObserversInstalled();
+        NSWindow *window = _cachedWindow ?: FindUnityWindow();
+        if (!window) return -1;
+        NSWindowOcclusionState state = [window occlusionState];
+        return (state & NSWindowOcclusionStateVisible) != 0 ? 0 : 1;
+    }
+}
+
+BOOL WallpaperMac_IsScreenAsleep() {
+    if ([NSThread isMainThread]) {
+        EnsureWorkspaceObserversInstalled();
+    }
+    return _isScreenAsleep;
+}
+
+BOOL WallpaperMac_IsSessionInactive() {
+    if ([NSThread isMainThread]) {
+        EnsureWorkspaceObserversInstalled();
+    }
+    return _isSessionInactive;
+}
+
+BOOL WallpaperMac_IsMiniaturized() {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return NO;
+        NSWindow *window = _cachedWindow ?: FindUnityWindow();
+        if (!window) return NO;
+        return [window isMiniaturized] ? YES : NO;
     }
 }
 

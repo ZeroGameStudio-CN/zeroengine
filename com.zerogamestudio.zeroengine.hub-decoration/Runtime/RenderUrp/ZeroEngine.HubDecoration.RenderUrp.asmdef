@@ -18,7 +18,7 @@
   "versionDefines": [
     {
       "name": "com.zerogamestudio.zeroengine.render.urp",
-      "expression": "0.13.0",
+      "expression": "0.13.3",
       "define": "ZE_HUBDECOR_HAS_RENDER_URP"
     }
   ],

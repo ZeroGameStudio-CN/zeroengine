@@ -92,5 +92,23 @@ namespace ZeroEngine.Render.Tests.Editor
             Assert.That(mask.Intensity,Is.EqualTo(.06f).Within(.0001));
             Assert.That(Count(mask),Is.InRange(1600,2500));
         }
+        [Test] public void ConfigureRetention_ExtendsHoldAndFade_AndIgnoresInvalidValues()
+        {
+            var mask=Canvas();
+            Assert.That(mask.HoldSeconds,Is.EqualTo(3f));
+            Assert.That(mask.FadeSeconds,Is.EqualTo(5f));
+            mask.ConfigureRetention(18f,10f);
+            mask.ConfigureRetention(-5f,0f);
+            mask.ConfigureRetention(float.NaN,float.PositiveInfinity);
+            Assert.That(mask.HoldSeconds,Is.EqualTo(18f));
+            Assert.That(mask.FadeSeconds,Is.EqualTo(10f));
+            mask.Deposit(.8f);
+            mask.Advance(18f);
+            Assert.That(mask.Intensity,Is.EqualTo(.8f).Within(.0001));
+            mask.Advance(5f);
+            Assert.That(mask.Intensity,Is.EqualTo(.4f).Within(.0001));
+            mask.Advance(5f);
+            Assert.That(mask.Intensity,Is.Zero);
+        }
     }
 }

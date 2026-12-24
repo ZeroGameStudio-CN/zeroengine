@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Combat.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.FogOfWar.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.GameFeel.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Local.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Motion.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Persistence.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Presentation.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Protocol.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Recovery.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Replication.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Session.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Core.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.MultiPart.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Projectiles.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.fogofwar/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.gamefeel/Tools~/PortableCore/ZeroEngine.GameFeel.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.persistence/Tools~/PortableCore/ZeroEngine.Persistence.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Editor/Achievement/MultiplayerAchievementBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/CombatBridge/CombatBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/CompatibilityValidatorTests.cs" />
+    <Compile Include="../../Tests/Editor/Dlc/MultiplayerDlcBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/FishNet/FishNetNetworkSimulatorTests.cs" />
+    <Compile Include="../../Tests/Editor/FishNet/FishNetSessionChannelsTests.cs" />
+    <Compile Include="../../Tests/Editor/FogOfWar/MultiplayerFogOfWarBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/GameFeel/ReplicatedFeedbackGateTests.cs" />
+    <Compile Include="../../Tests/Editor/LocalDevelopmentRoomServiceTests.cs" />
+    <Compile Include="../../Tests/Editor/LocalMultiplayerLaunchArgumentsTests.cs" />
+    <Compile Include="../../Tests/Editor/ModSystem/MultiplayerModSystemBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/Motion/ActorMotionMultiplayerTests.cs" />
+    <Compile Include="../../Tests/Editor/Motion/MotionPredictionTests.cs" />
+    <Compile Include="../../Tests/Editor/MultiplayerFakes.cs" />
+    <Compile Include="../../Tests/Editor/MultiplayerPresentationViewModelTests.cs" />
+    <Compile Include="../../Tests/Editor/MultiplayerSessionCoordinatorTests.cs" />
+    <Compile Include="../../Tests/Editor/MultiplayerViewStateTests.cs" />
+    <Compile Include="../../Tests/Editor/Persistence/MultiplayerPersistenceBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/Preview/MultiplayerFeatureGatePolicyTests.cs" />
+    <Compile Include="../../Tests/Editor/ProtocolAndSessionTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/IdempotentReceiptLedgerTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/ReconnectTicketCodecTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/RecoveryIncrementalQueueTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/RecoverySessionGateTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/RecoverySignalTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/RecoverySnapshotTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/SnapshotTransferTrackerTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/TwoPhaseTransitionGateTests.cs" />
+    <Compile Include="../../Tests/Editor/Recovery/UnanimousChoiceGateTests.cs" />
+    <Compile Include="../../Tests/Editor/Replication/ActorReplicationAndAnimationTests.cs" />
+    <Compile Include="../../Tests/Editor/Replication/ReplicationKernelTests.cs" />
+    <Compile Include="../../Tests/Editor/Replication/ReplicationWindowTests.cs" />
+    <Compile Include="../../Tests/Editor/SessionOperationQueueTests.cs" />
+    <Compile Include="../../Tests/Editor/Steam/SteamRoomMetadataTests.cs" />
+    <Compile Include="../../Tests/Editor/Steam/SteamRoomServiceTests.cs" />
+    <Compile Include="../../Tests/Editor/WorldPresentationReplicatorTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

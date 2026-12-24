@@ -17,6 +17,8 @@ namespace ZeroEngine.UI.Offscreen
         AlertParryable = 3,
         AlertUnparryable = 4,
         AlertRanged = 5,
+        Teammate = 6,
+        TeammateDowned = 7,
     }
 
     /// <summary>
@@ -374,6 +376,10 @@ namespace ZeroEngine.UI.Offscreen
             => kind == OffscreenMarkerKind.AlertParryable
                || kind == OffscreenMarkerKind.AlertUnparryable
                || kind == OffscreenMarkerKind.AlertRanged;
+
+        public static bool IsTeammateKind(OffscreenMarkerKind kind)
+            => kind == OffscreenMarkerKind.Teammate
+               || kind == OffscreenMarkerKind.TeammateDowned;
 
         internal static void ComputeEdgeBounds(
             Vector2 canvasSize,
