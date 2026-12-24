@@ -3,6 +3,15 @@ using UnityEngine;
 namespace ZGS.Analytics
 {
     /// <summary>
+    /// 匿名设备 ID 采集策略。隐私合规或受限平台可设为 <see cref="Disabled"/> 彻底禁用（无静默回退哈希）。
+    /// </summary>
+    public enum DeviceIdPolicy
+    {
+        DefaultHashed = 0,
+        Disabled = 1
+    }
+
+    /// <summary>
     /// 设备信息采集 - 工业级标准
     /// 参考 Firebase Analytics / Unity Analytics
     /// </summary>
@@ -218,12 +227,89 @@ namespace ZGS.Analytics
         }
 
         /// <summary>
-        /// 可插拔匿名设备 ID 提供者（用于 iOS 隐私规范或主机平台合规覆写；返回 null/空时回退默认哈希）。
+        /// 设备 ID 采集策略；设为 <see cref="DeviceIdPolicy.Disabled"/> 时始终返回空字符串且不回退系统硬件哈希。
+        /// </summary>
+        public static DeviceIdPolicy DeviceIdCollectionPolicy { get; set; } = DeviceIdPolicy.DefaultHashed;
+
+        /// <summary>
+        /// 可插拔匿名设备 ID 提供者（用于 iOS 隐私规范或主机平台合规覆写；返回 null/空时回退默认哈希；
+        /// 若 <see cref="DeviceIdCollectionPolicy"/> 为 <see cref="DeviceIdPolicy.Disabled"/> 则不会调用）。
         /// </summary>
         public static System.Func<string> DeviceIdProvider { get; set; }
 
+        private static readonly System.Collections.Generic.HashSet<string> ValidStoreChannels =
+            new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
+            {
+                "steam", "epic", "appstore", "googleplay", "taptap",
+                "nintendo", "psn", "xbox", "direct", "editor", "other"
+            };
+
+        internal static bool IsValidStoreChannel(string value)
+        {
+            return !string.IsNullOrWhiteSpace(value) &&
+                   ValidStoreChannels.Contains(value.Trim().ToLowerInvariant());
+        }
+
+        internal static string ResolveEffectiveStoreChannel(string explicitChannel, out string source)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitChannel))
+            {
+                string lower = explicitChannel.Trim().ToLowerInvariant();
+                if (ValidStoreChannels.Contains(lower))
+                {
+                    source = "explicit";
+                    return lower;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(AnalyticsConfig.StoreChannel))
+            {
+                string lower = AnalyticsConfig.StoreChannel.Trim().ToLowerInvariant();
+                if (ValidStoreChannels.Contains(lower))
+                {
+                    source = "config";
+                    return lower;
+                }
+            }
+
+            source = "default";
+            return GetCachedOrCaptureSnapshot().DefaultStoreChannel;
+        }
+
+        internal static string MapFormFactor(UnityEngine.DeviceType deviceType, RuntimePlatform platform)
+        {
+            if (deviceType == UnityEngine.DeviceType.Console)
+                return "console";
+            switch (platform)
+            {
+                case RuntimePlatform.Switch:
+                case RuntimePlatform.PS4:
+                case RuntimePlatform.PS5:
+                case RuntimePlatform.XboxOne:
+                case RuntimePlatform.GameCoreXboxOne:
+                case RuntimePlatform.GameCoreXboxSeries:
+                    return "console";
+            }
+
+            if (deviceType == UnityEngine.DeviceType.Handheld)
+                return "handheld";
+            if (deviceType == UnityEngine.DeviceType.Desktop)
+                return "desktop";
+            return "other";
+        }
+
+        internal static void ResetDeviceIdStateForTests()
+        {
+            DeviceIdCollectionPolicy = DeviceIdPolicy.DefaultHashed;
+            DeviceIdProvider = null;
+            _hashedDeviceId = null;
+        }
+
         private static string GetHashedDeviceId()
         {
+            if (DeviceIdCollectionPolicy == DeviceIdPolicy.Disabled)
+                return string.Empty;
+
             if (DeviceIdProvider != null)
             {
                 try

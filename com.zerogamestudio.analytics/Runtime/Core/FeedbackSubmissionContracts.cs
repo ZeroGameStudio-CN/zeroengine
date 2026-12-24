@@ -42,6 +42,7 @@ namespace ZGS.Analytics
         public IFeedbackPackageContributor[] Contributors = Array.Empty<IFeedbackPackageContributor>();
         public bool IncludeNativeCrashDumps = true;
         public string[] CrashDumpFiles = Array.Empty<string>();
+        public FeedbackContextSupplement ContextSupplement;
 
         internal string LegacyTimelineJson;
         internal string[] LegacyDirectoriesToInclude = Array.Empty<string>();

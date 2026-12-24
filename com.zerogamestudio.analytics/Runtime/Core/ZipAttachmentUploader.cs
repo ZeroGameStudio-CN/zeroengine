@@ -24,10 +24,11 @@ namespace ZGS.Analytics
         private const int ReservedManifestEntries = 1;
         private const long MaxLogBytes = 4L * 1024L * 1024L;
         private const long MaxZipUncompressedBytes = 45L * 1024L * 1024L;
-        private const long ManifestReserveBytes = 1024L * 1024L;
+        private const long ManifestReserveBytes = 64L * 1024L;
         private const long AttachmentBytesBudget = MaxZipUncompressedBytes - ManifestReserveBytes;
         private const string ClientPolicyVersion = "zgs-analytics-upload-v1";
         private const string FeedbackFileName = "Feedback.txt";
+        private const string FeedbackContextEntryPath = FeedbackContextSnapshot.ArchiveEntryRelativePath;
         private const string ManifestFileName = "UploadManifest.json";
         private const string CurrentPlayerLogFileName = "Player.log";
         private const string PreviousPlayerLogFileName = "Player-prev.log";
@@ -115,7 +116,8 @@ namespace ZGS.Analytics
             string timelineJson,
             out string zipPath,
             out string version,
-            out string safeUserName)
+            out string safeUserName,
+            byte[] feedbackContextBytes = null)
         {
             safeUserName = SanitizeFileName(request.UserName ?? "Unknown");
             version = BuildUploadVersion(AnalyticsConfig.AppId, Application.productName, Application.version);
@@ -128,6 +130,11 @@ namespace ZGS.Analytics
             string temporaryZipPath = zipPath + ".tmp-" + Guid.NewGuid().ToString("N");
             DeleteIfExists(zipPath);
             DeleteIfExists(temporaryZipPath);
+
+            byte[] effectiveContextBytes = feedbackContextBytes ??
+                FeedbackContextSnapshot.Capture(
+                    submissionId,
+                    FeedbackSubmissionService.ResolveContextSupplement(request)).ToUtf8Bytes();
 
             string legacyTimeline = FeedbackTimelineSerializer.BoundLegacyText(request.LegacyTimelineJson);
             string effectiveTimeline = string.IsNullOrEmpty(legacyTimeline) ? timelineJson : legacyTimeline;
@@ -144,7 +151,8 @@ namespace ZGS.Analytics
                 zipEntryPrefix,
                 prefixDir,
                 Application.temporaryCachePath,
-                feedbackDirectory);
+                feedbackDirectory,
+                effectiveContextBytes);
 
             if (!created || !IsValidZip(temporaryZipPath))
             {
@@ -247,7 +255,8 @@ namespace ZGS.Analytics
             string prefix,
             string prefixDir,
             string temporaryDirectory,
-            string feedbackDirectory)
+            string feedbackDirectory,
+            byte[] feedbackContextBytes = null)
         {
             try
             {
@@ -282,6 +291,25 @@ namespace ZGS.Analytics
                         feedbackBytes.Length,
                         "included",
                         "required");
+
+                    if (feedbackContextBytes != null &&
+                        feedbackContextBytes.Length > 0 &&
+                        feedbackContextBytes.Length <= FeedbackContextSnapshot.MaxJsonBytes &&
+                        uncompressedBytes + feedbackContextBytes.Length <= AttachmentBytesBudget)
+                    {
+                        string contextEntryName = prefixDir + FeedbackContextEntryPath;
+                        AddBytesToZip(zip, feedbackContextBytes, contextEntryName);
+                        entryCount++;
+                        uncompressedBytes += feedbackContextBytes.Length;
+                        AddManifestAttachment(
+                            manifest,
+                            FeedbackContextEntryPath,
+                            contextEntryName,
+                            feedbackContextBytes.Length,
+                            feedbackContextBytes.Length,
+                            "included",
+                            "required");
+                    }
 
                     List<AttachmentCandidate> candidates = BuildAttachmentCandidates(
                         directoriesToInclude,
@@ -364,7 +392,12 @@ namespace ZGS.Analytics
         {
             var result = new List<AttachmentCandidate>();
             var usedSourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var usedEntryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var usedEntryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                NormalizeEntryName(prefixDir + FeedbackFileName),
+                NormalizeEntryName(prefixDir + ManifestFileName),
+                NormalizeEntryName(prefixDir + FeedbackContextEntryPath)
+            };
             int order = 0;
 
             if (directoriesToInclude != null)

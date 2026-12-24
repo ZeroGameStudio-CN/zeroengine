@@ -9,7 +9,19 @@ namespace ZGS.Analytics
     public static class FeedbackSubmissionService
     {
         private const string PreviousPlayerLogFileName = "Player-prev.log";
+        private static readonly HashSet<string> ReservedBugReportKeys =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "report_type", "error_type", "message", "submission_id", "timeline",
+                "device", "contact", "user_name", "identities", "event_id",
+                "_ingest_meta", "secret"
+            };
         private static bool _queueEventSubscribed;
+
+        /// <summary>
+        /// 可选的反馈上下文补充信号提供者（如 Steam Deck / 发行渠道 / 构建版本），在每次提交时冻结采集。
+        /// </summary>
+        public static Func<FeedbackContextSupplement> ContextSupplementProvider { get; set; }
 
         public static event Action<FeedbackUploadCompletion> UploadSucceeded;
         public static event Action<FeedbackUploadFailure> UploadFailed;
@@ -39,8 +51,30 @@ namespace ZGS.Analytics
             }
 
             _queueEventSubscribed = false;
+            ContextSupplementProvider = null;
             UploadSucceeded = null;
             UploadFailed = null;
+        }
+
+        internal static FeedbackContextSupplement ResolveContextSupplement(FeedbackSubmissionRequest request)
+        {
+            if (request?.ContextSupplement != null)
+                return request.ContextSupplement;
+
+            Func<FeedbackContextSupplement> provider = ContextSupplementProvider;
+            if (provider == null)
+                return null;
+
+            try
+            {
+                return provider();
+            }
+            catch (Exception exception)
+            {
+                AnalyticsLog.LogWarning(
+                    $"[FeedbackSubmission] Context supplement provider failed: {exception.GetType().Name}");
+                return null;
+            }
         }
 
         public static IEnumerator Submit(
@@ -78,6 +112,10 @@ namespace ZGS.Analytics
                     CrashSentinel.EnterTransientPhase("feedback-submit", persistImmediately: true);
                     enteredFeedbackPhase = true;
                     submissionId = Guid.NewGuid().ToString("N");
+                    FeedbackContextSnapshot contextSnapshot = FeedbackContextSnapshot.Capture(
+                        submissionId,
+                        ResolveContextSupplement(request));
+                    byte[] feedbackContextBytes = contextSnapshot.ToUtf8Bytes();
                     TimelineLogger.TimelineEntry[] entries = request.TimelineEntries ?? TimelineLogger.GetSnapshot();
                     FeedbackTimelineSnapshot timeline = FeedbackTimelineSerializer.Create(entries);
                     var collector = new FeedbackPackageCollector();
@@ -91,7 +129,8 @@ namespace ZGS.Analytics
                             timeline.Json,
                             out string zipPath,
                             out string version,
-                            out string safeUserName))
+                            out string safeUserName,
+                            feedbackContextBytes))
                     {
                         Complete(
                             completed,
@@ -130,7 +169,7 @@ namespace ZGS.Analytics
                                     submissionId,
                                     true,
                                     FeedbackSubmissionFailure.None));
-                            LogStructuredBugReport(request, submissionId, timeline.StructuredEvents);
+                            LogStructuredBugReport(request, submissionId, timeline.StructuredEvents, contextSnapshot);
                             Debug.Log($"[FeedbackSubmission] queued submission={submissionId}");
                         }
                     }
@@ -239,39 +278,46 @@ namespace ZGS.Analytics
         private static void LogStructuredBugReport(
             FeedbackSubmissionRequest request,
             string submissionId,
-            List<Dictionary<string, object>> timeline)
+            List<Dictionary<string, object>> timeline,
+            FeedbackContextSnapshot contextSnapshot)
         {
-            var props = new Dictionary<string, object>
+            var props = new Dictionary<string, object>();
+            if (request.ExtraData != null)
             {
-                ["report_type"] = "bug",
-                ["error_type"] = "UserReport",
-                ["message"] = request.UserMessage ?? string.Empty,
-                ["submission_id"] = submissionId,
-                ["timeline"] = timeline,
-                ["device"] = new Dictionary<string, object>
+                foreach (KeyValuePair<string, object> pair in request.ExtraData)
                 {
-                    ["platform"] = Application.platform.ToString(),
-                    ["os"] = SystemInfo.operatingSystem,
-                    ["device_model"] = SystemInfo.deviceModel,
-                    ["ram_mb"] = SystemInfo.systemMemorySize,
-                    ["gpu"] = SystemInfo.graphicsDeviceName,
-                    ["app_version"] = Application.version
+                    if (string.IsNullOrWhiteSpace(pair.Key) ||
+                        ReservedBugReportKeys.Contains(pair.Key) ||
+                        FeedbackTimelineSerializer.IsSensitiveKey(pair.Key))
+                    {
+                        continue;
+                    }
+                    props[pair.Key] = pair.Value;
                 }
+            }
+
+            props["report_type"] = "bug";
+            props["error_type"] = "UserReport";
+            props["message"] = request.UserMessage ?? string.Empty;
+            props["submission_id"] = submissionId;
+            props["timeline"] = timeline;
+            props["device"] = new Dictionary<string, object>
+            {
+                ["platform"] = contextSnapshot?.RuntimePlatform ?? Application.platform.ToString(),
+                ["os"] = contextSnapshot?.OperatingSystem ?? SystemInfo.operatingSystem,
+                ["device_model"] = contextSnapshot?.DeviceModel ?? SystemInfo.deviceModel,
+                ["ram_mb"] = contextSnapshot?.SystemMemoryMb ?? SystemInfo.systemMemorySize,
+                ["gpu"] = contextSnapshot?.GraphicsDeviceName ?? SystemInfo.graphicsDeviceName,
+                ["app_version"] = contextSnapshot?.AppVersion ?? Application.version
             };
+
+            if (contextSnapshot != null && contextSnapshot.Identities.Count > 0)
+                props["identities"] = contextSnapshot.ToSanitizedIdentityList();
 
             if (!string.IsNullOrWhiteSpace(request.Contact))
                 props["contact"] = request.Contact;
             if (!string.IsNullOrWhiteSpace(request.UserName))
                 props["user_name"] = request.UserName;
-
-            if (request.ExtraData != null)
-            {
-                foreach (KeyValuePair<string, object> pair in request.ExtraData)
-                {
-                    if (!FeedbackTimelineSerializer.IsSensitiveKey(pair.Key))
-                        props[pair.Key] = pair.Value;
-                }
-            }
 
             bool accepted = AnalyticsService.TryLogEvent(
                 "bug_report",
