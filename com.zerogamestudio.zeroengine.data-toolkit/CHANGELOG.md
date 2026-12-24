@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.1 - 2026-12-24
+
+- Lowered the 3-column responsive breakpoint (`WideBreakpointWidth` 860px -> 700px, `MediumBreakpointWidth` 600px -> 520px) so embedded Dashboard layouts keep the searchable left type rail visible by default while retaining >= 320px Inspector width.
+- Replaced the unsearchable compact `"当前类型"` `PopupField` with a fuzzy-searchable `ZeTypePickerPopup` type picker button, plus a one-click `"展开类型栏"` button when collapsed and Favorites/Recent chips.
+- Added asset context-menu actions for `"创建资产副本 (Duplicate)"`, `"在独立 Inspector 窗口打开"`, and `"复制 GUID"`.
+
 ## 2.1.2 - 2026-10-19
 
 - Fixed embedded headers choosing different control trees during Layout and Repaint on Unity 6.6, which disabled project header actions and prevented Dashboard data panels from opening.

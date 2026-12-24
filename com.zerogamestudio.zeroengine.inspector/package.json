@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.inspector",
-  "version": "0.12.0-preview.3",
+  "version": "0.12.0-preview.4",
   "displayName": "ZeroEngine Inspector",
   "description": "Type-based Inspector layouts, editable field widgets and reviewed configuration drafts for Unity Editor.",
   "unity": "6000.6",

@@ -24,8 +24,8 @@ namespace ZGS.DataToolkit.Editor
     /// </summary>
     internal sealed class DataToolkitWorkspaceView : VisualElement, IDisposable
     {
-        public const float WideBreakpointWidth = 860f;
-        public const float MediumBreakpointWidth = 600f;
+        public const float WideBreakpointWidth = 700f;
+        public const float MediumBreakpointWidth = 520f;
         public const float MinTypeColumnWidth = 148f;
         public const float MaxTypeColumnWidth = 420f;
         public const float MinAssetColumnWidth = 180f;
@@ -56,9 +56,12 @@ namespace ZGS.DataToolkit.Editor
         private IMGUIContainer legacyStripContainer;
 
         private VisualElement mediumTypeBar;
-        private PopupField<string> mediumTypeDropdown;
-        private readonly List<string> mediumDropdownChoices = new();
-        private readonly List<Type> mediumDropdownTypes = new();
+        private Button mediumTypePickerButton;
+        private Label mediumTypePickerLabel;
+        private Label mediumTypePickerCount;
+        private Button mediumExpandRailButton;
+        private Button mediumFavoritesChip;
+        private Button mediumRecentChip;
         private VisualElement narrowBreadcrumbBar;
         private Button narrowTypesTab;
         private Button narrowAssetsTab;
@@ -134,7 +137,6 @@ namespace ZGS.DataToolkit.Editor
         private bool isDraggingAssetSplitter;
         private float splitterDragStartX;
         private float splitterDragStartWidth;
-        private bool suppressDropdownCallback;
         private bool suppressScrollCallbacks;
         private bool disposed;
 
@@ -449,29 +451,66 @@ namespace ZGS.DataToolkit.Editor
 
         private void BuildResponsiveBars()
         {
-            mediumTypeBar = new VisualElement();
+            mediumTypeBar = new VisualElement { name = "ze-dt-medium-type-bar" };
             mediumTypeBar.AddToClassList("ze-dt-responsive-bar");
             mediumTypeBar.style.display = DisplayStyle.None;
+
+            mediumExpandRailButton = ZeTheme.CreateButton(
+                "展开类型栏",
+                () => session.SetLeftRailCollapsed(false),
+                ZeButtonVariant.Tonal,
+                small: true,
+                tooltip: "展开左侧可搜索数据类型栏");
+            mediumExpandRailButton.name = "ze-dt-expand-rail-btn";
+            mediumExpandRailButton.style.marginRight = 8;
+            mediumTypeBar.Add(mediumExpandRailButton);
 
             var label = new Label("当前类型") { enableRichText = false };
             label.AddToClassList("ze-dt-responsive-bar__label");
             mediumTypeBar.Add(label);
 
-            mediumDropdownChoices.Add("(无数据类型)");
-            mediumTypeDropdown = new PopupField<string>(mediumDropdownChoices, 0);
-            mediumTypeDropdown.AddToClassList("ze-dt-responsive-bar__dropdown");
-            mediumTypeDropdown.RegisterValueChangedCallback(evt =>
+            mediumTypePickerButton = new Button(OpenMediumTypePicker)
             {
-                if (suppressDropdownCallback)
-                    return;
-                int idx = mediumTypeDropdown.index;
-                if (idx >= 0 && idx < mediumDropdownTypes.Count)
-                    session.SelectType(mediumDropdownTypes[idx]);
-            });
-            mediumTypeBar.Add(mediumTypeDropdown);
+                name = "ze-dt-medium-type-picker",
+                tooltip = "点击模糊搜索并切换数据类型（支持中文名、类名、缩写）"
+            };
+            mediumTypePickerButton.AddToClassList("ze-dt-responsive-bar__picker");
 
-            var quickRecentChip = ZeTheme.CreateButton("最近", () => session.SetRailMode(DataToolkitRailMode.Recent), ZeButtonVariant.Ghost, small: true);
-            mediumTypeBar.Add(quickRecentChip);
+            var pickerSearchIcon = new ZeIcon(ZeIconType.Search, 11f);
+            pickerSearchIcon.AddToClassList("ze-dt-responsive-bar__picker-icon");
+            mediumTypePickerButton.Add(pickerSearchIcon);
+
+            mediumTypePickerLabel = new Label("(无数据类型)") { enableRichText = false };
+            mediumTypePickerLabel.AddToClassList("ze-dt-responsive-bar__picker-label");
+            mediumTypePickerButton.Add(mediumTypePickerLabel);
+
+            mediumTypePickerCount = new Label { enableRichText = false };
+            mediumTypePickerCount.AddToClassList("ze-dt-responsive-bar__picker-count");
+            mediumTypePickerCount.style.display = DisplayStyle.None;
+            mediumTypePickerButton.Add(mediumTypePickerCount);
+
+            var pickerChevron = new Label("▾") { enableRichText = false };
+            pickerChevron.AddToClassList("ze-dt-responsive-bar__picker-chevron");
+            mediumTypePickerButton.Add(pickerChevron);
+            mediumTypeBar.Add(mediumTypePickerButton);
+
+            mediumFavoritesChip = ZeTheme.CreateButton(
+                "收藏",
+                () => session.SetRailMode(DataToolkitRailMode.Favorites),
+                ZeButtonVariant.Ghost,
+                small: true,
+                tooltip: "查看个人收藏夹中的数据资产");
+            mediumFavoritesChip.style.marginLeft = 6;
+            mediumTypeBar.Add(mediumFavoritesChip);
+
+            mediumRecentChip = ZeTheme.CreateButton(
+                "最近",
+                () => session.SetRailMode(DataToolkitRailMode.Recent),
+                ZeButtonVariant.Ghost,
+                small: true,
+                tooltip: "查看最近使用的数据资产");
+            mediumRecentChip.style.marginLeft = 4;
+            mediumTypeBar.Add(mediumRecentChip);
             Add(mediumTypeBar);
 
             narrowBreadcrumbBar = new VisualElement();
@@ -1267,6 +1306,7 @@ namespace ZGS.DataToolkit.Editor
         {
             // Fast path: update visible type counts in place without rebuilding ListView item pool.
             typeListView?.RefreshItems();
+            SyncMediumTypePickerLabel();
             UpdateSummaryAndQuickViews();
             if (isPaletteOpen)
                 RefreshPaletteResults(paletteSearchBar?.Value ?? string.Empty, preserveSelection: true);
@@ -1277,7 +1317,7 @@ namespace ZGS.DataToolkit.Editor
             typeListView?.RefreshItems();
             RefreshAssetList();
             SyncInspectorHeaderAndHost();
-            SyncMediumDropdownSelection();
+            SyncMediumTypePickerLabel();
             UpdateQuickViewActiveStates();
             UpdateFooterStatus();
         }
@@ -1288,6 +1328,7 @@ namespace ZGS.DataToolkit.Editor
             assetSearchBar?.SetValueWithoutNotify(session.AssetSearch);
             RefreshTypeList();
             RefreshAssetList();
+            SyncMediumTypePickerLabel();
             UpdateQuickViewActiveStates();
         }
 
@@ -1312,6 +1353,7 @@ namespace ZGS.DataToolkit.Editor
                 RefreshAssetList();
             else
                 assetListView?.RefreshItems();
+            SyncMediumTypePickerLabel();
             SyncInspectorStarState();
         }
 
@@ -1373,7 +1415,7 @@ namespace ZGS.DataToolkit.Editor
             typeListView.style.display = hasTypes ? DisplayStyle.Flex : DisplayStyle.None;
             typeEmptyLabel.style.display = hasTypes ? DisplayStyle.None : DisplayStyle.Flex;
 
-            RebuildMediumDropdownChoices();
+            SyncMediumTypePickerLabel();
         }
 
         private void RefreshAssetList()
@@ -1523,6 +1565,8 @@ namespace ZGS.DataToolkit.Editor
         {
             topSummaryBadge.text = session.BuildSummaryText();
             quickFavoritesButton.style.display = session.HasFavoritesService ? DisplayStyle.Flex : DisplayStyle.None;
+            if (mediumFavoritesChip != null)
+                mediumFavoritesChip.style.display = session.HasFavoritesService ? DisplayStyle.Flex : DisplayStyle.None;
             if (session.HasFavoritesService)
                 quickFavoritesCount.text = session.GetFavoritedInScopeCount().ToString();
             quickRecentCount.text = session.RecentAssetGuids.Count.ToString();
@@ -1532,8 +1576,12 @@ namespace ZGS.DataToolkit.Editor
 
         private void UpdateQuickViewActiveStates()
         {
-            quickFavoritesButton.EnableInClassList("ze-dt-quick-item--active", session.RailMode == DataToolkitRailMode.Favorites);
-            quickRecentButton.EnableInClassList("ze-dt-quick-item--active", session.RailMode == DataToolkitRailMode.Recent);
+            bool favActive = session.RailMode == DataToolkitRailMode.Favorites;
+            bool recentActive = session.RailMode == DataToolkitRailMode.Recent;
+            quickFavoritesButton.EnableInClassList("ze-dt-quick-item--active", favActive);
+            quickRecentButton.EnableInClassList("ze-dt-quick-item--active", recentActive);
+            mediumFavoritesChip?.EnableInClassList("ze-btn--tonal", favActive);
+            mediumRecentChip?.EnableInClassList("ze-btn--tonal", recentActive);
         }
 
         private void UpdateFooterStatus()
@@ -1715,51 +1763,99 @@ namespace ZGS.DataToolkit.Editor
             }
         }
 
-        private void RebuildMediumDropdownChoices()
+        internal List<ZePickerOption> BuildMediumTypePickerOptions()
         {
-            mediumDropdownChoices.Clear();
-            mediumDropdownTypes.Clear();
-
             var all = session.Index.Types;
+            var options = new List<ZePickerOption>(all.Count);
+            bool warmupDone = session.Index.IsWarmupComplete;
             for (int i = 0; i < all.Count; i++)
             {
                 var item = all[i];
-                string count = item.AssetCount.HasValue ? $" ({item.AssetCount})" : string.Empty;
-                mediumDropdownChoices.Add(item.DisplayName + count);
-                mediumDropdownTypes.Add(item.Type);
+                if (item?.Type == null)
+                    continue;
+
+                string countText = item.AssetCount.HasValue ? $"{item.AssetCount.Value} 项" : "索引中…";
+                string secondary = string.Equals(item.DisplayName, item.Type.Name, StringComparison.OrdinalIgnoreCase)
+                    ? countText
+                    : $"{item.Type.Name} · {countText}";
+                bool isEmpty = warmupDone && item.AssetCount.HasValue && item.AssetCount.Value == 0;
+                string category = warmupDone ? (isEmpty ? "空类型" : "有资产") : null;
+                ZeTone tone = isEmpty ? ZeTone.Neutral : ZeTone.Info;
+                string description = $"{countText} · {item.Type.FullName}";
+                string keywords = string.Join(" ", item.DisplayName, item.Type.Name, item.Type.FullName, item.NormalizedSearchText);
+
+                options.Add(new ZePickerOption(
+                    id: item.TypeId,
+                    displayName: item.DisplayName,
+                    secondaryText: secondary,
+                    category: category,
+                    keywords: keywords,
+                    categoryTone: tone,
+                    payload: item.Type,
+                    description: description));
             }
 
-            if (mediumDropdownChoices.Count == 0)
-                mediumDropdownChoices.Add("(无数据类型)");
-
-            suppressDropdownCallback = true;
-            try
-            {
-                mediumTypeDropdown.choices = mediumDropdownChoices;
-                SyncMediumDropdownSelection();
-            }
-            finally
-            {
-                suppressDropdownCallback = false;
-            }
+            return options;
         }
 
-        private void SyncMediumDropdownSelection()
+        private void OpenMediumTypePicker()
         {
-            if (mediumTypeDropdown == null || mediumDropdownTypes.Count == 0)
+            var options = BuildMediumTypePickerOptions();
+            if (options.Count == 0)
                 return;
 
-            int idx = session.SelectedType != null ? mediumDropdownTypes.IndexOf(session.SelectedType) : 0;
-            if (idx < 0) idx = 0;
-            suppressDropdownCallback = true;
-            try
+            float popupWidth = Mathf.Clamp(
+                Mathf.Max(380f, mediumTypePickerButton.worldBound.width + 80f),
+                360f,
+                520f);
+            ZeTypePickerPopup.OpenBelow(
+                mediumTypePickerButton,
+                options,
+                selected =>
+                {
+                    if (selected?.Payload is Type type)
+                        session.SelectType(type);
+                },
+                placeholder: "搜索数据类型、类名或缩写…",
+                width: popupWidth,
+                height: 440f);
+        }
+
+        private void SyncMediumTypePickerLabel()
+        {
+            if (mediumTypePickerButton == null || mediumTypePickerLabel == null || mediumTypePickerCount == null)
+                return;
+
+            int totalTypes = session.Index.Types.Count;
+            mediumTypePickerButton.SetEnabled(totalTypes > 0);
+
+            string title;
+            string countText = string.Empty;
+            if (session.RailMode == DataToolkitRailMode.Favorites)
             {
-                mediumTypeDropdown.index = idx;
+                title = "★ 已收藏";
+                countText = session.GetFavoritedInScopeCount().ToString();
             }
-            finally
+            else if (session.RailMode == DataToolkitRailMode.Recent)
             {
-                suppressDropdownCallback = false;
+                title = "◷ 最近使用";
+                countText = session.RecentAssetGuids.Count.ToString();
             }
+            else if (session.SelectedType != null)
+            {
+                var entry = session.Index.FindType(session.SelectedType);
+                title = entry != null ? entry.DisplayName : session.SelectedType.Name;
+                if (entry?.AssetCount.HasValue == true)
+                    countText = entry.AssetCount.Value.ToString();
+            }
+            else
+            {
+                title = totalTypes > 0 ? "选择数据类型…" : "(无数据类型)";
+            }
+
+            mediumTypePickerLabel.text = title;
+            mediumTypePickerCount.text = countText;
+            mediumTypePickerCount.style.display = string.IsNullOrEmpty(countText) ? DisplayStyle.None : DisplayStyle.Flex;
         }
 
         private void SetNarrowStep(int step)
@@ -1812,6 +1908,8 @@ namespace ZGS.DataToolkit.Editor
             if (responsiveTier == DataToolkitResponsiveTier.Wide)
             {
                 mediumTypeBar.style.display = collapsedRail ? DisplayStyle.Flex : DisplayStyle.None;
+                if (mediumExpandRailButton != null)
+                    mediumExpandRailButton.style.display = collapsedRail ? DisplayStyle.Flex : DisplayStyle.None;
                 narrowBreadcrumbBar.style.display = DisplayStyle.None;
 
                 typeRailPane.style.display = collapsedRail ? DisplayStyle.None : DisplayStyle.Flex;
@@ -1829,6 +1927,8 @@ namespace ZGS.DataToolkit.Editor
             else if (responsiveTier == DataToolkitResponsiveTier.Medium)
             {
                 mediumTypeBar.style.display = DisplayStyle.Flex;
+                if (mediumExpandRailButton != null)
+                    mediumExpandRailButton.style.display = DisplayStyle.None;
                 narrowBreadcrumbBar.style.display = DisplayStyle.None;
 
                 typeRailPane.style.display = DisplayStyle.None;
@@ -2188,20 +2288,91 @@ namespace ZGS.DataToolkit.Editor
             }
         }
 
+        private Object LoadAssetEntryObject(DataToolkitAssetEntry entry)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.AssetPath))
+                return null;
+
+            string path = !string.IsNullOrEmpty(entry.Guid)
+                ? AssetDatabase.GUIDToAssetPath(entry.Guid)
+                : entry.AssetPath;
+            if (string.IsNullOrEmpty(path))
+                path = entry.AssetPath;
+
+            if (entry.AssetType != null)
+            {
+                var typed = AssetDiscoveryService.LoadFirstAssetOfType(path, entry.AssetType);
+                if (typed != null)
+                    return typed;
+            }
+
+            return AssetDatabase.LoadMainAssetAtPath(path);
+        }
+
+        internal string DuplicateAssetEntry(DataToolkitAssetEntry entry)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.AssetPath))
+                return null;
+
+            string sourcePath = !string.IsNullOrEmpty(entry.Guid)
+                ? AssetDatabase.GUIDToAssetPath(entry.Guid)
+                : entry.AssetPath;
+            if (string.IsNullOrEmpty(sourcePath))
+                sourcePath = entry.AssetPath;
+
+            var mainObj = AssetDatabase.LoadMainAssetAtPath(sourcePath);
+            if (mainObj == null || (entry.AssetType != null && !entry.AssetType.IsInstanceOfType(mainObj)))
+                return null;
+
+            string destPath = AssetDatabase.GenerateUniqueAssetPath(sourcePath);
+            if (string.IsNullOrEmpty(destPath) || !AssetDatabase.CopyAsset(sourcePath, destPath))
+                return null;
+
+            session.RefreshCaches();
+            session.SelectAssetByPath(destPath);
+            ShowToast($"已创建副本：{Path.GetFileNameWithoutExtension(destPath)}");
+            return destPath;
+        }
+
         private void ShowAssetContextMenu(DataToolkitAssetEntry entry)
         {
             var menu = new GenericMenu();
             menu.AddItem(new GUIContent("在 Project 窗口定位 (Ping)"), false, () =>
             {
-                var obj = AssetDatabase.LoadMainAssetAtPath(entry.AssetPath);
+                var obj = LoadAssetEntryObject(entry);
                 if (obj != null)
                     EditorGUIUtility.PingObject(obj);
             });
+            menu.AddItem(new GUIContent("在独立 Inspector 窗口打开"), false, () =>
+            {
+                var obj = LoadAssetEntryObject(entry);
+                if (obj != null)
+                    EditorUtility.OpenPropertyEditor(obj);
+            });
+
+            var mainObj = !string.IsNullOrEmpty(entry.AssetPath)
+                ? AssetDatabase.LoadMainAssetAtPath(entry.AssetPath)
+                : null;
+            bool canDuplicate = mainObj != null && (entry.AssetType == null || entry.AssetType.IsInstanceOfType(mainObj));
+            if (canDuplicate)
+                menu.AddItem(new GUIContent("创建资产副本 (Duplicate)"), false, () => DuplicateAssetEntry(entry));
+            else
+                menu.AddDisabledItem(new GUIContent("创建资产副本 (Duplicate)"));
+
+            menu.AddSeparator(string.Empty);
             menu.AddItem(new GUIContent("复制资产路径"), false, () =>
             {
                 EditorGUIUtility.systemCopyBuffer = entry.AssetPath;
                 ShowToast("已复制路径");
             });
+            if (!string.IsNullOrEmpty(entry.Guid))
+            {
+                menu.AddItem(new GUIContent("复制 GUID"), false, () =>
+                {
+                    EditorGUIUtility.systemCopyBuffer = entry.Guid;
+                    ShowToast("已复制 GUID");
+                });
+            }
             menu.AddItem(new GUIContent("在资源管理器中显示"), false, () =>
             {
                 if (!string.IsNullOrEmpty(entry.AssetPath))

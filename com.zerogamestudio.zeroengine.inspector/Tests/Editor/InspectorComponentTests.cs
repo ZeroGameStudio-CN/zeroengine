@@ -6,6 +6,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UIElements;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Inspector.Tests
@@ -237,6 +238,132 @@ namespace ZeroEngine.Inspector.Tests
             Assert.That(InspectorPositionPad.ToValue(plot, InspectorPositionPad.ToPixel(plot, expected, spec), spec), Is.EqualTo(expected));
             spec.maximumY = spec.minimumY;
             Assert.That(spec.Valid, Is.False);
+        }
+
+        private enum RetainedTestMode
+        {
+            Single,
+            Area
+        }
+
+        private sealed class RetainedEnumTarget : ScriptableObject
+        {
+            public RetainedTestMode mode = RetainedTestMode.Area;
+        }
+
+        [Test]
+        public void RetainedWidgetsSupportContextMenuCopyPasteAndPropertyPath()
+        {
+            string previousClipboard = EditorGUIUtility.systemCopyBuffer;
+            var host = ScriptableObject.CreateInstance<ConfigFormsTestConfiguration>();
+            host.cooldown = 1.25f;
+            host.keep = 7;
+            host.shadows = true;
+            host.interval = new Vector2(2f, 5.5f);
+            var enumHost = ScriptableObject.CreateInstance<RetainedEnumTarget>();
+            enumHost.mode = RetainedTestMode.Area;
+            try
+            {
+                using var so = new SerializedObject(host);
+                using var enumSo = new SerializedObject(enumHost);
+
+                // 1. Float & Int Meter
+                using var cooldownProp = so.FindProperty(nameof(ConfigFormsTestConfiguration.cooldown));
+                var meterBinding = InspectorFieldBinding.Create(
+                    cooldownProp,
+                    typeof(ConfigFormsTestConfiguration).GetField(nameof(ConfigFormsTestConfiguration.cooldown)),
+                    new InspectorDisplay { widget = InspectorWidget.Meter, minimum = 0f, maximum = 10f });
+                Assert.That(meterBinding, Is.Not.Null);
+                Assert.That(meterBinding.FormatClipboardValue(1.25f), Is.EqualTo("1.25"));
+                Assert.That(meterBinding.TryParseClipboardValue("3.75", out object parsedFloat), Is.True);
+                Assert.That(parsedFloat, Is.EqualTo(3.75f));
+                Assert.That(meterBinding.TryParseClipboardValue("NaN", out _), Is.False);
+                Assert.That(meterBinding.TryParseClipboardValue("not-a-number", out _), Is.False);
+
+                using var keepProp = so.FindProperty(nameof(ConfigFormsTestConfiguration.keep));
+                var intBinding = InspectorFieldBinding.Create(
+                    keepProp,
+                    typeof(ConfigFormsTestConfiguration).GetField(nameof(ConfigFormsTestConfiguration.keep)),
+                    new InspectorDisplay { widget = InspectorWidget.Meter, minimum = 0f, maximum = 20f });
+                Assert.That(intBinding, Is.Not.Null);
+                Assert.That(intBinding.FormatClipboardValue(7), Is.EqualTo("7"));
+                Assert.That(intBinding.TryParseClipboardValue("12", out object parsedInt), Is.True);
+                Assert.That(parsedInt, Is.EqualTo(12));
+
+                // 2. Vector2 Interval: supports Unity Vector2(x, y) and plain x, y formats
+                using var rangeProp = so.FindProperty(nameof(ConfigFormsTestConfiguration.interval));
+                var intervalBinding = InspectorFieldBinding.Create(
+                    rangeProp,
+                    typeof(ConfigFormsTestConfiguration).GetField(nameof(ConfigFormsTestConfiguration.interval)),
+                    new InspectorDisplay { widget = InspectorWidget.Interval, minimum = 0f, maximum = 20f });
+                Assert.That(intervalBinding, Is.Not.Null);
+                string serializedRange = intervalBinding.FormatClipboardValue(new Vector2(2f, 5.5f));
+                Assert.That(serializedRange, Is.EqualTo("Vector2(2, 5.5)"));
+                Assert.That(intervalBinding.TryParseClipboardValue(serializedRange, out object parsedVecA), Is.True);
+                Assert.That(parsedVecA, Is.EqualTo(new Vector2(2f, 5.5f)));
+                Assert.That(intervalBinding.TryParseClipboardValue("1.5, 8.25", out object parsedVecB), Is.True);
+                Assert.That(parsedVecB, Is.EqualTo(new Vector2(1.5f, 8.25f)));
+                Assert.That(intervalBinding.TryParseClipboardValue("Vector2(Infinity, 1)", out _), Is.False);
+
+                // 3. Bool Switch & Enum Segments
+                using var shadowsProp = so.FindProperty(nameof(ConfigFormsTestConfiguration.shadows));
+                var switchBinding = InspectorFieldBinding.Create(
+                    shadowsProp,
+                    typeof(ConfigFormsTestConfiguration).GetField(nameof(ConfigFormsTestConfiguration.shadows)),
+                    new InspectorDisplay { widget = InspectorWidget.Switch });
+                Assert.That(switchBinding.FormatClipboardValue(true), Is.EqualTo("true"));
+                Assert.That(switchBinding.TryParseClipboardValue("false", out object parsedBool), Is.True);
+                Assert.That(parsedBool, Is.EqualTo(false));
+
+                using var modeProp = enumSo.FindProperty(nameof(RetainedEnumTarget.mode));
+                var enumBinding = InspectorFieldBinding.Create(
+                    modeProp,
+                    typeof(RetainedEnumTarget).GetField(nameof(RetainedEnumTarget.mode)),
+                    new InspectorDisplay { widget = InspectorWidget.Segments });
+                Assert.That(enumBinding, Is.Not.Null);
+                Assert.That(enumBinding.FormatClipboardValue(RetainedTestMode.Area), Is.EqualTo("Area"));
+                Assert.That(enumBinding.TryParseClipboardValue("Area", out object parsedEnum), Is.True);
+                Assert.That(parsedEnum, Is.EqualTo(RetainedTestMode.Area));
+                Assert.That(enumBinding.TryParseClipboardValue("InvalidRule", out _), Is.False);
+
+                // 4. Context menu actions execute Copy / Paste / Copy Property Path and disable Paste when read-only
+                object written = null;
+                var copyMenu = new DropdownMenu();
+                meterBinding.PopulateRetainedContextMenu(copyMenu, () => 1.25f, v => written = v, () => true);
+                var copyAction = copyMenu.MenuItems().OfType<DropdownMenuAction>().First(a => a.name == "复制");
+                copyAction.Execute();
+                Assert.That(EditorGUIUtility.systemCopyBuffer, Is.EqualTo("1.25"));
+
+                EditorGUIUtility.systemCopyBuffer = "4.5";
+                var pasteMenu = new DropdownMenu();
+                meterBinding.PopulateRetainedContextMenu(pasteMenu, () => 1.25f, v => written = v, () => true);
+                var pasteAction = pasteMenu.MenuItems().OfType<DropdownMenuAction>().First(a => a.name == "粘贴");
+                pasteAction.UpdateActionStatus(null);
+                Assert.That(pasteAction.status, Is.EqualTo(DropdownMenuAction.Status.Normal));
+                pasteAction.Execute();
+                Assert.That(written, Is.EqualTo(4.5f));
+
+                var readOnlyMenu = new DropdownMenu();
+                meterBinding.PopulateRetainedContextMenu(readOnlyMenu, () => 1.25f, v => written = v, () => false);
+                var disabledPaste = readOnlyMenu.MenuItems().OfType<DropdownMenuAction>().First(a => a.name == "粘贴");
+                disabledPaste.UpdateActionStatus(null);
+                Assert.That(disabledPaste.status, Is.EqualTo(DropdownMenuAction.Status.Disabled));
+
+                var pathAction = readOnlyMenu.MenuItems().OfType<DropdownMenuAction>().First(a => a.name == "复制属性路径");
+                pathAction.Execute();
+                Assert.That(EditorGUIUtility.systemCopyBuffer, Is.EqualTo(nameof(ConfigFormsTestConfiguration.cooldown)));
+
+                // 5. Native retained row is constructed cleanly with context-menu support
+                var retainedRow = meterBinding.Native(so, "Cooldown");
+                Assert.That(retainedRow, Is.Not.Null);
+                Assert.That(retainedRow.name, Is.EqualTo("ze-widget-" + nameof(ConfigFormsTestConfiguration.cooldown)));
+            }
+            finally
+            {
+                EditorGUIUtility.systemCopyBuffer = previousClipboard;
+                Object.DestroyImmediate(host);
+                Object.DestroyImmediate(enumHost);
+            }
         }
     }
 }

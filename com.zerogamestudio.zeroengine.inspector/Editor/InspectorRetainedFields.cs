@@ -193,11 +193,155 @@ namespace ZeroEngine.Inspector
             }
 
             Show(initial, true);
+            row.AddManipulator(new ContextualMenuManipulator(evt => PopulateRetainedContextMenu(
+                evt.menu,
+                () => observed,
+                Write,
+                () => row.panel != null && row.enabledInHierarchy && !waitingForReload && !writing &&
+                      source.targetObject != null && !source.hasModifiedProperties)));
             row.TrackPropertyValue(initial, p => { if (!writing) Show(p, false); });
             row.RegisterCallback<FocusOutEvent>(_ => row.schedule.Execute(() => ReadBack(false)));
             if (Display.widget != InspectorWidget.Switch)
                 ZeTheme.AttachContainerScope(row, 272f, "cfg-compact-control");
             return row;
+        }
+
+        internal string FormatClipboardValue(object value)
+        {
+            if (!Drawable(value)) return null;
+            if (value is bool b) return b ? "true" : "false";
+            if (value is int i) return i.ToString(CultureInfo.InvariantCulture);
+            if (value is float f) return f.ToString("R", CultureInfo.InvariantCulture);
+            if (value is Vector2 v)
+                return string.Format(CultureInfo.InvariantCulture, "Vector2({0:R}, {1:R})", v.x, v.y);
+            if (memberType.IsEnum)
+                return Enum.GetName(memberType, value) ?? value.ToString();
+            return null;
+        }
+
+        internal bool TryParseClipboardValue(string text, out object parsed)
+        {
+            parsed = null;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string trimmed = text.Trim();
+
+            if (memberType == typeof(bool))
+            {
+                if (bool.TryParse(trimmed, out bool b)) { parsed = b; return true; }
+                if (trimmed == "1") { parsed = true; return true; }
+                if (trimmed == "0") { parsed = false; return true; }
+                return false;
+            }
+
+            if (memberType == typeof(int))
+            {
+                if (!int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i))
+                    return false;
+                parsed = i;
+                return true;
+            }
+
+            if (memberType == typeof(float))
+            {
+                if (!float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ||
+                    !InspectorDisplay.Finite(f))
+                    return false;
+                parsed = f;
+                return true;
+            }
+
+            if (memberType == typeof(Vector2))
+            {
+                string body = trimmed;
+                if (body.StartsWith("Vector2", StringComparison.OrdinalIgnoreCase))
+                    body = body.Substring("Vector2".Length).Trim();
+                if (body.StartsWith("(", StringComparison.Ordinal) && body.EndsWith(")", StringComparison.Ordinal))
+                    body = body.Substring(1, body.Length - 2);
+                string[] parts = body.Split(',');
+                if (parts.Length != 2) return false;
+                if (!float.TryParse(parts[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float x) ||
+                    !float.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float y) ||
+                    !InspectorDisplay.Finite(x) || !InspectorDisplay.Finite(y))
+                    return false;
+                parsed = new Vector2(x, y);
+                return true;
+            }
+
+            if (memberType.IsEnum && enumNames != null)
+            {
+                for (int i = 0; i < enumNames.Length; i++)
+                {
+                    if (string.Equals(enumNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        parsed = Enum.Parse(memberType, enumNames[i]);
+                        return true;
+                    }
+                }
+                if (enumDisplayNames != null)
+                {
+                    for (int i = 0; i < enumDisplayNames.Length && i < enumNames.Length; i++)
+                    {
+                        if (string.Equals(enumDisplayNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                        {
+                            parsed = Enum.Parse(memberType, enumNames[i]);
+                            return true;
+                        }
+                    }
+                }
+                if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx) &&
+                    idx >= 0 && idx < enumNames.Length)
+                {
+                    parsed = Enum.Parse(memberType, enumNames[idx]);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal void PopulateRetainedContextMenu(
+            DropdownMenu menu,
+            Func<object> readCurrent,
+            Action<object> writeProposed,
+            Func<bool> canWrite)
+        {
+            if (menu == null) return;
+
+            object current = readCurrent != null ? readCurrent() : null;
+            string formatted = FormatClipboardValue(current);
+            menu.AppendAction(
+                "复制",
+                _ =>
+                {
+                    if (!string.IsNullOrEmpty(formatted))
+                        EditorGUIUtility.systemCopyBuffer = formatted;
+                },
+                !string.IsNullOrEmpty(formatted)
+                    ? DropdownMenuAction.Status.Normal
+                    : DropdownMenuAction.Status.Disabled);
+
+            bool writable = canWrite != null && canWrite();
+            bool canPaste = writable && TryParseClipboardValue(EditorGUIUtility.systemCopyBuffer, out object candidate) && Drawable(candidate);
+            menu.AppendAction(
+                "粘贴",
+                _ =>
+                {
+                    if (canWrite != null && canWrite() &&
+                        TryParseClipboardValue(EditorGUIUtility.systemCopyBuffer, out object parsed) &&
+                        Drawable(parsed))
+                    {
+                        writeProposed?.Invoke(parsed);
+                    }
+                },
+                canPaste ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
+
+            menu.AppendSeparator();
+            menu.AppendAction(
+                "复制属性路径",
+                _ => EditorGUIUtility.systemCopyBuffer = Path,
+                !string.IsNullOrEmpty(Path)
+                    ? DropdownMenuAction.Status.Normal
+                    : DropdownMenuAction.Status.Disabled);
         }
 
         private Action<object> Interval(VisualElement body, Action<object> write)
