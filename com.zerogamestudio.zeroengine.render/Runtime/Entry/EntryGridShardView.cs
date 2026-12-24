@@ -137,7 +137,12 @@ namespace ZeroEngine.Render.Entry
                     var v = activeEntryViews[i];
                     if (!v.renderer.enabled) continue;
                     if ((mask & (1 << v.renderer.gameObject.layer)) == 0) continue;
-                    if (!TryProjectView(camera, nearClip, v, out var proj)) continue;
+                    if (!TryProjectView(camera, nearClip, v, out var proj))
+                    {
+                        // Visible view partially behind nearClip: reset to camera-local safe fallback so it never inherits a prior camera's clamp.
+                        v.WriteCameraClamp(v.currentR, v.currentR, 0f, 1f, false);
+                        continue;
+                    }
                     scratchProjections.Add(proj);
                 }
 

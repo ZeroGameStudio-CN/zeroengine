@@ -782,9 +782,13 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     float w = 1.0 - u;
                     float d = d1 + floor((d0 - d1) * w * (1.0 + 0.45 * u) + 0.5);
                     float y = y1 + floor((y0 - y1) * w * (1.0 - 0.20 * u) + 0.5);
-                    y = clamp(min(y, pTop + 1.0), 1.0, H - 3.0);
-                    float x = a + s * d;
                     float m = u >= 0.72 ? 1.0 : m0;
+                    // Account for full brushstroke upward pixel span (e=1 for m=1, e=2 for m=2) so zero Beat-2 pixels exceed pTop+1.
+                    float topExtent = m > 1.5 ? 2.0 : 1.0;
+                    float maxAnchorY = min(H - 3.0, pTop + 1.0 - topExtent);
+                    if (maxAnchorY < 1.0) return output;
+                    y = clamp(min(y, maxAnchorY), 1.0, maxAnchorY);
+                    float x = a + s * d;
 
                     float2 lo = float2(s > 0.0 ? x : x - m - 2.0, y - 1.0);
                     float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 1.0, y + 3.0);

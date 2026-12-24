@@ -960,6 +960,28 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
                     Assert.That(viewL.EffectiveScreenClip.z, Is.EqualTo(1f).Within(0.001f));
                     Assert.That(viewL.EffectiveScreenClip.x, Is.GreaterThan(viewL.EffectiveScreenClip.y),
                         "Overlapping axes must emit an empty screen-space clip interval to disable external procedural VFX on both sides.");
+
+                    // 4b) M1 near-clip camera isolation: after camAll wrote an empty overlap clip, a camera whose nearClipPlane
+                    // cuts through the actor body must reset to camera-local fallback instead of inheriting camAll's empty clip.
+                    var camNearGo = Track(new GameObject("CamNearClip"));
+                    camNearGo.transform.position = new Vector3(0f, 0f, -0.5f);
+                    var camNear = camNearGo.AddComponent<Camera>();
+                    camNear.orthographic = false;
+                    camNear.nearClipPlane = 1.0f; // Places body at z=0 behind nearClipPlane (TryProjectView returns false).
+                    camNear.cameraType = CameraType.Game;
+                    camNear.cullingMask = 1 << 0;
+                    camNear.targetTexture = camRt;
+                    try
+                    {
+                        EntryGridShardView.ApplyNeighborClampForCamera(camNear);
+                        Assert.That(viewL.EffectiveRPlus, Is.EqualTo(unClampedR).Within(0.001f),
+                            "Near-clipped camera must reset view bounds rather than inheriting prior camera's overlap clamp.");
+                        Assert.That(viewL.EffectiveScreenClip.z, Is.EqualTo(0f).Within(0.001f));
+                    }
+                    finally
+                    {
+                        camNear.targetTexture = null;
+                    }
                 }
 
                 // 5) M2: Disposing all active views must immediately clear static scratchProjections & active registry.
