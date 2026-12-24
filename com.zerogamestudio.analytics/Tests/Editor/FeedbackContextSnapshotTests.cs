@@ -284,6 +284,197 @@ namespace ZGS.Analytics.Tests.Editor
             }
         }
 
+        [Test]
+        public void Submit_FrozenIdentities_NeverBackfilledWhenEmptyOrSwitchedInCompletionCallback()
+        {
+            var captureProvider = new CapturingProvider();
+            using var serverProvider = new ZGSServerProvider(
+                "https://example.invalid",
+                "secret-token-12345678",
+                "TESTGAME",
+                useMemoryOnlyStore: true);
+            AnalyticsService.AddProvider(captureProvider);
+            try
+            {
+                // Case 1: Empty identity at capture time, then Steam login happens inside completion callback.
+                IdentityManager.ClearAll();
+                FeedbackSubmissionResult emptyResult = default;
+                Exhaust(FeedbackSubmissionService.Submit(
+                    new FeedbackSubmissionRequest { UserMessage = "empty identity submit" },
+                    r =>
+                    {
+                        emptyResult = r;
+                        IdentityManager.SetIdentity(new UserIdentity
+                        {
+                            Platform = "steam",
+                            PlatformUserId = "76561198999999999",
+                            DisplayName = "LateLoginPersona"
+                        });
+                    }));
+
+                Assert.IsTrue(emptyResult.AcceptedLocally);
+                Assert.IsNotNull(captureProvider.LastBugReportProps);
+                Assert.IsTrue(captureProvider.LastBugReportProps.ContainsKey("identities"),
+                    "Frozen snapshot must always populate identities key so ZGSServerProvider cannot backfill live identities.");
+                var emptyIdentities = captureProvider.LastBugReportProps["identities"] as List<Dictionary<string, object>>;
+                Assert.IsNotNull(emptyIdentities);
+                Assert.AreEqual(0, emptyIdentities.Count);
+
+                // Verify ZGSServerProvider itself honors the empty frozen identities list and never backfills LateLoginPersona.
+                Assert.IsTrue(serverProvider.TryLogEvent(
+                    "bug_report",
+                    captureProvider.LastBugReportProps,
+                    new AnalyticsEventOptions("feedback." + emptyResult.SubmissionId, 0, true)));
+                var store = typeof(ZGSServerProvider)
+                    .GetField("_eventStore", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .GetValue(serverProvider) as IAnalyticsEventStore;
+                var batch = store.PeekBatch(16, 1024 * 1024);
+                string serializedEmpty = string.Join("\n", batch.Select(e => e.EventJson));
+                StringAssert.Contains("\"identities\":[]", serializedEmpty);
+                StringAssert.DoesNotContain("76561198999999999", serializedEmpty);
+                StringAssert.DoesNotContain("LateLoginPersona", serializedEmpty);
+
+                // Case 2: Account A at capture time, switched to Account B inside completion callback -> keeps only A.
+                IdentityManager.ClearAll();
+                IdentityManager.SetIdentity(new UserIdentity
+                {
+                    Platform = "steam",
+                    PlatformUserId = "76561198000000001",
+                    DisplayName = "AccountA"
+                });
+                FeedbackSubmissionResult switchResult = default;
+                Exhaust(FeedbackSubmissionService.Submit(
+                    new FeedbackSubmissionRequest { UserMessage = "switch identity submit" },
+                    r =>
+                    {
+                        switchResult = r;
+                        IdentityManager.SetIdentity(new UserIdentity
+                        {
+                            Platform = "steam",
+                            PlatformUserId = "76561198000000002",
+                            DisplayName = "AccountB"
+                        });
+                    }));
+
+                Assert.IsTrue(switchResult.AcceptedLocally);
+                var frozenList = captureProvider.LastBugReportProps["identities"] as List<Dictionary<string, object>>;
+                Assert.IsNotNull(frozenList);
+                Assert.AreEqual(1, frozenList.Count);
+                Assert.AreEqual("steam", frozenList[0]["platform"]);
+                Assert.AreEqual("76561198000000001", frozenList[0]["uid"]);
+                Assert.IsFalse(frozenList[0].ContainsKey("display_name"));
+            }
+            finally
+            {
+                RemoveProvider(captureProvider);
+                IdentityManager.ClearAll();
+            }
+        }
+
+        [Test]
+        public void ConfigureStoreChannel_OverridesConfigForBothEventsAndFeedbackContext()
+        {
+            MethodInfo resetStartup = typeof(AnalyticsBootstrap).GetMethod(
+                "ResetStartup",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(resetStartup);
+
+            var config = ScriptableObject.CreateInstance<ZGSAnalyticsConfig>();
+            try
+            {
+                config.EnableAnalytics = true;
+                config.appId = "TESTGAME";
+                config.zgsServerUrl = "https://example.invalid";
+                config.useMemoryOnlyEventStore = true;
+
+                // Editor explicit override beats config.storeChannel="steam".
+                resetStartup.Invoke(null, null);
+                config.storeChannel = "steam";
+                AnalyticsBootstrap.ConfigureStoreChannel("editor");
+                AnalyticsBootstrap.Initialize(config, editor: true);
+                Assert.AreEqual("editor", AnalyticsConfig.StoreChannel);
+                FeedbackContextSnapshot editorSnap = FeedbackContextSnapshot.Capture("sub-ch-editor");
+                Assert.AreEqual("editor", editorSnap.StoreChannel);
+
+                // Steam Player explicit override fills blank config.storeChannel for both Events v2 and FeedbackContext.
+                resetStartup.Invoke(null, null);
+                config.storeChannel = string.Empty;
+                AnalyticsBootstrap.ConfigureStoreChannel("steam");
+                AnalyticsBootstrap.Initialize(config, editor: false);
+                Assert.AreEqual("steam", AnalyticsConfig.StoreChannel);
+                FeedbackContextSnapshot steamSnap = FeedbackContextSnapshot.Capture("sub-ch-steam");
+                Assert.AreEqual("steam", steamSnap.StoreChannel);
+                using (var provider = new ZGSServerProvider("https://example.invalid", "secret-token-12345678", "TESTGAME", useMemoryOnlyStore: true))
+                {
+                    Assert.IsTrue(provider.TryLogEvent("session_start", new Dictionary<string, object>(), new AnalyticsEventOptions("evt-ch-steam", 0, true)));
+                    var store = typeof(ZGSServerProvider)
+                        .GetField("_eventStore", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .GetValue(provider) as IAnalyticsEventStore;
+                    string v2Json = string.Join("\n", store.PeekBatch(8, 1024 * 1024).Select(e => e.EventJson));
+                    StringAssert.Contains("\"store_channel\":\"steam\"", v2Json);
+                }
+            }
+            finally
+            {
+                resetStartup.Invoke(null, null);
+                UnityEngine.Object.DestroyImmediate(config);
+            }
+        }
+
+        [Test]
+        public void ManifestBudget_OmitsNestedFeedbackContextDuplicatesAndEnforces64KiBCap()
+        {
+            Type manifestType = typeof(ZipAttachmentUploader).GetNestedType(
+                "UploadManifest",
+                BindingFlags.NonPublic);
+            Type attachmentType = typeof(ZipAttachmentUploader).GetNestedType(
+                "UploadManifestAttachment",
+                BindingFlags.NonPublic);
+            MethodInfo buildMethod = typeof(ZipAttachmentUploader).GetMethod(
+                "BuildManifestBytesWithinBudgetForEntries",
+                BindingFlags.NonPublic | BindingFlags.Static);
+            Assert.IsNotNull(manifestType);
+            Assert.IsNotNull(attachmentType);
+            Assert.IsNotNull(buildMethod);
+
+            object manifest = Activator.CreateInstance(manifestType);
+            manifestType.GetField("submissionId").SetValue(manifest, "sub-nested-64k");
+            var attachments = (IList)manifestType.GetField("attachments").GetValue(manifest);
+
+            void AddRecord(string path, string entryName, string status)
+            {
+                object rec = Activator.CreateInstance(attachmentType);
+                attachmentType.GetField("path").SetValue(rec, path);
+                attachmentType.GetField("entryName").SetValue(rec, entryName);
+                attachmentType.GetField("originalBytes").SetValue(rec, 128L);
+                attachmentType.GetField("includedBytes").SetValue(rec, status == "included" ? 128L : 0L);
+                attachmentType.GetField("status").SetValue(rec, status);
+                attachmentType.GetField("reason").SetValue(rec, status == "included" ? "ok" : "entry_budget_exceeded");
+                attachments.Add(rec);
+            }
+
+            const string canonicalFeedback = "root/Feedback.txt";
+            const string canonicalContext = "root/Diagnostics/FeedbackContext.json";
+            AddRecord("Feedback.txt", canonicalFeedback, "included");
+            AddRecord("Diagnostics/FeedbackContext.json", canonicalContext, "included");
+            for (int i = 0; i < 512; i++)
+            {
+                AddRecord(
+                    $"history/run_{i:D4}/Diagnostics/FeedbackContext.json",
+                    $"root/history/run_{i:D4}/Diagnostics/FeedbackContext.json",
+                    i < 80 ? "included" : "skipped");
+            }
+
+            byte[] manifestBytes = (byte[])buildMethod.Invoke(
+                null,
+                new object[] { manifest, 64L * 1024L, canonicalFeedback, canonicalContext });
+            Assert.LessOrEqual(manifestBytes.Length, 64 * 1024, "Manifest must never exceed 64 KiB even with 512 nested same-named entries.");
+            Assert.IsTrue((bool)manifestType.GetField("manifestTruncated").GetValue(manifest));
+            string json = Encoding.UTF8.GetString(manifestBytes);
+            StringAssert.Contains(canonicalFeedback, json);
+            StringAssert.Contains(canonicalContext, json);
+        }
+
         private static string ReadEntry(ZipArchive zip, string name)
         {
             using Stream stream = zip.GetEntry(name).Open();

@@ -311,7 +311,7 @@ namespace ZGS.Analytics
                 ["app_version"] = contextSnapshot?.AppVersion ?? Application.version
             };
 
-            if (contextSnapshot != null && contextSnapshot.Identities.Count > 0)
+            if (contextSnapshot != null)
                 props["identities"] = contextSnapshot.ToSanitizedIdentityList();
 
             if (!string.IsNullOrWhiteSpace(request.Contact))
