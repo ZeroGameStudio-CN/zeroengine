@@ -47,7 +47,7 @@
     },
     {
       "name": "com.zerogamestudio.zeroengine.render.urp",
-      "expression": "0.13.3",
+      "expression": "0.13.4",
       "define": "ZE_HUBDECOR_HAS_RENDER_URP"
     },
     {

@@ -8,6 +8,7 @@ namespace ZeroEngine.Render.Urp
             Resources.Load<Shader>("ZeroEngine/Blood/SpatialBlood"),
             authoredSpray,
             Resources.Load<Shader>("ZeroEngine/Blood/BloodDecal"),
-            Resources.Load<Shader>("ZeroEngine/Blood/DeathLensBlood"));
+            Resources.Load<Shader>("ZeroEngine/Blood/DeathLensBlood"),
+            Resources.Load<Shader>("ZeroEngine/Blood/PixelBlood16"));
     }
 }

@@ -145,6 +145,91 @@ namespace ZeroEngine.Render
             return host && host.TryFindBackdropHit(origin.x, origin.y, origin.z, maxDist, out wallZ, out _, out _, out _);
         }
 
+        internal static bool TryProbeBackdropSurface(BloodVisualContext context, Vector3 origin, float maxDist,
+            out float wallZ, out Vector3 hitNormal, out Quaternion rotation, out Vector4 clipRect)
+        {
+            wallZ = float.PositiveInfinity;
+            hitNormal = Vector3.back;
+            rotation = Quaternion.identity;
+            clipRect = UnclippedRect;
+            if (context == null) return false;
+            if (context.ArtDirection == BloodArtDirection.Baseline && !context.WorldSplatters)
+                return false;
+            var host = EnsureHost(context);
+            return host && host.TryFindBackdropHit(origin.x, origin.y, origin.z, maxDist, out wallZ, out hitNormal, out rotation, out clipRect);
+        }
+
+        internal static bool TryProbeWallSurface(BloodVisualContext context, Vector3 origin, Vector2 direction, float maxDist, bool allowFallbacks,
+            out Vector3 hitPoint, out Vector3 hitNormal, out Quaternion rotation, out Vector4 clipRect)
+        {
+            hitPoint = default;
+            hitNormal = Vector3.back;
+            rotation = Quaternion.identity;
+            clipRect = UnclippedRect;
+            if (context == null || !float.IsFinite(maxDist) || maxDist <= 0.1f) return false;
+            if (context.ArtDirection == BloodArtDirection.Baseline && !context.WorldSplatters)
+                return false;
+            var host = EnsureHost(context);
+            if (!host) return false;
+            float sign = Mathf.Abs(direction.x) > 0.05f ? Mathf.Sign(direction.x) : 1f;
+            float targetX = origin.x + sign * 1.15f;
+            float targetY = origin.y + 0.35f + Mathf.Clamp(direction.y, -0.6f, 0.8f) * 0.55f;
+            if (!host.TryProbeBackdropWithFallbacks(targetX, targetY, origin.x, origin.y, origin.z, sign, maxDist, allowFallbacks,
+                    out float hitX, out float hitY, out float wallZ, out hitNormal, out rotation, out clipRect))
+                return false;
+            hitPoint = new Vector3(hitX, hitY, wallZ) + hitNormal * 0.045f;
+            return true;
+        }
+
+        internal static bool TryProbeSideWall(BloodVisualContext context, Vector3 origin, Vector2 direction, float maxDist,
+            out Vector3 hitPoint, out Vector3 hitNormal, out Vector4 clipRect)
+        {
+            hitPoint = default;
+            hitNormal = Vector3.left;
+            clipRect = UnclippedRect;
+            if (context == null || !float.IsFinite(maxDist) || maxDist <= 0.05f) return false;
+            if (context.ArtDirection == BloodArtDirection.Baseline && !context.WorldSplatters)
+                return false;
+            var host = EnsureHost(context);
+            if (!host) return false;
+            Vector2 dir = direction.sqrMagnitude > 0.0001f ? direction.normalized : Vector2.right;
+            int hits = Physics2D.Raycast(origin, dir, host.terrainFilter, host.rayHits, maxDist);
+            for (int i = 0; i < hits; i++)
+            {
+                if (Mathf.Abs(host.rayHits[i].normal.x) < 0.7f) continue;
+                var hit = host.rayHits[i];
+                var colBounds = hit.collider ? hit.collider.bounds : default;
+                clipRect = hit.collider
+                    ? new Vector4(-100000f, colBounds.min.y + 0.02f, 100000f, colBounds.max.y - 0.02f)
+                    : UnclippedRect;
+                hitNormal = new Vector3(hit.normal.x, 0f, 0f).normalized;
+                hitPoint = new Vector3(hit.point.x + hit.normal.x * 0.03f, hit.point.y, origin.z);
+                return true;
+            }
+            return false;
+        }
+
+        internal static bool HasFloorBloodNear(BloodVisualContext context, Vector2 worldPos, float radius)
+        {
+            if (context == null || !context.WorldSplatters || !float.IsFinite(worldPos.x) || !float.IsFinite(worldPos.y))
+                return false;
+            var host = context.WorldSplatters;
+            if (!host.gameObject.activeInHierarchy) return false;
+            float pad = Mathf.Clamp(float.IsFinite(radius) ? radius : 0.25f, 0f, 1.5f);
+            for (int i = 0; i < host.floorSlots.Length; i++)
+            {
+                ref var slot = ref host.floorSlots[i];
+                if (!slot.Active || !slot.Transform) continue;
+                if (slot.Age > slot.HoldDuration + slot.FadeDuration * 0.5f) continue;
+                Vector3 p = slot.Transform.position;
+                float halfW = Mathf.Max(0.18f, slot.QuadSize.x * 0.42f);
+                if (Mathf.Abs(worldPos.x - p.x) <= halfW + pad &&
+                    Mathf.Abs(worldPos.y - p.y) <= 0.22f + pad * 0.45f)
+                    return true;
+            }
+            return false;
+        }
+
         internal static void RefreshPalette(BloodVisualContext context)
         {
             if (context == null || !context.WorldSplatters) return;
@@ -687,7 +772,8 @@ namespace ZeroEngine.Render
                 : 6.5f;
             float backdropMaxDist = isHit ? Mathf.Min(3.8f, configuredBackdropMax) : configuredBackdropMax;
             bool useFallbackProbes = !isHit && context != null && context.WallProbeFallbackOffsets;
-            int maxDeathSplatters = !isHit && context != null ? Mathf.Clamp(context.DeathWallSplatterCount, 1, 3) : 1;
+            int maxDeathSplatters = !isHit && context != null ? Mathf.Clamp(context.DeathWallSplatterCount, 0, 3) : 1;
+            if (!isHit && maxDeathSplatters == 0) return;
 
             Vector3 target = origin + new Vector3(
                 dir.x * Mathf.Lerp(isHit ? 0.30f : 0.45f, isHit ? 0.85f : 1.35f, h1),

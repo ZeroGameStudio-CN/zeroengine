@@ -334,7 +334,11 @@ namespace ZGS.Analytics
                     long maxManifestBytes = Math.Min(
                         ManifestReserveBytes,
                         Math.Max(256, MaxZipUncompressedBytes - uncompressedBytes));
-                    byte[] manifestBytes = BuildManifestBytesWithinBudget(manifest, maxManifestBytes);
+                    byte[] manifestBytes = BuildManifestBytesWithinBudgetForEntries(
+                        manifest,
+                        maxManifestBytes,
+                        NormalizeEntryName(prefixDir + FeedbackFileName),
+                        NormalizeEntryName(prefixDir + FeedbackContextEntryPath));
                     AddBytesToZip(zip, manifestBytes, prefixDir + ManifestFileName);
                 }
 

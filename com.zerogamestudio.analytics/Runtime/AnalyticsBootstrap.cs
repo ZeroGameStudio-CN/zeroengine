@@ -15,6 +15,7 @@ namespace ZGS.Analytics
         private static bool forceDevelopment;
         private static string uploadCredential;
         private static string canaryUploadCredential;
+        private static string configuredStoreChannel;
 
         /// <summary>
         /// Supply the app's v2 credential before BeforeSceneLoad. Pass null or empty to opt out.
@@ -50,6 +51,32 @@ namespace ZGS.Analytics
             if (started)
                 throw new InvalidOperationException("Analytics event properties must be configured before initialization.");
             eventPropertyProvider = provider;
+        }
+
+        /// <summary>
+        /// Supplies the runtime effective store channel (e.g. "steam" on Steam Player builds or
+        /// "editor" in Unity Editor) before SDK startup so Events v2 and FeedbackContext.json
+        /// always agree on store_channel. Pass null or empty to clear and fall back to config/defaults.
+        /// </summary>
+        public static void ConfigureStoreChannel(string storeChannel)
+        {
+            if (started)
+                throw new InvalidOperationException("Store channel must be configured before initialization.");
+            if (string.IsNullOrWhiteSpace(storeChannel))
+            {
+                configuredStoreChannel = null;
+                return;
+            }
+
+            string normalized = storeChannel.Trim().ToLowerInvariant();
+            if (!DeviceInfo.IsValidStoreChannel(normalized))
+            {
+                Debug.LogWarning("[ZGS.Analytics] Ignored invalid store channel override.");
+                return;
+            }
+
+            configuredStoreChannel = normalized;
+            AnalyticsConfig.StoreChannel = normalized;
         }
 
         internal static void AddEventProperties(string eventName, Dictionary<string, object> properties)
@@ -89,6 +116,8 @@ namespace ZGS.Analytics
             forceDevelopment = false;
             uploadCredential = null;
             canaryUploadCredential = null;
+            configuredStoreChannel = null;
+            AnalyticsConfig.StoreChannel = null;
             AnalyticsConfig.RouteSelector = null;
             AnalyticsConfig.Secret = null;
             AnalyticsConfig.UploadSecret = null;
@@ -174,7 +203,9 @@ namespace ZGS.Analytics
             if (IsAutomationIsolated || !config.EnableAnalytics) return;
             AnalyticsConfig.DebugMode = config.debugMode;
             AnalyticsConfig.AppId = config.appId;
-            AnalyticsConfig.StoreChannel = config.storeChannel;
+            AnalyticsConfig.StoreChannel = !string.IsNullOrWhiteSpace(configuredStoreChannel)
+                ? configuredStoreChannel
+                : config.storeChannel;
             AnalyticsConfig.BatchFlushIntervalSeconds = config.batchFlushIntervalSeconds >= 1f
                 ? config.batchFlushIntervalSeconds
                 : 10.0;
