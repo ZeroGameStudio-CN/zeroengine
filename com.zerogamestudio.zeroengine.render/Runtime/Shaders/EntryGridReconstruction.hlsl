@@ -124,7 +124,7 @@ void ZEApplyEntryGridColor_float(
     float3 rimRGB = isTopRight ? (0.62 * P.rgb) : (0.012 * P.rgb);
     float3 wave = lerp(P.rgb, K.rgb, lerp(0.52, 1.0, cap));
     rimRGB = lerp(rimRGB, wave, crest);
-    rimRGB.b = min(rimRGB.b, 0.0118);
+    rimRGB.b = min(rimRGB.b, 0.01171875);
 
     // Crown band clears wireframe 30% faster in 3 discrete pixel-art steps so faces/helmets stay pristine.
     float decay = T.w * lerp(1.0, 0.70, cap);

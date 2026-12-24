@@ -43,7 +43,10 @@ namespace ZeroEngine.Render.Tests
                 Assert.That(mat.HasProperty("_EntryGridBounds"), Is.True);
                 Assert.That(mat.HasProperty("_EntryGridTiming"), Is.True);
                 Assert.That(mat.HasProperty("_GridBoss"), Is.True);
+                Assert.That(mat.HasProperty("_GridStyle"), Is.True);
+                Assert.That(mat.HasProperty("_GridCondense"), Is.True);
                 Assert.That(mat.HasProperty("_GridFx"), Is.True);
+                Assert.That(EntryPresentationShaderIds.UsesGridCondense(mat), Is.False);
                 Assert.That(EntryPresentationShaderIds.UsesFlowCraft(mat), Is.False);
                 Assert.That(EntryPresentationShaderIds.ReadFlowTiming(mat), Is.EqualTo(EntryPresentationShaderIds.DefaultLegacyFlowTiming));
 

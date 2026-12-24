@@ -18,6 +18,7 @@ namespace ZeroEngine.Render.Entry
         public const int GridStyleBloodFlame = 3;
         public const int GridStyleMatrixScan = 4;
 
+        public const float EntryBlueCap = 0.01171875f; // Exact 3/256 in both float and fp16
         public const float DefaultDurationSeconds = 0.65f;
         public const float DefaultOverlayRevealAt = 0.365f;
         public const float DefaultOpaqueShellRevealAt = 0.60f;
@@ -43,6 +44,7 @@ namespace ZeroEngine.Render.Entry
         public static readonly int GridFx = Shader.PropertyToID("_GridFx");
         public static readonly int GridBoss = Shader.PropertyToID("_GridBoss");
         public static readonly int GridStyle = Shader.PropertyToID("_GridStyle");
+        public static readonly int GridCondense = Shader.PropertyToID("_GridCondense");
         public static readonly int ChunkMode = Shader.PropertyToID("_GatherChunks");
         public static readonly int Progress = Shader.PropertyToID("_GatherProgress");
         public static readonly int TechStyle = Shader.PropertyToID("_ReconstructStyle");
@@ -101,6 +103,9 @@ namespace ZeroEngine.Render.Entry
         public static bool UsesGpuEntryGrid(Material styleMaterial, Renderer renderer) =>
             UsesFlowCraft(styleMaterial) && SupportsGpuEntryGrid(renderer);
 
+        public static bool UsesGridCondense(Material styleMaterial) =>
+            styleMaterial && styleMaterial.HasProperty(GridCondense) && styleMaterial.GetFloat(GridCondense) > 0.5f;
+
         public static Vector4 ReadGpuGridTiming(Material styleMaterial)
         {
             if (!styleMaterial || !styleMaterial.HasProperty(EntryGridTiming)) return DefaultGpuGridTiming;
@@ -136,15 +141,15 @@ namespace ZeroEngine.Render.Entry
 
             if (!palette.Monochrome)
             {
-                primaryLinear.z = Mathf.Min(primaryLinear.z, 0.0119f);
-                hotLinear.z = Mathf.Min(hotLinear.z, 0.0119f);
+                primaryLinear.z = Mathf.Min(primaryLinear.z, EntryBlueCap);
+                hotLinear.z = Mathf.Min(hotLinear.z, EntryBlueCap);
                 return;
             }
             Vector3 ink = ComputeBlueCappedEntryInk(palette.Ink);
             float pEnergy = Mathf.Max(0f, Mathf.Max(primaryLinear.x, Mathf.Max(primaryLinear.y, primaryLinear.z)));
             float kEnergy = Mathf.Max(0f, Mathf.Max(hotLinear.x, Mathf.Max(hotLinear.y, hotLinear.z)));
-            primaryLinear = new Vector4(pEnergy * ink.x, pEnergy * ink.y, Mathf.Min(0.0119f, pEnergy * ink.z), 1f);
-            hotLinear = new Vector4(kEnergy * ink.x, kEnergy * ink.y, Mathf.Min(0.0119f, kEnergy * ink.z), 1f);
+            primaryLinear = new Vector4(pEnergy * ink.x, pEnergy * ink.y, Mathf.Min(EntryBlueCap, pEnergy * ink.z), 1f);
+            hotLinear = new Vector4(kEnergy * ink.x, kEnergy * ink.y, Mathf.Min(EntryBlueCap, kEnergy * ink.z), 1f);
         }
 
         public static void ApplyPaletteWithBlueCap(MaterialPropertyBlock properties, VisualPalette palette)
@@ -162,7 +167,7 @@ namespace ZeroEngine.Render.Entry
         private static Vector3 ComputeBlueCappedEntryInk(Color rawInk)
         {
             float inkB = Mathf.Max(0.00001f, rawInk.b);
-            float scale = Mathf.Min(1f, 0.0119f / (3.10f * inkB));
+            float scale = Mathf.Min(1f, EntryBlueCap / (3.10f * inkB));
             return new Vector3(Mathf.Max(0f, rawInk.r) * scale, Mathf.Max(0f, rawInk.g) * scale, Mathf.Max(0f, rawInk.b) * scale);
         }
 

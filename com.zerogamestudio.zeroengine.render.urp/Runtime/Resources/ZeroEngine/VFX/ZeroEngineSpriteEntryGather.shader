@@ -58,6 +58,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
         [HideInInspector][PerRendererData] _EntryGridTiming ("Entry Grid Timing", Vector) = (0.16,0.68,0.14,0.12)
         [Toggle] _GridBoss ("Entry Grid Boss Tier", Float) = 0
         [Enum(RitualPillar,1,RiftSlash,2,BloodFlame,3,MatrixScan,4)] _GridStyle ("Entry Grid VFX Style", Float) = 1
+        [Toggle] _GridCondense ("Entry Grid Pre-Condense Shards", Float) = 0
         [HideInInspector][PerRendererData] _GridFx ("Entry Grid FX (zBackRel, zFrontRel, AnchorArtX, ArtRadiusR)", Vector) = (0.015,-0.045,16,14)
     }
 
@@ -118,6 +119,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 float4 _EntryGridTiming;
                 float _GridBoss;
                 float _GridStyle;
+                float _GridCondense;
                 float4 _GridFx;
             CBUFFER_END
 
@@ -204,9 +206,56 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 return floor(lerp(0.875 * h, h, w1) + 0.5);
             }
 
+            float RitualBandTop(float b, float rows, float k, float Hp, float h)
+            {
+                float row = ceil(b * rows * 0.125 - 0.5);
+                return clamp(k * (row + 1.0) - 1.0, Hp, h);
+            }
+
+            float RitualPillarTopY(float p, float4 T, float rows, float k, float H, out bool pillarOff)
+            {
+                float t0 = max(0.001, T.x);
+                float t1 = max(t0 + 0.001, T.y);
+                float t2 = max(0.001, T.z);
+                float h = max(14.0, H - 2.0);
+                float Hp = clamp(floor(0.15 * H + 0.5), 8.0, min(12.0, h));
+                pillarOff = (p < 0.46 * t0) || (p >= t1 + t2);
+                if (pillarOff) return 5.0;
+                if (p < t0)
+                    return floor(lerp(5.0, Hp, saturate((p - 0.46 * t0) / (0.54 * t0))) + 0.5);
+                if (p < t1)
+                {
+                    float z = 7.0 * saturate((p - t0) / (t1 - t0));
+                    float b = min(6.0, floor(z));
+                    return floor(lerp(RitualBandTop(b, rows, k, Hp, h), RitualBandTop(b + 1.0, rows, k, Hp, h), z - b) + 0.5);
+                }
+                return floor(lerp(RitualBandTop(7.0, rows, k, Hp, h), h, saturate((p - t1) / t2)) + 0.5);
+            }
+
+            bool ProjectEntryArtPos(float2 artPos, float k, float zTargetRel, out float4 clipPos)
+            {
+                float2 q = artPos / k;
+                float3 worldP = TransformObjectToWorld(float3(q.x, q.y, 0.0));
+                float3 camFwd = -UNITY_MATRIX_V[2].xyz;
+                float camSign = camFwd.z >= 0.0 ? 1.0 : -1.0;
+                float3 ray = (unity_OrthoParams.w > 0.5) ? camFwd : (worldP - _WorldSpaceCameraPos);
+                if (abs(ray.z) < 0.001)
+                {
+                    clipPos = float4(0, 0, 0, 1);
+                    return false;
+                }
+
+                float3 shiftedWorld = worldP + ray * ((zTargetRel * camSign) / ray.z);
+                float3 viewPos = TransformWorldToView(shiftedWorld);
+                if (-viewPos.z <= _ProjectionParams.y + 0.005)
+                    shiftedWorld = worldP;
+                clipPos = TransformWorldToHClip(shiftedWorld);
+                return true;
+            }
+
             // Evaluates discrete 48-PPU pixel-art palette code (0=empty, 1=shadow/void, 2=primary, 3=edge, 4=accent, 5=flash)
             // for each of the 4 zero-clutter procedural GPU entry styles.
-            int EvalEntryOverlayCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big)
+            int EvalEntryOverlayCode(int style, float x, float y, float F, float p, float4 T, float r, float h, float big, float pillarTopY, bool pillarOff)
             {
                 if (abs(x) > r + 0.5 || y < 0.5 || y > h + 0.5)
                     return 0;
@@ -240,12 +289,10 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
 
                     if (F < 0.5) // Back: rear ring half + inscribed diamond sigil + vertical blood pillar
                     {
-                        // Vertical central summon pillar (active 0.08..0.82)
-                        if (p >= t0 * 0.45 && p < crownAt)
+                        // Monotonic vertical central summon pillar (no top drop at t0 handoff)
+                        if (!pillarOff)
                         {
-                            float topY = p <= t0
-                                ? floor(lerp(5.0, max(8.0, 0.24 * h), saturate((p - t0 * 0.45) / (t0 * 0.55))) + 0.5)
-                                : max(6.0, Y);
+                            float topY = max(5.0, pillarTopY);
                             float bFull = max(2.0, floor(0.24 * r + 0.5));
                             float bCur = p <= t1 ? bFull : max(1.0, floor(lerp(bFull, 1.0, w1) + 0.5));
                             float dTop = topY - y;
@@ -253,7 +300,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                             if (y >= 5.0 && y <= topY && abs(x) <= bRow + 0.2)
                             {
                                 if (abs(x) < 0.5 && y >= 6.0 && y <= topY - 1.0)
-                                    return dTop <= 4.0 ? 5 : 4;
+                                    return dTop <= 1.5 ? 5 : 4;
                                 if (abs(x) >= bRow - 0.5 || dTop < 1.5)
                                     return 3;
                                 return 2;
@@ -568,6 +615,121 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 }
             }
 
+            Varyings BuildCondenseVertex(Attributes input, Varyings output)
+            {
+                float4 S = _EntryGridState;
+                float4 B = _EntryGridBounds;
+                float4 T = _EntryGridTiming;
+                float p = S.y;
+                float zBackRel = _GridFx.x;
+                float a = _GridFx.z;
+                float R = _GridFx.w;
+                float H = max(16.0, _GatherSpriteRect.y);
+                float k = max(2.0, _GatherSpriteRect.z);
+                float N = max(1.0, B.w);
+                float big = step(0.5, _GridBoss);
+
+                if (R < 6.0) return output;
+
+                bool hasClamp = _GatherBodyRect.w > 0.5;
+                float Rminus = hasClamp ? min(R, max(0.0, _GatherBodyRect.x)) : R;
+                float Rplus = hasClamp ? min(R, max(0.0, _GatherBodyRect.y)) : R;
+                float seed = hasClamp ? floor(_GatherBodyRect.z + 0.5) : 0.0;
+                float v = fmod(seed, 2.0) < 1.0 ? 1.0 : -1.0;
+
+                bool isBeat2 = input.piece.z > 0.5;
+                float j, s, lane, launch, arrive, d1, y1, y0, g, goldEligible;
+                g = 0.5;
+                y0 = 8.0;
+
+                if (!isBeat2)
+                {
+                    float n = clamp(floor(H / 16.0), 1.0, big > 0.5 ? 4.0 : 3.0);
+                    j = input.piece.x;
+                    s = input.piece.y;
+                    lane = 0.0;
+                    if (j >= n) return output;
+
+                    g = (j + 0.5 + 0.16 * s * v) / n;
+                    float Hp = clamp(floor(0.15 * H + 0.5), 8.0, min(12.0, max(8.0, H - 2.0)));
+                    launch = 0.0;
+                    arrive = T.x * (0.46 + 0.54 * g);
+                    d1 = 1.0;
+                    y1 = 5.0 + floor((Hp - 5.0) * g + 0.5);
+                    y0 = 8.0 + floor(min(max(0.0, H - 11.0), 8.0 * n) * g + 0.5);
+                    goldEligible = (abs(j - (n - 1.0)) < 0.5 && s * v > 0.0) ? 1.0 : 0.0;
+                }
+                else
+                {
+                    float b = input.piece.x;
+                    lane = input.piece.y;
+                    j = b;
+                    if (lane > 1.5 && big < 0.5) return output;
+
+                    s = v * (fmod(b, 2.0) < 1.0 ? 1.0 : -1.0);
+                    if (lane > 0.5 && lane < 1.5) s = -s;
+
+                    float row = ceil(b * N * 0.125 - 0.5);
+                    if (row < 0.0 || row >= N || floor(8.0 * (row + 0.5) / N) != b)
+                        return output;
+
+                    float P = max(2.0, floor(0.24 * max(5.0, R - 1.0) + 0.5));
+                    d1 = lane > 1.5 ? (P + 4.0) : min(P, R - 5.0);
+                    y1 = k * (row + 1.0) - 1.0;
+                    if (y1 > H - 3.0) y1 = k * row;
+                    if (y1 < 1.0 || y1 > H - 3.0) return output;
+
+                    float col = clamp(floor((a + s * d1) / k), 0.0, max(0.0, B.z - 1.0));
+                    arrive = min(T.y, ZEGridAt(float2(col, row), B, T));
+                    float flight = lane < 0.5 ? 0.150 : (lane < 1.5 ? 0.130 : 0.115);
+                    launch = arrive - flight;
+                    goldEligible = (lane < 0.5 && (abs(b - 2.0) < 0.5 || abs(b - 5.0) < 0.5)) ? 1.0 : 0.0;
+                }
+
+                if (p < launch || p >= arrive) return output;
+
+                float Rs = s < 0.0 ? Rminus : Rplus;
+                if (Rs - d1 < 5.0) return output;
+
+                float h = fmod(seed + 3.0 * j + (s < 0.0 ? 1.0 : 0.0) + 2.0 * lane, 7.0);
+                bool wing = lane > 1.5;
+                float m = (!wing && Rs - d1 >= 7.0) ? 2.0 : 1.0;
+                float d0 = min(Rs - m - 2.0, d1 + (wing ? 4.0 : 7.0) + fmod(h, 3.0) + (big > 0.5 ? 2.0 : 0.0));
+
+                if (!isBeat2)
+                {
+                    float taper = (2.0 * g - 1.0) * (2.0 * g - 1.0);
+                    d0 = max(d1 + 2.0, d0 - floor(taper * min(4.0, 0.55 * (d0 - d1)) + 0.5));
+                }
+                else
+                {
+                    float rise = lane < 0.5 ? 6.0 : (lane < 1.5 ? 4.0 : 2.0);
+                    y0 = min(H - 3.0, y1 + rise + fmod(h, 2.0));
+                }
+
+                float u = saturate((p - launch) / max(0.001, arrive - launch - 0.032));
+                float remain = 1.0 - u;
+                float d = d1 + floor((d0 - d1) * remain * (1.0 + 0.5 * u) + 0.5);
+                float y = y1 + floor((y0 - y1) * remain * remain + 0.5);
+                float x = a + s * d;
+                if (u >= 0.72) m = 1.0;
+
+                float2 lo = float2(s > 0.0 ? x - 1.0 : x - m - 2.0, y - 1.0);
+                float2 hi = float2(s > 0.0 ? x + m + 3.0 : x + 2.0, y + 3.0);
+                float2 artPos = lerp(lo, hi, input.corner);
+
+                float4 clipPos;
+                if (!ProjectEntryArtPos(artPos, k, zBackRel, clipPos))
+                    return output;
+
+                output.positionCS = clipPos;
+                output.bodyPos = artPos;
+                output.corner = input.corner;
+                output.tech = float4(x, y, s, -2.0);
+                output.gather = float3(m, u, goldEligible);
+                return output;
+            }
+
             Varyings GatherVertex(Attributes input)
             {
                 UNITY_SETUP_INSTANCE_ID(input);
@@ -577,6 +739,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 if (_EntryGridState.x > .5)
                 {
                     float4 S = _EntryGridState;
+                    float4 B = _EntryGridBounds;
                     float4 T = _EntryGridTiming;
                     float p = S.y;
                     float F = input.piece.w;
@@ -592,20 +755,36 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     output.positionCS = float4(0, 0, 0, 1);
                     if (p >= endAt || R < 4.0) return output;
 
-                    // Tight per-layer art-pixel bounding box to minimize fragment overdraw.
-                    float xMin = a - R - 2.0;
+                    if (F > 1.5)
+                    {
+                        if (_GridCondense < 0.5 || style != 1 || p >= T.y)
+                            return output;
+                        return BuildCondenseVertex(input, output);
+                    }
+
+                    // Tight dynamic per-layer art-pixel bounding box to minimize fragment overdraw.
+                    float xMin = a - R - 1.0;
                     float xMax = a + R + 2.0;
                     float yMin = 0.0;
                     float yMax = H + 1.0;
 
-                    if (F > 0.5)
+                    if (style == 1)
                     {
-                        if (style == 1)
+                        if (F > 0.5)
                         {
-                            // Front ritual ring & shockwave sit strictly at the feet (y in [0..10]).
-                            yMax = min(yMax, 10.0);
+                            // Front ritual ring & shockwave sit strictly at the feet (art-px y in [0..6]).
+                            yMax = min(yMax, 7.0);
                         }
-                        else if (style == 2)
+                        else
+                        {
+                            bool pillarOff;
+                            float pillarTopY = RitualPillarTopY(p, T, max(1.0, B.w), k, H, pillarOff);
+                            yMax = min(yMax, pillarOff ? 10.0 : max(10.0, pillarTopY + 2.0));
+                        }
+                    }
+                    else if (F > 0.5)
+                    {
+                        if (style == 2)
                         {
                             if (p < T.x || p >= T.y + T.z) return output;
                         }
@@ -619,22 +798,11 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     }
 
                     float2 artPos = lerp(float2(xMin, yMin), float2(xMax, yMax), input.corner);
-                    float2 q = artPos / k;
-                    float3 worldP = TransformObjectToWorld(float3(q.x, q.y, 0.0));
+                    float4 clipPos;
+                    if (!ProjectEntryArtPos(artPos, k, F > 0.5 ? zFrontRel : zBackRel, clipPos))
+                        return output;
 
-                    // Ray-aligned perspective/ortho depth projection so Back & Front register pixel-for-pixel on screen.
-                    float3 camFwd = -UNITY_MATRIX_V[2].xyz;
-                    float camSign = camFwd.z >= 0.0 ? 1.0 : -1.0;
-                    float3 ray = (unity_OrthoParams.w > 0.5) ? camFwd : (worldP - _WorldSpaceCameraPos);
-                    if (abs(ray.z) < 0.001) return output;
-
-                    float zTarget = (F > 0.5 ? zFrontRel : zBackRel) * camSign;
-                    float3 shiftedWorld = worldP + ray * (zTarget / ray.z);
-                    float3 viewPos = TransformWorldToView(shiftedWorld);
-                    if (-viewPos.z <= _ProjectionParams.y + 0.005)
-                        shiftedWorld = worldP;
-
-                    output.positionCS = TransformWorldToHClip(shiftedWorld);
+                    output.positionCS = clipPos;
                     output.bodyPos = artPos;
                     output.corner = input.corner;
                     output.tech = float4((float)style, F, a, R);
@@ -890,6 +1058,55 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 if (_EntryGridState.x > .5)
                 {
+                    // Handcrafted 48-PPU bent brushstroke pixel condense shards (zero texture reads, analytic 1px ink).
+                    if (input.tech.w < -1.5)
+                    {
+                        float2 i = floor(input.bodyPos);
+                        float pCond = _EntryGridState.y;
+                        float4 TCond = _EntryGridTiming;
+                        float kCond = max(2.0, _GatherSpriteRect.z);
+
+                        if (pCond >= TCond.x)
+                        {
+                            float2 cell = floor((i + 0.5) / kCond);
+                            if (pCond >= ZEGridAt(cell, _EntryGridBounds, TCond))
+                                discard;
+                        }
+
+                        float headX = input.tech.x;
+                        float headY = input.tech.y;
+                        float side = input.tech.z;
+                        float m = input.gather.x;
+                        float u = input.gather.y;
+                        float goldEligible = input.gather.z;
+
+                        float d = (i.x - headX) * side;
+                        float e = i.y - headY;
+                        bool row0 = abs(e) < 0.5 && d >= -0.5 && d <= m + 0.5;
+                        bool row1 = abs(e - 1.0) < 0.5 && d >= 0.5 && d <= m + 1.5;
+                        bool ink0 = abs(e) <= 1.25 && d >= -1.25 && d <= m + 1.25;
+                        bool ink1 = abs(e - 1.0) <= 1.25 && d >= -0.25 && d <= m + 2.25;
+                        if (!ink0 && !ink1) discard;
+
+                        bool core = row0 || row1;
+                        bool head = abs(d) < 0.5 && abs(e) < 0.5;
+                        half3 cCond = _ShadowColor.rgb;
+                        if (core)
+                        {
+                            cCond = d <= 1.5 ? _EdgeColor.rgb : _PrimaryColor.rgb;
+                            if (head)
+                                cCond = _AccentColor.rgb;
+                            if (head && goldEligible > 0.5 && u >= 0.90)
+                                cCond = _FlashColor.rgb;
+                        }
+
+                        half modeCond = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
+                        cCond = ZEVisualColor(cCond, modeCond, _VisualPaletteInk.rgb);
+                        cCond.b = clamp(cCond.b, 0.0h, 0.01171875h);
+                        half alphaCond = core ? (head ? 1.0h : 0.98h) : 0.94h;
+                        return half4(cCond, alphaCond);
+                    }
+
                     // 2-quad pure-GPU 48-PPU procedural pixel-art VFX overlay (zero texture samples, 8-neighbor 1px obsidian ink).
                     int style = clamp((int)round(input.tech.x), 1, 4);
                     float F = input.tech.y;
@@ -907,19 +1124,38 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
                     if (abs(x) > R + 0.5 || y < -0.5 || y > h + 2.5)
                         discard;
 
-                    int code = EvalEntryOverlayCode(style, x, y, F, p, T, r, h, big);
+                    bool pillarOff = true;
+                    float pillarTopY = 5.0;
+                    if (style == 1)
+                    {
+                        float H = max(16.0, _GatherSpriteRect.y);
+                        float k = max(2.0, _GatherSpriteRect.z);
+                        pillarTopY = RitualPillarTopY(p, T, max(1.0, _EntryGridBounds.w), k, H, pillarOff);
+                        // Early reject upper empty air before 8-neighbor outline evaluation.
+                        if (y >= 10.0)
+                        {
+                            if (F > 0.5 || pillarOff || y > pillarTopY + 1.5)
+                                discard;
+                            float bFull = max(2.0, floor(0.24 * r + 0.5));
+                            float xExtent = (big > 0.5) ? (bFull + 6.0) : (bFull + 1.5);
+                            if (abs(x) > xExtent)
+                                discard;
+                        }
+                    }
+
+                    int code = EvalEntryOverlayCode(style, x, y, F, p, T, r, h, big, pillarTopY, pillarOff);
                     bool isInk = false;
                     if (code == 0)
                     {
                         // Exact 8-connected 1-art-px obsidian ink outline around unified shape mask (Dilate8(M, 1) - M).
-                        int n = EvalEntryOverlayCode(style, x - 1.0, y, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x + 1.0, y, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x, y - 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x, y + 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x - 1.0, y - 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x + 1.0, y - 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x - 1.0, y + 1.0, F, p, T, r, h, big)
-                              + EvalEntryOverlayCode(style, x + 1.0, y + 1.0, F, p, T, r, h, big);
+                        int n = EvalEntryOverlayCode(style, x - 1.0, y, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x + 1.0, y, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x, y - 1.0, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x, y + 1.0, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x - 1.0, y - 1.0, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x + 1.0, y - 1.0, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x - 1.0, y + 1.0, F, p, T, r, h, big, pillarTopY, pillarOff)
+                              + EvalEntryOverlayCode(style, x + 1.0, y + 1.0, F, p, T, r, h, big, pillarTopY, pillarOff);
                         if (n <= 0) discard;
                         isInk = true;
                     }
@@ -938,7 +1174,7 @@ Shader "ZeroEngine/VFX/SpriteEntryGather"
 
                     half mode = _PaletteApply > .5 ? (half)_VisualPaletteMode : 0.0h;
                     c = ZEVisualColor(c, mode, _VisualPaletteInk.rgb);
-                    c.b = min(c.b, .0118h);
+                    c.b = clamp(c.b, 0.0h, 0.01171875h);
 
                     half alpha = isInk ? 0.94h : (code == 1 ? 0.96h : saturate(_EdgeColor.a + 0.08h));
                     return half4(c, alpha);

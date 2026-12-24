@@ -248,7 +248,7 @@ namespace ZeroEngine.Render.Entry
         /// </summary>
         public void ApplyToRenderWindow()
         {
-            if (disposed || !renderer || !geometryLocked || !renderer.enabled ||
+            if (disposed || !renderer || !geometryLocked || IsSettled || !renderer.enabled ||
                 !renderer.gameObject.activeInHierarchy || renderer.forceRenderingOff)
                 return;
             if (windowApplied) RestoreFromRenderWindow();
@@ -339,8 +339,24 @@ namespace ZeroEngine.Render.Entry
             }
         }
 
+        /// <summary>
+        /// Checks whether the renderer currently carries finite, non-degenerate geometry suitable for pure-GPU locking.
+        /// </summary>
+        public static bool HasValidCurrentGeometry(Renderer target) =>
+            TryReadTightWorldBounds(target, out var bounds) && IsFinitePositiveBounds(bounds);
+
+        private static bool IsFinitePositiveBounds(Bounds bounds) =>
+            float.IsFinite(bounds.center.x) && float.IsFinite(bounds.center.y) && float.IsFinite(bounds.center.z) &&
+            float.IsFinite(bounds.size.x) && float.IsFinite(bounds.size.y) && float.IsFinite(bounds.size.z) &&
+            bounds.size.x >= 0.0001f && bounds.size.y >= 0.0001f;
+
         private static bool TryReadTightWorldBounds(Renderer target, out Bounds worldBounds)
         {
+            if (!target)
+            {
+                worldBounds = default;
+                return false;
+            }
             if (target is SpriteRenderer sr)
             {
                 var sprite = sr.sprite;
@@ -353,24 +369,40 @@ namespace ZeroEngine.Render.Entry
                 if (sr.flipX) local.center = new Vector3(-local.center.x, local.center.y, local.center.z);
                 if (sr.flipY) local.center = new Vector3(local.center.x, -local.center.y, local.center.z);
                 worldBounds = TransformBounds(local, target.transform.localToWorldMatrix);
-                return true;
+                return IsFinitePositiveBounds(worldBounds);
             }
 
-            if (target is MeshRenderer && target.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh &&
-                filter.sharedMesh.vertexCount > 0)
+            if (target is MeshRenderer)
             {
-                worldBounds = TransformBounds(filter.sharedMesh.bounds, target.transform.localToWorldMatrix);
-                return true;
+                if (!target.TryGetComponent<MeshFilter>(out var filter) || !filter.sharedMesh ||
+                    filter.sharedMesh.vertexCount <= 0)
+                {
+                    worldBounds = default;
+                    return false;
+                }
+                Bounds local = filter.sharedMesh.bounds;
+                if (!IsFinitePositiveBounds(local))
+                {
+                    worldBounds = default;
+                    return false;
+                }
+                worldBounds = TransformBounds(local, target.transform.localToWorldMatrix);
+                return IsFinitePositiveBounds(worldBounds);
             }
 
-            if (target is SkinnedMeshRenderer smr && smr.sharedMesh && smr.sharedMesh.vertexCount > 0)
+            if (target is SkinnedMeshRenderer smr)
             {
+                if (!smr.sharedMesh || smr.sharedMesh.vertexCount <= 0)
+                {
+                    worldBounds = default;
+                    return false;
+                }
                 worldBounds = smr.bounds;
-                return true;
+                return IsFinitePositiveBounds(worldBounds);
             }
 
             worldBounds = target.bounds;
-            return worldBounds.size.x >= 0.0001f && worldBounds.size.y >= 0.0001f;
+            return IsFinitePositiveBounds(worldBounds);
         }
 
         private static Bounds TransformBounds(Bounds local, Matrix4x4 model)

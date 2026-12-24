@@ -58,6 +58,8 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticEntry""
         _BodyRevealAt (""Body Reveal At"", Float) = 0.365
         _EntrySettleAt (""Settle At"", Float) = 0.90
         _EntryGridTiming (""Grid Timing"", Vector) = (0.16, 0.68, 0.14, 0.12)
+        _GridCondense (""Grid Condense"", Float) = 0
+        _GridBoss (""Grid Boss"", Float) = 0
         _GatherGpuProjection (""Gpu"", Float) = 0
         _VisualPaletteMode (""Palette Mode"", Float) = 0
         _VisualPaletteInk (""Palette Ink"", Vector) = (0.2, 0.22, 0.25, 1)
@@ -745,6 +747,100 @@ Shader ""Hidden/ZeroEngine/Tests/SyntheticGpuGridBody""
             Assert.That(probe.GetFloat("_OutlineThickness"), Is.EqualTo(3.25f).Within(0.0001f));
             Assert.That(probe.HasVector(EntryPresentationShaderIds.EntryGridState), Is.False,
                 "Dispose() while active must restore original slot-0 MPB without transient _EntryGridState.");
+        }
+
+        [Test]
+        public void EntryGridShardView_CondenseModeUses34QuadMeshAppliesNeighborClampAndRespectsSettledGuard()
+        {
+            var bodyShader = CreateSyntheticGpuGridBodyShader();
+            var gridBodyMat = Track(new Material(bodyShader));
+            var styleShader = CreateSyntheticEntryShader();
+            var styleMat = Track(new Material(styleShader));
+            styleMat.SetFloat(EntryPresentationShaderIds.EntryMode, EntryPresentationShaderIds.ModeLegacy);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowGather, 1f);
+            styleMat.SetFloat(EntryPresentationShaderIds.FlowCraft, 1f);
+            styleMat.SetFloat(EntryPresentationShaderIds.GridCondense, 1f);
+            styleMat.SetVector(EntryPresentationShaderIds.EntryGridTiming, new Vector4(0.26f, 0.68f, 0.14f, 0.12f));
+
+            var camRt = Track(new RenderTexture(1920, 1080, 0));
+            var camGo = Track(new GameObject("OrthoCam"));
+            camGo.transform.position = new Vector3(0f, 0.5f, -10f);
+            var cam = camGo.AddComponent<Camera>();
+            cam.orthographic = true;
+            cam.orthographicSize = 4f;
+            cam.cameraType = CameraType.Game;
+            cam.cullingMask = ~0;
+            cam.targetTexture = camRt;
+
+            var sprite = CreateSprite(64); // 4u x 4u at 16 PPU
+            var goLeft = Track(new GameObject("LeftEnemy"));
+            goLeft.transform.position = new Vector3(-0.6f, 0f, 0f);
+            goLeft.transform.localScale = new Vector3(0.35f, 0.35f, 1f);
+            var srLeft = goLeft.AddComponent<SpriteRenderer>();
+            srLeft.sprite = sprite;
+            srLeft.sharedMaterial = gridBodyMat;
+
+            var goRight = Track(new GameObject("RightEnemy"));
+            goRight.transform.position = new Vector3(0.6f, 0f, 0f);
+            goRight.transform.localScale = new Vector3(0.35f, 0.35f, 1f);
+            var srRight = goRight.AddComponent<SpriteRenderer>();
+            srRight.sprite = sprite;
+            srRight.sharedMaterial = gridBodyMat;
+            srRight.flipX = true;
+
+            using var driverL = EntryGridBodyDriver.TryCreate(srLeft, styleMat);
+            using var driverR = EntryGridBodyDriver.TryCreate(srRight, styleMat);
+            Assert.That(driverL, Is.Not.Null);
+            Assert.That(driverR, Is.Not.Null);
+
+            driverL.Update(0.15f);
+            driverR.Update(0.15f);
+
+            using var viewL = EntryGridShardView.TryCreate(srLeft, driverL, styleMat);
+            using var viewR = EntryGridShardView.TryCreate(srRight, driverR, styleMat);
+            Assert.That(viewL, Is.Not.Null);
+            Assert.That(viewR, Is.Not.Null);
+
+            var meshL = viewL.ShardRenderer.GetComponent<MeshFilter>().sharedMesh;
+            Assert.That(meshL.vertexCount, Is.EqualTo(EntryGridShardView.TotalVertexCount));
+            Assert.That(meshL.triangles.Length, Is.EqualTo(EntryGridShardView.TotalIndexCount));
+
+            viewL.Apply(0.15f);
+            viewR.Apply(0.15f);
+            float initialPlusL = viewL.EffectiveRPlus;
+            float initialMinusR = viewR.EffectiveRMinus;
+
+            // Place enemies very close so their neighbors strictly tighten facing sides (srRight is flipX => Rminus points world-left toward LeftEnemy? No: flipX => +localX is world-left, so Rplus points world-left toward LeftEnemy!).
+            goLeft.transform.position = new Vector3(-0.22f, 0f, 0f);
+            goRight.transform.position = new Vector3(0.22f, 0f, 0f);
+            driverL.Update(0.18f);
+            driverR.Update(0.18f);
+            viewL.Apply(0.18f);
+            viewR.Apply(0.18f);
+
+            EntryGridShardView.ApplyNeighborClampForCamera(cam);
+            Assert.That(viewL.EffectiveRPlus, Is.LessThan(initialPlusL), "Right neighbor must tighten LeftEnemy's right condense bound.");
+            Assert.That(viewR.EffectiveRPlus, Is.LessThan(initialMinusR), "Flipped RightEnemy's +localX faces left toward LeftEnemy and must tighten Rplus.");
+
+            var blockL = new MaterialPropertyBlock();
+            viewL.ShardRenderer.GetPropertyBlock(blockL);
+            var bodyRect = blockL.GetVector(EntryPresentationShaderIds.BodyRect);
+            Assert.That(bodyRect.y, Is.EqualTo(viewL.EffectiveRPlus).Within(0.001f));
+            Assert.That(bodyRect.w, Is.EqualTo(1f).Within(0.001f));
+
+            // Settled driver must skip writing transient MPB even before Dispose().
+            driverL.Update(driverL.SettleAt);
+            Assert.That(driverL.IsSettled, Is.True);
+            srLeft.SetPropertyBlock(null);
+            driverL.ApplyToRenderWindow();
+            Assert.That(driverL.IsWindowApplied, Is.False);
+            var settledCheck = new MaterialPropertyBlock();
+            srLeft.GetPropertyBlock(settledCheck);
+            Assert.That(settledCheck.HasVector(EntryPresentationShaderIds.EntryGridState), Is.False,
+                "Settled driver must never write _EntryGridState into renderer MPB.");
+            Assert.That(driverL.CurrentPrimaryColor.z, Is.LessThanOrEqualTo(EntryPresentationShaderIds.EntryBlueCap));
+            Assert.That(driverL.CurrentHotColor.z, Is.LessThanOrEqualTo(EntryPresentationShaderIds.EntryBlueCap));
+            cam.targetTexture = null;
         }
     }
 }
