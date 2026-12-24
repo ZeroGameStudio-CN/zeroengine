@@ -399,7 +399,8 @@ namespace ZGS.DataToolkit.Editor
             IReadOnlyCollection<string> favoritedGuids,
             IReadOnlyList<string> recentGuids,
             int maxResults = 60,
-            bool warmMissingTypes = true)
+            bool warmMissingTypes = true,
+            IReadOnlyList<DataToolkitAssetEntry> recentEntries = null)
         {
             if (warmMissingTypes && !IsWarmupComplete)
                 WarmBatch(budgetMs: 12.0);
@@ -413,26 +414,66 @@ namespace ZGS.DataToolkit.Editor
             var favSet = favoritedGuids != null && favoritedGuids.Count > 0
                 ? new HashSet<string>(favoritedGuids, StringComparer.OrdinalIgnoreCase)
                 : null;
-            var recentRanks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            if (recentGuids != null)
+            var recentRanksByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var recentRanksByGuid = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (recentEntries != null)
+            {
+                for (int i = 0; i < recentEntries.Count; i++)
+                {
+                    var rec = recentEntries[i];
+                    if (rec == null || string.IsNullOrEmpty(rec.Guid))
+                        continue;
+                    string key = rec.Guid + "|" + rec.TypeId;
+                    if (!recentRanksByKey.ContainsKey(key))
+                        recentRanksByKey[key] = i;
+                }
+            }
+            else if (recentGuids != null)
             {
                 for (int i = 0; i < recentGuids.Count; i++)
                 {
-                    if (!string.IsNullOrEmpty(recentGuids[i]) && !recentRanks.ContainsKey(recentGuids[i]))
-                        recentRanks[recentGuids[i]] = i;
+                    if (!string.IsNullOrEmpty(recentGuids[i]) && !recentRanksByGuid.ContainsKey(recentGuids[i]))
+                        recentRanksByGuid[recentGuids[i]] = i;
                 }
             }
 
             if (tokens.Length == 0)
             {
-                // Empty query: show recent + favorited assets first, then top types.
-                if (recentGuids != null)
+                // Empty query: show recent (preserving exact visited sub-asset type) + favorited assets first, then top types.
+                var emittedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (recentEntries != null)
+                {
+                    for (int i = 0; i < recentEntries.Count && results.Count < 10; i++)
+                    {
+                        var entry = recentEntries[i];
+                        if (entry == null || string.IsNullOrEmpty(entry.Guid))
+                            continue;
+                        string key = entry.Guid + "|" + entry.TypeId;
+                        if (!emittedKeys.Add(key))
+                            continue;
+                        bool isFav = favSet != null &&
+                                     favSet.Contains(entry.Guid) &&
+                                     mainAssetByGuid.TryGetValue(entry.Guid, out var mainRec) &&
+                                     mainRec.AssetType == entry.AssetType;
+                        results.Add(new DataToolkitGlobalSearchResult(
+                            DataToolkitGlobalSearchKind.Asset,
+                            FindType(entry.AssetType),
+                            entry,
+                            500 - i * 5 + (isFav ? 20 : 0),
+                            isFav,
+                            isRecent: true));
+                    }
+                }
+                else if (recentGuids != null)
                 {
                     for (int i = 0; i < recentGuids.Count && results.Count < 10; i++)
                     {
                         var entry = FindAssetByGuid(recentGuids[i]);
                         if (entry != null)
                         {
+                            string key = entry.Guid + "|" + entry.TypeId;
+                            if (!emittedKeys.Add(key))
+                                continue;
                             bool isFav = favSet != null && favSet.Contains(entry.Guid);
                             results.Add(new DataToolkitGlobalSearchResult(
                                 DataToolkitGlobalSearchKind.Asset,
@@ -451,19 +492,19 @@ namespace ZGS.DataToolkit.Editor
                     {
                         if (results.Count >= 18)
                             break;
-                        if (recentRanks.ContainsKey(guid))
-                            continue;
                         var entry = FindAssetByGuid(guid);
-                        if (entry != null)
-                        {
-                            results.Add(new DataToolkitGlobalSearchResult(
-                                DataToolkitGlobalSearchKind.Asset,
-                                FindType(entry.AssetType),
-                                entry,
-                                360,
-                                isFavorited: true,
-                                isRecent: false));
-                        }
+                        if (entry == null)
+                            continue;
+                        string key = entry.Guid + "|" + entry.TypeId;
+                        if (!emittedKeys.Add(key))
+                            continue;
+                        results.Add(new DataToolkitGlobalSearchResult(
+                            DataToolkitGlobalSearchKind.Asset,
+                            FindType(entry.AssetType),
+                            entry,
+                            360,
+                            isFavorited: true,
+                            isRecent: false));
                     }
                 }
 
@@ -509,8 +550,13 @@ namespace ZGS.DataToolkit.Editor
                     if (!MatchesAllTokens(assetEntry.NormalizedSearchText, tokens))
                         continue;
 
-                    bool isFav = favSet != null && favSet.Contains(assetEntry.Guid);
-                    bool isRecent = recentRanks.TryGetValue(assetEntry.Guid, out int recentIdx);
+                    bool isFav = favSet != null &&
+                                 favSet.Contains(assetEntry.Guid) &&
+                                 (!mainAssetByGuid.TryGetValue(assetEntry.Guid, out var mainRec) || mainRec.AssetType == assetEntry.AssetType);
+                    int recentIdx;
+                    bool isRecent = recentEntries != null
+                        ? recentRanksByKey.TryGetValue(assetEntry.Guid + "|" + assetEntry.TypeId, out recentIdx)
+                        : recentRanksByGuid.TryGetValue(assetEntry.Guid, out recentIdx);
                     int score = ScoreMatch(assetEntry.FileName, normalized);
                     if (isFav) score += 35;
                     if (isRecent) score += Math.Max(5, 30 - recentIdx);
@@ -915,13 +961,13 @@ namespace ZGS.DataToolkit.Editor
                     }
                 }
 
+                // While warmup is incomplete, even an in-place container reimport may have removed an un-warmed sub-asset,
+                // so mark conservative diagnostics refresh while keeping warmed types intact.
+                if (!IsWarmupComplete)
+                    hasUnknownDeletedOwner = true;
+
                 if (!checkType)
-                {
-                    // While warmup is incomplete, even a path with one known owner may also have un-warmed sub-asset owners.
-                    if (!IsWarmupComplete)
-                        hasUnknownDeletedOwner = true;
                     continue;
-                }
 
                 Type mainType = AssetDatabase.GetMainAssetTypeAtPath(path);
                 if (mainType == null)

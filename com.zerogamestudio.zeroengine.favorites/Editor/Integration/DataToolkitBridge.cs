@@ -56,8 +56,9 @@ namespace ZeroEngine.Favorites.Editor
                 }
                 return DiscoveredTypes.Contains(type);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
+                RethrowIfExitGui(exception);
                 // Optional packages and their project adapters can be absent or version-incompatible.
                 return false;
             }

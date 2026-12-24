@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.data-toolkit",
-  "version": "3.0.0-preview.1",
+  "version": "3.0.0",
   "displayName": "ZeroEngine Data Toolkit",
   "description": "Reusable ZeroEngine tooling for marking, discovering, browsing, editing, and validating project data assets.",
   "unity": "6000.6",

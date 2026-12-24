@@ -292,31 +292,7 @@ namespace ZGS.DataToolkit.Editor
 
             // Determine a compatible manageable type BEFORE committing state so non-manageable assets
             // (e.g. Texture2D inside SearchRoots) can never bind under an unrelated selectedType.
-            Type resolvedManageableType = null;
-            if (selectedType != null && selectedType.IsInstanceOfType(loaded) && index.FindType(selectedType) != null)
-            {
-                resolvedManageableType = selectedType;
-            }
-            else
-            {
-                var exactMatch = index.FindType(loaded.GetType());
-                if (exactMatch != null)
-                {
-                    resolvedManageableType = exactMatch.Type;
-                }
-                else
-                {
-                    for (int i = 0; i < index.Types.Count; i++)
-                    {
-                        if (index.Types[i].Type.IsInstanceOfType(loaded))
-                        {
-                            resolvedManageableType = index.Types[i].Type;
-                            break;
-                        }
-                    }
-                }
-            }
-
+            Type resolvedManageableType = ResolveManageableTypeForObject(loaded, selectedType, allowFallbackWhenPreferredInvalid: true);
             if (resolvedManageableType == null)
                 return false;
 
@@ -333,6 +309,11 @@ namespace ZGS.DataToolkit.Editor
                 ClearSelectedAsset();
                 return false;
             }
+
+            // Enforce active profile manageability up front so stale entries from another profile
+            // or non-manageable explicit types can never bypass the active index scope.
+            if (entry.AssetType != null && index.FindType(entry.AssetType) == null)
+                return false;
 
             // Resolve strictly by GUID when present so stale list entries never load a different occupant at the old path.
             string resolvedPath = !string.IsNullOrEmpty(entry.Guid)
@@ -354,22 +335,56 @@ namespace ZGS.DataToolkit.Editor
             Object loaded = entry.AssetType != null
                 ? AssetDiscoveryService.LoadFirstAssetOfType(resolvedPath, entry.AssetType)
                 : AssetDatabase.LoadAssetAtPath<Object>(resolvedPath);
-            if (loaded == null)
+            if (loaded == null && entry.AssetType == null)
                 loaded = AssetDatabase.LoadAssetAtPath<Object>(resolvedPath);
             if (loaded == null)
                 return false;
-            if (entry.AssetType != null && !entry.AssetType.IsInstanceOfType(loaded))
+
+            Type resolvedManageableType = ResolveManageableTypeForObject(
+                loaded,
+                entry.AssetType,
+                allowFallbackWhenPreferredInvalid: false);
+            if (resolvedManageableType == null)
                 return false;
 
-            if (entry.AssetType != null && (selectedType != entry.AssetType || switchToTypeRail))
+            if (selectedType != resolvedManageableType || switchToTypeRail)
             {
-                selectedType = entry.AssetType;
+                selectedType = resolvedManageableType;
                 if (switchToTypeRail)
                     railMode = DataToolkitRailMode.Types;
             }
 
             ApplySelectedAsset(loaded, resolvedPath, resolvedGuid, recordHistory);
             return true;
+        }
+
+        private Type ResolveManageableTypeForObject(
+            Object asset,
+            Type preferredType,
+            bool allowFallbackWhenPreferredInvalid)
+        {
+            if (asset == null || index == null)
+                return null;
+
+            if (preferredType != null)
+            {
+                if (index.FindType(preferredType) != null && preferredType.IsInstanceOfType(asset))
+                    return preferredType;
+                if (!allowFallbackWhenPreferredInvalid)
+                    return null;
+            }
+
+            var exactMatch = index.FindType(asset.GetType());
+            if (exactMatch != null)
+                return exactMatch.Type;
+
+            for (int i = 0; i < index.Types.Count; i++)
+            {
+                if (index.Types[i].Type.IsInstanceOfType(asset))
+                    return index.Types[i].Type;
+            }
+
+            return null;
         }
 
         public void ClearSelectedAsset()
@@ -776,6 +791,8 @@ namespace ZGS.DataToolkit.Editor
             userState.selectedAssetGuid = persistedGuid;
             userState.selectedAssetPath = persistedPath;
             stateStore.Save(context.Settings, hostKind, userState);
+            if (userState.isUnverifiedFallback)
+                return;
 
             // Mirror legacy EditorPrefs keys for backward compatibility with existing tests & consumers.
             EditorPrefs.SetString(context.Settings.PrefKey(TypeSearchPrefSuffix), userState.typeSearch ?? string.Empty);
@@ -1211,6 +1228,11 @@ namespace ZGS.DataToolkit.Editor
             }
 
             return false;
+        }
+
+        internal IReadOnlyList<DataToolkitAssetEntry> GetRecentAssetEntries()
+        {
+            return ResolveRecentEntries();
         }
 
         private IReadOnlyList<DataToolkitAssetEntry> ResolveRecentEntries()

@@ -111,6 +111,7 @@ namespace ZGS.DataToolkit.Editor
         private ListView paletteListView;
         private Label paletteCountLabel;
         private int paletteSelectedIndex;
+        private bool paletteSelectionLostOnCurrentQuery;
         private int paletteSearchGeneration;
         private string lastExecutedPaletteQuery = string.Empty;
         private bool paletteQueryDirty;
@@ -278,6 +279,7 @@ namespace ZGS.DataToolkit.Editor
             lastExecutedPaletteQuery = string.Empty;
             paletteBackdrop.style.display = DisplayStyle.Flex;
             paletteSearchBar.SetValueWithoutNotify(string.Empty);
+            paletteSelectionLostOnCurrentQuery = false;
             RefreshPaletteResults(string.Empty);
             paletteSearchBar.FocusInput();
         }
@@ -288,6 +290,7 @@ namespace ZGS.DataToolkit.Editor
                 return;
             isPaletteOpen = false;
             paletteQueryDirty = false;
+            paletteSelectionLostOnCurrentQuery = false;
             paletteDebounceSchedule?.Pause();
             paletteBackdrop.style.display = DisplayStyle.None;
         }
@@ -330,6 +333,8 @@ namespace ZGS.DataToolkit.Editor
                 return;
             disposed = true;
             UnsubscribeSession();
+            if (inspectorHost != null)
+                inspectorHost.TargetCommitted -= OnInspectorHostTargetCommitted;
             toastClearSchedule?.Pause();
             paletteDebounceSchedule?.Pause();
             CancelPendingDiagnosticsRefresh();
@@ -859,6 +864,7 @@ namespace ZGS.DataToolkit.Editor
             inspectorHost = new DataToolkitInspectorHost();
             inspectorHost.FullInspectorRequested += () => session.AllowFullInspectorForCurrentAsset();
             inspectorHost.ScrollChanged += pos => session.InspectorScroll = pos;
+            inspectorHost.TargetCommitted += OnInspectorHostTargetCommitted;
             inspectorPane.Add(inspectorHost);
         }
 
@@ -1412,6 +1418,8 @@ namespace ZGS.DataToolkit.Editor
         {
             if (entry == null)
                 return false;
+            if (entry.AssetType != null && session.SelectedType != null && entry.AssetType != session.SelectedType)
+                return false;
             if (!string.IsNullOrEmpty(session.SelectedAssetGuid))
             {
                 return !string.IsNullOrEmpty(entry.Guid) &&
@@ -1422,8 +1430,20 @@ namespace ZGS.DataToolkit.Editor
                    string.Equals(entry.AssetPath, session.SelectedAssetPath, StringComparison.OrdinalIgnoreCase);
         }
 
+        private void OnInspectorHostTargetCommitted()
+        {
+            if (disposed)
+                return;
+            SyncInspectorHeaderMetadata();
+            SyncInspectorModeBadge();
+        }
+
         private void SyncInspectorHeaderAndHost(bool resetScroll = true)
         {
+            // Update header metadata, buttons, and star BEFORE SetTarget so an ExitGUIException
+            // during provider resolution/binding can never leave the header stuck on the previous asset.
+            SyncInspectorHeaderMetadata();
+
             inspectorHost.SetTarget(
                 session.SelectedAsset,
                 session.SelectedAssetPath,
@@ -1432,6 +1452,11 @@ namespace ZGS.DataToolkit.Editor
             if (!resetScroll)
                 inspectorHost.ScrollPosition = session.InspectorScroll;
 
+            SyncInspectorModeBadge();
+        }
+
+        private void SyncInspectorHeaderMetadata()
+        {
             backButton.SetEnabled(session.CanGoBack);
             forwardButton.SetEnabled(session.CanGoForward);
 
@@ -1455,21 +1480,30 @@ namespace ZGS.DataToolkit.Editor
                     : $"{typeName}  ·  {Path.GetDirectoryName(session.SelectedAssetPath)?.Replace('\\', '/')}";
                 inspectorNameLabel.text = asset.name;
                 inspectorNameLabel.tooltip = session.SelectedAssetPath;
-
-                var res = inspectorHost.CurrentResolution;
-                inspectorModeBadge.text = res.ModeLabel;
-                inspectorModeBadge.tooltip = res.Reason;
-                inspectorModeBadge.style.display = DisplayStyle.Flex;
-                ApplyBadgeTone(inspectorModeBadge, res.Kind switch
-                {
-                    DataToolkitInspectorKind.Custom => ZeTone.Success,
-                    DataToolkitInspectorKind.SafeSerialized or DataToolkitInspectorKind.LazyPreview or DataToolkitInspectorKind.SafeSummary => ZeTone.Info,
-                    DataToolkitInspectorKind.LargeAssetDeferred => ZeTone.Warning,
-                    _ => ZeTone.Accent
-                });
             }
 
             SyncInspectorStarState();
+        }
+
+        private void SyncInspectorModeBadge()
+        {
+            if (session.SelectedAsset == null)
+            {
+                inspectorModeBadge.style.display = DisplayStyle.None;
+                return;
+            }
+
+            var res = inspectorHost.CurrentResolution;
+            inspectorModeBadge.text = res.ModeLabel;
+            inspectorModeBadge.tooltip = res.Reason;
+            inspectorModeBadge.style.display = DisplayStyle.Flex;
+            ApplyBadgeTone(inspectorModeBadge, res.Kind switch
+            {
+                DataToolkitInspectorKind.Custom => ZeTone.Success,
+                DataToolkitInspectorKind.SafeSerialized or DataToolkitInspectorKind.LazyPreview or DataToolkitInspectorKind.SafeSummary => ZeTone.Info,
+                DataToolkitInspectorKind.LargeAssetDeferred => ZeTone.Warning,
+                _ => ZeTone.Accent
+            });
         }
 
         private void SyncInspectorStarState()
@@ -1964,6 +1998,8 @@ namespace ZGS.DataToolkit.Editor
             paletteDebounceSchedule?.Pause();
             string normalizedQuery = query ?? string.Empty;
             bool sameQuery = string.Equals(normalizedQuery, lastExecutedPaletteQuery, StringComparison.Ordinal);
+            if (!sameQuery)
+                paletteSelectionLostOnCurrentQuery = false;
 
             DataToolkitGlobalSearchResult prevSelectedItem = null;
             bool hadPreviousSelection = preserveSelection &&
@@ -1980,13 +2016,20 @@ namespace ZGS.DataToolkit.Editor
 
             var favService = DataToolkitFavoritesRegistry.Current;
             IReadOnlyCollection<string> favGuids = favService?.GetFavoritedGuids();
-            var matched = session.Index.SearchGlobal(normalizedQuery, favGuids, session.RecentAssetGuids, maxResults: 60, warmMissingTypes: true);
+            var recentEntries = session.GetRecentAssetEntries();
+            var matched = session.Index.SearchGlobal(normalizedQuery, favGuids, session.RecentAssetGuids, maxResults: 60, warmMissingTypes: true, recentEntries: recentEntries);
 
             paletteResults.Clear();
             paletteResults.AddRange(matched);
 
             int nextSelected = paletteResults.Count > 0 ? 0 : -1;
-            if (hadPreviousSelection && prevSelectedItem != null)
+            if (preserveSelection && sameQuery && paletteSelectionLostOnCurrentQuery)
+            {
+                // Explicit user selection disappeared on an earlier refresh for this same query;
+                // keep unselected across subsequent refreshes until user moves selection or edits query.
+                nextSelected = -1;
+            }
+            else if (hadPreviousSelection && prevSelectedItem != null)
             {
                 string prevTypeId = prevSelectedItem.TypeEntry?.TypeId ?? prevSelectedItem.AssetEntry?.TypeId;
                 string prevGuid = prevSelectedItem.AssetEntry?.Guid;
@@ -2022,6 +2065,7 @@ namespace ZGS.DataToolkit.Editor
                 {
                     // Never silently hijack selection to index 0 behind the user's back during an async warmup refresh.
                     nextSelected = -1;
+                    paletteSelectionLostOnCurrentQuery = true;
                 }
             }
 
@@ -2090,7 +2134,10 @@ namespace ZGS.DataToolkit.Editor
                     FlushPendingPaletteQueryIfNeeded();
                     if (paletteResults.Count > 0)
                     {
-                        paletteSelectedIndex = (paletteSelectedIndex + 1) % paletteResults.Count;
+                        paletteSelectionLostOnCurrentQuery = false;
+                        paletteSelectedIndex = paletteSelectedIndex < 0
+                            ? 0
+                            : (paletteSelectedIndex + 1) % paletteResults.Count;
                         paletteListView.RefreshItems();
                         paletteListView.ScrollToItem(paletteSelectedIndex);
                     }
@@ -2100,7 +2147,10 @@ namespace ZGS.DataToolkit.Editor
                     FlushPendingPaletteQueryIfNeeded();
                     if (paletteResults.Count > 0)
                     {
-                        paletteSelectedIndex = (paletteSelectedIndex - 1 + paletteResults.Count) % paletteResults.Count;
+                        paletteSelectionLostOnCurrentQuery = false;
+                        paletteSelectedIndex = paletteSelectedIndex < 0
+                            ? paletteResults.Count - 1
+                            : (paletteSelectedIndex - 1 + paletteResults.Count) % paletteResults.Count;
                         paletteListView.RefreshItems();
                         paletteListView.ScrollToItem(paletteSelectedIndex);
                     }

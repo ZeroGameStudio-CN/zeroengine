@@ -66,6 +66,7 @@ namespace ZGS.DataToolkit.Editor
 
         public event Action FullInspectorRequested;
         public event Action<Vector2> ScrollChanged;
+        public event Action TargetCommitted;
 
         public DataToolkitInspectorResolution CurrentResolution => hasPendingTarget
             ? DataToolkitInspectorResolver.ResolveForRuntime(
@@ -412,6 +413,7 @@ namespace ZGS.DataToolkit.Editor
                     UpdateDeferredCardText();
                     UpdateVisibility();
                     imguiContainer.MarkDirtyRepaint();
+                    TargetCommitted?.Invoke();
                 }
             }
             finally

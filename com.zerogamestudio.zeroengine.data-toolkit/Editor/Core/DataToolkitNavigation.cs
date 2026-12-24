@@ -149,7 +149,8 @@ namespace ZGS.DataToolkit.Editor
                 }
             }
 
-            var profile = DataToolkitProjectRegistry.CreateDefaultProfile();
+            if (!DataToolkitProjectRegistry.TryCreateDefaultProfileForNavigation(out var profile) || profile == null)
+                return DataToolkitNavigationStatus.Failed;
             var window = DataToolkitWindow.Open(profile);
             if (window == null)
                 return DataToolkitNavigationStatus.Failed;

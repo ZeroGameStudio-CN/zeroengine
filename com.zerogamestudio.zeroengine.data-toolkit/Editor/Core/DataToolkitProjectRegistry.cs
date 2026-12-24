@@ -52,6 +52,29 @@ namespace ZGS.DataToolkit.Editor
             return CreateGenericProfile();
         }
 
+        internal static bool TryCreateDefaultProfileForNavigation(out DataToolkitProjectProfile profile)
+        {
+            if (defaultProfileFactory != null)
+            {
+                profile = TryCreateProfile(defaultProfileFactory);
+                // If an explicit project default factory failed, do not silently widen SearchRoots to all of Assets.
+                return profile != null;
+            }
+
+            profile = CreateGenericProfile();
+            return true;
+        }
+
+        internal static Func<DataToolkitProjectProfile> SnapshotDefaultProfileFactoryForTests()
+        {
+            return defaultProfileFactory;
+        }
+
+        internal static void RestoreDefaultProfileFactoryForTests(Func<DataToolkitProjectProfile> factory)
+        {
+            defaultProfileFactory = factory;
+        }
+
         public static bool TryCreateProfile(string projectId, out DataToolkitProjectProfile profile)
         {
             profile = null;
@@ -79,6 +102,7 @@ namespace ZGS.DataToolkit.Editor
             }
             catch (Exception exception)
             {
+                DataToolkitGuiUtility.RethrowIfExitGui(exception);
                 Debug.LogException(exception);
                 return null;
             }

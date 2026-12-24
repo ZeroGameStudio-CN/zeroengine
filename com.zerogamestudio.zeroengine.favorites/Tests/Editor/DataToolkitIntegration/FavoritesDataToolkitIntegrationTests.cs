@@ -71,9 +71,16 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration.Tests
                 callbackThreadId = Thread.CurrentThread.ManagedThreadId;
             };
 
-            // Mutate metadata from a worker thread -> must NOT invoke Changed synchronously on worker thread!
-            var worker = Task.Run(() => store.SetNote(entry.id, "FromWorker"));
-            Assert.That(worker.Wait(TimeSpan.FromSeconds(5)), Is.True);
+            // Mutate metadata from a dedicated worker thread -> must NOT invoke Changed synchronously off main thread!
+            Exception workerError = null;
+            var worker = new Thread(() =>
+            {
+                try { store.SetNote(entry.id, "FromWorker"); }
+                catch (Exception ex) { workerError = ex; }
+            }) { IsBackground = true };
+            worker.Start();
+            Assert.That(worker.Join(TimeSpan.FromSeconds(20)), Is.True);
+            Assert.That(workerError, Is.Null);
             Assert.That(callbackCount, Is.Zero, "Changed must never fire off the main thread.");
             Assert.That(integration.HasPendingMainThreadNotification, Is.True);
 
@@ -85,8 +92,14 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration.Tests
 
             // After Dispose, worker updates are ignored and never fire Changed.
             integration.Dispose();
-            var worker2 = Task.Run(() => store.SetNote(entry.id, "AfterDispose"));
-            Assert.That(worker2.Wait(TimeSpan.FromSeconds(5)), Is.True);
+            var worker2 = new Thread(() =>
+            {
+                try { store.SetNote(entry.id, "AfterDispose"); }
+                catch (Exception ex) { workerError = ex; }
+            }) { IsBackground = true };
+            worker2.Start();
+            Assert.That(worker2.Join(TimeSpan.FromSeconds(20)), Is.True);
+            Assert.That(workerError, Is.Null);
             integration.PumpMainThreadNotificationsForTests();
             Assert.That(callbackCount, Is.EqualTo(1));
         }
@@ -246,6 +259,66 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration.Tests
                 foreach (var suffix in new[] { "SelectedType", "SelectedAssetGuid", "SelectedAssetPath", "TypeSearch", "AssetSearch", "TypeScrollX", "TypeScrollY", "AssetScrollX", "AssetScrollY", "InspectorScrollX", "InspectorScrollY", "BodyScrollX" })
                     EditorPrefs.DeleteKey(inOnlyPrefix + "_" + suffix);
             }
+        }
+
+        [Test]
+        public void ColdResolutionBudget_PermanentFailuresAdvanceCursorAndTerminateWithoutStarvingValidCandidate()
+        {
+            var store = new FavoritesStore(Path.Combine(_tempDir, "fav_r311_cursor.json"));
+            var guids = new List<string>();
+            var paths = new List<string>();
+            long validLocalId = 0;
+
+            // Create 17 real ScriptableObject favorites with non-zero localFileIds:
+            // first 16 permanently fail resolution; #17 resolves validly.
+            for (int i = 0; i < 17; i++)
+            {
+                var so = ScriptableObject.CreateInstance<BridgeOutOfScopeManageableData>();
+                string path = $"{_assetRoot}/ColdBudget_{i:00}.asset";
+                AssetDatabase.CreateAsset(so, path);
+                AssetDatabase.SaveAssetIfDirty(so);
+                var reloadedSo = AssetDatabase.LoadAssetAtPath<BridgeOutOfScopeManageableData>(path);
+                Assert.That(AssetIdentityUtility.TryCaptureFromPath(path, out string guid, out long localId, out _, out _, out _, out _), Is.True);
+                Assert.That(localId, Is.Not.EqualTo(0L));
+                guids.Add(guid);
+                paths.Add(path);
+                if (i == 16)
+                    validLocalId = localId;
+                store.AddObject(reloadedSo);
+            }
+
+            string validPath = paths[16];
+            string validGuid = guids[16];
+            int resolverCalls = 0;
+
+            using var integration = new FavoritesDataToolkitIntegration(
+                store,
+                path =>
+                {
+                    resolverCalls++;
+                    if (string.Equals(path, validPath, StringComparison.OrdinalIgnoreCase))
+                        return (true, validGuid, validLocalId);
+                    return (false, string.Empty, 0L);
+                });
+
+            // Subscribe a realistic listener that re-queries GetFavoritedGuids on Changed.
+            IReadOnlyCollection<string> latest = Array.Empty<string>();
+            integration.Changed += () => latest = integration.GetFavoritedGuids();
+
+            // Pass 1: hits 16-item cold budget on the failing prefix and schedules continuation.
+            latest = integration.GetFavoritedGuids();
+            Assert.That(resolverCalls, Is.EqualTo(16), "First pass must respect the 16 cold-resolution budget.");
+            Assert.That(integration.HasPendingMainThreadNotification, Is.True);
+
+            // Subsequent bounded pumps must advance past cached failures, resolve #17, and terminate cleanly!
+            for (int pump = 0; pump < 5 && integration.HasPendingMainThreadNotification; pump++)
+                integration.PumpMainThreadNotificationsForTests();
+
+            Assert.That(latest, Contains.Item(validGuid), "17th valid favorite must NOT be starved by 16 failing candidates.");
+            Assert.That(integration.HasPendingMainThreadNotification, Is.False,
+                "Once all candidates are resolved or negative-cached, pending notifications must drain to zero.");
+            Assert.That(resolverCalls, Is.EqualTo(17),
+                "Negative cache must prevent re-resolving the 16 already-failed candidates on subsequent passes.");
         }
 
         private static Texture2D CreateTestTexture(string folder, string name)

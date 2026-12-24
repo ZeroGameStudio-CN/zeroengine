@@ -22,6 +22,7 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
     internal sealed class FavoritesDataToolkitIntegration : IDataToolkitFavoritesService, IDisposable
     {
         private const int MaxColdResolutionsPerCall = 16;
+        private const double FailedResolveBackoffSeconds = 15.0;
 
         private static readonly int MainThreadId = Thread.CurrentThread.ManagedThreadId;
         private static readonly object LiveInstancesSync = new();
@@ -36,9 +37,13 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
         private Dictionary<string, List<long>> _favoritedLocalIdsByGuid = new(StringComparer.OrdinalIgnoreCase);
         // Per-GUID cached main-asset localFileId (invalidated only on asset reimport/move/delete for that GUID).
         private readonly Dictionary<string, (string AssetPath, long MainLocalFileId)> _resolvedMainIdCache = new(StringComparer.OrdinalIgnoreCase);
+        // Short-lived negative cache for existing on-disk assets whose identity resolution failed,
+        // preventing repeated failures from starving subsequent candidates or spinning notifications.
+        private readonly Dictionary<string, (string AssetPath, double ExpiresAt)> _failedMainIdCache = new(StringComparer.OrdinalIgnoreCase);
 
         private long _storeMapVersion = 1;
         private long _builtStoreMapVersion;
+        private int _coldScanCursor;
         private int _pendingMainThreadNotify;
         private int _disposed;
 
@@ -137,9 +142,16 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
 
             int coldResolutions = 0;
             bool deferredMore = false;
-            for (int i = 0; i < candidateGuids.Count; i++)
+            int count = candidateGuids.Count;
+            int startIndex = count > 0 ? (_coldScanCursor % count + count) % count : 0;
+            int firstDeferredCursor = -1;
+            int lastColdCursor = startIndex;
+            double now = EditorApplication.timeSinceStartup;
+
+            for (int offset = 0; offset < count; offset++)
             {
-                string guid = candidateGuids[i];
+                int idx = (startIndex + offset) % count;
+                string guid = candidateGuids[idx];
                 string path = AssetDatabase.GUIDToAssetPath(guid) ?? string.Empty;
                 if (string.IsNullOrEmpty(path))
                     continue;
@@ -151,26 +163,41 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
                     continue;
 
                 bool alreadyCached;
+                bool recentlyFailed;
                 lock (_cacheSync)
                 {
                     alreadyCached = _resolvedMainIdCache.TryGetValue(guid, out var cached) &&
                                     string.Equals(cached.AssetPath, path, StringComparison.OrdinalIgnoreCase) &&
                                     cached.MainLocalFileId != 0;
+                    recentlyFailed = !alreadyCached &&
+                                     _failedMainIdCache.TryGetValue(guid, out var failed) &&
+                                     string.Equals(failed.AssetPath, path, StringComparison.OrdinalIgnoreCase) &&
+                                     now < failed.ExpiresAt;
                 }
+
+                if (recentlyFailed)
+                    continue;
 
                 if (!alreadyCached)
                 {
                     if (coldResolutions >= MaxColdResolutionsPerCall)
                     {
                         deferredMore = true;
+                        if (firstDeferredCursor < 0)
+                            firstDeferredCursor = idx;
+                        // Keep scanning so already-cached valid favorites are still returned on this pass.
                         continue;
                     }
                     coldResolutions++;
+                    lastColdCursor = (idx + 1) % count;
                 }
 
                 if (IsFavorited(guid))
                     result.Add(guid);
             }
+
+            if (count > 0)
+                _coldScanCursor = firstDeferredCursor >= 0 ? firstDeferredCursor : lastColdCursor;
 
             if (deferredMore)
                 Interlocked.Exchange(ref _pendingMainThreadNotify, 1);
@@ -288,7 +315,9 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
 
                 lock (_cacheSync)
                 {
-                    if (_resolvedMainIdCache.Remove(guid) || _favoritedLocalIdsByGuid.ContainsKey(guid))
+                    bool removedResolved = _resolvedMainIdCache.Remove(guid);
+                    bool removedFailed = _failedMainIdCache.Remove(guid);
+                    if (removedResolved || removedFailed || _favoritedLocalIdsByGuid.ContainsKey(guid))
                         anyFavoritedAffected = true;
                 }
             }
@@ -340,7 +369,7 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
             bool anyAffected = false;
             lock (_cacheSync)
             {
-                if (_resolvedMainIdCache.Count == 0)
+                if (_resolvedMainIdCache.Count == 0 && _failedMainIdCache.Count == 0)
                     return;
 
                 var pathSet = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
@@ -359,6 +388,26 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
                     for (int i = 0; i < toRemove.Count; i++)
                         _resolvedMainIdCache.Remove(toRemove[i]);
                     anyAffected = true;
+                }
+
+                if (_failedMainIdCache.Count > 0)
+                {
+                    List<string> failedToRemove = null;
+                    foreach (var kvp in _failedMainIdCache)
+                    {
+                        if (!string.IsNullOrEmpty(kvp.Value.AssetPath) && pathSet.Contains(kvp.Value.AssetPath))
+                        {
+                            failedToRemove ??= new List<string>();
+                            failedToRemove.Add(kvp.Key);
+                        }
+                    }
+
+                    if (failedToRemove != null)
+                    {
+                        for (int i = 0; i < failedToRemove.Count; i++)
+                            _failedMainIdCache.Remove(failedToRemove[i]);
+                        anyAffected = true;
+                    }
                 }
             }
 
@@ -414,7 +463,10 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
             if (string.IsNullOrEmpty(guid))
                 return;
             lock (_cacheSync)
+            {
                 _resolvedMainIdCache.Remove(guid);
+                _failedMainIdCache.Remove(guid);
+            }
         }
 
         private void EnsureStoreMapUpToDate()
@@ -467,6 +519,25 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
                             _resolvedMainIdCache.Remove(stale[i]);
                     }
                 }
+
+                if (_failedMainIdCache.Count > 0)
+                {
+                    List<string> staleFailed = null;
+                    foreach (string key in _failedMainIdCache.Keys)
+                    {
+                        if (!map.ContainsKey(key))
+                        {
+                            staleFailed ??= new List<string>();
+                            staleFailed.Add(key);
+                        }
+                    }
+
+                    if (staleFailed != null)
+                    {
+                        for (int i = 0; i < staleFailed.Count; i++)
+                            _failedMainIdCache.Remove(staleFailed[i]);
+                    }
+                }
             }
         }
 
@@ -477,10 +548,14 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
             {
                 // Asset is currently offline/missing; do not cache a stale non-match so restoring it heals automatically.
                 lock (_cacheSync)
+                {
                     _resolvedMainIdCache.Remove(guid);
+                    _failedMainIdCache.Remove(guid);
+                }
                 return 0;
             }
 
+            double now = EditorApplication.timeSinceStartup;
             lock (_cacheSync)
             {
                 if (_resolvedMainIdCache.TryGetValue(guid, out var cached) &&
@@ -489,6 +564,13 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
                 {
                     return cached.MainLocalFileId;
                 }
+
+                if (_failedMainIdCache.TryGetValue(guid, out var failed) &&
+                    string.Equals(failed.AssetPath, currentPath, StringComparison.OrdinalIgnoreCase) &&
+                    now < failed.ExpiresAt)
+                {
+                    return 0;
+                }
             }
 
             var resolved = _mainIdentityResolver(currentPath);
@@ -496,11 +578,16 @@ namespace ZeroEngine.Favorites.DataToolkit.Integration
                 !string.Equals(resolved.Guid, guid, StringComparison.OrdinalIgnoreCase) ||
                 resolved.MainLocalFileId == 0)
             {
+                lock (_cacheSync)
+                    _failedMainIdCache[guid] = (currentPath, now + FailedResolveBackoffSeconds);
                 return 0;
             }
 
             lock (_cacheSync)
+            {
+                _failedMainIdCache.Remove(guid);
                 _resolvedMainIdCache[guid] = (currentPath, resolved.MainLocalFileId);
+            }
 
             return resolved.MainLocalFileId;
         }

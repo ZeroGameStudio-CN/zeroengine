@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.favorites",
-  "version": "0.2.0-preview.1",
+  "version": "0.2.0",
   "displayName": "ZeroEngine Favorites",
   "description": "Personal grouped asset & prefab favorites, quick-switcher popup, and prefab history for Unity Editor with per-workspace UserSettings persistence and ZeroEngine Dashboard / Data Toolkit integration.",
   "unity": "6000.6",

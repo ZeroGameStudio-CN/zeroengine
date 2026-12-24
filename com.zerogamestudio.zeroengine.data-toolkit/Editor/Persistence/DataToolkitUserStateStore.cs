@@ -41,6 +41,9 @@ namespace ZGS.DataToolkit.Editor
         public List<string> recentAssetGuids = new();
         public List<string> recentAssetTypeIds = new();
         public bool legacyMigrated;
+
+        [NonSerialized]
+        internal bool isUnverifiedFallback;
     }
 
     [Serializable]
@@ -69,7 +72,6 @@ namespace ZGS.DataToolkit.Editor
         private readonly string normalizedStoragePath;
         private readonly string backupPath;
         private readonly string mutexName;
-        private readonly HashSet<string> unverifiedFallbackScopes = new(StringComparer.Ordinal);
 
         private DataToolkitUserStateDocument document;
         private bool readOnlyDueToLoadError;
@@ -138,10 +140,9 @@ namespace ZGS.DataToolkit.Editor
                     existing.legacyMigrated = true;
                 }
 
-                unverifiedFallbackScopes.Remove(key);
-
                 // Honor explicit EditorPrefs updates made by tests or legacy callers without mutating disk until Save.
                 var clone = CloneScope(existing);
+                clone.isUnverifiedFallback = false;
                 if (settings != null)
                 {
                     SyncFromLegacyPrefsIfPresent(settings, clone);
@@ -152,11 +153,14 @@ namespace ZGS.DataToolkit.Editor
 
             if (!acquired)
             {
-                // Lock timeout during read: mark scope unverified so later Save/Dispose never overwrites persisted disk state!
+                // Lock timeout during read: bind unverified marker directly to this fallback state instance
+                // so a later successful read on the same scope never unblocks this stale fallback from overwriting disk.
                 string key = BuildScopeKey(settings, hostKind);
-                lock (unverifiedFallbackScopes)
-                    unverifiedFallbackScopes.Add(key);
-                var fallback = new DataToolkitUserScopeState { scopeKey = key };
+                var fallback = new DataToolkitUserScopeState
+                {
+                    scopeKey = key,
+                    isUnverifiedFallback = true
+                };
                 if (settings != null)
                     SyncFromLegacyPrefsIfPresent(settings, fallback);
                 return fallback;
@@ -170,14 +174,10 @@ namespace ZGS.DataToolkit.Editor
             if (state == null)
                 return;
 
-            string scopeKey = BuildScopeKey(settings, hostKind);
-            lock (unverifiedFallbackScopes)
+            if (state.isUnverifiedFallback)
             {
-                if (unverifiedFallbackScopes.Contains(scopeKey))
-                {
-                    LastSaveSkippedDueToLockTimeout = true;
-                    return;
-                }
+                LastSaveSkippedDueToLockTimeout = true;
+                return;
             }
 
             LastSaveSkippedDueToLockTimeout = false;
@@ -520,7 +520,8 @@ namespace ZGS.DataToolkit.Editor
                 diagnosticsDrawerHeight = source.diagnosticsDrawerHeight,
                 recentAssetGuids = source.recentAssetGuids != null ? new List<string>(source.recentAssetGuids) : new List<string>(),
                 recentAssetTypeIds = source.recentAssetTypeIds != null ? new List<string>(source.recentAssetTypeIds) : new List<string>(),
-                legacyMigrated = source.legacyMigrated
+                legacyMigrated = source.legacyMigrated,
+                isUnverifiedFallback = source.isUnverifiedFallback
             };
         }
 

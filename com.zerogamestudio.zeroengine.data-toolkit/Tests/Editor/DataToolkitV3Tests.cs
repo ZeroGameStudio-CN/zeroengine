@@ -898,6 +898,264 @@ namespace ZGS.DataToolkit.Editor.Tests
         }
 
         [Test]
+        public void FinalHolisticAudit_ClosesAllEightImportantAndTwoMinorEdgeCases()
+        {
+            string pathA = CreateAsset("AuditAlpha");
+            string pathB = CreateAsset("AuditBeta");
+            var assetA = AssetDatabase.LoadAssetAtPath<SelectedToolkitTestData>(pathA);
+            var assetB = AssetDatabase.LoadAssetAtPath<SelectedToolkitTestData>(pathB);
+
+            // 1. R3-05: Second successful read on the SAME Store must NEVER unblock an earlier timeout fallback object!
+            string r305InterleavedPath = Path.Combine(tempDir, "r305_interleaved.json");
+            var r305Settings = CreateSettings("R305Interleaved");
+            var seedStore = new DataToolkitUserStateStore(r305InterleavedPath);
+            var seeded = seedStore.LoadOrMigrate(r305Settings, DataToolkitHostKind.Standalone);
+            seeded.density = (int)DataToolkitListDensity.Cozy;
+            DataToolkitUserStateStore.PushRecentGuid(seeded.recentAssetGuids, "keep-after-second-read");
+            seedStore.Save(r305Settings, DataToolkitHostKind.Standalone, seeded);
+
+            var sharedStore = new DataToolkitUserStateStore(r305InterleavedPath) { LockTimeoutOverrideForTests = TimeSpan.FromMilliseconds(50) };
+            using var locked = new ManualResetEventSlim(false);
+            using var unlock = new ManualResetEventSlim(false);
+            var holder = Task.Run(() =>
+            {
+                using var m = new Mutex(false, sharedStore.MutexNameForTests);
+                if (m.WaitOne(TimeSpan.FromSeconds(5)))
+                {
+                    try { locked.Set(); unlock.Wait(TimeSpan.FromSeconds(5)); }
+                    finally { m.ReleaseMutex(); }
+                }
+            });
+            Assert.That(locked.Wait(TimeSpan.FromSeconds(5)), Is.True);
+            DataToolkitUserScopeState staleFallback;
+            try
+            {
+                LogAssert.Expect(LogType.Warning, new Regex("Timed out waiting for lock"));
+                staleFallback = sharedStore.LoadOrMigrate(r305Settings, DataToolkitHostKind.Standalone);
+            }
+            finally
+            {
+                unlock.Set();
+                holder.Wait(TimeSpan.FromSeconds(5));
+            }
+            // Interleave a successful read on the EXACT same store + scopeKey, then try saving staleFallback!
+            var healthyRead = sharedStore.LoadOrMigrate(r305Settings, DataToolkitHostKind.Standalone);
+            Assert.That(healthyRead.density, Is.EqualTo((int)DataToolkitListDensity.Cozy));
+            sharedStore.Save(r305Settings, DataToolkitHostKind.Standalone, staleFallback);
+            Assert.That(sharedStore.LastSaveSkippedDueToLockTimeout, Is.True);
+            var reloaded = new DataToolkitUserStateStore(r305InterleavedPath).LoadOrMigrate(r305Settings, DataToolkitHostKind.Standalone);
+            Assert.That(reloaded.density, Is.EqualTo((int)DataToolkitListDensity.Cozy));
+            Assert.That(reloaded.recentAssetGuids, Contains.Item("keep-after-second-read"));
+
+            // 2. R3-08: Full DataToolkitWorkspaceView header stays synced with B when B's first SetTarget throws ExitGUI
+            //    and later commits solely via OnInspectorImGui without re-selecting B!
+            int bAttempts = 0;
+            var inspectorB = new CountingTestInspector();
+            var flakyBProvider = new ConditionalTestInspectorProvider(
+                obj =>
+                {
+                    if (ReferenceEquals(obj, assetB))
+                    {
+                        bAttempts++;
+                        if (bAttempts == 1)
+                            throw new TargetInvocationException(new ExitGUIException());
+                        return true;
+                    }
+                    return false;
+                },
+                _ => inspectorB);
+            var viewSettings = CreateSettings("R308ViewHeaderSync");
+            var viewProfile = new DataToolkitProjectProfile(viewSettings, assetInspectorProviders: new IDataToolkitAssetInspectorProvider[] { flakyBProvider });
+            using (var viewSession = new DataToolkitWorkspaceSession(viewProfile, DataToolkitHostKind.Standalone, new DataToolkitUserStateStore(Path.Combine(tempDir, "r308.json"))))
+            using (var view = new DataToolkitWorkspaceView(viewSession, isEmbedded: false))
+            {
+                Assert.That(viewSession.SelectAssetByPath(pathA), Is.True);
+                Assert.Throws<ExitGUIException>(() => viewSession.SelectAssetByPath(pathB));
+                // Trigger ONLY the host's deferred draw commit without re-selecting B!
+                view.InspectorHost.DrawActiveInspectorProtected();
+                Assert.That(view.InspectorHost.ActiveTargetAsset, Is.SameAs(assetB));
+                Assert.That(inspectorB.DrawCount, Is.EqualTo(1));
+                var nameLabel = view.Q<Label>(className: "ze-dt-inspector-header__name");
+                Assert.That(nameLabel.text, Is.EqualTo(assetB.name));
+                Assert.That(nameLabel.tooltip, Is.EqualTo(pathB));
+            }
+
+            // 3. R3-04: SelectAssetEntry rejects entries whose type is not registered in the active profile!
+            string unregisteredPath = $"{testRoot}/UnregisteredHost.asset";
+            var unregisteredObj = ScriptableObject.CreateInstance<ToolkitHostTestData>();
+            AssetDatabase.CreateAsset(unregisteredObj, unregisteredPath);
+            AssetDatabase.SaveAssetIfDirty(unregisteredObj);
+            var settingsWithHost = CreateSettings("R304WithHost").WithAdditionalManageableTypes(new[] { typeof(ToolkitHostTestData) });
+            var settingsWithoutHost = CreateSettings("R304WithoutHost");
+            using (var session = new DataToolkitWorkspaceSession(
+                       new DataToolkitProjectProfile(settingsWithHost),
+                       DataToolkitHostKind.Standalone,
+                       new DataToolkitUserStateStore(Path.Combine(tempDir, "r304.json"))))
+            {
+                var hostEntry = new DataToolkitAssetEntry(
+                    AssetDatabase.AssetPathToGUID(unregisteredPath),
+                    unregisteredPath,
+                    typeof(ToolkitHostTestData),
+                    string.Empty);
+                Assert.That(session.SelectAssetEntry(hostEntry), Is.True,
+                    "Explicitly registered ToolkitHostTestData should be selectable under settingsWithHost.");
+                session.Initialize(new DataToolkitProjectProfile(settingsWithoutHost));
+                Assert.That(session.SelectAssetEntry(hostEntry), Is.False,
+                    "SelectAssetEntry must reject types not registered in the active profile.");
+                var tex = new Texture2D(2, 2);
+                string texPath = $"{testRoot}/NonManageableTexEntry.asset";
+                AssetDatabase.CreateAsset(tex, texPath);
+                AssetDatabase.SaveAssetIfDirty(tex);
+                var nullTypeTexEntry = new DataToolkitAssetEntry(AssetDatabase.AssetPathToGUID(texPath), texPath, null, string.Empty);
+                Assert.That(session.SelectAssetEntry(nullTypeTexEntry), Is.False,
+                    "SelectAssetEntry with null AssetType must reject non-manageable assets.");
+            }
+
+            // 4. R3-06: Ctrl+K empty query preserves visited sub-asset type and Enter selects the sub-asset!
+            string subPairPath = $"{testRoot}/R306PalettePair.asset";
+            var pairHost = ScriptableObject.CreateInstance<ManageableHostToolkitTestData>();
+            pairHost.name = "PairHostMain";
+            AssetDatabase.CreateAsset(pairHost, subPairPath);
+            var pairChild = ScriptableObject.CreateInstance<SelectedToolkitTestData>();
+            pairChild.name = "PairChildSub";
+            AssetDatabase.AddObjectToAsset(pairChild, pairHost);
+            EditorUtility.SetDirty(pairHost);
+            AssetDatabase.SaveAssetIfDirty(pairHost);
+            AssetDatabase.ImportAsset(subPairPath, ImportAssetOptions.ForceSynchronousImport);
+
+            var subSettings = CreateSettings("R306PaletteSub");
+            using (var subSession = new DataToolkitWorkspaceSession(
+                       new DataToolkitProjectProfile(subSettings),
+                       DataToolkitHostKind.Standalone,
+                       new DataToolkitUserStateStore(Path.Combine(tempDir, "r306_pal.json"))))
+            using (var subView = new DataToolkitWorkspaceView(subSession, isEmbedded: false))
+            {
+                var hostEntry = subSession.Index.GetAssetsForType(typeof(ManageableHostToolkitTestData)).Single(e => e.AssetPath == subPairPath);
+                var childEntry = subSession.Index.GetAssetsForType(typeof(SelectedToolkitTestData)).Single(e => e.AssetPath == subPairPath);
+                Assert.That(subSession.SelectAssetEntry(hostEntry), Is.True);
+                Assert.That(subSession.SelectAssetEntry(childEntry), Is.True);
+
+                subView.OpenCommandPalette();
+                Assert.That(subView.PaletteResults.Count, Is.GreaterThanOrEqualTo(2));
+                Assert.That(subView.PaletteResults[0].AssetEntry.AssetType, Is.EqualTo(typeof(SelectedToolkitTestData)),
+                    "Top empty-query Ctrl+K recent item must preserve visited sub-asset type.");
+                Assert.That(subView.PaletteResults[1].AssetEntry.AssetType, Is.EqualTo(typeof(ManageableHostToolkitTestData)),
+                    "Second empty-query Ctrl+K recent item must preserve main type without collapsing duplicate GUIDs.");
+
+                subView.ConfirmPaletteSelectionForTests();
+                Assert.That(subSession.SelectedType, Is.EqualTo(typeof(SelectedToolkitTestData)));
+                Assert.That(subSession.SelectedAsset, Is.InstanceOf<SelectedToolkitTestData>());
+            }
+
+            // 5. R3-12: Disappeared explicit Ctrl+K selection stays -1 across TWO consecutive same-query refreshes!
+            string delTargetPath = CreateAsset("PalRepeatTargetB");
+            string keepTargetPath = CreateAsset("PalRepeatTargetA");
+            using (var palSession = new DataToolkitWorkspaceSession(
+                       new DataToolkitProjectProfile(CreateSettings("R312Repeat")),
+                       DataToolkitHostKind.Standalone,
+                       new DataToolkitUserStateStore(Path.Combine(tempDir, "r312.json"))))
+            using (var palView = new DataToolkitWorkspaceView(palSession, isEmbedded: false))
+            {
+                palSession.Index.EnsureAllTypesIndexedSync();
+                palView.OpenCommandPalette();
+                palView.PaletteSearchBar.Value = "PalRepeatTarget";
+                palView.FlushPendingPaletteQueryIfNeeded();
+                Assert.That(palView.PaletteResults.Count, Is.GreaterThanOrEqualTo(2));
+
+                using (var downEvt = KeyDownEvent.GetPooled('\0', KeyCode.DownArrow, EventModifiers.None))
+                    palView.HandlePaletteKeyDownForTests(downEvt);
+                Assert.That(palView.PaletteSelectedIndex, Is.EqualTo(1));
+                string chosenPath = palView.PaletteResults[1].AssetEntry.AssetPath;
+
+                // Delete selected item and trigger TWO consecutive refreshes on the exact same query!
+                AssetDatabase.DeleteAsset(chosenPath);
+                palSession.Index.NotifyAssetChangesForTests(Array.Empty<string>(), new[] { chosenPath }, Array.Empty<string>(), Array.Empty<string>());
+                Assert.That(palView.PaletteSelectedIndex, Is.EqualTo(-1), "First refresh must clear lost selection to -1.");
+                palSession.Index.NotifyAssetChangesForTests(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>());
+                // Force a second same-query preserveSelection refresh directly
+                var refreshPal = typeof(DataToolkitWorkspaceView).GetMethod("RefreshPaletteResults", BindingFlags.Instance | BindingFlags.NonPublic);
+                refreshPal.Invoke(palView, new object[] { "PalRepeatTarget", true });
+                Assert.That(palView.PaletteSelectedIndex, Is.EqualTo(-1), "Second same-query refresh must NOT jump back to index 0.");
+
+                var beforeEnter = palSession.SelectedAsset;
+                using (var enterEvt = KeyDownEvent.GetPooled('\n', KeyCode.Return, EventModifiers.None))
+                    palView.HandlePaletteKeyDownForTests(enterEvt);
+                Assert.That(palSession.SelectedAsset, Is.SameAs(beforeEnter), "Enter with lost selection (-1) must not open an unintended item.");
+                Assert.That(File.Exists(keepTargetPath), Is.True);
+            }
+
+            // 6. R3-09: Default profile factory throwing wrapped ExitGUI propagates cleanly and never widens to Assets!
+            var prevDefaultFactory = DataToolkitProjectRegistry.SnapshotDefaultProfileFactoryForTests();
+            try
+            {
+                DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(() =>
+                    throw new TargetInvocationException(new ExitGUIException()));
+                Assert.Throws<ExitGUIException>(() =>
+                    DataToolkitProjectRegistry.TryCreateDefaultProfileForNavigation(out _));
+
+                LogAssert.Expect(LogType.Exception, new Regex("SimulatedFactoryFailure"));
+                DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(() =>
+                    throw new InvalidOperationException("SimulatedFactoryFailure"));
+                Assert.That(DataToolkitProjectRegistry.TryCreateDefaultProfileForNavigation(out var failedProfile), Is.False,
+                    "Failing registered default factory must fail closed instead of widening SearchRoots to all Assets.");
+                Assert.That(failedProfile, Is.Null);
+            }
+            finally
+            {
+                DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(prevDefaultFactory);
+            }
+
+            // 7. R3-13 Minor: Unwarmed container in-place sub-asset removal refreshes Diagnostics count to 0!
+            string inPlaceRoot = testRoot + "/UnwarmedInPlace";
+            AssetDatabase.CreateFolder(testRoot, "UnwarmedInPlace");
+            string inPlacePath = inPlaceRoot + "/Container.asset";
+            var inPlaceHost = ScriptableObject.CreateInstance<ManageableHostToolkitTestData>();
+            AssetDatabase.CreateAsset(inPlaceHost, inPlacePath);
+            var inPlaceChild = ScriptableObject.CreateInstance<SelectedToolkitTestData>();
+            AssetDatabase.AddObjectToAsset(inPlaceChild, inPlaceHost);
+            EditorUtility.SetDirty(inPlaceHost);
+            AssetDatabase.SaveAssetIfDirty(inPlaceHost);
+            AssetDatabase.ImportAsset(inPlacePath, ImportAssetOptions.ForceSynchronousImport);
+
+            var inPlaceSettings = new DataToolkitProjectSettings(
+                projectId: "R313UnwarmedInPlace",
+                windowTitle: "R313 Test",
+                menuPath: "Window/R313",
+                editorPrefsPrefix: "ZGS_R313Unwarmed_" + Guid.NewGuid().ToString("N").Substring(0, 6),
+                searchRoots: new[] { inPlaceRoot },
+                excludedPaths: Array.Empty<string>());
+            using (var diagSession = new DataToolkitWorkspaceSession(
+                       new DataToolkitProjectProfile(inPlaceSettings),
+                       DataToolkitHostKind.Standalone,
+                       new DataToolkitUserStateStore(Path.Combine(tempDir, "r313_inplace.json"))))
+            using (var diagView = new DataToolkitWorkspaceView(diagSession, isEmbedded: false))
+            {
+                // Stop background warmup while SelectedToolkitTestData is NOT yet warmed!
+                var stopWarmup = typeof(DataToolkitAssetIndex).GetMethod("StopWarmup", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                Assert.That(stopWarmup, Is.Not.Null);
+                stopWarmup.Invoke(diagSession.Index, null);
+                diagSession.Index.GetAssetsForType(typeof(ManageableHostToolkitTestData));
+                Assert.That(diagSession.Index.IsWarmupComplete, Is.False);
+
+                diagSession.SetDiagnosticsDrawerOpen(true);
+                var beforeRow = diagView.DiagnosticsView.CurrentReport.Types.Single(t => t.Type == typeof(SelectedToolkitTestData));
+                Assert.That(beforeRow.AssetCount, Is.EqualTo(1));
+
+                // Remove sub-asset in-place (container file still exists -> reported in importedAssets!)
+                Object.DestroyImmediate(inPlaceChild, allowDestroyingAssets: true);
+                EditorUtility.SetDirty(inPlaceHost);
+                AssetDatabase.SaveAssetIfDirty(inPlaceHost);
+                AssetDatabase.ImportAsset(inPlacePath, ImportAssetOptions.ForceSynchronousImport);
+                diagSession.Index.NotifyAssetChangesForTests(new[] { inPlacePath }, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>());
+
+                diagView.FlushPendingDiagnosticsRefreshForTests();
+                var afterRow = diagView.DiagnosticsView.CurrentReport.Types.Single(t => t.Type == typeof(SelectedToolkitTestData));
+                Assert.That(afterRow.AssetCount, Is.EqualTo(0),
+                    "In-place sub-asset removal while index warmup is incomplete must still refresh Diagnostics count to 0.");
+            }
+        }
+
+        [Test]
         public void EmbeddedWindow_CreatesEmbeddedHostKindSession_AndPreservesUitkInspectorScrollOnDisable()
         {
             string path = CreateAsset("ScrollTarget");

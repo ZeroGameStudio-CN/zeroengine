@@ -49,6 +49,7 @@ namespace ZGS.DataToolkit.Editor
         private HashSet<IDataToolkitHeaderActionProvider> disabledHeaderActionProviders = new();
 
         private static bool creatingEmbeddedInstance;
+        private static bool suppressDefaultEnableInit;
 
         [SerializeField] private string serializedProjectId;
 
@@ -138,9 +139,32 @@ namespace ZGS.DataToolkit.Editor
 
         internal static DataToolkitWindow OpenIsolatedForTests(DataToolkitProjectProfile profile)
         {
-            var window = CreateInstance<DataToolkitWindow>();
+            DataToolkitWindow window;
+            suppressDefaultEnableInit = true;
+            try
+            {
+                window = CreateInstance<DataToolkitWindow>();
+            }
+            finally
+            {
+                suppressDefaultEnableInit = false;
+            }
+
             window.Initialize(profile);
             return window;
+        }
+
+        internal static DataToolkitWindow CreateUninitializedForTests()
+        {
+            suppressDefaultEnableInit = true;
+            try
+            {
+                return CreateInstance<DataToolkitWindow>();
+            }
+            finally
+            {
+                suppressDefaultEnableInit = false;
+            }
         }
 
         internal static DataToolkitWindow CreateEmbedded(DataToolkitProjectProfile profile, Action repaint)
@@ -236,6 +260,9 @@ namespace ZGS.DataToolkit.Editor
                 embeddedHost = true;
                 return;
             }
+
+            if (suppressDefaultEnableInit)
+                return;
 
             if (context == null)
             {
@@ -488,36 +515,42 @@ namespace ZGS.DataToolkit.Editor
             IReadOnlyList<IDataToolkitHeaderActionProvider> visibleHeaderActionProviders)
         {
             GUILayout.BeginArea(rect);
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
+            try
             {
-                if (compactHeaderLayout)
+                using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
                 {
-                    using (new EditorGUILayout.HorizontalScope())
+                    if (compactHeaderLayout)
                     {
-                        GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
-                        GUILayout.Space(HeaderActionSpacing);
-                        GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
+                            GUILayout.Space(HeaderActionSpacing);
+                            GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
+                        }
+
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
+                        }
+                    }
+                    else
+                    {
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
+                            GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
+                            GUILayout.FlexibleSpace();
+                            DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
+                        }
                     }
 
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
-                    }
+                    DrawProjectToolbars(visibleToolbarProviders);
                 }
-                else
-                {
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        GUILayout.Label(context.Settings.WindowTitle, EditorStyles.boldLabel, GUILayout.MinWidth(160f));
-                        GUILayout.Label(BuildAssetSummaryText(), EditorStyles.miniLabel, GUILayout.Width(220f));
-                        GUILayout.FlexibleSpace();
-                        DrawHeaderActionsAndButtons(visibleHeaderActionProviders);
-                    }
-                }
-
-                DrawProjectToolbars(visibleToolbarProviders);
             }
-            GUILayout.EndArea();
+            finally
+            {
+                GUILayout.EndArea();
+            }
         }
 
         private void DrawHeaderActionsAndButtons(
