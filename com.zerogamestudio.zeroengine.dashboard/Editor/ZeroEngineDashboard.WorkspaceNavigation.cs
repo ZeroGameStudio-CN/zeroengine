@@ -12,88 +12,6 @@ namespace ZeroEngine.Editor
 {
     public sealed partial class ZeroEngineDashboard
     {
-        private void DrawHome()
-        {
-            EnsureWorkspaceViewCache();
-            DashboardModule[] modules = _catalog.VisibleWorkspaceModules.ToArray();
-
-            if (!string.IsNullOrEmpty(_selectedPanelFullId) &&
-                !IsWorkspacePanelAvailable(_selectedPanelFullId))
-            {
-                SelectWorkspacePanel(string.Empty);
-            }
-            if (string.IsNullOrEmpty(_selectedPanelFullId) && _visibleWorkspacePanels.Length > 0)
-                SelectWorkspacePanel(_visibleWorkspacePanels[0].Panel.FullId);
-            else if (!string.IsNullOrEmpty(_selectedPanelFullId) &&
-                      (_helpPanel == null || !string.Equals(_helpPanel.FullId, _selectedPanelFullId, StringComparison.Ordinal)))
-            {
-                WorkspacePanelView view = _workspacePanelsById[_selectedPanelFullId];
-                SelectContext(view.Module, null, view.Panel, showDrawer: false);
-            }
-
-            DashboardWorkspaceSplitLayout splitLayout = CalculateWorkspaceSplitLayout(
-                position.width,
-                _workspaceSidebarWidth);
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                if (_orderedWorkspaceModules.Length > 0)
-                {
-                    DrawWorkspaceNavigation(_visibleWorkspaceModuleViews, splitLayout.SidebarWidth);
-                    DrawWorkspaceSidebarSplitter(splitLayout.SidebarWidth);
-                    EditorGUILayout.Space(EditorUiTokens.SpaceSm);
-                }
-                using (new EditorGUILayout.VerticalScope(
-                           GUILayout.Width(splitLayout.ContentWidth),
-                           GUILayout.ExpandHeight(true)))
-                    DrawHomeContent(modules);
-            }
-        }
-
-        private void DrawHomeContent(IReadOnlyList<DashboardModule> modules)
-        {
-            if (!string.IsNullOrEmpty(_selectedPanelFullId))
-            {
-                DrawSelectedWorkspaceContent(modules);
-                return;
-            }
-
-            DeactivateWorkspacePanel();
-            if (ShouldShowContextDrawer())
-            {
-                DrawContextDrawer(
-                    GUILayout.ExpandWidth(true),
-                    GUILayout.MaxHeight(CompactContextDrawerMaxHeight));
-                EditorGUILayout.Space(EditorUiTokens.SpaceSm);
-            }
-            EditorGUILayout.HelpBox(
-                HasWorkspaceSearch ? DashboardText.NoWorkspaceSearchResults : DashboardText.NoWorkspacePanels,
-                MessageType.Info);
-        }
-
-        private void DrawSelectedWorkspaceContent(IReadOnlyList<DashboardModule> modules)
-        {
-            if (UsesSideContextDrawer())
-            {
-                using (new EditorGUILayout.HorizontalScope(GUILayout.ExpandHeight(true)))
-                {
-                    using (new EditorGUILayout.VerticalScope(GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true)))
-                        DrawWorkspaceContent(modules);
-                    EditorGUILayout.Space(EditorUiTokens.SpaceSm);
-                    DrawContextDrawer(GUILayout.Width(ContextDrawerWidth), GUILayout.ExpandHeight(true));
-                }
-                return;
-            }
-
-            if (ShouldShowContextDrawer())
-            {
-                DrawContextDrawer(
-                    GUILayout.ExpandWidth(true),
-                    GUILayout.MaxHeight(CompactContextDrawerMaxHeight));
-                EditorGUILayout.Space(EditorUiTokens.SpaceSm);
-            }
-            DrawWorkspaceContent(modules);
-        }
-
         private void DrawWorkspaceNavigation(
             IReadOnlyList<WorkspaceModuleView> moduleViews,
             float sidebarWidth)
@@ -104,7 +22,7 @@ namespace ZeroEngine.Editor
                 _workspaceDropTargetId = string.Empty;
                 Repaint();
             }
-            using (new EditorGUILayout.VerticalScope(EditorUiStyles.Card, GUILayout.Width(sidebarWidth)))
+            using (new EditorGUILayout.VerticalScope(EditorUiStyles.Card, GUILayout.Width(sidebarWidth), GUILayout.ExpandHeight(true)))
             {
                 using (new EditorGUILayout.HorizontalScope())
                 {
@@ -344,46 +262,6 @@ namespace ZeroEngine.Editor
                 EditorGUI.DrawRect(new Rect(rowRect.x, y, rowRect.width, 2f), AccentColor);
             }
             return expanded;
-        }
-
-        private void DrawWorkspaceSidebarSplitter(float sidebarWidth)
-        {
-            Rect splitterRect = GUILayoutUtility.GetRect(
-                WorkspaceSidebarSplitterWidth,
-                WorkspaceSidebarSplitterWidth,
-                GUILayout.Width(WorkspaceSidebarSplitterWidth),
-                GUILayout.ExpandHeight(true));
-            GUI.Label(
-                splitterRect,
-                new GUIContent(string.Empty, DashboardText.ResizeWorkspaceNavigationTooltip));
-            EditorGUIUtility.AddCursorRect(splitterRect, MouseCursor.ResizeHorizontal);
-            int controlId = GUIUtility.GetControlID(FocusType.Passive, splitterRect);
-            Event current = Event.current;
-            switch (current.GetTypeForControl(controlId))
-            {
-                case EventType.MouseDown when current.button == 0 && splitterRect.Contains(current.mousePosition):
-                    GUIUtility.hotControl = controlId;
-                    current.Use();
-                    break;
-                case EventType.MouseDrag when GUIUtility.hotControl == controlId:
-                    _workspaceSidebarWidth = Mathf.Clamp(
-                        sidebarWidth + current.delta.x,
-                        WorkspaceSidebarMinWidth,
-                        WorkspaceSidebarMaxWidth);
-                    current.Use();
-                    Repaint();
-                    break;
-                case EventType.MouseUp when GUIUtility.hotControl == controlId:
-                    GUIUtility.hotControl = 0;
-                    SaveViewState();
-                    current.Use();
-                    break;
-                case EventType.Repaint:
-                    EditorGUI.DrawRect(
-                        new Rect(splitterRect.center.x, splitterRect.y, 1f, splitterRect.height),
-                        EditorUiPalette.Current.Border);
-                    break;
-            }
         }
 
         private bool IsWorkspaceNavigationDuplicate(DashboardEntry entry)

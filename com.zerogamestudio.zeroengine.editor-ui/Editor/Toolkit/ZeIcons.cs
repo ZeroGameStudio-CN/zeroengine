@@ -25,7 +25,17 @@ namespace ZeroEngine.EditorUI.Toolkit
         ShapeDiamond,
         ShapeTriangle,
         ShapeCircle,
-        ShapeSquare
+        ShapeSquare,
+        Star,
+        StarFilled,
+        Refresh,
+        SidebarCollapse,
+        SidebarExpand,
+        ExternalLink,
+        Clock,
+        Folder,
+        Database,
+        Activity
     }
 
     /// <summary>
@@ -282,6 +292,140 @@ namespace ZeroEngine.EditorUI.Toolkit
                     p.LineTo(Pt(18.5f, 18.5f));
                     p.LineTo(Pt(5.5f, 18.5f));
                     p.ClosePath();
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.Star:
+                case ZeIconType.StarFilled:
+                    p.lineWidth = 1.75f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(12f, 3.2f));
+                    p.LineTo(Pt(14.7f, 8.7f));
+                    p.LineTo(Pt(20.8f, 9.6f));
+                    p.LineTo(Pt(16.4f, 13.9f));
+                    p.LineTo(Pt(17.4f, 20.0f));
+                    p.LineTo(Pt(12f, 17.1f));
+                    p.LineTo(Pt(6.6f, 20.0f));
+                    p.LineTo(Pt(7.6f, 13.9f));
+                    p.LineTo(Pt(3.2f, 9.6f));
+                    p.LineTo(Pt(9.3f, 8.7f));
+                    p.ClosePath();
+                    if (_icon == ZeIconType.StarFilled) p.Fill();
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.Refresh:
+                    p.lineWidth = 1.9f * s;
+                    p.BeginPath();
+                    p.Arc(Pt(12f, 12f), 7.4f * s, Angle.Degrees(-35f), Angle.Degrees(255f));
+                    p.Stroke();
+                    p.BeginPath();
+                    p.MoveTo(Pt(16.2f, 4.4f));
+                    p.LineTo(Pt(19.2f, 7.8f));
+                    p.LineTo(Pt(14.8f, 8.5f));
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.SidebarCollapse:
+                case ZeIconType.SidebarExpand:
+                    p.lineWidth = 1.8f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(4.5f, 5f));
+                    p.LineTo(Pt(19.5f, 5f));
+                    p.LineTo(Pt(19.5f, 19f));
+                    p.LineTo(Pt(4.5f, 19f));
+                    p.ClosePath();
+                    p.Stroke();
+                    Line(9.5f, 5f, 9.5f, 19f, 1.6f);
+                    p.lineWidth = 1.85f * s;
+                    p.BeginPath();
+                    if (_icon == ZeIconType.SidebarCollapse)
+                    {
+                        p.MoveTo(Pt(15.6f, 9.2f));
+                        p.LineTo(Pt(12.6f, 12f));
+                        p.LineTo(Pt(15.6f, 14.8f));
+                    }
+                    else
+                    {
+                        p.MoveTo(Pt(12.8f, 9.2f));
+                        p.LineTo(Pt(15.8f, 12f));
+                        p.LineTo(Pt(12.8f, 14.8f));
+                    }
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.ExternalLink:
+                    p.lineWidth = 1.85f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(14f, 5f));
+                    p.LineTo(Pt(19f, 5f));
+                    p.LineTo(Pt(19f, 10f));
+                    p.Stroke();
+                    Line(11f, 13f, 19f, 5f, 1.85f);
+                    p.BeginPath();
+                    p.MoveTo(Pt(18f, 13.5f));
+                    p.LineTo(Pt(18f, 18.5f));
+                    p.LineTo(Pt(5.5f, 18.5f));
+                    p.LineTo(Pt(5.5f, 6f));
+                    p.LineTo(Pt(10.5f, 6f));
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.Clock:
+                    Circle(12f, 12f, 8.2f, false, 1.85f);
+                    p.lineWidth = 1.85f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(12f, 7.2f));
+                    p.LineTo(Pt(12f, 12.2f));
+                    p.LineTo(Pt(15.8f, 14.2f));
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.Folder:
+                    p.lineWidth = 1.8f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(3.8f, 6.5f));
+                    p.LineTo(Pt(9.8f, 6.5f));
+                    p.LineTo(Pt(11.8f, 8.8f));
+                    p.LineTo(Pt(20.2f, 8.8f));
+                    p.LineTo(Pt(20.2f, 18.2f));
+                    p.LineTo(Pt(3.8f, 18.2f));
+                    p.ClosePath();
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.Database:
+                    p.lineWidth = 1.75f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(5.5f, 7.2f));
+                    p.LineTo(Pt(12f, 4.6f));
+                    p.LineTo(Pt(18.5f, 7.2f));
+                    p.LineTo(Pt(12f, 9.8f));
+                    p.ClosePath();
+                    p.Stroke();
+                    Line(5.5f, 7.2f, 5.5f, 16.8f, 1.75f);
+                    Line(18.5f, 7.2f, 18.5f, 16.8f, 1.75f);
+                    p.BeginPath();
+                    p.MoveTo(Pt(5.5f, 12f));
+                    p.LineTo(Pt(12f, 14.5f));
+                    p.LineTo(Pt(18.5f, 12f));
+                    p.Stroke();
+                    p.BeginPath();
+                    p.MoveTo(Pt(5.5f, 16.8f));
+                    p.LineTo(Pt(12f, 19.3f));
+                    p.LineTo(Pt(18.5f, 16.8f));
+                    p.Stroke();
+                    break;
+
+                case ZeIconType.Activity:
+                    p.lineWidth = 1.9f * s;
+                    p.BeginPath();
+                    p.MoveTo(Pt(3.5f, 12.5f));
+                    p.LineTo(Pt(7.5f, 12.5f));
+                    p.LineTo(Pt(10.2f, 6.5f));
+                    p.LineTo(Pt(13.8f, 17.8f));
+                    p.LineTo(Pt(16.5f, 12.5f));
+                    p.LineTo(Pt(20.5f, 12.5f));
                     p.Stroke();
                     break;
             }

@@ -7,8 +7,13 @@ EDITOR_VERSION = "6000.7.0f1"
 TEST_FRAMEWORK_VERSION = "1.9.0"
 
 
+_UNITY_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:[abfp]\d+(?:c\d+)?)?$")
+
+
 def unity_version(value):
-    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", value)
+    if not isinstance(value, str):
+        raise ValueError("Invalid Unity version: " + repr(value))
+    match = _UNITY_VERSION_RE.fullmatch(value.strip())
     if not match:
         raise ValueError("Invalid Unity version: " + value)
     return tuple(int(part or 0) for part in match.groups())

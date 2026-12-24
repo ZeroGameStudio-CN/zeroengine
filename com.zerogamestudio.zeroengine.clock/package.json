@@ -1,10 +1,11 @@
 {
   "name": "com.zerogamestudio.zeroengine.clock",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "ZeroEngine Clock",
   "description": "Shared UTC readings with platform, HTTPS and offline fallbacks. Monotonic holdover, rollback detection and injectable persistence.",
   "unity": "6000.6",
   "dependencies": {
+    "com.unity.modules.androidjni": "1.0.0",
     "com.unity.modules.unitywebrequest": "1.0.0"
   },
   "keywords": [

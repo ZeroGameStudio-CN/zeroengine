@@ -13,6 +13,161 @@ from unity_baseline import MINIMUM_UNITY, unity_version
 
 CANONICAL_REPOSITORY = "https://github.com/ZeroGameStudio-CN/zeroengine.git"
 
+EXTERNAL_ASSEMBLY_PACKAGES = {
+    "Unity.Addressables": ("com.unity.addressables",),
+    "Unity.ResourceManager": ("com.unity.addressables", "com.unity.localization"),
+    "Unity.Burst": ("com.unity.burst",),
+    "Unity.Cinemachine": ("com.unity.cinemachine",),
+    "Unity.Collections": ("com.unity.collections",),
+    "Unity.InputSystem": ("com.unity.inputsystem",),
+    "Unity.InputSystem.TestFramework": ("com.unity.inputsystem",),
+    "Unity.Localization": ("com.unity.localization",),
+    "Unity.Localization.Editor": ("com.unity.localization",),
+    "Unity.Mathematics": (
+        "com.unity.mathematics",
+        "com.unity.cinemachine",
+        "com.unity.burst",
+        "com.unity.collections",
+        "com.unity.render-pipelines.universal",
+    ),
+    "Unity.Netcode.Runtime": ("com.unity.netcode.gameobjects",),
+    "Unity.Netcode.Editor": ("com.unity.netcode.gameobjects",),
+    "Unity.Newtonsoft.Json": ("com.unity.nuget.newtonsoft-json",),
+    "Unity.Pipeline.Attributes": ("com.unity.pipeline",),
+    "Unity.RenderPipelines.Core.Runtime": (
+        "com.unity.render-pipelines.universal",
+        "com.unity.render-pipelines.high-definition",
+        "com.unity.render-pipelines.core",
+    ),
+    "Unity.RenderPipelines.HighDefinition.Runtime": ("com.unity.render-pipelines.high-definition",),
+    "Unity.RenderPipelines.Universal.Runtime": ("com.unity.render-pipelines.universal",),
+    "Unity.RenderPipelines.Universal.Editor": ("com.unity.render-pipelines.universal",),
+    "Unity.Splines": ("com.unity.splines", "com.unity.cinemachine"),
+    "Unity.TextMeshPro": ("com.unity.ugui", "com.unity.textmeshpro"),
+    "Unity.Timeline": ("com.unity.timeline",),
+    "Unity.ugui": ("com.unity.ugui",),
+    "UnityEngine.UI": ("com.unity.ugui",),
+}
+
+_BUILTIN_DEFINE_PREFIXES = ("UNITY_", "ENABLE_", "NET_", "NETSTANDARD", "CSHARP_")
+_BUILTIN_DEFINE_EXACT = frozenset({"DEVELOPMENT_BUILD", "DEBUG", "TRACE", "EDITOR"})
+_DEFINE_LEX_RE = re.compile(r"\s*(?:(&&|\|\||!|\(|\)|[A-Za-z_][A-Za-z0-9_]*)|(\S))")
+
+
+def _is_builtin_symbol(sym):
+    return sym in _BUILTIN_DEFINE_EXACT or sym.startswith(_BUILTIN_DEFINE_PREFIXES)
+
+
+def _parse_define_constraint(expr):
+    """Parse Unity defineConstraint boolean expression (!, &&, ||, (), identifiers); return (ast, symbols) or None."""
+    tokens = []
+    for m in _DEFINE_LEX_RE.finditer(str(expr or "")):
+        if m.group(2) is not None:
+            return None
+        tokens.append(m.group(1))
+    if not tokens:
+        return None
+    pos = [0]
+    syms = set()
+
+    def parse_or():
+        node = parse_and()
+        if node is None:
+            return None
+        while pos[0] < len(tokens) and tokens[pos[0]] == "||":
+            pos[0] += 1
+            rhs = parse_and()
+            if rhs is None:
+                return None
+            node = ("or", node, rhs)
+        return node
+
+    def parse_and():
+        node = parse_not()
+        if node is None:
+            return None
+        while pos[0] < len(tokens) and tokens[pos[0]] == "&&":
+            pos[0] += 1
+            rhs = parse_not()
+            if rhs is None:
+                return None
+            node = ("and", node, rhs)
+        return node
+
+    def parse_not():
+        if pos[0] < len(tokens) and tokens[pos[0]] == "!":
+            pos[0] += 1
+            sub = parse_not()
+            return ("not", sub) if sub is not None else None
+        if pos[0] < len(tokens) and tokens[pos[0]] == "(":
+            pos[0] += 1
+            inner = parse_or()
+            if inner is None or pos[0] >= len(tokens) or tokens[pos[0]] != ")":
+                return None
+            pos[0] += 1
+            return inner
+        if pos[0] < len(tokens) and tokens[pos[0]] not in ("&&", "||", ")", "!"):
+            tok = tokens[pos[0]]
+            pos[0] += 1
+            syms.add(tok)
+            return ("sym", tok)
+        return None
+
+    ast = parse_or()
+    if ast is None or pos[0] != len(tokens):
+        return None
+    return ast, syms
+
+
+def _eval_define_ast(node, env):
+    op = node[0]
+    if op == "sym":
+        return bool(env.get(node[1], False))
+    if op == "not":
+        return not _eval_define_ast(node[1], env)
+    if op == "and":
+        return _eval_define_ast(node[1], env) and _eval_define_ast(node[2], env)
+    return _eval_define_ast(node[1], env) or _eval_define_ast(node[2], env)
+
+
+def _constraint_requires_custom_define(expr):
+    """Return True iff expr is False for EVERY builtin assignment when all custom defines are False."""
+    parsed = _parse_define_constraint(expr)
+    if parsed is None:
+        return False
+    ast, syms = parsed
+    customs = [s for s in syms if not _is_builtin_symbol(s)]
+    if not customs:
+        return False
+    builtins = sorted(s for s in syms if _is_builtin_symbol(s))
+    if len(builtins) > 10:
+        return False
+    for mask in range(1 << len(builtins)):
+        env = {b: bool((mask >> i) & 1) for i, b in enumerate(builtins)}
+        if _eval_define_ast(ast, env):
+            return False
+    return True
+
+
+def _has_optional_define_constraint(definition):
+    constraints = definition.get("defineConstraints") or []
+    return any(_constraint_requires_custom_define(expr) for expr in constraints)
+
+
+def all_dependency_closure(seed_names, packages):
+    found = set()
+    pending = list(seed_names)
+    while pending:
+        current = pending.pop()
+        if current not in packages:
+            continue
+        for dependency in packages[current]["manifest"].get("dependencies", {}):
+            if dependency not in found:
+                found.add(dependency)
+                if dependency in packages:
+                    pending.append(dependency)
+    return found
+
 
 def load_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -134,6 +289,7 @@ def inspect(root):
     edges = collections.defaultdict(set)
     for name, package in packages.items():
         closure = dependency_closure(name, packages)
+        full_closure = all_dependency_closure([name], packages)
         for dependency in package["manifest"].get("dependencies", {}):
             if dependency.startswith("com.zerogamestudio.") and dependency not in packages:
                 finding("dependency.missing-package", name, package["path"], dependency)
@@ -142,19 +298,43 @@ def inspect(root):
                 if entry["package"] != name:
                     continue
                 definition = entry["definition"]
+                has_optional_guard = _has_optional_define_constraint(definition)
+                vd_packages = {
+                    vd.get("name")
+                    for vd in (definition.get("versionDefines") or [])
+                    if isinstance(vd, dict) and isinstance(vd.get("name"), str) and vd.get("name")
+                }
+                eff_ext_closure = full_closure | vd_packages | all_dependency_closure(vd_packages, packages)
                 for reference in definition.get("references", []):
                     targets = assembly_guids.get(reference[5:].lower(), []) if reference.startswith("GUID:") else assemblies.get(reference, [])
                     if not targets:
                         if reference.startswith("ZeroEngine") or reference.startswith("GUID:"):
                             finding("assembly.unresolved-internal", name, entry["path"], reference)
+                        elif reference in EXTERNAL_ASSEMBLY_PACKAGES and "/Samples~/" not in entry["path"]:
+                            allowed = EXTERNAL_ASSEMBLY_PACKAGES[reference]
+                            if not any(pkg_id in eff_ext_closure for pkg_id in allowed):
+                                code = "dependency.external-optional-undeclared" if has_optional_guard else "dependency.external-undeclared"
+                                severity = "warning" if has_optional_guard else "error"
+                                finding(
+                                    code,
+                                    name,
+                                    entry["path"],
+                                    dict(assembly=reference, packages=list(allowed), constraints=definition.get("defineConstraints", [])),
+                                    severity,
+                                )
                         continue
                     if len(targets) != 1:
                         continue
                     target = targets[0]
                     edges[assembly_name].add(target["definition"]["name"])
                     if target["package"] != name and target["package"] not in closure:
-                        conditional = bool(definition.get("defineConstraints"))
-                        finding("dependency.optional-undeclared" if conditional else "dependency.undeclared", name, entry["path"], dict(assembly=reference, package=target["package"], constraints=definition.get("defineConstraints", [])), "warning" if conditional else "error")
+                        finding(
+                            "dependency.optional-undeclared" if has_optional_guard else "dependency.undeclared",
+                            name,
+                            entry["path"],
+                            dict(assembly=reference, package=target["package"], constraints=definition.get("defineConstraints", [])),
+                            "warning" if has_optional_guard else "error",
+                        )
                     target_platforms = target["definition"].get("includePlatforms", [])
                     editor_only = "Editor" in definition.get("includePlatforms", []) or "UNITY_EDITOR" in definition.get("defineConstraints", [])
                     if "Editor" in target_platforms and not editor_only:

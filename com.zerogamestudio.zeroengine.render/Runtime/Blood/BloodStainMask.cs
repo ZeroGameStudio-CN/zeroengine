@@ -12,8 +12,11 @@ namespace ZeroEngine.Render
         private readonly uint patternSeed;
         private uint splashSequence;
         private float strength,age,fold=1;
+        private float holdSeconds=3f,fadeSeconds=5f;
         private int pendingEvents;
-        public float Fade=>Mathf.Clamp01((8-age)/5);
+        public float HoldSeconds=>holdSeconds;
+        public float FadeSeconds=>fadeSeconds;
+        public float Fade=>Mathf.Clamp01((holdSeconds+fadeSeconds-age)/fadeSeconds);
         public float Intensity=>strength*Fade;
         public int Tier=>Intensity<=0?0:Intensity<.28f?1:Intensity<.65f?2:3;
         public int Revision { get; private set; }
@@ -23,6 +26,11 @@ namespace ZeroEngine.Render
         {
             if(seed==0)seed=1;
             patternSeed=seed;
+        }
+        public void ConfigureRetention(float hold,float fade)
+        {
+            if(float.IsFinite(hold) && hold>=0f)holdSeconds=hold;
+            if(float.IsFinite(fade) && fade>.01f)fadeSeconds=fade;
         }
         public static int ColourIndex(Color colour)
         {

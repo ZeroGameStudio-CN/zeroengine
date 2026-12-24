@@ -94,6 +94,20 @@ namespace ZeroEngine.CI
     {
         public static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
+        public static bool IsAcceptableRootStatus(
+            string rootStatus,
+            int passCount,
+            int failCount,
+            int skipCount,
+            int inconclusiveCount)
+        {
+            if (failCount > 0 || inconclusiveCount > 0 || passCount <= 0)
+                return false;
+            if (string.Equals(rootStatus, "Passed", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return string.Equals(rootStatus, "Skipped", StringComparison.OrdinalIgnoreCase) && skipCount > 0;
+        }
+
         public static CiLayerOutcome EvaluateLayerOutcome(
             int expectedTestCount,
             int passCount,
@@ -169,6 +183,14 @@ namespace ZeroEngine.CI
                 throw new ArgumentOutOfRangeException(nameof(shardIndex), $"Invalid shardIndex={shardIndex} for shardCount={shardCount}.");
             if (shardCount > 1 && !plan.AllowSharding)
                 throw new ArgumentException($"Sharding (shardCount={shardCount}) is not permitted for profile '{plan.ProfileName}'.");
+            if (shardCount > 1 && plan.Layers != null)
+            {
+                for (int i = 0; i < plan.Layers.Length; i++)
+                {
+                    if (!string.Equals(plan.Layers[i], CiLayerPartitioner.ExtendedLayer, StringComparison.Ordinal))
+                        throw new ArgumentException($"Sharding (shardCount={shardCount}) is unsupported for non-Extended layer '{plan.Layers[i]}' in profile '{plan.ProfileName}'.");
+                }
+            }
         }
 
         public static string GetGateArgument(string[] args, string suffix, string legacyPrefix = null, bool allowNegativeNumber = false)

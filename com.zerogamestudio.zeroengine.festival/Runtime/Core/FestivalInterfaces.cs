@@ -40,12 +40,16 @@ namespace ZeroEngine.Festival
 
         public DateTime GetCurrentLocalDate() => CurrentDate.Date;
 
-        public FestivalClockReading GetReading() => new FestivalClockReading(
-            CurrentDate.Date,
-            DateTime.SpecifyKind(CurrentDate.Date, DateTimeKind.Utc),
-            FestivalClockSource.FixedTest,
-            Trust,
-            "FixedTest");
+        public FestivalClockReading GetReading()
+        {
+            DateTime day = DateTime.SpecifyKind(CurrentDate.Date, DateTimeKind.Unspecified);
+            return new FestivalClockReading(
+                new DateTimeOffset(day, TimeSpan.Zero),
+                DateTime.SpecifyKind(day, DateTimeKind.Utc),
+                FestivalClockSource.FixedTest,
+                Trust,
+                "FixedTest");
+        }
 
         public void SetDateAndNotify(DateTime date)
         {
@@ -128,9 +132,19 @@ namespace ZeroEngine.Festival
     }
 
     /// <summary>
+    /// Optional claim store extension reporting whether a claim write was accepted by storage
+    /// (e.g. returning false when the active save slot is write-protected or persistence failed).
+    /// Returning true requires the claim to be immediately visible via <see cref="IFestivalClaimStore.HasClaim"/>.
+    /// </summary>
+    public interface IFestivalCheckedClaimStore : IFestivalClaimStore
+    {
+        bool TrySetClaim(string claimKey);
+    }
+
+    /// <summary>
     /// Default in-memory claim store for standalone use and tests.
     /// </summary>
-    public sealed class InMemoryFestivalClaimStore : IFestivalClaimStore
+    public sealed class InMemoryFestivalClaimStore : IFestivalCheckedClaimStore
     {
         private readonly HashSet<string> _claims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -139,8 +153,15 @@ namespace ZeroEngine.Festival
 
         public void SetClaim(string claimKey)
         {
-            if (!string.IsNullOrWhiteSpace(claimKey))
-                _claims.Add(claimKey);
+            TrySetClaim(claimKey);
+        }
+
+        public bool TrySetClaim(string claimKey)
+        {
+            if (string.IsNullOrWhiteSpace(claimKey))
+                return false;
+            _claims.Add(claimKey);
+            return true;
         }
 
         public void ClearClaim(string claimKey)

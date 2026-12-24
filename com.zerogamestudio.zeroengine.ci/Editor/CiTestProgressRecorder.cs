@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -16,9 +17,12 @@ namespace ZeroEngine.CI
     public sealed class CiTestProgressRecorder : IDisposable
     {
         private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+        private static readonly long FlushIntervalTicks = Math.Max(1L, Stopwatch.Frequency / 4);
         private readonly string layer;
         private readonly StreamWriter writer;
         private readonly List<CompletedTestRecord> completed = new List<CompletedTestRecord>();
+        private long lastFlushTimestamp;
+        private bool hasFlushedAny;
         private bool disposed;
 
         public CiTestProgressRecorder(string layerName, string outputDirectory)
@@ -39,9 +43,10 @@ namespace ZeroEngine.CI
                 FileMode.Create,
                 FileAccess.Write,
                 FileShare.ReadWrite | FileShare.Delete,
-                4096,
+                16384,
                 FileOptions.SequentialScan);
-            writer = new StreamWriter(stream, Utf8NoBom) { AutoFlush = true };
+            writer = new StreamWriter(stream, Utf8NoBom, 16384) { AutoFlush = false };
+            lastFlushTimestamp = Stopwatch.GetTimestamp();
         }
 
         public string ProgressPath { get; }
@@ -116,6 +121,7 @@ namespace ZeroEngine.CI
         {
             if (disposed)
                 return;
+            try { writer.Flush(); } catch { /* captured if needed below */ }
             TryWriteReports();
             Dispose();
         }
@@ -125,6 +131,7 @@ namespace ZeroEngine.CI
             if (disposed)
                 return;
             disposed = true;
+            try { writer.Flush(); } catch { }
             writer.Dispose();
         }
 
@@ -230,6 +237,20 @@ namespace ZeroEngine.CI
                 AppendJsonString(json, resultState);
                 json.Append('}');
                 writer.WriteLine(json.ToString());
+
+                // Batch kernel flushes to ~4 Hz (250 ms) while immediately flushing first event,
+                // any non-passing test, or slow tests (>= 0.25s) so external watchdogs stay fresh
+                // without paying tens of thousands of synchronous NTFS/AV WriteFile flushes.
+                long now = Stopwatch.GetTimestamp();
+                bool urgent = !hasFlushedAny
+                    || duration >= 0.25d
+                    || (!string.IsNullOrEmpty(resultState) && !string.Equals(resultState, "Passed", StringComparison.OrdinalIgnoreCase));
+                if (urgent || (now - lastFlushTimestamp) >= FlushIntervalTicks)
+                {
+                    writer.Flush();
+                    lastFlushTimestamp = now;
+                    hasFlushedAny = true;
+                }
             }
             catch (Exception ex)
             {

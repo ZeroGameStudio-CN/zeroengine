@@ -303,12 +303,75 @@ def _ensure_both_input_backends(host: Path) -> bool:
 
 def _detect_host_editor_version(host: Path) -> str | None:
     pv = host / "ProjectSettings" / "ProjectVersion.txt"
-    if not pv.is_file() or _is_link_or_reparse(pv):
+    if not pv.exists():
         return None
-    for line in pv.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("m_EditorVersion:"):
-            return line.split(":", 1)[1].strip()
-    return None
+    _assert_not_link(pv, "ProjectVersion.txt")
+    if not pv.is_file():
+        raise ValueError(f"Host ProjectVersion.txt is not a regular file: {pv}")
+    for line in pv.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("m_EditorVersion:"):
+            version = stripped.split(":", 1)[1].strip()
+            unity_version(version)
+            return version
+    raise ValueError(f"Unparseable m_EditorVersion in host ProjectVersion.txt: {pv}")
+
+
+def _compute_package_graph_hashes(root: Path, selected: list[str], manifest_bytes: bytes) -> tuple[dict[str, str], str]:
+    pkg_hashes: dict[str, str] = {}
+    graph = hashlib.sha256()
+    graph.update(b"manifest\x00" + _sha256_bytes(manifest_bytes).encode("ascii") + b"\n")
+    for name in sorted(selected):
+        pj = root / name / "package.json"
+        _assert_not_link(pj, f"package manifest {name}")
+        digest = _sha256_bytes(pj.read_bytes())
+        pkg_hashes[name] = digest
+        graph.update(f"pkg:{name}\x00{digest}\n".encode("utf-8"))
+    return pkg_hashes, graph.hexdigest()
+
+
+def _validate_host_lockfile(host: Path, linked_targets: dict[str, Path], manifest_deps: dict[str, str]) -> list[str]:
+    """Validate Packages/packages-lock.json when present: reject corrupt JSON, null entries, stale URIs or child deps."""
+    lock_path = host / "Packages" / "packages-lock.json"
+    if not lock_path.exists():
+        return []
+    if _is_link_or_reparse(lock_path) or not lock_path.is_file():
+        return ["lock-invalid-link"]
+    try:
+        doc = json.loads(lock_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ["lock-invalid-json"]
+    if not isinstance(doc, dict) or not isinstance(doc.get("dependencies"), dict):
+        return ["lock-missing-dependencies"]
+    lock_deps = doc["dependencies"]
+    issues: list[str] = []
+    for key, entry in sorted(lock_deps.items()):
+        if not isinstance(entry, dict):
+            issues.append(f"lock-null-or-malformed:{key}")
+    for name, pkg_dir in sorted(linked_targets.items()):
+        entry = lock_deps.get(name)
+        if not isinstance(entry, dict):
+            issues.append(f"lock-missing-linked:{name}")
+            continue
+        expected_uri = manifest_deps.get(name)
+        if isinstance(expected_uri, str) and expected_uri.startswith("file:"):
+            if entry.get("version") != expected_uri:
+                issues.append(f"lock-stale-uri:{name}")
+        pj = pkg_dir / "package.json"
+        if not pj.is_file():
+            continue
+        try:
+            src_manifest = json.loads(pj.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            issues.append(f"source-manifest-unreadable:{name}")
+            continue
+        src_deps = src_manifest.get("dependencies")
+        expected_deps = dict(src_deps) if isinstance(src_deps, dict) else {}
+        entry_deps_raw = entry.get("dependencies")
+        actual_deps = dict(entry_deps_raw) if isinstance(entry_deps_raw, dict) else {}
+        if expected_deps != actual_deps:
+            issues.append(f"lock-stale-pkg-deps:{name}")
+    return issues
 
 
 def default_host_path(root: Path) -> Path:
@@ -417,6 +480,10 @@ def sync_dev_host(
         else:
             selected, excluded = select_packages(manifests, lane, resolved_editor)
             effective_lane = lane
+        if not selected:
+            raise ValueError(
+                f"No compatible ZeroEngine packages selected for lane '{effective_lane}' and Unity {resolved_editor}"
+            )
 
         default_pipe, default_tf = _default_host_package_versions(resolved_editor)
         existing_pipe, existing_tf = _detect_host_manifest_versions(host)
@@ -460,10 +527,11 @@ def sync_dev_host(
         pv_path = host / "ProjectSettings" / "ProjectVersion.txt"
         pv_text = f"m_EditorVersion: {resolved_editor}\n"
         _assert_confined_path(host, pv_path, label="ProjectVersion.txt")
-        if not pv_path.is_file() or not pv_path.read_text(encoding="utf-8", errors="replace").startswith(pv_text):
+        if not pv_path.is_file() or not pv_path.read_text(encoding="utf-8-sig", errors="replace").startswith(pv_text):
             _atomic_write_bytes(host, pv_path, pv_text.encode("utf-8"))
         _ensure_both_input_backends(host)
 
+        pkg_manifest_hashes, pkg_graph_sha = _compute_package_graph_hashes(root, selected, manifest_bytes)
         selection_receipt = {
             "schemaVersion": SCHEMA_VERSION,
             "mode": "linked-dev-host",
@@ -473,6 +541,8 @@ def sync_dev_host(
             "selected": selected,
             "incompatible": excluded,
             "manifestSha256": _sha256_bytes(manifest_bytes),
+            "packageManifestSha256": pkg_manifest_hashes,
+            "packageGraphSha256": pkg_graph_sha,
         }
         _atomic_write_json(host, host / "package-selection.json", selection_receipt)
 
@@ -483,6 +553,7 @@ def sync_dev_host(
             "editorVersion": resolved_editor,
             "lane": effective_lane,
             "packageCount": len(selected),
+            "packageGraphSha256": pkg_graph_sha,
             "initializing": False,
         }
         _atomic_write_json(host, marker_path, host_marker)
@@ -497,6 +568,7 @@ def sync_dev_host(
             "incompatible": excluded,
             "libraryWarm": (host / "Library").is_dir(),
             "manifestChanged": manifest_changed,
+            "packageGraphSha256": pkg_graph_sha,
         }
 
 
@@ -538,6 +610,7 @@ def host_status(host: Path) -> dict:
     manifest_bytes = manifest_path.read_bytes()
     deps = json.loads(manifest_bytes.decode("utf-8-sig")).get("dependencies", {})
     linked_names: list[str] = []
+    linked_targets: dict[str, Path] = {}
     missing_links: list[str] = []
     wrong_source_links: list[str] = []
     for name, uri in deps.items():
@@ -549,25 +622,78 @@ def host_status(host: Path) -> dict:
                 missing_links.append(name)
             elif source_root is not None and not resolved.is_relative_to(source_root):
                 wrong_source_links.append(name)
+            else:
+                linked_targets[name] = resolved
 
     selection_drift = False
+    graph_drift = False
+    drifted_packages: list[str] = []
     if selection_path.is_file() and not _is_link_or_reparse(selection_path):
         selection = json.loads(selection_path.read_text(encoding="utf-8-sig"))
         expected_ids = sorted(selection.get("selected", []))
         expected_hash = selection.get("manifestSha256")
         if sorted(linked_names) != expected_ids or (expected_hash and _sha256_bytes(manifest_bytes) != expected_hash):
             selection_drift = True
+        expected_pkg_hashes = selection.get("packageManifestSha256")
+        expected_graph_sha = selection.get("packageGraphSha256")
+        if not missing_links and not wrong_source_links and source_root is not None:
+            cur_pkg_hashes, cur_graph_sha = _compute_package_graph_hashes(source_root, sorted(linked_names), manifest_bytes)
+            if isinstance(expected_pkg_hashes, dict):
+                for pkg_name in sorted(set(expected_pkg_hashes) | set(cur_pkg_hashes)):
+                    if expected_pkg_hashes.get(pkg_name) != cur_pkg_hashes.get(pkg_name):
+                        drifted_packages.append(pkg_name)
+                if drifted_packages:
+                    graph_drift = True
+            if expected_graph_sha and cur_graph_sha != expected_graph_sha:
+                graph_drift = True
+            elif expected_graph_sha is None:
+                graph_drift = True
     else:
         selection_drift = True
 
+    lock_issues = _validate_host_lockfile(host, linked_targets, deps) if (not missing_links and not wrong_source_links) else []
+
+    editor_error: str | None = None
+    detected_editor: str | None = None
+    try:
+        detected_editor = _detect_host_editor_version(host)
+    except ValueError as exc:
+        editor_error = str(exc)
+
+    lane = marker.get("lane")
+    eff_editor = detected_editor or marker.get("editorVersion")
+    if (
+        not editor_error
+        and not missing_links
+        and not wrong_source_links
+        and source_root is not None
+        and source_root.is_dir()
+        and isinstance(lane, str)
+        and lane in LANES
+        and isinstance(eff_editor, str)
+    ):
+        try:
+            src_manifests = _load_source_manifests(source_root)
+            expected_lane_pkgs, _ = select_packages(src_manifests, lane, eff_editor)
+            if sorted(linked_names) != sorted(expected_lane_pkgs):
+                selection_drift = True
+        except (OSError, ValueError):
+            selection_drift = True
+
     if not linked_names:
         status = "incomplete"
+    elif editor_error:
+        status = "invalid-editor-version"
     elif missing_links:
         status = "broken-links"
     elif wrong_source_links:
         status = "source-mismatch"
     elif selection_drift:
         status = "manifest-drift"
+    elif graph_drift:
+        status = "graph-drift"
+    elif lock_issues:
+        status = "lock-drift"
     else:
         status = "ready"
 
@@ -575,11 +701,13 @@ def host_status(host: Path) -> dict:
         "status": status,
         "host": host.as_posix(),
         "sourceRoot": source_root_str,
-        "editorVersion": _detect_host_editor_version(host) or marker.get("editorVersion"),
+        "editorVersion": detected_editor or marker.get("editorVersion"),
         "lane": marker.get("lane"),
         "linkedPackages": len(linked_names),
         "missingLinks": missing_links,
         "wrongSourceLinks": wrong_source_links,
+        "driftedPackages": drifted_packages,
+        "lockIssues": lock_issues,
         "libraryWarm": (host / "Library").is_dir(),
     }
 
@@ -646,14 +774,26 @@ def override_consumer(
             deps[pkg] = uri
             applied_entries[pkg] = uri
 
+        override_closure: set[str] = set(packages)
+        pending_deps = list(packages)
+        while pending_deps:
+            cur_pkg = pending_deps.pop()
+            for dep_name in (source_manifests.get(cur_pkg, {}).get("dependencies") or {}):
+                if dep_name not in override_closure:
+                    override_closure.add(dep_name)
+                    if dep_name in source_manifests:
+                        pending_deps.append(dep_name)
+
         applied_manifest_bytes = _encode_json(manifest)
         lock_existed = lock_path.is_file()
         lock_bytes = lock_path.read_bytes() if lock_existed else None
         receipt = {
             "schemaVersion": SCHEMA_VERSION,
+            "phase": "applying",
             "project": project.as_posix(),
             "sourceRoot": root.as_posix(),
             "packages": list(packages),
+            "overrideClosure": sorted(override_closure),
             "originalEntries": original_entries,
             "appliedEntries": applied_entries,
             "manifestSha256": _sha256_bytes(original_manifest_bytes),
@@ -667,6 +807,8 @@ def override_consumer(
         _atomic_write_bytes(project, manifest_path, applied_manifest_bytes)
         if _sha256_bytes(manifest_path.read_bytes()) != receipt["appliedManifestSha256"]:
             raise ValueError("Applied override manifest readback mismatch")
+        receipt["phase"] = "active"
+        _atomic_write_json(project, receipt_path, receipt)
 
         return {
             "status": "overridden",
@@ -738,8 +880,12 @@ def restore_consumer(project: Path, *, force: bool = False) -> dict:
                     f"Consumer manifest is missing during restore ({manifest_path}); inspect or pass --force"
                 )
             current_bytes = manifest_path.read_bytes()
+            current_sha = _sha256_bytes(current_bytes)
             expected_sha = receipt.get("appliedManifestSha256")
-            if expected_sha and _sha256_bytes(current_bytes) == expected_sha:
+            original_sha = receipt.get("manifestSha256")
+            if expected_sha and current_sha == expected_sha:
+                pass
+            elif original_sha and current_sha == original_sha:
                 pass
             else:
                 current_doc = json.loads(current_bytes.decode("utf-8-sig"))
@@ -754,16 +900,81 @@ def restore_consumer(project: Path, *, force: bool = False) -> dict:
                         "review or pass --force"
                     )
 
-        _atomic_write_bytes(project, manifest_path, original_manifest_bytes)
-        if _sha256_bytes(manifest_path.read_bytes()) != receipt["manifestSha256"]:
-            raise ValueError("Restored manifest readback mismatch")
+            allowed_lock_pkgs = set(receipt.get("overrideClosure") or receipt.get("packages") or [])
+            if lock_existed and original_lock_bytes is not None:
+                if not lock_path.is_file():
+                    raise ValueError(
+                        f"Consumer packages-lock.json is missing during restore ({lock_path}); inspect or pass --force"
+                    )
+                cur_lock_bytes = lock_path.read_bytes()
+                if _sha256_bytes(cur_lock_bytes) != receipt.get("lockSha256"):
+                    try:
+                        cur_lock_doc = json.loads(cur_lock_bytes.decode("utf-8-sig"))
+                        orig_lock_doc = json.loads(original_lock_bytes.decode("utf-8-sig"))
+                    except (OSError, ValueError) as exc:
+                        raise ValueError(
+                            "Consumer packages-lock.json is unreadable/corrupt during restore; review or pass --force"
+                        ) from exc
+                    if not isinstance(cur_lock_doc, dict) or not isinstance(orig_lock_doc, dict):
+                        raise ValueError("Consumer packages-lock.json drifted during local override; review or pass --force")
+                    if set(cur_lock_doc.keys()) != set(orig_lock_doc.keys()) or any(
+                        cur_lock_doc[k] != orig_lock_doc[k] for k in cur_lock_doc if k != "dependencies"
+                    ):
+                        raise ValueError("Consumer packages-lock.json top-level fields drifted; review or pass --force")
+                    cur_ldeps = cur_lock_doc.get("dependencies")
+                    orig_ldeps = orig_lock_doc.get("dependencies")
+                    if not isinstance(cur_ldeps, dict) or not isinstance(orig_ldeps, dict):
+                        raise ValueError("Consumer packages-lock.json dependencies drifted; review or pass --force")
+                    unrelated_drifted = [
+                        k for k, v in orig_ldeps.items()
+                        if k not in allowed_lock_pkgs and cur_ldeps.get(k) != v
+                    ] + [
+                        k for k in cur_ldeps
+                        if k not in orig_ldeps and k not in allowed_lock_pkgs
+                    ]
+                    if unrelated_drifted:
+                        raise ValueError(
+                            "Consumer packages-lock.json drifted on unrelated package(s): "
+                            + ", ".join(sorted(unrelated_drifted)[:6])
+                            + "; review or pass --force"
+                        )
+            elif lock_path.exists():
+                try:
+                    cur_lock_doc = json.loads(lock_path.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError) as exc:
+                    raise ValueError(
+                        "Consumer packages-lock.json created during override is unreadable; review or pass --force"
+                    ) from exc
+                if not isinstance(cur_lock_doc, dict) or not isinstance(cur_lock_doc.get("dependencies"), dict):
+                    raise ValueError("Consumer packages-lock.json has unexpected structure; review or pass --force")
+                orig_manifest_deps = set((json.loads(original_manifest_bytes.decode("utf-8-sig")).get("dependencies") or {}).keys())
+                expected_new_lock_keys = orig_manifest_deps | allowed_lock_pkgs
+                unexpected_keys = [
+                    k for k, v in cur_lock_doc["dependencies"].items()
+                    if not isinstance(v, dict) or (k not in expected_new_lock_keys and not k.startswith("com.unity."))
+                ]
+                if unexpected_keys:
+                    raise ValueError(
+                        "Consumer packages-lock.json contains unexpected entries: "
+                        + ", ".join(sorted(unexpected_keys)[:6])
+                        + "; review or pass --force"
+                    )
+
+        receipt["phase"] = "restoring"
+        _atomic_write_json(project, receipt_path, receipt)
+
+        if not manifest_path.is_file() or _sha256_bytes(manifest_path.read_bytes()) != receipt["manifestSha256"]:
+            _atomic_write_bytes(project, manifest_path, original_manifest_bytes)
+            if _sha256_bytes(manifest_path.read_bytes()) != receipt["manifestSha256"]:
+                raise ValueError("Restored manifest readback mismatch")
 
         restored_lock = False
         removed_lock = False
         if lock_existed and original_lock_bytes is not None:
-            _atomic_write_bytes(project, lock_path, original_lock_bytes)
-            if _sha256_bytes(lock_path.read_bytes()) != receipt["lockSha256"]:
-                raise ValueError("Restored lock readback mismatch")
+            if not lock_path.is_file() or _sha256_bytes(lock_path.read_bytes()) != receipt["lockSha256"]:
+                _atomic_write_bytes(project, lock_path, original_lock_bytes)
+                if _sha256_bytes(lock_path.read_bytes()) != receipt["lockSha256"]:
+                    raise ValueError("Restored lock readback mismatch")
             restored_lock = True
         elif lock_path.exists():
             _assert_not_link(lock_path, "consumer lock")

@@ -541,8 +541,10 @@ namespace ZeroEngine.Render
             Renderer hit3DRenderer = null;
 
             // 1. Direct 3D Physics raycast against rooms that author 3D wall colliders (exact depth & angled normal).
-            var rayStart = new Vector3(x, y, actorZ + 0.08f);
-            if (Physics.Raycast(rayStart, Vector3.forward, out var hit3D, maxDist, ~excludedWallLayerMask, QueryTriggerInteraction.Ignore))
+            const float rayStartOffset = 0.08f;
+            float rayMaxDist = maxDist - rayStartOffset;
+            var rayStart = new Vector3(x, y, actorZ + rayStartOffset);
+            if (rayMaxDist > 0.001f && Physics.Raycast(rayStart, Vector3.forward, out var hit3D, rayMaxDist, ~excludedWallLayerMask, QueryTriggerInteraction.Ignore))
             {
                 if (hit3D.normal.z <= -0.35f)
                 {
@@ -680,7 +682,12 @@ namespace ZeroEngine.Render
 
             float scaleMul = isHit ? 0.56f : 1.0f;
             float sideMaxDist = isHit ? 2.2f : 3.2f;
-            float backdropMaxDist = isHit ? 3.8f : 6.5f;
+            float configuredBackdropMax = context != null && float.IsFinite(context.WallProbeMaxDistance)
+                ? Mathf.Clamp(context.WallProbeMaxDistance, 2.0f, 30.0f)
+                : 6.5f;
+            float backdropMaxDist = isHit ? Mathf.Min(3.8f, configuredBackdropMax) : configuredBackdropMax;
+            bool useFallbackProbes = !isHit && context != null && context.WallProbeFallbackOffsets;
+            int maxDeathSplatters = !isHit && context != null ? Mathf.Clamp(context.DeathWallSplatterCount, 1, 3) : 1;
 
             Vector3 target = origin + new Vector3(
                 dir.x * Mathf.Lerp(isHit ? 0.30f : 0.45f, isHit ? 0.85f : 1.35f, h1),
@@ -707,45 +714,105 @@ namespace ZeroEngine.Render
             }
 
             // 2. Probe room backdrop wall (3D opaque wall/pillar, 2D Tilemap wall, or background Sprite wall).
-            if (TryFindBackdropHit(target.x, target.y, origin.z, backdropMaxDist, out float wallZ, out Vector3 wallNormal, out Quaternion wallRot, out Vector4 clipRect))
+            if (TryProbeBackdropWithFallbacks(target.x, target.y, origin.x, origin.y, origin.z, dir.x, backdropMaxDist, useFallbackProbes,
+                    out float probeX, out float probeY, out float wallZ, out Vector3 wallNormal, out Quaternion wallRot, out Vector4 clipRect))
             {
                 float h3 = ((seed * 1103515245u + 12345u) >> 16) / 65535f;
-                float posX = target.x + dir.x * Mathf.Lerp(0.08f, isHit ? 0.30f : 0.52f, h3);
-                float posY = target.y + Mathf.Lerp(-0.08f, isHit ? 0.25f : 0.44f, h2);
-                if (hasLastWallStamp && Vector2.Distance(new Vector2(posX, posY), lastWallStampXY) < (isHit ? 0.48f : 0.72f))
-                {
-                    posX += (h3 < 0.5f ? -1f : 1f) * Mathf.Lerp(0.38f, 0.72f, h1);
-                    posY += (h2 < 0.5f ? 0.26f : -0.16f);
-                }
-
-                float surfW = clipRect.z - clipRect.x;
-                float surfH = clipRect.w - clipRect.y;
-                float approxDepth = Mathf.Max(0f, wallZ - origin.z);
-                float depthScale = Mathf.Lerp(1.0f, 0.88f, Mathf.Clamp01(approxDepth / 6.5f));
-                Vector2 size = new Vector2(
-                    profile.WallSplatterScale * Mathf.Lerp(0.88f, 1.42f, h1) * depthScale * scaleMul,
-                    profile.WallSplatterScale * Mathf.Lerp(1.02f, 1.56f, h3) * depthScale * scaleMul);
-                if (surfW < size.x * 0.90f)
-                    size.x = Mathf.Clamp(size.x, 0.78f, Mathf.Max(0.78f, surfW * 1.15f));
-                float marginX = Mathf.Min(size.x * 0.34f, surfW * 0.42f);
-                float marginY = Mathf.Min(size.y * 0.30f, surfH * 0.42f);
-                posX = Mathf.Clamp(posX, clipRect.x + marginX, clipRect.z - marginX);
-                posY = Mathf.Clamp(posY, clipRect.y + marginY, clipRect.w - marginY);
-
-                lastWallStampXY = new Vector2(posX, posY);
-                hasLastWallStamp = true;
-
-                // Project shifted XY back onto the slanted wall plane (dot(P - P0, N) = 0) and offset strictly along wallNormal.
-                float planeZ = wallZ;
-                if (wallNormal.z < -0.25f && Mathf.Abs(wallNormal.z) < 0.99999f)
-                    planeZ = wallZ - ((posX - target.x) * wallNormal.x + (posY - target.y) * wallNormal.y) / wallNormal.z;
-                float wallDepth = Mathf.Max(0f, planeZ - origin.z);
-                Vector3 pos = new Vector3(posX, posY, planeZ) + wallNormal * 0.045f;
-                AllocateWallSplatter(pos, wallRot, size, dir.x, pixelSize, profile, seed ^ 0x51A7u, clipRect, wallDepth, isHit);
+                PlaceBackdropSplatter(probeX, probeY, origin.z, dir.x, wallZ, wallNormal, wallRot, clipRect,
+                    backdropMaxDist, scaleMul, h1, h2, h3, pixelSize, profile, seed ^ 0x51A7u, isHit);
                 placed = true;
+
+                if (maxDeathSplatters >= 2)
+                {
+                    for (int extra = 1; extra < maxDeathSplatters; extra++)
+                    {
+                        uint subSeed = unchecked(seed ^ (0x9E3779B9u * (uint)extra));
+                        float sh1 = ((subSeed * 747796405u + 2891336453u) >> 16) / 65535f;
+                        float sh2 = ((subSeed * 277803737u + 1442695041u) >> 16) / 65535f;
+                        float sh3 = ((subSeed * 1103515245u + 12345u) >> 16) / 65535f;
+                        float sx = probeX + dir.x * Mathf.Lerp(0.85f, 1.65f, sh1) * extra;
+                        float sy = probeY + Mathf.Lerp(-0.28f, 0.62f, sh2);
+                        if (TryProbeBackdropWithFallbacks(sx, sy, origin.x, origin.y, origin.z, dir.x, backdropMaxDist, useFallbackProbes,
+                                out float spX, out float spY, out float sWallZ, out Vector3 sNormal, out Quaternion sRot, out Vector4 sClip))
+                        {
+                            PlaceBackdropSplatter(spX, spY, origin.z, dir.x, sWallZ, sNormal, sRot, sClip,
+                                backdropMaxDist, scaleMul * Mathf.Lerp(0.58f, 0.76f, sh3), sh1, sh2, sh3, pixelSize, profile, subSeed, isHit);
+                        }
+                    }
+                }
             }
 
             if (placed) enabled = true;
+        }
+
+        private bool TryProbeBackdropWithFallbacks(
+            float targetX, float targetY, float originX, float originY, float originZ, float dirX, float maxDist, bool allowFallbacks,
+            out float hitX, out float hitY, out float wallZ, out Vector3 wallNormal, out Quaternion wallRot, out Vector4 clipRect)
+        {
+            hitX = targetX;
+            hitY = targetY;
+            if (TryFindBackdropHit(targetX, targetY, originZ, maxDist, out wallZ, out wallNormal, out wallRot, out clipRect))
+                return true;
+            if (!allowFallbacks) return false;
+
+            float sgn = Mathf.Abs(dirX) > 0.05f ? Mathf.Sign(dirX) : 1f;
+            for (int i = 0; i < 4; i++)
+            {
+                float cx, cy;
+                switch (i)
+                {
+                    case 0: cx = targetX + sgn * 0.65f; cy = targetY + 0.35f; break;
+                    case 1: cx = targetX - sgn * 0.55f; cy = targetY + 0.45f; break;
+                    case 2: cx = targetX + sgn * 1.15f; cy = targetY - 0.25f; break;
+                    default: cx = originX; cy = originY + 0.50f; break;
+                }
+                if (TryFindBackdropHit(cx, cy, originZ, maxDist, out wallZ, out wallNormal, out wallRot, out clipRect))
+                {
+                    hitX = cx;
+                    hitY = cy;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void PlaceBackdropSplatter(
+            float targetX, float targetY, float originZ, float dirX, float wallZ, Vector3 wallNormal, Quaternion wallRot, Vector4 clipRect,
+            float backdropMaxDist, float scaleMul, float h1, float h2, float h3, Vector2 pixelSize, in BloodArtProfile profile, uint seed, bool isHit)
+        {
+            float posX = targetX + dirX * Mathf.Lerp(0.08f, isHit ? 0.30f : 0.52f, h3);
+            float posY = targetY + Mathf.Lerp(-0.08f, isHit ? 0.25f : 0.44f, h2);
+            if (hasLastWallStamp && Vector2.Distance(new Vector2(posX, posY), lastWallStampXY) < (isHit ? 0.48f : 0.72f))
+            {
+                posX += (h3 < 0.5f ? -1f : 1f) * Mathf.Lerp(0.38f, 0.72f, h1);
+                posY += (h2 < 0.5f ? 0.26f : -0.16f);
+            }
+
+            float surfW = clipRect.z - clipRect.x;
+            float surfH = clipRect.w - clipRect.y;
+            float approxDepth = Mathf.Max(0f, wallZ - originZ);
+            float farScaleMin = backdropMaxDist > 7.5f ? 0.76f : 0.88f;
+            float depthScale = Mathf.Lerp(1.0f, farScaleMin, Mathf.Clamp01(approxDepth / Mathf.Max(6.5f, backdropMaxDist)));
+            Vector2 size = new Vector2(
+                profile.WallSplatterScale * Mathf.Lerp(0.88f, 1.42f, h1) * depthScale * scaleMul,
+                profile.WallSplatterScale * Mathf.Lerp(1.02f, 1.56f, h3) * depthScale * scaleMul);
+            if (surfW < size.x * 0.90f)
+                size.x = Mathf.Clamp(size.x, 0.78f, Mathf.Max(0.78f, surfW * 1.15f));
+            float marginX = Mathf.Min(size.x * 0.34f, surfW * 0.42f);
+            float marginY = Mathf.Min(size.y * 0.30f, surfH * 0.42f);
+            posX = Mathf.Clamp(posX, clipRect.x + marginX, clipRect.z - marginX);
+            posY = Mathf.Clamp(posY, clipRect.y + marginY, clipRect.w - marginY);
+
+            lastWallStampXY = new Vector2(posX, posY);
+            hasLastWallStamp = true;
+
+            // Project shifted XY back onto the slanted wall plane (dot(P - P0, N) = 0) and offset strictly along wallNormal.
+            float planeZ = wallZ;
+            if (wallNormal.z < -0.25f && Mathf.Abs(wallNormal.z) < 0.99999f)
+                planeZ = wallZ - ((posX - targetX) * wallNormal.x + (posY - targetY) * wallNormal.y) / wallNormal.z;
+            float wallDepth = Mathf.Max(0f, planeZ - originZ);
+            Vector3 pos = new Vector3(posX, posY, planeZ) + wallNormal * 0.045f;
+            AllocateWallSplatter(pos, wallRot, size, dirX, pixelSize, profile, seed, clipRect, wallDepth, isHit);
         }
 
         private void AllocateWallSplatter(Vector3 position, Quaternion rotation, Vector2 size, float dirX, Vector2 pixelSize, in BloodArtProfile profile, uint seed, Vector4 clipRect, float wallDepth, bool isHit)
@@ -818,6 +885,24 @@ namespace ZeroEngine.Render
             AllocateSurfacePuddle(puddlePos, floorNormal, size, pixelSize, profile, seed, holdDuration: isHit ? 6.0f : 11f);
 
             if (isHit) return;
+
+            float depthSpread = context != null && float.IsFinite(context.FloorDepthSpread) ? Mathf.Clamp(context.FloorDepthSpread, 0f, 2.5f) : 0f;
+            if (depthSpread > 0.01f)
+            {
+                // Satellite pools in front of and behind the actor read the floor as a real 3D plane.
+                for (int s = 0; s < 2; s++)
+                {
+                    uint ss = unchecked(seed ^ (0x2545F491u * (uint)(s + 1)));
+                    float a = ((ss * 747796405u + 2891336453u) >> 16) / 65535f;
+                    float b = ((ss * 277803737u + 1442695041u) >> 16) / 65535f;
+                    float zOff = (s == 0 ? -1f : 1f) * depthSpread * Mathf.Lerp(0.55f, 1.0f, a);
+                    float xOff = dirX * Mathf.Lerp(0.25f, 0.95f, b) * (s == 0 ? 1.0f : 0.6f);
+                    var cand = new Vector3(floorHitPoint.x + xOff, floorHitPoint.y, origin.z + zOff);
+                    if (TryFindFloor(cand + Vector3.up * 0.25f, 1.2f, out var satPoint, out var satNormal))
+                        AllocateSurfacePuddle(new Vector3(satPoint.x, satPoint.y, cand.z), satNormal, size * Mathf.Lerp(0.42f, 0.66f, b),
+                            pixelSize, profile, ss, holdDuration: 9f);
+                }
+            }
 
             for (int sideIdx = 0; sideIdx < 2; sideIdx++)
             {
@@ -1104,8 +1189,11 @@ namespace ZeroEngine.Render
             block.SetVector(DecalTimingId, new Vector4(oxidation, fade, dripProgress, slot.DirX));
             block.SetVector(QuadSizeId, new Vector4(slot.QuadSize.x, slot.QuadSize.y, 0f, 0f));
             block.SetVector(WallClipRectId, slot.ClipRect);
-            float depthT = slot.Kind == 1 ? Mathf.Clamp01(slot.WallDepth / 5.5f) : 0f;
-            block.SetVector(WallDepthParamsId, new Vector4(slot.WallDepth, depthT, ResolvePaletteOverride(), 0f));
+            float fadeEnd = context != null && float.IsFinite(context.WallDepthFadeEnd)
+                ? Mathf.Clamp(context.WallDepthFadeEnd, 2.5f, 30.0f)
+                : 5.6f;
+            float depthT = slot.Kind == 1 ? Mathf.Clamp01(slot.WallDepth / Mathf.Max(5.5f, fadeEnd)) : 0f;
+            block.SetVector(WallDepthParamsId, new Vector4(slot.WallDepth, depthT, ResolvePaletteOverride(), fadeEnd));
             slot.Renderer.SetPropertyBlock(block);
         }
 

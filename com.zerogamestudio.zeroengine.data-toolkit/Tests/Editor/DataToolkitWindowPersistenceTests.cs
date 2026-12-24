@@ -14,18 +14,35 @@ namespace ZGS.DataToolkit.Editor.Tests
     [TestFixture]
     public sealed class DataToolkitWindowPersistenceTests
     {
-        private const string TestRoot = "Assets/__ZGSDataToolkitWindowPersistenceTests";
-        private const string OriginalAssetPath = TestRoot + "/Selected.asset";
         private const string EditorPrefsPrefix = "ZGS_DataToolkitWindowPersistenceTests";
 
+        private string testRoot;
+        private string testFolderName;
+        private string originalAssetPath;
         private readonly List<DataToolkitWindow> testWindows = new();
+        private string tempStateDir;
+        private DataToolkitUserStateStore previousStateStore;
+        private (string ModuleId, string PanelId)[] previousWorkspaceRoutes;
+        private UnityEngine.Object previousSelection;
+
+        private string TestRoot => testRoot;
+        private string OriginalAssetPath => originalAssetPath;
 
         [SetUp]
         public void SetUp()
         {
+            previousSelection = Selection.activeObject;
+            previousStateStore = DataToolkitUserStateStore.TestOverride;
+            previousWorkspaceRoutes = DataToolkitNavigation.SnapshotWorkspaceRoutesForTests();
+            tempStateDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ZeDtPersistTest_" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(tempStateDir);
+            DataToolkitUserStateStore.TestOverride = new DataToolkitUserStateStore(System.IO.Path.Combine(tempStateDir, "state.json"));
+
             testWindows.Clear();
-            AssetDatabase.DeleteAsset(TestRoot);
-            AssetDatabase.CreateFolder("Assets", "__ZGSDataToolkitWindowPersistenceTests");
+            testFolderName = "__ZGSDataToolkitWindowPersistenceTests_" + Guid.NewGuid().ToString("N").Substring(0, 10);
+            testRoot = "Assets/" + testFolderName;
+            originalAssetPath = testRoot + "/Selected.asset";
+            AssetDatabase.CreateFolder("Assets", testFolderName);
             DeletePersistedSelection();
             ManageableDataTypeDiscovery.ClearCache();
             AssetDiscoveryService.ClearCaches();
@@ -38,13 +55,19 @@ namespace ZGS.DataToolkit.Editor.Tests
             {
                 if (window != null)
                 {
-                    window.Close();
+                    UnityEngine.Object.DestroyImmediate(window);
                 }
             }
 
             testWindows.Clear();
-            AssetDatabase.DeleteAsset(TestRoot);
-            AssetDatabase.SaveAssets();
+            DataToolkitUserStateStore.TestOverride = previousStateStore;
+            DataToolkitNavigation.RestoreWorkspaceRoutesForTests(previousWorkspaceRoutes);
+            Selection.activeObject = previousSelection;
+
+            if (!string.IsNullOrEmpty(testRoot) && AssetDatabase.IsValidFolder(testRoot))
+                AssetDatabase.DeleteAsset(testRoot);
+            if (!string.IsNullOrEmpty(tempStateDir) && System.IO.Directory.Exists(tempStateDir))
+                System.IO.Directory.Delete(tempStateDir, true);
             DeletePersistedSelection();
             ManageableDataTypeDiscovery.ClearCache();
             AssetDiscoveryService.ClearCaches();
@@ -85,7 +108,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             CreateTestAsset(OriginalAssetPath);
             var profile = CreateProfile();
 
-            var firstWindow = Track(DataToolkitWindow.Open(profile));
+            var firstWindow = Track(DataToolkitWindow.OpenIsolatedForTests(profile));
             InvokeWindowMethod(firstWindow, "SelectType", typeof(SelectedToolkitTestData));
             InvokeWindowMethod(firstWindow, "SelectAssetByPath", OriginalAssetPath);
             SetWindowField(firstWindow, "typeColumnScroll", new Vector2(1f, 2f));
@@ -94,11 +117,10 @@ namespace ZGS.DataToolkit.Editor.Tests
             Assert.AreEqual(OriginalAssetPath, EditorPrefs.GetString(EditorPrefsPrefix + "_SelectedAssetPath", string.Empty));
             var selectedAssetGuid = EditorPrefs.GetString(EditorPrefsPrefix + "_SelectedAssetGuid", string.Empty);
             Assert.IsNotEmpty(selectedAssetGuid);
-            firstWindow.Close();
-            testWindows.Remove(firstWindow);
+            DestroyTrackedWindow(firstWindow);
             AssetDiscoveryService.ClearCaches();
 
-            var reopenedWindow = Track(DataToolkitWindow.Open(profile));
+            var reopenedWindow = Track(DataToolkitWindow.OpenIsolatedForTests(profile));
 
             Assert.AreEqual(typeof(SelectedToolkitTestData), GetWindowField(reopenedWindow, "selectedType"));
             Assert.AreEqual(OriginalAssetPath, GetWindowField(reopenedWindow, "selectedAssetPath"));
@@ -119,7 +141,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             Assert.AreEqual(378f, (float)contentWidthMethod.Invoke(null, new object[] { 320f }));
             Assert.AreEqual(700f, (float)contentWidthMethod.Invoke(null, new object[] { 700f }));
 
-            var window = Track(DataToolkitWindow.Open(CreateProfile()));
+            var window = Track(DataToolkitWindow.OpenIsolatedForTests(CreateProfile()));
             var layoutMethod = typeof(DataToolkitWindow).GetMethod(
                 "CalculateBodyLayoutRects",
                 BindingFlags.Instance | BindingFlags.NonPublic);
@@ -194,7 +216,15 @@ namespace ZGS.DataToolkit.Editor.Tests
         public void LayoutRestoredWindow_RebindsSerializedProjectIdWhenProfileRegistersLater()
         {
             var projectId = "LateRegisteredDataToolkitProject_" + Guid.NewGuid().ToString("N");
-            var window = Track(ScriptableObject.CreateInstance<DataToolkitWindow>());
+            var isolatedDefaultPrefix = "ZGS_IsolatedDefault_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var previousDefaultFactory = DataToolkitProjectRegistry.SnapshotDefaultProfileFactoryForTests();
+            DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(() =>
+                new DataToolkitProjectProfile(CreateSettings(
+                    "IsolatedDefaultProject",
+                    "Isolated Default Data Manager",
+                    isolatedDefaultPrefix)));
+
+            var window = Track(DataToolkitWindow.CreateUninitializedForTests());
             try
             {
                 SetWindowField(window, "serializedProjectId", projectId);
@@ -218,7 +248,41 @@ namespace ZGS.DataToolkit.Editor.Tests
             }
             finally
             {
+                DataToolkitProjectRegistry.UnregisterForTests(projectId);
+                DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(previousDefaultFactory);
                 DestroyTrackedWindow(window);
+                DeletePersistedSelectionForPrefix(isolatedDefaultPrefix);
+                DeletePersistedSelectionForPrefix("ZGS_LateRegisteredDataToolkitProject");
+            }
+        }
+
+        [Test]
+        public void OpenIsolatedForTests_DoesNotMutateDefaultProfileEditorPrefs()
+        {
+            var sentinelPrefix = "ZGS_DefaultSentinel_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var previousDefaultFactory = DataToolkitProjectRegistry.SnapshotDefaultProfileFactoryForTests();
+            try
+            {
+                DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(() =>
+                    new DataToolkitProjectProfile(CreateSettings(
+                        "DefaultSentinelProject",
+                        "Default Sentinel",
+                        sentinelPrefix)));
+
+                EditorPrefs.SetString(sentinelPrefix + "_SelectedType", "NonExistent.SentinelType, Assembly-CSharp");
+                EditorPrefs.SetString(sentinelPrefix + "_SelectedAssetPath", "Assets/Sentinel/KeepMe.asset");
+                EditorPrefs.SetString(sentinelPrefix + "_AssetSearch", "keep-search");
+
+                var testWindow = Track(DataToolkitWindow.OpenIsolatedForTests(new DataToolkitProjectProfile(CreateSettings())));
+                Assert.IsNotNull(testWindow);
+                Assert.AreEqual("NonExistent.SentinelType, Assembly-CSharp", EditorPrefs.GetString(sentinelPrefix + "_SelectedType"));
+                Assert.AreEqual("Assets/Sentinel/KeepMe.asset", EditorPrefs.GetString(sentinelPrefix + "_SelectedAssetPath"));
+                Assert.AreEqual("keep-search", EditorPrefs.GetString(sentinelPrefix + "_AssetSearch"));
+            }
+            finally
+            {
+                DataToolkitProjectRegistry.RestoreDefaultProfileFactoryForTests(previousDefaultFactory);
+                DeletePersistedSelectionForPrefix(sentinelPrefix);
             }
         }
 
@@ -232,7 +296,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             var profile = new DataToolkitProjectProfile(
                 CreateSettings(),
                 toolbarProviders: new[] { provider });
-            var window = Track(DataToolkitWindow.Open(profile));
+            var window = Track(DataToolkitWindow.OpenIsolatedForTests(profile));
 
             var messages = new List<string>();
             void HandleLog(string condition, string stackTrace, LogType type)
@@ -307,7 +371,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             Assert.AreEqual("ClassData", method.Invoke(null, new object[] { "ClassData", string.Empty }));
         }
 
-        private static DataToolkitProjectProfile CreateProfile()
+        private DataToolkitProjectProfile CreateProfile()
         {
             return new DataToolkitProjectProfile(CreateSettings());
         }
@@ -327,7 +391,7 @@ namespace ZGS.DataToolkit.Editor.Tests
             }
         }
 
-        private static DataToolkitProjectSettings CreateSettings()
+        private DataToolkitProjectSettings CreateSettings()
         {
             return CreateSettings(
                 "DataToolkitWindowPersistenceTests",
@@ -335,7 +399,7 @@ namespace ZGS.DataToolkit.Editor.Tests
                 EditorPrefsPrefix);
         }
 
-        private static DataToolkitProjectSettings CreateSettings(string projectId, string windowTitle, string editorPrefsPrefix)
+        private DataToolkitProjectSettings CreateSettings(string projectId, string windowTitle, string editorPrefsPrefix)
         {
             return new DataToolkitProjectSettings(
                 projectId: projectId,
@@ -350,22 +414,28 @@ namespace ZGS.DataToolkit.Editor.Tests
         {
             var asset = ScriptableObject.CreateInstance<SelectedToolkitTestData>();
             AssetDatabase.CreateAsset(asset, path);
-            AssetDatabase.SaveAssets();
+            AssetDatabase.SaveAssetIfDirty(asset);
         }
 
         private static void DeletePersistedSelection()
         {
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_SelectedType");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_SelectedAssetGuid");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_SelectedAssetPath");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_TypeSearch");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_AssetSearch");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_TypeScrollX");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_TypeScrollY");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_AssetScrollX");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_AssetScrollY");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_InspectorScrollX");
-            EditorPrefs.DeleteKey(EditorPrefsPrefix + "_InspectorScrollY");
+            DeletePersistedSelectionForPrefix(EditorPrefsPrefix);
+        }
+
+        private static void DeletePersistedSelectionForPrefix(string prefix)
+        {
+            EditorPrefs.DeleteKey(prefix + "_SelectedType");
+            EditorPrefs.DeleteKey(prefix + "_SelectedAssetGuid");
+            EditorPrefs.DeleteKey(prefix + "_SelectedAssetPath");
+            EditorPrefs.DeleteKey(prefix + "_TypeSearch");
+            EditorPrefs.DeleteKey(prefix + "_AssetSearch");
+            EditorPrefs.DeleteKey(prefix + "_TypeScrollX");
+            EditorPrefs.DeleteKey(prefix + "_TypeScrollY");
+            EditorPrefs.DeleteKey(prefix + "_AssetScrollX");
+            EditorPrefs.DeleteKey(prefix + "_AssetScrollY");
+            EditorPrefs.DeleteKey(prefix + "_InspectorScrollX");
+            EditorPrefs.DeleteKey(prefix + "_InspectorScrollY");
+            EditorPrefs.DeleteKey(prefix + "_BodyScrollX");
         }
 
         private static object InvokeWindowMethod(DataToolkitWindow window, string methodName, params object[] arguments)
