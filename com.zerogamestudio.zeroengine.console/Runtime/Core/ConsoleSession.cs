@@ -210,12 +210,19 @@ namespace ZeroEngine.Console
                 else
                 {
                     var invocation = new ConsoleInvocation(invocationId, caller, entry.Binding.Command, this);
-                    result = await dispatcher.DispatchAsync(() =>
+                    result = await dispatcher.DispatchAsync(async () =>
                     {
                         execution.Token.ThrowIfCancellationRequested();
                         ConsoleResult checkedPolicy = policy.Check(entry.Binding.Command, caller);
-                        if (!checkedPolicy.IsSuccess) return Task.FromResult(checkedPolicy);
-                        return entry.Binding.Handler(invocation, arguments, execution.Token);
+                        if (!checkedPolicy.IsSuccess) return checkedPolicy;
+                        if (policy is IConsoleExecutionPolicy executionPolicy)
+                        {
+                            ConsoleResult preparedExec = await executionPolicy
+                                .PrepareExecutionAsync(entry.Binding.Command, caller, execution.Token);
+                            if (!preparedExec.IsSuccess) return preparedExec;
+                        }
+                        execution.Token.ThrowIfCancellationRequested();
+                        return await entry.Binding.Handler(invocation, arguments, execution.Token).ConfigureAwait(false);
                     }, execution.Token).ConfigureAwait(false);
                     if (result == null) result = ConsoleResult.Failure("missing-result", "Handler did not return a structured result.");
                     if (execution.IsCancellationRequested)

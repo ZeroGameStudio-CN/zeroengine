@@ -77,6 +77,17 @@ namespace ZeroEngine.Console
         ConsoleResult Check(ConsoleCommand command, ConsoleCaller caller);
     }
 
+    /// <summary>
+    /// Optional execution-time policy extension invoked on the command dispatcher
+    /// right before a handler runs (never during discovery, completion, or hints).
+    /// Implementations can re-check live authorization, enforce save isolation,
+    /// and latch taint before any gameplay side effect occurs.
+    /// </summary>
+    public interface IConsoleExecutionPolicy : IConsolePolicy
+    {
+        Task<ConsoleResult> PrepareExecutionAsync(ConsoleCommand command, ConsoleCaller caller, CancellationToken cancellation);
+    }
+
     public sealed class DefaultConsolePolicy : IConsolePolicy
     {
         public ConsoleResult Check(ConsoleCommand command, ConsoleCaller caller)

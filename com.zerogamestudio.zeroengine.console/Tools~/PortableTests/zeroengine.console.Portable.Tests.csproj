@@ -18,6 +18,7 @@
     <Compile Include="../../Tests/Editor/ConsoleMethodTests.cs" />
     <Compile Include="../../Tests/Editor/ConsoleOverloadTests.cs" />
     <Compile Include="../../Tests/Editor/ConsolePresentationTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleAccessSecurityTests.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />

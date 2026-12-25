@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
+using ZeroEngine.Console.Security;
 
 namespace ZeroEngine.Console.Unity
 {
@@ -11,18 +13,21 @@ namespace ZeroEngine.Console.Unity
     public sealed class ConsoleHost : MonoBehaviour
     {
         [SerializeField] private ConsoleStartupMode startupMode;
-        [SerializeField] private bool allowInRelease;
+        [SerializeField, HideInInspector] private bool allowInRelease;
         [SerializeField] private bool captureUnityLogs;
         [SerializeField] private string[] capabilities = Array.Empty<string>();
         private UnityConsoleDispatcher dispatcher;
         private IDisposable common;
         private bool capturingUnityLogs;
         private bool sessionReleaseAccess;
+        private IConsoleAccessGate boundAccessGate;
+        private IConsoleAccessGate subscribedAccessGate;
         private int enabledThread;
         public ConsoleRegistry Registry { get; private set; }
         public ConsoleSession Session { get; private set; }
         public ConsoleStartupMode StartupMode { get => startupMode; set => startupMode = value; }
         public Func<ConsoleCaller> CallerFactory { get; set; }
+        public IConsoleAccessGate AccessGate => boundAccessGate ?? ConsoleAccess.Current;
         public event Action<ConsoleHost> Started;
         public event Action<ConsoleHost> Stopping;
         public bool CaptureUnityLogs
@@ -36,12 +41,25 @@ namespace ZeroEngine.Console.Unity
             }
         }
 
+        public bool IsReleaseAccessAuthorized
+        {
+            get
+            {
+                if (IsEditorOrDevelopmentEnvironment()) return true;
+                var gate = AccessGate;
+                return gate != null && gate.Current.CanOpenConsole;
+            }
+        }
+
         // Keep zero as the serialized legacy mode. New Inspector components start on demand.
         private void Reset() => startupMode = ConsoleStartupMode.OnDemand;
 
         private void OnEnable()
         {
             enabledThread = Thread.CurrentThread.ManagedThreadId;
+            ConsoleAccess.CurrentChanged -= HandleGlobalAccessSessionChanged;
+            ConsoleAccess.CurrentChanged += HandleGlobalAccessSessionChanged;
+            SyncAccessGateSubscription(recreateIfChanged: false);
             InitializeIfEager();
         }
 
@@ -55,35 +73,130 @@ namespace ZeroEngine.Console.Unity
             if (Session == null && Thread.CurrentThread.ManagedThreadId == enabledThread) Initialize();
         }
 
+        public void BindAccess(IConsoleAccessGate gate)
+        {
+            if (ReferenceEquals(boundAccessGate, gate))
+                return;
+
+            boundAccessGate = gate;
+            SyncAccessGateSubscription(recreateIfChanged: true);
+        }
+
+        private void HandleGlobalAccessSessionChanged(ConsoleAccessSession _)
+        {
+            if (boundAccessGate != null) return;
+            SyncAccessGateSubscription(recreateIfChanged: true);
+        }
+
+        private void SyncAccessGateSubscription(bool recreateIfChanged)
+        {
+            var target = AccessGate;
+            bool changed = !ReferenceEquals(subscribedAccessGate, target);
+            if (changed)
+            {
+                if (subscribedAccessGate != null)
+                    subscribedAccessGate.Changed -= HandleAccessChanged;
+                subscribedAccessGate = target;
+                if (subscribedAccessGate != null && isActiveAndEnabled)
+                    subscribedAccessGate.Changed += HandleAccessChanged;
+            }
+            else if (subscribedAccessGate != null && isActiveAndEnabled)
+            {
+                subscribedAccessGate.Changed -= HandleAccessChanged;
+                subscribedAccessGate.Changed += HandleAccessChanged;
+            }
+
+            if (changed && recreateIfChanged && Session != null)
+            {
+                Session.CancelCurrent();
+                Shutdown();
+                if (isActiveAndEnabled)
+                    InitializeIfEager();
+            }
+        }
+
         public void Initialize()
         {
             if (Session != null || !isActiveAndEnabled) return;
-            if (!Application.isEditor && !Debug.isDebugBuild && !allowInRelease && !sessionReleaseAccess) return;
+            SyncAccessGateSubscription(recreateIfChanged: false);
+            if (!IsReleaseAccessAuthorized) return;
+
+            var gate = AccessGate;
+            IConsolePolicy sessionPolicy = gate != null ? new ConsoleAccessExecutionPolicy(gate) : null;
+
             dispatcher = new UnityConsoleDispatcher();
             Registry = new ConsoleRegistry();
-            Session = new ConsoleSession(Registry, new ConsoleValues(UnityConsoleValues.TryConvert), dispatcher: dispatcher);
+            Session = new ConsoleSession(
+                Registry,
+                new ConsoleValues(UnityConsoleValues.TryConvert),
+                policy: sessionPolicy,
+                dispatcher: dispatcher);
             Session.ResultFormatter = new UnityConsoleValueFormatter();
             common = ConsoleCommonCommands.Register(Session);
             UpdateLogCapture();
             Started?.Invoke(this);
         }
 
+        /// <summary>
+        /// Compatibility entry point. In Release builds, cannot independently grant access;
+        /// Release authorization is governed strictly by the bound IConsoleAccessGate.
+        /// Setting false revokes/shuts down the session in Release.
+        /// </summary>
         public void SetReleaseAccessForSession(bool allowed)
         {
-            sessionReleaseAccess = allowed;
-            if (allowed) InitializeIfEager();
-            else if (!Application.isEditor && !Debug.isDebugBuild && !allowInRelease) Shutdown();
+            if (!allowed)
+            {
+                sessionReleaseAccess = false;
+                if (!IsEditorOrDevelopmentEnvironment()) Shutdown();
+                return;
+            }
+
+            if (IsEditorOrDevelopmentEnvironment())
+            {
+                sessionReleaseAccess = true;
+                InitializeIfEager();
+                return;
+            }
+
+            // Fail-closed in Release: only initialize if a trusted IConsoleAccessGate authorizes it.
+            sessionReleaseAccess = IsReleaseAccessAuthorized;
+            if (sessionReleaseAccess) InitializeIfEager();
+            else Shutdown();
         }
 
         public ConsoleCaller CreateCaller()
         {
+            var environment = ResolveRuntimeEnvironment();
+            var gate = AccessGate;
+            if (gate != null)
+            {
+                ConsoleCaller gateCaller = gate.CreateCaller(environment);
+                if (CallerFactory == null) return gateCaller;
+                ConsoleCaller custom = CallerFactory();
+                if (custom == null) return gateCaller;
+
+                // CallerFactory can only narrow capabilities in Release, never widen beyond the trusted gate.
+                if (environment == ConsoleEnvironment.Player)
+                {
+                    var narrowed = new List<string>();
+                    string[] gateCaps = gate.CapabilityMapping.BuildCallerCapabilities(gate.Current);
+                    for (int i = 0; i < gateCaps.Length; i++)
+                        if (custom.HasCapability(gateCaps[i]))
+                            narrowed.Add(gateCaps[i]);
+                    return new ConsoleCaller(ConsoleEnvironment.Player, gateCaller.Identity, narrowed);
+                }
+                return custom;
+            }
+
             if (CallerFactory != null) return CallerFactory();
-            var environment = Application.isEditor ? ConsoleEnvironment.Editor : Debug.isDebugBuild ? ConsoleEnvironment.DevelopmentPlayer : ConsoleEnvironment.Player;
+            if (environment == ConsoleEnvironment.Player)
+                return new ConsoleCaller(ConsoleEnvironment.Player, "release:locked", Array.Empty<string>());
             return new ConsoleCaller(environment, capabilities: capabilities);
         }
 
         public Task<ConsoleResult> ExecuteAsync(string line, CancellationToken cancellation = default, TimeSpan? timeout = null)
         {
+            if (!IsReleaseAccessAuthorized) return Task.FromResult(ConsoleResult.Failure("access-denied", "Console access is locked in Release."));
             if (!cancellation.IsCancellationRequested) InitializeOnOwnerThread();
             var session = Session;
             var target = dispatcher;
@@ -93,11 +206,37 @@ namespace ZeroEngine.Console.Unity
 
         public Task<ConsoleResult> ExecuteAsync(string idOrName, object[] arguments, CancellationToken cancellation = default, TimeSpan? timeout = null)
         {
+            if (!IsReleaseAccessAuthorized) return Task.FromResult(ConsoleResult.Failure("access-denied", "Console access is locked in Release."));
             if (!cancellation.IsCancellationRequested) InitializeOnOwnerThread();
             var session = Session;
             var target = dispatcher;
             return session == null || target == null ? Unavailable(cancellation)
                 : DispatchExecutionAsync(target, () => session.ExecuteAsync(idOrName, arguments, CreateCaller(), cancellation, timeout), cancellation);
+        }
+
+        private void HandleAccessChanged(ConsoleAccessSnapshot snapshot)
+        {
+            if (IsEditorOrDevelopmentEnvironment()) return;
+            if (snapshot == null || !snapshot.CanOpenConsole)
+            {
+                Session?.CancelCurrent();
+                Shutdown();
+            }
+        }
+
+        private static bool IsEditorOrDevelopmentEnvironment()
+        {
+            if (ConsoleAccessSession.SimulateReleaseBuildForTests)
+                return false;
+            return Application.isEditor || Debug.isDebugBuild;
+        }
+
+        private static ConsoleEnvironment ResolveRuntimeEnvironment()
+        {
+            if (ConsoleAccessSession.SimulateReleaseBuildForTests)
+                return ConsoleEnvironment.Player;
+            return Application.isEditor ? ConsoleEnvironment.Editor :
+                Debug.isDebugBuild ? ConsoleEnvironment.DevelopmentPlayer : ConsoleEnvironment.Player;
         }
 
         private Task<ConsoleResult> Unavailable(CancellationToken cancellation) =>
@@ -129,10 +268,20 @@ namespace ZeroEngine.Console.Unity
             session?.Write(new ConsoleOutput("unity", level, message));
         }
 
-        private void OnDisable() => Shutdown();
+        private void OnDisable()
+        {
+            ConsoleAccess.CurrentChanged -= HandleGlobalAccessSessionChanged;
+            if (subscribedAccessGate != null)
+            {
+                subscribedAccessGate.Changed -= HandleAccessChanged;
+                subscribedAccessGate = null;
+            }
+            Shutdown();
+        }
 
         private void Shutdown()
         {
+            sessionReleaseAccess = false;
             if (capturingUnityLogs)
             {
                 Application.logMessageReceivedThreaded -= ReceiveUnityLog;

@@ -22,5 +22,9 @@
     <Compile Include="../../Runtime/Core/ConsoleSession.cs" />
     <Compile Include="../../Runtime/Core/ConsoleValueFormatter.cs" />
     <Compile Include="../../Runtime/Core/ConsoleValues.cs" />
+    <Compile Include="../../Runtime/Core/Security/Ed25519Verifier.cs" />
+    <Compile Include="../../Runtime/Core/Security/SignedQaTicket.cs" />
+    <Compile Include="../../Runtime/Core/Security/ConsoleAccessPolicy.cs" />
+    <Compile Include="../../Runtime/Core/Security/ConsoleAccessGate.cs" />
   </ItemGroup>
 </Project>

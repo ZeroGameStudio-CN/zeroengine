@@ -325,19 +325,34 @@ select it automatically, choose landscape or portrait scaling from the actual
 screen dimensions, and account for the reported soft-keyboard height. The package
 uses the project's screen orientation settings.
 
-## Shared access
+## Shared access & Release QA Security (1.1.0+)
 
-Add `ConsoleAccessController` on the same owner to reuse Editor access and hidden
-release activation. Editor/development builds open directly; release builds stay
-hidden until the configured text sequence, seven upper-left corner taps, or a
-project's existing hidden path calls `TryUnlock` / `Unlock`. Configure the text
-sequence and tap count once; zero taps disables the gesture. There is no shared
-default password or always-visible release button.
+Add `ConsoleAccessController` on the same owner to reuse Editor access and Release
+QA activation. Editor and Development builds open directly; Release builds fail
+closed and NEVER accept plaintext sequences or unauthenticated `Unlock()` calls.
 
-`Lock` revokes access for this session. The startup mode determines whether
-unlocking also initializes the host. `Toggle` opens the view. Command environments and capabilities still
-apply. Existing project unlock paths can call this component instead of
-reimplementing its gate. Supply the existing input-isolation lease where needed.
+Install an application-lifetime `ConsoleAccessSession` via `ConsoleAccess.Install(...)`
+with an explicit `QaTicketKeyring` (default `QaTicketKeyring.Empty`, or opt-in
+`StudioQaKeyrings.ZeroGameStudioV1`) and optional private-channel allowlist:
+- **Tier 1 (Editor / Development)**: full console access.
+- **Tier 2 (Trusted Private Channels)**: opens automatically once platform, AppID,
+  and identity are verified; stays clean (no leaderboard/achievement taint) until a
+  mutating gameplay command passes `IConsoleExecutionPolicy.PrepareExecutionAsync`.
+- **Tier 3 (Public Release / Mobile)**: locked by default; authorized only via
+  offline Ed25519 Signed QA Tickets (`ZGSQA1`, optional legacy `POBQA1`) discovered
+  from CLI, app dir, `persistentDataPath`, shared studio folder
+  (`%LOCALAPPDATA%\ZeroGameStudio\qa-ticket.txt`), or activated through the
+  standalone masked uGUI `ConsoleTicketActivationDialog` (opened automatically by
+  `ConsoleAccessController.TriggerHiddenAccess()` / 7-tap).
+- **Watermark**: add `ConsoleQaStatusWatermark` to display non-interactive private
+  channel / tainted-session status in Release builds.
+- **Offline Signing CLI**: `Tools~/SignQaTicket/sign_qa_ticket.py` (`keygen`,
+  `device-id`, `install-local`, `sign`, `verify`; pure Python stdlib).
+
+`Lock()` revokes access for the session and closes any open `NativeConsole`.
+`ConsoleAccessSession.ClearSavedAppTicketAsync()` removes only tickets stored
+under the current app's `persistentDataPath`. Command environments and capabilities
+still apply, and unclassified non-`ze.console` Player commands fail closed.
 Touch/soft-keyboard behavior requires device acceptance; an Editor preview alone
 does not establish Android or iOS support.
 

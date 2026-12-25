@@ -105,7 +105,17 @@ namespace ZeroEngine.Console.UI
         private void OnEnable()
         {
             if (!host) host = GetComponent<ConsoleHost>();
-            if (host.StartupMode == ConsoleStartupMode.OnEnable) host.Initialize();
+            if (host)
+            {
+                host.Stopping -= HandleHostStopping;
+                host.Stopping += HandleHostStopping;
+                if (host.StartupMode == ConsoleStartupMode.OnEnable) host.Initialize();
+            }
+        }
+
+        private void HandleHostStopping(ConsoleHost _)
+        {
+            if (IsOpen) Close();
         }
 
         public void Open()
@@ -194,6 +204,7 @@ namespace ZeroEngine.Console.UI
             if (!IsOpen && !KeyboardShortcutEnabled) return;
             bool composing = IsComposing;
             if (KeyboardShortcutEnabled && !composing && ConsoleKeyboard.Pressed(KeyCode.BackQuote)) Toggle();
+            if (IsOpen && (!host || host.Session == null)) { Close(); return; }
             if (!IsOpen || host.Session == null) return;
             RefreshPrompt(interaction?.PendingPrompt);
             UpdateViewLayout();
@@ -454,7 +465,11 @@ namespace ZeroEngine.Console.UI
         }
 
         private void OnApplicationFocus(bool focus) { if (!focus && !TouchScreenKeyboard.visible) Close(); }
-        private void OnDisable() => Close();
+        private void OnDisable()
+        {
+            if (host) host.Stopping -= HandleHostStopping;
+            Close();
+        }
         private void OnDestroy()
         {
             Close();

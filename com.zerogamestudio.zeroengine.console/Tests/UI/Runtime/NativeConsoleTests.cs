@@ -411,7 +411,7 @@ namespace ZeroEngine.Console.UI.Tests
         }
 
         [UnityTest]
-        public IEnumerator AccessController_ReusesHiddenSequenceAndRestoresShortcutOwnership()
+        public IEnumerator AccessController_RestoresShortcutOwnershipAndBlocksUnauthenticatedReleaseUnlock()
         {
             var root = new GameObject("Shared console access");
             root.SetActive(false);
@@ -426,13 +426,11 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(access.IsReleaseUnlocked, Is.False);
                 Assert.That(access.TryUnlock("incorrect"), Is.False);
                 Assert.That(access.FeedHiddenInput("aaa"), Is.False);
-                Assert.That(access.FeedHiddenInput("ab"), Is.True, "Overlapping prefixes must be accepted.");
-                Assert.That(access.IsReleaseUnlocked, Is.True);
+                Assert.That(access.FeedHiddenInput("ab"), Is.True, "Editor-only sequence matching remains bounded.");
                 access.Toggle();
                 yield return null;
                 Assert.That(view.IsOpen, Is.True);
                 access.Lock();
-                Assert.That(access.IsReleaseUnlocked, Is.False);
                 Assert.That(view.IsOpen, Is.False);
                 access.enabled = false;
                 Assert.That(view.KeyboardShortcutEnabled, Is.True);
