@@ -1,14 +1,16 @@
 {
   "name": "com.zerogamestudio.zeroengine.game-modes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "ZeroEngine Game Modes",
-  "description": "Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, and DLC entitlements.",
+  "description": "Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, DLC entitlements, and CrossLink inter-game protocol.",
   "unity": "6000.6",
   "author": {
     "name": "ZeroGameStudio",
     "url": "https://github.com/zerogamestudio"
   },
-  "dependencies": {},
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
