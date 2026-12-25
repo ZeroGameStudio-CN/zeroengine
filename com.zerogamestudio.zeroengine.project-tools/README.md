@@ -209,3 +209,16 @@ migrate other projects. See ../../docs/specs/2026-09-25-project-atlas-module-sou
 The 1.2.1 consolidation candidate rejects Windows drive-qualified paths on every
 host OS, including Linux CI. Project-relative path validation does not depend on
 the current machine interpreting a foreign absolute path format.
+
+---
+
+<!-- Sub-assembly: ZeroEngine.Playtest.Numerics (1.1.0) -->
+
+## ZeroEngine.Playtest.Numerics (1.1.0)
+
+Pure-C# (`noEngineReferences: true`, `autoReferenced: false`, zero dependencies) paired experiment and balance numerics sub-assembly under `Runtime/Playtest/Numerics/`:
+
+- **`PairPlan` & `DeterministicRng64`**: Fixed SplitMix64 + Xoshiro256** (`xoshiro256ss.v1`) trial-seed scheduler with `AlternatingAbBa`, `FixedAb`, and `SeededBalanced` arm ordering and stable `PairKey` identity (excluding `CandidateId`). Never touches Unity or game RNG.
+- **`PairCollector`**: Enforces finite values, duplicate/missing-arm checks, and platform/content metadata matching while preserving failed/timed-out/died arms in exact denominators.
+- **`PairedStats`**: Nonparametric `B - A` median, P10/P90, seed-clustered bootstrap 95% CI, zero-baseline relative-% guard, direction-aware worst/best pair indexing, A/A noise check (`EvaluateNoiseCheck`, default `5%` threshold), and 4-arm synergy interaction delta `Y(AB) - Y(A) - Y(B) + Y(Base)` (`ComputeInteractionDelta`).
+- **`PressureBaseline`**: Offline encounter pressure scanner around configurable reference ratios (default `1.30x` above effective player DPS) for designer benchmarking only; never scales enemy stats at runtime.

@@ -557,3 +557,9 @@ DirectorDecisionPlan plan = session.EvaluateOpportunity(snapshot, opportunity);
 // In ShadowOnly: plan is recorded in session.Trace; production path stays unchanged.
 // In ExecuteBounded: domain calls session.TryReserve(...) -> applies bounded weight once -> reports session.ApplyReceipt(...).
 ```
+
+## Additions in 1.1.0
+
+- **Post-Upgrade Protection-Window Observer (`ProtectionWindowTracker`)**: Pure-C# read-only tracker for up to 2 subsequent normal battle rooms after a committed runtime upgrade milestone. Filters out restore/mirror/uncommitted events, coalesces pre-combat upgrades, separates upgrade-room remainder from Room 1/Room 2, keeps shops/cutscenes outside battle quota while recording wait distance, and evaluates the 4-step diagnostic chain (`Opportunity -> Trigger -> Gain -> Perception`) without mutating enemy stats or waves.
+- **Read-Only Build/Offer Value Advisor (`BuildAdviceEvaluator`)**: Pure-C# evaluator for synergy threshold crossings (main + deduplicated extra series with passive-block detection), side-effect-free ordered stat projections & cap/saturation warnings, and deterministic owned-item mechanic combos. Never consumes RNG or mutates offer weights/rarity/order.
+- **Editor Drawer Extensions (`DirectorTimelineDrawer`)**: Added `DrawProtectionWindowSummary(...)` and `DrawBuildAdvicePreview(...)`.
