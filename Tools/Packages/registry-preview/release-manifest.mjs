@@ -8485,7 +8485,36 @@ export default {
         "description": "Universal game-independent hub/base decoration system with unified Slot/Track/Zone + surface-stacking placement, transactional Undo/Redo editing, layered Festival conflict arbitration, incremental zero-residue Unity mounting, URP surface-influence integration, and a compact pure-C# host-to-guest multiplayer snapshot contract.",
         "unity": "6000.6"
       }
+    },
+    "com.zerogamestudio.zeroengine.director": {
+      "versions": {
+        "0.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.director-0.1.0.tgz",
+          "bytes": 30536,
+          "sha256": "64b54695e35bf5d1dc094633af45a5556bb31e9b7d80660710ad31a36963fb42",
+          "sha512": "sha512-3ffAv0PZhFE1yCPYMx6Dqp3Lz3h4SMDo7eUUZA8dMgS5Ef5/MpG7/1CSY3BratWy2fHAawwWcwNgwFzI+lT0bQ==",
+          "sourceCommit": "70e3ba064cf8fbdc5693171f5d86bea35c74b9bc",
+          "sourceTree": "7a7acb944a4d7b4a7d9bbb359a0152fa0fc40a5d",
+          "matchedSourceFiles": 28,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {}
+        }
+      },
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-70e3ba06-cc5992dc32aa/",
+      "metadataAsset": "com.zerogamestudio.zeroengine.director-registry.json",
+      "tags": {
+        "latest": "0.1.0"
+      },
+      "summary": {
+        "displayName": "ZeroEngine Director",
+        "description": "Game-independent pure-C# cross-module run director: unified proposal arbitration, rolling combat-room quota windows, strong-support suppression, idempotent reservations/receipts, deterministic replay, and Editor timeline inspection.",
+        "unity": "6000.6"
+      }
     }
   },
-  "updatedAt": "2026-12-24T17:34:40Z"
+  "updatedAt": "2026-12-25T04:07:35Z"
 };
