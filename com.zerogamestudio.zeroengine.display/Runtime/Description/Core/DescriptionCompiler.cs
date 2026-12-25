@@ -37,6 +37,7 @@ namespace ZeroEngine.Description
             var segments = new List<MessageSegment>();
             var semanticRefs = new List<SemanticRef>();
             var valueRefs = new List<ValueRef>();
+            var inputHints = new List<DescriptionInputHintRef>();
             var literalBuf = new StringBuilder(Math.Min(source.Length, 256));
             int literalStart = 0;
 
@@ -128,10 +129,11 @@ namespace ZeroEngine.Description
                     continue;
                 }
 
-                // 3. Modern brace token: {namespace:path|opt=val} or {0} / {0:0} / {amount}
+                // 3. Modern brace token: {namespace:path|opt=val}, {0}, {amount}, {ko:...}, {fr:...}, {plural:...}, {input:...}
                 if (ch == '{')
                 {
-                    int close = FindMatchingCloseBrace(source, i + 1);
+                    bool allowNestedBraces = StartsWithOrdinalIgnoreCase(source, i + 1, "plural:");
+                    int close = FindMatchingCloseBrace(source, i + 1, allowNestedBraces);
                     if (close < 0)
                     {
                         if (!schema.PreserveUnresolvedTokens)
@@ -167,6 +169,17 @@ namespace ZeroEngine.Description
                             semanticRefs.Add(segment.SemanticRef);
                         else if (segment.Kind == MessageSegmentKind.ValueRef)
                             valueRefs.Add(segment.ValueRef);
+                        else if (segment.Kind == MessageSegmentKind.InputHint)
+                            inputHints.Add(segment.InputHint);
+                        else if (segment.Kind == MessageSegmentKind.Plural && segment.Plural != null)
+                        {
+                            valueRefs.Add(new ValueRef(
+                                segment.Plural.SlotId,
+                                null,
+                                segment.Plural.IsPositional,
+                                segment.Plural.PositionalIndex));
+                            CollectPluralBranchRefs(segment.Plural, registry, schema, semanticRefs, valueRefs, inputHints, diagnostics);
+                        }
                         i = close + 1;
                         literalStart = i;
                         continue;
@@ -230,7 +243,7 @@ namespace ZeroEngine.Description
             }
 
             FlushLiteral(source.Length);
-            return new MessagePlan(source, segments, semanticRefs, valueRefs, diagnostics, schema.PreserveUnresolvedTokens);
+            return new MessagePlan(source, segments, semanticRefs, valueRefs, diagnostics, schema.PreserveUnresolvedTokens, inputHints);
         }
 
         private static bool StartsWithOrdinalIgnoreCase(string text, int index, string prefix)
@@ -239,15 +252,42 @@ namespace ZeroEngine.Description
             return string.Compare(text, index, prefix, 0, prefix.Length, StringComparison.OrdinalIgnoreCase) == 0;
         }
 
-        private static int FindMatchingCloseBrace(string text, int startIndex)
+        private static int FindMatchingCloseBrace(string text, int startIndex, bool allowNestedBraces = false)
         {
+            int depth = 0;
             for (int idx = startIndex; idx < text.Length; idx++)
             {
                 char c = text[idx];
-                if (c == '}') return idx;
-                if (c == '{' || c == '\r' || c == '\n') return -1;
+                if (c == '\r' || c == '\n') return -1;
+                if (c == '{')
+                {
+                    if (!allowNestedBraces) return -1;
+                    depth++;
+                    continue;
+                }
+                if (c == '}')
+                {
+                    if (depth == 0) return idx;
+                    depth--;
+                }
             }
             return -1;
+        }
+
+        private static void CollectPluralBranchRefs(DescriptionPluralSpec plural, DescriptionRegistry registry, MessageSchema schema, List<SemanticRef> semanticRefs, List<ValueRef> valueRefs, List<DescriptionInputHintRef> inputHints, List<DescriptionDiagnostic> diagnostics)
+        {
+            var seenSem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { plural.SlotId };
+            var seenInputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var branch in plural.Branches.Values)
+            {
+                if (string.IsNullOrEmpty(branch) || branch.IndexOf('{') < 0) continue;
+                var sub = Compile(branch, registry, schema);
+                diagnostics.AddRange(sub.Diagnostics);
+                foreach (var sr in sub.SemanticRefs) if (seenSem.Add(sr.CanonicalKey)) semanticRefs.Add(sr);
+                foreach (var vr in sub.ValueRefs) if (seenSlots.Add(vr.SlotId)) valueRefs.Add(vr);
+                foreach (var ih in sub.InputHints) if (seenInputs.Add(ih.ActionId)) inputHints.Add(ih);
+            }
         }
 
         private static bool TryParseBraceToken(
@@ -358,6 +398,49 @@ namespace ZeroEngine.Description
                             length));
                     }
                     return false;
+                }
+
+                // Inline grammar directives: {ko:을/를} or {fr:de}
+                if (StringComparer.OrdinalIgnoreCase.Equals(left, "ko") || StringComparer.OrdinalIgnoreCase.Equals(left, "fr"))
+                {
+                    bool isKo = StringComparer.OrdinalIgnoreCase.Equals(left, "ko");
+                    if (!(isKo ? DescriptionGrammarEvaluator.IsSupportedKoreanSpec(right) : DescriptionGrammarEvaluator.IsSupportedFrenchSpec(right)))
+                    {
+                        if (recordSyntaxDiagnostics)
+                            diagnostics.Add(new DescriptionDiagnostic(DescriptionDiagnosticSeverity.Error, "invalid-grammar-directive", $"Unsupported {(isKo ? "Korean particle" : "French elision")} specification '{right}'.", schema.SourceId, offset, length));
+                        return false;
+                    }
+                    segment = new MessageSegment(new DescriptionGrammarDirective(isKo ? DescriptionGrammarKind.KoreanParticle : DescriptionGrammarKind.FrenchElision, right), offset, length, rawToken);
+                    return true;
+                }
+
+                // CLDR plural branch selection: {plural:0|one=# hit|other=# hits}
+                if (StringComparer.OrdinalIgnoreCase.Equals(left, "plural"))
+                {
+                    if (options == null || options.Count == 0)
+                    {
+                        if (recordSyntaxDiagnostics)
+                            diagnostics.Add(new DescriptionDiagnostic(DescriptionDiagnosticSeverity.Error, "invalid-plural-branches", $"Plural token '{{plural:{right}}}' requires branch options (e.g. |one=...|other=...).", schema.SourceId, offset, length));
+                        return false;
+                    }
+                    if (!options.ContainsKey("other") && recordSyntaxDiagnostics)
+                        diagnostics.Add(new DescriptionDiagnostic(DescriptionDiagnosticSeverity.Error, "missing-plural-other-branch", $"Plural token '{{plural:{right}}}' must define a fallback 'other=...' branch.", schema.SourceId, offset, length));
+
+                    int fmtColon = right.IndexOf(':');
+                    string slotSpec = fmtColon > 0 ? right.Substring(0, fmtColon).Trim() : right;
+                    bool isPos = int.TryParse(slotSpec, out int pluralPosIdx) && pluralPosIdx >= 0;
+                    if (!isPos && !CheckSlotAllowed(slotSpec, offset, length, schema, diagnostics)) return false;
+                    segment = new MessageSegment(new DescriptionPluralSpec(slotSpec, isPos, isPos ? pluralPosIdx : -1, options), offset, length, rawToken);
+                    return true;
+                }
+
+                // Dynamic input binding hint: {input:expand|fallback=[Alt]}
+                if (StringComparer.OrdinalIgnoreCase.Equals(left, "input"))
+                {
+                    string fb = null;
+                    options?.TryGetValue("fallback", out fb);
+                    segment = new MessageSegment(new DescriptionInputHintRef(right, fb), offset, length, rawToken);
+                    return true;
                 }
 
                 // Declarative value slot: {value:buff.duration} or {val:buff.duration|fmt=0.#}
@@ -472,6 +555,7 @@ namespace ZeroEngine.Description
         {
             var result = new List<string>();
             var current = new StringBuilder(text.Length);
+            int braceDepth = 0;
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
@@ -481,7 +565,10 @@ namespace ZeroEngine.Description
                     i++;
                     continue;
                 }
-                if (c == separator)
+                if (c == '{') braceDepth++;
+                else if (c == '}' && braceDepth > 0) braceDepth--;
+
+                if (c == separator && braceDepth == 0)
                 {
                     result.Add(current.ToString());
                     current.Clear();

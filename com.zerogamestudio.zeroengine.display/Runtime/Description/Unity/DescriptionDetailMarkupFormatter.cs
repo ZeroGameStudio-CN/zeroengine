@@ -114,7 +114,15 @@ namespace ZeroEngine.Description.Unity
                         }
                         else if (isKeyDiff && slots.GroupKeyDiffRows)
                         {
-                            var grouped = GroupNumericKeyDiffRows(sec.Rows, slots.KeyDiffHitsCountFormatter);
+                            Func<int, string> hitsFormatter = slots.KeyDiffHitsCountFormatter;
+                            if (hitsFormatter == null && !string.IsNullOrWhiteSpace(slots.LocaleCode))
+                            {
+                                string loc = slots.LocaleCode;
+                                var ov = slots.LabelTemplateOverride;
+                                string tid = slots.LabelTableId;
+                                hitsFormatter = count => DescriptionLabelCatalog.FormatHitsCount(count, loc, ov, tid);
+                            }
+                            var grouped = GroupNumericKeyDiffRows(sec.Rows, hitsFormatter);
                             AppendBreakdownRows(sb, grouped, theme, compCfg, indentPx, rowSize, secSize, bulletHex, primaryHex, secondaryHex, rowGap);
                         }
                         else if (isBreakdown)
@@ -154,10 +162,20 @@ namespace ZeroEngine.Description.Unity
                       .Append(writer.WriteDivider(DescriptionDividerKind.Section))
                       .Append('\n');
 
-                    if (showHeaders && !string.IsNullOrWhiteSpace(slots.GlossarySectionTitle))
+                    string glossaryTitle = !string.IsNullOrWhiteSpace(slots.GlossarySectionTitle)
+                        ? slots.GlossarySectionTitle
+                        : (!string.IsNullOrWhiteSpace(slots.LocaleCode)
+                            ? DescriptionLabelCatalog.Resolve(
+                                DescriptionLabelKeys.SectionGlossary,
+                                slots.LocaleCode,
+                                slots.LabelTemplateOverride,
+                                slots.LabelTableId)
+                            : null);
+
+                    if (showHeaders && !string.IsNullOrWhiteSpace(glossaryTitle))
                     {
                         sb.Append("<size=").Append(headerSize).Append("%><color=").Append(secHeaderHex)
-                          .Append("><b>").Append(slots.GlossarySectionTitle).Append("</b></color></size>")
+                          .Append("><b>").Append(glossaryTitle).Append("</b></color></size>")
                           .Append(headerGap);
                     }
                 }

@@ -1,0 +1,29 @@
+{
+  "name": "ZeroEngine.Description.Localization.Editor",
+  "rootNamespace": "ZeroEngine.Description.Localization.Editor",
+  "references": [
+    "ZeroEngine.Description",
+    "ZeroEngine.Description.Localization",
+    "ZeroEngine.Localization.Core",
+    "ZeroEngine.Localization.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZEROENGINE_LOCALIZATION_CORE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.localization",
+      "expression": "2.3.0",
+      "define": "ZEROENGINE_LOCALIZATION_CORE"
+    }
+  ],
+  "noEngineReferences": false
+}

@@ -71,21 +71,21 @@ Reusable presentation helpers under `ZeroEngine.Wallpaper`:
 
 # ZeroEngine Description
 
-Engine-agnostic semantic template compilation, pluggable reference/value resolution, structured description documents, and data-driven Unity presentation.
+Engine-agnostic semantic template compilation, multi-language grammar primitives (`{ko:...}`, `{fr:...}`, `{plural:...}`, `{input:...}`), table-driven 15-locale built-in UI/section defaults (`DescriptionLabelCatalog`), pluggable reference/value resolution, optional single-source `ZeroEngine.Localization` bridge + zero-glue Editor auto-wiring, and data-driven Unity presentation.
 
 ## Architecture
 
-- **`ZeroEngine.Description` (`Runtime/Core`)**: Pure C# (`noEngineReferences: true`). Zero Unity, UI, localization storage, or game-domain dependencies.
-  - 8 core contracts: `SemanticRef`, `ValueRef`, `MessagePlan`, `ResolvedValue`, `DescriptionDocument`, `DescriptionRegistry`, `DescriptionDiagnostic`, `DependencySet`.
-  - 3 core operations on `DescriptionEngine`: `Compile(template, schema)`, `Resolve(plan, context)`, `Compose(input)`.
-  - Extensible via `ISemanticNamespaceHandler`, `ILegacySyntaxAdapter`, `IValueSlotProvider`, and `ISemanticReferenceResolver`.
-  - Supports locale-specific surface forms (e.g., `{buff:Bleed|text=кровотечении}`) while preserving canonical identity, semantic roles, and glossary linking.
+- **`ZeroEngine.Description` (`Runtime/Description/Core`)**: Pure C# (`noEngineReferences: true`). Zero Unity, UI, localization storage, or game-domain dependencies.
+  - Core contracts: `SemanticRef`, `ValueRef`, `MessagePlan`, `ResolvedValue`, `DescriptionDocument`, `DescriptionRegistry`, `DescriptionDiagnostic`, `DependencySet`.
+  - Multi-language grammar primitives (auto-delegating to `ZeroEngine.Localization.Core` when installed, with compact calibrated standalone fallback): Korean postpositions `{ko:을/를}`, French elision `{fr:de}`, CLDR cardinal plurals `{plural:0|one=#...|other=#...}`, and dynamic input hints `{input:expand|fallback=[Alt]}`.
+  - 15-locale `DescriptionLabelCatalog` & `DescriptionLabelKeys` (including `nl-NL`, strict `zh-CN` vs `zh-TW` separation) with host `ITemplateSource` override precedence.
   - Shared `DescriptionTemplateValidator` for runtime and CI localization quality gates.
-- **`ZeroEngine.Description.Unity` (`Runtime/Unity`)**: Data-driven `DescriptionThemeAsset`, `DescriptionLayoutAsset`, TMP `DescriptionMarkupRenderer`, auto-wrapping uGUI `DescriptionChipStripView`, and structured `DescriptionDocumentCardView`.
+- **`ZeroEngine.Description.Localization` & `ZeroEngine.Description.Localization.Editor` (`Runtime/Description/Localization`, `Editor/Description/Localization`)**: Auto-enabled when `com.zerogamestudio.zeroengine.localization >= 2.3.0` (`ZEROENGINE_LOCALIZATION_CORE`); provides single-source linguistics binding, `LocalizationCatalogTemplateSource`, `DescriptionLocalizationContextFactory`, `GlossarySemanticNamespaceHandler` (`{term:<ConceptId>}`), and `[InitializeOnLoad]` zero-glue Gate 4 + Gate 6 registration into `LocalizationAuditService`.
+- **`ZeroEngine.Description.Unity` (`Runtime/Description/Unity`)**: Data-driven `DescriptionThemeAsset`, `DescriptionLayoutAsset`, TMP `DescriptionMarkupRenderer` (CJK + European short-unit `<nobr>`), `DescriptionDetailMarkupFormatter` (auto-resolves 15-locale glossary headers & pluralized hit counts), auto-wrapping uGUI `DescriptionChipStripView`, and structured `DescriptionDocumentCardView`.
 
 ## Version
 
-`0.1.0-preview.1` - Initial frozen v0.1 contracts, pure-C# semantic engine, CI validator, and Unity theme/chip/card renderer.
+`2.1.0` (`com.zerogamestudio.zeroengine.display`) - Multi-language description grammar primitives, 15-locale `DescriptionLabelCatalog`, single-source `ZeroEngine.Description.Localization` bridge, and zero-glue Editor auto-wiring.
 
 ---
 

@@ -29,6 +29,13 @@ namespace ZeroEngine.Description.Unity
         public string GlossarySectionTitle;
         public bool GroupKeyDiffRows;
         public Func<int, string> KeyDiffHitsCountFormatter;
+
+        /// <summary>Optional BCP-47 locale code used to auto-resolve built-in 14-locale defaults (glossary title, hit counts) when explicit overrides are omitted.</summary>
+        public string LocaleCode;
+        /// <summary>Optional host override template source checked before built-in <see cref="DescriptionLabelCatalog"/> defaults.</summary>
+        public ITemplateSource LabelTemplateOverride;
+        /// <summary>Host table ID for <see cref="LabelTemplateOverride"/> (defaults to "UI_Content").</summary>
+        public string LabelTableId = "UI_Content";
     }
 
     /// <summary>

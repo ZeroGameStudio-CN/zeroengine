@@ -171,5 +171,58 @@ namespace ZeroEngine.Description.Tests
             string output = DescriptionMarkupRenderer.PreventShortUnitOrphans(input);
             Assert.That(output, Is.EqualTo("命中 <nobr>6 次。</nobr> <noparse>保留 6 次。</noparse> <nobr>3 秒</nobr>"));
         }
+
+        [Test]
+        public void PreventShortUnitOrphans_HandlesEuropeanShortUnitsWithoutBreakingWords()
+        {
+            string input = "Lasts 3 s. Deals 25 % bonus for 10 ms at 2× speed across 5 stacks.";
+            string output = DescriptionMarkupRenderer.PreventShortUnitOrphans(input);
+            Assert.That(output, Does.Contain("<nobr>3 s.</nobr>"));
+            Assert.That(output, Does.Contain("<nobr>25 %</nobr>"));
+            Assert.That(output, Does.Contain("<nobr>10 ms</nobr>"));
+            Assert.That(output, Does.Contain("<nobr>2×</nobr>"));
+            Assert.That(output, Does.Contain("5 stacks."), "Full words like 'stacks' must not be falsely matched as 's'.");
+        }
+
+        [Test]
+        public void DetailFormatter_AutoResolvesBuiltInGlossaryTitleAndLocalizedHitsCountFromLocaleCode()
+        {
+            var keyDiff = new DescriptionSection(
+                "diff", SectionVisibility.Expanded, "關鍵變化", "section.header",
+                rows: new[]
+                {
+                    new DescriptionRow("Damage", "10", "semantic.stat", "value.neutral"),
+                    new DescriptionRow("Damage", "20", "semantic.stat", "value.neutral"),
+                    new DescriptionRow("Damage", "30", "semantic.stat", "value.neutral")
+                },
+                categoryId: SectionCategoryIds.KeyDifference);
+            var glossary = new GlossaryEntry(
+                new SemanticRef("buff", "Bleed"),
+                "流血",
+                "semantic.debuff",
+                new[] { new InlineSpan(InlineSpanKind.Plain, "持續造成傷害") });
+            var doc = new DescriptionDocument(
+                new DescriptionHeader("Test"),
+                new DescriptionChip[0],
+                new[] { new InlineSpan(InlineSpanKind.Plain, "Summary") },
+                new[] { keyDiff },
+                new[] { glossary },
+                DependencySet.Empty,
+                new DescriptionDiagnostic[0],
+                canExpand: true);
+            var proj = DescriptionViewProjection.Apply(doc, DescriptionPresentationPolicy.CreateActionRoguelikeDetailedNumbers());
+
+            string twMarkup = DescriptionDetailMarkupFormatter.Format(
+                proj, _theme, _layout, null,
+                new DescriptionPresentationSlots { LocaleCode = "zh-TW", GroupKeyDiffRows = true });
+            Assert.That(twMarkup, Does.Contain("術語"));
+            Assert.That(twMarkup, Does.Contain("3段"));
+
+            string ruMarkup = DescriptionDetailMarkupFormatter.Format(
+                proj, _theme, _layout, null,
+                new DescriptionPresentationSlots { LocaleCode = "ru-RU", GroupKeyDiffRows = true });
+            Assert.That(ruMarkup, Does.Contain("Термины"));
+            Assert.That(ruMarkup, Does.Contain("3 удара"));
+        }
     }
 }

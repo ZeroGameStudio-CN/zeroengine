@@ -9,6 +9,8 @@
     <Compile Include="../../Runtime/Description/Core/DescriptionCompiler.cs" />
     <Compile Include="../../Runtime/Description/Core/DescriptionContracts.cs" />
     <Compile Include="../../Runtime/Description/Core/DescriptionEngine.cs" />
+    <Compile Include="../../Runtime/Description/Core/DescriptionLabelCatalog.cs" />
+    <Compile Include="../../Runtime/Description/Core/DescriptionLinguistics.cs" />
     <Compile Include="../../Runtime/Description/Core/DescriptionPresentationPolicy.cs" />
   </ItemGroup>
 </Project>

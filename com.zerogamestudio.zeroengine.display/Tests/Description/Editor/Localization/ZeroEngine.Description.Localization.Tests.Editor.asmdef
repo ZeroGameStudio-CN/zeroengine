@@ -1,0 +1,35 @@
+{
+  "name": "ZeroEngine.Description.Localization.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Description.Localization.Tests",
+  "references": [
+    "ZeroEngine.Description",
+    "ZeroEngine.Description.Localization",
+    "ZeroEngine.Localization.Core",
+    "ZeroEngine.Localization",
+    "ZeroEngine.Localization.Editor",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZEROENGINE_LOCALIZATION_CORE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.localization",
+      "expression": "2.3.0",
+      "define": "ZEROENGINE_LOCALIZATION_CORE"
+    }
+  ],
+  "noEngineReferences": false
+}

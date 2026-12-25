@@ -2,6 +2,7 @@
   "name": "ZeroEngine.Localization.Tmp",
   "rootNamespace": "ZeroEngine.Localization.Tmp",
   "references": [
+    "ZeroEngine.Localization.Core",
     "ZeroEngine.Localization",
     "Unity.TextMeshPro",
     "Unity.ugui"

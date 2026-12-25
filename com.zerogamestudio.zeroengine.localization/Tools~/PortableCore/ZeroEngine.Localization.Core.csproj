@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Localization.Core</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Core/LinguisticRules.cs" />
+    <Compile Include="../../Runtime/Core/LocaleMetadata.cs" />
+    <Compile Include="../../Runtime/Core/LocalizationAuditEngine.cs" />
+    <Compile Include="../../Runtime/Core/LocalizationCatalog.cs" />
+    <Compile Include="../../Runtime/Core/LocalizationGlossary.cs" />
+  </ItemGroup>
+</Project>

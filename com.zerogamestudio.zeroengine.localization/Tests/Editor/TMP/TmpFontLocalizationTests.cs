@@ -179,6 +179,111 @@ namespace ZeroEngine.Localization.Tmp.Tests
             Assert.That(TmpFontCoverageValidator.FindMissingCharacters(updated, null, new[] { "ABC123Z" }), Is.Empty);
         }
 
+        [Test]
+        public void AuditSource_ReportsMissingGlyphsThroughUnifiedLocalizationGate()
+        {
+            string osFont = ResolveSystemTtfPath();
+            if (string.IsNullOrEmpty(osFont))
+                Assert.Ignore("No system TTF font available on this runner.");
+
+            string assetPath = _tempFolder + "/AuditGateFont.asset";
+            var staticFont = TmpFontAssetTools.CreateOrUpdateStaticFontAssetFromFile(
+                osFont, 0, assetPath, "ABC", 32, 4, 256, 256, enableMultiAtlas: false, clearSourceReferences: true);
+            Assert.That(staticFont, Is.Not.Null);
+
+            var config = Own(ScriptableObject.CreateInstance<TmpFontLocaleConfig>());
+            config.Configure(
+                staticFont, "font.primary.default", Array.Empty<TmpFontFallbackEntry>(),
+                new[] { new TmpFontLocaleEntry("en-US", "font.primary.en", staticFont, Array.Empty<TmpFontFallbackEntry>()) });
+
+            var table = new InMemoryLocalizationTable("UI", new[] { "en-US" }, new[]
+            {
+                new LocalizationEntryRecord("Greeting", new Dictionary<string, string> { ["en-US"] = "ABCZ" })
+            });
+            var manifest = new LocalizationAuditManifest
+            {
+                ReferenceLocale = "en-US",
+                ReleaseLocales = new List<string> { "en-US" },
+                EnabledGates = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { LocalizationAuditGateId.FontCoverage }
+            };
+
+            var report = LocalizationAuditRunner.Run(manifest, new LocalizationAuditInput
+            {
+                RuntimeCatalog = new InMemoryLocalizationCatalog(new[] { table }, new[] { "en-US" }, "en-US"),
+                FontCoverageSource = new TmpFontCoverageAuditSource(config)
+            });
+
+            Assert.That(report.HasBlockingErrors, Is.True);
+            Assert.That(report.Findings.Any(f => f.RuleCode == "font-missing-glyphs" && f.Locale == "en-US"), Is.True);
+        }
+
+        [Test]
+        public void LocalizedTmpText_AutoUpdatesTextArgumentsAndFontOnLocaleChange()
+        {
+            RuntimeLocalizationHub.ResetForTests();
+            try
+            {
+                var table = new InMemoryLocalizationTable(
+                    "UI",
+                    new[] { "zh-CN", "zh-TW", "en-US" },
+                    new[]
+                    {
+                        new LocalizationEntryRecord("Score", new Dictionary<string, string>
+                        {
+                            ["zh-CN"] = "分数: {0}",
+                            ["zh-TW"] = "分數: {0}",
+                            ["en-US"] = "Score: {0}"
+                        })
+                    });
+                RuntimeLocalizationHub.Configure(new InMemoryLocalizationCatalog(new[] { table }, new[] { "zh-CN", "zh-TW", "en-US" }, "zh-CN"));
+
+                string osFont = ResolveSystemTtfPath();
+                TMP_FontAsset fontEn = null;
+                TMP_FontAsset fontTw = null;
+                if (!string.IsNullOrEmpty(osFont))
+                {
+                    fontEn = TmpFontAssetTools.CreateOrUpdateStaticFontAssetFromFile(
+                        osFont, 0, _tempFolder + "/LocalizedTmpFontEn.asset", "Score:0123456789 ", 32, 4, 256, 256, enableMultiAtlas: false, clearSourceReferences: true);
+                    fontTw = TmpFontAssetTools.CreateOrUpdateStaticFontAssetFromFile(
+                        osFont, 0, _tempFolder + "/LocalizedTmpFontTw.asset", "Score:0123456789 ", 32, 4, 256, 256, enableMultiAtlas: false, clearSourceReferences: true);
+                    var config = Own(ScriptableObject.CreateInstance<TmpFontLocaleConfig>());
+                    config.Configure(
+                        fontEn, "default", Array.Empty<TmpFontFallbackEntry>(),
+                        new[]
+                        {
+                            new TmpFontLocaleEntry("en-US", "en", fontEn, Array.Empty<TmpFontFallbackEntry>()),
+                            new TmpFontLocaleEntry("zh-TW", "tw", fontTw, Array.Empty<TmpFontFallbackEntry>())
+                        });
+                    TmpFontRouteRegistry.TryRegister(this, config);
+                }
+
+                var go = Own(new GameObject("LocalizedTmpTest"));
+                var tmp = go.AddComponent<TextMeshProUGUI>();
+                var binder = go.AddComponent<LocalizedTmpText>();
+                binder.Bind();
+
+                RuntimeLocalizationHub.SetLocale("en-US");
+                binder.SetKey("UI", "Score", 42);
+                Assert.That(tmp.text, Is.EqualTo("Score: 42"));
+                if (fontEn != null)
+                    Assert.That(tmp.font, Is.SameAs(fontEn));
+
+                RuntimeLocalizationHub.SetLocale("zh-TW");
+                Assert.That(tmp.text, Is.EqualTo("分數: 42"));
+                if (fontTw != null)
+                    Assert.That(tmp.font, Is.SameAs(fontTw));
+
+                binder.Unbind();
+                RuntimeLocalizationHub.SetLocale("zh-CN");
+                Assert.That(tmp.text, Is.EqualTo("分數: 42"), "Unbound LocalizedTmpText must stop reacting to locale changes.");
+            }
+            finally
+            {
+                TmpFontRouteRegistry.Unregister(this);
+                RuntimeLocalizationHub.ResetForTests();
+            }
+        }
+
         private static string ResolveSystemTtfPath()
         {
             string winFonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);

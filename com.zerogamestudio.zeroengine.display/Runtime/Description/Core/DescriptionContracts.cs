@@ -595,7 +595,10 @@ namespace ZeroEngine.Description
     {
         Literal = 0,
         SemanticRef = 1,
-        ValueRef = 2
+        ValueRef = 2,
+        GrammarDirective = 3,
+        Plural = 4,
+        InputHint = 5
     }
 
     public readonly struct MessageSegment
@@ -607,6 +610,9 @@ namespace ZeroEngine.Description
             RawToken = Literal;
             SemanticRef = default;
             ValueRef = default;
+            GrammarDirective = default;
+            Plural = null;
+            InputHint = default;
             Offset = offset;
             Length = length;
         }
@@ -618,6 +624,9 @@ namespace ZeroEngine.Description
             RawToken = rawToken;
             SemanticRef = semanticRef;
             ValueRef = default;
+            GrammarDirective = default;
+            Plural = null;
+            InputHint = default;
             Offset = offset;
             Length = length;
         }
@@ -629,6 +638,51 @@ namespace ZeroEngine.Description
             RawToken = rawToken;
             SemanticRef = default;
             ValueRef = valueRef;
+            GrammarDirective = default;
+            Plural = null;
+            InputHint = default;
+            Offset = offset;
+            Length = length;
+        }
+
+        public MessageSegment(DescriptionGrammarDirective grammarDirective, int offset, int length, string rawToken = null)
+        {
+            Kind = MessageSegmentKind.GrammarDirective;
+            Literal = null;
+            RawToken = rawToken;
+            SemanticRef = default;
+            ValueRef = default;
+            GrammarDirective = grammarDirective;
+            Plural = null;
+            InputHint = default;
+            Offset = offset;
+            Length = length;
+        }
+
+        public MessageSegment(DescriptionPluralSpec plural, int offset, int length, string rawToken = null)
+        {
+            Kind = MessageSegmentKind.Plural;
+            Literal = null;
+            RawToken = rawToken;
+            SemanticRef = default;
+            ValueRef = default;
+            GrammarDirective = default;
+            Plural = plural;
+            InputHint = default;
+            Offset = offset;
+            Length = length;
+        }
+
+        public MessageSegment(DescriptionInputHintRef inputHint, int offset, int length, string rawToken = null)
+        {
+            Kind = MessageSegmentKind.InputHint;
+            Literal = null;
+            RawToken = rawToken;
+            SemanticRef = default;
+            ValueRef = default;
+            GrammarDirective = default;
+            Plural = null;
+            InputHint = inputHint;
             Offset = offset;
             Length = length;
         }
@@ -638,6 +692,9 @@ namespace ZeroEngine.Description
         public string RawToken { get; }
         public SemanticRef SemanticRef { get; }
         public ValueRef ValueRef { get; }
+        public DescriptionGrammarDirective GrammarDirective { get; }
+        public DescriptionPluralSpec Plural { get; }
+        public DescriptionInputHintRef InputHint { get; }
         public int Offset { get; }
         public int Length { get; }
     }
@@ -651,7 +708,8 @@ namespace ZeroEngine.Description
             Array.Empty<SemanticRef>(),
             Array.Empty<ValueRef>(),
             Array.Empty<DescriptionDiagnostic>(),
-            preserveUnresolvedTokens: false);
+            preserveUnresolvedTokens: false,
+            inputHints: Array.Empty<DescriptionInputHintRef>());
 
         public MessagePlan(
             string sourceTemplate,
@@ -659,7 +717,8 @@ namespace ZeroEngine.Description
             IReadOnlyList<SemanticRef> semanticRefs,
             IReadOnlyList<ValueRef> valueRefs,
             IReadOnlyList<DescriptionDiagnostic> diagnostics,
-            bool preserveUnresolvedTokens = false)
+            bool preserveUnresolvedTokens = false,
+            IReadOnlyList<DescriptionInputHintRef> inputHints = null)
         {
             SourceTemplate = sourceTemplate ?? string.Empty;
             Segments = segments ?? Array.Empty<MessageSegment>();
@@ -667,12 +726,14 @@ namespace ZeroEngine.Description
             ValueRefs = valueRefs ?? Array.Empty<ValueRef>();
             Diagnostics = diagnostics ?? Array.Empty<DescriptionDiagnostic>();
             PreserveUnresolvedTokens = preserveUnresolvedTokens;
+            InputHints = inputHints ?? Array.Empty<DescriptionInputHintRef>();
         }
 
         public string SourceTemplate { get; }
         public IReadOnlyList<MessageSegment> Segments { get; }
         public IReadOnlyList<SemanticRef> SemanticRefs { get; }
         public IReadOnlyList<ValueRef> ValueRefs { get; }
+        public IReadOnlyList<DescriptionInputHintRef> InputHints { get; }
         public IReadOnlyList<DescriptionDiagnostic> Diagnostics { get; }
         public bool PreserveUnresolvedTokens { get; }
         public bool HasErrors
@@ -1142,6 +1203,7 @@ namespace ZeroEngine.Description
         private readonly List<ILegacySyntaxAdapter> _legacyAdapters = new List<ILegacySyntaxAdapter>();
 
         public IReadOnlyList<ILegacySyntaxAdapter> LegacyAdapters => _legacyAdapters;
+        public IInputHintResolver InputHintResolver { get; set; }
 
         public void RegisterNamespace(ISemanticNamespaceHandler handler)
         {

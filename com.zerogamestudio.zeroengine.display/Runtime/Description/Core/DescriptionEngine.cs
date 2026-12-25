@@ -346,6 +346,8 @@ namespace ZeroEngine.Description
         {
             bool preserveUnresolved = plan.PreserveUnresolvedTokens;
             var spans = new List<InlineSpan>(plan.Segments.Count);
+            List<(int spanIndex, DescriptionGrammarDirective directive)> pendingGrammar = null;
+
             for (int i = 0; i < plan.Segments.Count; i++)
             {
                 var segment = plan.Segments[i];
@@ -362,9 +364,72 @@ namespace ZeroEngine.Description
                     case MessageSegmentKind.ValueRef:
                         ResolveValueSegment(segment, context, state, spans, preserveUnresolved);
                         break;
+
+                    case MessageSegmentKind.GrammarDirective:
+                        pendingGrammar = pendingGrammar ?? new List<(int, DescriptionGrammarDirective)>();
+                        pendingGrammar.Add((spans.Count, segment.GrammarDirective));
+                        spans.Add(new InlineSpan(InlineSpanKind.Plain, string.Empty));
+                        break;
+
+                    case MessageSegmentKind.Plural:
+                        ResolvePluralSegment(segment, context, state, depth, spans, collectGlossary, preserveUnresolved, allowNewGlossaryEntries);
+                        break;
+
+                    case MessageSegmentKind.InputHint:
+                        ResolveInputHintSegment(segment, context, state, spans);
+                        break;
                 }
             }
+
+            if (pendingGrammar != null)
+            {
+                ResolvePendingGrammarDirectives(spans, pendingGrammar);
+            }
+
             return spans;
+        }
+
+        private static void ResolvePendingGrammarDirectives(List<InlineSpan> spans, List<(int spanIndex, DescriptionGrammarDirective directive)> pending)
+        {
+            var dirs = new HashSet<int>();
+            foreach (var p in pending) dirs.Add(p.spanIndex);
+            foreach (var (idx, dir) in pending)
+            {
+                string adj = string.Empty;
+                int step = dir.Kind == DescriptionGrammarKind.KoreanParticle ? -1 : 1;
+                for (int k = idx + step; k >= 0 && k < spans.Count; k += step)
+                    if (!dirs.Contains(k) && !string.IsNullOrWhiteSpace(spans[k].Text)) { adj = spans[k].Text; break; }
+                string resolved = dir.Kind == DescriptionGrammarKind.KoreanParticle
+                    ? DescriptionGrammarEvaluator.EvaluateKoreanParticle(adj, dir.Spec)
+                    : DescriptionGrammarEvaluator.EvaluateFrenchElision(adj, dir.Spec);
+                spans[idx] = new InlineSpan(InlineSpanKind.Plain, resolved);
+            }
+        }
+
+        private void ResolvePluralSegment(MessageSegment segment, IDescriptionResolveContext context, ResolutionState state, int depth, List<InlineSpan> targetSpans, bool collectGlossary, bool preserveUnresolved, bool allowNewGlossaryEntries)
+        {
+            var spec = segment.Plural;
+            if (spec == null || !spec.IsValid) return;
+            var resolved = EvaluateValueRef(new MessageSegment(new ValueRef(spec.SlotId, null, spec.IsPositional, spec.PositionalIndex), segment.Offset, segment.Length, segment.RawToken), context, state, preserveUnresolved, out bool keepRaw);
+            if (keepRaw) { targetSpans.Add(new InlineSpan(InlineSpanKind.Plain, segment.RawToken)); return; }
+
+            string branch = spec.SelectBranch(resolved.Availability == ValueAvailability.Known ? resolved.NumericValue : 0d, context.LocaleCode);
+            if (string.IsNullOrEmpty(branch)) return;
+            string expanded = branch.IndexOf('#') >= 0 ? branch.Replace("#", spec.IsPositional ? "{" + spec.PositionalIndex + "}" : "{value:" + spec.SlotId + "}") : branch;
+            if (expanded.IndexOf('{') < 0 && expanded.IndexOf('<') < 0) { targetSpans.Add(new InlineSpan(InlineSpanKind.Plain, expanded)); return; }
+
+            var branchSpans = ResolvePlanInternal(Compile(expanded, preserveUnresolved ? MessageSchema.LegacyCompatible : null), context, state, depth, collectGlossary, allowNewGlossaryEntries);
+            targetSpans.AddRange(branchSpans);
+        }
+
+        private void ResolveInputHintSegment(MessageSegment segment, IDescriptionResolveContext context, ResolutionState state, List<InlineSpan> targetSpans)
+        {
+            var hint = segment.InputHint;
+            string text = (context.TryGetContextObject<IInputHintResolver>("input.resolver", out var cr) && cr != null && cr.TryResolveInputHint(hint.ActionId, context, out string s1) && !string.IsNullOrEmpty(s1)) ? s1
+                : (_registry.InputHintResolver != null && _registry.InputHintResolver.TryResolveInputHint(hint.ActionId, context, out string s2) && !string.IsNullOrEmpty(s2)) ? s2
+                : hint.FallbackLabel;
+            state.Dependencies.Add(new DependencyKey("input", hint.ActionId));
+            targetSpans.Add(new InlineSpan(InlineSpanKind.Emphasis, text, "input.hint"));
         }
 
         private void ResolveSemanticSegment(
@@ -554,82 +619,11 @@ namespace ZeroEngine.Description
             bool preserveUnresolved)
         {
             var reference = segment.ValueRef;
-            ResolvedValue resolved;
-            if (reference.IsPositional)
+            ResolvedValue resolved = EvaluateValueRef(segment, context, state, preserveUnresolved, out bool keepRaw);
+            if (keepRaw)
             {
-                if (context.PositionalArguments != null &&
-                    reference.PositionalIndex >= 0 &&
-                    reference.PositionalIndex < context.PositionalArguments.Count)
-                {
-                    resolved = WrapPositionalObject(
-                        context.PositionalArguments[reference.PositionalIndex],
-                        reference.Format,
-                        context.Culture,
-                        state.Diagnostics);
-                }
-                else
-                {
-                    if (preserveUnresolved && !string.IsNullOrEmpty(segment.RawToken))
-                    {
-                        targetSpans.Add(new InlineSpan(InlineSpanKind.Plain, segment.RawToken));
-                        return;
-                    }
-                    state.Diagnostics.Add(new DescriptionDiagnostic(
-                        DescriptionDiagnosticSeverity.Warning,
-                        "missing-positional-arg",
-                        $"Positional argument {{{reference.PositionalIndex}}} was not supplied."));
-                    resolved = ResolvedValue.Missing();
-                }
-            }
-            else if (context.TryGetScopedValue(reference.SlotId, out var scoped))
-            {
-                resolved = scoped;
-            }
-            else if (_registry.TryGetDescriptor(reference.SlotId, out var descriptor))
-            {
-                if (context.IsExternalModContent && !descriptor.AllowInExternalMods)
-                {
-                    state.Diagnostics.Add(new DescriptionDiagnostic(
-                        DescriptionDiagnosticSeverity.Error,
-                        "mod-disallowed-slot",
-                        $"External mod template is not authorized to read slot '{reference.SlotId}'."));
-                    resolved = ResolvedValue.Error("unauthorized-slot", "?");
-                }
-                else
-                {
-                    for (int i = 0; i < descriptor.Dependencies.Count; i++)
-                        state.Dependencies.Add(descriptor.Dependencies[i]);
-                    try
-                    {
-                        resolved = descriptor.Reader(context, reference);
-                        if (preserveUnresolved && resolved.IsUnboundContext && !string.IsNullOrEmpty(segment.RawToken))
-                        {
-                            targetSpans.Add(new InlineSpan(InlineSpanKind.Plain, segment.RawToken));
-                            return;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        state.Diagnostics.Add(new DescriptionDiagnostic(
-                            DescriptionDiagnosticSeverity.Error,
-                            "value-slot-exception",
-                            $"Slot '{reference.SlotId}' reader failed: {ex.Message}"));
-                        resolved = ResolvedValue.Error(ex.Message);
-                    }
-                }
-            }
-            else
-            {
-                if (preserveUnresolved && !string.IsNullOrEmpty(segment.RawToken))
-                {
-                    targetSpans.Add(new InlineSpan(InlineSpanKind.Plain, segment.RawToken));
-                    return;
-                }
-                state.Diagnostics.Add(new DescriptionDiagnostic(
-                    DescriptionDiagnosticSeverity.Warning,
-                    "unresolved-value-slot",
-                    $"Value slot '{reference.SlotId}' is not registered."));
-                resolved = ResolvedValue.Missing(null, $"Unknown slot '{reference.SlotId}'");
+                targetSpans.Add(new InlineSpan(InlineSpanKind.Plain, segment.RawToken));
+                return;
             }
 
             string numberMode = state.Policy?.NumberDisplayMode;
@@ -644,6 +638,88 @@ namespace ZeroEngine.Description
             }
             string role = ResolveValueRole(resolved);
             targetSpans.Add(new InlineSpan(InlineSpanKind.Value, display, role, null, resolved));
+        }
+
+        private ResolvedValue EvaluateValueRef(
+            MessageSegment segment,
+            IDescriptionResolveContext context,
+            ResolutionState state,
+            bool preserveUnresolved,
+            out bool keepRawToken)
+        {
+            keepRawToken = false;
+            var reference = segment.ValueRef;
+            if (reference.IsPositional)
+            {
+                if (context.PositionalArguments != null &&
+                    reference.PositionalIndex >= 0 &&
+                    reference.PositionalIndex < context.PositionalArguments.Count)
+                {
+                    return WrapPositionalObject(
+                        context.PositionalArguments[reference.PositionalIndex],
+                        reference.Format,
+                        context.Culture,
+                        state.Diagnostics);
+                }
+
+                if (preserveUnresolved && !string.IsNullOrEmpty(segment.RawToken))
+                {
+                    keepRawToken = true;
+                    return default;
+                }
+                state.Diagnostics.Add(new DescriptionDiagnostic(
+                    DescriptionDiagnosticSeverity.Warning,
+                    "missing-positional-arg",
+                    $"Positional argument {{{reference.PositionalIndex}}} was not supplied."));
+                return ResolvedValue.Missing();
+            }
+
+            if (context.TryGetScopedValue(reference.SlotId, out var scoped))
+                return scoped;
+
+            if (_registry.TryGetDescriptor(reference.SlotId, out var descriptor))
+            {
+                if (context.IsExternalModContent && !descriptor.AllowInExternalMods)
+                {
+                    state.Diagnostics.Add(new DescriptionDiagnostic(
+                        DescriptionDiagnosticSeverity.Error,
+                        "mod-disallowed-slot",
+                        $"External mod template is not authorized to read slot '{reference.SlotId}'."));
+                    return ResolvedValue.Error("unauthorized-slot", "?");
+                }
+
+                for (int i = 0; i < descriptor.Dependencies.Count; i++)
+                    state.Dependencies.Add(descriptor.Dependencies[i]);
+                try
+                {
+                    var rv = descriptor.Reader(context, reference);
+                    if (preserveUnresolved && rv.IsUnboundContext && !string.IsNullOrEmpty(segment.RawToken))
+                    {
+                        keepRawToken = true;
+                        return default;
+                    }
+                    return rv;
+                }
+                catch (Exception ex)
+                {
+                    state.Diagnostics.Add(new DescriptionDiagnostic(
+                        DescriptionDiagnosticSeverity.Error,
+                        "value-slot-exception",
+                        $"Slot '{reference.SlotId}' reader failed: {ex.Message}"));
+                    return ResolvedValue.Error(ex.Message);
+                }
+            }
+
+            if (preserveUnresolved && !string.IsNullOrEmpty(segment.RawToken))
+            {
+                keepRawToken = true;
+                return default;
+            }
+            state.Diagnostics.Add(new DescriptionDiagnostic(
+                DescriptionDiagnosticSeverity.Warning,
+                "unresolved-value-slot",
+                $"Value slot '{reference.SlotId}' is not registered."));
+            return ResolvedValue.Missing(null, $"Unknown slot '{reference.SlotId}'");
         }
 
         private static ResolvedValue WrapPositionalObject(
@@ -754,6 +830,7 @@ namespace ZeroEngine.Description
 
             var refSemanticIds = CollectSemanticSet(refPlan);
             var refValueCounts = CollectValueCounts(refPlan);
+            var refInputHints = CollectInputHintSet(refPlan);
             ValidatePlanReferences(entryId, "Reference", refPlan, registry, validationContext, issues);
 
             if (localizedTemplates == null)
@@ -831,6 +908,10 @@ namespace ZeroEngine.Description
                             $"{entryId}[{locale}]"));
                     }
                 }
+
+                var locInputHints = CollectInputHintSet(locPlan);
+                foreach (var id in refInputHints) if (!locInputHints.Contains(id)) issues.Add(new DescriptionDiagnostic(DescriptionDiagnosticSeverity.Error, "missing-input-hint", $"{entryId} [{locale}] missing input hint '{{input:{id}}}'.", $"{entryId}[{locale}]"));
+                foreach (var id in locInputHints) if (!refInputHints.Contains(id)) issues.Add(new DescriptionDiagnostic(DescriptionDiagnosticSeverity.Error, "unexpected-input-hint", $"{entryId} [{locale}] contains unexpected input hint '{{input:{id}}}'.", $"{entryId}[{locale}]"));
             }
 
             return issues;
@@ -865,6 +946,15 @@ namespace ZeroEngine.Description
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < plan.SemanticRefs.Count; i++)
                 set.Add(plan.SemanticRefs[i].CanonicalKey);
+            return set;
+        }
+
+        private static HashSet<string> CollectInputHintSet(MessagePlan plan)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < plan.InputHints.Count; i++)
+                if (plan.InputHints[i].IsValid)
+                    set.Add(plan.InputHints[i].ActionId);
             return set;
         }
 

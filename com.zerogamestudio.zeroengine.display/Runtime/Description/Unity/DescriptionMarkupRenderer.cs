@@ -13,16 +13,27 @@ namespace ZeroEngine.Description.Unity
     public static class DescriptionMarkupRenderer
     {
         private static readonly Regex ShortCjkUnitRegex = new Regex(
-            @"(?<![A-Za-z0-9_.])(\d+(?:[.,~/-]\d+)?(?:\s?[次秒层把格点名个段发枚颗条%])[。，、！？.,!?]?)",
+            @"(?<![A-Za-z0-9_.])(\d+(?:[.,~/-]\d+)?(?:\s?[次秒层層把格点點名个個段发發枚颗顆条條回회초%])[。，、！？.,!?]?)",
             RegexOptions.Compiled);
 
+        private static readonly Regex ShortMultiLocaleUnitRegex = new Regex(
+            @"(?<![A-Za-z0-9_.])(\d+(?:[.,~/-]\d+)?(?:\s?(?:[次秒层層把格点點名个個段发發枚颗顆条條回회초%][。，、！？.,!?]?|(?:ms|s|m|cm|hp|mp|dmg|atk|def|stk|sec|sek|seg|sn|с|×)(?![A-Za-z\p{L}])\.?)))",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
         /// <summary>
-        /// Wraps short trailing number+unit tokens (such as "6 次。" or "3 秒") outside TMP tags and
-        /// &lt;noparse&gt; blocks in &lt;nobr&gt; so a lone CJK counter/punctuation never orphans on its own line.
+        /// Wraps short trailing number+unit tokens (both CJK like "6 次。" / "3 秒" and European like
+        /// "3 s." / "25 %" / "2×") outside TMP tags and &lt;noparse&gt; blocks in &lt;nobr&gt; so a lone
+        /// unit or punctuation mark never orphans on its own line.
         /// </summary>
         public static string PreventShortUnitOrphans(string markup)
         {
+            return PreventShortUnitOrphans(markup, customUnitRegex: null);
+        }
+
+        public static string PreventShortUnitOrphans(string markup, Regex customUnitRegex)
+        {
             if (string.IsNullOrEmpty(markup)) return markup;
+            var activeRegex = customUnitRegex ?? ShortMultiLocaleUnitRegex;
             var sb = new StringBuilder(markup.Length + 24);
             int i = 0;
             int noParseDepth = 0;
@@ -34,7 +45,7 @@ namespace ZeroEngine.Description.Unity
                 if (end <= plainStart) return;
                 string seg = markup.Substring(plainStart, end - plainStart);
                 if (noParseDepth == 0 && noBreakDepth == 0)
-                    sb.Append(ShortCjkUnitRegex.Replace(seg, "<nobr>$1</nobr>"));
+                    sb.Append(activeRegex.Replace(seg, "<nobr>$1</nobr>"));
                 else
                     sb.Append(seg);
             }

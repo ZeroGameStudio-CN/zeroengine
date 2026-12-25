@@ -1,0 +1,19 @@
+{
+  "name": "ZeroEngine.Localization.Editor",
+  "rootNamespace": "ZeroEngine.Localization.Editor",
+  "references": [
+    "ZeroEngine.Localization.Core",
+    "ZeroEngine.Localization"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

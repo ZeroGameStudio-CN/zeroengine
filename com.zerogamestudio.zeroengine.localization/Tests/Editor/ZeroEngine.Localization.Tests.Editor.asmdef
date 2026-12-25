@@ -2,7 +2,9 @@
     "name": "ZeroEngine.Localization.Tests.Editor",
     "rootNamespace": "ZeroEngine.Localization.Tests",
     "references": [
+        "ZeroEngine.Localization.Core",
         "ZeroEngine.Localization",
+        "ZeroEngine.Localization.Editor",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

@@ -2,7 +2,9 @@
   "name": "ZeroEngine.Localization.Tmp.Editor",
   "rootNamespace": "ZeroEngine.Localization.Tmp.Editor",
   "references": [
+    "ZeroEngine.Localization.Core",
     "ZeroEngine.Localization",
+    "ZeroEngine.Localization.Editor",
     "ZeroEngine.Localization.Tmp",
     "Unity.TextMeshPro",
     "Unity.ugui"
