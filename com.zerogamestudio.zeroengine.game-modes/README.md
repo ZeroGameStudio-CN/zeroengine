@@ -1,6 +1,6 @@
 # ZeroEngine Game Modes
 
-Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, and DLC entitlements.
+Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, DLC entitlements, and CrossLink inter-game protocol.
 
 ---
 
@@ -231,20 +231,23 @@ rankingData.RecordAttack(won: true, scoreChange: 30);
 
 # ZeroEngine.Dlc
 
-ZeroEngine.Dlc is the platform-neutral foundation for DLC and content-pack access checks.
+ZeroEngine.Dlc is the platform-neutral foundation for DLC, cross-app ownership, and offline signed-voucher entitlement checks (`ZeroEngine.Dlc.asmdef`, zero dependency on `ZeroEngine.CrossLink` or storefront SDKs).
 
 ## Runtime Contracts
 
-- `IDlcEntitlementService` answers whether a DLC id is owned and installed.
-- `ContentPackCatalog` maps content-pack ids to base-game or DLC requirements.
-- `ContentAvailabilityService` checks whether a content pack can be used.
-- `LocalDlcEntitlementService` supports Editor, tests, demos, and non-store builds.
+- `IDlcEntitlementService` / `DlcEntitlement`: answers whether an entitlement id is owned, installed, attributed (`Source`), and optionally expiring (`ExpiresAtUnixSeconds`).
+- `ContentPackDefinition` / `ContentPackCatalog`: maps content-pack ids to base-game availability or composable `ContentAccessRuleMode` (`AnyOf` / `AllOf`) entitlement rules (e.g., owning the paid DLC **or** owning a sister title unlocks the same pack for free).
+- `ContentAvailabilityService` / `ContentAvailabilityResult`: evaluates pack availability with deterministic attribution (`GrantedByEntitlementId`, `GrantedBySource`) so UI can suppress duplicate purchase prompts.
+- `CompositeDlcEntitlementService`: aggregates multiple entitlement providers (`Steam`, `SignedVoucher`, `Local`, etc.) with fail-closed behavior and earliest/best grant resolution.
+- `MappedDlcEntitlementService<TExternalId>`: storefront-agnostic bridge mapping external IDs (e.g., Steam AppIDs) for direct DLC checks (`BindDirectDlc`) and cross-app ownership checks (`BindCrossApp`) via injected delegates.
+- `SignedVoucherEntitlementService` / `SignedEntitlementVoucher` / `IVoucherSignatureVerifier`: verifies cross-platform offline signed vouchers (`zeroengine.entitlement.voucher.v1`, byte-compatible with Godot `addons/zero_dlc`), supporting revocation lists, atomic directory persistence with re-verification on reload, and soft-refresh queries.
+- `LocalDlcEntitlementService`: in-memory provider for Editor, tests, demos, and non-store builds.
 
 ## Adapter Boundary
 
 This package does not reference Steamworks, Unity Addressables, platform SDKs, P5, POB, remote catalogs, or CDN APIs.
 
-Storefront adapters should implement `IDlcEntitlementService` in separate packages or project code. Addressables loaders should ask `ContentAvailabilityService` before loading DLC-only keys, but the Addressables handle lifecycle remains owned by the project or a separate Addressables adapter package.
+Storefront adapters should implement `IDlcEntitlementService` or wire callbacks into `MappedDlcEntitlementService<TExternalId>` in separate packages or project code. Addressables loaders should ask `ContentAvailabilityService` before loading DLC-only keys, while handle lifecycles remain owned by the project or an Addressables adapter package.
 
 ## Minimal Use
 
@@ -254,9 +257,32 @@ entitlements.SetEntitlement("dlc.afterfall", DlcEntitlement.OwnedInstalled);
 
 var catalog = ContentPackCatalog.CreateInMemory(new[]
 {
-    new ContentPackDefinition("chapter.afterfall", false, "dlc.afterfall", "Afterfall")
+    new ContentPackDefinition("chapter.afterfall", false, new[] { "dlc.afterfall", "pob.base_owner" }, ContentAccessRuleMode.AnyOf, "Afterfall")
 });
 
 var availability = new ContentAvailabilityService(catalog, entitlements);
 var result = availability.CanUseContent("chapter.afterfall");
 ```
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.crosslink -->
+
+# ZeroEngine.CrossLink
+
+Engine-agnostic inter-game bridge (`ZeroEngine.CrossLink.asmdef`, zero mutual dependency with `ZeroEngine.Dlc`) implementing [`docs/specs/zerolink-protocol-v1.md`](../docs/specs/zerolink-protocol-v1.md), byte-compatible with Godot `addons/zero_crosslink` 0.2.0.
+
+## Runtime Contracts
+
+- `CrossLinkProtocol` / `CrossLinkEventTypes` / `CrossLinkEvent`: standard schemas (`zerolink.*.v1`), ZGS common event taxonomy (`session.victory`, `boss.defeated`, `achievement.unlocked`, `character.changed`, etc.), identifier safety guards, and `Newtonsoft.Json` nested payload support.
+- `CrossLinkSnapshotStore` / `CrossLinkSnapshot`: atomic read-only cross-game state snapshots (`ZeroLink/snapshots/<game_id>.v1.json`) with backup fallback; never mutates another game's save directory.
+- `CrossLinkLocalTcpHost` / `CrossLinkLocalTcpClient`: non-blocking loopback (`127.0.0.1`) `ndjson_tcp_v1` event streaming with per-session handshake token, `subscribe_events` prefix filtering, `ping`/`pong` keepalive, and reconnect backoff.
+- `CrossLinkGrantMailbox` / `CrossLinkGrant` / `ICrossLinkGrantVerifier`: cross-game claimable reward receipts with optional asymmetric signature verification, source-app ownership guard, and persistent idempotent claim ledger (`zerolink.claims.v1`).
+- `CrossLinkRuleCatalog` / `CrossLinkReactionRule` / `CrossLinkOutboundMap` / `CrossLinkEventRouter`: Inspector-authorable `ScriptableObject` response routing supporting wildcards, nested dot-path payload predicates, numeric min/max thresholds, priority/specificity ranking, and per-rule cooldowns.
+
+## Version History
+
+### 1.1.0
+- Added `ZeroEngine.CrossLink` assembly (`Runtime/CrossLink/ZeroEngine.CrossLink.asmdef`) implementing `zerolink-protocol-v1`.
+- Extended `ZeroEngine.Dlc` with composable `AnyOf`/`AllOf` rules, `CompositeDlcEntitlementService`, `MappedDlcEntitlementService<TExternalId>`, and `SignedVoucherEntitlementService` (revocation, atomic directory reload, soft-refresh).
+- Switched CrossLink/Dlc JSON serialization to `com.unity.nuget.newtonsoft-json` `3.2.1` for full nested payload support.
