@@ -292,13 +292,16 @@ namespace ZGS.Analytics.Tests.Editor
             const string idA = "1234567890abcdef1234567890abcde1";
             const string idB = "1234567890abcdef1234567890abcde2";
             string sharedPath = CreateZip("shared-path-conflict.zip");
+            string aliasPath = Path.Combine(Path.GetDirectoryName(sharedPath), ".", Path.GetFileName(sharedPath));
 
             Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(idA, sharedPath, "POB_v1", "Synthetic"));
-            // Exact same (submissionId, zipPath) remains idempotent.
+            // Exact same (submissionId, zipPath) and normalized path alias remain idempotent.
             Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(idA, sharedPath, "POB_v1", "Synthetic"));
-            // Different submissionId reusing an active queued zipPath MUST be rejected, never silently reported as enqueued.
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(idA, aliasPath, "POB_v1", "Synthetic"));
+            // Different submissionId reusing an active queued zipPath (direct or alias) MUST be rejected.
             Assert.IsFalse(FeedbackUploadQueue.TryEnqueue(idB, sharedPath, "POB_v1", "Synthetic"));
-            Assert.IsFalse(FeedbackUploadQueue.TryEnqueue(string.Empty, sharedPath, "POB_v1", "Synthetic"));
+            Assert.IsFalse(FeedbackUploadQueue.TryEnqueue(idB, aliasPath, "POB_v1", "Synthetic"));
+            Assert.IsFalse(FeedbackUploadQueue.TryEnqueue(string.Empty, aliasPath, "POB_v1", "Synthetic"));
 
             Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
             var pending = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");

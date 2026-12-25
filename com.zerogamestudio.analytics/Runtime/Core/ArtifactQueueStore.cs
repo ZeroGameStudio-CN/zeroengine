@@ -53,8 +53,10 @@ namespace ZGS.Analytics
         private readonly List<ArtifactUploadItem> _items = new List<ArtifactUploadItem>();
         private readonly HashSet<string> _tombstones = new HashSet<string>(StringComparer.Ordinal);
         private int _journalEpoch;
+        private bool _epochPublishUncertain;
         private bool _initialized;
         private bool _bootstrapBarrierVerified;
+        internal Action<string> _epochWriteHook;
 
         public bool IsBootstrapBarrierVerified => _bootstrapBarrierVerified;
         public bool IsWindowsSlotMode => _useWindowsSlotMode;
@@ -153,8 +155,21 @@ namespace ZGS.Analytics
                 long now = _utcNowSecondsProvider();
                 PurgeExpiredCrashDumpsLocked(now);
 
+                string generatedLegacyId = null;
                 string key = ItemIdentityKey(metadata);
-                if (!string.IsNullOrEmpty(key) && _tombstones.Contains(key))
+                if (string.IsNullOrEmpty(key))
+                {
+                    if (!metadata.isLegacyNoId)
+                    {
+                        failureCode = FeedbackFailureCodes.InvalidRequest;
+                        failureReason = "missing_identity";
+                        return false;
+                    }
+
+                    generatedLegacyId = Guid.NewGuid().ToString("N");
+                    key = (metadata.category ?? ArtifactCategories.Feedback) + ":" + generatedLegacyId;
+                }
+                if (_tombstones.Contains(key))
                 {
                     failureCode = FeedbackFailureCodes.InvalidRequest;
                     failureReason = "already_tombstoned";
@@ -198,6 +213,8 @@ namespace ZGS.Analytics
                 }
 
                 ArtifactUploadItem item = metadata.Copy();
+                if (!string.IsNullOrEmpty(generatedLegacyId))
+                    item.idempotencyKey = generatedLegacyId;
                 item.fileSize = fileSize;
                 item.fileSha256 = sha256;
                 item.contentMd5Base64 = md5Base64;
@@ -544,6 +561,16 @@ namespace ZGS.Analytics
 
         private void MaybeCompactWindowsJournalLocked()
         {
+            string epochPath = Path.Combine(_rootDir, JournalEpochName);
+            if (_epochPublishUncertain)
+            {
+                // Previous epoch publish threw mid-flight: repair the epoch marker back to the still-authoritative
+                // active journal BEFORE touching the standby journal; abort if repair still fails.
+                _epochWriteHook?.Invoke(epochPath);
+                WriteEpochWriteThrough(epochPath, _journalEpoch);
+                _epochPublishUncertain = false;
+            }
+
             string active = GetActiveJournalPath();
             var info = new FileInfo(active);
             if (!info.Exists || info.Length <= JournalCompactionThresholdBytes)
@@ -558,8 +585,11 @@ namespace ZGS.Analytics
                 sb.Append(FormatCrcLine(JsonUtility.ToJson(rec)));
             }
             WriteTextWriteThrough(nextJournal, sb.ToString());
-            WriteTextWriteThrough(Path.Combine(_rootDir, JournalEpochName), nextEpoch + "\n");
+            _epochPublishUncertain = true;
+            _epochWriteHook?.Invoke(epochPath);
+            WriteEpochWriteThrough(epochPath, nextEpoch);
             _journalEpoch = nextEpoch;
+            _epochPublishUncertain = false;
             try
             {
                 TruncateFileWriteThrough(active);
@@ -702,6 +732,20 @@ namespace ZGS.Analytics
             using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 fs.SetLength(0);
+                fs.Flush(true);
+            }
+        }
+
+        private static void WriteEpochWriteThrough(string path, int epoch)
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(epoch + "\n");
+            using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                // Overwrite bytes from offset 0 BEFORE adjusting length so the epoch marker is never truncated to empty first.
+                fs.Seek(0, SeekOrigin.Begin);
+                fs.Write(bytes, 0, bytes.Length);
+                if (fs.Length != bytes.Length)
+                    fs.SetLength(bytes.Length);
                 fs.Flush(true);
             }
         }

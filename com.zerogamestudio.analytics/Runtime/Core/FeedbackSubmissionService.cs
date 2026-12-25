@@ -23,6 +23,7 @@ namespace ZGS.Analytics
         /// </summary>
         public static Func<FeedbackContextSupplement> ContextSupplementProvider { get; set; }
 
+        private static readonly object EventSync = new object();
         private static event Action<FeedbackUploadCompletion> _uploadSucceeded;
         private static event Action<FeedbackUploadFailure> _uploadFailed;
 
@@ -30,20 +31,38 @@ namespace ZGS.Analytics
         {
             add
             {
-                EnsureQueueEventSubscribed();
-                _uploadSucceeded += value;
+                lock (EventSync)
+                {
+                    EnsureQueueEventSubscribedLocked();
+                    _uploadSucceeded += value;
+                }
             }
-            remove => _uploadSucceeded -= value;
+            remove
+            {
+                lock (EventSync)
+                {
+                    _uploadSucceeded -= value;
+                }
+            }
         }
 
         public static event Action<FeedbackUploadFailure> UploadFailed
         {
             add
             {
-                EnsureQueueEventSubscribed();
-                _uploadFailed += value;
+                lock (EventSync)
+                {
+                    EnsureQueueEventSubscribedLocked();
+                    _uploadFailed += value;
+                }
             }
-            remove => _uploadFailed -= value;
+            remove
+            {
+                lock (EventSync)
+                {
+                    _uploadFailed -= value;
+                }
+            }
         }
 
         public static event Action<FeedbackSubmissionStatus> StatusChanged
@@ -64,16 +83,20 @@ namespace ZGS.Analytics
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetRuntimeState()
         {
-            if (_queueEventSubscribed)
+            lock (EventSync)
             {
-                FeedbackUploadQueue.QueuedSubmissionSucceeded -= HandleQueuedSubmissionSucceeded;
-                FeedbackUploadQueue.QueuedSubmissionFailed -= HandleQueuedSubmissionFailed;
+                if (_queueEventSubscribed)
+                {
+                    FeedbackUploadQueue.QueuedSubmissionSucceeded -= HandleQueuedSubmissionSucceeded;
+                    FeedbackUploadQueue.QueuedSubmissionFailed -= HandleQueuedSubmissionFailed;
+                }
+
+                _queueEventSubscribed = false;
+                _uploadSucceeded = null;
+                _uploadFailed = null;
             }
 
-            _queueEventSubscribed = false;
             ContextSupplementProvider = null;
-            _uploadSucceeded = null;
-            _uploadFailed = null;
         }
 
         internal static FeedbackContextSupplement ResolveContextSupplement(FeedbackSubmissionRequest request)
@@ -169,7 +192,8 @@ namespace ZGS.Analytics
                                 version,
                                 safeUserName))
                         {
-                            DeleteIfExists(zipPath);
+                            if (!FeedbackUploadQueue.ContainsQueuedZipPath(zipPath))
+                                DeleteIfExists(zipPath);
                             Complete(
                                 completed,
                                 ref callbackInvoked,
@@ -352,6 +376,14 @@ namespace ZGS.Analytics
 
         private static void EnsureQueueEventSubscribed()
         {
+            lock (EventSync)
+            {
+                EnsureQueueEventSubscribedLocked();
+            }
+        }
+
+        private static void EnsureQueueEventSubscribedLocked()
+        {
             if (_queueEventSubscribed)
                 return;
 
@@ -362,7 +394,9 @@ namespace ZGS.Analytics
 
         private static void HandleQueuedSubmissionSucceeded(FeedbackUploadCompletion completion)
         {
-            Action<FeedbackUploadCompletion> handlers = _uploadSucceeded;
+            Action<FeedbackUploadCompletion> handlers;
+            lock (EventSync)
+                handlers = _uploadSucceeded;
             if (handlers == null)
                 return;
 
@@ -382,7 +416,9 @@ namespace ZGS.Analytics
 
         private static void HandleQueuedSubmissionFailed(FeedbackUploadFailure failure)
         {
-            Action<FeedbackUploadFailure> handlers = _uploadFailed;
+            Action<FeedbackUploadFailure> handlers;
+            lock (EventSync)
+                handlers = _uploadFailed;
             if (handlers == null)
                 return;
             foreach (Action<FeedbackUploadFailure> handler in handlers.GetInvocationList())

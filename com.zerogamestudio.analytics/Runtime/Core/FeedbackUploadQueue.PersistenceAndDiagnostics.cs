@@ -427,6 +427,48 @@ namespace ZGS.Analytics
             return true;
         }
 
+        private static readonly StringComparer QueuePathComparer =
+            Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+        private static readonly StringComparison QueuePathComparison =
+            Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        internal static string NormalizeQueuePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return string.Empty;
+            try
+            {
+                return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch (Exception)
+            {
+                return path.Trim();
+            }
+        }
+
+        internal static bool QueuePathsEqual(string left, string right)
+        {
+            string normLeft = NormalizeQueuePath(left);
+            string normRight = NormalizeQueuePath(right);
+            return !string.IsNullOrEmpty(normLeft) && string.Equals(normLeft, normRight, QueuePathComparison);
+        }
+
+        internal static bool ContainsQueuedZipPath(string zipPath)
+        {
+            if (AnalyticsBootstrap.IsAutomationIsolated || string.IsNullOrWhiteSpace(zipPath))
+                return false;
+            if (_pendingUploads == null)
+                LoadQueue();
+            return _pendingUploads != null && _pendingUploads.Exists(p => QueuePathsEqual(p.zipPath, zipPath));
+        }
+
+        internal static string ComputeCanonicalReceiptId(string project, string submissionId)
+        {
+            return ComputeChecksum(
+                "feedback-submission-v1\0" + (project ?? string.Empty) + "\0" + (submissionId ?? string.Empty));
+        }
+
         private static string ComputeChecksum(string value)
         {
             using (var sha = SHA256.Create())

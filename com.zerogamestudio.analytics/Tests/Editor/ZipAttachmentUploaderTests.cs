@@ -439,28 +439,49 @@ namespace ZGS.Analytics.Tests.Editor
             sentinelRt.Create();
             RenderTexture previousActive = RenderTexture.active;
             Texture2D scaledResult = null;
+            Texture2D decodedCheck = null;
             try
             {
                 byte[] originalJpgBytes = smallTex.EncodeToJPG(85);
                 byte[] originalPngBytes = smallTex.EncodeToPNG();
 
-                string tempJpgPath = Path.Combine(fixture.TempRoot, "shot.jpg");
-                string tempPngPath = Path.Combine(fixture.TempRoot, "shot.png");
-                File.WriteAllBytes(tempJpgPath, originalJpgBytes);
-                File.WriteAllBytes(tempPngPath, originalPngBytes);
+                // Exact legacy collision basename: prefix "Report" generates entry "Report/Report_Screenshot1.jpg",
+                // which previously wrote & deleted Path.Combine(fixture.TempRoot, "Report_Screenshot1.jpg").
+                string collidingJpgPath = Path.Combine(fixture.TempRoot, "Report_Screenshot1.jpg");
+                string collidingPngPath = Path.Combine(fixture.TempRoot, "Report_Screenshot1.png");
+                File.WriteAllBytes(collidingJpgPath, originalJpgBytes);
+                File.WriteAllBytes(collidingPngPath, originalPngBytes);
 
-                // Case 1: Screenshot .jpg already lives in TempRoot (same directory & basename as legacy outPath).
-                Assert.IsTrue(InvokeCreateZip(fixture, null, new[] { tempJpgPath }));
-                Assert.IsTrue(File.Exists(tempJpgPath), "Source screenshot .jpg in temp directory must never be deleted.");
-                CollectionAssert.AreEqual(originalJpgBytes, File.ReadAllBytes(tempJpgPath), "Source screenshot .jpg must never be overwritten.");
+                // Case 1: Screenshot .jpg at the exact colliding path in TempRoot.
+                Assert.IsTrue(InvokeCreateZip(fixture, null, new[] { collidingJpgPath }));
+                Assert.IsTrue(File.Exists(collidingJpgPath), "Source screenshot .jpg at colliding temp path must never be deleted.");
+                CollectionAssert.AreEqual(originalJpgBytes, File.ReadAllBytes(collidingJpgPath), "Source screenshot .jpg must never be overwritten.");
+                using (ZipArchive zip1 = ZipFile.OpenRead(fixture.ZipPath))
+                {
+                    byte[] zippedJpg = ReadEntryBytes(zip1, "Report/Report_Screenshot1.jpg");
+                    Assert.Greater(zippedJpg.Length, 0);
+                    decodedCheck = new Texture2D(2, 2);
+                    Assert.IsTrue(decodedCheck.LoadImage(zippedJpg, false), "Zipped screenshot must be a valid decodable JPEG.");
+                    string manifest1 = CompactJson(ReadEntryText(zip1, "Report/UploadManifest.json"));
+                    StringAssert.Contains("\"entryName\":\"Report/Report_Screenshot1.jpg\"", manifest1);
+                    StringAssert.Contains("\"status\":\"included\"", manifest1);
+                    UnityEngine.Object.DestroyImmediate(decodedCheck);
+                    decodedCheck = null;
+                }
 
                 if (File.Exists(fixture.ZipPath))
                     File.Delete(fixture.ZipPath);
 
-                // Case 2: Packaging shot.png while shot.jpg pre-exists in TempRoot must preserve sibling shot.jpg untouched.
-                Assert.IsTrue(InvokeCreateZip(fixture, null, new[] { tempPngPath }));
-                Assert.IsTrue(File.Exists(tempJpgPath), "Sibling shot.jpg in temp directory must never be deleted when packaging shot.png.");
-                CollectionAssert.AreEqual(originalJpgBytes, File.ReadAllBytes(tempJpgPath), "Sibling shot.jpg must never be overwritten.");
+                // Case 2: Packaging Report_Screenshot1.png while Report_Screenshot1.jpg pre-exists in TempRoot.
+                Assert.IsTrue(InvokeCreateZip(fixture, null, new[] { collidingPngPath }));
+                Assert.IsTrue(File.Exists(collidingJpgPath), "Sibling Report_Screenshot1.jpg in temp directory must never be deleted when packaging PNG.");
+                CollectionAssert.AreEqual(originalJpgBytes, File.ReadAllBytes(collidingJpgPath), "Sibling Report_Screenshot1.jpg must never be overwritten.");
+                using (ZipArchive zip2 = ZipFile.OpenRead(fixture.ZipPath))
+                {
+                    byte[] zippedJpg2 = ReadEntryBytes(zip2, "Report/Report_Screenshot1.jpg");
+                    decodedCheck = new Texture2D(2, 2);
+                    Assert.IsTrue(decodedCheck.LoadImage(zippedJpg2, false));
+                }
 
                 // Case 3: DownscaleIfNeeded must restore the caller's active RenderTexture instead of clobbering it to null.
                 RenderTexture.active = sentinelRt;
@@ -476,6 +497,8 @@ namespace ZGS.Analytics.Tests.Editor
             finally
             {
                 RenderTexture.active = previousActive;
+                if (decodedCheck != null)
+                    UnityEngine.Object.DestroyImmediate(decodedCheck);
                 if (scaledResult != null && scaledResult != largeTex)
                     UnityEngine.Object.DestroyImmediate(scaledResult);
                 UnityEngine.Object.DestroyImmediate(smallTex);

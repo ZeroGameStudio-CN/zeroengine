@@ -391,23 +391,24 @@ namespace ZGS.Analytics
 
             if (string.Equals(resp.lookup_state, "definitely_not_received", StringComparison.OrdinalIgnoreCase))
             {
-                // Enforce local grace window before accepting DefinitelyNotReceived.
-                // Known activeCommitExpiresAtUtc must protect first-attempt crashes even while lastAttemptAt == 0.
+                // Enforce bounded local grace window before accepting DefinitelyNotReceived.
+                // Known activeCommitExpiresAtUtc protects first-attempt crashes even while lastAttemptAt == 0;
+                // missing expiry falls back to a finite MinReceiptGraceSeconds window anchored at the current attempt.
                 if (item.activeCommitExpiresAtUtc > 0)
                 {
                     long commitGraceUntil = item.activeCommitExpiresAtUtc + 120L;
                     if (nowUtcSeconds < commitGraceUntil)
                         return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "within_inflight_grace");
                 }
-                else if (item.lastAttemptAt > 0)
+                else
                 {
-                    long fallbackGraceUntil = item.lastAttemptAt + MinReceiptGraceSeconds;
-                    if (nowUtcSeconds < fallbackGraceUntil)
+                    long attemptAnchor = item.lastAttemptAt > 0
+                        ? item.lastAttemptAt
+                        : (!string.IsNullOrEmpty(item.activeCommitToken)
+                            ? (item.updatedAtUtc > 0 ? item.updatedAtUtc : item.createdAtUtc)
+                            : 0L);
+                    if (attemptAnchor > 0 && nowUtcSeconds < attemptAnchor + MinReceiptGraceSeconds)
                         return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "within_inflight_grace");
-                }
-                else if (!string.IsNullOrEmpty(item.activeCommitToken))
-                {
-                    return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "within_inflight_grace");
                 }
                 return new ReceiptLookupResult(ReceiptLookupState.DefinitelyNotReceived, reason: "not_received");
             }

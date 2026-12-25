@@ -179,16 +179,34 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.AreEqual(ReceiptLookupState.Indeterminate, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, firstAttemptWithExpiry, 2050).State);
             Assert.AreEqual(ReceiptLookupState.DefinitelyNotReceived, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, firstAttemptWithExpiry, 2120).State);
 
-            // Active commit token without timestamps stays conservative instead of dropping ZIP prematurely.
-            var tokenOnly = new ArtifactUploadItem
+            // Active commit token without expiry uses bounded updatedAtUtc/createdAtUtc anchor (never infinite).
+            var tokenOnlyAnchored = new ArtifactUploadItem
             {
                 submissionId = "11111111111111111111111111111103",
                 fileSha256 = sha,
                 lastAttemptAt = 0,
+                updatedAtUtc = 1000,
                 activeCommitToken = "tok-no-expiry",
                 activeCommitExpiresAtUtc = 0
             };
-            Assert.AreEqual(ReceiptLookupState.Indeterminate, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, tokenOnly, 5000).State);
+            Assert.AreEqual(ReceiptLookupState.Indeterminate, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, tokenOnlyAnchored, 1200).State);
+            Assert.AreEqual(
+                ReceiptLookupState.DefinitelyNotReceived,
+                ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, tokenOnlyAnchored, 1000 + ArtifactTransportPolicy.MinReceiptGraceSeconds).State,
+                "Token-only grace window MUST terminate once MinReceiptGraceSeconds elapses.");
+
+            // Token-only with zero timestamps does not stall infinitely.
+            var tokenOnlyZeroTime = new ArtifactUploadItem
+            {
+                submissionId = "11111111111111111111111111111105",
+                fileSha256 = sha,
+                lastAttemptAt = 0,
+                updatedAtUtc = 0,
+                createdAtUtc = 0,
+                activeCommitToken = "tok-zero-time",
+                activeCommitExpiresAtUtc = 0
+            };
+            Assert.AreEqual(ReceiptLookupState.DefinitelyNotReceived, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, tokenOnlyZeroTime, 5000).State);
 
             // No active ticket and no timestamps -> DefinitelyNotReceived.
             var idleItem = new ArtifactUploadItem
@@ -301,9 +319,13 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.AreEqual(3, finalReload.Count);
             Assert.IsTrue(finalReload.GetSnapshot().Any(i => i.submissionId == item3.submissionId));
 
-            // Simulate torn tail without '\n' in tombstone_log.jsonl -> subsequent terminal delete MUST NOT resurrect!
+            // Simulate torn tail without '\n' in tombstone_log.jsonl AND crash right before DELETE hits journal_a.
+            string journalSnapshotBeforeDelete = File.ReadAllText(journalA, Encoding.UTF8);
             File.AppendAllText(Path.Combine(storeDir, "tombstone_log.jsonl"), "deadbeef|{\"torn_tomb\":true", Encoding.ASCII);
             Assert.IsTrue(finalReload.TryRemoveTerminal(ArtifactQueueStore.ItemIdentityKey(item3), "confirmed_after_torn_tomb"));
+            // Restore journal_a to pre-DELETE state so ONLY the healed tombstone prevents resurrection.
+            File.WriteAllText(journalA, journalSnapshotBeforeDelete, Encoding.UTF8);
+
             var afterTombReload = new ArtifactQueueStore(
                 storeDir,
                 forceWindowsSlotMode: true,
@@ -312,6 +334,76 @@ namespace ZGS.Analytics.Tests.Editor
             afterTombReload.Initialize();
             Assert.AreEqual(2, afterTombReload.Count);
             Assert.IsFalse(afterTombReload.GetSnapshot().Any(i => i.submissionId == item3.submissionId));
+            // Independently prove tombstone survived torn tail: re-enqueueing item3 MUST fail with already_tombstoned.
+            Assert.IsFalse(afterTombReload.TryEnqueueFromFile(payloadFile, item3, out string tombCode, out string tombReason));
+            Assert.AreEqual(FeedbackFailureCodes.InvalidRequest, tombCode);
+            Assert.AreEqual("already_tombstoned", tombReason);
+
+            // Missing identity on non-legacy item MUST be rejected; legacyNoId auto-generates durable idempotencyKey.
+            var missingIdItem = new ArtifactUploadItem { category = ArtifactCategories.Feedback, project = "POB", version = "1.0" };
+            Assert.IsFalse(afterTombReload.TryEnqueueFromFile(payloadFile, missingIdItem, out string missCode, out string missReason));
+            Assert.AreEqual(FeedbackFailureCodes.InvalidRequest, missCode);
+            Assert.AreEqual("missing_identity", missReason);
+
+            var legacyNoIdItem = new ArtifactUploadItem { category = ArtifactCategories.Feedback, project = "POB", version = "1.0", isLegacyNoId = true };
+            Assert.IsTrue(afterTombReload.TryEnqueueFromFile(payloadFile, legacyNoIdItem, out _, out _));
+            var afterLegacyReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterLegacyReload.Initialize();
+            Assert.AreEqual(3, afterLegacyReload.Count, "Auto-assigned idempotencyKey must allow legacyNoId item to survive reload.");
+
+            // Epoch publish failure injection: failing epoch write MUST NOT overwrite standby journal on subsequent failure.
+            string journalASizePad = new string('z', (int)Math.Max(1, ArtifactQueueStore.JournalCompactionThresholdBytes - new FileInfo(journalA).Length + 128));
+            File.AppendAllText(journalA, journalASizePad + "\n", Encoding.ASCII);
+            bool failEpoch = true;
+            afterLegacyReload._epochWriteHook = _ => { if (failEpoch) throw new IOException("simulated_epoch_write_fail"); };
+            var item4 = new ArtifactUploadItem
+            {
+                submissionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa04",
+                category = ArtifactCategories.Feedback,
+                project = "POB",
+                version = "1.0"
+            };
+            Assert.IsTrue(afterLegacyReload.TryEnqueueFromFile(payloadFile, item4, out _, out _));
+            // Epoch stayed 2 because publish failed; capture standby journal_b written during the failed attempt.
+            Assert.AreEqual("2", File.ReadAllText(Path.Combine(storeDir, "journal_epoch.txt")).Trim());
+            string standbySnapshot = File.ReadAllText(journalB, Encoding.UTF8);
+
+            // Another write while epoch hook still fails MUST NOT truncate or overwrite standby journal_b!
+            var item5 = new ArtifactUploadItem
+            {
+                submissionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa05",
+                category = ArtifactCategories.Feedback,
+                project = "POB",
+                version = "1.0"
+            };
+            Assert.IsTrue(afterLegacyReload.TryEnqueueFromFile(payloadFile, item5, out _, out _));
+            Assert.AreEqual(standbySnapshot, File.ReadAllText(journalB, Encoding.UTF8), "Uncertain epoch state must block overwriting standby journal.");
+
+            // Reload from active journal_a must contain ALL 5 items, and clearing hook lets next update compact cleanly to epoch 3.
+            var afterEpochFailReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterEpochFailReload.Initialize();
+            Assert.AreEqual(5, afterEpochFailReload.Count);
+            failEpoch = false;
+            ArtifactUploadItem upd5 = afterLegacyReload.GetSnapshot().Single(i => i.submissionId == item5.submissionId).Copy();
+            upd5.activeCommitToken = "tok-after-epoch-recovery";
+            Assert.IsTrue(afterLegacyReload.TryUpdateItem(upd5));
+            Assert.AreEqual("3", File.ReadAllText(Path.Combine(storeDir, "journal_epoch.txt")).Trim());
+            var afterRecoveryReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterRecoveryReload.Initialize();
+            Assert.AreEqual(5, afterRecoveryReload.Count);
+            Assert.AreEqual("tok-after-epoch-recovery", afterRecoveryReload.GetSnapshot().Single(i => i.submissionId == item5.submissionId).activeCommitToken);
         }
 
         [Test]
@@ -1531,13 +1623,20 @@ namespace ZGS.Analytics.Tests.Editor
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
             string baseUrl = $"http://127.0.0.1:{port}";
 
+            const string strictSubId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb06";
+            string strictCanonicalReceiptId = FeedbackUploadQueue.ComputeCanonicalReceiptId("POB", strictSubId);
+
             Task server = Task.Run(() =>
             {
                 // 1) Missing commit_token -> must NOT hit PUT
                 // 2) Unexpected state -> must NOT hit PUT
-                // 3-4) Presign 404 -> legacy /upload returning explicit receipt_version=2 with wrong ID/SHA -> must reject
-                // 5-6) Presign 404 -> legacy /upload returning unversioned receipt_version=0 with url -> must accept when !RequireFeedbackReceipt
-                for (int i = 0; i < 6; i++)
+                // 3-4) Presign 404 -> legacy /upload returning explicit receipt_version=2 -> must reject
+                // 5-6) Presign 404 -> legacy /upload returning v0 with invalid non-URL "pending" -> must reject
+                // 7-8) Presign 404 -> legacy /upload returning v0 with valid absolute .zip URL -> must accept when !RequireFeedbackReceipt
+                // 9-10) Strict mode: Presign 404 -> legacy /upload v1 wrong project/non-canonical receipt_id -> must reject
+                // 11-12) Strict mode: Presign 404 -> legacy /upload v1 matching project + canonical receipt_id -> must accept
+                // 13-15) isLegacyNoId returning unverified 2xx (receipt_version=2) 3 times -> 3rd hits MaxLegacyUncertainRetries (terminal)
+                for (int i = 0; i < 15; i++)
                 {
                     SyntheticHttpRequest req = ReadSingleHttpRequest(listener);
                     try
@@ -1559,7 +1658,7 @@ namespace ZGS.Analytics.Tests.Editor
                             string putUrl = $"{baseUrl}/put-should-not-run-2";
                             WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"unknown_mode\",\"attempt_id\":\"a2\",\"put_url\":\"{putUrl}\",\"commit_token\":\"tok-2\"}}");
                         }
-                        else if (i == 2)
+                        else if (i == 2 || i == 4 || i == 6 || i == 8 || i == 10)
                         {
                             WriteHttpResponse(req.Stream, "404 Not Found", "{\"detail\":\"not_found\"}");
                         }
@@ -1567,13 +1666,26 @@ namespace ZGS.Analytics.Tests.Editor
                         {
                             WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":2,\"status\":\"ok\",\"submission_id\":\"wrong-id\",\"original_sha256\":\"wrong-sha\",\"receipt_id\":\"rcpt-v2\",\"url\":\"https://example.invalid/bad.zip\"}");
                         }
-                        else if (i == 4)
-                        {
-                            WriteHttpResponse(req.Stream, "404 Not Found", "{\"detail\":\"not_found\"}");
-                        }
                         else if (i == 5)
                         {
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"status\":\"ok\",\"url\":\"pending\"}");
+                        }
+                        else if (i == 7)
+                        {
                             WriteHttpResponse(req.Stream, "200 OK", "{\"status\":\"ok\",\"url\":\"https://example.invalid/ok.zip\"}");
+                        }
+                        else if (i == 9)
+                        {
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"status\":\"ok\",\"project\":\"WRONG\",\"submission_id\":\"{strictSubId}\",\"original_sha256\":\"{sha256}\",\"receipt_id\":\"non-canonical\"}}");
+                        }
+                        else if (i == 11)
+                        {
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"status\":\"ok\",\"project\":\"POB\",\"submission_id\":\"{strictSubId}\",\"original_sha256\":\"{sha256}\",\"receipt_id\":\"{strictCanonicalReceiptId}\"}}");
+                        }
+                        else
+                        {
+                            // i == 12, 13, 14: isLegacyNoId direct POST /upload returning unverified v2 ACK
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":2,\"status\":\"ok\",\"receipt_id\":\"rcpt-unknown\"}");
                         }
                     }
                     finally { req.Close(); }
@@ -1627,11 +1739,53 @@ namespace ZGS.Analytics.Tests.Editor
                 Assert.AreEqual(FeedbackFailureCodes.ResponseProcessing, o3.FailureCode);
                 Assert.AreEqual("legacy_ack_unverified", o3.Reason);
 
-                ArtifactUploadService.AttemptOutcome o4 = default;
-                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb04"), (Func<ArtifactUploadItem, bool>)null, r => o4 = r));
-                Assert.IsTrue(o4.Succeeded, "Unversioned receipt_version=0 legacy response must remain accepted when RequireFeedbackReceipt=false.");
+                ArtifactUploadService.AttemptOutcome o3b = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb04"), (Func<ArtifactUploadItem, bool>)null, r => o3b = r));
+                Assert.IsFalse(o3b.Succeeded, "v0 legacy response with non-URL 'pending' must be rejected.");
+                Assert.AreEqual("legacy_ack_unverified", o3b.Reason);
 
-                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 6 requests.");
+                ArtifactUploadService.AttemptOutcome o4 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb05"), (Func<ArtifactUploadItem, bool>)null, r => o4 = r));
+                Assert.IsTrue(o4.Succeeded, "Unversioned receipt_version=0 legacy response with valid .zip URL must remain accepted when RequireFeedbackReceipt=false.");
+
+                // Strict RequireFeedbackReceipt=true parity with FeedbackDeliveryState.TryReadReceipt
+                AnalyticsConfig.RequireFeedbackReceipt = true;
+                ArtifactUploadService.AttemptOutcome o5 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem(strictSubId), (Func<ArtifactUploadItem, bool>)null, r => o5 = r));
+                Assert.IsFalse(o5.Succeeded, "Strict v1 fallback MUST reject mismatched project / non-canonical receipt_id.");
+                Assert.AreEqual("legacy_ack_unverified", o5.Reason);
+
+                ArtifactUploadService.AttemptOutcome o6 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem(strictSubId), (Func<ArtifactUploadItem, bool>)null, r => o6 = r));
+                Assert.IsTrue(o6.Succeeded, "Strict v1 fallback MUST accept matching project and canonical receipt_id.");
+
+                // isLegacyNoId unverified 2xx consumes legacyUncertainRetries and terminates after MaxLegacyUncertainRetries.
+                AnalyticsConfig.RequireFeedbackReceipt = false;
+                var legacyNoId = new ArtifactUploadItem
+                {
+                    category = ArtifactCategories.Feedback,
+                    project = "POB",
+                    payloadPath = zipPath,
+                    version = "1.0",
+                    fileSize = zipBytes.Length,
+                    fileSha256 = sha256,
+                    contentMd5Base64 = md5,
+                    contentType = "application/zip",
+                    isLegacyNoId = true
+                };
+                ArtifactUploadService.AttemptOutcome l1 = default, l2 = default, l3 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(legacyNoId, (Func<ArtifactUploadItem, bool>)null, r => l1 = r));
+                Assert.IsFalse(l1.Succeeded);
+                Assert.IsFalse(l1.TerminalFailure);
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(legacyNoId, (Func<ArtifactUploadItem, bool>)null, r => l2 = r));
+                Assert.IsFalse(l2.Succeeded);
+                Assert.IsFalse(l2.TerminalFailure);
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(legacyNoId, (Func<ArtifactUploadItem, bool>)null, r => l3 = r));
+                Assert.IsFalse(l3.Succeeded);
+                Assert.IsTrue(l3.TerminalFailure, "3rd unverified 2xx on isLegacyNoId must terminate as legacy_unverifiable.");
+                Assert.AreEqual("legacy_unverifiable", l3.Reason);
+
+                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 15 requests.");
             }
             finally
             {
@@ -1644,6 +1798,180 @@ namespace ZGS.Analytics.Tests.Editor
                 AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
                 AnalyticsConfig.EnableDirectUploadV2 = prevV2;
                 AnalyticsConfig.RequireFeedbackReceipt = prevRequireReceipt;
+                AnalyticsConfig.ArtifactUploadDomain = prevDomain;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator FeedbackUploadQueue_V2CheckpointSurvivesConcurrentListClone_AndAbortsPutIfRemoved()
+        {
+            string prevServer = AnalyticsConfig.ServerUrl;
+            string prevSecret = AnalyticsConfig.UploadSecret;
+            string prevAppId = AnalyticsConfig.AppId;
+            string prevBucket = AnalyticsConfig.ExpectedCosBucketAppId;
+            bool prevV2 = AnalyticsConfig.EnableDirectUploadV2;
+            string prevDomain = AnalyticsConfig.ArtifactUploadDomain;
+            string queueKey = "zgs_test_v2_clone_" + Guid.NewGuid().ToString("N");
+
+            string zipPathA = Path.Combine(_tempDir, "clone_case_a.zip");
+            string zipPathB = Path.Combine(_tempDir, "clone_case_b.zip");
+            File.WriteAllBytes(zipPathA, Encoding.UTF8.GetBytes("PK\x05\x06clone-case-a"));
+            File.WriteAllBytes(zipPathB, Encoding.UTF8.GetBytes("PK\x05\x06clone-case-b"));
+            const string subA = "cccccccccccccccccccccccccccccc01";
+            const string subB = "cccccccccccccccccccccccccccccc02";
+
+            var presignAReceived = new ManualResetEventSlim(false);
+            var releasePresignA = new ManualResetEventSlim(false);
+            var presignBReceived = new ManualResetEventSlim(false);
+            var releasePresignB = new ManualResetEventSlim(false);
+            int putCount = 0;
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            string baseUrl = $"http://127.0.0.1:{port}";
+
+            Task server = Task.Run(() =>
+            {
+                // Subcase 1 (3 reqs): presign A (paused) -> PUT A -> commit A 503 (keeps persisted ticket in queue)
+                // Subcase 2 (1 req):  presign B (paused) -> item removed mid-flight -> PersistCheckpoint returns false -> NO PUT!
+                for (int i = 0; i < 4; i++)
+                {
+                    SyntheticHttpRequest req = ReadSingleHttpRequest(listener);
+                    try
+                    {
+                        if (i == 0)
+                        {
+                            presignAReceived.Set();
+                            releasePresignA.Wait(5000);
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"att-clone-a\",\"put_url\":\"{baseUrl}/put-a\",\"commit_token\":\"tok-survived-clone\",\"commit_expires_at\":0}}");
+                        }
+                        else if (i == 1)
+                        {
+                            Assert.AreEqual("PUT", req.Method);
+                            Interlocked.Increment(ref putCount);
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                        }
+                        else if (i == 2)
+                        {
+                            WriteHttpResponse(req.Stream, "503 Service Unavailable", "{\"detail\":\"transient_commit_error\"}");
+                        }
+                        else
+                        {
+                            presignBReceived.Set();
+                            releasePresignB.Wait(5000);
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"att-removed-b\",\"put_url\":\"{baseUrl}/put-b\",\"commit_token\":\"tok-must-abort\"}}");
+                        }
+                    }
+                    finally { req.Close(); }
+                }
+            });
+
+            try
+            {
+                SetQueueStaticField("_queueKeyOverride", queueKey);
+                SetQueueStaticField("_pendingUploads", null);
+                SetQueueStaticField("_recentSubmissions", null);
+                SetQueueStaticField("_backgroundRunning", true);
+                AnalyticsConfig.ServerUrl = baseUrl;
+                AnalyticsConfig.UploadSecret = "test-secret";
+                AnalyticsConfig.AppId = "POB";
+                AnalyticsConfig.ExpectedCosBucketAppId = "zgs-test-bucket-12345";
+                AnalyticsConfig.EnableDirectUploadV2 = true;
+                AnalyticsConfig.ArtifactUploadDomain = "prod";
+                ArtifactUploadService._testPutTargetValidatorOverride = (_, _) => true;
+
+                // Subcase 1: clone _pendingUploads mid-presign (simulating concurrent PersistFailedAttempt)
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subA, zipPathA, "POB_1.0", "Tester"));
+                IEnumerator procA = FeedbackUploadQueue.ProcessPendingUploads();
+                var stackA = new Stack<IEnumerator>();
+                stackA.Push(procA);
+                bool clonedA = false;
+                float deadlineA = Time.realtimeSinceStartup + 15f;
+                while (stackA.Count > 0)
+                {
+                    Assert.Less(Time.realtimeSinceStartup, deadlineA, "Subcase 1 exceeded deadline.");
+                    if (!clonedA && presignAReceived.IsSet)
+                    {
+                        var cur = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                            .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                        var clonedList = cur.Select(p => (FeedbackUploadQueue.PendingUpload)typeof(FeedbackUploadQueue.PendingUpload)
+                            .GetMethod("Copy", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(p, null)).ToList();
+                        SetQueueStaticField("_pendingUploads", clonedList);
+                        clonedA = true;
+                        releasePresignA.Set();
+                    }
+                    IEnumerator top = stackA.Peek();
+                    if (!top.MoveNext()) { (stackA.Pop() as IDisposable)?.Dispose(); continue; }
+                    if (top.Current is IEnumerator nested) { stackA.Push(nested); continue; }
+                    yield return null;
+                }
+                Assert.IsTrue(clonedA);
+                Assert.AreEqual(1, putCount);
+
+                // Reload from PlayerPrefs: persisted ticket and fresh lastAttemptAt MUST survive the mid-flight list clone!
+                SetQueueStaticField("_pendingUploads", null);
+                SetQueueStaticField("_recentSubmissions", null);
+                FeedbackUploadQueue.Initialize();
+                var reloaded = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                    .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                FeedbackUploadQueue.PendingUpload reloadedA = reloaded.Single(p => p.submissionId == subA);
+                Assert.AreEqual("tok-survived-clone", reloadedA.activeCommitToken);
+                Assert.Greater(reloadedA.lastAttemptAt, 0L);
+
+                // Subcase 2: item disappears from _pendingUploads mid-presign -> PersistCheckpoint returns false -> PUT aborted!
+                FeedbackUploadQueue.ClearQueue();
+                SetQueueStaticField("_backgroundRunning", true);
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subB, zipPathB, "POB_1.0", "Tester"));
+                IEnumerator procB = FeedbackUploadQueue.ProcessPendingUploads();
+                var stackB = new Stack<IEnumerator>();
+                stackB.Push(procB);
+                bool removedB = false;
+                float deadlineB = Time.realtimeSinceStartup + 15f;
+                while (stackB.Count > 0)
+                {
+                    Assert.Less(Time.realtimeSinceStartup, deadlineB, "Subcase 2 exceeded deadline.");
+                    if (!removedB && presignBReceived.IsSet)
+                    {
+                        var cur = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                            .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                        cur.Clear();
+                        removedB = true;
+                        releasePresignB.Set();
+                    }
+                    IEnumerator top = stackB.Peek();
+                    if (!top.MoveNext()) { (stackB.Pop() as IDisposable)?.Dispose(); continue; }
+                    if (top.Current is IEnumerator nested) { stackB.Push(nested); continue; }
+                    yield return null;
+                }
+                Assert.IsTrue(removedB);
+                Assert.AreEqual(1, putCount, "PUT MUST be aborted when persistence target no longer exists in _pendingUploads.");
+                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 4 requests.");
+            }
+            finally
+            {
+                releasePresignA.Set();
+                releasePresignB.Set();
+                presignAReceived.Dispose();
+                releasePresignA.Dispose();
+                presignBReceived.Dispose();
+                releasePresignB.Dispose();
+                ArtifactUploadService._testPutTargetValidatorOverride = null;
+                listener.Stop();
+                try { server.Wait(1000); } catch { }
+                FeedbackUploadQueue.ClearQueue();
+                PlayerPrefs.DeleteKey(queueKey);
+                PlayerPrefs.DeleteKey(queueKey + ".backup");
+                PlayerPrefs.Save();
+                SetQueueStaticField("_queueKeyOverride", null);
+                SetQueueStaticField("_backgroundRunning", false);
+                SetQueueStaticField("_pendingUploads", null);
+                SetQueueStaticField("_recentSubmissions", null);
+                AnalyticsConfig.ServerUrl = prevServer;
+                AnalyticsConfig.UploadSecret = prevSecret;
+                AnalyticsConfig.AppId = prevAppId;
+                AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
+                AnalyticsConfig.EnableDirectUploadV2 = prevV2;
                 AnalyticsConfig.ArtifactUploadDomain = prevDomain;
             }
         }

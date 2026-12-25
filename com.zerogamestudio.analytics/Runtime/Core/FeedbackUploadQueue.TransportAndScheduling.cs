@@ -277,37 +277,76 @@ namespace ZGS.Analytics
 
             bool PersistCheckpoint(ArtifactUploadItem updated)
             {
-                string prevAttempt = pending.activeAttemptId;
-                string prevToken = pending.activeCommitToken;
-                string prevBoot = pending.activeBootSessionId;
-                long prevCommitExp = pending.activeCommitExpiresAtUtc;
-                long prevPutExp = pending.activePutExpiresAtUtc;
-                string prevParentToken = pending.parentLinkToken;
-                long prevParentExp = pending.parentLinkExpiresAtUtc;
+                PendingUpload target = ResolveLivePendingItem(pending);
+                if (target == null)
+                    return false;
 
-                pending.activeAttemptId = updated.activeAttemptId ?? string.Empty;
-                pending.activeCommitToken = updated.activeCommitToken ?? string.Empty;
-                pending.activeBootSessionId = updated.activeBootSessionId ?? string.Empty;
-                pending.activeCommitExpiresAtUtc = updated.activeCommitExpiresAtUtc;
-                pending.activePutExpiresAtUtc = updated.activePutExpiresAtUtc;
-                pending.parentLinkToken = updated.parentLinkToken ?? string.Empty;
-                pending.parentLinkExpiresAtUtc = updated.parentLinkExpiresAtUtc;
+                string prevAttempt = target.activeAttemptId;
+                string prevToken = target.activeCommitToken;
+                string prevBoot = target.activeBootSessionId;
+                long prevCommitExp = target.activeCommitExpiresAtUtc;
+                long prevPutExp = target.activePutExpiresAtUtc;
+                string prevParentToken = target.parentLinkToken;
+                long prevParentExp = target.parentLinkExpiresAtUtc;
+                long prevLastAttemptAt = target.lastAttemptAt;
+                long prevUpdatedAt = target.updatedAt;
 
-                if (_pendingUploads == null || !_pendingUploads.Contains(pending))
-                    return true;
+                void ApplyTo(PendingUpload slot)
+                {
+                    slot.activeAttemptId = updated.activeAttemptId ?? string.Empty;
+                    slot.activeCommitToken = updated.activeCommitToken ?? string.Empty;
+                    slot.activeBootSessionId = updated.activeBootSessionId ?? string.Empty;
+                    slot.activeCommitExpiresAtUtc = updated.activeCommitExpiresAtUtc;
+                    slot.activePutExpiresAtUtc = updated.activePutExpiresAtUtc;
+                    slot.parentLinkToken = updated.parentLinkToken ?? string.Empty;
+                    slot.parentLinkExpiresAtUtc = updated.parentLinkExpiresAtUtc;
+                    if (updated.lastAttemptAt > 0)
+                        slot.lastAttemptAt = updated.lastAttemptAt;
+                    if (updated.updatedAtUtc > 0)
+                        slot.updatedAt = updated.updatedAtUtc;
+                }
+
+                ApplyTo(target);
+                if (!ReferenceEquals(target, pending))
+                    ApplyTo(pending);
 
                 if (!TryPersistQueue(_pendingUploads))
                 {
-                    pending.activeAttemptId = prevAttempt;
-                    pending.activeCommitToken = prevToken;
-                    pending.activeBootSessionId = prevBoot;
-                    pending.activeCommitExpiresAtUtc = prevCommitExp;
-                    pending.activePutExpiresAtUtc = prevPutExp;
-                    pending.parentLinkToken = prevParentToken;
-                    pending.parentLinkExpiresAtUtc = prevParentExp;
+                    void Rollback(PendingUpload slot)
+                    {
+                        slot.activeAttemptId = prevAttempt;
+                        slot.activeCommitToken = prevToken;
+                        slot.activeBootSessionId = prevBoot;
+                        slot.activeCommitExpiresAtUtc = prevCommitExp;
+                        slot.activePutExpiresAtUtc = prevPutExp;
+                        slot.parentLinkToken = prevParentToken;
+                        slot.parentLinkExpiresAtUtc = prevParentExp;
+                        slot.lastAttemptAt = prevLastAttemptAt;
+                        slot.updatedAt = prevUpdatedAt;
+                    }
+
+                    Rollback(target);
+                    if (!ReferenceEquals(target, pending))
+                        Rollback(pending);
                     return false;
                 }
                 return true;
+            }
+
+            static PendingUpload ResolveLivePendingItem(PendingUpload original)
+            {
+                if (_pendingUploads == null || original == null)
+                    return null;
+                if (_pendingUploads.Contains(original))
+                    return original;
+                if (!string.IsNullOrEmpty(original.submissionId))
+                {
+                    PendingUpload byId = _pendingUploads.Find(p =>
+                        string.Equals(p.submissionId, original.submissionId, StringComparison.Ordinal));
+                    if (byId != null)
+                        return byId;
+                }
+                return _pendingUploads.Find(p => QueuePathsEqual(p.zipPath, original.zipPath));
             }
 
             bool deferredValidationNeeded = !string.IsNullOrEmpty(pending.activeCommitToken);

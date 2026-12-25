@@ -402,12 +402,15 @@ namespace ZGS.Analytics
                 yield break;
             }
 
-            // Persist ticket & bootSessionId BEFORE issuing PUT; abort if persistence fails!
+            // Persist ticket, bootSessionId & attempt timestamp BEFORE issuing PUT; abort if persistence fails!
+            long attemptStartedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             item.activeAttemptId = presign.attempt_id;
             item.activeCommitToken = presign.commit_token;
             item.activeBootSessionId = CurrentBootSessionId;
             item.activePutExpiresAtUtc = presign.put_expires_at;
             item.activeCommitExpiresAtUtc = presign.commit_expires_at;
+            item.lastAttemptAt = attemptStartedAtUtc;
+            item.updatedAtUtc = attemptStartedAtUtc;
             if (persistItem != null && !persistItem(item))
             {
                 onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.QueuePersistence, reason: "ticket_persist_failed"));
@@ -764,16 +767,20 @@ namespace ZGS.Analytics
                 ArtifactReceiptResponse ack = null;
                 try { ack = JsonUtility.FromJson<ArtifactReceiptResponse>(response.BodyText ?? string.Empty); }
                 catch (ArgumentException) { ack = null; }
-                bool validAck = ack != null && string.Equals(ack.status, "ok", StringComparison.OrdinalIgnoreCase) &&
-                    (ack.receipt_version == 1
-                        ? ((string.IsNullOrEmpty(item.submissionId) || ack.submission_id == item.submissionId) &&
-                           (string.IsNullOrEmpty(item.fileSha256) || string.Equals(ack.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase)) &&
-                           !string.IsNullOrEmpty(ack.receipt_id))
-                        : (ack.receipt_version == 0 && !AnalyticsConfig.RequireFeedbackReceipt && (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url))));
+                bool validAck = IsValidLegacyFallbackAck(ack, item);
                 if (validAck)
                 {
                     onComplete?.Invoke(new AttemptOutcome(true, httpStatusCode: response.HttpStatusCode, partialAttachments: ack.partial, requestId: reqId));
                     yield break;
+                }
+                if (item.isLegacyNoId)
+                {
+                    item.legacyUncertainRetries++;
+                    if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
+                    {
+                        onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable", httpStatusCode: response.HttpStatusCode, requestId: reqId));
+                        yield break;
+                    }
                 }
                 onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_ack_unverified", httpStatusCode: response.HttpStatusCode, requestId: reqId));
                 yield break;
@@ -800,6 +807,47 @@ namespace ZGS.Analytics
                 reason: stalled ? "legacy_post_stall_timeout" : FeedbackFailureCodes.TransportReason(res, statusCode, err),
                 httpStatusCode: statusCode,
                 requestId: reqId));
+        }
+
+        private static bool IsValidLegacyFallbackAck(ArtifactReceiptResponse ack, ArtifactUploadItem item)
+        {
+            if (ack == null || !string.Equals(ack.status, "ok", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (ack.receipt_version == 1)
+            {
+                bool idMatch = string.IsNullOrEmpty(item.submissionId) || ack.submission_id == item.submissionId;
+                bool shaMatch = string.IsNullOrEmpty(item.fileSha256) ||
+                    string.Equals(ack.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase);
+                bool hasReceiptId = !string.IsNullOrEmpty(ack.receipt_id);
+                if (!idMatch || !shaMatch || !hasReceiptId)
+                    return false;
+
+                if (!string.IsNullOrEmpty(ack.project) && !string.IsNullOrEmpty(item.project) &&
+                    !string.Equals(ack.project, item.project, StringComparison.Ordinal))
+                    return false;
+
+                if (AnalyticsConfig.RequireFeedbackReceipt && !item.isLegacyNoId && !string.IsNullOrEmpty(item.submissionId))
+                {
+                    if (string.IsNullOrEmpty(item.project) ||
+                        !string.Equals(ack.project, item.project, StringComparison.Ordinal))
+                        return false;
+                    string expectedReceiptId = FeedbackUploadQueue.ComputeCanonicalReceiptId(item.project, item.submissionId);
+                    if (!string.Equals(ack.receipt_id, expectedReceiptId, StringComparison.Ordinal))
+                        return false;
+                }
+
+                return true;
+            }
+
+            if (ack.receipt_version == 0 && !AnalyticsConfig.RequireFeedbackReceipt)
+            {
+                return Uri.TryCreate(ack.url, UriKind.Absolute, out Uri ackUrl) &&
+                    (ackUrl.Scheme == Uri.UriSchemeHttps || ackUrl.Scheme == Uri.UriSchemeHttp) &&
+                    ackUrl.AbsolutePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return false;
         }
 
         private static UnityWebRequest CreateAuthenticatedJsonPost(string url, string jsonBody, string domain, int timeoutSeconds)

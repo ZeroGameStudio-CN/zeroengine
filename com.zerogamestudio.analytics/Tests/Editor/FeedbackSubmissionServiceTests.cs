@@ -263,24 +263,31 @@ namespace ZGS.Analytics.Tests.Editor
         [Test]
         public void ColdStartRestoredQueue_DeliversPublicSuccessAndFailureEvents_WithoutPriorSubmit()
         {
-            string zipPath = Path.Combine(Path.GetTempPath(), "ZGS_ColdStart_" + Guid.NewGuid().ToString("N") + ".zip");
-            File.WriteAllBytes(zipPath, Encoding.UTF8.GetBytes("PK\x05\x06cold-start-test"));
-            const string submissionId = "fedcba9876543210fedcba9876543210";
+            string failZipPath = Path.Combine(Path.GetTempPath(), "ZGS_ColdStartFail_" + Guid.NewGuid().ToString("N") + ".zip");
+            string okZipPath = Path.Combine(Path.GetTempPath(), "ZGS_ColdStartOk_" + Guid.NewGuid().ToString("N") + ".zip");
+            File.WriteAllBytes(failZipPath, Encoding.UTF8.GetBytes("PK\x05\x06cold-start-fail"));
+            File.WriteAllBytes(okZipPath, Encoding.UTF8.GetBytes("PK\x05\x06cold-start-ok"));
+            const string failSubId = "fedcba9876543210fedcba9876543210";
+            const string okSubId = "fedcba9876543210fedcba9876543211";
 
-            FeedbackUploadFailure? observedFailure = null;
-            FeedbackUploadCompletion? observedCompletion = null;
-            Action<FeedbackUploadFailure> onFailed = f => observedFailure = f;
-            Action<FeedbackUploadCompletion> onSucceeded = c => observedCompletion = c;
+            int failCount = 0;
+            int successCount = 0;
+            FeedbackUploadFailure lastFailure = default;
+            FeedbackUploadCompletion lastCompletion = default;
+            Action<FeedbackUploadFailure> onFailed = f => { failCount++; lastFailure = f; };
+            Action<FeedbackUploadCompletion> onSucceeded = c => { successCount++; lastCompletion = c; };
 
             try
             {
-                // Simulate cold start: runtime state reset, no Submit() called, no reflection hook.
+                // Subcase A: persist item, simulate true cold-start reload, subscribe ONLY UploadFailed.
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(failSubId, failZipPath, "POB_v1", "Tester"));
+                SetQueueField("_pendingUploads", null);
+                SetQueueField("_recentSubmissions", null);
                 InvokeSubmissionReset();
+                FeedbackUploadQueue.Initialize();
+                Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+
                 FeedbackSubmissionService.UploadFailed += onFailed;
-                FeedbackSubmissionService.UploadSucceeded += onSucceeded;
-
-                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(submissionId, zipPath, "POB_v1", "Tester"));
-
                 LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("\\[FeedbackUpload\\] failed code=F201.*"));
                 SetQueueField("_tryUploadDetailedOverride", new Func<FeedbackUploadQueue.PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator>(
                     (pending, done) =>
@@ -294,9 +301,43 @@ namespace ZGS.Analytics.Tests.Editor
                         return Empty();
                     }));
                 Exhaust(FeedbackUploadQueue.ProcessPendingUploads());
-                Assert.IsTrue(observedFailure.HasValue, "UploadFailed must fire for restored/pending items without prior Submit().");
-                Assert.AreEqual(submissionId, observedFailure.Value.SubmissionId);
-                Assert.AreEqual(FeedbackFailureCodes.Connection, observedFailure.Value.FailureCode);
+                Assert.AreEqual(1, failCount, "UploadFailed must fire exactly once on restored queue without prior Submit().");
+                Assert.AreEqual(failSubId, lastFailure.SubmissionId);
+                Assert.AreEqual(FeedbackFailureCodes.Connection, lastFailure.FailureCode);
+
+                // Reset and clean queue before Subcase B.
+                FeedbackSubmissionService.UploadFailed -= onFailed;
+                FeedbackUploadQueue.ClearQueue();
+
+                // Subcase B: persist item, simulate true cold-start reload, subscribe ONLY UploadSucceeded (independently of UploadFailed).
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(okSubId, okZipPath, "POB_v1", "Tester"));
+                SetQueueField("_pendingUploads", null);
+                SetQueueField("_recentSubmissions", null);
+                InvokeSubmissionReset();
+                FeedbackUploadQueue.Initialize();
+                Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+
+                // Subscribe concurrently from multiple threads to prove bridge is installed exactly once.
+                var barrier = new System.Threading.ManualResetEventSlim(false);
+                var subTasks = new System.Threading.Tasks.Task[4];
+                for (int i = 0; i < subTasks.Length; i++)
+                {
+                    int idx = i;
+                    subTasks[i] = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        barrier.Wait();
+                        if (idx == 0)
+                            FeedbackSubmissionService.UploadSucceeded += onSucceeded;
+                        else
+                        {
+                            Action<FeedbackUploadCompletion> noop = _ => { };
+                            FeedbackSubmissionService.UploadSucceeded += noop;
+                            FeedbackSubmissionService.UploadSucceeded -= noop;
+                        }
+                    });
+                }
+                barrier.Set();
+                System.Threading.Tasks.Task.WaitAll(subTasks);
 
                 SetQueueField("_tryUploadDetailedOverride", new Func<FeedbackUploadQueue.PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator>(
                     (_, done) =>
@@ -305,16 +346,18 @@ namespace ZGS.Analytics.Tests.Editor
                         return Empty();
                     }));
                 Exhaust(FeedbackUploadQueue.ProcessPendingUploads());
-                Assert.IsTrue(observedCompletion.HasValue, "UploadSucceeded must fire for restored/pending items without prior Submit().");
-                Assert.AreEqual(submissionId, observedCompletion.Value.SubmissionId);
+                Assert.AreEqual(1, successCount, "UploadSucceeded must fire exactly once on restored queue without duplicate bridge.");
+                Assert.AreEqual(okSubId, lastCompletion.SubmissionId);
             }
             finally
             {
                 FeedbackSubmissionService.UploadFailed -= onFailed;
                 FeedbackSubmissionService.UploadSucceeded -= onSucceeded;
                 SetQueueField("_tryUploadDetailedOverride", null);
-                if (File.Exists(zipPath))
-                    File.Delete(zipPath);
+                if (File.Exists(failZipPath))
+                    File.Delete(failZipPath);
+                if (File.Exists(okZipPath))
+                    File.Delete(okZipPath);
             }
         }
 

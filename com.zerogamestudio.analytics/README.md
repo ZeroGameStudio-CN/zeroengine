@@ -10,8 +10,10 @@ Consolidated online telemetry and player services suite: Analytics, Leaderboards
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本** 3.5.1
+**版本**: 4.0.1
 **Unity**: 6000.6+
+
+4.0.1 加固反馈上传与持久队列可靠性：修复 Windows 256 KiB 日志压缩更新顺序、epoch 写入保护、断尾换行修复与空身份校验；截图重编码改为内存字节并返回后恢复 `RenderTexture.active`；收严 V2 预签票据与回执宽限期有界计时、对齐 legacy fallback 回执校验、规范化队列路径冲突检查并线程安全地自动桥接 `UploadSucceeded` / `UploadFailed` 公开回调。
 
 3.5.1 修复 `bug_report` 在空冻结身份快照下被实时 `IdentityManager` 回填的边界问题、新增 `AnalyticsBootstrap.ConfigureStoreChannel` 统一 Events v2 与反馈上下文的渠道解析（避免 Editor/Steam 分流），并收紧 `UploadManifest.json` 64 KiB 裁剪保护为精确规范路径以杜绝嵌套同名文件绕过上限。
 
@@ -245,7 +247,8 @@ yield return AnalyticsService.SubmitFeedback(new FeedbackSubmissionRequest
     Debug.Log(result.AcceptedLocally ? "Uploading" : result.Failure.ToString());
 });
 
-// 只为本进程通过新接口提交的反馈发送；旧队列补传成功保持静默。
+// 订阅后即自动桥接队列结果（含冷启动恢复的带 submissionId 提交）；
+// 如自定义 UI 需仅提示本进程提交、对历史恢复保持静默，请按 Submit 返回的 SubmissionId 过滤（内置 FeedbackStatusCoordinator 已做此过滤）。
 FeedbackSubmissionService.UploadSucceeded += completion =>
 {
     Debug.Log($"Uploaded: {completion.SubmissionId}");

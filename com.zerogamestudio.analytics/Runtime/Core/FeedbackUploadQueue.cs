@@ -196,7 +196,7 @@ namespace ZGS.Analytics
             }
 
             string normalizedSubmissionId = submissionId ?? string.Empty;
-            PendingUpload existingByPath = _pendingUploads.Find(p => p.zipPath == zipPath);
+            PendingUpload existingByPath = _pendingUploads.Find(p => QueuePathsEqual(p.zipPath, zipPath));
             if (existingByPath != null)
             {
                 // Idempotent only when the active queued item carries the same submission identity.
@@ -287,18 +287,18 @@ namespace ZGS.Analytics
             try
             {
                 AnalyticsLog.Log($"[FeedbackQueue] 开始处理 {_pendingUploads.Count} 个待上传文件");
-                var processedPaths = new HashSet<string>(StringComparer.Ordinal);
+                var processedPaths = new HashSet<string>(QueuePathComparer);
 
                 while (true)
                 {
                     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     PendingUpload pending = _pendingUploads.Find(item =>
-                        !processedPaths.Contains(item.zipPath) &&
+                        !processedPaths.Contains(NormalizeQueuePath(item.zipPath)) &&
                         (!respectBlockedUntil || IsEligibleForAttempt(item, now)));
                     if (pending == null)
                         break;
 
-                    processedPaths.Add(pending.zipPath);
+                    processedPaths.Add(NormalizeQueuePath(pending.zipPath));
 
                     if (pending.hasServerReceipt)
                     {
