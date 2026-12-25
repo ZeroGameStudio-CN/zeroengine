@@ -117,9 +117,23 @@ namespace ZGS.Analytics
             if (changed) TryPersistQueue(_pendingUploads);
         }
 
+        private static void PinLegacyTicketAnchorBeforeStatusUpdate(PendingUpload item)
+        {
+            if (item == null ||
+                string.IsNullOrEmpty(item.activeCommitToken) ||
+                item.activeCommitExpiresAtUtc > 0 ||
+                item.lastAttemptAt > 0)
+                return;
+
+            long anchor = item.updatedAt > 0 ? item.updatedAt : item.createdAt;
+            if (anchor > 0)
+                item.lastAttemptAt = anchor;
+        }
+
         private static void SetDeliveryState(PendingUpload item, FeedbackDeliveryState state)
         {
             if (item.hasServerReceipt && state != FeedbackDeliveryState.Received) return;
+            PinLegacyTicketAnchorBeforeStatusUpdate(item);
             bool changed = item.deliveryState != state || item.updatedAt == 0;
             item.deliveryState = state;
             item.updatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -178,7 +192,11 @@ namespace ZGS.Analytics
             SetDeliveryState(pending, FeedbackDeliveryState.Received);
             RememberResult(pending);
             // Delivery is proven; a local acknowledgement write cannot undo it.
-            if (TryRemovePersisted(pending)) DeleteFileBestEffort(pending.zipPath);
+            if (TryRemovePersisted(pending))
+            {
+                if (!ContainsQueuedZipPath(pending.zipPath))
+                    DeleteFileBestEffort(pending.zipPath);
+            }
             else AnalyticsLog.LogWarning($"[FeedbackQueue] confirmed cleanup pending code=F102 submission={FeedbackFailureCodes.SafeDiagnosticId(pending.submissionId)}");
             if (firstConfirmation)
             {

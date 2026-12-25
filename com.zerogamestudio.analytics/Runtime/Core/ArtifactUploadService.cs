@@ -27,6 +27,8 @@ namespace ZGS.Analytics
         // Strictly test-only validator hook for loopback HttpListener/TcpListener integration tests.
         // Always null in production builds so TryValidatePresignedPutTarget enforces strict COS HTTPS host/path/headers.
         internal static Func<string, ArtifactUploadItem, bool> _testPutTargetValidatorOverride;
+        // Strictly test-only hook invoked after pre-PUT checkpoint persistence succeeds and before PUT is dispatched.
+        internal static Action<ArtifactUploadItem> _testBeforePutDispatchHook;
 
         /// <summary>
         /// Best-effort enqueues decoupled crash_dump artifacts AFTER parent feedback
@@ -154,6 +156,15 @@ namespace ZGS.Analytics
             // Very old migrated items without submissionId route directly to legacy POST /upload
             if (item.isLegacyNoId)
             {
+                if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
+                {
+                    onComplete?.Invoke(new AttemptOutcome(
+                        false,
+                        terminalFailure: true,
+                        failureCode: FeedbackFailureCodes.ResponseProcessing,
+                        reason: "legacy_unverifiable"));
+                    yield break;
+                }
                 if (string.IsNullOrEmpty(item.payloadPath) || !File.Exists(item.payloadPath))
                 {
                     onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.FileRead, reason: "file_missing"));
@@ -443,6 +454,7 @@ namespace ZGS.Analytics
                 }
             };
 
+            _testBeforePutDispatchHook?.Invoke(item);
             var putTask = AnalyticsRouteAdapter.StartHttpTask(putSpec);
             while (!putTask.IsCompleted)
                 yield return null;

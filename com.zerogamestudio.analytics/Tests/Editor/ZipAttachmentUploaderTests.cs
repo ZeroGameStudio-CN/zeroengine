@@ -466,13 +466,13 @@ namespace ZGS.Analytics.Tests.Editor
                     Assert.AreEqual(0xD9, zippedJpg[zippedJpg.Length - 1], "Zipped screenshot must end with JPEG EOI marker.");
                     decodedCheck = new Texture2D(2, 2);
                     Assert.IsTrue(decodedCheck.LoadImage(zippedJpg, false), "Zipped screenshot must be a valid decodable JPEG.");
-                    string manifest1 = CompactJson(ReadEntryText(zip1, "Report/UploadManifest.json"));
-                    var entryMatch = System.Text.RegularExpressions.Regex.Match(
-                        manifest1,
-                        @"\{[^{}]*""entryName"":""Report/Report_Screenshot1\.jpg""[^{}]*\}");
-                    Assert.IsTrue(entryMatch.Success, "Manifest must contain an attachment object for Report/Report_Screenshot1.jpg.");
-                    StringAssert.Contains("\"status\":\"included\"", entryMatch.Value);
-                    StringAssert.Contains($"\"includedBytes\":{zippedJpg.Length}", entryMatch.Value);
+                    var parsedManifest = JsonUtility.FromJson<TestUploadManifest>(ReadEntryText(zip1, "Report/UploadManifest.json"));
+                    Assert.IsNotNull(parsedManifest?.attachments, "Manifest must deserialize with attachments array.");
+                    TestUploadManifestAttachment screenshotEntry = parsedManifest.attachments
+                        .Single(a => a.entryName == "Report/Report_Screenshot1.jpg");
+                    Assert.AreEqual("included", screenshotEntry.status);
+                    Assert.AreEqual((long)zippedJpg.Length, screenshotEntry.includedBytes,
+                        "Manifest includedBytes for screenshot must numerically equal the zipped JPEG length.");
                     UnityEngine.Object.DestroyImmediate(decodedCheck);
                     decodedCheck = null;
                 }
@@ -726,6 +726,20 @@ namespace ZGS.Analytics.Tests.Editor
                     // Ignore cleanup failures from transient file locks.
                 }
             }
+        }
+
+        [Serializable]
+        private sealed class TestUploadManifest
+        {
+            public TestUploadManifestAttachment[] attachments;
+        }
+
+        [Serializable]
+        private sealed class TestUploadManifestAttachment
+        {
+            public string entryName;
+            public string status;
+            public long includedBytes;
         }
     }
 }

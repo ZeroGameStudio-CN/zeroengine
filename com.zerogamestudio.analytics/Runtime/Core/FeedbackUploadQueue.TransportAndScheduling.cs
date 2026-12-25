@@ -233,7 +233,7 @@ namespace ZGS.Analytics
         private static IEnumerator DoUploadV2(
             PendingUpload pending,
             Action<FeedbackUploadAttempt> onComplete,
-            long recoveryUpdatedAtAnchor = 0)
+            long? recoveryUpdatedAtAnchor = null)
         {
             int attempt = pending.retryCount + 1;
             if (!AnalyticsConfig.IsUploadConfigured)
@@ -267,7 +267,7 @@ namespace ZGS.Analytics
                 contentMd5Base64 = pending.contentMd5Base64,
                 contentType = "application/zip",
                 createdAtUtc = pending.createdAt,
-                updatedAtUtc = recoveryUpdatedAtAnchor > 0 ? recoveryUpdatedAtAnchor : pending.updatedAt,
+                updatedAtUtc = recoveryUpdatedAtAnchor.HasValue ? recoveryUpdatedAtAnchor.Value : pending.updatedAt,
                 lastAttemptAt = pending.lastAttemptAt,
                 activeAttemptId = pending.activeAttemptId ?? string.Empty,
                 activeCommitToken = pending.activeCommitToken ?? string.Empty,
@@ -419,7 +419,7 @@ namespace ZGS.Analytics
         private static IEnumerator TryUpload(
             PendingUpload pending,
             Action<FeedbackUploadAttempt> onComplete,
-            long recoveryUpdatedAtAnchor = 0)
+            long? recoveryUpdatedAtAnchor = null)
         {
             if (_tryUploadDetailedOverride != null)
             {
@@ -623,6 +623,11 @@ namespace ZGS.Analytics
                 item.deliveryState = FeedbackDeliveryState.Stopped;
                 item.nextAttemptAt = 0;
                 PublishDeliveryState(item);
+                if (ContainsQueuedZipPath(item.zipPath))
+                {
+                    AnalyticsLog.Log($"[FeedbackQueue] 跳过删除已被新提交占用的过期文件: {Path.GetFileName(item.zipPath)}");
+                    continue;
+                }
                 AnalyticsLog.Log($"[FeedbackQueue] 清理过期文件: {Path.GetFileName(item.zipPath)}");
                 DeleteFileBestEffort(item.zipPath);
             }

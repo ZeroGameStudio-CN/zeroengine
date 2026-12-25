@@ -274,6 +274,50 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
+        public void CleanupExpired_StoppedObserverReEnqueuesAliasPath_PreservesReplacementZipAndQueueItem()
+        {
+            const string expiringId = "expiring-sub-b";
+            const string replacementId = "replacement-sub-c";
+            string path = CreateZip("expired-reused.zip");
+            byte[] originalBytes = File.ReadAllBytes(path);
+            string aliasPath = Path.Combine(Path.GetDirectoryName(path), ".", Path.GetFileName(path));
+
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(expiringId, path, "POB_v1", "Synthetic"));
+            var pending = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");
+            pending[0].createdAt -= 8 * 24 * 60 * 60;
+            pending[0].uncertainDelivery = true;
+
+            bool reEnqueued = false;
+            Action<FeedbackSubmissionStatus> observer = status =>
+            {
+                if (status.SubmissionId == expiringId && status.State == FeedbackDeliveryState.Stopped)
+                    reEnqueued = FeedbackUploadQueue.TryEnqueue(replacementId, aliasPath, "POB_v1", "Synthetic");
+            };
+
+            FeedbackUploadQueue.SubmissionStateChanged += observer;
+            try
+            {
+                Exhaust(FeedbackUploadQueue.ProcessPendingUploads());
+            }
+            finally
+            {
+                FeedbackUploadQueue.SubmissionStateChanged -= observer;
+            }
+
+            Assert.IsTrue(reEnqueued, "Observer must be able to enqueue replacement submission at the same normalized path after Stopped.");
+            Assert.IsTrue(File.Exists(path), "CleanupExpired must not delete a ZIP path already owned by replacement submission C.");
+            CollectionAssert.AreEqual(originalBytes, File.ReadAllBytes(path));
+
+            // Reload from PlayerPrefs to verify replacement submission survived durably without file_missing failure.
+            SetStaticField("_pendingUploads", null);
+            SetStaticField("_recentSubmissions", null);
+            Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+            var reloaded = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");
+            Assert.AreEqual(replacementId, reloaded.Single().submissionId);
+            Assert.AreNotEqual("file_missing", reloaded.Single().lastFailureReason);
+        }
+
+        [Test]
         public void DeliveryState_DuplicateIdentityCannotCreateAnotherQueueItem()
         {
             const string id = "1234567890abcdef1234567890abcdef";

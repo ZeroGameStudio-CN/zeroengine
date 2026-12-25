@@ -1662,6 +1662,8 @@ namespace ZGS.Analytics.Tests.Editor
             string md5 = ComputeMd5Base64(zipBytes);
 
             int putCount = 0;
+            int requestCount = 0;
+            int legacyPostCount = 0;
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             int port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -1672,17 +1674,23 @@ namespace ZGS.Analytics.Tests.Editor
 
             Task server = Task.Run(() =>
             {
-                // 1) Missing commit_token -> must NOT hit PUT
-                // 2) Unexpected state -> must NOT hit PUT
-                // 3-4) Presign 404 -> legacy /upload returning explicit receipt_version=2 -> must reject
-                // 5-6) Presign 404 -> legacy /upload returning v0 with invalid non-URL "pending" -> must reject
-                // 7-8) Presign 404 -> legacy /upload returning v0 with valid absolute .zip URL -> must accept when !RequireFeedbackReceipt
-                // 9-10) Strict mode: Presign 404 -> legacy /upload v1 wrong project/non-canonical receipt_id -> must reject
-                // 11-12) Strict mode: Presign 404 -> legacy /upload v1 matching project + canonical receipt_id -> must accept
-                // 13-15) isLegacyNoId returning unverified 2xx (receipt_version=2) 3 times -> 3rd hits MaxLegacyUncertainRetries (terminal)
-                for (int i = 0; i < 15; i++)
+                // 0) Missing commit_token -> must NOT hit PUT
+                // 1) Unexpected state -> must NOT hit PUT
+                // 2-3) Presign 404 -> legacy /upload returning explicit receipt_version=2 -> must reject
+                // 4-5) Presign 404 -> legacy /upload returning v0 with invalid non-URL "pending" -> must reject
+                // 6-7) Presign 404 -> legacy /upload returning v0 with valid absolute .zip URL -> must accept when !RequireFeedbackReceipt
+                // 8-9) Strict mode: Presign 404 -> legacy /upload v1 wrong project/non-canonical receipt_id -> must reject
+                // 10-11) Strict mode: Presign 404 -> legacy /upload v1 matching project + canonical receipt_id -> must accept
+                // 12-14) isLegacyNoId returning unverified 2xx (receipt_version=2) 3 times -> 3rd hits MaxLegacyUncertainRetries (terminal); 4th reopen MUST NOT POST!
+                // 15) isLegacyNoId transport/500 failure -> increments & persists legacyUncertainRetries across reload
+                // 16) isLegacyNoId unverified 2xx with persistItem=false -> rolls back legacyUncertainRetries & returns QueuePersistence
+                // 17) isLegacyNoId transport/500 with persistItem=false -> rolls back legacyUncertainRetries & returns QueuePersistence
+                while (true)
                 {
-                    SyntheticHttpRequest req = ReadSingleHttpRequest(listener);
+                    SyntheticHttpRequest req;
+                    try { req = ReadSingleHttpRequest(listener); }
+                    catch (Exception) { break; }
+                    int i = Interlocked.Increment(ref requestCount) - 1;
                     try
                     {
                         if (req.Method == "PUT")
@@ -1726,9 +1734,14 @@ namespace ZGS.Analytics.Tests.Editor
                         {
                             WriteHttpResponse(req.Stream, "200 OK", $"{{\"receipt_version\":1,\"status\":\"ok\",\"project\":\"POB\",\"submission_id\":\"{strictSubId}\",\"original_sha256\":\"{sha256}\",\"receipt_id\":\"{strictCanonicalReceiptId}\"}}");
                         }
+                        else if (i == 15 || i == 17)
+                        {
+                            Interlocked.Increment(ref legacyPostCount);
+                            WriteHttpResponse(req.Stream, "500 Internal Server Error", "{\"detail\":\"legacy_server_error\"}");
+                        }
                         else
                         {
-                            // i == 12, 13, 14: isLegacyNoId direct POST /upload returning unverified v2 ACK
+                            Interlocked.Increment(ref legacyPostCount);
                             WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":2,\"status\":\"ok\",\"receipt_id\":\"rcpt-unknown\"}");
                         }
                     }
@@ -1838,8 +1851,82 @@ namespace ZGS.Analytics.Tests.Editor
                 Assert.IsFalse(l3.Succeeded);
                 Assert.IsTrue(l3.TerminalFailure, "3rd unverified 2xx across reloaded snapshots must terminate as legacy_unverifiable.");
                 Assert.AreEqual("legacy_unverifiable", l3.Reason);
+                Assert.AreEqual(3, Volatile.Read(ref legacyPostCount));
 
-                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 15 requests.");
+                // 4th reopen WITHOUT tombstone cleanup (e.g. crash before MarkTerminal): MUST terminate BEFORE issuing any 4th POST!
+                var reopenedStore4 = new ArtifactQueueStore(legacyStoreDir, forceWindowsSlotMode: true, freeDiskBytesProvider: _ => 1024L * 1024 * 1024);
+                reopenedStore4.Initialize();
+                ArtifactUploadItem exhaustedSnapshot = reopenedStore4.GetSnapshot().Single();
+                Assert.AreEqual(3, exhaustedSnapshot.legacyUncertainRetries);
+                ArtifactUploadService.AttemptOutcome l4 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(reopenedStore4, exhaustedSnapshot, r => l4 = r));
+                Assert.IsFalse(l4.Succeeded);
+                Assert.IsTrue(l4.TerminalFailure, "Already-exhausted legacy item must terminate before issuing any 4th POST.");
+                Assert.AreEqual("legacy_unverifiable", l4.Reason);
+                Assert.AreEqual(3, Volatile.Read(ref legacyPostCount), "Exhausted legacy item must NOT fire a 4th HTTP POST.");
+
+                // Transport/500 failure branch on isLegacyNoId must also durably persist legacyUncertainRetries across reload.
+                string legacyTransportDir = Path.Combine(_tempDir, "legacy_transport_persist_store");
+                var transportStore0 = new ArtifactQueueStore(legacyTransportDir, forceWindowsSlotMode: true, freeDiskBytesProvider: _ => 1024L * 1024 * 1024);
+                transportStore0.Initialize();
+                Assert.IsTrue(transportStore0.TryEnqueueFromFile(zipPath, new ArtifactUploadItem
+                {
+                    category = ArtifactCategories.Feedback,
+                    project = "POB",
+                    version = "1.0",
+                    contentType = "application/zip",
+                    isLegacyNoId = true
+                }, out _, out _));
+                ArtifactUploadService.AttemptOutcome l500 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(transportStore0, transportStore0.GetSnapshot().Single(), r => l500 = r));
+                Assert.IsFalse(l500.Succeeded);
+                Assert.IsFalse(l500.TerminalFailure);
+                var transportStoreReload = new ArtifactQueueStore(legacyTransportDir, forceWindowsSlotMode: true, freeDiskBytesProvider: _ => 1024L * 1024 * 1024);
+                transportStoreReload.Initialize();
+                Assert.AreEqual(1, transportStoreReload.GetSnapshot().Single().legacyUncertainRetries,
+                    "Transport failure branch must persist legacyUncertainRetries across store reload.");
+
+                // Persistence failure rollback on both unverified 2xx and 500 transport failure branches!
+                var persistFail2xxItem = new ArtifactUploadItem
+                {
+                    category = ArtifactCategories.Feedback,
+                    project = "POB",
+                    payloadPath = zipPath,
+                    version = "1.0",
+                    fileSize = zipBytes.Length,
+                    contentType = "application/zip",
+                    isLegacyNoId = true,
+                    legacyUncertainRetries = 2
+                };
+                ArtifactUploadService.AttemptOutcome pf2xx = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(persistFail2xxItem, _ => false, r => pf2xx = r));
+                Assert.IsFalse(pf2xx.Succeeded);
+                Assert.IsFalse(pf2xx.TerminalFailure);
+                Assert.AreEqual(FeedbackFailureCodes.QueuePersistence, pf2xx.FailureCode);
+                Assert.AreEqual("legacy_retry_persist_failed", pf2xx.Reason);
+                Assert.AreEqual(2, persistFail2xxItem.legacyUncertainRetries, "Unverified 2xx branch must roll back retry counter when persistence fails.");
+
+                var persistFail500Item = new ArtifactUploadItem
+                {
+                    category = ArtifactCategories.Feedback,
+                    project = "POB",
+                    payloadPath = zipPath,
+                    version = "1.0",
+                    fileSize = zipBytes.Length,
+                    contentType = "application/zip",
+                    isLegacyNoId = true,
+                    legacyUncertainRetries = 2
+                };
+                ArtifactUploadService.AttemptOutcome pf500 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(persistFail500Item, _ => false, r => pf500 = r));
+                Assert.IsFalse(pf500.Succeeded);
+                Assert.IsFalse(pf500.TerminalFailure);
+                Assert.AreEqual(FeedbackFailureCodes.QueuePersistence, pf500.FailureCode);
+                Assert.AreEqual("legacy_retry_persist_failed", pf500.Reason);
+                Assert.AreEqual(2, persistFail500Item.legacyUncertainRetries, "Transport failure branch must roll back retry counter when persistence fails.");
+
+                Assert.AreEqual(6, Volatile.Read(ref legacyPostCount));
+                Assert.AreEqual(18, Volatile.Read(ref requestCount));
             }
             finally
             {
@@ -1877,6 +1964,8 @@ namespace ZGS.Analytics.Tests.Editor
             const string subB = "cccccccccccccccccccccccccccccc02";
             const string subC = "cccccccccccccccccccccccccccccc03";
             const string subOld = "cccccccccccccccccccccccccccccc04";
+            const string subOldRetry = "cccccccccccccccccccccccccccccc05";
+            const string subOldZero = "cccccccccccccccccccccccccccccc06";
 
             var presignAReceived = new ManualResetEventSlim(false);
             var releasePresignA = new ManualResetEventSlim(false);
@@ -1966,14 +2055,23 @@ namespace ZGS.Analytics.Tests.Editor
                 AnalyticsConfig.ArtifactUploadDomain = "prod";
                 ArtifactUploadService._testPutTargetValidatorOverride = (_, _) => true;
 
-                // Subcase 1: clone _pendingUploads mid-presign & verify token + lastAttemptAt persisted BEFORE PUT completes!
+                // Subcase 1: clone _pendingUploads mid-presign & verify token + lastAttemptAt > 0 persisted STRICTLY BEFORE PUT dispatch!
                 Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subA, zipPathA, "POB_1.0", "Tester"));
+                string prePutPersistedJson = null;
+                int prePutHookCalls = 0;
+                ArtifactUploadService._testBeforePutDispatchHook = hookItem =>
+                {
+                    if (hookItem != null && hookItem.submissionId == subA)
+                    {
+                        prePutHookCalls++;
+                        prePutPersistedJson = PlayerPrefs.GetString(queueKey, string.Empty);
+                    }
+                };
                 IEnumerator procA = FeedbackUploadQueue.ProcessPendingUploads();
                 var stackA = new Stack<IEnumerator>();
                 stackA.Push(procA);
                 bool clonedA = false;
-                bool verifiedPrePutCheckpoint = false;
-                string prePutPersistedJson = null;
+                bool observedPutA = false;
                 float deadlineA = Time.realtimeSinceStartup + 15f;
                 while (stackA.Count > 0)
                 {
@@ -1988,11 +2086,9 @@ namespace ZGS.Analytics.Tests.Editor
                         clonedA = true;
                         releasePresignA.Set();
                     }
-                    if (!verifiedPrePutCheckpoint && putAReceived.IsSet)
+                    if (!observedPutA && putAReceived.IsSet)
                     {
-                        // Capture PlayerPrefs snapshot strictly BEFORE PUT finishes and BEFORE commit 503 runs PersistFailedAttempt!
-                        prePutPersistedJson = PlayerPrefs.GetString(queueKey, string.Empty);
-                        verifiedPrePutCheckpoint = true;
+                        observedPutA = true;
                         releasePutA.Set();
                     }
                     IEnumerator top = stackA.Peek();
@@ -2000,11 +2096,19 @@ namespace ZGS.Analytics.Tests.Editor
                     if (top.Current is IEnumerator nested) { stackA.Push(nested); continue; }
                     yield return null;
                 }
+                ArtifactUploadService._testBeforePutDispatchHook = null;
                 Assert.IsTrue(clonedA);
-                Assert.IsTrue(verifiedPrePutCheckpoint);
+                Assert.IsTrue(observedPutA);
+                Assert.AreEqual(1, prePutHookCalls);
                 Assert.AreEqual(1, putCount);
-                StringAssert.Contains("tok-survived-clone", prePutPersistedJson, "Ticket must be persisted before PUT.");
-                Assert.IsFalse(prePutPersistedJson.Contains("\\\"lastAttemptAt\\\":0,"), "lastAttemptAt must be stamped before PUT, not only on failure.");
+                TestQueueEnvelope prePutEnv = JsonUtility.FromJson<TestQueueEnvelope>(prePutPersistedJson);
+                Assert.IsNotNull(prePutEnv);
+                Assert.IsFalse(string.IsNullOrEmpty(prePutEnv.payload));
+                TestQueueWrapper prePutWrapper = JsonUtility.FromJson<TestQueueWrapper>(prePutEnv.payload);
+                Assert.IsNotNull(prePutWrapper?.items);
+                TestPendingUploadDto subADto = prePutWrapper.items.Single(x => x.submissionId == subA);
+                Assert.AreEqual("tok-survived-clone", subADto.activeCommitToken, "Ticket must be persisted before PUT dispatch.");
+                Assert.Greater(subADto.lastAttemptAt, 0L, "lastAttemptAt must be strictly > 0 before PUT dispatch.");
 
                 // Subcase 2: subB removed mid-presign AND replaced by DIFFERENT submission subC at the SAME zipPathB!
                 // subB's PersistCheckpoint MUST NOT bind to subC, MUST abort PUT, and MUST leave subC untouched!
@@ -2066,9 +2170,53 @@ namespace ZGS.Analytics.Tests.Editor
                 Assert.AreEqual(FeedbackDeliveryState.Failed, afterOld[0].deliveryState,
                     "Expired token-only grace window must not be reset by SetDeliveryState(Uploading).");
                 Assert.AreEqual("file_missing", afterOld[0].lastFailureReason);
+
+                // Subcase 3b (I6): Manual RetrySubmission() before ProcessPendingUploads() must pin legacy anchor instead of resetting grace window!
+                FeedbackUploadQueue.ClearQueue();
+                SetQueueStaticField("_backgroundRunning", true);
+                File.WriteAllBytes(zipPathOld, Encoding.UTF8.GetBytes("PK\x05\x06old-token-retry"));
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subOldRetry, zipPathOld, "POB_1.0", "Tester"));
+                var oldRetryList = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                    .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                oldRetryList[0].activeCommitToken = "tok-old-retry-expired";
+                oldRetryList[0].activeCommitExpiresAtUtc = 0;
+                oldRetryList[0].lastAttemptAt = 0;
+                oldRetryList[0].createdAt = nowSec - 700;
+                oldRetryList[0].updatedAt = nowSec - 600;
+                File.Delete(zipPathOld);
+                Assert.IsTrue(FeedbackSubmissionService.RetrySubmission(subOldRetry));
+                Assert.AreEqual(nowSec - 600, oldRetryList[0].lastAttemptAt,
+                    "RetrySubmission must preserve the expired legacy ticket anchor before refreshing UI updatedAt.");
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                var afterOldRetry = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                    .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                Assert.AreEqual(FeedbackDeliveryState.Failed, afterOldRetry[0].deliveryState,
+                    "Manual RetrySubmission must not extend an expired token-only grace window.");
+                Assert.AreEqual("file_missing", afterOldRetry[0].lastFailureReason);
+
+                // Subcase 3c (I6): Legacy token-only record with updatedAt == 0 and createdAt 700s ago must fall back to createdAt (not Uploading timestamp)!
+                FeedbackUploadQueue.ClearQueue();
+                SetQueueStaticField("_backgroundRunning", true);
+                File.WriteAllBytes(zipPathOld, Encoding.UTF8.GetBytes("PK\x05\x06old-token-zero-updated"));
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(subOldZero, zipPathOld, "POB_1.0", "Tester"));
+                var oldZeroList = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                    .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                oldZeroList[0].activeCommitToken = "tok-old-zero-expired";
+                oldZeroList[0].activeCommitExpiresAtUtc = 0;
+                oldZeroList[0].lastAttemptAt = 0;
+                oldZeroList[0].createdAt = nowSec - 700;
+                oldZeroList[0].updatedAt = 0;
+                File.Delete(zipPathOld);
+                yield return DriveCoroutine(FeedbackUploadQueue.ProcessPendingUploads());
+                var afterOldZero = (List<FeedbackUploadQueue.PendingUpload>)typeof(FeedbackUploadQueue)
+                    .GetField("_pendingUploads", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+                Assert.AreEqual(FeedbackDeliveryState.Failed, afterOldZero[0].deliveryState,
+                    "Legacy token-only record with updatedAt=0 must anchor at createdAt instead of freshly-written Uploading updatedAt.");
+                Assert.AreEqual("file_missing", afterOldZero[0].lastFailureReason);
             }
             finally
             {
+                ArtifactUploadService._testBeforePutDispatchHook = null;
                 FeedbackUploadQueue.QueuedSubmissionFailed -= failSpy;
                 releasePresignA.Set();
                 releasePutA.Set();
@@ -2200,6 +2348,28 @@ namespace ZGS.Analytics.Tests.Editor
             FieldInfo field = typeof(FeedbackUploadQueue).GetField(name, BindingFlags.NonPublic | BindingFlags.Static);
             Assert.IsNotNull(field, name);
             field.SetValue(null, value);
+        }
+
+        [Serializable]
+        private sealed class TestQueueEnvelope
+        {
+            public int schemaVersion;
+            public string payload;
+            public string checksum;
+        }
+
+        [Serializable]
+        private sealed class TestQueueWrapper
+        {
+            public List<TestPendingUploadDto> items;
+        }
+
+        [Serializable]
+        private sealed class TestPendingUploadDto
+        {
+            public string submissionId;
+            public string activeCommitToken;
+            public long lastAttemptAt;
         }
     }
 }
