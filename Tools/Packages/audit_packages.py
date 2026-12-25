@@ -2,13 +2,20 @@
 
 import argparse
 import collections
+import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 from unity_baseline import MINIMUM_UNITY, unity_version
+
+_REGISTRY_PREVIEW_DIR = Path(__file__).resolve().parent / "registry-preview"
+if str(_REGISTRY_PREVIEW_DIR) not in sys.path:
+    sys.path.insert(0, str(_REGISTRY_PREVIEW_DIR))
+import sign_release as _sign_release
 
 
 CANONICAL_REPOSITORY = "https://github.com/ZeroGameStudio-CN/zeroengine.git"
@@ -363,6 +370,37 @@ def inspect(root):
     for cycle in sorted(cycles):
         finding("assembly.cycle", None, None, list(cycle))
 
+    # Explicit UPM package-level dependency cycle detection (independent of assembly graph).
+    pkg_edges = {
+        pkg_name: {
+            dep for dep in pkg_info["manifest"].get("dependencies", {})
+            if dep in packages
+        }
+        for pkg_name, pkg_info in packages.items()
+    }
+    pkg_cycles = set()
+    pkg_visited = set()
+    pkg_active = []
+
+    def visit_pkg(pkg_name):
+        if pkg_name in pkg_active:
+            cycle = pkg_active[pkg_active.index(pkg_name):]
+            rotations = [tuple(cycle[i:] + cycle[:i]) for i in range(len(cycle))]
+            pkg_cycles.add(min(rotations))
+            return
+        if pkg_name in pkg_visited:
+            return
+        pkg_active.append(pkg_name)
+        for dep in sorted(pkg_edges[pkg_name]):
+            visit_pkg(dep)
+        pkg_active.pop()
+        pkg_visited.add(pkg_name)
+
+    for pkg_name in sorted(packages):
+        visit_pkg(pkg_name)
+    for cycle in sorted(pkg_cycles):
+        finding("dependency.package-cycle", None, None, list(cycle))
+
     # Guard Portable .NET core/test csproj contracts against .asmdef drift and direct-runtime test compiles.
     for manifest_path in sorted(root.glob("com.zerogamestudio.*/package.json")):
         pkg_dir = manifest_path.parent
@@ -431,13 +469,250 @@ def inspect(root):
     return dict(schemaVersion=1, packages=packages, findings=findings)
 
 
+DELIVERY_ASSET_REF_EXTS = frozenset({
+    ".prefab", ".unity", ".asset", ".mat", ".controller", ".overridecontroller",
+    ".playable", ".timeline", ".uxml", ".uss",
+})
+_META_GUID_RE = re.compile(r"^guid:\s*([a-fA-F0-9]{32})\s*$", re.MULTILINE)
+_INLINE_GUID_RE = re.compile(r"guid:\s*([a-fA-F0-9]{32})", re.IGNORECASE)
+
+
+def _read_dir_files(folder):
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _collect_meta_guids(files):
+    guids = {}
+    for rel, data in files.items():
+        if not rel.endswith(".meta"):
+            continue
+        match = _META_GUID_RE.search(data.decode("utf-8-sig", errors="ignore"))
+        if match:
+            guids[match.group(1).lower()] = rel[:-5]
+    return guids
+
+
+def inspect_delivery(prepared_root, source_root, signed_root=None, testables=(), use_git_commit=False):
+    """Audit a prepared (and optionally signed) ZE delivery cohort against frozen source and consumer testables."""
+    prepared_root = Path(prepared_root).resolve()
+    source_root = Path(source_root).resolve()
+    plan_path = prepared_root / "release-input.json"
+    findings = []
+
+    def finding(code, package, path, detail, severity="error"):
+        findings.append(dict(code=code, package=package, path=path, detail=detail, severity=severity))
+
+    if not plan_path.is_file():
+        finding("delivery.provenance", None, str(plan_path), "Missing release-input.json")
+        return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
+
+    plan = load_json(plan_path)
+    try:
+        _sign_release.validate_plan(plan)
+    except ValueError as exc:
+        finding("delivery.provenance", None, plan_path.name, str(exc))
+        return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
+
+    schema_version = plan.get("schemaVersion", 1)
+    if schema_version not in (2, 3):
+        finding("delivery.provenance", None, plan_path.name, f"Unsupported delivery schemaVersion: {schema_version}")
+        return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
+
+    testable_set = set(testables or ())
+    package_summaries = {}
+    pkg_edges = {}
+
+    for name, info in sorted(plan["packages"].items()):
+        profile = info.get("deliveryProfile", "full-v1") if schema_version == 3 else "full-v1"
+        prep_dir = prepared_root / "source" / name
+        if not prep_dir.is_dir():
+            finding("delivery.provenance", name, str(prep_dir), "Missing prepared package directory")
+            continue
+        prep_files = _read_dir_files(prep_dir)
+        prep_manifest = json.loads(prep_files["package.json"].decode("utf-8-sig")) if "package.json" in prep_files else {}
+        pkg_edges[name] = {d for d in prep_manifest.get("dependencies", {}) if d in plan["packages"]}
+
+        if use_git_commit:
+            raw_files = _sign_release.committed_files(source_root, plan["commit"], name)
+        else:
+            src_dir = source_root / name
+            if not src_dir.is_dir():
+                finding("delivery.provenance", name, str(src_dir), "Missing source package directory")
+                continue
+            raw_files = _read_dir_files(src_dir)
+
+        # 1. Exclusion policy & testable protection
+        raw_set = set(raw_files)
+        prep_set = set(prep_files)
+        omitted = sorted(raw_set - prep_set)
+        extra = sorted(prep_set - raw_set)
+        if extra:
+            finding("delivery.exclusion-policy", name, None, dict(extraFiles=extra))
+        unauthorized_omitted = [rel for rel in omitted if not _sign_release.is_excluded_for_profile(rel, profile)]
+        if unauthorized_omitted:
+            finding("delivery.exclusion-policy", name, None, dict(unauthorizedOmitted=unauthorized_omitted))
+        leaked_excluded = [rel for rel in sorted(prep_set) if _sign_release.is_excluded_for_profile(rel, profile)]
+        if leaked_excluded:
+            finding("delivery.exclusion-policy", name, None, dict(leakedExcluded=leaked_excluded))
+
+        if name in testable_set:
+            if profile != "full-v1" or info.get("excludedFileCount", 0) != 0 or any(
+                rel == "Tests.meta" or rel.startswith("Tests/") for rel in omitted
+            ):
+                finding("delivery.testable-missing", name, None, f"Testable package must deliver full-v1 complete Tests/ (profile={profile})")
+
+        # 2. Provenance recomputation
+        if _sign_release.tree_digest(prep_files) != info["sourceSha256"]:
+            finding("delivery.provenance", name, "source/" + name, "Prepared tree digest differs from release-input.json")
+        if schema_version == 3:
+            _, calc_full_sha, calc_excl, calc_excl_sha = _sign_release.apply_delivery_profile(raw_files, profile)
+            if calc_full_sha != info["fullSourceSha256"]:
+                finding("delivery.provenance", name, "fullSourceSha256", "Full source digest differs from frozen source")
+            if calc_excl_sha != info["excludedFilesSha256"] or len(calc_excl) != info["excludedFileCount"]:
+                finding("delivery.provenance", name, "excludedFilesSha256", "Excluded inventory digest/count differs from frozen source")
+            inv_path = prepared_root / "delivery" / f"{name}.excluded.json"
+            if not inv_path.is_file():
+                finding("delivery.provenance", name, str(inv_path), "Missing delivery excluded inventory file")
+            else:
+                inv = load_json(inv_path)
+                if inv != calc_excl or _sign_release.excluded_inventory_digest(inv) != info["excludedFilesSha256"]:
+                    finding("delivery.provenance", name, inv_path.name, "Excluded inventory file does not match recomputed exclusions")
+
+        # 3. Orphan .meta check inside prepared package
+        for rel, data in sorted(prep_files.items()):
+            if not rel.endswith(".meta"):
+                continue
+            target_rel = rel[:-5]
+            target = prep_dir / target_rel
+            meta_txt = data.decode("utf-8-sig", errors="ignore")
+            is_folder_meta = "folderAsset: yes" in meta_txt
+            if is_folder_meta:
+                if not target.is_dir() and any(o == target_rel or o.startswith(target_rel + "/") for o in omitted):
+                    finding("delivery.orphan-meta", name, rel, "Folder metadata remained after directory was excluded")
+            elif not target.exists():
+                finding("delivery.orphan-meta", name, rel, "Metadata has no retained source file")
+
+        # 4. Production & sample reference checks against excluded assemblies / GUIDs
+        omitted_files = {rel: raw_files[rel] for rel in omitted}
+        excluded_guids = _collect_meta_guids(omitted_files)
+        excluded_asm_names = set()
+        excluded_asm_guids = set()
+        for rel, data in omitted_files.items():
+            if rel.endswith(".asmdef"):
+                try:
+                    ad = json.loads(data.decode("utf-8-sig"))
+                    if ad.get("name"):
+                        excluded_asm_names.add(ad["name"])
+                except Exception:
+                    pass
+                meta_key = rel + ".meta"
+                if meta_key in omitted_files:
+                    m = _META_GUID_RE.search(omitted_files[meta_key].decode("utf-8-sig", errors="ignore"))
+                    if m:
+                        excluded_asm_guids.add(m.group(1).lower())
+
+        for rel, data in sorted(prep_files.items()):
+            low = "/" + rel.lower()
+            is_sample = "/samples~/" in low or "/samples/" in low
+            ext = Path(rel).suffix.lower()
+            if ext in (".asmdef", ".asmref"):
+                try:
+                    ad = json.loads(data.decode("utf-8-sig"))
+                except Exception:
+                    continue
+                refs = list(ad.get("references") or [])
+                if isinstance(ad.get("reference"), str):
+                    refs.append(ad["reference"])
+                for ref in refs:
+                    hit = False
+                    if isinstance(ref, str) and ref.startswith("GUID:"):
+                        hit = ref[5:].lower() in excluded_asm_guids
+                    elif ref in excluded_asm_names:
+                        hit = True
+                    if hit:
+                        code = "delivery.sample-reference" if is_sample else "delivery.production-reference"
+                        finding(code, name, rel, f"Retained assembly references excluded test assembly: {ref}")
+            if ext in DELIVERY_ASSET_REF_EXTS and excluded_guids:
+                txt = data.decode("utf-8-sig", errors="ignore")
+                bad_guids = sorted({g.lower() for g in _INLINE_GUID_RE.findall(txt)} & set(excluded_guids))
+                if bad_guids:
+                    code = "delivery.sample-reference" if is_sample else "delivery.asset-reference"
+                    finding(code, name, rel, dict(excludedGuids={g: excluded_guids[g] for g in bad_guids}))
+
+        # 5. Sample manifest directory integrity
+        for sample in prep_manifest.get("samples", []):
+            sample_rel = sample.get("path", "")
+            target = (prep_dir / sample_rel).resolve()
+            if not target.is_relative_to(prep_dir.resolve()) or not target.is_dir():
+                finding("delivery.sample-reference", name, "package.json", f"Missing sample path: {sample_rel}")
+
+        package_summaries[name] = dict(
+            version=info["version"],
+            deliveryProfile=profile,
+            retainedFiles=len(prep_files),
+            excludedFiles=len(omitted),
+        )
+
+    # 6. Package-level cycle check on delivered cohort
+    pkg_cycles = set()
+    visited = set()
+    active = []
+
+    def visit_dep(pkg_name):
+        if pkg_name in active:
+            cycle = active[active.index(pkg_name):]
+            rotations = [tuple(cycle[i:] + cycle[:i]) for i in range(len(cycle))]
+            pkg_cycles.add(min(rotations))
+            return
+        if pkg_name in visited:
+            return
+        active.append(pkg_name)
+        for dep in sorted(pkg_edges.get(pkg_name, ())):
+            visit_dep(dep)
+        active.pop()
+        visited.add(pkg_name)
+
+    for pkg_name in sorted(pkg_edges):
+        visit_dep(pkg_name)
+    for cycle in sorted(pkg_cycles):
+        finding("dependency.package-cycle", None, None, list(cycle))
+
+    # 7. Optional signed archive verification (strict byte-for-byte via sign_release.run)
+    if signed_root is not None:
+        try:
+            _sign_release.run(plan_path, Path(signed_root).resolve(), verify_only=True)
+        except Exception as exc:
+            finding("delivery.provenance", None, str(signed_root), str(exc))
+
+    return dict(schemaVersion=1, mode="delivery", packages=package_summaries, findings=findings)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--check", action="store_true", help="Return nonzero when error findings remain")
+    parser.add_argument("--delivery-prepared", type=Path, help="Audit a prepared release cohort directory instead of raw source")
+    parser.add_argument("--delivery-signed", type=Path, help="Optionally verify signed archives alongside --delivery-prepared")
+    parser.add_argument("--testable", action="append", default=[], metavar="NAME",
+                        help="Consumer testable package that must receive full-v1 complete Tests/")
+    parser.add_argument("--use-git-commit", action="store_true",
+                        help="Load frozen raw source files from git at plan commit during delivery audit")
     arguments = parser.parse_args()
-    report = inspect(arguments.root)
+    if arguments.delivery_prepared:
+        report = inspect_delivery(
+            arguments.delivery_prepared,
+            arguments.root,
+            signed_root=arguments.delivery_signed,
+            testables=arguments.testable,
+            use_git_commit=arguments.use_git_commit,
+        )
+    else:
+        report = inspect(arguments.root)
     revision = subprocess.run(["git", "-C", str(arguments.root), "rev-parse", "HEAD"], capture_output=True, text=True)
     report["sourceRevision"] = revision.stdout.strip() if revision.returncode == 0 else None
     report["scope"] = "Static package health; not proof of runtime behavior or consumer adoption"

@@ -29,7 +29,7 @@ def verify(prepared, signed, output, unity, editor, public, seconds):
     plan_path = prepared / 'release-input.json'
     plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
     signed_release = run(plan_path, signed, verify_only=True)
-    if signed_release.get('schemaVersion') != 2:
+    if signed_release.get('schemaVersion') not in (2, 3):
         raise ValueError('Use a generic signed release cohort')
     output.mkdir(parents=True, exist_ok=False)
     project = output / 'Project'

@@ -1,0 +1,250 @@
+{
+  "schemaVersion": 1,
+  "name": "ze-slim-vfinal-77-to-38",
+  "description": "Locked ZeroEngine 77 -> 38 (POB 62 -> 31) consolidation blueprint preserving 100% functionality, multiplayer decoupling, and SDK boundaries.",
+  "legacyPackage": "com.zerogamestudio.zeroengine",
+  "targets": {
+    "com.zerogamestudio.zeroengine.core": {
+      "layer": "A-foundation",
+      "sources": ["com.zerogamestudio.zeroengine.core"]
+    },
+    "com.zerogamestudio.zeroengine.editor-ui": {
+      "layer": "A-foundation",
+      "sources": ["com.zerogamestudio.zeroengine.editor-ui"]
+    },
+    "com.zerogamestudio.zeroengine.ai-support": {
+      "layer": "A-foundation",
+      "sources": ["com.zerogamestudio.zeroengine.ai-support"]
+    },
+    "com.zerogamestudio.zeroengine.ci": {
+      "layer": "A-foundation",
+      "sources": ["com.zerogamestudio.zeroengine.ci"]
+    },
+    "com.zerogamestudio.zeroengine.modsystem": {
+      "layer": "A-foundation",
+      "sources": ["com.zerogamestudio.zeroengine.modsystem"]
+    },
+    "com.zerogamestudio.zeroengine.console": {
+      "layer": "A-foundation",
+      "sources": [
+        "com.zerogamestudio.zeroengine.console",
+        "com.zerogamestudio.zeroengine.console.ui",
+        "com.zerogamestudio.zeroengine.console.quantum"
+      ],
+      "optionalExternalModules": {
+        "com.unity.ugui": [
+          "com.zerogamestudio.zeroengine.console.ui",
+          "com.zerogamestudio.zeroengine.console.quantum"
+        ]
+      }
+    },
+    "com.zerogamestudio.zeroengine.interaction": {
+      "layer": "A-foundation",
+      "sources": [
+        "com.zerogamestudio.zeroengine.interaction",
+        "com.zerogamestudio.zeroengine.activity",
+        "com.zerogamestudio.zeroengine.events",
+        "com.zerogamestudio.zeroengine.qte",
+        "com.zerogamestudio.zeroengine.fishing"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.game-modes": {
+      "layer": "A-foundation",
+      "sources": [
+        "com.zerogamestudio.zeroengine.autobattle",
+        "com.zerogamestudio.zeroengine.dungeon",
+        "com.zerogamestudio.zeroengine.pvp",
+        "com.zerogamestudio.zeroengine.dlc"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.render": {
+      "layer": "A-foundation",
+      "sources": [
+        "com.zerogamestudio.zeroengine.render",
+        "com.zerogamestudio.zeroengine.gamefeel",
+        "com.zerogamestudio.zeroengine.haptics",
+        "com.zerogamestudio.zeroengine.floatingtext"
+      ],
+      "optionalExternalModules": {
+        "com.unity.ugui": [
+          "com.zerogamestudio.zeroengine.floatingtext"
+        ]
+      }
+    },
+    "com.zerogamestudio.zeroengine.authoring": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.dashboard",
+        "com.zerogamestudio.zeroengine.favorites",
+        "com.zerogamestudio.zeroengine.asset-budget",
+        "com.zerogamestudio.zeroengine.data-toolkit",
+        "com.zerogamestudio.zeroengine.inspector",
+        "com.zerogamestudio.zeroengine.preview",
+        "com.zerogamestudio.zeroengine.asset-catalog",
+        "com.zerogamestudio.zeroengine.particle-catalog",
+        "com.zerogamestudio.zeroengine.capture"
+      ],
+      "optionalExternalModules": {
+        "com.unity.ugui": [
+          "com.zerogamestudio.zeroengine.capture"
+        ]
+      },
+      "gates": [
+        "Keep asset-catalog (UTF-8) and particle-catalog (UTF-16) credential codecs strictly separate.",
+        "Verify inspector/favorites Editor hooks do not interfere with preview-only consumers; otherwise keep preview independent."
+      ]
+    },
+    "com.zerogamestudio.zeroengine.editortools": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.editortools"]
+    },
+    "com.zerogamestudio.zeroengine.project-tools": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.development-content",
+        "com.zerogamestudio.zeroengine.project-atlas",
+        "com.zerogamestudio.zeroengine.playtest"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.config-pipeline": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.config-pipeline"]
+    },
+    "com.zerogamestudio.zeroengine.persistence": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.persistence"]
+    },
+    "com.zerogamestudio.zeroengine.rules": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.formula",
+        "com.zerogamestudio.zeroengine.tce",
+        "com.zerogamestudio.zeroengine.clock",
+        "com.zerogamestudio.zeroengine.festival",
+        "com.zerogamestudio.zeroengine.director"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.localization": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.localization"]
+    },
+    "com.zerogamestudio.zeroengine.ai": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.ai"]
+    },
+    "com.zerogamestudio.zeroengine.display": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.display",
+        "com.zerogamestudio.zeroengine.wallpaper",
+        "com.zerogamestudio.zeroengine.description",
+        "com.zerogamestudio.zeroengine.portrait-speech"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.input": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.input"]
+    },
+    "com.zerogamestudio.analytics": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.analytics",
+        "com.zerogamestudio.zeroengine.leaderboards",
+        "com.zerogamestudio.zeroengine.player-routing"
+      ],
+      "gates": [
+        "AnalyticsBootstrap/CrashSentinel auto-init must be verified zero-side-effect opt-in when unconfigured; otherwise split analytics from online-services (leaderboards + player-routing) for 39/32 fallback."
+      ]
+    },
+    "com.zerogamestudio.zeroengine.ui": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.ui"]
+    },
+    "com.zerogamestudio.zeroengine.render.urp": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.render.urp",
+        "com.zerogamestudio.zeroengine.world-shift"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.spatial": {
+      "layer": "B-tools-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.pathfinding2d",
+        "com.zerogamestudio.zeroengine.fogofwar",
+        "com.zerogamestudio.zeroengine.hub-decoration"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.multiplayer": {
+      "layer": "B-tools-domain",
+      "sources": ["com.zerogamestudio.zeroengine.multiplayer"]
+    },
+    "com.zerogamestudio.zeroengine.progression": {
+      "layer": "C-upper-composition",
+      "sources": [
+        "com.zerogamestudio.zeroengine.economy",
+        "com.zerogamestudio.zeroengine.achievement",
+        "com.zerogamestudio.zeroengine.social",
+        "com.zerogamestudio.zeroengine.extraction"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.data": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.data"]
+    },
+    "com.zerogamestudio.zeroengine.audio": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.audio"]
+    },
+    "com.zerogamestudio.zeroengine.world": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.world"]
+    },
+    "com.zerogamestudio.zeroengine.input-hints": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.input-hints"]
+    },
+    "com.zerogamestudio.zeroengine.gameplay": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.gameplay"]
+    },
+    "com.zerogamestudio.zeroengine.feedback": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.feedback"]
+    },
+    "com.zerogamestudio.zeroengine.tce.presentation": {
+      "layer": "C-upper-composition",
+      "sources": [
+        "com.zerogamestudio.zeroengine.tce.presentation",
+        "com.zerogamestudio.zeroengine.cinematic"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.interaction.multiplayer": {
+      "layer": "C-upper-composition",
+      "sources": ["com.zerogamestudio.zeroengine.interaction.multiplayer"]
+    },
+    "com.zerogamestudio.zeroengine.settings": {
+      "layer": "D-high-domain",
+      "sources": ["com.zerogamestudio.zeroengine.settings"]
+    },
+    "com.zerogamestudio.zeroengine.character": {
+      "layer": "D-high-domain",
+      "sources": ["com.zerogamestudio.zeroengine.character"]
+    },
+    "com.zerogamestudio.zeroengine.combat": {
+      "layer": "D-high-domain",
+      "sources": [
+        "com.zerogamestudio.zeroengine.combat",
+        "com.zerogamestudio.zeroengine.rpg"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.narrative": {
+      "layer": "D-high-domain",
+      "sources": ["com.zerogamestudio.zeroengine.narrative"]
+    },
+    "com.zerogamestudio.zeroengine": {
+      "layer": "E-legacy-compat",
+      "sources": ["com.zerogamestudio.zeroengine"]
+    }
+  }
+}

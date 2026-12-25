@@ -23,13 +23,35 @@ python -B -m unittest discover -s Tools/Packages -p "test_*.py"
 python -B Tools/Packages/audit_packages.py --root . --output <external-report.json> --check
 ```
 
-The audit checks repository metadata, sibling dependencies, assembly cycles,
-duplicate assembly names/GUIDs, multiple assembly definitions in a directory,
-duplicate references, Runtime-to-Editor references and orphan file metadata. It
-also checks direct JSON Serialize calls and production Test Runner assembly
-references against their package declarations.
+The audit checks repository metadata, sibling dependencies, package and assembly
+cycles, duplicate assembly names/GUIDs, multiple assembly definitions in a
+directory, duplicate references, Runtime-to-Editor references and orphan file
+metadata. It also checks direct JSON Serialize calls and production Test Runner
+assembly references against their package declarations.
 It does not prove SDK installation, Unity compilation, runtime behavior or
 consumer adoption.
+
+## Delivery slimming & consolidation baseline (P0 / P1)
+
+Audit the full ZeroEngine package set and consumer delivery impact, or simulate
+a package consolidation map (`slim_merge_map_v1.json`) without mutating files:
+
+```text
+python -B Tools/Packages/slim_audit.py baseline --root . --consumer POB=<pob-root> --output <external-baseline.json>
+python -B Tools/Packages/slim_audit.py simulate-merge --root . --map Tools/Packages/slim_merge_map_v1.json --consumer POB=<pob-root> --check --output <external-sim.json>
+```
+
+Prepare a v3 delivery cohort (`full-v1` or `consumer-v1` stripping only package-root
+`Tests/` + `Tests.meta`, while preserving full tests for consumer `testables` via
+`--full-package`) and audit the prepared delivery against frozen source:
+
+```text
+python -B Tools/Packages/registry-preview/sign_release.py --prepare-from-commit <commit> --organization-id <org> --delivery-profile consumer-v1 --full-package com.zerogamestudio.zeroengine.render.urp --package <pkg> --output <prepared-dir>
+python -B Tools/Packages/audit_packages.py --root . --delivery-prepared <prepared-dir> --testable com.zerogamestudio.zeroengine.render.urp --use-git-commit --output <external-delivery-audit.json> --check
+```
+
+Note: legacy `schemaVersion = 2` remains the default when `--delivery-profile` is
+omitted so the deployed Worker01 signer stays unaffected until v3 worker rollout.
 
 ## Persistent local DevHost (daily development)
 

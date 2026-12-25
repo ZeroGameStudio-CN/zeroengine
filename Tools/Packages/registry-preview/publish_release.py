@@ -53,9 +53,12 @@ def get(url, limit, missing=False):
 
 def check_version(name, version, item, record):
     expected_url = f'{PUBLIC}/{name}/-/{record["asset"]}'
+    pilot = item.get('zgsPilot', {})
     if (item.get('name') != name or item.get('version') != version
-            or item.get('zgsPilot', {}).get('sourceCommit') != record['sourceCommit']
-            or ('sourceTree' in record and item.get('zgsPilot', {}).get('sourceTree') != record['sourceTree'])
+            or pilot.get('sourceCommit') != record['sourceCommit']
+            or ('sourceTree' in record and pilot.get('sourceTree') != record['sourceTree'])
+            or ('deliveryProfile' in record and pilot.get('deliveryProfile') != record['deliveryProfile'])
+            or ('excludedFilesSha256' in record and pilot.get('excludedFilesSha256') != record['excludedFilesSha256'])
             or item.get('dist', {}).get('integrity') != record['sha512']
             or item.get('dist', {}).get('tarball') != expected_url
             or ('dependencies' in record and item.get('dependencies', {}) != record['dependencies'])):
@@ -80,7 +83,7 @@ def stage_origin(cohorts, output):
     archives = {}
     for prepared, signed in cohorts:
         checked = run(prepared / 'release-input.json', signed, verify_only=True)
-        if checked.get('schemaVersion') != 2:
+        if checked.get('schemaVersion') not in (2, 3):
             raise ValueError('Use a prepared generic release cohort')
         for name, value in checked['packages'].items():
             key = (name, checked['versions'][name])

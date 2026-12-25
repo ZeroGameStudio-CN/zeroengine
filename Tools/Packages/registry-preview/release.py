@@ -97,7 +97,9 @@ def signed_receipt(prepared, signed):
     plan = read(prepared / 'release-input.json')
     versions = {name: item['version'] for name, item in plan['packages'].items()}
     metadata = read(signed / 'signed-release.json')
-    if (metadata.get('schemaVersion') != 2 or metadata['organizationKey'] != plan['organizationKey']
+    if (metadata.get('schemaVersion') not in (2, 3)
+            or metadata.get('schemaVersion') != plan.get('schemaVersion', 2)
+            or metadata['organizationKey'] != plan['organizationKey']
             or metadata['sourceCommit'] != plan['commit'] or metadata['versions'] != versions
             or metadata['packages'].keys() != versions.keys()):
         raise ValueError('The received signed bytes differ from the Worker01 receipt')

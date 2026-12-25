@@ -3,7 +3,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from audit_packages import CANONICAL_REPOSITORY, inspect
+from audit_packages import CANONICAL_REPOSITORY, inspect, inspect_delivery
+import sys
+_RP = Path(__file__).resolve().parent / "registry-preview"
+if str(_RP) not in sys.path:
+    sys.path.insert(0, str(_RP))
+import sign_release
 
 
 class PackageAuditTests(unittest.TestCase):
@@ -67,7 +72,12 @@ class PackageAuditTests(unittest.TestCase):
     def test_cycle_reports_real_dependency_cycle(self):
         self.package("one", references=["ZeroEngine.two"], dependencies=["two"])
         self.package("two", references=["ZeroEngine.one"], dependencies=["one"])
-        self.assertEqual(["assembly.cycle"], self.codes())
+        self.assertCountEqual(["assembly.cycle", "dependency.package-cycle"], self.codes())
+
+    def test_package_cycle_without_assembly_cycle_is_reported(self):
+        self.package("one", dependencies=["two"])
+        self.package("two", dependencies=["one"])
+        self.assertEqual(["dependency.package-cycle"], self.codes())
 
     def test_missing_optional_integration_is_warning(self):
         self.package("core")
@@ -184,6 +194,94 @@ class PackageAuditTests(unittest.TestCase):
         m["unity"] = "6000.6-invalid"
         mpath.write_text(json.dumps(m), encoding="utf-8")
         self.assertEqual(["metadata.unity-baseline"], self.codes())
+
+    def _prepare_delivery_fixture(self, profile="consumer-v1", extra_runtime_refs=(), extra_asset_text=None, with_sample=False):
+        name = "com.zerogamestudio.zeroengine.demo"
+        src_pkg = self.root / name
+        src_pkg.mkdir(parents=True)
+        manifest = {
+            "name": name, "version": "1.0.0", "displayName": "ZeroEngine Demo",
+            "description": "Fixture", "unity": "6000.6", "author": {"name": "ZeroGameStudio"},
+            "license": "MIT", "repository": {"url": CANONICAL_REPOSITORY, "directory": name},
+            "dependencies": {},
+        }
+        if with_sample:
+            manifest["samples"] = [{"displayName": "Basic", "path": "Samples~/Basic"}]
+        (src_pkg / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (src_pkg / "README.md").write_text("Demo\n", encoding="utf-8")
+        (src_pkg / "Runtime").mkdir()
+        (src_pkg / "Runtime" / "Demo.asmdef").write_text(
+            json.dumps({"name": "ZeroEngine.Demo", "references": list(extra_runtime_refs)}), encoding="utf-8"
+        )
+        (src_pkg / "Runtime" / "Demo.cs").write_text("public class Demo {}\n", encoding="utf-8")
+        if extra_asset_text is not None:
+            (src_pkg / "Runtime" / "Demo.asset").write_text(extra_asset_text, encoding="utf-8")
+        if with_sample:
+            (src_pkg / "Samples~" / "Basic").mkdir(parents=True)
+            (src_pkg / "Samples~" / "Basic" / "Sample.cs").write_text("public class Sample {}\n", encoding="utf-8")
+        (src_pkg / "Tests" / "Editor").mkdir(parents=True)
+        (src_pkg / "Tests.meta").write_text("guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nfolderAsset: yes\n", encoding="utf-8")
+        (src_pkg / "Tests" / "Editor" / "Demo.Tests.asmdef").write_text(
+            json.dumps({"name": "ZeroEngine.Demo.Tests", "includePlatforms": ["Editor"], "optionalUnityReferences": ["TestAssemblies"]}),
+            encoding="utf-8",
+        )
+        (src_pkg / "Tests" / "Editor" / "Demo.Tests.asmdef.meta").write_text(
+            "guid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8"
+        )
+        (src_pkg / "Tests" / "Editor" / "Fixture.asset").write_text("fixture\n", encoding="utf-8")
+        (src_pkg / "Tests" / "Editor" / "Fixture.asset.meta").write_text(
+            "guid: cccccccccccccccccccccccccccccccc\n", encoding="utf-8"
+        )
+
+        raw = {p.relative_to(src_pkg).as_posix(): p.read_bytes() for p in sorted(src_pkg.rglob("*")) if p.is_file()}
+        kept, full_sha, excluded, excl_sha = sign_release.apply_delivery_profile(raw, profile)
+        meta = json.loads(kept["package.json"].decode("utf-8"))
+        meta["zgsPilot"] = {
+            "sourceCommit": "1" * 40, "sourceTree": "2" * 40, "purpose": "signed-registry-release",
+            "deliveryProfile": profile, "deliveryPolicyVersion": 1,
+            "fullSourceSha256": full_sha, "excludedFileCount": len(excluded), "excludedFilesSha256": excl_sha,
+        }
+        kept["package.json"] = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+        plan = {
+            "schemaVersion": 3, "commit": "1" * 40, "organizationKey": "123",
+            "resolved": {name: "1.0.0"},
+            "packages": {name: {
+                "sourceTree": "2" * 40, "version": "1.0.0", "dependencies": {},
+                "deliveryProfile": profile, "deliveryPolicyVersion": 1,
+                "fullSourceSha256": full_sha, "excludedFileCount": len(excluded),
+                "excludedFilesSha256": excl_sha, "sourceSha256": sign_release.tree_digest(kept),
+            }},
+        }
+        prepared = self.root / "prepared"
+        sign_release.write_prepared(prepared, {name: kept}, plan, excluded_inventories={name: excluded})
+        return name, prepared
+
+    def test_delivery_audit_passes_clean_consumer_v1_and_catches_testable_missing(self):
+        name, prepared = self._prepare_delivery_fixture(profile="consumer-v1", with_sample=True)
+        clean = inspect_delivery(prepared, self.root)
+        self.assertEqual([], clean["findings"])
+
+        missing_testable = inspect_delivery(prepared, self.root, testables=[name])
+        self.assertEqual(["delivery.testable-missing"], [f["code"] for f in missing_testable["findings"]])
+
+    def test_delivery_audit_catches_production_and_asset_refs_to_excluded_tests(self):
+        _, prepared = self._prepare_delivery_fixture(
+            profile="consumer-v1",
+            extra_runtime_refs=["ZeroEngine.Demo.Tests"],
+            extra_asset_text="m_Ref: {fileID: 11400000, guid: cccccccccccccccccccccccccccccccc, type: 2}\n",
+        )
+        codes = {f["code"] for f in inspect_delivery(prepared, self.root)["findings"]}
+        self.assertIn("delivery.production-reference", codes)
+        self.assertIn("delivery.asset-reference", codes)
+
+    def test_delivery_audit_catches_unauthorized_omission_and_orphan_meta(self):
+        name, prepared = self._prepare_delivery_fixture(profile="consumer-v1")
+        (prepared / "source" / name / "Runtime" / "Demo.cs").unlink()
+        (prepared / "source" / name / "Runtime" / "Orphan.cs.meta").write_text("guid: dddddddddddddddddddddddddddddddd\n", encoding="utf-8")
+        codes = {f["code"] for f in inspect_delivery(prepared, self.root)["findings"]}
+        self.assertIn("delivery.exclusion-policy", codes)
+        self.assertIn("delivery.orphan-meta", codes)
+        self.assertIn("delivery.provenance", codes)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,17 @@ import tarfile
 import tempfile
 import unittest
 
-from sign_release import plan_cohort, verify_archive
+from sign_release import (
+    EMPTY_EXCLUDED_SHA256,
+    apply_delivery_profile,
+    is_excluded_for_profile,
+    plan_cohort,
+    run,
+    tree_digest,
+    validate_plan,
+    verify_archive,
+    write_prepared,
+)
 
 
 class CohortContract(unittest.TestCase):
@@ -114,6 +124,175 @@ class SignedArchiveContract(unittest.TestCase):
         self.assertEqual(report['omittedGitIgnore'], ['.gitignore'])
         with self.assertRaisesRegex(ValueError, 'metadata'):
             verify_archive(self.archive({**self.files, 'package.json': b'{}', '.attestation.p7m': b'fixture'}), self.source, '123')
+
+
+class DeliveryProfileV3Contract(unittest.TestCase):
+    core = 'com.zerogamestudio.zeroengine.core'
+    urp = 'com.zerogamestudio.zeroengine.render.urp'
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='ze-delivery-v3-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def load(self, name):
+        if name == self.core:
+            return 'a' * 40, {'name': name, 'version': '2.14.1',
+                              'author': {'name': 'ZeroGameStudio'}, 'displayName': 'ZeroEngine Core'}
+        return 'b' * 40, {'name': name, 'version': '0.13.6',
+                          'author': {'name': 'ZeroGameStudio'}, 'displayName': 'ZeroEngine Render URP',
+                          'dependencies': {self.core: '2.14.0'}}
+
+    def test_consumer_v1_excludes_only_root_tests_and_tests_meta(self):
+        raw = {
+            'package.json': b'{"name":"x"}',
+            'Runtime/Foo.cs': b'class Foo {}',
+            'Runtime/Tests/NotExcluded.cs': b'class KeepMe {}',
+            'Samples~/Demo/Tests/SampleTest.cs': b'class KeepSample {}',
+            'tests/lowercase.cs': b'class KeepCase {}',
+            'Tests.meta': b'guid: 11111111111111111111111111111111\n',
+            'Tests/Editor/FooTests.cs': b'class FooTests {}',
+            'Tests/Editor/FooTests.cs.meta': b'guid: 22222222222222222222222222222222\n',
+        }
+        kept, full_sha, excluded, excl_sha = apply_delivery_profile(raw, 'consumer-v1')
+        self.assertEqual(full_sha, tree_digest(raw))
+        self.assertEqual([e['path'] for e in excluded], ['Tests.meta', 'Tests/Editor/FooTests.cs', 'Tests/Editor/FooTests.cs.meta'])
+        self.assertIn('Runtime/Tests/NotExcluded.cs', kept)
+        self.assertIn('Samples~/Demo/Tests/SampleTest.cs', kept)
+        self.assertIn('tests/lowercase.cs', kept)
+        self.assertNotIn('Tests.meta', kept)
+        self.assertNotIn('Tests/Editor/FooTests.cs', kept)
+        self.assertNotEqual(excl_sha, EMPTY_EXCLUDED_SHA256)
+
+        kept_full, full_sha2, excluded_full, excl_sha2 = apply_delivery_profile(raw, 'full-v1')
+        self.assertEqual(kept_full, raw)
+        self.assertEqual(full_sha2, full_sha)
+        self.assertEqual(excluded_full, [])
+        self.assertEqual(excl_sha2, EMPTY_EXCLUDED_SHA256)
+        self.assertFalse(is_excluded_for_profile('Runtime/Tests/NotExcluded.cs', 'consumer-v1'))
+
+    def test_plan_cohort_enforces_delivery_profile_immutability_and_full_override(self):
+        resolved, pending = plan_cohort(
+            self.load, {self.urp: None}, {}, '123',
+            delivery_profile='consumer-v1', full_profile_packages=(self.urp,),
+        )
+        self.assertEqual(resolved, {self.core: '2.14.1', self.urp: '0.13.6'})
+        self.assertEqual(pending[self.core]['deliveryProfile'], 'consumer-v1')
+        self.assertEqual(pending[self.urp]['deliveryProfile'], 'full-v1')
+
+        # Legacy catalog record lacking deliveryProfile MUST NOT be reused as consumer-v1.
+        legacy_existing = {self.core: {'versions': {'2.14.1': {
+            'sourceTree': 'a' * 40, 'dependencies': {}, 'signingOrganizationId': '123',
+        }}}}
+        with self.assertRaisesRegex(ValueError, 'immutable'):
+            plan_cohort(self.load, {self.urp: None}, legacy_existing, '123', delivery_profile='consumer-v1')
+
+        # Matching consumer-v1 catalog record IS reused cleanly.
+        v3_existing = {self.core: {'versions': {'2.14.1': {
+            'sourceTree': 'a' * 40, 'dependencies': {}, 'signingOrganizationId': '123',
+            'deliveryProfile': 'consumer-v1', 'deliveryPolicyVersion': 1,
+        }}}}
+        _, pending2 = plan_cohort(
+            self.load, {self.urp: None}, v3_existing, '123',
+            delivery_profile='consumer-v1', full_profile_packages=(self.urp,),
+        )
+        self.assertNotIn(self.core, pending2)
+        self.assertIn(self.urp, pending2)
+
+        # Switching consumer-v1 back to full-v1 on same version MUST fail as immutable.
+        with self.assertRaisesRegex(ValueError, 'immutable'):
+            plan_cohort(self.load, {self.core: None}, v3_existing, '123', delivery_profile='full-v1')
+
+    def _build_prepared_and_signed(self, profile='consumer-v1'):
+        name = self.core
+        version = '2.14.1'
+        commit = 'c' * 40
+        tree = 'a' * 40
+        raw = {
+            'package.json': json.dumps({
+                'name': name, 'version': version,
+                'author': {'name': 'ZeroGameStudio'}, 'displayName': 'ZeroEngine Core',
+            }).encode(),
+            'Runtime/Core.cs': b'public class Core {}\n',
+            'Runtime/Core.cs.meta': b'guid: 11111111111111111111111111111111\n',
+            'Tests.meta': b'guid: 22222222222222222222222222222222\nfolderAsset: yes\n',
+            'Tests/Editor/CoreTests.cs': b'public class CoreTests {}\n',
+        }
+        kept, full_sha, excluded, excl_sha = apply_delivery_profile(raw, profile)
+        meta = json.loads(kept['package.json'])
+        meta['zgsPilot'] = {
+            'sourceCommit': commit, 'sourceTree': tree, 'purpose': 'signed-registry-release',
+            'deliveryProfile': profile, 'deliveryPolicyVersion': 1,
+            'fullSourceSha256': full_sha, 'excludedFileCount': len(excluded), 'excludedFilesSha256': excl_sha,
+        }
+        kept['package.json'] = (json.dumps(meta, indent=2) + '\n').encode()
+        prep_sha = tree_digest(kept)
+        plan = {
+            'schemaVersion': 3, 'commit': commit, 'organizationKey': '123',
+            'resolved': {name: version},
+            'packages': {name: {
+                'sourceTree': tree, 'version': version, 'dependencies': {},
+                'deliveryProfile': profile, 'deliveryPolicyVersion': 1,
+                'fullSourceSha256': full_sha, 'excludedFileCount': len(excluded),
+                'excludedFilesSha256': excl_sha, 'sourceSha256': prep_sha,
+            }},
+        }
+        validate_plan(plan)
+        prepared = self.root / f'prepared-{profile}'
+        write_prepared(prepared, {name: kept}, plan, excluded_inventories={name: excluded})
+        signed = self.root / f'signed-{profile}'
+        pkg_out = signed / name
+        pkg_out.mkdir(parents=True)
+        archive_path = pkg_out / f'{name}-{version}.tgz'
+        with tarfile.open(archive_path, 'w:gz') as tf:
+            for rel, data in {**kept, '.attestation.p7m': b'fixture-att'}.items():
+                info = tarfile.TarInfo('package/' + rel)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return prepared, signed, archive_path, kept
+
+    def test_v3_verify_only_succeeds_and_rejects_negative_tampering(self):
+        prepared, signed, archive_path, kept = self._build_prepared_and_signed('consumer-v1')
+        receipt = run(prepared / 'release-input.json', signed, verify_only=True)
+        self.assertEqual(receipt['schemaVersion'], 3)
+        rec = receipt['packages'][self.core]
+        self.assertEqual(rec['deliveryProfile'], 'consumer-v1')
+        self.assertEqual(rec['excludedFileCount'], 2)
+
+        # Negative 1: sneaking Tests/ file into archive must fail strict verify_archive.
+        with tarfile.open(archive_path, 'w:gz') as tf:
+            for rel, data in {**kept, 'Tests/Editor/CoreTests.cs': b'sneaked', '.attestation.p7m': b'fixture-att'}.items():
+                info = tarfile.TarInfo('package/' + rel)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        with self.assertRaisesRegex(ValueError, 'attestation'):
+            run(prepared / 'release-input.json', signed, verify_only=True)
+
+        # Negative 2: missing runtime file in archive must fail.
+        with tarfile.open(archive_path, 'w:gz') as tf:
+            for rel, data in ({k: v for k, v in kept.items() if k != 'Runtime/Core.cs'} | {'.attestation.p7m': b'fixture-att'}).items():
+                info = tarfile.TarInfo('package/' + rel)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        with self.assertRaisesRegex(ValueError, 'attestation'):
+            run(prepared / 'release-input.json', signed, verify_only=True)
+
+        # Restore valid archive, then Negative 3: tamper excluded inventory file.
+        with tarfile.open(archive_path, 'w:gz') as tf:
+            for rel, data in {**kept, '.attestation.p7m': b'fixture-att'}.items():
+                info = tarfile.TarInfo('package/' + rel)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        inv_path = prepared / 'delivery' / f'{self.core}.excluded.json'
+        inv_path.write_text('[]\n', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'Excluded-file inventory'):
+            run(prepared / 'release-input.json', signed, verify_only=True)
+
+        # Negative 4: full-v1 plan with nonzero excludedFileCount fails validate_plan.
+        plan = json.loads((prepared / 'release-input.json').read_text(encoding='utf-8'))
+        plan['packages'][self.core]['deliveryProfile'] = 'full-v1'
+        with self.assertRaisesRegex(ValueError, 'zero excluded files'):
+            validate_plan(plan)
 
 
 if __name__ == '__main__':
