@@ -428,6 +428,63 @@ namespace ZGS.Analytics.Tests.Editor
             StringAssert.Contains("\"omittedAttachmentRecords\":", compactManifest);
         }
 
+        [Test]
+        public void TryCreateZip_ScreenshotInTempDirectory_NeverOverwritesOrDeletesSource_AndDownscaleRestoresRenderTexture()
+        {
+            using var fixture = new ZipFixture();
+
+            Texture2D smallTex = new Texture2D(16, 16, TextureFormat.RGB24, false);
+            Texture2D largeTex = new Texture2D(2048, 1200, TextureFormat.RGB24, false);
+            RenderTexture sentinelRt = new RenderTexture(32, 32, 0);
+            sentinelRt.Create();
+            RenderTexture previousActive = RenderTexture.active;
+            Texture2D scaledResult = null;
+            try
+            {
+                byte[] originalJpgBytes = smallTex.EncodeToJPG(85);
+                byte[] originalPngBytes = smallTex.EncodeToPNG();
+
+                string tempJpgPath = Path.Combine(fixture.TempRoot, "shot.jpg");
+                string tempPngPath = Path.Combine(fixture.TempRoot, "shot.png");
+                File.WriteAllBytes(tempJpgPath, originalJpgBytes);
+                File.WriteAllBytes(tempPngPath, originalPngBytes);
+
+                // Case 1: Screenshot .jpg already lives in TempRoot (same directory & basename as legacy outPath).
+                Assert.IsTrue(InvokeCreateZip(fixture, null, new[] { tempJpgPath }));
+                Assert.IsTrue(File.Exists(tempJpgPath), "Source screenshot .jpg in temp directory must never be deleted.");
+                CollectionAssert.AreEqual(originalJpgBytes, File.ReadAllBytes(tempJpgPath), "Source screenshot .jpg must never be overwritten.");
+
+                if (File.Exists(fixture.ZipPath))
+                    File.Delete(fixture.ZipPath);
+
+                // Case 2: Packaging shot.png while shot.jpg pre-exists in TempRoot must preserve sibling shot.jpg untouched.
+                Assert.IsTrue(InvokeCreateZip(fixture, null, new[] { tempPngPath }));
+                Assert.IsTrue(File.Exists(tempJpgPath), "Sibling shot.jpg in temp directory must never be deleted when packaging shot.png.");
+                CollectionAssert.AreEqual(originalJpgBytes, File.ReadAllBytes(tempJpgPath), "Sibling shot.jpg must never be overwritten.");
+
+                // Case 3: DownscaleIfNeeded must restore the caller's active RenderTexture instead of clobbering it to null.
+                RenderTexture.active = sentinelRt;
+                MethodInfo downscaleMethod = typeof(ZipAttachmentUploader).GetMethod(
+                    "DownscaleIfNeeded",
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                Assert.IsNotNull(downscaleMethod);
+                scaledResult = (Texture2D)downscaleMethod.Invoke(null, new object[] { largeTex });
+                Assert.IsNotNull(scaledResult);
+                Assert.AreNotSame(largeTex, scaledResult);
+                Assert.AreSame(sentinelRt, RenderTexture.active, "DownscaleIfNeeded must restore prior RenderTexture.active.");
+            }
+            finally
+            {
+                RenderTexture.active = previousActive;
+                if (scaledResult != null && scaledResult != largeTex)
+                    UnityEngine.Object.DestroyImmediate(scaledResult);
+                UnityEngine.Object.DestroyImmediate(smallTex);
+                UnityEngine.Object.DestroyImmediate(largeTex);
+                sentinelRt.Release();
+                UnityEngine.Object.DestroyImmediate(sentinelRt);
+            }
+        }
+
         private static bool InvokeCreateZip(
             ZipFixture fixture,
             IEnumerable<string> directoriesToInclude,

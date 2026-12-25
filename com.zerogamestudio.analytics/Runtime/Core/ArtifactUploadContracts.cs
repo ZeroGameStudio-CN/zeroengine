@@ -391,12 +391,24 @@ namespace ZGS.Analytics
 
             if (string.Equals(resp.lookup_state, "definitely_not_received", StringComparison.OrdinalIgnoreCase))
             {
-                // Enforce local grace window before accepting DefinitelyNotReceived
-                long commitGraceUntil = item.activeCommitExpiresAtUtc > 0
-                    ? item.activeCommitExpiresAtUtc + 120L
-                    : item.lastAttemptAt + MinReceiptGraceSeconds;
-                if (item.lastAttemptAt > 0 && nowUtcSeconds < commitGraceUntil)
+                // Enforce local grace window before accepting DefinitelyNotReceived.
+                // Known activeCommitExpiresAtUtc must protect first-attempt crashes even while lastAttemptAt == 0.
+                if (item.activeCommitExpiresAtUtc > 0)
+                {
+                    long commitGraceUntil = item.activeCommitExpiresAtUtc + 120L;
+                    if (nowUtcSeconds < commitGraceUntil)
+                        return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "within_inflight_grace");
+                }
+                else if (item.lastAttemptAt > 0)
+                {
+                    long fallbackGraceUntil = item.lastAttemptAt + MinReceiptGraceSeconds;
+                    if (nowUtcSeconds < fallbackGraceUntil)
+                        return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "within_inflight_grace");
+                }
+                else if (!string.IsNullOrEmpty(item.activeCommitToken))
+                {
                     return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "within_inflight_grace");
+                }
                 return new ReceiptLookupResult(ReceiptLookupState.DefinitelyNotReceived, reason: "not_received");
             }
 

@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.analytics",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "displayName": "ZeroEngine Analytics & Services",
   "description": "Consolidated online telemetry and player services suite: Analytics, Leaderboards, and Player Routing.",
   "unity": "6000.6",

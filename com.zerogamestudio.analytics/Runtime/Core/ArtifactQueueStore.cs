@@ -222,6 +222,8 @@ namespace ZGS.Analytics
                         item.slotIndex = slotIndex;
                         item.payloadPath = slotPath;
                         AppendWindowsJournalRecordLocked("UPSERT", item);
+                        _items.Add(item);
+                        MaybeCompactWindowsJournalBestEffortLocked();
                     }
                     else
                     {
@@ -234,9 +236,9 @@ namespace ZGS.Analytics
                         WriteTextAtomicPosix(JsonUtility.ToJson(item), metaPath);
                         var next = new List<ArtifactUploadItem>(_items) { item };
                         WritePosixQueueIndexLocked(next);
+                        _items.Add(item);
                     }
 
-                    _items.Add(item);
                     return true;
                 }
                 catch (Exception exc)
@@ -265,6 +267,8 @@ namespace ZGS.Analytics
                     if (_useWindowsSlotMode)
                     {
                         AppendWindowsJournalRecordLocked("UPSERT", copy);
+                        _items[idx] = copy;
+                        MaybeCompactWindowsJournalBestEffortLocked();
                     }
                     else
                     {
@@ -273,8 +277,8 @@ namespace ZGS.Analytics
                         var next = new List<ArtifactUploadItem>(_items);
                         next[idx] = copy;
                         WritePosixQueueIndexLocked(next);
+                        _items[idx] = copy;
                     }
-                    _items[idx] = copy;
                     return true;
                 }
                 catch (Exception)
@@ -325,7 +329,7 @@ namespace ZGS.Analytics
                     if (target.slotIndex >= 0 && target.slotIndex < TotalMaxItems)
                         TruncateFileWriteThrough(GetSlotPath(target.slotIndex));
                     AppendWindowsJournalRecordLocked("DELETE", target);
-                    MaybeCompactWindowsJournalLocked();
+                    MaybeCompactWindowsJournalBestEffortLocked();
                 }
                 else
                 {
@@ -523,7 +527,19 @@ namespace ZGS.Analytics
             };
             string line = FormatCrcLine(JsonUtility.ToJson(rec));
             AppendLineWriteThrough(GetActiveJournalPath(), line);
-            MaybeCompactWindowsJournalLocked();
+        }
+
+        private void MaybeCompactWindowsJournalBestEffortLocked()
+        {
+            try
+            {
+                MaybeCompactWindowsJournalLocked();
+            }
+            catch (Exception)
+            {
+                // The triggering record is already durably flushed to the active journal;
+                // retry compaction on a later mutation rather than reporting a false failure.
+            }
         }
 
         private void MaybeCompactWindowsJournalLocked()
@@ -544,7 +560,14 @@ namespace ZGS.Analytics
             WriteTextWriteThrough(nextJournal, sb.ToString());
             WriteTextWriteThrough(Path.Combine(_rootDir, JournalEpochName), nextEpoch + "\n");
             _journalEpoch = nextEpoch;
-            TruncateFileWriteThrough(active);
+            try
+            {
+                TruncateFileWriteThrough(active);
+            }
+            catch (Exception)
+            {
+                // Epoch switch is already committed; the superseded journal will be overwritten next cycle.
+            }
         }
 
         private void LoadPosixQueueLocked()
@@ -697,8 +720,15 @@ namespace ZGS.Analytics
         private static void AppendLineWriteThrough(string path, string line)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(line);
-            using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough))
             {
+                if (fs.Length > 0)
+                {
+                    // Guard against a torn previous tail lacking a trailing newline so the new CRC line starts cleanly.
+                    fs.Seek(-1, SeekOrigin.End);
+                    if (fs.ReadByte() != '\n')
+                        fs.WriteByte((byte)'\n');
+                }
                 fs.Seek(0, SeekOrigin.End);
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush(true);

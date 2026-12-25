@@ -30,17 +30,15 @@ namespace ZGS.Analytics
 
             if (candidate.Kind == AttachmentKind.Screenshot)
             {
-                string screenshotPrefix = Path.GetFileNameWithoutExtension(candidate.EntryName);
-                if (!TryPrepareScreenshot(candidate.SourcePath, temporaryDirectory, screenshotPrefix, out string jpgPath))
+                if (!TryPrepareScreenshot(candidate.SourcePath, out bytes))
                 {
                     bytes = Array.Empty<byte>();
                     lastException = new InvalidDataException("Selected screenshot could not be prepared.");
                     return false;
                 }
 
-                bool read = TryReadFileBytes(jpgPath, out bytes, out lastException);
-                DeleteIfExists(jpgPath);
-                return read;
+                lastException = null;
+                return true;
             }
 
             return TryReadFileBytes(candidate.SourcePath, out bytes, out lastException);
@@ -384,9 +382,9 @@ namespace ZGS.Analytics
             return SanitizeZipEntryPathSegment(zipEntryPrefix) + ".zip";
         }
 
-        private static bool TryPrepareScreenshot(string srcPath, string tmpDir, string prefix, out string outPath)
+        private static bool TryPrepareScreenshot(string srcPath, out byte[] jpgBytes)
         {
-            outPath = Path.Combine(tmpDir, $"{prefix}.jpg");
+            jpgBytes = Array.Empty<byte>();
             Texture2D texIn = null;
             Texture2D scaled = null;
 
@@ -398,7 +396,11 @@ namespace ZGS.Analytics
                     return false;
 
                 scaled = DownscaleIfNeeded(texIn);
-                File.WriteAllBytes(outPath, scaled.EncodeToJPG(JpgQuality));
+                byte[] encoded = scaled.EncodeToJPG(JpgQuality);
+                if (encoded == null || encoded.Length == 0)
+                    return false;
+
+                jpgBytes = encoded;
                 return true;
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
@@ -408,10 +410,10 @@ namespace ZGS.Analytics
             }
             finally
             {
-                if (texIn != null)
-                    Object.Destroy(texIn);
                 if (scaled != null && scaled != texIn)
-                    Object.Destroy(scaled);
+                    DestroyTextureSafe(scaled);
+                if (texIn != null)
+                    DestroyTextureSafe(texIn);
             }
         }
 
@@ -421,18 +423,42 @@ namespace ZGS.Analytics
             if (pixels <= MaxPixels) return src;
 
             float ratio = Mathf.Sqrt(MaxPixels / (float)pixels);
-            int w = Mathf.RoundToInt(src.width * ratio);
-            int h = Mathf.RoundToInt(src.height * ratio);
+            int w = Mathf.Max(1, Mathf.RoundToInt(src.width * ratio));
+            int h = Mathf.Max(1, Mathf.RoundToInt(src.height * ratio));
 
-            var dst = new Texture2D(w, h, TextureFormat.RGB24, false);
-            RenderTexture rt = RenderTexture.GetTemporary(w, h, 0);
-            Graphics.Blit(src, rt);
-            RenderTexture.active = rt;
-            dst.ReadPixels(new Rect(0, 0, w, h), 0, 0);
-            dst.Apply();
-            RenderTexture.active = null;
-            RenderTexture.ReleaseTemporary(rt);
-            return dst;
+            Texture2D dst = null;
+            RenderTexture rt = null;
+            RenderTexture previousActive = RenderTexture.active;
+            bool transferred = false;
+            try
+            {
+                dst = new Texture2D(w, h, TextureFormat.RGB24, false);
+                rt = RenderTexture.GetTemporary(w, h, 0);
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                dst.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                dst.Apply();
+                transferred = true;
+                return dst;
+            }
+            finally
+            {
+                RenderTexture.active = previousActive;
+                if (rt != null)
+                    RenderTexture.ReleaseTemporary(rt);
+                if (!transferred && dst != null)
+                    DestroyTextureSafe(dst);
+            }
+        }
+
+        private static void DestroyTextureSafe(Texture2D texture)
+        {
+            if (texture == null)
+                return;
+            if (Application.isPlaying)
+                Object.Destroy(texture);
+            else
+                Object.DestroyImmediate(texture);
         }
 
         private static bool IsImageFile(string path)

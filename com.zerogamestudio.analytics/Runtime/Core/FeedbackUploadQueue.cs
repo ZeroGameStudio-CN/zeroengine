@@ -195,8 +195,13 @@ namespace ZGS.Analytics
                 return false;
             }
 
-            if (_pendingUploads.Exists(p => p.zipPath == zipPath))
-                return true;
+            string normalizedSubmissionId = submissionId ?? string.Empty;
+            PendingUpload existingByPath = _pendingUploads.Find(p => p.zipPath == zipPath);
+            if (existingByPath != null)
+            {
+                // Idempotent only when the active queued item carries the same submission identity.
+                return string.Equals(existingByPath.submissionId ?? string.Empty, normalizedSubmissionId, StringComparison.Ordinal);
+            }
 
             if (!string.IsNullOrEmpty(submissionId) &&
                 (_pendingUploads.Exists(p => p.submissionId == submissionId) ||

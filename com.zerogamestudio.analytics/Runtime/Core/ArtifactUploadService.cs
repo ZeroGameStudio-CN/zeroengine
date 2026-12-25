@@ -370,6 +370,15 @@ namespace ZGS.Analytics
                 onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.Connection, reason: "server_commit_in_flight"));
                 yield break;
             }
+            if (!string.Equals(presign.state, "presigned", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(presign.commit_token))
+            {
+                string rejectReason = !string.Equals(presign.state, "presigned", StringComparison.OrdinalIgnoreCase)
+                    ? "unexpected_presign_state"
+                    : "missing_commit_token";
+                onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: rejectReason));
+                yield break;
+            }
 
             // Strictly validate COS host, canonical staging path, and signed headers BEFORE sending any bytes!
             string validationRejection = "test_presigned_url_rejected";
@@ -760,7 +769,7 @@ namespace ZGS.Analytics
                         ? ((string.IsNullOrEmpty(item.submissionId) || ack.submission_id == item.submissionId) &&
                            (string.IsNullOrEmpty(item.fileSha256) || string.Equals(ack.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase)) &&
                            !string.IsNullOrEmpty(ack.receipt_id))
-                        : (!AnalyticsConfig.RequireFeedbackReceipt && (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url))));
+                        : (ack.receipt_version == 0 && !AnalyticsConfig.RequireFeedbackReceipt && (!string.IsNullOrEmpty(ack.receipt_id) || !string.IsNullOrEmpty(ack.url))));
                 if (validAck)
                 {
                     onComplete?.Invoke(new AttemptOutcome(true, httpStatusCode: response.HttpStatusCode, partialAttachments: ack.partial, requestId: reqId));

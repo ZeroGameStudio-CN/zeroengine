@@ -316,6 +316,12 @@ Streamlit Dashboard (可视化)
 
 ## 更新日志
 
+### v4.0.1
+- [ArtifactQueueStore] 修复 Windows 256 KiB 日志压缩在内存列表更新前执行导致触发压缩的新增/更新记录丢失的问题，并在写通追加前自动补齐断尾换行符以防止崩溃残行污染后续 CRC32 日志与墓碑记录。
+- [ZipAttachmentUploader] 截图重编码改为直接返回内存 JPEG 字节（消除临时目录同名 `.jpg` 覆写与误删原文件的路径冲突），`DownscaleIfNeeded` 使用 `try/finally` 恢复原 `RenderTexture.active` 并释放临时资源。
+- [ArtifactUpload] V2 回执宽限期在 `lastAttemptAt == 0`（首次尝试崩溃）时仍严格依据 `activeCommitExpiresAtUtc` 与在途 `activeCommitToken` 生效；Presign 在执行 COS PUT 前校验 `state == "presigned"` 且 `commit_token` 非空；legacy fallback 仅对 `receipt_version == 0` 启用无版本兼容，拒绝显式未知版本误确认。
+- [FeedbackSubmission/Queue] `FeedbackUploadQueue.TryEnqueue` 改为校验 `(zipPath, submissionId)` 一致性，拒绝同路径不同提交编号的虚假成功；`FeedbackSubmissionService.UploadSucceeded` / `UploadFailed` 改为订阅时自动桥接队列事件，修复冷启动恢复队列后公开回调静默丢失。
+
 ### v3.5.1
 - [FeedbackSubmission] 当存在冻结 `FeedbackContextSnapshot` 时无条件写入脱敏 `identities` 数组（含空数组 `[]`），防止 `ZGSServerProvider` 在提交瞬间无身份且回调期间登录后回填实时 `IdentityManager`。
 - [AnalyticsBootstrap] 新增 `AnalyticsBootstrap.ConfigureStoreChannel(string storeChannel)`，使游戏启动期注入的有效分发渠道同时作用于 Events v2 与 `FeedbackContext.json`，消除 Editor 错标与 Steam PC 渠道分流。

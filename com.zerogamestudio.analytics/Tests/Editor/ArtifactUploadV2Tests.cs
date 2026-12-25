@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
@@ -158,6 +159,159 @@ namespace ZGS.Analytics.Tests.Editor
             // Unversioned legacy not_found -> ALWAYS Indeterminate!
             string legacyUnknown = "{\"receipt_version\":1,\"status\":\"unknown\"}";
             Assert.AreEqual(ReceiptLookupState.Indeterminate, ArtifactTransportPolicy.ParseV2ReceiptResponse(legacyUnknown, item, 999999).State);
+        }
+
+        [Test]
+        public void FiveStateReceiptParser_ZeroLastAttemptAtStillHonorsCommitExpiryAndActiveTokenGrace()
+        {
+            string sha = new string('b', 64);
+            string notFoundJson = "{\"receipt_version\":1,\"receipt_protocol\":\"v2-inflight-aware\",\"status\":\"not_found\",\"lookup_state\":\"definitely_not_received\"}";
+
+            // First-attempt crash: activeCommitExpiresAtUtc persisted before lastAttemptAt is ever set (lastAttemptAt == 0).
+            var firstAttemptWithExpiry = new ArtifactUploadItem
+            {
+                submissionId = "11111111111111111111111111111102",
+                fileSha256 = sha,
+                lastAttemptAt = 0,
+                activeCommitToken = "tok-first-attempt",
+                activeCommitExpiresAtUtc = 2000
+            };
+            Assert.AreEqual(ReceiptLookupState.Indeterminate, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, firstAttemptWithExpiry, 2050).State);
+            Assert.AreEqual(ReceiptLookupState.DefinitelyNotReceived, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, firstAttemptWithExpiry, 2120).State);
+
+            // Active commit token without timestamps stays conservative instead of dropping ZIP prematurely.
+            var tokenOnly = new ArtifactUploadItem
+            {
+                submissionId = "11111111111111111111111111111103",
+                fileSha256 = sha,
+                lastAttemptAt = 0,
+                activeCommitToken = "tok-no-expiry",
+                activeCommitExpiresAtUtc = 0
+            };
+            Assert.AreEqual(ReceiptLookupState.Indeterminate, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, tokenOnly, 5000).State);
+
+            // No active ticket and no timestamps -> DefinitelyNotReceived.
+            var idleItem = new ArtifactUploadItem
+            {
+                submissionId = "11111111111111111111111111111104",
+                fileSha256 = sha,
+                lastAttemptAt = 0,
+                activeCommitToken = string.Empty,
+                activeCommitExpiresAtUtc = 0
+            };
+            Assert.AreEqual(ReceiptLookupState.DefinitelyNotReceived, ArtifactTransportPolicy.ParseV2ReceiptResponse(notFoundJson, idleItem, 5000).State);
+        }
+
+        [Test]
+        public void WindowsSlotQueueStore_CompactionRetainsTriggeringEnqueueAndUpdate_AndHealsTornTail()
+        {
+            long now = 1_765_000_000L;
+            string storeDir = Path.Combine(_tempDir, "win_compact_store");
+            var store = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            store.Initialize();
+
+            string payloadFile = Path.Combine(_tempDir, "compact_payload.zip");
+            File.WriteAllBytes(payloadFile, new byte[] { 80, 75, 5, 6, 9, 8, 7, 6 });
+
+            var item1 = new ArtifactUploadItem
+            {
+                submissionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01",
+                category = ArtifactCategories.Feedback,
+                project = "POB",
+                version = "1.0"
+            };
+            Assert.IsTrue(store.TryEnqueueFromFile(payloadFile, item1, out _, out _));
+
+            // Pad active journal_a just under the 256 KiB compaction threshold so the NEXT enqueue triggers compaction.
+            string journalA = Path.Combine(storeDir, "queue_journal_a.jsonl");
+            long padBytes = ArtifactQueueStore.JournalCompactionThresholdBytes - new FileInfo(journalA).Length - 128;
+            Assert.Greater(padBytes, 0);
+            File.AppendAllText(journalA, new string('x', (int)padBytes) + "\n", Encoding.ASCII);
+
+            var item2 = new ArtifactUploadItem
+            {
+                submissionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa02",
+                category = ArtifactCategories.Feedback,
+                project = "POB",
+                version = "1.0"
+            };
+            Assert.IsTrue(store.TryEnqueueFromFile(payloadFile, item2, out _, out _));
+            Assert.AreEqual("1", File.ReadAllText(Path.Combine(storeDir, "journal_epoch.txt")).Trim());
+
+            // Reload from disk: BOTH item1 and the compaction-triggering item2 MUST survive!
+            var afterEnqueueReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterEnqueueReload.Initialize();
+            Assert.AreEqual(2, afterEnqueueReload.Count);
+            Assert.IsTrue(afterEnqueueReload.GetSnapshot().Any(i => i.submissionId == item2.submissionId));
+
+            // Pad active journal_b just under 256 KiB so the NEXT TryUpdateItem triggers compaction (epoch 1 -> 2).
+            string journalB = Path.Combine(storeDir, "queue_journal_b.jsonl");
+            long padBytesB = ArtifactQueueStore.JournalCompactionThresholdBytes - new FileInfo(journalB).Length - 128;
+            Assert.Greater(padBytesB, 0);
+            File.AppendAllText(journalB, new string('y', (int)padBytesB) + "\n", Encoding.ASCII);
+
+            ArtifactUploadItem toUpdate = afterEnqueueReload.GetSnapshot().Single(i => i.submissionId == item2.submissionId).Copy();
+            toUpdate.activeCommitToken = "tok-must-survive-compaction";
+            Assert.IsTrue(afterEnqueueReload.TryUpdateItem(toUpdate));
+            Assert.AreEqual("2", File.ReadAllText(Path.Combine(storeDir, "journal_epoch.txt")).Trim());
+
+            var afterUpdateReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterUpdateReload.Initialize();
+            ArtifactUploadItem reloadedItem2 = afterUpdateReload.GetSnapshot().Single(i => i.submissionId == item2.submissionId);
+            Assert.AreEqual("tok-must-survive-compaction", reloadedItem2.activeCommitToken);
+
+            // Simulate a crash leaving a torn tail line WITHOUT trailing '\n' in active journal_a.
+            File.AppendAllText(journalA, "deadbeef|{\"torn\":true", Encoding.ASCII);
+            var afterTornReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterTornReload.Initialize();
+            Assert.AreEqual(2, afterTornReload.Count);
+
+            // First append after torn tail MUST heal newline separator so the new item survives the next reload.
+            var item3 = new ArtifactUploadItem
+            {
+                submissionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa03",
+                category = ArtifactCategories.Feedback,
+                project = "POB",
+                version = "1.0"
+            };
+            Assert.IsTrue(afterTornReload.TryEnqueueFromFile(payloadFile, item3, out _, out _));
+
+            var finalReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            finalReload.Initialize();
+            Assert.AreEqual(3, finalReload.Count);
+            Assert.IsTrue(finalReload.GetSnapshot().Any(i => i.submissionId == item3.submissionId));
+
+            // Simulate torn tail without '\n' in tombstone_log.jsonl -> subsequent terminal delete MUST NOT resurrect!
+            File.AppendAllText(Path.Combine(storeDir, "tombstone_log.jsonl"), "deadbeef|{\"torn_tomb\":true", Encoding.ASCII);
+            Assert.IsTrue(finalReload.TryRemoveTerminal(ArtifactQueueStore.ItemIdentityKey(item3), "confirmed_after_torn_tomb"));
+            var afterTombReload = new ArtifactQueueStore(
+                storeDir,
+                forceWindowsSlotMode: true,
+                freeDiskBytesProvider: _ => 1024L * 1024 * 1024,
+                utcNowSecondsProvider: () => now);
+            afterTombReload.Initialize();
+            Assert.AreEqual(2, afterTombReload.Count);
+            Assert.IsFalse(afterTombReload.GetSnapshot().Any(i => i.submissionId == item3.submissionId));
         }
 
         [Test]
@@ -1350,6 +1504,146 @@ namespace ZGS.Analytics.Tests.Editor
                 AnalyticsConfig.AppId = prevAppId;
                 AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
                 AnalyticsConfig.EnableDirectUploadV2 = prevV2;
+                AnalyticsConfig.ArtifactUploadDomain = prevDomain;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ArtifactUploadService_PresignGuardsAndLegacyFallbackVersionRejection()
+        {
+            string prevServer = AnalyticsConfig.ServerUrl;
+            string prevSecret = AnalyticsConfig.UploadSecret;
+            string prevAppId = AnalyticsConfig.AppId;
+            string prevBucket = AnalyticsConfig.ExpectedCosBucketAppId;
+            bool prevV2 = AnalyticsConfig.EnableDirectUploadV2;
+            bool prevRequireReceipt = AnalyticsConfig.RequireFeedbackReceipt;
+            string prevDomain = AnalyticsConfig.ArtifactUploadDomain;
+
+            string zipPath = Path.Combine(_tempDir, "guard_and_fallback.zip");
+            byte[] zipBytes = Encoding.UTF8.GetBytes("PK\x05\x06guard-and-fallback-payload");
+            File.WriteAllBytes(zipPath, zipBytes);
+            string sha256 = ComputeSha256Hex(zipBytes);
+            string md5 = ComputeMd5Base64(zipBytes);
+
+            int putCount = 0;
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            string baseUrl = $"http://127.0.0.1:{port}";
+
+            Task server = Task.Run(() =>
+            {
+                // 1) Missing commit_token -> must NOT hit PUT
+                // 2) Unexpected state -> must NOT hit PUT
+                // 3-4) Presign 404 -> legacy /upload returning explicit receipt_version=2 with wrong ID/SHA -> must reject
+                // 5-6) Presign 404 -> legacy /upload returning unversioned receipt_version=0 with url -> must accept when !RequireFeedbackReceipt
+                for (int i = 0; i < 6; i++)
+                {
+                    SyntheticHttpRequest req = ReadSingleHttpRequest(listener);
+                    try
+                    {
+                        if (req.Method == "PUT")
+                        {
+                            Interlocked.Increment(ref putCount);
+                            WriteHttpResponse(req.Stream, "200 OK", string.Empty);
+                            continue;
+                        }
+
+                        if (i == 0)
+                        {
+                            string putUrl = $"{baseUrl}/put-should-not-run-1";
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"presigned\",\"attempt_id\":\"a1\",\"put_url\":\"{putUrl}\",\"commit_token\":\"\"}}");
+                        }
+                        else if (i == 1)
+                        {
+                            string putUrl = $"{baseUrl}/put-should-not-run-2";
+                            WriteHttpResponse(req.Stream, "200 OK", $"{{\"state\":\"unknown_mode\",\"attempt_id\":\"a2\",\"put_url\":\"{putUrl}\",\"commit_token\":\"tok-2\"}}");
+                        }
+                        else if (i == 2)
+                        {
+                            WriteHttpResponse(req.Stream, "404 Not Found", "{\"detail\":\"not_found\"}");
+                        }
+                        else if (i == 3)
+                        {
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"receipt_version\":2,\"status\":\"ok\",\"submission_id\":\"wrong-id\",\"original_sha256\":\"wrong-sha\",\"receipt_id\":\"rcpt-v2\",\"url\":\"https://example.invalid/bad.zip\"}");
+                        }
+                        else if (i == 4)
+                        {
+                            WriteHttpResponse(req.Stream, "404 Not Found", "{\"detail\":\"not_found\"}");
+                        }
+                        else if (i == 5)
+                        {
+                            WriteHttpResponse(req.Stream, "200 OK", "{\"status\":\"ok\",\"url\":\"https://example.invalid/ok.zip\"}");
+                        }
+                    }
+                    finally { req.Close(); }
+                }
+            });
+
+            try
+            {
+                AnalyticsConfig.ServerUrl = baseUrl;
+                AnalyticsConfig.UploadSecret = "test-secret";
+                AnalyticsConfig.AppId = "POB";
+                AnalyticsConfig.ExpectedCosBucketAppId = "zgs-test-bucket-12345";
+                AnalyticsConfig.EnableDirectUploadV2 = true;
+                AnalyticsConfig.RequireFeedbackReceipt = false;
+                AnalyticsConfig.ArtifactUploadDomain = "prod";
+                ArtifactUploadService._testPutTargetValidatorOverride = (_, _) => true;
+
+                ArtifactUploadItem MakeItem(string id) => new ArtifactUploadItem
+                {
+                    submissionId = id,
+                    idempotencyKey = id,
+                    category = ArtifactCategories.Feedback,
+                    project = "POB",
+                    payloadPath = zipPath,
+                    version = "1.0",
+                    fileSize = zipBytes.Length,
+                    fileSha256 = sha256,
+                    contentMd5Base64 = md5,
+                    contentType = "application/zip"
+                };
+
+                ArtifactUploadService.AttemptOutcome o1 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb01"), (Func<ArtifactUploadItem, bool>)null, r => o1 = r));
+                Assert.IsFalse(o1.Succeeded);
+                Assert.AreEqual(FeedbackFailureCodes.ResponseProcessing, o1.FailureCode);
+                Assert.AreEqual("missing_commit_token", o1.Reason);
+                Assert.AreEqual(0, putCount);
+                Assert.IsTrue(File.Exists(zipPath));
+
+                ArtifactUploadService.AttemptOutcome o2 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb02"), (Func<ArtifactUploadItem, bool>)null, r => o2 = r));
+                Assert.IsFalse(o2.Succeeded);
+                Assert.AreEqual(FeedbackFailureCodes.ResponseProcessing, o2.FailureCode);
+                Assert.AreEqual("unexpected_presign_state", o2.Reason);
+                Assert.AreEqual(0, putCount);
+                Assert.IsTrue(File.Exists(zipPath));
+
+                ArtifactUploadService.AttemptOutcome o3 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb03"), (Func<ArtifactUploadItem, bool>)null, r => o3 = r));
+                Assert.IsFalse(o3.Succeeded, "Explicit unknown receipt_version=2 must not fall back to unversioned legacy compat.");
+                Assert.AreEqual(FeedbackFailureCodes.ResponseProcessing, o3.FailureCode);
+                Assert.AreEqual("legacy_ack_unverified", o3.Reason);
+
+                ArtifactUploadService.AttemptOutcome o4 = default;
+                yield return DriveCoroutine(ArtifactUploadService.ExecuteUploadAttempt(MakeItem("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb04"), (Func<ArtifactUploadItem, bool>)null, r => o4 = r));
+                Assert.IsTrue(o4.Succeeded, "Unversioned receipt_version=0 legacy response must remain accepted when RequireFeedbackReceipt=false.");
+
+                Assert.IsTrue(server.Wait(3000), "Synthetic server did not finish all 6 requests.");
+            }
+            finally
+            {
+                ArtifactUploadService._testPutTargetValidatorOverride = null;
+                listener.Stop();
+                try { server.Wait(1000); } catch { }
+                AnalyticsConfig.ServerUrl = prevServer;
+                AnalyticsConfig.UploadSecret = prevSecret;
+                AnalyticsConfig.AppId = prevAppId;
+                AnalyticsConfig.ExpectedCosBucketAppId = prevBucket;
+                AnalyticsConfig.EnableDirectUploadV2 = prevV2;
+                AnalyticsConfig.RequireFeedbackReceipt = prevRequireReceipt;
                 AnalyticsConfig.ArtifactUploadDomain = prevDomain;
             }
         }

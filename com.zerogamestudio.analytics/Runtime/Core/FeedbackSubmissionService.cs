@@ -23,8 +23,28 @@ namespace ZGS.Analytics
         /// </summary>
         public static Func<FeedbackContextSupplement> ContextSupplementProvider { get; set; }
 
-        public static event Action<FeedbackUploadCompletion> UploadSucceeded;
-        public static event Action<FeedbackUploadFailure> UploadFailed;
+        private static event Action<FeedbackUploadCompletion> _uploadSucceeded;
+        private static event Action<FeedbackUploadFailure> _uploadFailed;
+
+        public static event Action<FeedbackUploadCompletion> UploadSucceeded
+        {
+            add
+            {
+                EnsureQueueEventSubscribed();
+                _uploadSucceeded += value;
+            }
+            remove => _uploadSucceeded -= value;
+        }
+
+        public static event Action<FeedbackUploadFailure> UploadFailed
+        {
+            add
+            {
+                EnsureQueueEventSubscribed();
+                _uploadFailed += value;
+            }
+            remove => _uploadFailed -= value;
+        }
 
         public static event Action<FeedbackSubmissionStatus> StatusChanged
         {
@@ -52,8 +72,8 @@ namespace ZGS.Analytics
 
             _queueEventSubscribed = false;
             ContextSupplementProvider = null;
-            UploadSucceeded = null;
-            UploadFailed = null;
+            _uploadSucceeded = null;
+            _uploadFailed = null;
         }
 
         internal static FeedbackContextSupplement ResolveContextSupplement(FeedbackSubmissionRequest request)
@@ -342,7 +362,7 @@ namespace ZGS.Analytics
 
         private static void HandleQueuedSubmissionSucceeded(FeedbackUploadCompletion completion)
         {
-            Action<FeedbackUploadCompletion> handlers = UploadSucceeded;
+            Action<FeedbackUploadCompletion> handlers = _uploadSucceeded;
             if (handlers == null)
                 return;
 
@@ -362,7 +382,7 @@ namespace ZGS.Analytics
 
         private static void HandleQueuedSubmissionFailed(FeedbackUploadFailure failure)
         {
-            Action<FeedbackUploadFailure> handlers = UploadFailed;
+            Action<FeedbackUploadFailure> handlers = _uploadFailed;
             if (handlers == null)
                 return;
             foreach (Action<FeedbackUploadFailure> handler in handlers.GetInvocationList())

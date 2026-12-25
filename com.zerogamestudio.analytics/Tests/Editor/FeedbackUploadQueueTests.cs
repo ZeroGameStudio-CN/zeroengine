@@ -287,6 +287,26 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
+        public void TryEnqueue_SameZipPathWithDifferentSubmissionId_ReturnsFalseAndPreservesExistingItem()
+        {
+            const string idA = "1234567890abcdef1234567890abcde1";
+            const string idB = "1234567890abcdef1234567890abcde2";
+            string sharedPath = CreateZip("shared-path-conflict.zip");
+
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(idA, sharedPath, "POB_v1", "Synthetic"));
+            // Exact same (submissionId, zipPath) remains idempotent.
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(idA, sharedPath, "POB_v1", "Synthetic"));
+            // Different submissionId reusing an active queued zipPath MUST be rejected, never silently reported as enqueued.
+            Assert.IsFalse(FeedbackUploadQueue.TryEnqueue(idB, sharedPath, "POB_v1", "Synthetic"));
+            Assert.IsFalse(FeedbackUploadQueue.TryEnqueue(string.Empty, sharedPath, "POB_v1", "Synthetic"));
+
+            Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+            var pending = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");
+            Assert.AreEqual(idA, pending.Single().submissionId);
+            Assert.IsTrue(File.Exists(sharedPath));
+        }
+
+        [Test]
         public void QueuePersistence_UnreadableRecordsCannotBeOverwrittenByNewSubmission()
         {
             PlayerPrefs.SetString(_queueKey, "{damaged-primary");

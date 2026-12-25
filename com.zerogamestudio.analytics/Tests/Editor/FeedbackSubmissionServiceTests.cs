@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -255,6 +256,64 @@ namespace ZGS.Analytics.Tests.Editor
                 if (File.Exists(sourcePath))
                     File.Delete(sourcePath);
                 if (!string.IsNullOrEmpty(zipPath) && File.Exists(zipPath))
+                    File.Delete(zipPath);
+            }
+        }
+
+        [Test]
+        public void ColdStartRestoredQueue_DeliversPublicSuccessAndFailureEvents_WithoutPriorSubmit()
+        {
+            string zipPath = Path.Combine(Path.GetTempPath(), "ZGS_ColdStart_" + Guid.NewGuid().ToString("N") + ".zip");
+            File.WriteAllBytes(zipPath, Encoding.UTF8.GetBytes("PK\x05\x06cold-start-test"));
+            const string submissionId = "fedcba9876543210fedcba9876543210";
+
+            FeedbackUploadFailure? observedFailure = null;
+            FeedbackUploadCompletion? observedCompletion = null;
+            Action<FeedbackUploadFailure> onFailed = f => observedFailure = f;
+            Action<FeedbackUploadCompletion> onSucceeded = c => observedCompletion = c;
+
+            try
+            {
+                // Simulate cold start: runtime state reset, no Submit() called, no reflection hook.
+                InvokeSubmissionReset();
+                FeedbackSubmissionService.UploadFailed += onFailed;
+                FeedbackSubmissionService.UploadSucceeded += onSucceeded;
+
+                Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(submissionId, zipPath, "POB_v1", "Tester"));
+
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("\\[FeedbackUpload\\] failed code=F201.*"));
+                SetQueueField("_tryUploadDetailedOverride", new Func<FeedbackUploadQueue.PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator>(
+                    (pending, done) =>
+                    {
+                        FeedbackUploadQueue.ReportUploadFailure(
+                            pending.submissionId,
+                            FeedbackFailureCodes.Connection,
+                            "offline",
+                            attempt: pending.retryCount + 1);
+                        done?.Invoke(new FeedbackUploadAttempt(false, FeedbackFailureCodes.Connection, reason: "offline"));
+                        return Empty();
+                    }));
+                Exhaust(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.IsTrue(observedFailure.HasValue, "UploadFailed must fire for restored/pending items without prior Submit().");
+                Assert.AreEqual(submissionId, observedFailure.Value.SubmissionId);
+                Assert.AreEqual(FeedbackFailureCodes.Connection, observedFailure.Value.FailureCode);
+
+                SetQueueField("_tryUploadDetailedOverride", new Func<FeedbackUploadQueue.PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator>(
+                    (_, done) =>
+                    {
+                        done?.Invoke(new FeedbackUploadAttempt(true, string.Empty, httpStatusCode: 200));
+                        return Empty();
+                    }));
+                Exhaust(FeedbackUploadQueue.ProcessPendingUploads());
+                Assert.IsTrue(observedCompletion.HasValue, "UploadSucceeded must fire for restored/pending items without prior Submit().");
+                Assert.AreEqual(submissionId, observedCompletion.Value.SubmissionId);
+            }
+            finally
+            {
+                FeedbackSubmissionService.UploadFailed -= onFailed;
+                FeedbackSubmissionService.UploadSucceeded -= onSucceeded;
+                SetQueueField("_tryUploadDetailedOverride", null);
+                if (File.Exists(zipPath))
                     File.Delete(zipPath);
             }
         }
