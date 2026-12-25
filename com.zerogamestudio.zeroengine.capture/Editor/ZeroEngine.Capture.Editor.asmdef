@@ -1,7 +1,0 @@
-{
-  "name": "ZeroEngine.Capture.Editor",
-  "rootNamespace": "ZeroEngine.Capture",
-  "references": ["UnityEngine.UI"],
-  "includePlatforms": ["Editor"],
-  "autoReferenced": true
-}

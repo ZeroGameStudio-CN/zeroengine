@@ -1,3 +1,11 @@
+# ZeroEngine Interaction
+
+Consolidated interaction and mini-activity suite: Interaction, Activity, Events, QTE, and Fishing.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.interaction -->
+
 # ZeroEngine.Interaction
 
 Game-independent interactions with one explicit world scope and one input session per actor.
@@ -232,3 +240,153 @@ room-transition completion and authoritative multiplayer contracts explicitly. E
 representative pickups in that consumer, preserve serialized identities and then retire
 its replaced mechanism. Inventory legacy consumers before replacing old Gameplay types;
 Tutorial and Command have separate ownership and are not removed by this package.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.activity -->
+
+# ZeroEngine.Activity
+
+Game-independent Full / Reduced / Dormant activity and per-world budgeted work.
+Requires Unity 6000.6 or later. No POB or third-party package dependency.
+
+- `ZeroEngine.Activity` has no Unity engine reference: policy, safe defaults,
+  hysteresis, owner-scoped keep-alive handles, decision gating and a work queue.
+- `ZeroEngine.Activity.Unity` supplies optional `ActivityWorldDriver`,
+  `ActivityObserver` and `ActivityAgent` components. Create a driver explicitly
+  for each gameplay world; configure participant clocks and safety callbacks.
+- A game adapter decides which work may be reduced and how state is preserved.
+  Never use this module to reset GameObjects, treat sleep as death, freeze
+  gameplay clocks, or infer that a visually hidden entity cannot interact.
+
+Preload assets asynchronously, then enqueue their synchronous creation under a
+stable world-scoped key. Producers in the same world share one queue and budget.
+Callbacks must remain bounded; a time budget prevents starting the next callback
+but cannot interrupt an expensive one. Eligibility predicates are read-only.
+Cancel stale work when its content lifetime ends. Resource loading, pooling,
+save state and gameplay outcomes stay with their existing owners.
+
+`ActivityController.Evaluate` accepts monotonic policy time. Decision ticks use
+the caller's gameplay clock, not frame count. Missing observers or invalid
+observations keep the entity fully active. Dormancy preserves instances and does
+not imply memory release. Keep-alive handles must be disposed by their owner.
+Adapter failures latch that participant at Full until a successful Configure.
+Full-state application is retried on subsequent ticks when necessary, while the
+error is reported once and other participants continue. IsFaulted exposes this
+safe fallback; callers must not interpret a failed adapter as dormant or safe to
+unload. World disable suspends its queue, and world destruction disposes it.
+
+Install through UPM using
+`https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.activity#<tested-commit>`.
+Never copy this package into a consumer's Assets folder. Run the package's
+`ZeroEngine.Activity.Tests.Editor` tests in Unity before pinning a release.
+
+## Synchronous observer read batches (1.1)
+
+`ActivityObservationSnapshot` is caller-owned reusable storage. Call
+`ActivityWorldDriver.CaptureObservers(snapshot)` at the start of a synchronous
+pure-read batch, then query `snapshot.TryGetDistance` with current participant
+positions. Capture reads live membership, enabled state, positions and influence
+radii once. Missing/invalid observers retain the existing full-activity fallback.
+
+The caller must clear/recapture after any callback or observer mutation and at the
+end of the batch. The snapshot has no frame TTL and never guarantees freshness
+across physics, gameplay or rendering phases. Do not use it to delay wake-up.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.events -->
+
+# ZeroEngine Events
+
+Typed event delivery, scoped subscriptions, bounded queues and event diagnostics.
+
+`ZeroEngine.Events` contains the engine-independent bus. `ZeroEngine.Events.Unity`
+provides ScriptableObject event channels. The Editor assembly provides the bus
+observatory; the core does not depend on that window or on a project singleton.
+
+Create an `EventBus` for the scope that owns the events. Implement `IGameEvent`,
+subscribe with `Subscribe<TEvent>`, and publish through that bus. Retain the returned
+subscription token or assign an owner in `EventSubscriptionOptions`, then release
+subscriptions with `Unsubscribe` or `UnsubscribeOwner` when that scope ends.
+
+Publishing uses the bus's configured thread policy. `EventBusQueue` provides a
+bounded handoff when producers cannot publish on that thread. Inspect the queue
+and publish results instead of assuming every subscriber or enqueue succeeded.
+
+Install through the official Git UPM repository, pinned to the same tested
+commit as the other selected ZeroEngine packages:
+
+```text
+https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.events#<tested-commit>
+```
+
+Package tests cover event delivery, subscription lifetime, channels and
+observability. Add the package to the consumer's `testables` list and run its
+`ZeroEngine.Events.Tests.Editor` assembly in the supported Unity test environment.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.qte -->
+
+# ZeroEngine.Qte
+
+Timing-window and hold/release challenges with no Unity engine, UI, input-system,
+persistence or game dependency. The runtime assembly is `ZeroEngine.Qte`.
+
+The caller owns input, gameplay time, random sampling, difficulty resolution and
+lifetime. Supply resolved `QteSettings` to `QteSession.Begin`, call `Press` for a
+fresh action, and advance with the caller's delta and held state. A session freezes
+its settings at Begin. Invalid/non-positive deltas do not advance it.
+
+`Snapshot` is an immutable view value; a HUD never needs the session, scene or
+game controller. Success/failure/cancellation is terminal until Reset/Begin.
+Cancel preserves the cancelled outcome; Reset clears the session for reuse.
+No global manager, event bus, automatic input binding or renderer is installed.
+
+Use a game adapter for rewards, localized copy, difficulty profiles and a local UI
+skin. An absent HUD must not silently change the chosen challenge mode.
+
+Install through UPM from the official repository with a tested full commit:
+`https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.qte#<tested-commit>`.
+Run `ZeroEngine.Qte.Tests.QteSessionTests` before updating a consumer pin.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.fishing -->
+
+# ZeroEngine.Fishing
+
+Caller-clocked 2D / 2.5D fish movement, small-school steering, bait contact gates and continuous fish resistance. Runtime uses only `System` and `System.Numerics`; no Unity objects, global time, input, camera, UI, items, saves, networking or QTE dependency.
+
+## Scope
+
+- `FishMotion`: ordinary/reserved cruise, delayed attraction, accelerated approach, braking, stable long-mouth alignment, return and caller-guided catch presentation. Positions use XY for the swim plane; Z is an optional caller-owned depth channel.
+- `FishPerception`: caller-supplied underwater/visibility/occlusion/noise and opaque lure tags drive interest. Explicit species threat roles add local avoidance without changing stock or rewards.
+- `SchoolSteering`: computes separation/alignment/cohesion from a stable snapshot. `SelectCandidates` preserves the host-selected winner and invites nearby fish with a large-body cap.
+- `BaitEncounter`: airborne → approaching → inspection → real mouth contact/nibble → ready-to-hook. A slow neighbour cannot hold a reachable encounter forever; an unreachable hook times out without granting a catch.
+- `FishFight`: continuous warned bursts, fatigue/recovery, smoothed pull, line load and overload. The host chooses this continuous result authority or an optional higher-level QTE; do not grant two outcomes for one fish.
+
+This package contains our implementation. Reference-game metadata/control-flow research remains outside the package. No reference-game code, sprites, animation, audio, data assets or tuned values are shipped.
+
+## Host responsibilities
+
+Keep species/food IDs, rarity rewards and stock selection in the game adapter. Supply fish bounds and corrected mouth anchors, an external gameplay delta, water-landing/contact observations, reel/slack input and the direction to the rod. Render snapshots and apply impulses through the host's own physics, line and animation systems. Pauses call with zero delta; cancellation resets owned state. Read snapshots without advancing a second clock.
+
+Keep fish components local to the pond lifetime. Clear reservations and contacts on room exit/pool return. No runtime singleton or static mutable state exists.
+
+## Consume after publication
+
+Use the official Git UPM source, pinned to the tested commit. `file:` is only for temporary local verification; no local-path production reference is supplied by this candidate. The package currently has no other ZeroEngine package dependencies. Existing `ZeroEngine.Qte` integrations can remain in a host adapter.
+
+## Verification
+
+`Tests/Editor/FishingCoreTests.cs` contains synthetic behavior regressions. Add the package ID to `testables` only in the verification project's manifest. It uses the existing Unity Test Framework.
+
+For the same pure-core cases without an Editor:
+
+```powershell
+pwsh -NoProfile -File ./Tools~/Test-FishingCore.ps1
+```
+
+The portable runner uses .NET 10 and NUnit 3; it is not a claim of Unity import, PlayMode, game feel or player-device performance. Unity/package and consumer-adapter results are recorded separately.

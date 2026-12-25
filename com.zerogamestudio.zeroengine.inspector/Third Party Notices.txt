@@ -1,9 +1,0 @@
-Third-party notices
-
-No third-party binaries, font files or media libraries are included in this package.
-The Editor supplies its standard icons, controls and theme. Unity packages and the
-optional test framework are installed separately. No Unity Editor files are redistributed.
-
-The optional integration assemblies reference Odin Inspector and Unity Pipeline
-when provided by the host. Neither integration is required for the Studio Light
-manual exercise. Install each optional product separately under its own terms.

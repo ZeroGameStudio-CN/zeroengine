@@ -1,0 +1,27 @@
+{
+    "name": "ZeroEngine.Console.UI.InputSystem",
+    "rootNamespace": "ZeroEngine.Console.UI",
+    "references": [
+        "ZeroEngine.Console.UI",
+        "UnityEngine.UI",
+        "Unity.InputSystem"
+    ],
+    "defineConstraints": [
+        "ZE_CONSOLE_INPUT_SYSTEM",
+        "ENABLE_INPUT_SYSTEM",
+        "ZE_HAS_UGUI"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "",
+            "define": "ZE_CONSOLE_INPUT_SYSTEM"
+        },
+        {
+            "name": "com.unity.ugui",
+            "expression": "",
+            "define": "ZE_HAS_UGUI"
+        }
+    ],
+    "autoReferenced": true
+}

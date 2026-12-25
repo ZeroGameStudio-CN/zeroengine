@@ -1,0 +1,18 @@
+{
+  "name": "com.zerogamestudio.zeroengine.game-modes",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Game Modes",
+  "description": "Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, and DLC entitlements.",
+  "unity": "6000.6",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "dependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.game-modes"
+  },
+  "license": "MIT"
+}

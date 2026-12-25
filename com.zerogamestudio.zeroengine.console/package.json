@@ -1,15 +1,21 @@
 {
   "name": "com.zerogamestudio.zeroengine.console",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "displayName": "ZeroEngine Console",
-  "description": "Native command descriptors, parsing, policy, execution and completion, independent of console frontends and game projects.",
+  "description": "Consolidated developer console suite: core parser/registry, uGUI console view, and Quantum Console adapter.",
   "unity": "6000.6",
-  "dependencies": {},
-  "author": { "name": "ZeroGameStudio" },
-  "license": "MIT",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "dependencies": {
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.ui": "1.0.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
     "directory": "com.zerogamestudio.zeroengine.console"
-  }
+  },
+  "license": "MIT"
 }

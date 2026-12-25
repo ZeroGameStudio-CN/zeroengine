@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.GameFeel</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/GameFeel/AdaptiveFeedbackBudget.cs" />
+    <Compile Include="../../Runtime/GameFeel/CameraShakeMixer.cs" />
+    <Compile Include="../../Runtime/GameFeel/CameraShakeTypes.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackAudioBatch.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackAudioFocus.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackAudioLayers.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackAudioMixer.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackAudioPan.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackAudioSamples.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackChannels.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackContactGroups.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackCoordinator.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackDeadlineCoordinator.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackEvaluation.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackFlashFatigue.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackGroupGate.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackKey.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackNumberDensity.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackNumberPolicy.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackOnsetGate.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackPeakCoordinator.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackPresentation.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackRepeatWindow.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackReservationCoordinator.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackScopeIds.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackSecondaryChannel.cs" />
+    <Compile Include="../../Runtime/GameFeel/FeedbackSignalCoordinator.cs" />
+    <Compile Include="../../Runtime/GameFeel/FloatingText/FloatingTextContracts.cs" />
+    <Compile Include="../../Runtime/GameFeel/FloatingText/FloatingTextLayout.cs" />
+    <Compile Include="../../Runtime/GameFeel/FloatingText/FloatingTextPipeline.cs" />
+    <Compile Include="../../Runtime/GameFeel/ImpactEnvelopes.cs" />
+    <Compile Include="../../Runtime/GameFeel/VisualEffectBudget.cs" />
+    <Compile Include="../../Runtime/GameFeel/VisualEffectCoalescer.cs" />
+  </ItemGroup>
+</Project>

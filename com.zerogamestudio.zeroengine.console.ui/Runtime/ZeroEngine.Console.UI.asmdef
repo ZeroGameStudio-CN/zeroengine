@@ -1,6 +1,0 @@
-{
-  "name": "ZeroEngine.Console.UI",
-  "rootNamespace": "ZeroEngine.Console.UI",
-  "references": ["ZeroEngine.Console.Core", "ZeroEngine.Console.Unity", "UnityEngine.UI"],
-  "autoReferenced": true
-}

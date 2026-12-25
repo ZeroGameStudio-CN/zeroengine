@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Qte</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Qte/QteSession.cs" />
+    <Compile Include="../../Runtime/Qte/QteSettings.cs" />
+    <Compile Include="../../Runtime/Qte/QteSnapshot.cs" />
+  </ItemGroup>
+</Project>

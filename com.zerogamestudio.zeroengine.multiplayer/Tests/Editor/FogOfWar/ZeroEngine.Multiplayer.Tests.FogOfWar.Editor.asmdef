@@ -1,33 +1,33 @@
 {
-  "name": "ZeroEngine.Multiplayer.Tests.FogOfWar.Editor",
-  "rootNamespace": "ZeroEngine.Multiplayer.Tests.FogOfWar",
-  "references": [
-    "ZeroEngine.Multiplayer.Replication",
-    "ZeroEngine.Multiplayer.FogOfWar",
-    "ZeroEngine.FogOfWar",
-    "UnityEngine.TestRunner",
-    "UnityEditor.TestRunner"
-  ],
-  "includePlatforms": [
-    "Editor"
-  ],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "overrideReferences": true,
-  "precompiledReferences": [
-    "nunit.framework.dll"
-  ],
-  "autoReferenced": false,
-  "defineConstraints": [
-    "UNITY_INCLUDE_TESTS",
-    "ZE_MULTIPLAYER_HAS_FOGOFWAR"
-  ],
-  "versionDefines": [
-    {
-      "name": "com.zerogamestudio.zeroengine.fogofwar",
-      "expression": "0.3.0",
-      "define": "ZE_MULTIPLAYER_HAS_FOGOFWAR"
-    }
-  ],
-  "noEngineReferences": true
+    "name": "ZeroEngine.Multiplayer.Tests.FogOfWar.Editor",
+    "rootNamespace": "ZeroEngine.Multiplayer.Tests.FogOfWar",
+    "references": [
+        "ZeroEngine.Multiplayer.Replication",
+        "ZeroEngine.Multiplayer.FogOfWar",
+        "ZeroEngine.FogOfWar",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS",
+        "ZE_MULTIPLAYER_HAS_FOGOFWAR"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.spatial",
+            "expression": "1.0.0",
+            "define": "ZE_MULTIPLAYER_HAS_FOGOFWAR"
+        }
+    ],
+    "noEngineReferences": true
 }

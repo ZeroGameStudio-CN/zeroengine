@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Clock</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Clock/Core/TrustedUtcClock.cs" />
+    <Compile Include="../../Runtime/Clock/Core/UtcAnchor.cs" />
+    <Compile Include="../../Runtime/Clock/Core/UtcHttpDate.cs" />
+  </ItemGroup>
+</Project>

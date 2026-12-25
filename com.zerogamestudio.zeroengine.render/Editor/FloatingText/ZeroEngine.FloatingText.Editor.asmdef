@@ -1,0 +1,28 @@
+{
+    "name": "ZeroEngine.FloatingText.Editor",
+    "rootNamespace": "ZeroEngine.FloatingText.Editor",
+    "references": [
+        "ZeroEngine.FloatingText",
+        "ZeroEngine.GameFeel",
+        "Unity.TextMeshPro"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "ZE_HAS_UGUI"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.ugui",
+            "expression": "",
+            "define": "ZE_HAS_UGUI"
+        }
+    ],
+    "noEngineReferences": false
+}

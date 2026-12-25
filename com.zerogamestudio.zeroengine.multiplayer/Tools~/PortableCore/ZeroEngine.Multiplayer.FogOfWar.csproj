@@ -10,6 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
-    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.fogofwar/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.spatial/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Events</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Events/Core/EventBus.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusDiagnostics.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusDiagnosticsJsonExporter.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusDiagnosticsQuery.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusDiagnosticsSnapshot.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusDiagnosticsSnapshotBuilder.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusDiagnosticsTextFormatter.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusOptions.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusQueue.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventBusRegistry.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventEnvelope.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventMeta.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventPublishResult.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventScope.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventSubscriptionOptions.cs" />
+    <Compile Include="../../Runtime/Events/Core/EventSubscriptionToken.cs" />
+    <Compile Include="../../Runtime/Events/Core/IEventBus.cs" />
+    <Compile Include="../../Runtime/Events/Core/IGameEvent.cs" />
+  </ItemGroup>
+</Project>

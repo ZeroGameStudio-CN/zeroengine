@@ -1,0 +1,26 @@
+{
+    "name": "ZeroEngine.Console.Quantum.Tests.Editor",
+    "rootNamespace": "ZeroEngine.Console.Quantum.Tests",
+    "references": [
+        "ZeroEngine.Console.Quantum",
+        "ZeroEngine.Console.Core",
+        "ZeroEngine.Console.Unity"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "autoReferenced": false,
+    "versionDefines": [
+        {
+            "name": "com.unity.ugui",
+            "expression": "",
+            "define": "ZE_HAS_UGUI"
+        }
+    ],
+    "defineConstraints": [
+        "ZE_HAS_UGUI"
+    ]
+}

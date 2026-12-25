@@ -24,9 +24,9 @@
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Core.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.MultiPart.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.combat/Tools~/PortableCore/ZeroEngine.Combat.Projectiles.csproj" />
-    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.festival/Tools~/PortableCore/ZeroEngine.Festival.csproj" />
-    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.fogofwar/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
-    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.gamefeel/Tools~/PortableCore/ZeroEngine.GameFeel.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.rules/Tools~/PortableCore/ZeroEngine.Festival.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.spatial/Tools~/PortableCore/ZeroEngine.FogOfWar.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.render/Tools~/PortableCore/ZeroEngine.GameFeel.csproj" />
     <ProjectReference Include="../../../com.zerogamestudio.zeroengine.persistence/Tools~/PortableCore/ZeroEngine.Persistence.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

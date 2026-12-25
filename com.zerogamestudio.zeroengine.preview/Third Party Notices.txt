@@ -1,5 +1,0 @@
-Third-party notices
-
-No third-party binaries, font files or media libraries are included in this package.
-The Editor supplies its standard icons, controls and theme. Unity packages and the
-optional test framework are installed separately. No Unity Editor files are redistributed.

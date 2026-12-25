@@ -32,21 +32,22 @@ def select_packages(packages, lane, editor_version):
         compatible.difference_update(removed)
         excluded.update(removed)
 
+    dashboard_pkg = PREFIX + ".authoring" if (PREFIX + ".authoring") in packages else PREFIX + ".dashboard"
     if lane == "legacy":
         seeds = {PREFIX}
     elif lane == "dashboard-only":
-        seeds = {PREFIX + ".dashboard", PREFIX + ".editor-ui"}
+        seeds = {dashboard_pkg, PREFIX + ".editor-ui"}
     elif lane == "dashboard-with-modules":
-        seeds = {PREFIX + suffix for suffix in (".dashboard", ".editor-ui", ".project-tools", ".core", ".ui")}
+        seeds = {dashboard_pkg} | {PREFIX + suffix for suffix in (".editor-ui", ".project-tools", ".core", ".ui")}
         seeds.add("com.zerogamestudio.analytics")
     elif lane == "lifecycle":
         seeds = {PREFIX + ".core", PREFIX + ".audio", PREFIX + ".render"}
     elif lane == "console-core":
         seeds = {PREFIX + ".console"}
     elif lane == "console-native":
-        seeds = {PREFIX + ".console.ui"}
+        seeds = {PREFIX + ".console.ui" if (PREFIX + ".console.ui") in packages else PREFIX + ".console"}
     elif lane == "console-quantum":
-        seeds = {PREFIX + ".console.quantum"}
+        seeds = {PREFIX + ".console.quantum" if (PREFIX + ".console.quantum") in packages else PREFIX + ".console"}
     elif lane == "interaction":
         seeds = {PREFIX + ".interaction"}
     elif lane == "interaction-network":
@@ -54,7 +55,7 @@ def select_packages(packages, lane, editor_version):
     elif lane in ("modular", "modules-only"):
         seeds = compatible - {PREFIX}
         if lane == "modules-only":
-            seeds.discard(PREFIX + ".dashboard")
+            seeds.discard(dashboard_pkg)
     else:
         raise ValueError("Unknown package lane: " + lane)
 

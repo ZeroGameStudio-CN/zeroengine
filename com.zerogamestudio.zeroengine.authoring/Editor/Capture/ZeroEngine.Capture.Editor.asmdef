@@ -1,0 +1,21 @@
+{
+    "name": "ZeroEngine.Capture.Editor",
+    "rootNamespace": "ZeroEngine.Capture",
+    "references": [
+        "UnityEngine.UI"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "autoReferenced": true,
+    "versionDefines": [
+        {
+            "name": "com.unity.ugui",
+            "expression": "",
+            "define": "ZE_HAS_UGUI"
+        }
+    ],
+    "defineConstraints": [
+        "ZE_HAS_UGUI"
+    ]
+}

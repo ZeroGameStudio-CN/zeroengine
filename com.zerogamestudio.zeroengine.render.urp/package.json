@@ -8,7 +8,7 @@
     "com.unity.modules.animation": "1.0.0",
     "com.unity.modules.terrain": "1.0.0",
     "com.unity.render-pipelines.universal": "17.6.0",
-    "com.zerogamestudio.zeroengine.render": "0.16.3"
+    "com.zerogamestudio.zeroengine.render": "1.0.0"
   },
   "author": {
     "name": "ZeroGameStudio",

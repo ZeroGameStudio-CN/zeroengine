@@ -166,11 +166,11 @@ namespace ZeroEngine.Multiplayer.Tests
                 "ZE_MULTIPLAYER_HAS_TCE_PRESENTATION");
             AssertVersionGate(
                 Path.Combine("Runtime", "GameFeel", "ZeroEngine.Multiplayer.GameFeel.asmdef"),
-                "com.zerogamestudio.zeroengine.gamefeel",
+                "com.zerogamestudio.zeroengine.render",
                 "ZE_MULTIPLAYER_HAS_GAMEFEEL");
             AssertVersionGate(
                 Path.Combine("Runtime", "Preview", "ZeroEngine.Multiplayer.Preview.asmdef"),
-                "com.zerogamestudio.zeroengine.preview",
+                "com.zerogamestudio.zeroengine.authoring",
                 "ZE_MULTIPLAYER_HAS_PREVIEW");
             AssertVersionGate(
                 Path.Combine("Runtime", "Persistence", "ZeroEngine.Multiplayer.Persistence.asmdef"),
@@ -182,7 +182,7 @@ namespace ZeroEngine.Multiplayer.Tests
                 "ZE_MULTIPLAYER_HAS_MODSYSTEM");
             AssertVersionGate(
                 Path.Combine("Runtime", "Dlc", "ZeroEngine.Multiplayer.Dlc.asmdef"),
-                "com.zerogamestudio.zeroengine.dlc",
+                "com.zerogamestudio.zeroengine.game-modes",
                 "ZE_MULTIPLAYER_HAS_DLC");
             AssertVersionGate(
                 Path.Combine("Runtime", "Audio", "ZeroEngine.Multiplayer.Audio.asmdef"),
@@ -190,7 +190,7 @@ namespace ZeroEngine.Multiplayer.Tests
                 "ZE_MULTIPLAYER_HAS_AUDIO");
             AssertVersionGate(
                 Path.Combine("Runtime", "FogOfWar", "ZeroEngine.Multiplayer.FogOfWar.asmdef"),
-                "com.zerogamestudio.zeroengine.fogofwar",
+                "com.zerogamestudio.zeroengine.spatial",
                 "ZE_MULTIPLAYER_HAS_FOGOFWAR");
             AssertVersionGate(
                 Path.Combine("Runtime", "Achievement", "ZeroEngine.Multiplayer.Achievement.asmdef"),

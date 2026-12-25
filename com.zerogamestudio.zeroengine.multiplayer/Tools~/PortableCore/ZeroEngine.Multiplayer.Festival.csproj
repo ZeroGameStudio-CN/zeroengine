@@ -12,6 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
-    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.festival/Tools~/PortableCore/ZeroEngine.Festival.csproj" />
+    <ProjectReference Include="../../../com.zerogamestudio.zeroengine.rules/Tools~/PortableCore/ZeroEngine.Festival.csproj" />
   </ItemGroup>
 </Project>

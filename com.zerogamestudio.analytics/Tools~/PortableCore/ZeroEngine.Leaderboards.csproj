@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Leaderboards</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Leaderboards/Catalog/LeaderboardCatalogCache.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Catalog/LeaderboardCatalogFileStore.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Catalog/LeaderboardCatalogJson.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Catalog/LeaderboardCatalogModels.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Catalog/LeaderboardCatalogValidator.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Delivery/LeaderboardCatalogEvidencePolicy.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Delivery/LeaderboardDeliveryBatchScheduler.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Delivery/LeaderboardPageSlice.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Delivery/LeaderboardRetryPolicy.cs" />
+    <Compile Include="../../Runtime/Leaderboards/LeaderboardContracts.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Trusted/AtomicLeaderboardRunFileStore.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Trusted/LeaderboardIdentityAuth.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Trusted/TrustedLeaderboardDeliveryClient.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Trusted/TrustedLeaderboardJson.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Trusted/TrustedLeaderboardModels.cs" />
+    <Compile Include="../../Runtime/Leaderboards/Trusted/TrustedLeaderboardProtocol.cs" />
+  </ItemGroup>
+</Project>

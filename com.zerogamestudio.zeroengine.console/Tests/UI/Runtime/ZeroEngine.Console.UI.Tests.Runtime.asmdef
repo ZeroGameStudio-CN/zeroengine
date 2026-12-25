@@ -1,0 +1,24 @@
+{
+    "name": "ZeroEngine.Console.UI.Tests.Runtime",
+    "rootNamespace": "ZeroEngine.Console.UI.Tests",
+    "references": [
+        "ZeroEngine.Console.Core",
+        "ZeroEngine.Console.Unity",
+        "ZeroEngine.Console.UI",
+        "UnityEngine.UI"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "autoReferenced": false,
+    "versionDefines": [
+        {
+            "name": "com.unity.ugui",
+            "expression": "",
+            "define": "ZE_HAS_UGUI"
+        }
+    ],
+    "defineConstraints": [
+        "ZE_HAS_UGUI"
+    ]
+}

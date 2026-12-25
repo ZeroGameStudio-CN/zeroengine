@@ -1,0 +1,26 @@
+{
+    "name": "ZeroEngine.FloatingText",
+    "rootNamespace": "ZeroEngine.FloatingText",
+    "references": [
+        "ZeroEngine.GameFeel",
+        "ZeroEngine.Render",
+        "Unity.TextMeshPro"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZE_HAS_UGUI"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.ugui",
+            "expression": "",
+            "define": "ZE_HAS_UGUI"
+        }
+    ],
+    "noEngineReferences": false
+}

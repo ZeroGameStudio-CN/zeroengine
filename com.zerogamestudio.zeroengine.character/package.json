@@ -6,12 +6,12 @@
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.2",
     "com.zerogamestudio.zeroengine.core": "2.0.0",
     "com.zerogamestudio.zeroengine.data": "2.0.0",
     "com.zerogamestudio.zeroengine.persistence": "2.0.0",
     "com.zerogamestudio.zeroengine.progression": "1.0.0",
-    "com.zerogamestudio.zeroengine.formula": "0.6.0",
-    "com.unity.nuget.newtonsoft-json": "3.2.2"
+    "com.zerogamestudio.zeroengine.rules": "1.0.0"
   },
   "keywords": [
     "zeroengine",

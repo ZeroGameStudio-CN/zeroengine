@@ -1,0 +1,50 @@
+{
+  "name": "com.zerogamestudio.zeroengine.rules",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Rules",
+  "description": "Consolidated rules and simulation suite: Formula, TCE, Clock, Festival, and Director.",
+  "unity": "6000.6",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "dependencies": {
+    "com.unity.modules.androidjni": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0",
+    "com.zerogamestudio.zeroengine.editor-ui": "1.6.0"
+  },
+  "samples": [
+    {
+      "displayName": "Minimal Graph",
+      "description": "A minimal project-agnostic Trigger-Condition-Effect graph using only generic TCE components.",
+      "path": "Samples~/MinimalGraph"
+    },
+    {
+      "displayName": "Authoring MVP",
+      "description": "A package-manager sample guide for creating, validating, and previewing a generic TCE graph asset.",
+      "path": "Samples~/AuthoringMvp"
+    },
+    {
+      "displayName": "Mod Graph Import",
+      "description": "A safe external graph import sample using stable component IDs and the TCE graph registry.",
+      "path": "Samples~/ModGraphImport"
+    },
+    {
+      "displayName": "Adapter Template",
+      "description": "A thin project adapter guide for actor, clock, event bridge, and contract-test integration.",
+      "path": "Samples~/AdapterTemplate"
+    },
+    {
+      "displayName": "Supply and Route Sample",
+      "description": "Game-independent supply shop and optional route arbitration sample using ZeroEngine.Director.Core.",
+      "path": "Samples~/SupplyAndRouteSample"
+    }
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.rules"
+  },
+  "license": "MIT"
+}

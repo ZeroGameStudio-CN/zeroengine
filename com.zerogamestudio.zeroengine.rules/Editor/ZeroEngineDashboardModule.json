@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 2,
+  "moduleId": "com.zerogamestudio.zeroengine.rules",
+  "displayName": "规则与模拟",
+  "description": "公式目录与工作台、TCE 触发条件效果图，以及节日氛围排期与无损预览。",
+  "order": 85,
+  "scope": "universal",
+  "documentationPath": "README.md",
+  "entries": [
+    {
+      "id": "formula-catalog",
+      "displayName": "公式目录",
+      "description": "浏览已登记的公式目录。",
+      "section": "内容创作",
+      "surfaceId": "formula-studio",
+      "surfaceDisplayName": "公式中心",
+      "surfaceActionLabel": "目录",
+      "surfaceDefault": true,
+      "category": "authoring",
+      "kind": "window",
+      "order": 100,
+      "safety": "navigation",
+      "availability": "always",
+      "visibility": "primary",
+      "executionKind": "provider",
+      "providerId": "zeroengine.formula",
+      "actionId": "formula-catalog",
+      "legacyKeywords": [
+        "ZeroEngine/Formula/Formula Catalog"
+      ],
+      "replaces": []
+    },
+    {
+      "id": "formula-workbench",
+      "displayName": "公式工作台",
+      "description": "打开通用公式工作台。",
+      "section": "内容创作",
+      "surfaceId": "formula-studio",
+      "surfaceDisplayName": "公式中心",
+      "surfaceActionLabel": "工作台",
+      "surfaceDefault": false,
+      "category": "authoring",
+      "kind": "window",
+      "order": 200,
+      "safety": "navigation",
+      "availability": "always",
+      "visibility": "primary",
+      "executionKind": "provider",
+      "providerId": "zeroengine.formula",
+      "actionId": "formula-workbench",
+      "legacyKeywords": [
+        "ZeroEngine/Formula/Formula Workbench"
+      ],
+      "replaces": []
+    },
+    {
+      "id": "scan-formula-assets",
+      "displayName": "扫描公式资源",
+      "description": "运行现有的只读公式资源扫描。",
+      "section": "诊断",
+      "category": "diagnostics",
+      "kind": "command",
+      "order": 300,
+      "safety": "read-only",
+      "availability": "edit-mode",
+      "visibility": "advanced",
+      "executionKind": "provider",
+      "providerId": "zeroengine.formula",
+      "actionId": "scan-formula-assets",
+      "legacyKeywords": [
+        "ZeroEngine/Formula/Scan Formula Assets"
+      ],
+      "replaces": []
+    },
+    {
+      "id": "graph-editor",
+      "displayName": "TCE 图编辑器",
+      "description": "打开现有的 TCE 图编辑器。",
+      "category": "authoring",
+      "kind": "window",
+      "order": 100,
+      "safety": "navigation",
+      "availability": "always",
+      "visibility": "primary",
+      "executionKind": "provider",
+      "providerId": "zeroengine.tce",
+      "actionId": "graph-editor",
+      "legacyKeywords": [
+        "ZGS/ZeroEngine/TCE/Graph Editor"
+      ],
+      "replaces": []
+    },
+    {
+      "id": "regenerate-component-catalog",
+      "displayName": "重新生成组件目录",
+      "description": "重新生成 TCE 组件文档目录。",
+      "category": "data-localization",
+      "kind": "command",
+      "order": 200,
+      "safety": "project-write",
+      "confirmation": "是否重新生成当前项目的 TCE 组件目录？提交前请检查产生的文件改动。",
+      "availability": "edit-mode",
+      "visibility": "advanced",
+      "executionKind": "provider",
+      "providerId": "zeroengine.tce",
+      "actionId": "regenerate-component-catalog",
+      "legacyKeywords": [
+        "ZGS/ZeroEngine/TCE/Regenerate Component Catalog"
+      ],
+      "replaces": []
+    }
+  ],
+  "panels": [
+    {
+      "id": "festival-studio",
+      "displayName": "节日氛围与预览",
+      "description": "在 EditMode（Prefab/场景）与 PlayMode 中无损切换节日或模拟日期，查看全年公历/农历排期与冲突，并巡检挂点配置。",
+      "usage": "EditMode 预览生成的临时装饰均标为 DontSave，保存场景/Prefab 前自动先还原再落盘，绝不污染原资源；PlayMode 下支持不重启实时热切。",
+      "section": "内容与表现",
+      "providerId": "zeroengine.festival",
+      "order": 20,
+      "safety": "read-only",
+      "availability": "always"
+    }
+  ]
+}

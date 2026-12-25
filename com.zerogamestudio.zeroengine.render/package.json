@@ -1,18 +1,12 @@
 {
   "name": "com.zerogamestudio.zeroengine.render",
-  "version": "0.16.3",
+  "version": "1.0.0",
   "displayName": "ZeroEngine Render",
-  "description": "Caller-clocked pose snapshots, surface attachments, composited body visuals and portable shading primitives.",
+  "description": "Consolidated rendering and feedback suite: Render, GameFeel, Haptics, and FloatingText.",
   "unity": "6000.6",
   "author": {
     "name": "ZeroGameStudio",
-    "url": "https://github.com/ZeroGameStudio-CN"
-  },
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
-    "directory": "com.zerogamestudio.zeroengine.render"
+    "url": "https://github.com/zerogamestudio"
   },
   "dependencies": {
     "com.unity.modules.audio": "1.0.0",
@@ -21,5 +15,11 @@
     "com.unity.modules.physics2d": "1.0.0",
     "com.unity.modules.tilemap": "1.0.0",
     "com.unity.modules.ui": "1.0.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.render"
+  },
+  "license": "MIT"
 }

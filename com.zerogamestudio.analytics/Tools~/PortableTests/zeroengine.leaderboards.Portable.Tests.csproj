@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>ZeroEngine.Leaderboards.Tests.Editor</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PortableCore/ZeroEngine.Leaderboards.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.PlayerRouting.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Tests/Leaderboards/Editor/Catalog/LeaderboardCatalogCoreTests.cs" />
+    <Compile Include="../../Tests/Leaderboards/Editor/Delivery/LeaderboardDeliveryHelpersTests.cs" />
+    <Compile Include="../../Tests/Leaderboards/Editor/LeaderboardContractsTests.cs" />
+    <Compile Include="../../Tests/Leaderboards/Editor/Trusted/TrustedLeaderboardKernelTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+</Project>

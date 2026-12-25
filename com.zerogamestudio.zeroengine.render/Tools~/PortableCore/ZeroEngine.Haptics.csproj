@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Haptics</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Haptics/HapticArbiter.cs" />
+    <Compile Include="../../Runtime/Haptics/HapticRequest.cs" />
+    <Compile Include="../../Runtime/Haptics/HapticResolvedPulse.cs" />
+    <Compile Include="../../Runtime/Haptics/HapticResponseResolver.cs" />
+  </ItemGroup>
+</Project>

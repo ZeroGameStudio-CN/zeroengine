@@ -1,44 +1,45 @@
 {
-    "name": "com.zerogamestudio.zeroengine.tce.presentation",
-    "version": "0.5.0",
-    "displayName": "ZeroEngine TCE Presentation",
-    "description": "Presentation-only visual snapshot, afterimage, and soul ghost effects for ZeroEngine TCE.",
-    "unity": "6000.6",
-    "dependencies": {
-        "com.zerogamestudio.zeroengine.tce": "0.1.0",
-        "com.unity.timeline": "6.6.0"
+  "name": "com.zerogamestudio.zeroengine.tce.presentation",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine TCE Presentation",
+  "description": "Consolidated visual presentation and cinematics suite: TCE Presentation and Cinematic.",
+  "unity": "6000.6",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "dependencies": {
+    "com.unity.modules.director": "1.0.0",
+    "com.unity.timeline": "6.6.0",
+    "com.zerogamestudio.zeroengine.rules": "1.0.0"
+  },
+  "samples": [
+    {
+      "displayName": "Minimal AfterImage",
+      "description": "A small TCE graph setup that captures and plays one target snapshot.",
+      "path": "Samples~/MinimalAfterImage"
     },
-    "keywords": [
-        "zeroengine",
-        "tce",
-        "presentation",
-        "afterimage"
-    ],
-    "samples": [
-        {
-            "displayName": "Minimal AfterImage",
-            "description": "A small TCE graph setup that captures and plays one target snapshot.",
-            "path": "Samples~/MinimalAfterImage"
-        },
-        {
-            "displayName": "Soul Ghost",
-            "description": "A stylized mesh/sprite ghost presentation sample.",
-            "path": "Samples~/SoulGhost"
-        },
-        {
-            "displayName": "Adapter Template",
-            "description": "A minimal project adapter guide for exposing ITcePresentationSource.",
-            "path": "Samples~/AdapterTemplate"
-        }
-    ],
-    "author": {
-        "name": "ZeroGameStudio",
-        "url": "https://github.com/zerogamestudio"
+    {
+      "displayName": "Soul Ghost",
+      "description": "A stylized mesh/sprite ghost presentation sample.",
+      "path": "Samples~/SoulGhost"
     },
-    "license": "MIT",
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
-        "directory": "com.zerogamestudio.zeroengine.tce.presentation"
+    {
+      "displayName": "Adapter Template",
+      "description": "A minimal project adapter guide for exposing ITcePresentationSource.",
+      "path": "Samples~/AdapterTemplate"
     }
+  ],
+  "keywords": [
+    "zeroengine",
+    "tce",
+    "presentation",
+    "afterimage"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.tce.presentation"
+  },
+  "license": "MIT"
 }

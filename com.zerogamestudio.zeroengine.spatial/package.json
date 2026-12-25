@@ -1,0 +1,24 @@
+{
+  "name": "com.zerogamestudio.zeroengine.spatial",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Spatial",
+  "description": "Consolidated 2D spatial suite: Pathfinding2D, FogOfWar, and Hub Decoration.",
+  "unity": "6000.6",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "dependencies": {
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.physics2d": "1.0.0",
+    "com.unity.modules.tilemap": "1.0.0",
+    "com.zerogamestudio.zeroengine.editor-ui": "1.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.spatial"
+  },
+  "license": "MIT"
+}

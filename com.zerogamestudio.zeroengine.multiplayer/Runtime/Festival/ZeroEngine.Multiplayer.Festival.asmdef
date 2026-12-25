@@ -1,25 +1,25 @@
 {
-  "name": "ZeroEngine.Multiplayer.Festival",
-  "rootNamespace": "ZeroEngine.Multiplayer.Festival",
-  "references": [
-    "ZeroEngine.Multiplayer.Replication",
-    "ZeroEngine.Festival"
-  ],
-  "includePlatforms": [],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "overrideReferences": false,
-  "precompiledReferences": [],
-  "autoReferenced": true,
-  "defineConstraints": [
-    "ZE_MULTIPLAYER_HAS_FESTIVAL"
-  ],
-  "versionDefines": [
-    {
-      "name": "com.zerogamestudio.zeroengine.festival",
-      "expression": "0.4.0",
-      "define": "ZE_MULTIPLAYER_HAS_FESTIVAL"
-    }
-  ],
-  "noEngineReferences": true
+    "name": "ZeroEngine.Multiplayer.Festival",
+    "rootNamespace": "ZeroEngine.Multiplayer.Festival",
+    "references": [
+        "ZeroEngine.Multiplayer.Replication",
+        "ZeroEngine.Festival"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZE_MULTIPLAYER_HAS_FESTIVAL"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.rules",
+            "expression": "1.0.0",
+            "define": "ZE_MULTIPLAYER_HAS_FESTIVAL"
+        }
+    ],
+    "noEngineReferences": true
 }

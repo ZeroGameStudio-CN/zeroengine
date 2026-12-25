@@ -1,3 +1,11 @@
+# ZeroEngine Console
+
+Consolidated developer console suite: core parser/registry, uGUI console view, and Quantum Console adapter.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.console -->
+
 # ZeroEngine.Console
 
 Implementation candidate. This package owns native command contracts and a
@@ -202,3 +210,261 @@ this applies to requests made on the Unity thread and on worker threads.
 Kernel EditMode cases cover binding, live policy, registration lifetime and
 cancellation. Host PlayMode cases cover Unity dispatch and lifecycle. Native
 UI/QC compatibility, Player behavior and consumer adoption have separate checks.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.console.ui -->
+
+# ZE Console UI
+
+Add `ConsoleHost` and `NativeConsole` to an owned
+GameObject. The view builds its own bounded hierarchy, uses the host's native
+pipeline and can operate without Quantum Console. A project can supply a font
+and an input-isolation lease; the view restores its own cursor/selection state.
+
+New Inspector hosts default to **On Demand** and new NativeConsole components
+default to **Release View On Close**. Opening creates the session and panel.
+Candidate rows, log search and hover hints are created on use. The candidate
+list shows navigation when it has more than one choice. Command-name prefixes
+are handled on the next update. Argument completion coalesces quick edits before
+calling providers. Closing returns the Canvas, rendered rows
+and any console-owned dynamic font to Unity. The session, command leases,
+history, draft, caret, and log filter remain available on reopen. Turn off
+**Release View On Close** when frequent reopening matters more than keeping
+the closed view's memory low.
+
+Fonts are resolved lazily when the view opens. Without a project font, one dynamic
+OS font uses an ordered family list for Latin, CJK and other installed scripts,
+falling back to Unity's built-in font. Unity selects an available face per glyph;
+the package includes no font files or baked atlas. A cached view reuses its font.
+
+Assign the Inspector **Font**, or call `ConfigureFont(projectFont)`, to borrow the
+project's existing `UnityEngine.Font` unchanged, including its own fallback rules.
+This never rewrites font names, materials, import settings, TMP assets or global
+fallback tables, and never destroys the borrowed font. Font changes update only
+the console's labels without rebuilding its view or clearing draft/history.
+`ConfigureFont(null)` restores automatic OS selection. The third-party
+`ConsoleInputOverlay` exposes the same configuration for its own labels and leaves
+the external input widget untouched.
+
+For project localization, set `FontProvider` once to return the active source
+`UnityEngine.Font`; it is queried once per open, not every frame. A null result or
+provider failure retains the current valid font; an unloaded font falls back on
+reopen. Keep the project's font lease while the console is open. A locale-change
+event can call `ConfigureFont` directly to update an already open view.
+
+OS coverage varies by device. A supplied bitmap font keeps its fixed glyph set;
+platforms without accessible OS fonts, such as WebGL, need a project-supplied font
+with the required glyphs. No bundled universal font means no guarantee of every
+Unicode character. Legacy uGUI glyph fallback does not add complex-script shaping,
+bidirectional layout or color emoji support. Target-platform rendering and input
+still require their matching native checks; Editor coverage does not certify them.
+
+Use `ConsoleFrontendSelector` on the same owner for `Auto / Native / Quantum`
+selection. Supply an optional frontend component using `ConfigureQuantum` and
+open through the selector. With no compatible provider, Auto uses Native and
+records one reason. An on-demand selector resolves the provider on its first
+open. `AcquireInputIsolation` supplies the project's disposable
+gameplay/navigation lease and is restored when the selector is disabled.
+Set `Preference` before enabling an inactive owner to choose Native without an
+unnecessary missing-Quantum warning. Set `KeyboardShortcutEnabled = false` on
+the selector when the project's existing input action owns opening and closing.
+
+Both presentations use the same host, policy, quoted argument completion,
+bounded output/history and cancellation. Switching closes the previous view
+and releases its EventSystem/input state before opening the next; it does not
+cancel or replay an already started business command.
+
+The desktop window opens at the lower left, defaulting to 880 × 480 reference
+units. Adjust **Preferred Size** in the Inspector or `NativeConsole.PreferredSize`
+at runtime; it fits inside the available Canvas and soft-keyboard area. The
+toolbar supplies Clear, Copy, font size (12–28) and an explicit
+follow-output switch. Turning follow off keeps the current reading position
+when messages arrive; turning it on returns to the newest output. The scrollable
+view retains up to the last 256 session entries and displays each message up to
+the session's own limit, without an additional 1,024-character UI truncation.
+
+Use Up/Down for history, Tab to insert a completion, Enter to execute, and Escape
+to close. Choose other completions with their rows or arrow buttons. Touch layouts
+hide the keyboard-shortcut footer.
+Completion selection never executes a command. Its visible rows adjust to the
+window and font size; submitting clears the stale suggestions. Projects that
+own the toggle action retain it through `KeyboardShortcutEnabled = false`.
+An empty or whitespace-only draft keeps the log view clear; suggestions appear
+after text is entered. Clearing the draft also cancels pending suggestions.
+
+Resolved commands show a compact signature and the active parameter's type and
+description above the input. Optional defaults and variadic parameters stay in
+the signature; quoted arguments and a caret in the middle select the correct
+parameter. The hint uses the same policy as completion, reserves its own area
+above the input, and releases that space when the draft clears. Applying a
+completion retains the remaining text and puts the caret after the inserted value.
+Data-only command returns use the shared Host formatter; existing result messages
+remain authoritative and business status is preserved.
+
+Commands can request confirmation through the existing session. The Native view
+shows the question with explicit Confirm and Back buttons. It keeps the question
+in the output for longer detail and leaves command history unchanged. Closing
+the view declines the pending confirmation. The normal Enter path never accepts
+a confirmation.
+
+Numbered choices reuse the existing candidate rows. Click a visible choice or
+type its number and press Enter. Use the existing navigation controls for
+choices beyond the visible rows. The result goes to the waiting command.
+
+Common actions use a consistent set of procedural line icons, with Chinese
+descriptions and shortcut hints on hover. The follow control shows its active or
+paused state; ready/running and cancellation retain distinct visual states.
+Hints stay inside the window and do not take keyboard focus. Icons require no
+sprite sheet, icon font or external UI package.
+
+The visible title is **ZE Console**. Graphite translucent surfaces and restrained
+blue-gray accents retain contrast without a blur pass or additional texture.
+`TouchLayoutPreview` previews the mobile canvas scale in the Editor; mobile builds
+select it automatically, choose landscape or portrait scaling from the actual
+screen dimensions, and account for the reported soft-keyboard height. The package
+uses the project's screen orientation settings.
+
+## Shared access
+
+Add `ConsoleAccessController` on the same owner to reuse Editor access and hidden
+release activation. Editor/development builds open directly; release builds stay
+hidden until the configured text sequence, seven upper-left corner taps, or a
+project's existing hidden path calls `TryUnlock` / `Unlock`. Configure the text
+sequence and tap count once; zero taps disables the gesture. There is no shared
+default password or always-visible release button.
+
+`Lock` revokes access for this session. The startup mode determines whether
+unlocking also initializes the host. `Toggle` opens the view. Command environments and capabilities still
+apply. Existing project unlock paths can call this component instead of
+reimplementing its gate. Supply the existing input-isolation lease where needed.
+Touch/soft-keyboard behavior requires device acceptance; an Editor preview alone
+does not establish Android or iOS support.
+
+The search icon opens a collapsible log-search row. Search matches committed text
+as a literal, case-insensitive substring, including Chinese; it does not run
+commands or change the command draft, history or retained output. New messages
+use the current filter. An empty result has an explicit hint. Copy exports the
+matching retained messages while a filter is active; clearing or closing search
+restores the full output and Copy behavior. The displayed pool remains bounded
+to the last 256 matching entries and is reused between filter changes.
+Output refreshes reuse a caller-owned session buffer and the existing text rows;
+they do not allocate a new snapshot array for every batch of messages. Hidden rows
+release their old text after filtering or clearing.
+`GetFilteredOutputText()` returns the same plain text without touching the OS
+clipboard, for project-owned exports and headless verification. Toolbar actions
+preserve the selected input field; explicitly running a command selects its draft.
+
+Composition guards read the current EventSystem module's active `BaseInput`,
+including its `inputOverride`, before falling back to Unity's legacy input.
+Custom input providers must expose their current `compositionString` there.
+Native and Quantum use the same guard and defer submission while that provider
+reports an active composition.
+
+## Dependencies
+
+The native view requires this repository's Console host and Unity's uGUI/UI
+modules. It does not depend on Quantum Console, TextMeshPro, UniTask, a tweening
+library, an icon set or additional font assets. Rounded surfaces are small UI
+meshes; their materials and rendering remain Unity UI's defaults.
+
+The optional `ZeroEngine.Console.UI.InputSystem` assembly is compiled only when
+Unity Input System is installed and enabled. It registers keyboard, EventSystem
+and composition input through `ConsoleInputBackend`; the native UI assembly has
+no reference to `Unity.InputSystem`. Without the adapter, the existing legacy
+input path remains available. New-input-only projects need that official Unity
+package; this package does not install it automatically.
+
+---
+
+<!-- Consolidated module: com.zerogamestudio.zeroengine.console.quantum -->
+
+# Optional Quantum frontend
+
+The optional adapter reuses Quantum's public response and log APIs. A ZE
+command's pending confirmation appears in the owned Quantum view. Answer
+`yes` or `no` after the question appears. These responses bypass command
+history, and closing the view declines the confirmation. The adapter mirrors
+logs through the session's reusable output buffer.
+
+For a choice prompt, the adapter prints the available numbered options.
+Respond with the number or enter `cancel` to decline. The chosen ID goes
+back to the original command through Quantum's public response callback.
+
+G4 compatibility candidate. Quantum Console is a separately installed vendor
+SDK; this package contains neither its code nor its assets. A project supplies
+its QC prefab and an explicitly verified compatibility profile. Unknown profiles
+fall back to the independent native frontend.
+
+Projects with an established Quantum command entry can keep using the installed
+SDK's command table, parser, suggestions and executor directly. Use this optional
+bridge to display ZE-registered commands in a Quantum view. It owns a cloned QC
+instance through public response and lifecycle APIs and passes raw input to the
+ZE session so both ZE frontends share access policy and history.
+
+SDK 2.6.7's response route has a native proof with quoted Chinese input, rearming
+and one native execution per submission. Platform support is bounded below.
+
+## Explicit setup
+
+Pin the Console, UI and Quantum packages to the same tested Git commit. The
+Quantum package compiles without the vendor SDK; it has no vendor assembly
+reference and does not register duplicate QC command handlers.
+
+1. Supply the project's licensed QC prefab. Keep it outside the ZE repository.
+2. In explicit Editor setup, call
+   `QuantumProfileVerifier.VerifyPrefab(prefab)` and save the returned owned
+   `QuantumCompatibilityProfile` with `AssetDatabase.CreateAsset`. This validates
+   the inspected 2.6.7 source fingerprint and binds the current assembly identity.
+   Changed SDK source/assembly requires explicit verification again.
+3. Add `ConsoleHost`, `NativeConsole`, `QuantumConsoleFrontend` and
+   `ConsoleFrontendSelector` to the project's Console owner. Call
+   `quantum.Configure(prefab, profile)` and `selector.ConfigureQuantum(quantum)`.
+4. Supply the project's input/navigation lease through
+   `selector.AcquireInputIsolation`. The selector closes the previous frontend
+   before opening the next. Call `Select(Native)` to keep the independent UI.
+
+For Chinese or other scripts outside the vendor prefab's font coverage, provide
+the project's TMP font through `quantum.ConfigureFont(fontAsset)` or Text Font
+in the Inspector. It is assigned only to cloned widgets; source prefabs and fonts
+are not rewritten. The bridge's default prompt is ASCII so opening it does not
+create a missing-glyph warning loop on an unconfigured vendor font.
+
+The adapter clones the prefab and key configuration. It owns submission,
+IME-safe keyboard handling, native completion/history, cancellation and input
+restoration. It never leaves a borrowed QC instance in response mode. A profile
+or opening failure selects Native with one specific reason. Already started
+commands are never replayed during a frontend change.
+
+An Editor profile is accepted only in the Editor. A Windows Player profile must
+bind the **final linked** QC assembly: Unity's linker can change its module ID
+after script precompilation. The verified build workflow is:
+
+1. Compile with the final target/backend/development settings and create an
+   owned provisional profile with `QuantumProfileVerifier.VerifyPlayerAssembly`.
+2. Build a probe Player, then read its final linked `QFSW.QC.dll`. The tested
+   Unity 6000.6.4f1 Windows pipeline retains it in the Bee `ManagedStripped`
+   output; for Mono, require byte equality with the DLL shipped in the Player.
+3. Call `QuantumProfileVerifier.VerifyPlayerAssembly(prefab, linkedQcDll,
+   RuntimePlatform.WindowsPlayer, backend)`, reacquire the asset references after
+   `BuildPlayer`, and update the same owned profile asset before saving.
+4. Build again with unchanged compilation inputs. Require the assembly name,
+   module ID and DLL SHA-256 to remain identical to the stored linked profile,
+   then run the resulting Player to check its runtime identity and frontend.
+
+The verifier reads public PE metadata through Unity's bundled Cecil without
+loading the vendor DLL into the Editor domain. Profiles also bind the Unity
+version, platform and `mono`/`il2cpp` backend. Any identity mismatch selects Native.
+The supplied `link.xml` preserves the public vendor types and tolerates a missing
+SDK.
+
+For SDK 2.6.7 on Unity **6000.6.4f1 / Windows**, the managed Player checks establish
+QC support for **Mono Development** with this two-pass workflow. The same
+**IL2CPP Development** runtime reports an all-zero `ModuleVersionId`, so QC is
+**unsupported** there and the strict identity guard selects Native. A successful
+Native fallback is independent evidence and never counts as QC compatibility.
+Other Unity versions, SDK revisions, targets and backends require their own
+verified profile and Player evidence. The independent Native frontend supports
+the tested SDK-absent Mono/IL2CPP configurations; release builds keep the host
+disabled by default. Controlled composition input checks use the active
+EventSystem input override; OS input-method acceptance remains unverified.

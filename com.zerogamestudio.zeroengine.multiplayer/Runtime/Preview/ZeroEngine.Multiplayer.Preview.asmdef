@@ -1,25 +1,25 @@
 {
-  "name": "ZeroEngine.Multiplayer.Preview",
-  "rootNamespace": "ZeroEngine.Multiplayer.Preview",
-  "references": [
-    "ZeroEngine.Multiplayer.Core",
-    "ZeroEngine.Preview"
-  ],
-  "includePlatforms": [],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "overrideReferences": false,
-  "precompiledReferences": [],
-  "autoReferenced": true,
-  "defineConstraints": [
-    "ZE_MULTIPLAYER_HAS_PREVIEW"
-  ],
-  "versionDefines": [
-    {
-      "name": "com.zerogamestudio.zeroengine.preview",
-      "expression": "0.2.0",
-      "define": "ZE_MULTIPLAYER_HAS_PREVIEW"
-    }
-  ],
-  "noEngineReferences": false
+    "name": "ZeroEngine.Multiplayer.Preview",
+    "rootNamespace": "ZeroEngine.Multiplayer.Preview",
+    "references": [
+        "ZeroEngine.Multiplayer.Core",
+        "ZeroEngine.Preview"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZE_MULTIPLAYER_HAS_PREVIEW"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.authoring",
+            "expression": "1.0.0",
+            "define": "ZE_MULTIPLAYER_HAS_PREVIEW"
+        }
+    ],
+    "noEngineReferences": false
 }

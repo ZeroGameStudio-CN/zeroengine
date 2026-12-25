@@ -1,33 +1,33 @@
 {
-  "name": "ZeroEngine.Multiplayer.Tests.Preview.Editor",
-  "rootNamespace": "ZeroEngine.Multiplayer.Tests.Preview",
-  "references": [
-    "ZeroEngine.Multiplayer.Core",
-    "ZeroEngine.Multiplayer.Preview",
-    "ZeroEngine.Preview",
-    "UnityEngine.TestRunner",
-    "UnityEditor.TestRunner"
-  ],
-  "includePlatforms": [
-    "Editor"
-  ],
-  "excludePlatforms": [],
-  "allowUnsafeCode": false,
-  "overrideReferences": true,
-  "precompiledReferences": [
-    "nunit.framework.dll"
-  ],
-  "autoReferenced": false,
-  "defineConstraints": [
-    "UNITY_INCLUDE_TESTS",
-    "ZE_MULTIPLAYER_HAS_PREVIEW"
-  ],
-  "versionDefines": [
-    {
-      "name": "com.zerogamestudio.zeroengine.preview",
-      "expression": "0.2.0",
-      "define": "ZE_MULTIPLAYER_HAS_PREVIEW"
-    }
-  ],
-  "noEngineReferences": false
+    "name": "ZeroEngine.Multiplayer.Tests.Preview.Editor",
+    "rootNamespace": "ZeroEngine.Multiplayer.Tests.Preview",
+    "references": [
+        "ZeroEngine.Multiplayer.Core",
+        "ZeroEngine.Multiplayer.Preview",
+        "ZeroEngine.Preview",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS",
+        "ZE_MULTIPLAYER_HAS_PREVIEW"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.authoring",
+            "expression": "1.0.0",
+            "define": "ZE_MULTIPLAYER_HAS_PREVIEW"
+        }
+    ],
+    "noEngineReferences": false
 }
