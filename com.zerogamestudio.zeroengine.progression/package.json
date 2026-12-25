@@ -1,0 +1,22 @@
+{
+  "name": "com.zerogamestudio.zeroengine.progression",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Progression",
+  "description": "Economy, achievements, social relationships, and extraction progression kernels.",
+  "unity": "6000.6",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.progression"
+  },
+  "dependencies": {
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.zerogamestudio.zeroengine.persistence": "2.1.1"
+  }
+}

@@ -1,5 +1,13 @@
 # ZeroEngine Render URP
 
+Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
+
+---
+
+<!-- Consolidated module: Render URP -->
+
+# ZeroEngine Render URP
+
 Pixel-art rim lighting for Unity 6.6 and 6.7 (URP 17.6 and 17.7).
 Version 0.13.3 requires `com.zerogamestudio.zeroengine.render` 0.16.1 and `com.unity.modules.animation` 1.0.0,
 and adds `SurfaceInfluenceMap` (2D XZ contact-AO / coverage removal-addition / HDR bounce-light
@@ -398,3 +406,31 @@ The feature gates activation on active Bloom intensity (`minBloomIntensity` to `
 ## Nano-hex barrier URP shader
 
 Version `0.8.0` bundles the URP resource shader `Runtime/Resources/ZeroEngine/BodyVisuals/NanoHexBarrier.shader` (`ZeroEngine/BodyVisuals/NanoHexBarrier`) and exposes `BodyVisualResourcesLoader.NanoHexBarrierPath` / `BodyVisualResourcesLoader.LoadNanoHexBarrier()` for `ZeroEngine.Render.NanoHexBarrierVisual` (0.10.0). Run `ZeroEngine.Render.Tests.NanoHexBarrierShaderTests` in `ZE_DevHost` to verify shader compilation and default resolution.
+
+---
+
+<!-- Consolidated module: World Shift -->
+
+# ZeroEngine World Shift
+
+World-space visual transitions between two caller-selected visual layers. The
+package owns transition progress, participants, shader properties and its render
+backend. Projects own world identity, gameplay state, scene loading, collision,
+save data and the decision to start a transition.
+
+`WorldShiftTransitionController` supports material reveal and the URP stencil
+renderer feature. World Shift 0.1.2 requires Unity 6000.6 and URP 17.6.0.
+The separate URP assembly uses Unity 6 Render Graph for its stencil pass.
+
+The package preserves the original public types, serialized fields and asset
+GUIDs. POB's project-specific participants and orchestration live in
+`com.zerogamestudio.pob.world-shift`.
+
+After verification and publication, install through
+`https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.world-shift#<tested-commit>`.
+Keep related ZE package pins on the same tested commit. Temporary local package
+references are for verification only.
+
+Run `ZeroEngine.WorldShift.Tests.Editor` in an isolated project to verify the
+controller and renderer contracts. Project transitions additionally require their
+own scene and visual acceptance before adoption.

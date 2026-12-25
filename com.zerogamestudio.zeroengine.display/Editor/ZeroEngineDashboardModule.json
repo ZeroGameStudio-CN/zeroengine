@@ -1,12 +1,31 @@
 {
   "schemaVersion": 2,
   "moduleId": "com.zerogamestudio.zeroengine.display",
-  "displayName": "显示设置",
-  "description": "检查分辨率、显示模式与窗口策略配置。",
+  "displayName": "显示与对话表现",
+  "description": "检查分辨率、显示模式、窗口策略配置，以及对话头像口型与眨眼标定。",
   "order": 610,
   "scope": "universal",
   "documentationPath": "README.md",
-  "entries": [],
+  "entries": [
+    {
+      "id": "portrait-speech-authoring",
+      "displayName": "对话头像口型",
+      "description": "打开头像口型与眨眼配置工具。",
+      "category": "authoring",
+      "kind": "window",
+      "safety": "navigation",
+      "availability": "always",
+      "visibility": "primary",
+      "order": 100,
+      "legacyKeywords": [
+        "Tools/ZeroEngine/Portrait Speech"
+      ],
+      "executionKind": "provider",
+      "providerId": "zeroengine.portrait-speech",
+      "actionId": "portrait-speech-authoring",
+      "replaces": []
+    }
+  ],
   "panels": [
     {
       "id": "validate-display-policy",

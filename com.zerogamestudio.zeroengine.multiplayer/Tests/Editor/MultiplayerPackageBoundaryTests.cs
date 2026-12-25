@@ -194,7 +194,7 @@ namespace ZeroEngine.Multiplayer.Tests
                 "ZE_MULTIPLAYER_HAS_FOGOFWAR");
             AssertVersionGate(
                 Path.Combine("Runtime", "Achievement", "ZeroEngine.Multiplayer.Achievement.asmdef"),
-                "com.zerogamestudio.zeroengine.achievement",
+                "com.zerogamestudio.zeroengine.progression",
                 "ZE_MULTIPLAYER_HAS_ACHIEVEMENT");
         }
 

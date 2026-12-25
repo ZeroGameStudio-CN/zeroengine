@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "name": "ze-slim-vfinal-77-to-38",
-  "description": "Locked ZeroEngine 77 -> 38 (POB 62 -> 31) consolidation blueprint preserving 100% functionality, multiplayer decoupling, and SDK boundaries.",
+  "name": "ze-slim-vfinal-post-p2a-68-to-38",
+  "description": "ZeroEngine post-P2A (68 -> 38) consolidation blueprint preserving 100% functionality, multiplayer decoupling, and SDK boundaries.",
   "legacyPackage": "com.zerogamestudio.zeroengine",
   "targets": {
     "com.zerogamestudio.zeroengine.core": {
@@ -100,11 +100,7 @@
     },
     "com.zerogamestudio.zeroengine.project-tools": {
       "layer": "B-tools-domain",
-      "sources": [
-        "com.zerogamestudio.zeroengine.development-content",
-        "com.zerogamestudio.zeroengine.project-atlas",
-        "com.zerogamestudio.zeroengine.playtest"
-      ]
+      "sources": ["com.zerogamestudio.zeroengine.project-tools"]
     },
     "com.zerogamestudio.zeroengine.config-pipeline": {
       "layer": "B-tools-domain",
@@ -134,12 +130,7 @@
     },
     "com.zerogamestudio.zeroengine.display": {
       "layer": "B-tools-domain",
-      "sources": [
-        "com.zerogamestudio.zeroengine.display",
-        "com.zerogamestudio.zeroengine.wallpaper",
-        "com.zerogamestudio.zeroengine.description",
-        "com.zerogamestudio.zeroengine.portrait-speech"
-      ]
+      "sources": ["com.zerogamestudio.zeroengine.display"]
     },
     "com.zerogamestudio.zeroengine.input": {
       "layer": "B-tools-domain",
@@ -162,10 +153,7 @@
     },
     "com.zerogamestudio.zeroengine.render.urp": {
       "layer": "B-tools-domain",
-      "sources": [
-        "com.zerogamestudio.zeroengine.render.urp",
-        "com.zerogamestudio.zeroengine.world-shift"
-      ]
+      "sources": ["com.zerogamestudio.zeroengine.render.urp"]
     },
     "com.zerogamestudio.zeroengine.spatial": {
       "layer": "B-tools-domain",
@@ -181,12 +169,7 @@
     },
     "com.zerogamestudio.zeroengine.progression": {
       "layer": "C-upper-composition",
-      "sources": [
-        "com.zerogamestudio.zeroengine.economy",
-        "com.zerogamestudio.zeroengine.achievement",
-        "com.zerogamestudio.zeroengine.social",
-        "com.zerogamestudio.zeroengine.extraction"
-      ]
+      "sources": ["com.zerogamestudio.zeroengine.progression"]
     },
     "com.zerogamestudio.zeroengine.data": {
       "layer": "C-upper-composition",

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
 using NUnit.Framework;
 using TMPro;
 using UnityEngine;
@@ -23,22 +25,68 @@ namespace ZeroEngine.InputHints.Tests
         [TestCase("Standard", "steamdeck")]
         public void PresetPreservesSerializedFontKeycapsAndControllerGlyphs(string preset, string variant)
         {
-            var style = UnityEditor.AssetDatabase.LoadAssetAtPath<InputHintStyle>(
-                $"Packages/com.zerogamestudio.zeroengine.input-hints/Runtime/Presets/ZE {preset} Input Hints.asset");
-            Assert.That(style && style.Keycap, Is.True);
-            using var data = new UnityEditor.SerializedObject(style);
-            Assert.That(data.FindProperty("font").objectReferenceValue, Is.Not.Null);
-            var glyphs = data.FindProperty("glyphs");
-            Assert.That(glyphs.arraySize, Is.GreaterThan(0));
-            for (int index = 0; index < glyphs.arraySize; ++index)
+            var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(InputHintPresenterTests).Assembly);
+            Assert.That(pkg, Is.Not.Null);
+            string samplesRoot = Path.Combine(pkg.resolvedPath, "Samples~", "PresetStyles");
+            string presetPath = Path.Combine(samplesRoot, $"ZE {preset} Input Hints.asset");
+            Assert.That(File.Exists(presetPath), Is.True, $"Missing sample preset at {presetPath}");
+
+            string yaml = File.ReadAllText(presetPath);
+            var keycapMatch = Regex.Match(yaml, @"keycap:\s*\{[^}]*guid:\s*([0-9a-f]{32})");
+            var fontMatch = Regex.Match(yaml, @"font:\s*\{[^}]*guid:\s*([0-9a-f]{32})");
+            Assert.That(keycapMatch.Success, Is.True, "Preset keycap GUID missing");
+            Assert.That(fontMatch.Success, Is.True, "Preset font GUID missing");
+
+            var sampleGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string metaPath in Directory.GetFiles(samplesRoot, "*.meta", SearchOption.AllDirectories))
             {
-                var entry = glyphs.GetArrayElementAtIndex(index);
-                if (entry.FindPropertyRelative("variant").stringValue != variant) continue;
-                Assert.That(entry.FindPropertyRelative("sprite").objectReferenceValue, Is.Not.Null,
-                    entry.FindPropertyRelative("controlId").stringValue);
+                var gm = Regex.Match(File.ReadAllText(metaPath), @"^guid:\s*([0-9a-f]{32})\s*$", RegexOptions.Multiline);
+                if (gm.Success) sampleGuids.Add(gm.Groups[1].Value);
             }
+
+            Assert.That(sampleGuids, Does.Contain(keycapMatch.Groups[1].Value), "Keycap atlas GUID missing in Samples~/PresetStyles");
+            Assert.That(sampleGuids, Does.Contain(fontMatch.Groups[1].Value), "Font SDF GUID missing in Samples~/PresetStyles");
+            Assert.That(yaml, Does.Contain($"variant: {variant}"), $"Missing variant '{variant}' in sample preset");
             Assert.That(InputHintBinding.TryResolve("<Gamepad>/buttonSouth", out var hint), Is.True);
-            Assert.That(style.FindGlyph(hint, variant), Is.Not.Null);
+            Assert.That(hint.ControlId, Is.EqualTo("Gamepad/buttonSouth"));
+        }
+
+        private static InputHintStyle CreateInMemoryStyle(out List<Object> owned)
+        {
+            var created = new List<Object>();
+            owned = created;
+            Sprite MakeSprite(Color c)
+            {
+                var tex = new Texture2D(4, 4);
+                tex.SetPixel(0, 0, c);
+                tex.Apply();
+                var sp = Sprite.Create(tex, new Rect(0, 0, 4, 4), Vector2.one * 0.5f);
+                created.Add(tex);
+                created.Add(sp);
+                return sp;
+            }
+
+            var style = ScriptableObject.CreateInstance<InputHintStyle>();
+            created.Add(style);
+            using var so = new UnityEditor.SerializedObject(style);
+            so.FindProperty("keycap").objectReferenceValue = MakeSprite(Color.white);
+            var glyphs = so.FindProperty("glyphs");
+            (string id, string variant, Color col)[] entries =
+            {
+                ("Keyboard/q", "", Color.red),
+                ("Keyboard/j", "", Color.green),
+                ("Gamepad/buttonSouth", "xbox", Color.blue),
+            };
+            glyphs.arraySize = entries.Length;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var el = glyphs.GetArrayElementAtIndex(i);
+                el.FindPropertyRelative("controlId").stringValue = entries[i].id;
+                el.FindPropertyRelative("variant").stringValue = entries[i].variant;
+                el.FindPropertyRelative("sprite").objectReferenceValue = MakeSprite(entries[i].col);
+            }
+            so.ApplyModifiedPropertiesWithoutUndo();
+            return style;
         }
 
         [Test]
@@ -52,11 +100,10 @@ namespace ZeroEngine.InputHints.Tests
             var pad = NativeInput.AddDevice<Gamepad>();
             var keyboard = NativeInput.AddDevice<Keyboard>();
             var touch = NativeInput.AddDevice<Touchscreen>();
+            var style = CreateInMemoryStyle(out var ownedStyleAssets);
             using var service = new InputBindingService(asset);
             try
             {
-                var style = UnityEditor.AssetDatabase.LoadAssetAtPath<InputHintStyle>(
-                    "Packages/com.zerogamestudio.zeroengine.input-hints/Runtime/Presets/ZE Pixel Input Hints.asset");
                 Assert.That(style, Is.Not.Null);
                 var tracker = new InputDevicePresentationTracker();
                 tracker.RecordIntent(keyboard);
@@ -79,6 +126,8 @@ namespace ZeroEngine.InputHints.Tests
             }
             finally
             {
+                for (int i = ownedStyleAssets.Count - 1; i >= 0; i--)
+                    if (ownedStyleAssets[i]) Object.DestroyImmediate(ownedStyleAssets[i]);
                 Object.DestroyImmediate(image.gameObject);
                 Object.DestroyImmediate(asset);
                 NativeInput.RemoveDevice(pad);

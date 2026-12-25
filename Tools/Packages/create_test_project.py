@@ -37,7 +37,7 @@ def select_packages(packages, lane, editor_version):
     elif lane == "dashboard-only":
         seeds = {PREFIX + ".dashboard", PREFIX + ".editor-ui"}
     elif lane == "dashboard-with-modules":
-        seeds = {PREFIX + suffix for suffix in (".dashboard", ".editor-ui", ".project-atlas", ".core", ".ui")}
+        seeds = {PREFIX + suffix for suffix in (".dashboard", ".editor-ui", ".project-tools", ".core", ".ui")}
         seeds.add("com.zerogamestudio.analytics")
     elif lane == "lifecycle":
         seeds = {PREFIX + ".core", PREFIX + ".audio", PREFIX + ".render"}

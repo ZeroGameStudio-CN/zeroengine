@@ -8,9 +8,8 @@
     "dependencies": {
         "com.zerogamestudio.zeroengine.core": "2.0.0",
         "com.zerogamestudio.zeroengine.persistence": "2.0.0",
-        "com.zerogamestudio.zeroengine.achievement": "1.0.0",
+        "com.zerogamestudio.zeroengine.progression": "1.0.0",
         "com.zerogamestudio.zeroengine.data": "2.0.0",
-        "com.zerogamestudio.zeroengine.economy": "2.0.0",
         "com.zerogamestudio.zeroengine.gameplay": "2.3.0"
     },
     "keywords": [

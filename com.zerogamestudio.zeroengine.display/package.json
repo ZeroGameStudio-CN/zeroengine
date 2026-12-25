@@ -1,17 +1,18 @@
 {
   "name": "com.zerogamestudio.zeroengine.display",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "displayName": "ZeroEngine Display",
-  "description": "Multi-platform display policy, three-state display controller, desktop windowed/DPI/work-area guards, cursor confinement, and pure uGUI safe-area and responsive canvas layout adapters for ZeroEngine.",
+  "description": "Display policy, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {
-    "com.zerogamestudio.zeroengine.core": "2.0.0",
-    "com.zerogamestudio.zeroengine.editor-ui": "1.6.0",
-    "com.unity.ugui": "1.0.0",
-    "com.unity.modules.ui": "1.0.0",
     "com.unity.modules.androidjni": "1.0.0",
-    "com.unity.modules.jsonserialize": "1.0.0"
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.ui": "1.0.0",
+    "com.unity.ugui": "2.0.0",
+    "com.zerogamestudio.zeroengine.core": "2.0.0",
+    "com.zerogamestudio.zeroengine.editor-ui": "1.6.0"
   },
   "keywords": [
     "zeroengine",

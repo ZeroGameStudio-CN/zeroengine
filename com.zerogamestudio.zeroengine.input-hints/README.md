@@ -22,12 +22,14 @@ skin such as Steam Deck. Call `Refresh()` when changing these properties, locale
 style or fallback art. Missing touch artwork clears the hint. Call `Dispose()`
 before recycling slots.
 
-## Presets
+## Presets (Optional Sample)
 
-Assign **ZE Pixel Input Hints** or **ZE Standard Input Hints** from
-`Runtime/Presets` to the same style field. Both work with the existing resolver
-and display a labelled keycap when they have no dedicated sprite. Projects can
-duplicate either asset to change its art, font, ink or label area.
+Import the optional **Preset Styles** sample (`Samples~/PresetStyles`) from the
+Unity Package Manager Samples tab to get **ZE Pixel Input Hints** and **ZE
+Standard Input Hints** along with their bundled SDF fonts and Kenney art. Both
+work with the existing resolver and display a labelled keycap when they have no
+dedicated sprite. Projects that supply their own style/font/art do not need to
+import the sample, keeping the runtime package lightweight.
 
 The presets use the standard TextMesh Pro Essential Resources SDF shader.
 Pixel uses the checked Kenney 16×16 keyboard, mouse, Xbox and PlayStation art.

@@ -1,0 +1,21 @@
+{
+  "name": "com.zerogamestudio.zeroengine.project-tools",
+  "version": "1.0.0",
+  "displayName": "ZeroEngine Project Tools",
+  "description": "Development content governance, Project Atlas catalog/navigation, and Playtest orchestration tools.",
+  "unity": "6000.6",
+  "author": {
+    "name": "ZeroGameStudio",
+    "url": "https://github.com/zerogamestudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.project-tools"
+  },
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1",
+    "com.zerogamestudio.zeroengine.editor-ui": "1.5.0"
+  }
+}
