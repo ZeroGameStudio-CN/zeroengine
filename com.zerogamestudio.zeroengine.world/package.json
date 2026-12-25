@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.world",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "displayName": "ZeroEngine World",
   "description": "World and environment systems for ZeroEngine. Includes Environment System (weather, day-night cycle), Calendar System (game time, seasons), and Minimap System (markers, fog of war).",
   "unity": "6000.6",

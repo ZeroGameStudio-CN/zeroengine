@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.interaction.multiplayer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "displayName": "ZeroEngine Interaction Multiplayer",
   "description": "Transport-neutral binding of interaction authority to ZE replication identities, with an isolated offline/host/client example.",
   "unity": "6000.6",

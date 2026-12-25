@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.localization",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "displayName": "ZeroEngine Localization",
   "description": "Provider-agnostic async localization, deterministic locale fallback, structured formatting diagnostics, and generic font routing for ZeroEngine Includes optional TextMesh Pro font routing and editor tooling auto-enabled when com.unity.ugui 2.0+ is installed.",
   "unity": "6000.6",

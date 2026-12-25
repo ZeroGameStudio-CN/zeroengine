@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.settings",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "displayName": "ZeroEngine Settings",
   "description": "Transactional, versioned player settings suite for ZeroEngine games with integrated multi-platform Display, Audio, Input, Localization, Persistence, and turnkey bootstrap.",
   "unity": "6000.6",
