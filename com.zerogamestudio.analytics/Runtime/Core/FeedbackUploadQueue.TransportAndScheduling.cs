@@ -230,7 +230,10 @@ namespace ZGS.Analytics
                 && !string.IsNullOrEmpty(pending.submissionId);
         }
 
-        private static IEnumerator DoUploadV2(PendingUpload pending, Action<FeedbackUploadAttempt> onComplete)
+        private static IEnumerator DoUploadV2(
+            PendingUpload pending,
+            Action<FeedbackUploadAttempt> onComplete,
+            long recoveryUpdatedAtAnchor = 0)
         {
             int attempt = pending.retryCount + 1;
             if (!AnalyticsConfig.IsUploadConfigured)
@@ -264,7 +267,7 @@ namespace ZGS.Analytics
                 contentMd5Base64 = pending.contentMd5Base64,
                 contentType = "application/zip",
                 createdAtUtc = pending.createdAt,
-                updatedAtUtc = pending.updatedAt,
+                updatedAtUtc = recoveryUpdatedAtAnchor > 0 ? recoveryUpdatedAtAnchor : pending.updatedAt,
                 lastAttemptAt = pending.lastAttemptAt,
                 activeAttemptId = pending.activeAttemptId ?? string.Empty,
                 activeCommitToken = pending.activeCommitToken ?? string.Empty,
@@ -339,14 +342,7 @@ namespace ZGS.Analytics
                     return null;
                 if (_pendingUploads.Contains(original))
                     return original;
-                if (!string.IsNullOrEmpty(original.submissionId))
-                {
-                    PendingUpload byId = _pendingUploads.Find(p =>
-                        string.Equals(p.submissionId, original.submissionId, StringComparison.Ordinal));
-                    if (byId != null)
-                        return byId;
-                }
-                return _pendingUploads.Find(p => QueuePathsEqual(p.zipPath, original.zipPath));
+                return _pendingUploads.Find(p => MatchesPendingIdentity(p, original));
             }
 
             bool deferredValidationNeeded = !string.IsNullOrEmpty(pending.activeCommitToken);
@@ -420,7 +416,10 @@ namespace ZGS.Analytics
         /// <summary>
         /// 尝试上传单个待处理项
         /// </summary>
-        private static IEnumerator TryUpload(PendingUpload pending, Action<FeedbackUploadAttempt> onComplete)
+        private static IEnumerator TryUpload(
+            PendingUpload pending,
+            Action<FeedbackUploadAttempt> onComplete,
+            long recoveryUpdatedAtAnchor = 0)
         {
             if (_tryUploadDetailedOverride != null)
             {
@@ -441,7 +440,7 @@ namespace ZGS.Analytics
 
             if (ShouldUseDirectUploadV2(pending))
             {
-                yield return DoUploadV2(pending, onComplete);
+                yield return DoUploadV2(pending, onComplete, recoveryUpdatedAtAnchor);
                 yield break;
             }
 
@@ -629,10 +628,21 @@ namespace ZGS.Analytics
             }
         }
 
+        private static bool MatchesPendingIdentity(PendingUpload candidate, PendingUpload target)
+        {
+            if (candidate == null || target == null)
+                return false;
+            bool candidateHasId = !string.IsNullOrEmpty(candidate.submissionId);
+            bool targetHasId = !string.IsNullOrEmpty(target.submissionId);
+            if (candidateHasId || targetHasId)
+                return string.Equals(candidate.submissionId, target.submissionId, StringComparison.Ordinal);
+            return QueuePathsEqual(candidate.zipPath, target.zipPath);
+        }
+
         private static bool TryRemovePersisted(PendingUpload item)
         {
             var candidate = new List<PendingUpload>(_pendingUploads);
-            int index = candidate.FindIndex(p => p.zipPath == item.zipPath);
+            int index = candidate.FindIndex(p => MatchesPendingIdentity(p, item));
             if (index < 0)
                 return false;
 
@@ -646,8 +656,11 @@ namespace ZGS.Analytics
 
         private static int PersistFailedAttempt(PendingUpload item, FeedbackUploadAttempt attempt, int attempts = 1)
         {
+            if (item == null || _pendingUploads == null)
+                return item?.retryCount ?? 0;
+
             var candidate = ClonePendingUploads(_pendingUploads);
-            PendingUpload candidateItem = candidate.Find(p => p.zipPath == item.zipPath);
+            PendingUpload candidateItem = candidate.Find(p => MatchesPendingIdentity(p, item));
             if (candidateItem == null)
                 return item.retryCount;
 

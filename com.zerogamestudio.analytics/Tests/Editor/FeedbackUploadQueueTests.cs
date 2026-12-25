@@ -310,6 +310,38 @@ namespace ZGS.Analytics.Tests.Editor
         }
 
         [Test]
+        public void UploadWithRetry_AnonymousPathAliasOnFailure_UpdatesExistingItemAndInvokesCallbackOnce()
+        {
+            string origPath = CreateZip("anon-alias-retry.zip");
+            string aliasPath = Path.Combine(Path.GetDirectoryName(origPath), ".", Path.GetFileName(origPath));
+            Assert.IsTrue(FeedbackUploadQueue.TryEnqueue(origPath, "POB_v1", "Legacy"));
+
+            static IEnumerator DoneImmediate(Action<FeedbackUploadAttempt> done)
+            {
+                done?.Invoke(new FeedbackUploadAttempt(false, "F403", httpStatusCode: 403, reason: "forbidden"));
+                yield break;
+            }
+
+            SetStaticField("_tryUploadDetailedOverride", new Func<FeedbackUploadQueue.PendingUpload, Action<FeedbackUploadAttempt>, IEnumerator>(
+                (_, done) => DoneImmediate(done)));
+
+            int callbackCount = 0;
+            bool lastResult = true;
+            Exhaust(FeedbackUploadQueue.UploadWithRetry(aliasPath, "POB_v1", "Legacy", ok =>
+            {
+                callbackCount++;
+                lastResult = ok;
+            }));
+
+            Assert.AreEqual(1, callbackCount, "UploadWithRetry must invoke completion callback exactly once even for path aliases.");
+            Assert.IsFalse(lastResult);
+            Assert.AreEqual(1, FeedbackUploadQueue.PendingCount);
+            var pending = (List<FeedbackUploadQueue.PendingUpload>)GetStaticField("_pendingUploads");
+            Assert.AreEqual("F403", pending.Single().lastFailureCode);
+            Assert.GreaterOrEqual(pending.Single().retryCount, 1);
+        }
+
+        [Test]
         public void QueuePersistence_UnreadableRecordsCannotBeOverwrittenByNewSubmission()
         {
             PlayerPrefs.SetString(_queueKey, "{damaged-primary");

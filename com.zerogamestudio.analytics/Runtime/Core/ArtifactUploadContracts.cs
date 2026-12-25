@@ -370,6 +370,23 @@ namespace ZGS.Analytics
                     string.Equals(resp.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrEmpty(resp.receipt_id))
                 {
+                    if (!v2Aware && resp.receipt_version == 1)
+                    {
+                        if (!string.IsNullOrEmpty(resp.project) && !string.IsNullOrEmpty(item.project) &&
+                            !string.Equals(resp.project, item.project, StringComparison.Ordinal))
+                            return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "receipt_identity_mismatch");
+
+                        if (AnalyticsConfig.RequireFeedbackReceipt && !item.isLegacyNoId && !string.IsNullOrEmpty(item.submissionId))
+                        {
+                            if (string.IsNullOrEmpty(item.project) ||
+                                !string.Equals(resp.project, item.project, StringComparison.Ordinal))
+                                return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "receipt_identity_mismatch");
+                            string expectedReceiptId = FeedbackUploadQueue.ComputeCanonicalReceiptId(item.project, item.submissionId);
+                            if (!string.Equals(resp.receipt_id, expectedReceiptId, StringComparison.Ordinal))
+                                return new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: "receipt_identity_mismatch");
+                        }
+                    }
+
                     return new ReceiptLookupResult(
                         ReceiptLookupState.Confirmed,
                         receiptId: resp.receipt_id,

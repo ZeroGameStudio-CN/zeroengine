@@ -459,12 +459,20 @@ namespace ZGS.Analytics.Tests.Editor
                 using (ZipArchive zip1 = ZipFile.OpenRead(fixture.ZipPath))
                 {
                     byte[] zippedJpg = ReadEntryBytes(zip1, "Report/Report_Screenshot1.jpg");
-                    Assert.Greater(zippedJpg.Length, 0);
+                    Assert.Greater(zippedJpg.Length, 4);
+                    Assert.AreEqual(0xFF, zippedJpg[0], "Zipped screenshot must begin with JPEG SOI marker.");
+                    Assert.AreEqual(0xD8, zippedJpg[1], "Zipped screenshot must begin with JPEG SOI marker.");
+                    Assert.AreEqual(0xFF, zippedJpg[zippedJpg.Length - 2], "Zipped screenshot must end with JPEG EOI marker.");
+                    Assert.AreEqual(0xD9, zippedJpg[zippedJpg.Length - 1], "Zipped screenshot must end with JPEG EOI marker.");
                     decodedCheck = new Texture2D(2, 2);
                     Assert.IsTrue(decodedCheck.LoadImage(zippedJpg, false), "Zipped screenshot must be a valid decodable JPEG.");
                     string manifest1 = CompactJson(ReadEntryText(zip1, "Report/UploadManifest.json"));
-                    StringAssert.Contains("\"entryName\":\"Report/Report_Screenshot1.jpg\"", manifest1);
-                    StringAssert.Contains("\"status\":\"included\"", manifest1);
+                    var entryMatch = System.Text.RegularExpressions.Regex.Match(
+                        manifest1,
+                        @"\{[^{}]*""entryName"":""Report/Report_Screenshot1\.jpg""[^{}]*\}");
+                    Assert.IsTrue(entryMatch.Success, "Manifest must contain an attachment object for Report/Report_Screenshot1.jpg.");
+                    StringAssert.Contains("\"status\":\"included\"", entryMatch.Value);
+                    StringAssert.Contains($"\"includedBytes\":{zippedJpg.Length}", entryMatch.Value);
                     UnityEngine.Object.DestroyImmediate(decodedCheck);
                     decodedCheck = null;
                 }
@@ -479,6 +487,11 @@ namespace ZGS.Analytics.Tests.Editor
                 using (ZipArchive zip2 = ZipFile.OpenRead(fixture.ZipPath))
                 {
                     byte[] zippedJpg2 = ReadEntryBytes(zip2, "Report/Report_Screenshot1.jpg");
+                    Assert.Greater(zippedJpg2.Length, 4);
+                    Assert.AreEqual(0xFF, zippedJpg2[0], "Re-encoded PNG screenshot must be valid JPEG (SOI).");
+                    Assert.AreEqual(0xD8, zippedJpg2[1], "Re-encoded PNG screenshot must be valid JPEG (SOI).");
+                    Assert.AreEqual(0xFF, zippedJpg2[zippedJpg2.Length - 2], "Re-encoded PNG screenshot must be valid JPEG (EOI).");
+                    Assert.AreEqual(0xD9, zippedJpg2[zippedJpg2.Length - 1], "Re-encoded PNG screenshot must be valid JPEG (EOI).");
                     decodedCheck = new Texture2D(2, 2);
                     Assert.IsTrue(decodedCheck.LoadImage(zippedJpg2, false));
                 }

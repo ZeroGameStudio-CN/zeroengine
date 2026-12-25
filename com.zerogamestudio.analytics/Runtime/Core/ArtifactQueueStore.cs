@@ -57,6 +57,7 @@ namespace ZGS.Analytics
         private bool _initialized;
         private bool _bootstrapBarrierVerified;
         internal Action<string> _epochWriteHook;
+        internal Action<string> _afterEpochWriteBeforeFlushHook;
 
         public bool IsBootstrapBarrierVerified => _bootstrapBarrierVerified;
         public bool IsWindowsSlotMode => _useWindowsSlotMode;
@@ -227,6 +228,7 @@ namespace ZGS.Analytics
                 {
                     if (_useWindowsSlotMode)
                     {
+                        EnsureEpochSyncedBeforeMutationLocked();
                         int slotIndex = FindFreeSlotIndexLocked();
                         if (slotIndex < 0)
                         {
@@ -283,6 +285,7 @@ namespace ZGS.Analytics
                 {
                     if (_useWindowsSlotMode)
                     {
+                        EnsureEpochSyncedBeforeMutationLocked();
                         AppendWindowsJournalRecordLocked("UPSERT", copy);
                         _items[idx] = copy;
                         MaybeCompactWindowsJournalBestEffortLocked();
@@ -559,14 +562,24 @@ namespace ZGS.Analytics
             }
         }
 
+        private void EnsureEpochSyncedBeforeMutationLocked()
+        {
+            if (!_epochPublishUncertain)
+                return;
+
+            // A prior epoch publish threw mid-flight (potentially after bytes hit disk but before Flush completed).
+            // Durably re-anchor journal_epoch.txt to the authoritative in-memory _journalEpoch BEFORE accepting
+            // any new mutation, so no caller ever receives true for a write that reload could miss.
+            string epochPath = Path.Combine(_rootDir, JournalEpochName);
+            WriteEpochWriteThrough(epochPath, _journalEpoch);
+            _epochPublishUncertain = false;
+        }
+
         private void MaybeCompactWindowsJournalLocked()
         {
             string epochPath = Path.Combine(_rootDir, JournalEpochName);
             if (_epochPublishUncertain)
             {
-                // Previous epoch publish threw mid-flight: repair the epoch marker back to the still-authoritative
-                // active journal BEFORE touching the standby journal; abort if repair still fails.
-                _epochWriteHook?.Invoke(epochPath);
                 WriteEpochWriteThrough(epochPath, _journalEpoch);
                 _epochPublishUncertain = false;
             }
@@ -586,7 +599,6 @@ namespace ZGS.Analytics
             }
             WriteTextWriteThrough(nextJournal, sb.ToString());
             _epochPublishUncertain = true;
-            _epochWriteHook?.Invoke(epochPath);
             WriteEpochWriteThrough(epochPath, nextEpoch);
             _journalEpoch = nextEpoch;
             _epochPublishUncertain = false;
@@ -736,8 +748,9 @@ namespace ZGS.Analytics
             }
         }
 
-        private static void WriteEpochWriteThrough(string path, int epoch)
+        private void WriteEpochWriteThrough(string path, int epoch)
         {
+            _epochWriteHook?.Invoke(path);
             byte[] bytes = Encoding.ASCII.GetBytes(epoch + "\n");
             using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
@@ -746,6 +759,7 @@ namespace ZGS.Analytics
                 fs.Write(bytes, 0, bytes.Length);
                 if (fs.Length != bytes.Length)
                     fs.SetLength(bytes.Length);
+                _afterEpochWriteBeforeFlushHook?.Invoke(path);
                 fs.Flush(true);
             }
         }

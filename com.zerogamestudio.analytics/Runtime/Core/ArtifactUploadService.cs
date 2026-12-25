@@ -164,7 +164,7 @@ namespace ZGS.Analytics
                     onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: "F413", reason: "legacy_oversize_unmigratable"));
                     yield break;
                 }
-                yield return ExecuteLegacyStreamingPost(item, onComplete);
+                yield return ExecuteLegacyStreamingPost(item, persistItem, onComplete);
                 yield break;
             }
 
@@ -334,7 +334,7 @@ namespace ZGS.Analytics
                 // Controlled v2 -> v1 fallback ONLY on 404 or 503 direct_upload_disabled for <= 15 MiB feedback .zip
                 if (ArtifactTransportPolicy.CanFallbackToLegacyV1(item, presignStatus, detail))
                 {
-                    yield return ExecuteLegacyStreamingPost(item, onComplete);
+                    yield return ExecuteLegacyStreamingPost(item, persistItem, onComplete);
                     yield break;
                 }
 
@@ -674,6 +674,7 @@ namespace ZGS.Analytics
 
         private static IEnumerator ExecuteLegacyStreamingPost(
             ArtifactUploadItem item,
+            Func<ArtifactUploadItem, bool> persistItem,
             Action<AttemptOutcome> onComplete)
         {
             int budgetSeconds = ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(item.fileSize);
@@ -775,7 +776,14 @@ namespace ZGS.Analytics
                 }
                 if (item.isLegacyNoId)
                 {
-                    item.legacyUncertainRetries++;
+                    int prevRetries = item.legacyUncertainRetries;
+                    item.legacyUncertainRetries = prevRetries + 1;
+                    if (persistItem != null && !persistItem(item))
+                    {
+                        item.legacyUncertainRetries = prevRetries;
+                        onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.QueuePersistence, reason: "legacy_retry_persist_failed", httpStatusCode: response.HttpStatusCode, requestId: reqId));
+                        yield break;
+                    }
                     if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
                     {
                         onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable", httpStatusCode: response.HttpStatusCode, requestId: reqId));
@@ -788,10 +796,17 @@ namespace ZGS.Analytics
 
             if (item.isLegacyNoId)
             {
-                item.legacyUncertainRetries++;
+                int prevRetries = item.legacyUncertainRetries;
+                item.legacyUncertainRetries = prevRetries + 1;
+                if (persistItem != null && !persistItem(item))
+                {
+                    item.legacyUncertainRetries = prevRetries;
+                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.QueuePersistence, reason: "legacy_retry_persist_failed", httpStatusCode: response?.HttpStatusCode ?? 0, requestId: reqId));
+                    yield break;
+                }
                 if (item.legacyUncertainRetries > ArtifactTransportPolicy.MaxLegacyUncertainRetries)
                 {
-                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable", requestId: reqId));
+                    onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: true, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "legacy_unverifiable", httpStatusCode: response?.HttpStatusCode ?? 0, requestId: reqId));
                     yield break;
                 }
             }

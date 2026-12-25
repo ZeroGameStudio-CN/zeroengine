@@ -391,8 +391,9 @@ namespace ZGS.Analytics
                             "attempt_checkpoint_failed", attempt: pending.retryCount + 1);
                         continue;
                     }
+                    long preAttemptUpdatedAt = pending.updatedAt;
                     SetDeliveryState(pending, FeedbackDeliveryState.Uploading);
-                    yield return TryUpload(pending, result => attempt = result);
+                    yield return TryUpload(pending, result => attempt = result, preAttemptUpdatedAt);
 
                     if (attempt.Succeeded)
                     {
@@ -459,8 +460,10 @@ namespace ZGS.Analytics
             AnalyticsLog.LogWarning($"[FeedbackQueue] 上传尝试 {attemptsMade} 次后失败，加入离线队列");
             if (TryEnqueueCore(string.Empty, idempotencyKey, zipPath, version, userName))
             {
-                PendingUpload queued = _pendingUploads.Find(item => item.zipPath == zipPath);
-                PersistFailedAttempt(queued, lastAttempt, attemptsMade);
+                PendingUpload queued = _pendingUploads?.Find(item =>
+                    string.IsNullOrEmpty(item.submissionId) && QueuePathsEqual(item.zipPath, zipPath));
+                if (queued != null)
+                    PersistFailedAttempt(queued, lastAttempt, attemptsMade);
             }
             onComplete?.Invoke(false);
         }
