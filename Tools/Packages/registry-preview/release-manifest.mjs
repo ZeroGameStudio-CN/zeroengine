@@ -6634,13 +6634,34 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "b61819e2b7bc82988139af7974d999cc03068e89e39bb38978aab837e504be05",
           "excludedFileCount": 59,
-          "excludedFilesSha256": "643b5e04760271a0b2439b5cddde2d2b336a76e518d1bac73b250518d693dd66"
+          "excludedFilesSha256": "643b5e04760271a0b2439b5cddde2d2b336a76e518d1bac73b250518d693dd66",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/"
+        },
+        "1.0.1": {
+          "asset": "com.zerogamestudio.zeroengine.tce.presentation-1.0.1.tgz",
+          "bytes": 83962,
+          "sha256": "b56f43782f751b79bc5d98ad0077944202fbdb6aa211b10908991c2c9835fd77",
+          "sha512": "sha512-868NtJlWCV0gVSJ9o9bgOm0rzVPuynlZ2ssiJmVAWb6uVDOXdVwxrkqOG8cuGp5yTunZ5yu5EpuzwFBajbxSMg==",
+          "sourceCommit": "3fa1ad5402c7522423b40f6cbc8e6268058a057a",
+          "sourceTree": "641999e7750b2b69cc409e622fe76bbbe81a13e1",
+          "matchedSourceFiles": 184,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.director": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.timeline": "6.6.0",
+            "com.zerogamestudio.zeroengine.rules": "1.1.0"
+          }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3fa1ad54-485c4adf63bf/",
       "metadataAsset": "com.zerogamestudio.zeroengine.tce.presentation-registry.json",
       "tags": {
-        "latest": "1.0.0"
+        "latest": "1.0.1"
       },
       "summary": {
         "displayName": "ZeroEngine TCE Presentation",
@@ -9724,5 +9745,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-25T13:50:38Z"
+  "updatedAt": "2026-12-25T16:56:10Z"
 };
