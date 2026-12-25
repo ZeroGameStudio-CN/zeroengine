@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "com.unity.modules.director": "1.0.0",
+    "com.unity.modules.physics2d": "1.0.0",
     "com.unity.timeline": "6.6.0",
     "com.zerogamestudio.zeroengine.rules": "1.0.0"
   },
