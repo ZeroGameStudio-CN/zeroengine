@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.tce.presentation",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "ZeroEngine TCE Presentation",
   "description": "Consolidated visual presentation and cinematics suite: TCE Presentation and Cinematic.",
   "unity": "6000.6",

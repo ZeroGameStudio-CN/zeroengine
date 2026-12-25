@@ -16,7 +16,7 @@ namespace ZeroEngine.TCE.Presentation.Tests.Editor
             PackageInfo packageInfo = PackageInfo.FindForAssembly(typeof(TceVisualPrefab).Assembly);
 
             Assert.IsNotNull(packageInfo);
-            Assert.AreEqual("1.0.0", packageInfo.version);
+            Assert.AreEqual("1.0.1", packageInfo.version);
             Assert.AreEqual(3, packageInfo.dependencies.Length);
             Assert.That(System.Linq.Enumerable.Any(packageInfo.dependencies, d => d.name == "com.zerogamestudio.zeroengine.rules"), Is.True);
             Assert.That(System.Linq.Enumerable.Any(packageInfo.dependencies, d => d.name == "com.unity.timeline"), Is.True);
@@ -73,6 +73,16 @@ namespace ZeroEngine.TCE.Presentation.Tests.Editor
             StringAssert.DoesNotContain("DamageInfo", document);
             StringAssert.DoesNotContain("Projectile", document);
             StringAssert.DoesNotContain("Weapon", document);
+        }
+
+        [Test]
+        public void CinemachineAssembly_RequiresCinemachine3VersionDefine()
+        {
+            string runtimeAsmdef = File.ReadAllText($"{PackagePath}/Runtime/Cinematic/Cinemachine/ZeroEngine.Cinematic.Cinemachine.asmdef");
+            string testsAsmdef = File.ReadAllText($"{PackagePath}/Tests/Cinematic/Editor/Cinemachine/ZeroEngine.Cinematic.Cinemachine.Tests.Editor.asmdef");
+
+            StringAssert.Contains("\"expression\": \"3.0.0\"", runtimeAsmdef);
+            StringAssert.Contains("\"expression\": \"3.0.0\"", testsAsmdef);
         }
     }
 }
