@@ -17,7 +17,7 @@ import uuid
 from activate_release import INDEX_LIMIT, active_version, activate, check_public_index, sha
 from prepare_pob_core import git
 from publish_release import PUBLIC, dump, get, prepare_backup, verify_bytes
-from sign_release import GIT_ID, PACKAGE, VERSION, catalog_json, plan_selected, prepare_selected
+from sign_release import DELIVERY_PROFILES, GIT_ID, PACKAGE, VERSION, catalog_json, plan_selected, prepare_selected
 from verify_release import verify
 from worker_release import TOOLS, require_trust, tool_digest, unpack_bundle, write_bundle
 
@@ -28,7 +28,7 @@ CATALOG = SOURCE / 'release-manifest.mjs'
 ORGANIZATION = '16767998560366'
 # The publisher runs the deployed immutable tool release. The controller's
 # catalog and verification fixes can ship without updating the signer.
-WORKER_TOOLS_COMMIT = '0e8153eef8dcab240dbb956a79fd24466b01f575'
+WORKER_TOOLS_COMMIT = '9ef6ef55b06479acd285eed8d7c9b16fddecb770'
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
        '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3', 'zgs-worker-linux-01']
 
@@ -160,7 +160,11 @@ def finish_catalog(before, candidate):
 
 def release(args, selection, output):
     start = time.monotonic()
+    delivery_profile = getattr(args, 'delivery_profile', None)
+    full_packages = sorted(set(getattr(args, 'full_package', ()) or ()))
     source_identity = {'commit': args.commit, 'selection': selection}
+    if delivery_profile is not None or full_packages:
+        source_identity['delivery'] = {'profile': delivery_profile, 'fullPackages': full_packages}
     intent_file = output / 'release-intent.json'
     completed_file = output / 'release-receipt.json'
     before, prepared, signed = (output / name for name in ('catalog-before.mjs', 'prepared', 'signed'))
@@ -197,7 +201,8 @@ def release(args, selection, output):
                 control.mkdir()
                 shutil.copyfile(SOURCE / 'wrangler.toml', control / 'wrangler.toml')
                 catalog = catalog_json(before)
-                prepare_selected(REPOSITORY, args.commit, selection, ORGANIZATION, prepared, catalog['packages'])
+                prepare_selected(REPOSITORY, args.commit, selection, ORGANIZATION, prepared, catalog['packages'],
+                                 delivery_profile=delivery_profile, full_profile_packages=full_packages)
                 version = active_version(args.node, args.wrangler, control)
                 check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog)
                 plan_sha = sha(prepared / 'release-input.json')
@@ -280,6 +285,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--commit', help='Tested full commit reachable on public main')
     parser.add_argument('--package', action='append', default=[], metavar='NAME[=VERSION]')
+    parser.add_argument('--delivery-profile', choices=sorted(DELIVERY_PROFILES),
+                        help='Optional v3 delivery profile (full-v1 or consumer-v1)')
+    parser.add_argument('--full-package', action='append', default=[], metavar='NAME',
+                        help='Force full-v1 delivery (keep Tests/) for specific packages such as consumer testables')
     parser.add_argument('--output', type=Path, help='External release evidence directory')
     parser.add_argument('--project', type=Path, help='Check a consumer project using signed ZE archives')
     parser.add_argument('--editor', default=os.environ.get('ZE_RELEASE_EDITOR'))
@@ -297,6 +306,13 @@ def main():
         if not PACKAGE.fullmatch(name) or name in selection or (separator and not VERSION.fullmatch(version)):
             parser.error('Choose each public package once, with a complete optional version')
         selection[name] = version or None
+    if args.full_package and not args.delivery_profile:
+        parser.error('--full-package requires --delivery-profile')
+    if (args.delivery_profile or args.full_package) and not selection:
+        parser.error('--delivery-profile and --full-package require --package')
+    for full_pkg in args.full_package:
+        if not PACKAGE.fullmatch(full_pkg):
+            parser.error('Invalid full-profile package name: ' + full_pkg)
     if args.commit or selection or not args.check:
         if not GIT_ID.fullmatch(args.commit or '') or not selection:
             parser.error('Provide both a full Git commit and at least one package')
@@ -309,8 +325,14 @@ def main():
         report = {'archives': check_consumer(args.project)} if args.project else {}
         if args.check:
             if selection:
-                resolved, pending = plan_selected(REPOSITORY, args.commit, selection, ORGANIZATION, catalog_json(CATALOG)['packages'])
+                resolved, pending = plan_selected(
+                    REPOSITORY, args.commit, selection, ORGANIZATION, catalog_json(CATALOG)['packages'],
+                    delivery_profile=args.delivery_profile, full_profile_packages=args.full_package,
+                )
                 report.update(commit=args.commit, packages=resolved, newVersions=len(pending))
+                if args.delivery_profile is not None:
+                    report['deliveryProfile'] = args.delivery_profile
+                    report['fullPackages'] = sorted(set(args.full_package))
             print(json.dumps(report, ensure_ascii=False), flush=True)
             return
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
