@@ -43,6 +43,10 @@ function validateMetadata(value, name, {versions, tags}) {
       throw new Error('metadata-provenance-mismatch');
     if (expected.sourceTree && actual.zgsPilot?.sourceTree !== expected.sourceTree)
       throw new Error('metadata-tree-mismatch');
+    if (expected.deliveryProfile && actual.zgsPilot?.deliveryProfile !== expected.deliveryProfile)
+      throw new Error('metadata-delivery-profile-mismatch');
+    if (expected.excludedFilesSha256 && actual.zgsPilot?.excludedFilesSha256 !== expected.excludedFilesSha256)
+      throw new Error('metadata-excluded-files-mismatch');
     if (expected.dependencies) {
       const dependencies = Object.entries(actual.dependencies ?? {});
       if (dependencies.length !== Object.keys(expected.dependencies).length ||
@@ -110,7 +114,12 @@ function buildIndex(kind) {
     return {_updated: 0, ...Object.fromEntries(entries.map(([name, catalog]) => {
       const versions = Object.fromEntries(Object.entries(catalog.versions).map(([version, item]) => [version, {
         name, version, ...catalog.summary, dependencies: item.dependencies ?? {},
-        zgsPilot: {sourceCommit: item.sourceCommit, sourceTree: item.sourceTree},
+        zgsPilot: {
+          sourceCommit: item.sourceCommit,
+          ...(item.sourceTree ? {sourceTree: item.sourceTree} : {}),
+          ...(item.deliveryProfile ? {deliveryProfile: item.deliveryProfile} : {}),
+          ...(item.excludedFilesSha256 ? {excludedFilesSha256: item.excludedFilesSha256} : {}),
+        },
         dist: {integrity: item.sha512, tarball: `${release.publicBase}/${name}/-/${item.asset}`}
       }]));
       return [name, {name, ...catalog.summary, versions, 'dist-tags': catalog.tags ?? {preview: Object.keys(versions).at(-1)}}];

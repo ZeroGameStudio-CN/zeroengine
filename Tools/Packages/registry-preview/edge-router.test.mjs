@@ -10,7 +10,12 @@ function metadata(name = core) {
   const versions = release.packages[name].versions;
   return {name, 'dist-tags': {pilot: Object.keys(versions).at(-1)},
     versions: Object.fromEntries(Object.entries(versions).map(([version, item]) => [version, {
-      name, version, description: 'Preview', zgsPilot: {sourceCommit: item.sourceCommit, sourceTree: item.sourceTree},
+      name, version, description: 'Preview', zgsPilot: {
+        sourceCommit: item.sourceCommit,
+        ...(item.sourceTree ? {sourceTree: item.sourceTree} : {}),
+        ...(item.deliveryProfile ? {deliveryProfile: item.deliveryProfile} : {}),
+        ...(item.excludedFilesSha256 ? {excludedFilesSha256: item.excludedFilesSha256} : {}),
+      },
       dependencies: item.dependencies,
       dist: {integrity: item.sha512, tarball: `${release.publicBase}/${name}/-/${item.asset}`}
     }]))};
