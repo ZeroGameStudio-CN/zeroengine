@@ -7,8 +7,9 @@ const env = {ORIGIN_URL: 'https://private-origin.example', ORIGIN_KEY: 'test-onl
 const core = 'com.zerogamestudio.zeroengine.console';
 const coreCatalog = release.packages[core];
 function metadata(name = core) {
-  const versions = release.packages[name].versions;
-  return {name, 'dist-tags': {pilot: Object.keys(versions).at(-1)},
+  const catalog = release.packages[name];
+  const versions = catalog.versions;
+  return {name, 'dist-tags': catalog.tags ?? {pilot: Object.keys(versions).at(-1)},
     versions: Object.fromEntries(Object.entries(versions).map(([version, item]) => [version, {
       name, version, description: 'Preview', zgsPilot: {
         sourceCommit: item.sourceCommit,
