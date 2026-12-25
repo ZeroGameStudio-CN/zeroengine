@@ -1,0 +1,32 @@
+{
+  "name": "com.zerogamestudio.zeroengine.director",
+  "version": "0.1.0",
+  "displayName": "ZeroEngine Director",
+  "description": "Game-independent pure-C# cross-module run director: unified proposal arbitration, rolling combat-room quota windows, strong-support suppression, idempotent reservations/receipts, deterministic replay, and Editor timeline inspection.",
+  "unity": "6000.6",
+  "dependencies": {},
+  "keywords": [
+    "zeroengine",
+    "director",
+    "roguelike",
+    "arbitration",
+    "replay",
+    "pacing"
+  ],
+  "author": {
+    "name": "ZeroGameStudio"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroGameStudio-CN/zeroengine.git",
+    "directory": "com.zerogamestudio.zeroengine.director"
+  },
+  "samples": [
+    {
+      "displayName": "Supply and Route Sample",
+      "description": "Game-independent supply shop and optional route arbitration sample using ZeroEngine.Director.Core.",
+      "path": "Samples~/SupplyAndRouteSample"
+    }
+  ]
+}
