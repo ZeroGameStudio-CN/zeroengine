@@ -8,6 +8,8 @@
   <ItemGroup>
     <Compile Include="../../Runtime/Combat/CombatContinuousDescriptorBridge.cs" />
     <Compile Include="../../Runtime/Combat/CombatProjectileMotionBridge.cs" />
+    <Compile Include="../../Runtime/Combat/DuelMatchRuleset.cs" />
+    <Compile Include="../../Runtime/Combat/HurtboxHistory2D.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="ZeroEngine.Multiplayer.Motion.csproj" />

@@ -6,6 +6,7 @@
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/Motion/ActionInputEdgeWindow.cs" />
     <Compile Include="../../Runtime/Motion/ActorMotionReconciler.cs" />
     <Compile Include="../../Runtime/Motion/ActorPredictionBuffer.cs" />
     <Compile Include="../../Runtime/Motion/MotionCurve.cs" />
@@ -14,5 +15,7 @@
     <Compile Include="../../Runtime/Motion/MotionSnapshot.cs" />
     <Compile Include="../../Runtime/Motion/MotionVector2.cs" />
     <Compile Include="../../Runtime/Motion/MotionVector3.cs" />
+    <Compile Include="../../Runtime/Motion/OwnerPresentationSmoother.cs" />
+    <Compile Include="../../Runtime/Motion/SessionTimingProfile.cs" />
   </ItemGroup>
 </Project>

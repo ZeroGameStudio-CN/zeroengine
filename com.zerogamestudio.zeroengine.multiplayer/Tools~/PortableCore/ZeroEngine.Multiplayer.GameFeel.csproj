@@ -4,8 +4,10 @@
     <AssemblyName>ZeroEngine.Multiplayer.GameFeel</AssemblyName>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <LangVersion>9.0</LangVersion>
+    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_GAMEFEEL</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/GameFeel/OptimisticHitConfirmReconciler.cs" />
     <Compile Include="../../Runtime/GameFeel/ReplicatedFeedbackGate.cs" />
   </ItemGroup>
   <ItemGroup>

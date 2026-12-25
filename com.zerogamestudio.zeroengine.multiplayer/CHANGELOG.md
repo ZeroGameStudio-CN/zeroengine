@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.0] - 2026-12-25
+### Added
+- **ZeroEngine.Multiplayer.Motion** (engine-free):
+  - `ActionInputEdge`, `ActionInputEdgeQueue`, `AuthorityActionEdgeDeduplicator`: multi-edge rising-edge action input queue with K-edge wire window and sliding 64-sequence idempotent server deduplication (eliminating 1-command-per-RTT combo lockouts under 50–150ms latency).
+  - `SessionTimingProfile`: real-seconds-to-ticks timing contract (`Create30HzLegacy`, `Create50HzAction`) with FNV-1a protocol compatibility fingerprint.
+  - `OwnerPresentationSmoother`: exponential damped owner presentation smoother that tracks true `VisibleSnapCount` separately from state mismatches.
+- **ZeroEngine.Multiplayer.Combat** (engine-free):
+  - `HurtboxHistoryBuffer2D`: read-only 16-sample 2D hurtbox ring buffer with bounded `<=150ms` lag-compensation rewind supporting instant melee AABB, hitscan rays, time-aligned swept straight-line projectiles, multi-part entities `(EntityId, SpawnGeneration, PartId)`, and dodge/invulnerability immunity.
+  - `DuelMatchRuleset`: transport-neutral 1v1 duel state machine (BO1/BO3/BO5, countdown, round timer, simultaneous double-KO, timeout HP tiebreak, disconnect grace/forfeit, `DuelSeatReconnectSnapshot`, surrender, and atomic mutual rematch vote).
+- **ZeroEngine.Multiplayer.GameFeel** (engine-free):
+  - `OptimisticHitConfirmReconciler`: 3-tier causal-ID optimistic hit-confirmation deduplicator preventing double sparks/hitstop/SFX while expiring unconfirmed predictions.
+### Fixed
+- **ZeroEngine.Multiplayer.Audio**: `ReplicatedAudioGate` now reference-counts shared loop `AudioEventId`s across multiple entities so stopping Entity A's loop never mutes Entity B's active loop.
+
 ## [0.11.0] - 2026-12-22
 ### Added
 - **ZeroEngine.Multiplayer.UI**: Add `MultiplayerOffscreenTeammateMarker` and `MultiplayerOffscreenTeammateBridge` (`Submit` + zero-allocation `BindSharedOverlay` lease) linking remote living/downed teammates directly onto `ZeroEngine.UI.Offscreen.OffscreenMarkerOverlay` (`Teammate` & `TeammateDowned` semantics on `ZE.UI >= 2.12.0`, graceful color-override fallback on `2.10–2.11`).

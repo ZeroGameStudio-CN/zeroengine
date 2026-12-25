@@ -38,6 +38,30 @@ namespace ZeroEngine.Multiplayer.Tests.Audio
             Assert.That(gate.StopEntityLoops(entity), Is.EqualTo(1));
             Assert.That(svc.Stopped, Is.EqualTo(new[] { "sfx.burn_loop" }));
         }
+
+        [Test]
+        public void ReplicatedAudioGate_RefCountsSharedLoopEventAcrossMultipleEntities()
+        {
+            var svc = new FakeAudioService();
+            var gate = new ReplicatedAudioGate(svc);
+            gate.BeginEpoch(1u);
+
+            var entityA = new NetworkEntityKey(new NetEntityId(201), 1u);
+            var entityB = new NetworkEntityKey(new NetEntityId(202), 1u);
+
+            Assert.That(gate.TryStartLoop(entityA, "sfx.shared_beam", Vector3.zero), Is.True);
+            Assert.That(gate.TryStartLoop(entityB, "sfx.shared_beam", Vector3.one), Is.True);
+            // Shared AudioEventId starts once on 0->1 transition to prevent phase-stacking.
+            Assert.That(svc.Played.Count, Is.EqualTo(1));
+
+            // Stopping entityA must NOT silence entityB's still-active shared loop.
+            Assert.That(gate.StopEntityLoops(entityA), Is.EqualTo(1));
+            Assert.That(svc.Stopped.Count, Is.EqualTo(0));
+
+            // Stopping entityB releases the final reference and stops the underlying audio event.
+            Assert.That(gate.StopEntityLoops(entityB), Is.EqualTo(1));
+            Assert.That(svc.Stopped, Is.EqualTo(new[] { "sfx.shared_beam" }));
+        }
     }
 }
 #endif

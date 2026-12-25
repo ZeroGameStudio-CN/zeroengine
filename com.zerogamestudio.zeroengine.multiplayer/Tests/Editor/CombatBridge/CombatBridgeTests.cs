@@ -257,5 +257,138 @@ namespace ZeroEngine.Multiplayer.Combat.Tests
             snapGen2.EncounterGeneration = 1u;
             Assert.IsTrue(mirror.ApplySnapshot(snapGen2));
         }
+
+        [Test]
+        public void HurtboxHistory2D_SupportsBoundedRewindMeleeRaySweptProjectileAndMultiPartImmunity()
+        {
+            var history = new HurtboxHistoryBuffer2D(samplesPerTrack: 16);
+            history.BeginEpoch(1u);
+
+            for (uint tick = 100u; tick <= 110u; tick++)
+            {
+                float x = tick - 100u;
+                Assert.That(history.Record(new HurtboxSample2D(
+                    epoch: 1u,
+                    entityId: 42ul,
+                    spawnGeneration: 1u,
+                    partId: 0,
+                    authorityTick: tick,
+                    shape: HurtboxShapeKind.Aabb,
+                    centerX: x,
+                    centerY: 0f,
+                    halfWidth: 0.5f,
+                    halfHeight: 1.0f,
+                    radius: 0f,
+                    damageMask: 0x01u,
+                    enabled: true,
+                    isInvulnerable: false,
+                    isDodging: tick == 106u)), Is.True);
+            }
+
+            var hits = new List<HurtboxHitResult2D>();
+            int count = history.QueryAabbAtTick(
+                currentAuthorityTick: 110u,
+                requestedTick: 105d,
+                maxRewindTicks: 7.5d,
+                centerX: 5.0f,
+                centerY: 0f,
+                halfWidth: 0.6f,
+                halfHeight: 0.6f,
+                damageMask: 0x01u,
+                excludeEntityId: 1ul,
+                hits);
+            Assert.That(count, Is.EqualTo(1));
+            Assert.That(hits[0].EntityId, Is.EqualTo(42ul));
+
+            // Requesting rewind beyond 150ms (tick 100, x=0) gets clamped to tick 102.5 (x=2.5) => miss at x=0.
+            count = history.QueryAabbAtTick(110u, 100d, 7.5d, 0f, 0f, 0.5f, 0.5f, 0x01u, 1ul, hits);
+            Assert.That(count, Is.EqualTo(0));
+
+            // Dodging at tick 106 prevents hit.
+            count = history.QueryAabbAtTick(110u, 106d, 7.5d, 6.0f, 0f, 0.5f, 0.5f, 0x01u, 1ul, hits);
+            Assert.That(count, Is.EqualTo(0));
+
+            // Hitscan ray at tick 108 (target at x=8).
+            Assert.That(history.TryQueryRayAtTick(110u, 108d, 7.5d, 2f, 0f, 1f, 0f, 10f, 0x01u, 1ul, out HurtboxHitResult2D rayHit), Is.True);
+            Assert.That(rayHit.HitX, Is.EqualTo(7.5f).Within(0.01f));
+
+            // Time-aligned swept projectile flying from x=8.5 to x=11.5 across ticks 109..110 hits target moving x=9..10.
+            Assert.That(history.TryQuerySweptSegmentAlongTime(
+                currentAuthorityTick: 110u,
+                startTick: 109d,
+                endTick: 110d,
+                maxRewindTicks: 7.5d,
+                startX: 8.5f,
+                startY: 0f,
+                endX: 11.5f,
+                endY: 0f,
+                projectileRadius: 0.2f,
+                damageMask: 0x01u,
+                excludeEntityId: 1ul,
+                out HurtboxHitResult2D sweptHit), Is.True);
+            Assert.That(sweptHit.EntityId, Is.EqualTo(42ul));
+            Assert.That(sweptHit.SampledTick, Is.GreaterThanOrEqualTo(109d));
+        }
+
+        [Test]
+        public void DuelMatchRuleset_EnforcesBO3_ReconnectPreservesDamagedHealth_DoubleKo_AndMutualRematch()
+        {
+            SessionTimingProfile timing = SessionTimingProfile.Create50HzAction();
+            var duel = new DuelMatchRuleset(timing, DuelMatchFormat.BestOf3, maxHealth: 100, roundDurationSeconds: 60.0, interRoundDelaySeconds: 2.0);
+
+            Assert.That(duel.TryStartMatch(100u), Is.True);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Countdown));
+
+            duel.Tick(249u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Countdown));
+            duel.Tick(250u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Active));
+
+            duel.SetSeatHealth(1, 17);
+            var snap = new DuelSeatReconnectSnapshot(duel.MatchEpoch, duel.RoundEpoch, 17f, 0f, 50f, false, 3.5f, 0.5f, 4, 2);
+            Assert.That(duel.TryHandleDisconnect(1, 300u, snap), Is.True);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.ReconnectGrace));
+            Assert.That(duel.TryGetReconnectSnapshot(1, out DuelSeatReconnectSnapshot restored), Is.True);
+            Assert.That(restored.CurrentHealth, Is.EqualTo(17f));
+
+            Assert.That(duel.TryCompleteReconnect(1, 400u), Is.True);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Countdown));
+            Assert.That(duel.GetHealth(1), Is.EqualTo(17));
+
+            duel.Tick(550u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Active));
+
+            duel.SetSeatHealth(1, 0);
+            duel.Tick(560u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.RoundEnded));
+            Assert.That(duel.Seat0Wins, Is.EqualTo(1));
+            Assert.That(duel.Seat1Wins, Is.EqualTo(0));
+
+            Assert.That(duel.TryBeginNextRound(660u), Is.True);
+            duel.Tick(810u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Active));
+            duel.SetSeatHealth(0, 0);
+            duel.SetSeatHealth(1, 0);
+            duel.Tick(820u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.RoundEnded));
+            Assert.That(duel.LastOutcomeReason, Is.EqualTo(DuelRoundOutcomeReason.DoubleKnockout));
+            Assert.That(duel.Seat0Wins, Is.EqualTo(1));
+
+            Assert.That(duel.TryBeginNextRound(920u), Is.True);
+            duel.Tick(1070u);
+            duel.SetSeatHealth(1, 0);
+            duel.Tick(1080u);
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.MatchEnded));
+            Assert.That(duel.MatchWinner, Is.EqualTo(0));
+
+            uint oldMatchEpoch = duel.MatchEpoch;
+            Assert.That(duel.TrySetRematchVote(0, oldMatchEpoch, true), Is.True);
+            Assert.That(duel.TryCommitMutualRematch(1100u), Is.False);
+            Assert.That(duel.TrySetRematchVote(1, oldMatchEpoch, true), Is.True);
+            Assert.That(duel.TryCommitMutualRematch(1100u), Is.True);
+            Assert.That(duel.MatchEpoch, Is.EqualTo(oldMatchEpoch + 1u));
+            Assert.That(duel.Seat0Wins, Is.EqualTo(0));
+            Assert.That(duel.Phase, Is.EqualTo(DuelMatchPhase.Countdown));
+        }
     }
 }

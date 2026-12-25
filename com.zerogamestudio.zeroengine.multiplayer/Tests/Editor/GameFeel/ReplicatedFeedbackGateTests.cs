@@ -50,6 +50,29 @@ namespace ZeroEngine.Multiplayer.Tests.GameFeel
                 out double strength, out _), Is.True);
             Assert.That(strength, Is.EqualTo(0.8).Within(0.001));
         }
+
+        [Test]
+        public void OptimisticHitConfirmReconciler_DeduplicatesPredictedAndAuthorityHits()
+        {
+            var reconciler = new OptimisticHitConfirmReconciler(retentionSeconds: 0.5);
+            reconciler.BeginEpoch(1u);
+            var target = new NetworkEntityKey(new NetEntityId(7ul), 1u);
+
+            Assert.That(reconciler.TryRegisterLocalContact(1u, causalId: 100u, target, nowSeconds: 1.0), Is.True);
+            Assert.That(reconciler.TryRegisterLocalContact(1u, causalId: 100u, target, nowSeconds: 1.01), Is.False);
+
+            Assert.That(reconciler.ConfirmAuthorityHit(1u, 100u, target, nowSeconds: 1.08),
+                Is.EqualTo(OptimisticHitConfirmOutcome.ConfirmedAlreadyPredicted));
+            Assert.That(reconciler.ConfirmAuthorityHit(1u, 100u, target, nowSeconds: 1.09),
+                Is.EqualTo(OptimisticHitConfirmOutcome.DuplicateIgnored));
+
+            Assert.That(reconciler.ConfirmAuthorityHit(1u, 101u, target, nowSeconds: 1.10),
+                Is.EqualTo(OptimisticHitConfirmOutcome.ConfirmedUnpredicted));
+
+            Assert.That(reconciler.TryRegisterLocalContact(1u, causalId: 102u, target, nowSeconds: 1.10), Is.True);
+            Assert.That(reconciler.PruneExpired(2.0), Is.GreaterThanOrEqualTo(1));
+            Assert.That(reconciler.ExpiredMissCount, Is.EqualTo(1u));
+        }
     }
 }
 #endif

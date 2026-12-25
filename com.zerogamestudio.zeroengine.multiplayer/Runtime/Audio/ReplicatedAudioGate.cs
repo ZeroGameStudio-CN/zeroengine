@@ -23,6 +23,7 @@ namespace ZeroEngine.Multiplayer.Audio
         private readonly IAudioEventService _audio;
         private readonly SlidingWindowEventLedger _oneShotEvents = new();
         private readonly Dictionary<NetworkEntityKey, HashSet<AudioEventId>> _activeLoops = new();
+        private readonly Dictionary<AudioEventId, int> _loopRefCounts = new();
         private uint _sessionEpoch;
 
         public ReplicatedAudioGate(IAudioEventService audio)
@@ -88,7 +89,10 @@ namespace ZeroEngine.Multiplayer.Audio
             if (!set.Add(audioEvent))
                 return false;
 
-            _audio.Play(audioEvent, worldPosition);
+            _loopRefCounts.TryGetValue(audioEvent, out int count);
+            _loopRefCounts[audioEvent] = count + 1;
+            if (count == 0)
+                _audio.Play(audioEvent, worldPosition);
             return true;
         }
 
@@ -103,7 +107,7 @@ namespace ZeroEngine.Multiplayer.Audio
             if (set.Count == 0)
                 _activeLoops.Remove(entity);
 
-            _audio.Stop(audioEvent);
+            ReleaseLoopRef(audioEvent);
             return true;
         }
 
@@ -116,7 +120,7 @@ namespace ZeroEngine.Multiplayer.Audio
             int stopped = 0;
             foreach (AudioEventId id in set)
             {
-                _audio.Stop(id);
+                ReleaseLoopRef(id);
                 stopped++;
             }
 
@@ -125,13 +129,26 @@ namespace ZeroEngine.Multiplayer.Audio
 
         public void StopAllLoops()
         {
-            foreach (var pair in _activeLoops)
-            {
-                foreach (AudioEventId id in pair.Value)
-                    _audio.Stop(id);
-            }
+            foreach (AudioEventId id in _loopRefCounts.Keys)
+                _audio.Stop(id);
 
             _activeLoops.Clear();
+            _loopRefCounts.Clear();
+        }
+
+        private void ReleaseLoopRef(AudioEventId id)
+        {
+            if (!_loopRefCounts.TryGetValue(id, out int count))
+                return;
+            if (count <= 1)
+            {
+                _loopRefCounts.Remove(id);
+                _audio.Stop(id);
+            }
+            else
+            {
+                _loopRefCounts[id] = count - 1;
+            }
         }
     }
 }

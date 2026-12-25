@@ -5,7 +5,7 @@
     <IsPackable>false</IsPackable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <LangVersion>9.0</LangVersion>
-    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_FESTIVAL</DefineConstants>
+    <DefineConstants>$(DefineConstants);ZE_MULTIPLAYER_HAS_FESTIVAL;ZE_MULTIPLAYER_HAS_GAMEFEEL</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Combat.csproj" />
@@ -42,6 +42,7 @@
     <Compile Include="../../Tests/Editor/LocalDevelopmentRoomServiceTests.cs" />
     <Compile Include="../../Tests/Editor/LocalMultiplayerLaunchArgumentsTests.cs" />
     <Compile Include="../../Tests/Editor/ModSystem/MultiplayerModSystemBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/Motion/ActionFluidity014Tests.cs" />
     <Compile Include="../../Tests/Editor/Motion/ActorMotionMultiplayerTests.cs" />
     <Compile Include="../../Tests/Editor/Motion/MotionPredictionTests.cs" />
     <Compile Include="../../Tests/Editor/MultiplayerFakes.cs" />
