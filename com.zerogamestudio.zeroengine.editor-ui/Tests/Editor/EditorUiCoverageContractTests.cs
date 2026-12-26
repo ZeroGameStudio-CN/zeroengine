@@ -34,13 +34,23 @@ namespace ZeroEngine.EditorUI.Tests
         {
             var package = PackageInfo.FindForAssembly(typeof(EditorUiCoverageContractTests).Assembly);
             Assert.That(package, Is.Not.Null);
+            var productionPath = Path.Combine(
+                package.resolvedPath,
+                "Editor",
+                "EditorUiWindowCoverage.json");
             var fixturePath = Path.Combine(
                 package.resolvedPath,
                 "Tests",
                 "Editor",
                 "Fixtures",
                 "EditorUiWindowCoverage.json");
-            var document = JsonUtility.FromJson<CoverageDocument>(File.ReadAllText(fixturePath));
+            Assert.That(File.Exists(productionPath), Is.True, "Production EditorUiWindowCoverage.json must be retained for consumer-v1.");
+            Assert.That(File.Exists(fixturePath), Is.True);
+            string productionText = File.ReadAllText(productionPath).Replace("\r\n", "\n");
+            string fixtureText = File.ReadAllText(fixturePath).Replace("\r\n", "\n");
+            Assert.That(fixtureText, Is.EqualTo(productionText), "Test fixture must stay byte-identical to retained Editor/EditorUiWindowCoverage.json.");
+
+            var document = JsonUtility.FromJson<CoverageDocument>(productionText);
 
             Assert.That(document, Is.Not.Null);
             Assert.That(document.schemaVersion, Is.EqualTo(1));
@@ -53,7 +63,18 @@ namespace ZeroEngine.EditorUI.Tests
             Assert.That(document.records.All(record => !string.IsNullOrEmpty(record.sourcePath)), Is.True);
             Assert.That(document.records.All(record => !string.IsNullOrEmpty(record.integrationMethod)), Is.True);
             Assert.That(document.records.Single(record => record.targetId == "pob-mounted/data-toolkit").descriptorFullId, Is.Empty.Or.Null);
-            Assert.That(document.records.Single(record => record.targetId == "dashboard-shell").countsTowardModuleTotal, Is.False);
+            var dashboardShell = document.records.Single(record => record.targetId == "dashboard-shell");
+            Assert.That(dashboardShell.countsTowardModuleTotal, Is.False);
+            Assert.That(dashboardShell.typeName, Is.EqualTo("ZeroEngine.Editor.ZeroEngineDashboard"));
+            var authoringEditorAssembly = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(assembly => string.Equals(assembly.GetName().Name, "ZeroEngine.Authoring.Editor", StringComparison.Ordinal));
+            if (authoringEditorAssembly != null)
+            {
+                Assert.That(
+                    authoringEditorAssembly.GetType(dashboardShell.typeName, false),
+                    Is.Not.Null,
+                    "dashboard-shell typeName must resolve against the loaded ZeroEngine.Authoring.Editor assembly.");
+            }
             Assert.That(
                 document.records.Where(record => record.descriptorFullId != null && record.descriptorFullId.Contains("formula-"))
                     .Select(record => record.typeName)

@@ -357,6 +357,11 @@ class PackageAuditTests(unittest.TestCase):
     def test_delivery_audit_checks_reused_resolved_only_testables(self):
         name, prepared = self._prepare_delivery_fixture(profile="consumer-v1")
         reused_pkg = "com.zerogamestudio.zeroengine.reused"
+        reused_src = self.root / reused_pkg
+        (reused_src / "Runtime").mkdir(parents=True)
+        (reused_src / "package.json").write_text(json.dumps({"name": reused_pkg, "version": "1.0.0"}), encoding="utf-8")
+        (reused_src / "Runtime" / "Reused.cs").write_text("public class Reused {}\n", encoding="utf-8")
+
         plan_path = prepared / "release-input.json"
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         plan["resolved"][reused_pkg] = "1.0.0"
@@ -372,6 +377,95 @@ class PackageAuditTests(unittest.TestCase):
         full_catalog = {reused_pkg: {"versions": {"1.0.0": {"deliveryProfile": "full-v1", "excludedFileCount": 0}}}}
         good = inspect_delivery(prepared, self.root, testables=[reused_pkg], catalog_packages=full_catalog)
         self.assertEqual([], good["findings"])
+        self.assertEqual([reused_pkg], good["testables"])
+
+    def test_delivery_audit_fails_closed_on_unreadable_reused_source_and_scans_reused_callers_bidirectionally(self):
+        import subprocess
+        pkg_new = "com.zerogamestudio.zeroengine.newbase"
+        pkg_reused = "com.zerogamestudio.zeroengine.reusedcaller"
+        git_repo = self.root / "git-repo"
+        (git_repo / pkg_new / "Runtime").mkdir(parents=True)
+        (git_repo / pkg_new / "Tests" / "Editor").mkdir(parents=True)
+        (git_repo / pkg_new / "package.json").write_bytes(json.dumps({
+            "name": pkg_new, "version": "1.0.0",
+            "author": {"name": "ZeroGameStudio"}, "displayName": "ZeroEngine NewBase",
+        }).encode("utf-8"))
+        (git_repo / pkg_new / "Runtime" / "Base.cs").write_bytes(b"public class Base {}\n")
+        (git_repo / pkg_new / "Tests.meta").write_bytes(b"guid: 11111111111111111111111111111111\nfolderAsset: yes\n")
+        (git_repo / pkg_new / "Tests" / "Editor" / "NewBase.Tests.asmdef").write_bytes(
+            json.dumps({"name": "ZeroEngine.NewBase.Tests", "includePlatforms": ["Editor"]}).encode("utf-8")
+        )
+        (git_repo / pkg_new / "Tests" / "Editor" / "NewBase.Tests.asmdef.meta").write_bytes(
+            b"guid: 22222222222222222222222222222222\n"
+        )
+        (git_repo / pkg_new / "Tests" / "Editor" / "Shared.asset").write_bytes(b"shared\n")
+        (git_repo / pkg_new / "Tests" / "Editor" / "Shared.asset.meta").write_bytes(
+            b"guid: 44444444444444444444444444444444\n"
+        )
+
+        # Reused package has BOTH retained refs to pkg_new's stripped Tests/ AND its own stripped Tests/
+        (git_repo / pkg_reused / "Runtime").mkdir(parents=True)
+        (git_repo / pkg_reused / "Samples~" / "Demo").mkdir(parents=True)
+        (git_repo / pkg_reused / "Tests" / "Editor").mkdir(parents=True)
+        (git_repo / pkg_reused / "package.json").write_bytes(json.dumps({
+            "name": pkg_reused, "version": "1.0.0",
+            "author": {"name": "ZeroGameStudio"}, "displayName": "ZeroEngine ReusedCaller",
+            "dependencies": {pkg_new: "1.0.0"},
+        }).encode("utf-8"))
+        (git_repo / pkg_reused / "Runtime" / "Reused.asmdef").write_bytes(
+            json.dumps({"name": "ZeroEngine.ReusedCaller", "references": ["ZeroEngine.NewBase.Tests"]}).encode("utf-8")
+        )
+        (git_repo / pkg_reused / "Samples~" / "Demo" / "Hud.prefab").write_bytes(
+            b"m_Ref: {fileID: 11400000, guid: 44444444444444444444444444444444, type: 2}\n"
+        )
+        (git_repo / pkg_reused / "Tests.meta").write_bytes(b"guid: 55555555555555555555555555555555\nfolderAsset: yes\n")
+        (git_repo / pkg_reused / "Tests" / "Editor" / "ReusedFixture.asset").write_bytes(b"reused-fixture\n")
+        (git_repo / pkg_reused / "Tests" / "Editor" / "ReusedFixture.asset.meta").write_bytes(
+            b"guid: 66666666666666666666666666666666\n"
+        )
+        # Also have pkg_new's retained Samples~ reference pkg_reused's stripped Tests/ GUID (reverse direction!)
+        (git_repo / pkg_new / "Samples~" / "NewDemo").mkdir(parents=True)
+        (git_repo / pkg_new / "Samples~" / "NewDemo" / "Card.prefab").write_bytes(
+            b"m_Ref: {fileID: 11400000, guid: 66666666666666666666666666666666, type: 2}\n"
+        )
+
+        for args in (
+            ["git", "init", "-q"],
+            ["git", "config", "core.autocrlf", "false"],
+            ["git", "config", "user.email", "test@example.invalid"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "add", "."],
+            ["git", "commit", "-q", "-m", "init"],
+            ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
+        ):
+            subprocess.run(args, cwd=git_repo, check=True)
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=git_repo, text=True).strip()
+        reused_tree = subprocess.check_output(["git", "rev-parse", f"HEAD:{pkg_reused}"], cwd=git_repo, text=True).strip()
+
+        prepared = self.root / "prepared-reused-bidir"
+        sign_release.prepare_selected(git_repo, commit, {pkg_new: None}, "123", prepared, {}, delivery_profile="consumer-v1")
+        plan_path = prepared / "release-input.json"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        plan["resolved"][pkg_reused] = "1.0.0"
+        plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+
+        # Case 1: Reused historical sourceCommit is unreachable AND sourceTree does not match -> MUST fail closed!
+        bad_cat = {pkg_reused: {"versions": {"1.0.0": {
+            "sourceCommit": "0" * 40, "sourceTree": "f" * 40, "deliveryProfile": "consumer-v1",
+        }}}}
+        rep_unreadable = inspect_delivery(prepared, git_repo, use_git_commit=True, catalog_packages=bad_cat)
+        self.assertIn((pkg_reused, "delivery.provenance"), {(f["package"], f["code"]) for f in rep_unreadable["findings"]})
+
+        # Case 2: Reused historical sourceCommit is unreachable (shallow clone), BUT sourceTree matches plan.commit ->
+        # safely falls back to plan.commit AND catches BOTH directions (reused->new AND new->reused)!
+        fallback_cat = {pkg_reused: {"versions": {"1.0.0": {
+            "sourceCommit": "0" * 40, "sourceTree": reused_tree, "deliveryProfile": "consumer-v1",
+        }}}}
+        rep_bidir = inspect_delivery(prepared, git_repo, use_git_commit=True, catalog_packages=fallback_cat)
+        codes = {(f["package"], f["code"]) for f in rep_bidir["findings"]}
+        self.assertIn((pkg_reused, "delivery.production-reference"), codes)
+        self.assertIn((pkg_reused, "delivery.sample-reference"), codes)
+        self.assertIn((pkg_new, "delivery.sample-reference"), codes)
 
 
 if __name__ == "__main__":

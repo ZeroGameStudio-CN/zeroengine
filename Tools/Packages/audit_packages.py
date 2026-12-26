@@ -496,6 +496,99 @@ def _collect_meta_guids(files):
     return guids
 
 
+def check_plan_testables(resolved, pending_packages, testables, catalog_packages=None, schema_version=3):
+    """Validate consumer testable retention across both pending and reused (resolved-only) packages."""
+    findings = []
+    testable_set = set(testables or ())
+    if not testable_set:
+        return findings
+
+    pending_packages = pending_packages or {}
+    catalog_packages = catalog_packages or {}
+    for name in sorted(testable_set):
+        if name in pending_packages:
+            info = pending_packages[name]
+            profile = info.get("deliveryProfile", "full-v1") if schema_version == 3 else "full-v1"
+            if profile != "full-v1" or (info.get("excludedFileCount", 0) or 0) != 0:
+                findings.append(dict(
+                    code="delivery.testable-missing",
+                    package=name,
+                    path=None,
+                    detail=f"Testable package must deliver full-v1 complete Tests/ (profile={profile})",
+                    severity="error",
+                ))
+        elif name in (resolved or {}):
+            resolved_ver = resolved[name]
+            admitted = catalog_packages.get(name, {}).get("versions", {}).get(resolved_ver)
+            if admitted is None:
+                findings.append(dict(
+                    code="delivery.testable-missing",
+                    package=name,
+                    path=None,
+                    detail=f"Reused testable package {name}@{resolved_ver} has no admitted catalog record to prove complete Tests/",
+                    severity="error",
+                ))
+            else:
+                admitted_profile = admitted.get("deliveryProfile")
+                admitted_excluded = admitted.get("excludedFileCount", 0) or 0
+                if admitted_profile == "consumer-v1" or admitted_excluded > 0:
+                    findings.append(dict(
+                        code="delivery.testable-missing",
+                        package=name,
+                        path=None,
+                        detail=f"Reused testable package {name}@{resolved_ver} must deliver complete Tests/ "
+                               f"(admitted profile={admitted_profile}, excludedFileCount={admitted_excluded})",
+                        severity="error",
+                    ))
+    return findings
+
+
+def _load_reused_package_files(source_root, plan_commit, name, admitted, use_git_commit):
+    """Load frozen raw source files for a reused (resolved-only) package fail-closed."""
+    if not use_git_commit:
+        src_dir = source_root / name
+        if not src_dir.is_dir():
+            return None, f"Missing source directory for reused package {name}: {src_dir}"
+        return _read_dir_files(src_dir), None
+
+    if admitted is None:
+        return None, f"Reused package {name} has no admitted catalog record to locate frozen source"
+
+    hist_commit = admitted.get("sourceCommit")
+    expected_tree = admitted.get("sourceTree")
+
+    # Prefer plan_commit when its git tree for this package matches the admitted sourceTree
+    # (works identically on shallow clones and avoids unnecessary historical commit lookups).
+    if expected_tree and plan_commit:
+        tree_probe = subprocess.run(
+            ["git", "-C", str(source_root), "rev-parse", f"{plan_commit}:{name}"],
+            capture_output=True, text=True,
+        )
+        if tree_probe.returncode == 0 and tree_probe.stdout.strip() == expected_tree:
+            try:
+                return _sign_release.committed_files(source_root, plan_commit, name), None
+            except Exception as plan_exc:
+                return None, f"Failed to read reused package {name} from verified tree {plan_commit} ({plan_exc})"
+
+    # Otherwise read from the admitted historical sourceCommit, verifying sourceTree when recorded.
+    if hist_commit:
+        if expected_tree:
+            hist_probe = subprocess.run(
+                ["git", "-C", str(source_root), "rev-parse", f"{hist_commit}:{name}"],
+                capture_output=True, text=True,
+            )
+            if hist_probe.returncode != 0:
+                return None, f"Failed to read frozen source for reused package {name} at {hist_commit} ({hist_probe.stderr.strip()}) and no sourceTree-verified fallback matched at {plan_commit}"
+            if hist_probe.stdout.strip() != expected_tree:
+                return None, f"Reused package {name} tree at {hist_commit} ({hist_probe.stdout.strip()}) differs from admitted sourceTree ({expected_tree})"
+        try:
+            return _sign_release.committed_files(source_root, hist_commit, name), None
+        except Exception as hist_exc:
+            return None, f"Failed to read frozen source for reused package {name} at {hist_commit} ({hist_exc}) and no sourceTree-verified fallback matched at {plan_commit}"
+
+    return None, f"Reused package {name} catalog record is missing sourceCommit"
+
+
 def inspect_delivery(
     prepared_root,
     source_root,
@@ -515,19 +608,19 @@ def inspect_delivery(
 
     if not plan_path.is_file():
         finding("delivery.provenance", None, str(plan_path), "Missing release-input.json")
-        return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
+        return dict(schemaVersion=1, mode="delivery", testables=sorted(set(testables or ())), packages={}, findings=findings)
 
     plan = load_json(plan_path)
     try:
         _sign_release.validate_plan(plan)
     except ValueError as exc:
         finding("delivery.provenance", None, plan_path.name, str(exc))
-        return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
+        return dict(schemaVersion=1, mode="delivery", testables=sorted(set(testables or ())), packages={}, findings=findings)
 
     schema_version = plan.get("schemaVersion", 1)
     if schema_version not in (2, 3):
         finding("delivery.provenance", None, plan_path.name, f"Unsupported delivery schemaVersion: {schema_version}")
-        return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
+        return dict(schemaVersion=1, mode="delivery", testables=sorted(set(testables or ())), packages={}, findings=findings)
 
     if catalog_packages is None:
         default_catalog = source_root / "Tools" / "Packages" / "registry-preview" / "release-manifest.mjs"
@@ -543,10 +636,10 @@ def inspect_delivery(
     package_summaries = {}
     pkg_edges = {}
 
-    # Phase 1: Validate each prepared package and build a COHORT-WIDE excluded index
-    # (covering both newly prepared packages and reused consumer-v1 siblings) so cross-package
-    # references into another package's stripped Tests/ are caught reliably.
-    prepared_records = {}
+    # Phase 1: Validate each prepared package and build a COHORT-WIDE excluded & retained index
+    # (covering BOTH newly prepared packages and reused resolved-only siblings) so bidirectional
+    # cross-package references into another package's stripped Tests/ are caught reliably.
+    retained_records = {}
     cohort_excluded_guids = {}       # guid -> (owner_pkg, rel_path)
     cohort_excluded_asm_names = {}   # asm_name -> owner_pkg
     cohort_excluded_asm_guids = {}   # asm_guid -> owner_pkg
@@ -576,7 +669,7 @@ def inspect_delivery(
             continue
         prep_files = _read_dir_files(prep_dir)
         prep_manifest = json.loads(prep_files["package.json"].decode("utf-8-sig")) if "package.json" in prep_files else {}
-        pkg_edges[name] = {d for d in prep_manifest.get("dependencies", {}) if d in plan["packages"]}
+        pkg_edges[name] = {d for d in prep_manifest.get("dependencies", {}) if d in plan["resolved"]}
 
         if use_git_commit:
             raw_files = _sign_release.committed_files(source_root, plan["commit"], name)
@@ -647,7 +740,7 @@ def inspect_delivery(
 
         omitted_files = {rel: raw_files[rel] for rel in omitted}
         index_excluded_files(name, omitted_files)
-        prepared_records[name] = prep_files
+        retained_records[name] = prep_files
         package_summaries[name] = dict(
             version=info["version"],
             deliveryProfile=profile,
@@ -655,50 +748,41 @@ def inspect_delivery(
             excludedFiles=len(omitted),
         )
 
-    # Phase 1B: Audit reused (resolved-only) packages for testable compliance and index any
-    # excluded Tests/ from reused consumer-v1 siblings for cross-package reference checks.
-    for name, resolved_ver in sorted((plan.get("resolved") or {}).items()):
-        if name in plan["packages"]:
-            continue
+    # Phase 1B: Audit reused (resolved-only) packages fail-closed for testable compliance AND
+    # load both their excluded Tests/ AND retained files into the bidirectional Phase 2 scan.
+    reused_names = [n for n in sorted((plan.get("resolved") or {})) if n not in plan["packages"]]
+    if reused_names:
+        findings.extend(check_plan_testables(
+            {n: plan["resolved"][n] for n in reused_names},
+            {},
+            testable_set,
+            catalog_packages=catalog_packages,
+            schema_version=schema_version,
+        ))
+    for name in reused_names:
+        resolved_ver = plan["resolved"][name]
         admitted = (catalog_packages or {}).get(name, {}).get("versions", {}).get(resolved_ver)
-        if name in testable_set:
-            if admitted is None:
-                finding(
-                    "delivery.testable-missing",
-                    name,
-                    None,
-                    f"Reused testable package {name}@{resolved_ver} has no admitted catalog record to prove complete Tests/",
-                )
-            else:
-                admitted_profile = admitted.get("deliveryProfile")
-                admitted_excluded = admitted.get("excludedFileCount", 0) or 0
-                if admitted_profile == "consumer-v1" or admitted_excluded > 0:
-                    finding(
-                        "delivery.testable-missing",
-                        name,
-                        None,
-                        f"Reused testable package {name}@{resolved_ver} must deliver complete Tests/ "
-                        f"(admitted profile={admitted_profile}, excludedFileCount={admitted_excluded})",
-                    )
-        if admitted is not None and admitted.get("deliveryProfile") == "consumer-v1":
-            reused_raw = None
-            if use_git_commit and admitted.get("sourceCommit"):
-                try:
-                    reused_raw = _sign_release.committed_files(source_root, admitted["sourceCommit"], name)
-                except Exception:
-                    reused_raw = None
-            elif (source_root / name).is_dir():
-                reused_raw = _read_dir_files(source_root / name)
-            if reused_raw:
-                reused_omitted = {
-                    rel: data
-                    for rel, data in reused_raw.items()
-                    if _sign_release.is_excluded_for_profile(rel, "consumer-v1")
-                }
-                index_excluded_files(name, reused_omitted)
+        reused_raw, load_err = _load_reused_package_files(
+            source_root, plan.get("commit"), name, admitted, use_git_commit
+        )
+        if load_err is not None:
+            finding("delivery.provenance", name, None, load_err)
+            continue
+        reused_profile = (admitted or {}).get("deliveryProfile") or "full-v1"
+        if reused_profile not in _sign_release.DELIVERY_PROFILES:
+            finding("delivery.provenance", name, None, f"Unsupported reused deliveryProfile: {reused_profile}")
+            continue
+        reused_kept, _, _, _ = _sign_release.apply_delivery_profile(reused_raw, reused_profile)
+        reused_omitted = {rel: data for rel, data in reused_raw.items() if rel not in reused_kept}
+        index_excluded_files(name, reused_omitted)
+        retained_records[name] = reused_kept
+        if "package.json" in reused_kept:
+            reused_manifest = json.loads(reused_kept["package.json"].decode("utf-8-sig"))
+            pkg_edges[name] = {d for d in reused_manifest.get("dependencies", {}) if d in plan["resolved"]}
 
-    # Phase 2: Cohort-wide production & sample reference checks against all excluded assemblies / GUIDs
-    for name, prep_files in sorted(prepared_records.items()):
+    # Phase 2: Bidirectional cohort-wide production & sample reference checks across BOTH
+    # newly prepared AND reused packages against all excluded assemblies / GUIDs.
+    for name, prep_files in sorted(retained_records.items()):
         for rel, data in sorted(prep_files.items()):
             low = "/" + rel.lower()
             is_sample = "/samples~/" in low or "/samples/" in low
@@ -768,7 +852,7 @@ def inspect_delivery(
         except Exception as exc:
             finding("delivery.provenance", None, str(signed_root), str(exc))
 
-    return dict(schemaVersion=1, mode="delivery", packages=package_summaries, findings=findings)
+    return dict(schemaVersion=1, mode="delivery", testables=sorted(testable_set), packages=package_summaries, findings=findings)
 
 
 def main():

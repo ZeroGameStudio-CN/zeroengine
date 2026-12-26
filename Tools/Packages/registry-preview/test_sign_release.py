@@ -335,6 +335,30 @@ class DeliveryProfileV3Contract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'delivery.testable-missing'):
             release.audit_delivery(prepared, signed=None, testables=(self.core,), catalog_packages={}, repository=fake_repo)
 
+        # Shared plan-level testable preflight (--check) must also fail closed on reused consumer-v1 testables.
+        reused_cat = {'com.zerogamestudio.zeroengine.editor-ui': {'versions': {'2.0.0-preview.6': {
+            'deliveryProfile': 'consumer-v1', 'excludedFileCount': 19,
+        }}}}
+        with self.assertRaisesRegex(ValueError, 'delivery.testable-missing'):
+            release.check_plan_testables(
+                {'com.zerogamestudio.zeroengine.editor-ui': '2.0.0-preview.6'},
+                {},
+                ('com.zerogamestudio.zeroengine.editor-ui',),
+                reused_cat,
+                delivery_profile='consumer-v1',
+            )
+
+        # Release prepare hook must abort BEFORE signing when delivery audit emits delivery.provenance.
+        plan_path = prepared / 'release-input.json'
+        plan_with_reused = json.loads(plan_path.read_text(encoding='utf-8'))
+        plan_with_reused['resolved']['com.zerogamestudio.zeroengine.reused'] = '1.0.0'
+        plan_path.write_text(json.dumps(plan_with_reused, indent=2) + '\n', encoding='utf-8')
+        broken_cat = {'com.zerogamestudio.zeroengine.reused': {'versions': {'1.0.0': {
+            'sourceCommit': '0' * 40, 'sourceTree': 'f' * 40, 'deliveryProfile': 'consumer-v1',
+        }}}}
+        with self.assertRaisesRegex(ValueError, 'delivery.provenance'):
+            release.audit_delivery(prepared, signed=None, testables=(), catalog_packages=broken_cat, repository=fake_repo)
+
 
 if __name__ == '__main__':
     unittest.main()

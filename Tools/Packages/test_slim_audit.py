@@ -173,6 +173,19 @@ class SlimAuditTests(unittest.TestCase):
         self.assertEqual(len(rep["presetFontGuidHits"]), 1)
         self.assertEqual(rep["presetFontGuidHits"][0]["guid"], preset_guid)
 
+        # Source baseline inspect_repo MUST index the exact same non-font Runtime/Presets & Samples~/PresetStyles GUIDs!
+        ih = self.repo / "com.zerogamestudio.zeroengine.input-hints"
+        (ih / "Runtime" / "Presets").mkdir(parents=True)
+        (ih / "Samples~" / "PresetStyles").mkdir(parents=True)
+        (ih / "package.json").write_text(json.dumps({"name": "com.zerogamestudio.zeroengine.input-hints", "version": "0.5.0"}), encoding="utf-8")
+        (ih / "Runtime" / "Presets" / "StyleA.asset.meta").write_text(f"guid: {preset_guid}\n", encoding="utf-8")
+        sample_guid = "11223344556677889900aabbccddeeff"
+        (ih / "Samples~" / "PresetStyles" / "StyleB.asset.meta").write_text(f"guid: {sample_guid}\n", encoding="utf-8")
+        repo_rep = inspect_repo(self.repo)
+        found = repo_rep["packages"]["com.zerogamestudio.zeroengine.input-hints"]["presetFontGuids"]
+        self.assertIn(preset_guid, found)
+        self.assertIn(sample_guid, found)
+
 
 if __name__ == "__main__":
     unittest.main()

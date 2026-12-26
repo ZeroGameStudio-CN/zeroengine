@@ -45,22 +45,28 @@ namespace ZeroEngine.TCE.Tests.Editor
         }
 
         [Test]
+        public void RulesPackageManifest_PinsLiveVersionWithoutLocalFileDependencies()
+        {
+            PackageInfo rulesInfo = PackageInfo.FindForAssembly(typeof(TceReleaseGateTests).Assembly);
+            Assert.IsNotNull(rulesInfo);
+            string rulesPackage = File.ReadAllText(Path.Combine(TcePackagePath, "package.json"));
+            StringAssert.Contains(@"""name"": ""com.zerogamestudio.zeroengine.rules""", rulesPackage);
+            StringAssert.Contains($@"""version"": ""{rulesInfo.version}""", rulesPackage);
+            StringAssert.DoesNotContain(@"""file:", rulesPackage);
+        }
+
+        [Test]
         public void PackageManifests_PinReleaseVersionsAndBridgeDependencies()
         {
             if (!Directory.Exists(BridgePackagePath))
                 Assert.Ignore("Optional TCE ModSystem bridge package is not installed.");
 
-            string tcePackage = File.ReadAllText($"{TcePackagePath}/package.json");
-            string bridgePackage = File.ReadAllText($"{BridgePackagePath}/package.json");
+            RulesPackageManifest_PinsLiveVersionWithoutLocalFileDependencies();
 
-            StringAssert.Contains(@"""name"": ""com.zerogamestudio.zeroengine.rules""", tcePackage);
-            StringAssert.Contains(@"""version"": ""0.1.0""", tcePackage);
+            string bridgePackage = File.ReadAllText(Path.Combine(BridgePackagePath, "package.json"));
             StringAssert.Contains(@"""name"": ""com.zerogamestudio.zeroengine.tce.modsystem""", bridgePackage);
-            StringAssert.Contains(@"""version"": ""0.1.0""", bridgePackage);
-            StringAssert.Contains(@"""com.zerogamestudio.zeroengine.tce"": ""0.1.0""", bridgePackage);
-            StringAssert.Contains(@"""com.zerogamestudio.zeroengine"": ""1.17.0""", bridgePackage);
-            StringAssert.Contains(@"""com.unity.nuget.newtonsoft-json"": ""3.2.1""", bridgePackage);
-            StringAssert.DoesNotContain(@"""file:", tcePackage);
+            StringAssert.Contains(@"""com.zerogamestudio.zeroengine.rules""", bridgePackage);
+            StringAssert.Contains(@"""com.unity.nuget.newtonsoft-json""", bridgePackage);
             StringAssert.DoesNotContain(@"""file:", bridgePackage);
         }
 

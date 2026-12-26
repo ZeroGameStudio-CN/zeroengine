@@ -48,9 +48,7 @@ def check_consumer(project):
                                         skill.load(project / 'Packages/packages-lock.json'))
 
 
-def audit_delivery(prepared, signed=None, testables=(), catalog_packages=None, output_file=None, repository=None):
-    """Run all 7 delivery audit gates (including cross-package & reused-testable checks) and fail closed on errors."""
-    repo = Path(repository).resolve() if repository is not None else REPOSITORY
+def _load_audit_module():
     tools_packages_dir = str(SOURCE.parent)
     if tools_packages_dir not in sys.path:
         sys.path.insert(0, tools_packages_dir)
@@ -58,6 +56,28 @@ def audit_delivery(prepared, signed=None, testables=(), catalog_packages=None, o
     spec = importlib.util.spec_from_file_location('ze_delivery_audit', audit_path)
     audit_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(audit_mod)
+    return audit_mod
+
+
+def check_plan_testables(resolved, pending, testables, catalog_packages, delivery_profile=None):
+    """Fail-closed testable verification usable in both --check preflight and full release."""
+    if not testables:
+        return
+    audit_mod = _load_audit_module()
+    schema_version = 3 if delivery_profile is not None else 2
+    findings = audit_mod.check_plan_testables(
+        resolved, pending, tuple(testables), catalog_packages=catalog_packages, schema_version=schema_version
+    )
+    errors = [item for item in findings if item.get('severity') == 'error']
+    if errors:
+        summary = ', '.join(sorted({f"{e.get('package') or '<cohort>'}:{e['code']}" for e in errors}))
+        raise ValueError(f'Testable preflight failed ({len(errors)} error(s)): {summary}')
+
+
+def audit_delivery(prepared, signed=None, testables=(), catalog_packages=None, output_file=None, repository=None):
+    """Run all 7 delivery audit gates (including cross-package & reused-testable checks) and fail closed on errors."""
+    repo = Path(repository).resolve() if repository is not None else REPOSITORY
+    audit_mod = _load_audit_module()
     report = audit_mod.inspect_delivery(
         prepared,
         repo,
@@ -368,14 +388,20 @@ def main():
         report = {'archives': check_consumer(args.project)} if args.project else {}
         if args.check:
             if selection:
+                catalog_packages = catalog_json(CATALOG)['packages']
                 resolved, pending = plan_selected(
-                    REPOSITORY, args.commit, selection, ORGANIZATION, catalog_json(CATALOG)['packages'],
+                    REPOSITORY, args.commit, selection, ORGANIZATION, catalog_packages,
                     delivery_profile=args.delivery_profile, full_profile_packages=args.full_package,
                 )
+                testables = sorted(set(args.full_package) | set(args.testable))
+                check_plan_testables(resolved, pending, testables, catalog_packages,
+                                     delivery_profile=args.delivery_profile)
                 report.update(commit=args.commit, packages=resolved, newVersions=len(pending))
                 if args.delivery_profile is not None:
                     report['deliveryProfile'] = args.delivery_profile
                     report['fullPackages'] = sorted(set(args.full_package))
+                if testables:
+                    report['testables'] = testables
             print(json.dumps(report, ensure_ascii=False), flush=True)
             return
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:

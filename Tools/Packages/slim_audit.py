@@ -85,6 +85,16 @@ def topological_layers(nodes: set[str], deps: dict[str, set[str]]) -> tuple[list
     return layers, []
 
 
+def _is_preset_or_font_asset_meta(rel_lower: str) -> bool:
+    if not rel_lower.endswith(".meta"):
+        return False
+    return (
+        "runtime/presets/" in rel_lower
+        or "samples~/presetstyles/" in rel_lower
+        or ("fonts/" in rel_lower and (rel_lower.endswith("sdf.asset.meta") or rel_lower.endswith(".ttf.meta") or rel_lower.endswith(".otf.meta")))
+    )
+
+
 def _classify_asmdef(rel_posix: str, definition: dict) -> str:
     low = "/" + rel_posix.lower()
     plats = definition.get("includePlatforms") or []
@@ -172,7 +182,7 @@ def inspect_repo(root: Path) -> dict:
                 for match in PKG_PATH_RE.findall(text):
                     hardcoded_pkg_paths.add(match)
             elif ext == ".meta":
-                if "fonts/" in low and (low.endswith("sdf.asset.meta") or low.endswith(".ttf.meta") or low.endswith(".otf.meta")):
+                if _is_preset_or_font_asset_meta(low):
                     meta_txt = path.read_text(encoding="utf-8-sig", errors="ignore")
                     gm = GUID_RE.search(meta_txt)
                     if gm:
@@ -268,11 +278,7 @@ def _repack_consumer_v1_metrics(tgz_path: Path, keep_tests: bool) -> dict:
                         g = gm.group(1).lower()
                         if low.endswith(".asmdef.meta"):
                             asmdef_guids.add(g)
-                        if (
-                            "runtime/presets/" in low
-                            or "samples~/presetstyles/" in low
-                            or ("fonts/" in low and (low.endswith("sdf.asset.meta") or low.endswith(".ttf.meta") or low.endswith(".otf.meta")))
-                        ):
+                        if _is_preset_or_font_asset_meta(low):
                             font_guids[g] = sub[:-5]
                 if is_root_test and not keep_tests:
                     excluded_files += 1

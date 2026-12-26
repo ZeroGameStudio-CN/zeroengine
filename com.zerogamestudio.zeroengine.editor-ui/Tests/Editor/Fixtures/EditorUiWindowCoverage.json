@@ -358,7 +358,7 @@
       "descriptorFullId": null,
       "countsTowardModuleTotal": false,
       "sourcePath": "com.zerogamestudio.zeroengine.authoring/Editor/Dashboard/ZeroEngineDashboard.cs",
-      "typeName": "ZeroEngine.Dashboard.Editor.ZeroEngineDashboard",
+      "typeName": "ZeroEngine.Editor.ZeroEngineDashboard",
       "technology": "imgui",
       "migrationStatus": "migrated",
       "integrationMethod": "OnGUI",

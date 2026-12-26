@@ -40,6 +40,40 @@ class PromotionContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not admitted'):
             build_candidate(existing, [unrelated], self.base + 'new/', {self.name: {'1.1.0': first['metadata']}})
 
+    def test_check_version_compat_allows_missing_new_v3_fields_but_rejects_wrong_present_values(self):
+        from publish_release import check_version
+        record = {
+            'asset': f'{self.name}-1.1.0.tgz',
+            'sourceCommit': 'a' * 40,
+            'sourceTree': 'b' * 40,
+            'deliveryProfile': 'consumer-v1',
+            'deliveryPolicyVersion': 1,
+            'fullSourceSha256': '1' * 64,
+            'excludedFileCount': 4,
+            'excludedFilesSha256': '2' * 64,
+            'sha512': 'sha512-example',
+            'dependencies': {},
+        }
+        base_item = {
+            'name': self.name,
+            'version': '1.1.0',
+            'dependencies': {},
+            'zgsPilot': {
+                'sourceCommit': 'a' * 40,
+                'sourceTree': 'b' * 40,
+                'deliveryProfile': 'consumer-v1',
+                'excludedFilesSha256': '2' * 64,
+            },
+            'dist': {'tarball': f'{PUBLIC}/{self.name}/-/{record["asset"]}', 'integrity': record['sha512']},
+        }
+        check_version(self.name, '1.1.0', base_item, record, strict_v3_provenance=False)
+        with self.assertRaisesRegex(ValueError, 'metadata differs'):
+            check_version(self.name, '1.1.0', base_item, record, strict_v3_provenance=True)
+        for field, bad_val in (('deliveryPolicyVersion', 99), ('fullSourceSha256', '0' * 64), ('excludedFileCount', 9)):
+            wrong = {**base_item, 'zgsPilot': {**base_item['zgsPilot'], field: bad_val}}
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'metadata differs'):
+                check_version(self.name, '1.1.0', wrong, record, strict_v3_provenance=False)
+
 
 if __name__ == '__main__':
     unittest.main()
