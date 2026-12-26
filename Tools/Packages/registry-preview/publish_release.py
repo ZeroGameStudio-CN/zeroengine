@@ -51,16 +51,16 @@ def get(url, limit, missing=False):
     return data
 
 
-def check_version(name, version, item, record):
+def check_version(name, version, item, record, *, strict_v3_provenance=True):
     expected_url = f'{PUBLIC}/{name}/-/{record["asset"]}'
     pilot = item.get('zgsPilot', {})
     if (item.get('name') != name or item.get('version') != version
             or pilot.get('sourceCommit') != record['sourceCommit']
             or ('sourceTree' in record and pilot.get('sourceTree') != record['sourceTree'])
             or ('deliveryProfile' in record and pilot.get('deliveryProfile') != record['deliveryProfile'])
-            or ('deliveryPolicyVersion' in record and pilot.get('deliveryPolicyVersion') != record['deliveryPolicyVersion'])
-            or ('fullSourceSha256' in record and pilot.get('fullSourceSha256') != record['fullSourceSha256'])
-            or ('excludedFileCount' in record and pilot.get('excludedFileCount') != record['excludedFileCount'])
+            or (strict_v3_provenance and 'deliveryPolicyVersion' in record and pilot.get('deliveryPolicyVersion') != record['deliveryPolicyVersion'])
+            or (strict_v3_provenance and 'fullSourceSha256' in record and pilot.get('fullSourceSha256') != record['fullSourceSha256'])
+            or (strict_v3_provenance and 'excludedFileCount' in record and pilot.get('excludedFileCount') != record['excludedFileCount'])
             or ('excludedFilesSha256' in record and pilot.get('excludedFilesSha256') != record['excludedFilesSha256'])
             or item.get('dist', {}).get('integrity') != record['sha512']
             or item.get('dist', {}).get('tarball') != expected_url

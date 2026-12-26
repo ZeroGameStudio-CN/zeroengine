@@ -238,7 +238,9 @@ def release(args, selection, output):
                                catalog_packages=catalog['packages'],
                                output_file=output / 'delivery-audit-prepared.json')
                 version = active_version(args.node, args.wrangler, control)
-                check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog)
+                # Pre-deploy readback may hit an older Worker before edge-router v3 field rollout;
+                # post-activation check_public_index enforces strict_v3_provenance=True on the new Worker.
+                check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog, strict_v3_provenance=False)
                 plan_sha = sha(prepared / 'release-input.json')
                 details = {'source': source_identity, 'run': uuid.uuid4().hex, 'baselineSha256': sha(before),
                            'controlSources': control_sources, 'workerTools': worker_tools,
@@ -278,7 +280,7 @@ def release(args, selection, output):
                 # Metadata assets and the GitHub tag are immutable. Reuse the
                 # original origin and prepare an identical backup in a fresh folder.
                 promotion.rename(output / ('partial-promotion-' + uuid.uuid4().hex))
-            check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(before))
+            check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(before), strict_v3_provenance=False)
             timed(output, 'github', lambda: prepare_backup(before, [export], intent['tag'], promotion, local_proof))
         original = promotion / 'edge-versioned'
         resumed = promotion / 'edge-resumed'

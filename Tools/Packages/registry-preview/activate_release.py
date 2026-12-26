@@ -45,7 +45,7 @@ def selected_packages(previous, candidate):
     return additions
 
 
-def check_public_index(data, catalog):
+def check_public_index(data, catalog, *, strict_v3_provenance=True):
     """Check the complete admitted version and provenance inventory in one request."""
     index = json.loads(data)
     packages = catalog['packages']
@@ -59,7 +59,8 @@ def check_public_index(data, catalog):
                 or row.get('versions', {}).keys() != versions.keys()):
             raise ValueError('The public registry versions or tags differ: ' + name)
         for version, record in versions.items():
-            check_version(name, version, row['versions'][version], record)
+            check_version(name, version, row['versions'][version], record,
+                          strict_v3_provenance=strict_v3_provenance)
 
 
 def wrangler_call(node, wrangler, directory, args):
