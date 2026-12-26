@@ -21,6 +21,7 @@ namespace ZeroEngine.Dlc
         [SerializeField] private string _displayName = string.Empty;
         [SerializeField] private ContentAccessRuleMode _accessRuleMode = ContentAccessRuleMode.AnyOf;
         [SerializeField] private string[] _entitlementIds = Array.Empty<string>();
+        [SerializeField] private string[] _ownedAssetIds = Array.Empty<string>();
 
         public ContentPackDefinition()
         {
@@ -59,7 +60,14 @@ namespace ZeroEngine.Dlc
         public string DisplayName => _displayName;
         public ContentAccessRuleMode AccessRuleMode => _accessRuleMode;
         public IReadOnlyList<string> EntitlementIds => GetEffectiveEntitlementIds();
+        public IReadOnlyList<string> OwnedAssetIds => _ownedAssetIds ?? Array.Empty<string>();
         public bool RequiresDlc => !_includedInBaseGame && GetEffectiveEntitlementIds().Count > 0;
+
+        public ContentPackDefinition WithOwnedAssets(params string[] assetIds)
+        {
+            _ownedAssetIds = NormalizeIds(assetIds);
+            return this;
+        }
 
         public IReadOnlyList<string> GetEffectiveEntitlementIds()
         {

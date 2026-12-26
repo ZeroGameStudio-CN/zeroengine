@@ -6,6 +6,9 @@ namespace ZeroEngine.Dlc
         MissingContentPack = 1,
         DlcNotOwned = 2,
         DlcNotInstalled = 3,
-        InvalidContentPack = 4
+        InvalidContentPack = 4,
+        ProviderUnavailable = 5,
+        EntitlementExpired = 6,
+        Unknown = 7
     }
 }

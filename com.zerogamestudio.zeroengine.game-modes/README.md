@@ -245,9 +245,11 @@ ZeroEngine.Dlc is the platform-neutral foundation for DLC, cross-app ownership, 
 
 ## Adapter Boundary
 
-This package does not reference Steamworks, Unity Addressables, platform SDKs, P5, POB, remote catalogs, or CDN APIs.
+The `ZeroEngine.Dlc` assembly keeps platform SDKs and project-specific content out of the entitlement rules. The optional desktop assembly `ZeroEngine.Dlc.Steam` requires Steamworks.NET. The game owns Steam initialization, callback dispatch and the lifetime of the provider.
 
-Storefront adapters should implement `IDlcEntitlementService` or wire callbacks into `MappedDlcEntitlementService<TExternalId>` in separate packages or project code. Addressables loaders should ask `ContentAvailabilityService` before loading DLC-only keys, while handle lifecycles remain owned by the project or an Addressables adapter package.
+Register stable asset IDs on each pack with `WithOwnedAssets`. Unknown asset IDs are unrestricted, so validate ownership mappings before loading paid content. Use `DlcSessionHost.CanUseAsset` for gameplay. Refresh after a focus change and before continuing a save because an installation change may arrive without a callback. Call `ApplyPendingUpdateIfSafe` when gameplay ends. Use `ReconcilePermanentSave` to retain locked content and `ReconcileActiveRun` to check the packs required by the saved run.
+
+For Steam, bind each entitlement to its DLC AppID with `SteamDlcBinding` and supply a readiness check to `SteamworksDlcApi`. A disabled DLC can fail both the subscription and installation checks. Offer the player a chance to check their Steam account and DLC settings before suggesting a purchase.
 
 ## Minimal Use
 
@@ -281,6 +283,10 @@ Engine-agnostic inter-game bridge (`ZeroEngine.CrossLink.asmdef`, zero mutual de
 - `CrossLinkRuleCatalog` / `CrossLinkReactionRule` / `CrossLinkOutboundMap` / `CrossLinkEventRouter`: Inspector-authorable `ScriptableObject` response routing supporting wildcards, nested dot-path payload predicates, numeric min/max thresholds, priority/specificity ranking, and per-rule cooldowns.
 
 ## Version History
+
+### 1.2.0
+- Added entitlement snapshots, reactive updates, asset ownership lookup and save reconciliation to `ZeroEngine.Dlc`.
+- Added optional Steam ownership and installation checks, installation notifications and store overlay support on desktop.
 
 ### 1.1.0
 - Added `ZeroEngine.CrossLink` assembly (`Runtime/CrossLink/ZeroEngine.CrossLink.asmdef`) implementing `zerolink-protocol-v1`.

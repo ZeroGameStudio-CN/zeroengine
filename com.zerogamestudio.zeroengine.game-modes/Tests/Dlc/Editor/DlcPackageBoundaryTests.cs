@@ -46,5 +46,25 @@ namespace ZeroEngine.Tests.Dlc
             Assert.That(manifest, Does.Not.Contain("ZGS."));
             Assert.That(manifest, Does.Not.Contain("POB"));
         }
+
+        [Test]
+        public void DlcSteamAssembly_IsDesktopOnlyAndProjectAgnostic()
+        {
+            var steamDir = Path.Combine(PackageRoot, "Runtime", "DlcSteam");
+            Assert.That(Directory.Exists(steamDir), Is.True);
+
+            var asmdef = File.ReadAllText(Path.Combine(steamDir, "ZeroEngine.Dlc.Steam.asmdef"));
+            Assert.That(asmdef, Does.Contain("\"STEAMWORKS_NET\""));
+            Assert.That(asmdef, Does.Contain("\"!UNITY_IOS\""));
+            Assert.That(asmdef, Does.Contain("\"!UNITY_ANDROID\""));
+            Assert.That(asmdef, Does.Not.Contain("\"Android\""));
+            Assert.That(asmdef, Does.Not.Contain("\"iOS\""));
+
+            var source = string.Join("\n", Directory.GetFiles(steamDir, "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText));
+            Assert.That(source, Does.Not.Contain("2372330"));
+            Assert.That(source, Does.Not.Contain("POB"));
+            Assert.That(source, Does.Not.Contain("ZGS."));
+            Assert.That(source, Does.Not.Contain("RuntimeInitializeOnLoadMethod"));
+        }
     }
 }

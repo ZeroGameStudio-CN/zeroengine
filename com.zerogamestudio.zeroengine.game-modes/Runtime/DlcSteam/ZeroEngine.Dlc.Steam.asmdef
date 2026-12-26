@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Dlc.Steam",
+  "rootNamespace": "ZeroEngine.Dlc.Steam",
+  "references": [
+    "ZeroEngine.Dlc",
+    "com.rlabrecque.steamworks.net"
+  ],
+  "includePlatforms": [
+    "Editor",
+    "LinuxStandalone64",
+    "macOSStandalone",
+    "WindowsStandalone32",
+    "WindowsStandalone64"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "STEAMWORKS_NET",
+    "!UNITY_IOS",
+    "!UNITY_ANDROID"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.rlabrecque.steamworks.net",
+      "expression": "",
+      "define": "STEAMWORKS_NET"
+    }
+  ],
+  "noEngineReferences": false
+}

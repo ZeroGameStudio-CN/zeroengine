@@ -1,0 +1,32 @@
+{
+  "name": "ZeroEngine.Dlc.Steam.Tests.Editor",
+  "rootNamespace": "ZeroEngine.Tests.Dlc.Steam",
+  "references": [
+    "ZeroEngine.Dlc",
+    "ZeroEngine.Dlc.Steam"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "STEAMWORKS_NET",
+    "!UNITY_IOS",
+    "!UNITY_ANDROID"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.rlabrecque.steamworks.net",
+      "expression": "",
+      "define": "STEAMWORKS_NET"
+    }
+  ],
+  "noEngineReferences": false
+}

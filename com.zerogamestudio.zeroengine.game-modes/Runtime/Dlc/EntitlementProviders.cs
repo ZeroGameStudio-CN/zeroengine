@@ -5,10 +5,12 @@ using System.Collections.Generic;
 
 namespace ZeroEngine.Dlc
 {
-    public sealed class CompositeDlcEntitlementService : IDlcEntitlementService
+    public sealed class CompositeDlcEntitlementService : IReactiveDlcEntitlementService
     {
         private readonly List<IDlcEntitlementService> _providers = new();
         private readonly Func<long> _utcNowUnixSeconds;
+
+        public event Action? EntitlementsChanged;
 
         public CompositeDlcEntitlementService(
             IEnumerable<IDlcEntitlementService>? providers = null,
@@ -24,26 +26,72 @@ namespace ZeroEngine.Dlc
         public void AddProvider(IDlcEntitlementService? provider)
         {
             if (provider != null && !ReferenceEquals(provider, this) && !_providers.Contains(provider))
+            {
                 _providers.Add(provider);
+                if (provider is IReactiveDlcEntitlementService reactive)
+                    reactive.EntitlementsChanged += HandleChildChanged;
+            }
         }
 
-        public bool RemoveProvider(IDlcEntitlementService? provider) =>
-            provider != null && _providers.Remove(provider);
+        public bool RemoveProvider(IDlcEntitlementService? provider)
+        {
+            if (provider == null || !_providers.Remove(provider))
+                return false;
+            if (provider is IReactiveDlcEntitlementService reactive)
+                reactive.EntitlementsChanged -= HandleChildChanged;
+            return true;
+        }
+
+        public void Refresh()
+        {
+            for (var i = 0; i < _providers.Count; i++)
+            {
+                if (_providers[i] is IReactiveDlcEntitlementService reactive)
+                    reactive.Refresh();
+            }
+        }
 
         public DlcEntitlement GetEntitlement(string? dlcId)
         {
             if (string.IsNullOrWhiteSpace(dlcId)) return DlcEntitlement.Unavailable;
+            if (_providers.Count == 0) return DlcEntitlement.ProviderUnavailable();
+
             var now = _utcNowUnixSeconds();
-            var bestOwnedNotInstalled = DlcEntitlement.Unavailable;
+            DlcEntitlement? bestOwnedNotInstalled = null;
+            DlcEntitlement? bestProviderUnavailable = null;
+            DlcEntitlement? bestUnknown = null;
+            DlcEntitlement? bestExpired = null;
+
             for (var i = 0; i < _providers.Count; i++)
             {
                 var candidate = _providers[i].GetEntitlement(dlcId);
-                if (candidate.CanUseAt(now)) return candidate;
-                if (!bestOwnedNotInstalled.Owned && candidate.IsOwnedAt(now))
-                    bestOwnedNotInstalled = candidate;
+                switch (candidate.GetStatusAt(now))
+                {
+                    case DlcEntitlementStatus.Usable:
+                        return candidate;
+                    case DlcEntitlementStatus.OwnedNotInstalled:
+                        bestOwnedNotInstalled ??= candidate;
+                        break;
+                    case DlcEntitlementStatus.ProviderUnavailable:
+                        bestProviderUnavailable ??= candidate;
+                        break;
+                    case DlcEntitlementStatus.Unknown:
+                        bestUnknown ??= candidate;
+                        break;
+                    case DlcEntitlementStatus.Expired:
+                        bestExpired ??= candidate;
+                        break;
+                }
             }
-            return bestOwnedNotInstalled;
+
+            if (bestOwnedNotInstalled.HasValue) return bestOwnedNotInstalled.Value;
+            if (bestProviderUnavailable.HasValue) return bestProviderUnavailable.Value;
+            if (bestUnknown.HasValue) return bestUnknown.Value;
+            if (bestExpired.HasValue) return bestExpired.Value;
+            return DlcEntitlement.Unavailable;
         }
+
+        private void HandleChildChanged() => EntitlementsChanged?.Invoke();
     }
 
     public sealed class MappedDlcEntitlementService<TExternalId> : IDlcEntitlementService
@@ -76,12 +124,16 @@ namespace ZeroEngine.Dlc
             _isReady = isReady;
         }
 
-        public bool IsReady => _isReady == null || SafeCall(_isReady);
+        public bool IsReady => _isReady == null || TrySafeCall(_isReady, out var ready) && ready;
 
         public void BindDirectDlc(string entitlementId, TExternalId externalId, string source = "store.dlc", bool requireInstalled = true)
         {
-            if (!string.IsNullOrWhiteSpace(entitlementId))
-                _bindings[entitlementId.Trim()] = new Binding(externalId, source, requireInstalled);
+            if (string.IsNullOrWhiteSpace(entitlementId))
+                return;
+            if (requireInstalled && _isInstalled == null)
+                throw new InvalidOperationException(
+                    $"Direct DLC binding '{entitlementId}' requires an isInstalled delegate when requireInstalled is true.");
+            _bindings[entitlementId.Trim()] = new Binding(externalId, source, requireInstalled);
         }
 
         public void BindCrossApp(string entitlementId, TExternalId externalAppId, string source = "store.cross_app")
@@ -95,17 +147,41 @@ namespace ZeroEngine.Dlc
 
         public DlcEntitlement GetEntitlement(string? dlcId)
         {
-            if (string.IsNullOrWhiteSpace(dlcId) || !IsReady) return DlcEntitlement.Unavailable;
-            if (!_bindings.TryGetValue(dlcId.Trim(), out var b)) return DlcEntitlement.Unavailable;
-            if (!SafeCall(() => _isOwned(b.ExternalId))) return DlcEntitlement.Unavailable;
-            var installed = !b.RequireInstalled || _isInstalled == null || SafeCall(() => _isInstalled(b.ExternalId));
+            if (string.IsNullOrWhiteSpace(dlcId))
+                return DlcEntitlement.Unavailable;
+            if (!IsReady)
+                return DlcEntitlement.ProviderUnavailable("mapped.not_ready");
+            if (!_bindings.TryGetValue(dlcId.Trim(), out var b))
+                return DlcEntitlement.Unavailable;
+            if (!TrySafeCall(() => _isOwned(b.ExternalId), out var owned))
+                return DlcEntitlement.ProviderUnavailable(b.Source);
+            if (!owned)
+                return DlcEntitlement.Unavailable;
+
+            bool installed = true;
+            if (b.RequireInstalled)
+            {
+                if (_isInstalled == null)
+                    return DlcEntitlement.ProviderUnavailable(b.Source);
+                if (!TrySafeCall(() => _isInstalled(b.ExternalId), out installed))
+                    return DlcEntitlement.ProviderUnavailable(b.Source);
+            }
+
             return DlcEntitlement.Grant(b.Source, 0L, installed);
         }
 
-        private static bool SafeCall(Func<bool> fn)
+        private static bool TrySafeCall(Func<bool> fn, out bool result)
         {
-            try { return fn(); }
-            catch { return false; }
+            try
+            {
+                result = fn();
+                return true;
+            }
+            catch
+            {
+                result = false;
+                return false;
+            }
         }
     }
 }
