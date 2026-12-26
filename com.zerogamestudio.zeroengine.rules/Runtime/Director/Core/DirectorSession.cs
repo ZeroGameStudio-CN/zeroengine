@@ -51,16 +51,19 @@ namespace ZeroEngine.Director
                     DirectorDecisionKind.BlockedByConstraint, DirectorRejectionCode.MissingRequiredEvidence,
                     "Missing snapshot or opportunity.", Profile.Mode == DirectorExecutionMode.ShadowOnly);
 
+            // R3-M04: Expire unreceipted reservations from earlier rooms BEFORE quota/cooldown evaluation
+            // so a missing receipt in room N can never block a fresh opportunity in room N+1.
+            State.PruneBoundedHistory(Profile, snapshot.CurrentRoomEpoch, snapshot.CommittedCombatRooms);
+
             string opKey = opportunity.BuildStableKey();
             if (!State.OpportunitySequences.TryGetValue(opKey, out int seq))
             {
                 seq = State.NextLogicalSequence++;
-                State.OpportunitySequences[opKey] = seq;
+                State.RecordOpportunitySequence(opKey, seq);
             }
 
-            if (State.TryGetReservation(opKey, out var existingReservation) && existingReservation.IsActive)
-                return existingReservation.Plan;
-
+            // Always run Decide so current hard constraints (restricted runs, mode, frozen, conflicts,
+            // reroll, guaranteed support, and reservation context match) are strictly enforced.
             DirectorDecisionPlan plan = Decide(snapshot, opportunity, State, Profile, _proposers, seq);
             AppendTrace(new DirectorTraceRecord(
                 seq,
@@ -98,6 +101,18 @@ namespace ZeroEngine.Director
                 rejectionCode = plan.ReasonCode;
                 return false;
             }
+            string currentRuleDigest = Profile.ComputeRuleDigest();
+            if (!string.IsNullOrEmpty(plan.RuleDigest)
+                && !string.Equals(plan.RuleDigest, currentRuleDigest, StringComparison.Ordinal))
+            {
+                rejectionCode = DirectorRejectionCode.StateRevisionMismatch;
+                return false;
+            }
+            if (State.IsChannelConflicted(plan.ApprovedProposal.Channel))
+            {
+                rejectionCode = DirectorRejectionCode.UnresolvedPendingOrConflict;
+                return false;
+            }
             if (State.StateRevision != expectedStateRevision)
             {
                 rejectionCode = DirectorRejectionCode.StateRevisionMismatch;
@@ -105,15 +120,32 @@ namespace ZeroEngine.Director
             }
 
             string opKey = plan.OpportunityKey;
+            long expiresEpoch = plan.ApprovedProposal.ExpiresAtRoomEpoch;
+            State.PruneBoundedHistory(Profile, expiresEpoch);
             if (State.TryGetReservation(opKey, out var existing))
             {
-                if (existing.IsActive)
+                if (existing.IsActive && !existing.IsConsumed)
                 {
-                    reservation = existing;
-                    return true;
+                    if (IsReservationContextCompatible(existing, State.RunId, Profile.Mode, currentRuleDigest,
+                        expectedOfferRevision, committedCombatRoom, expiresEpoch, plan.InputDigest))
+                    {
+                        reservation = existing;
+                        return true;
+                    }
+                    rejectionCode = DirectorRejectionCode.UnresolvedPendingOrConflict;
+                    return false;
                 }
-                rejectionCode = DirectorRejectionCode.UnresolvedPendingOrConflict;
-                return false;
+                if (existing.IsConsumed)
+                {
+                    rejectionCode = DirectorRejectionCode.UnresolvedPendingOrConflict;
+                    return false;
+                }
+                // Safe no-side-effect cancellation allows retry on a strictly newer offer revision.
+                if (!existing.WasCancelledNoSideEffect || expectedOfferRevision <= existing.ExpectedOfferRevision)
+                {
+                    rejectionCode = DirectorRejectionCode.UnresolvedPendingOrConflict;
+                    return false;
+                }
             }
 
             if (!DirectorQuotaWindow.CanSpend(State, Profile, plan.ApprovedProposal.Channel, committedCombatRoom, out rejectionCode))
@@ -129,8 +161,14 @@ namespace ZeroEngine.Director
                 committedCombatRoom,
                 State.StateRevision,
                 expectedOfferRevision,
-                plan);
+                plan,
+                runId: State.RunId,
+                mode: Profile.Mode,
+                ruleDigest: currentRuleDigest,
+                inputDigest: plan.InputDigest,
+                expiresAtRoomEpoch: expiresEpoch);
             State.ReservationsByOpportunity[opKey] = reservation;
+            State.PruneBoundedHistory(Profile, expiresEpoch);
 
             if (_traceByOpportunity.TryGetValue(opKey, out var traceRecord))
                 traceRecord.ReservationId = resId;
@@ -165,8 +203,7 @@ namespace ZeroEngine.Director
             string opKey = opportunity != null ? opportunity.BuildStableKey() : string.Empty;
             string inputDigest = DirectorDigest.ComputeHex(
                 snapshot != null ? snapshot.ComputeDigest() : string.Empty,
-                opportunity != null ? opportunity.ComputeDigest() : string.Empty,
-                state != null ? state.StateRevision.ToString() : "0");
+                opportunity != null ? opportunity.ComputeDigest() : string.Empty);
 
             if (profile == null || profile.Mode == DirectorExecutionMode.Disabled)
             {
@@ -199,12 +236,7 @@ namespace ZeroEngine.Director
                     $"Channel '{channel}' is frozen due to an unresolved receipt conflict.", isShadow);
             }
 
-            if (state.TryGetReservation(opKey, out var existingRes) && existingRes.IsActive && !existingRes.IsConsumed)
-            {
-                return existingRes.Plan;
-            }
-
-            // Hard mode & run context boundaries.
+            // Hard mode & run context boundaries ALWAYS run before reusing any cached reservation.
             bool restrictedRun = snapshot.IsLeaderboardEligible || snapshot.IsMultiplayer || snapshot.IsLoadedLegacySave;
             if (!isShadow)
             {
@@ -243,6 +275,30 @@ namespace ZeroEngine.Director
                 return CreateUnchangedPlan(opKey, logicalSequence, inputDigest, ruleDigest,
                     DirectorDecisionKind.Unchanged, DirectorRejectionCode.AlreadySupported,
                     "Strong guaranteed support was already presented in this room; optional support yields.", isShadow);
+            }
+
+            // Context fingerprint independent of state.StateRevision so valid active reservations
+            // can only be reused when snapshot + opportunity (including AllowedActions & candidates) are identical (F05).
+            string contextFingerprint = DirectorDigest.ComputeHex(
+                snapshot.ComputeDigest(),
+                opportunity.ComputeDigest());
+
+            // Reuse active reservation ONLY if every context/revision/mode/rule/epoch/action/candidate binding still matches.
+            if (state.TryGetReservation(opKey, out var existingRes)
+                && existingRes.IsActive
+                && !existingRes.IsConsumed
+                && IsReservationContextCompatible(
+                    existingRes,
+                    snapshot.RunId,
+                    profile.Mode,
+                    ruleDigest,
+                    opportunity.ExpectedOfferRevision,
+                    snapshot.CommittedCombatRooms,
+                    snapshot.CurrentRoomEpoch,
+                    inputDigest: contextFingerprint,
+                    opportunity: opportunity))
+            {
+                return existingRes.Plan;
             }
 
             if (!DirectorQuotaWindow.CanSpend(state, profile, channel, snapshot.CommittedCombatRooms, out string quotaRejection))
@@ -404,34 +460,35 @@ namespace ZeroEngine.Director
             if (state == null || profile == null || receipt == null)
                 return false;
 
-            string txId = receipt.TransactionId ?? string.Empty;
-            string digest = receipt.ComputePayloadDigest();
-            if (!string.IsNullOrEmpty(txId))
+            if (!string.IsNullOrWhiteSpace(receipt.RunId)
+                && !string.IsNullOrWhiteSpace(state.RunId)
+                && !string.Equals(receipt.RunId, state.RunId, StringComparison.Ordinal))
             {
-                if (state.ProcessedReceiptDigests.TryGetValue(txId, out string existingDigest))
-                {
-                    if (string.Equals(existingDigest, digest, StringComparison.Ordinal))
-                        return true; // Idempotent replay of identical receipt.
-
-                    if (!string.IsNullOrWhiteSpace(receipt.Channel))
-                        state.ConflictedChannels.Add(receipt.Channel);
-                    state.StateRevision++;
-                    return false;
-                }
-                state.ProcessedReceiptDigests[txId] = digest;
+                return false;
             }
 
-            if (receipt.CommittedCombatRoomIndex > state.LastCommittedCombatRoom)
-                state.LastCommittedCombatRoom = receipt.CommittedCombatRoomIndex;
-
-            if (receipt.GuaranteedSupportShown && receipt.RoomEpoch != 0)
-                state.GuaranteedSupportRoomEpochs.Add(receipt.RoomEpoch);
-
-            if (receipt.Stage == DirectorReceiptStage.Conflict)
+            string txId = receipt.TransactionId ?? string.Empty;
+            string digest = receipt.ComputePayloadDigest();
+            if (!string.IsNullOrEmpty(txId)
+                && state.ProcessedReceiptDigests.TryGetValue(txId, out string existingDigest))
             {
+                if (string.Equals(existingDigest, digest, StringComparison.Ordinal))
+                    return true; // Idempotent replay of identical receipt.
+
                 if (!string.IsNullOrWhiteSpace(receipt.Channel))
                     state.ConflictedChannels.Add(receipt.Channel);
                 state.StateRevision++;
+                return false;
+            }
+
+            if (receipt.Stage == DirectorReceiptStage.Conflict)
+            {
+                if (!string.IsNullOrEmpty(txId))
+                    state.RecordProcessedReceipt(txId, digest);
+                if (!string.IsNullOrWhiteSpace(receipt.Channel))
+                    state.ConflictedChannels.Add(receipt.Channel);
+                state.StateRevision++;
+                state.PruneBoundedHistory(profile, receipt.RoomEpoch);
                 return true;
             }
 
@@ -439,27 +496,95 @@ namespace ZeroEngine.Director
             if (!string.IsNullOrWhiteSpace(receipt.OpportunityKey))
                 state.ReservationsByOpportunity.TryGetValue(receipt.OpportunityKey, out reservation);
 
+            bool declaresReservation = !string.IsNullOrWhiteSpace(receipt.ReservationId);
+            bool reservationMatches = reservation != null;
+            if (reservationMatches && declaresReservation
+                && !string.Equals(reservation.ReservationId, receipt.ReservationId, StringComparison.Ordinal))
+            {
+                reservationMatches = false;
+            }
+            if (reservationMatches && receipt.DomainVersion > 0 && reservation.ExpectedOfferRevision > 0
+                && receipt.DomainVersion != reservation.ExpectedOfferRevision)
+            {
+                reservationMatches = false;
+            }
+
+            // F07: A receipt claiming a specific ReservationId MUST match an existing reservation before
+            // being accepted into idempotency history or mutating miss counters / room state.
+            if (declaresReservation && !reservationMatches)
+                return false;
+
+            bool isLateExpired = reservationMatches
+                && ((reservation.ExpiresAtRoomEpoch > 0 && receipt.RoomEpoch > 0 && receipt.RoomEpoch != reservation.ExpiresAtRoomEpoch)
+                    || receipt.CommittedCombatRoomIndex > reservation.CommittedCombatRoomIndex);
+
+            // R3-I04: Cancelled or expired terminal reservations (!IsActive && !IsConsumed) MUST NOT
+            // accept late Displayed/Committed receipts even when carrying the original RoomEpoch;
+            // already-consumed reservations still allow Committed (pick) receipts, but reject distinct-tx Displayed.
+            bool isTerminalInactive = reservationMatches && !reservation.IsActive && !reservation.IsConsumed;
+            bool isDuplicateConsumeDisplay = reservationMatches && reservation.IsConsumed && receipt.Stage == DirectorReceiptStage.Displayed;
+
+            // Reject late/expired/terminal receipts carrying a declared reservation on Displayed/Committed
+            // without polluting idempotency history or mutating current-room miss counters (F07 + R3-I04).
+            if (declaresReservation
+                && (isLateExpired || isTerminalInactive || isDuplicateConsumeDisplay)
+                && (receipt.Stage == DirectorReceiptStage.Displayed || receipt.Stage == DirectorReceiptStage.Committed))
+            {
+                if (reservation.IsActive && !reservation.IsConsumed)
+                    reservation.IsActive = false;
+                state.StateRevision++;
+                state.PruneBoundedHistory(profile, receipt.RoomEpoch, receipt.CommittedCombatRoomIndex);
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(txId))
+                state.RecordProcessedReceipt(txId, digest);
+
+            if (receipt.CommittedCombatRoomIndex > state.LastCommittedCombatRoom)
+                state.LastCommittedCombatRoom = receipt.CommittedCombatRoomIndex;
+
+            if (receipt.GuaranteedSupportShown && receipt.RoomEpoch != 0)
+                state.RecordGuaranteedSupportEpoch(receipt.RoomEpoch);
+
             switch (receipt.Stage)
             {
                 case DirectorReceiptStage.CancelledNoSideEffect:
+                    if (reservationMatches && reservation.IsActive && !reservation.IsConsumed)
+                    {
+                        reservation.IsActive = false;
+                        reservation.WasCancelledNoSideEffect = true;
+                    }
+                    break;
+
                 case DirectorReceiptStage.Expired:
-                    if (reservation != null && reservation.IsActive && !reservation.IsConsumed)
+                    if (reservationMatches && reservation.IsActive && !reservation.IsConsumed)
                         reservation.IsActive = false;
                     break;
 
                 case DirectorReceiptStage.Displayed:
-                    if (reservation != null && reservation.IsActive && !reservation.IsConsumed && profile.SpendOnFirstVisibleOffer)
-                        ConsumeReservation(state, reservation, receipt.CommittedCombatRoomIndex);
+                    if (reservationMatches && reservation.IsActive && !reservation.IsConsumed && profile.SpendOnFirstVisibleOffer)
+                    {
+                        if (isLateExpired)
+                            reservation.IsActive = false;
+                        else
+                            ConsumeReservation(state, reservation);
+                    }
                     UpdateMissCounterOnDisplayed(state, receipt);
                     break;
 
                 case DirectorReceiptStage.Committed:
-                    if (reservation != null && reservation.IsActive && !reservation.IsConsumed)
-                        ConsumeReservation(state, reservation, receipt.CommittedCombatRoomIndex);
+                    if (reservationMatches && reservation.IsActive && !reservation.IsConsumed)
+                    {
+                        if (isLateExpired)
+                            reservation.IsActive = false;
+                        else
+                            ConsumeReservation(state, reservation);
+                    }
                     break;
             }
 
             state.StateRevision++;
+            state.PruneBoundedHistory(profile, receipt.RoomEpoch);
             return true;
         }
 
@@ -471,7 +596,19 @@ namespace ZeroEngine.Director
             IReadOnlyList<IDirectorProposer> proposers)
         {
             var effectiveProfile = (profile ?? DirectorProfile.CreateDefaultDisabled()).Clone();
-            var session = new DirectorSession(effectiveProfile, baselineState);
+            string inferredRunId = baselineState?.RunId;
+            if (string.IsNullOrWhiteSpace(inferredRunId) && steps != null)
+            {
+                for (int i = 0; i < steps.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(steps[i]?.Snapshot?.RunId))
+                    {
+                        inferredRunId = steps[i].Snapshot.RunId;
+                        break;
+                    }
+                }
+            }
+            var session = new DirectorSession(effectiveProfile, baselineState, inferredRunId);
             if (proposers != null)
             {
                 for (int i = 0; i < proposers.Count; i++)
@@ -479,6 +616,12 @@ namespace ZeroEngine.Director
             }
 
             var plans = new List<DirectorDecisionPlan>(steps?.Count ?? 0);
+            var outcomes = new List<DirectorReplayStepOutcome>(steps?.Count ?? 0);
+            // R3-I05: Persistent mapping from recorded (OpportunityKey, DomainVersion, OriginalReservationId)
+            // to replayed ReservationId so duplicate displays AND post-consumption Committed receipts
+            // remap consistently throughout the replay without digest drift!
+            var originalToReplayedResId = new Dictionary<(string OpKey, int DomainVersion, string OrigResId), string>();
+            var boundReplayedToOriginalResId = new Dictionary<string, string>(StringComparer.Ordinal);
             if (steps != null)
             {
                 for (int i = 0; i < steps.Count; i++)
@@ -486,66 +629,292 @@ namespace ZeroEngine.Director
                     var step = steps[i];
                     if (step == null) continue;
                     DirectorDecisionPlan plan = null;
+                    int stepPlanIndex = -1;
+                    bool reserveAttempted = false;
+                    bool reserveOk = false;
+                    string reserveReason = string.Empty;
+                    string opKey = string.Empty;
+                    DirectorReservation stepReservation = null;
+
                     if (step.Snapshot != null && step.Opportunity != null)
                     {
                         plan = session.EvaluateOpportunity(step.Snapshot, step.Opportunity);
+                        opKey = plan.OpportunityKey;
+                        stepPlanIndex = plans.Count;
                         plans.Add(plan);
                         if (plan.ShouldModifyDomain)
                         {
-                            session.TryReserve(
+                            reserveAttempted = true;
+                            reserveOk = session.TryReserve(
                                 plan,
                                 session.State.StateRevision,
                                 step.Opportunity.ExpectedOfferRevision,
                                 step.Snapshot.CommittedCombatRooms,
-                                out _,
-                                out _);
+                                out stepReservation,
+                                out reserveReason);
                         }
                     }
 
+                    int applied = 0;
+                    int failed = 0;
                     if (step.Receipts != null)
                     {
                         for (int r = 0; r < step.Receipts.Count; r++)
-                            session.ApplyReceipt(step.Receipts[r]);
+                        {
+                            var orig = step.Receipts[r];
+                            if (orig == null) continue;
+                            var toApply = orig;
+                            if (!string.IsNullOrWhiteSpace(orig.ReservationId)
+                                && !string.IsNullOrWhiteSpace(orig.OpportunityKey))
+                            {
+                                var mapKey = (orig.OpportunityKey, orig.DomainVersion, orig.ReservationId);
+                                if (originalToReplayedResId.TryGetValue(mapKey, out string mappedResId))
+                                {
+                                    toApply = CloneReceiptWithReservation(orig, mappedResId);
+                                }
+                                else if (session.State.TryGetReservation(orig.OpportunityKey, out var activeRes)
+                                    && activeRes != null && activeRes.IsActive && !activeRes.IsConsumed
+                                    && (orig.DomainVersion <= 0 || activeRes.ExpectedOfferRevision <= 0 || orig.DomainVersion == activeRes.ExpectedOfferRevision)
+                                    && (!boundReplayedToOriginalResId.TryGetValue(activeRes.ReservationId, out string alreadyBoundOrig)
+                                        || string.Equals(alreadyBoundOrig, orig.ReservationId, StringComparison.Ordinal)))
+                                {
+                                    originalToReplayedResId[mapKey] = activeRes.ReservationId;
+                                    boundReplayedToOriginalResId[activeRes.ReservationId] = orig.ReservationId;
+                                    toApply = CloneReceiptWithReservation(orig, activeRes.ReservationId);
+                                }
+                            }
+
+                            if (session.ApplyReceipt(toApply)) applied++;
+                            else failed++;
+                        }
                     }
+
+                    // Always record an outcome even for receipt-only steps so failures are never hidden (F09 + R3-I06).
+                    string outcomeOpKey = !string.IsNullOrEmpty(opKey)
+                        ? opKey
+                        : (step.Receipts != null && step.Receipts.Count > 0 ? step.Receipts[0]?.OpportunityKey ?? string.Empty : string.Empty);
+                    var outcome = new DirectorReplayStepOutcome(
+                        outcomes.Count, outcomeOpKey, reserveAttempted, reserveOk, reserveReason, applied, failed)
+                    {
+                        PlanIndex = stepPlanIndex
+                    };
+                    outcomes.Add(outcome);
                 }
             }
 
-            return new DirectorReplayReport(effectiveProfile.ProfileId, effectiveProfile.ComputeRuleDigest(), plans, session.State.Clone());
+            return new DirectorReplayReport(effectiveProfile.ProfileId, effectiveProfile.ComputeRuleDigest(), plans, session.State.Clone(), outcomes);
         }
+
+        private static DirectorReceipt CloneReceiptWithReservation(DirectorReceipt src, string reservationId) => new()
+        {
+            TransactionId = src.TransactionId,
+            RunId = src.RunId ?? string.Empty,
+            OpportunityKey = src.OpportunityKey,
+            ReservationId = reservationId,
+            Domain = src.Domain,
+            Channel = src.Channel,
+            ReasonGroup = src.ReasonGroup,
+            TargetKey = src.TargetKey,
+            Stage = src.Stage,
+            DomainVersion = src.DomainVersion,
+            OccurredOrder = src.OccurredOrder,
+            ParentTransactionId = src.ParentTransactionId,
+            CommittedCombatRoomIndex = src.CommittedCombatRoomIndex,
+            RoomEpoch = src.RoomEpoch,
+            WasEligibleInitialFreeOffer = src.WasEligibleInitialFreeOffer,
+            HadReachableTargetCandidate = src.HadReachableTargetCandidate,
+            TargetWasShown = src.TargetWasShown,
+            TargetWasPicked = src.TargetWasPicked,
+            GuaranteedSupportShown = src.GuaranteedSupportShown,
+            Summary = src.Summary
+        };
 
         public static DirectorReplayComparison CompareReplays(
             DirectorReplayReport baseline,
             DirectorReplayReport candidate)
         {
-            int count = Math.Max(baseline?.Plans?.Count ?? 0, candidate?.Plans?.Count ?? 0);
+            // R3-I06: Only downgrade to plan-only comparison when an entire legacy report has zero StepOutcomes.
+            // Modern reports strictly compare every step outcome (including missing steps & receipt-only steps)
+            // and align each step's Plan via PlanIndex rather than mis-indexing Plans against StepOutcomes!
+            bool baseLegacyNoOutcomes = baseline != null && baseline.StepOutcomes.Count == 0 && baseline.Plans.Count > 0;
+            bool candLegacyNoOutcomes = candidate != null && candidate.StepOutcomes.Count == 0 && candidate.Plans.Count > 0;
+            bool useOutcomeAxis = !baseLegacyNoOutcomes && !candLegacyNoOutcomes
+                && ((baseline?.StepOutcomes?.Count ?? 0) > 0 || (candidate?.StepOutcomes?.Count ?? 0) > 0);
+
+            int count = useOutcomeAxis
+                ? Math.Max(baseline?.StepOutcomes?.Count ?? 0, candidate?.StepOutcomes?.Count ?? 0)
+                : Math.Max(baseline?.Plans?.Count ?? 0, candidate?.Plans?.Count ?? 0);
             var diffs = new List<DirectorReplayDifference>();
 
             for (int i = 0; i < count; i++)
             {
-                var bp = baseline != null && i < baseline.Plans.Count ? baseline.Plans[i] : null;
-                var cp = candidate != null && i < candidate.Plans.Count ? candidate.Plans[i] : null;
-                if (PlansEquivalent(bp, cp)) continue;
+                DirectorDecisionPlan bp;
+                DirectorDecisionPlan cp;
+                DirectorReplayStepOutcome bo = null;
+                DirectorReplayStepOutcome co = null;
+                bool outcomesMatch = true;
 
-                string opKey = bp?.OpportunityKey ?? cp?.OpportunityKey ?? string.Empty;
+                if (useOutcomeAxis)
+                {
+                    bo = baseline != null && i < baseline.StepOutcomes.Count ? baseline.StepOutcomes[i] : null;
+                    co = candidate != null && i < candidate.StepOutcomes.Count ? candidate.StepOutcomes[i] : null;
+                    bp = ResolvePlanForOutcome(baseline, bo, i);
+                    cp = ResolvePlanForOutcome(candidate, co, i);
+                    outcomesMatch = OutcomesEquivalentStrict(bo, co);
+                }
+                else
+                {
+                    bp = baseline != null && i < baseline.Plans.Count ? baseline.Plans[i] : null;
+                    cp = candidate != null && i < candidate.Plans.Count ? candidate.Plans[i] : null;
+                }
+
+                if (PlansEquivalent(bp, cp) && outcomesMatch) continue;
+
+                string opKey = bp?.OpportunityKey ?? cp?.OpportunityKey ?? bo?.OpportunityKey ?? co?.OpportunityKey ?? string.Empty;
                 int seq = bp?.LogicalSequence ?? cp?.LogicalSequence ?? (i + 1);
+                string outcomeSuffix = outcomesMatch
+                    ? string.Empty
+                    : $" [outcome: {FormatOutcomeBrief(bo)} vs {FormatOutcomeBrief(co)}]";
                 string summary =
                     $"Step #{i + 1} (seq {seq}, {opKey}): " +
-                    $"{FormatPlanBrief(bp)} vs {FormatPlanBrief(cp)}";
+                    $"{FormatPlanBrief(bp)} vs {FormatPlanBrief(cp)}{outcomeSuffix}";
                 diffs.Add(new DirectorReplayDifference(i, seq, opKey, bp, cp, summary));
             }
 
+            // Surface final spend / active-reservation divergence even if step summaries matched (F09).
+            int baseSpends = baseline?.FinalState?.TotalGlobalSpends ?? 0;
+            int candSpends = candidate?.FinalState?.TotalGlobalSpends ?? 0;
+            int baseActive = baseline?.FinalState?.ActiveReservationCount ?? 0;
+            int candActive = candidate?.FinalState?.ActiveReservationCount ?? 0;
+            if (diffs.Count == 0 && (baseSpends != candSpends || baseActive != candActive))
+            {
+                diffs.Add(new DirectorReplayDifference(
+                    count,
+                    count + 1,
+                    "final_state",
+                    null,
+                    null,
+                    $"FinalState divergence: spends {baseSpends} vs {candSpends}, activeReservations {baseActive} vs {candActive}"));
+            }
+
             return new DirectorReplayComparison(count, diffs);
+        }
+
+        private static DirectorDecisionPlan ResolvePlanForOutcome(
+            DirectorReplayReport report,
+            DirectorReplayStepOutcome outcome,
+            int stepIndex)
+        {
+            if (report == null || outcome == null || report.Plans == null || report.Plans.Count == 0)
+                return null;
+            if (outcome.PlanIndex >= 0 && outcome.PlanIndex < report.Plans.Count)
+                return report.Plans[outcome.PlanIndex];
+            // Fallback for externally constructed StepOutcomes where internal PlanIndex was not set.
+            if (report.Plans.Count == report.StepOutcomes.Count && stepIndex < report.Plans.Count
+                && string.Equals(report.Plans[stepIndex]?.OpportunityKey, outcome.OpportunityKey, StringComparison.Ordinal))
+            {
+                return report.Plans[stepIndex];
+            }
+            return null;
+        }
+
+        private static string FormatOutcomeBrief(DirectorReplayStepOutcome outcome)
+        {
+            if (outcome == null) return "<missing>";
+            return $"op={outcome.OpportunityKey},res={outcome.ReserveSucceeded},ok={outcome.ReceiptsAppliedCount},fail={outcome.ReceiptsFailedCount}";
         }
 
         private static bool PlansEquivalent(DirectorDecisionPlan a, DirectorDecisionPlan b)
         {
             if (ReferenceEquals(a, b)) return true;
             if (a == null || b == null) return false;
-            return a.DecisionKind == b.DecisionKind
-                && a.IsShadowOnly == b.IsShadowOnly
-                && string.Equals(a.ReasonCode, b.ReasonCode, StringComparison.Ordinal)
-                && a.EffectiveWeightBasisPoints == b.EffectiveWeightBasisPoints
-                && string.Equals(a.ApprovedProposal?.ProposalId, b.ApprovedProposal?.ProposalId, StringComparison.Ordinal);
+            if (!string.Equals(a.OpportunityKey, b.OpportunityKey, StringComparison.Ordinal)
+                || a.DecisionKind != b.DecisionKind
+                || a.IsShadowOnly != b.IsShadowOnly
+                || !string.Equals(a.ReasonCode, b.ReasonCode, StringComparison.Ordinal)
+                || a.EffectiveWeightBasisPoints != b.EffectiveWeightBasisPoints)
+            {
+                return false;
+            }
+
+            var pa = a.ApprovedProposal;
+            var pb = b.ApprovedProposal;
+            if (ReferenceEquals(pa, pb)) return true;
+            if (pa == null || pb == null) return false;
+            if (!string.Equals(pa.ProposalId, pb.ProposalId, StringComparison.Ordinal)
+                || pa.ActionKind != pb.ActionKind
+                || !string.Equals(pa.Channel, pb.Channel, StringComparison.Ordinal)
+                || !string.Equals(pa.TargetKey, pb.TargetKey, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return CandidateSetsEqual(pa.TargetCandidateIds, pb.TargetCandidateIds);
+        }
+
+        private static bool OutcomesEquivalentStrict(DirectorReplayStepOutcome a, DirectorReplayStepOutcome b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            return string.Equals(a.OpportunityKey, b.OpportunityKey, StringComparison.Ordinal)
+                && a.ReserveAttempted == b.ReserveAttempted
+                && a.ReserveSucceeded == b.ReserveSucceeded
+                && string.Equals(a.ReserveRejectionCode, b.ReserveRejectionCode, StringComparison.Ordinal)
+                && a.ReceiptsAppliedCount == b.ReceiptsAppliedCount
+                && a.ReceiptsFailedCount == b.ReceiptsFailedCount;
+        }
+
+        private static bool CandidateSetsEqual(IReadOnlyList<string> left, IReadOnlyList<string> right)
+        {
+            var setA = new HashSet<string>(StringComparer.Ordinal);
+            if (left != null)
+            {
+                for (int i = 0; i < left.Count; i++)
+                    if (!string.IsNullOrWhiteSpace(left[i])) setA.Add(left[i]);
+            }
+            var setB = new HashSet<string>(StringComparer.Ordinal);
+            if (right != null)
+            {
+                for (int i = 0; i < right.Count; i++)
+                    if (!string.IsNullOrWhiteSpace(right[i])) setB.Add(right[i]);
+            }
+            return setA.SetEquals(setB);
+        }
+
+        private static bool IsReservationContextCompatible(
+            DirectorReservation res,
+            string runId,
+            DirectorExecutionMode mode,
+            string ruleDigest,
+            int expectedOfferRevision,
+            int committedCombatRoom,
+            long roomEpoch,
+            string inputDigest,
+            DirectorOpportunity opportunity = null)
+        {
+            if (res == null || !res.IsActive || res.IsConsumed) return false;
+            if (res.Mode != mode) return false;
+            if (!string.IsNullOrEmpty(res.RunId) && !string.IsNullOrEmpty(runId)
+                && !string.Equals(res.RunId, runId, StringComparison.Ordinal))
+                return false;
+            if (!string.IsNullOrEmpty(res.RuleDigest) && !string.IsNullOrEmpty(ruleDigest)
+                && !string.Equals(res.RuleDigest, ruleDigest, StringComparison.Ordinal))
+                return false;
+            if (res.ExpectedOfferRevision != expectedOfferRevision) return false;
+            if (res.CommittedCombatRoomIndex != committedCombatRoom) return false;
+            if (res.ExpiresAtRoomEpoch > 0 && roomEpoch > 0 && res.ExpiresAtRoomEpoch != roomEpoch)
+                return false;
+            if (!string.IsNullOrEmpty(inputDigest) && !string.IsNullOrEmpty(res.InputDigest)
+                && !string.Equals(res.InputDigest, inputDigest, StringComparison.Ordinal))
+                return false;
+            if (opportunity != null && res.Plan?.ApprovedProposal != null)
+            {
+                if (!CandidateSetsEqual(res.Plan.ApprovedProposal.TargetCandidateIds, opportunity.TargetMatchingCandidateIds))
+                    return false;
+                if (opportunity.AllowedActions == null || !opportunity.AllowedActions.Contains(res.Plan.ApprovedProposal.ActionKind))
+                    return false;
+            }
+            return true;
         }
 
         private static string FormatPlanBrief(DirectorDecisionPlan plan)
@@ -557,16 +926,12 @@ namespace ZeroEngine.Director
             return $"{prefix}{plan.DecisionKind}({plan.ReasonCode})";
         }
 
-        private static void ConsumeReservation(DirectorState state, DirectorReservation reservation, int combatRoom)
+        private static void ConsumeReservation(DirectorState state, DirectorReservation reservation)
         {
             reservation.IsConsumed = true;
             reservation.IsActive = false;
-            int room = Math.Max(reservation.CommittedCombatRoomIndex, combatRoom);
-            state.GlobalSpendCombatRooms.Add(room);
-            string ch = reservation.Channel ?? string.Empty;
-            if (!state.ChannelSpendCombatRooms.TryGetValue(ch, out var list))
-                state.ChannelSpendCombatRooms[ch] = list = new List<int>();
-            list.Add(room);
+            // Always book spend at the reservation's own combat room (never promote a late receipt into a newer room).
+            state.RecordGlobalSpendRoom(reservation.CommittedCombatRoomIndex, reservation.Channel);
         }
 
         private static void UpdateMissCounterOnDisplayed(DirectorState state, DirectorReceipt receipt)

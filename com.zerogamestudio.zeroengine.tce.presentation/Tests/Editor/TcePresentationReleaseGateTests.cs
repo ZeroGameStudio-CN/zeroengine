@@ -81,14 +81,42 @@ namespace ZeroEngine.TCE.Presentation.Tests.Editor
             StringAssert.DoesNotContain("Weapon", document);
         }
 
+        [System.Serializable]
+        private sealed class AsmdefVersionDefineDto
+        {
+            public string name;
+            public string expression;
+            public string define;
+        }
+
+        [System.Serializable]
+        private sealed class AsmdefManifestDto
+        {
+            public string name;
+            public string[] defineConstraints;
+            public AsmdefVersionDefineDto[] versionDefines;
+        }
+
         [Test]
         public void CinemachineAssembly_RequiresCinemachine3VersionDefine()
         {
-            string runtimeAsmdef = File.ReadAllText($"{PackagePath}/Runtime/Cinematic/Cinemachine/ZeroEngine.Cinematic.Cinemachine.asmdef");
-            string testsAsmdef = File.ReadAllText($"{PackagePath}/Tests/Cinematic/Editor/Cinemachine/ZeroEngine.Cinematic.Cinemachine.Tests.Editor.asmdef");
+            AssertCinemachine3Guard($"{PackagePath}/Runtime/Cinematic/Cinemachine/ZeroEngine.Cinematic.Cinemachine.asmdef");
+            AssertCinemachine3Guard($"{PackagePath}/Tests/Cinematic/Editor/Cinemachine/ZeroEngine.Cinematic.Cinemachine.Tests.Editor.asmdef");
+        }
 
-            StringAssert.Contains("\"expression\": \"3.0.0\"", runtimeAsmdef);
-            StringAssert.Contains("\"expression\": \"3.0.0\"", testsAsmdef);
+        private static void AssertCinemachine3Guard(string asmdefPath)
+        {
+            var manifest = UnityEngine.JsonUtility.FromJson<AsmdefManifestDto>(File.ReadAllText(asmdefPath));
+            Assert.IsNotNull(manifest, $"Failed to deserialize {asmdefPath}");
+            Assert.IsNotNull(manifest.defineConstraints, $"Missing defineConstraints in {asmdefPath}");
+            Assert.That(manifest.defineConstraints, Does.Contain("ZEROENGINE_CINEMACHINE"),
+                $"defineConstraints must require ZEROENGINE_CINEMACHINE in {asmdefPath}");
+            Assert.IsNotNull(manifest.versionDefines, $"Missing versionDefines in {asmdefPath}");
+            Assert.That(
+                System.Linq.Enumerable.Any(manifest.versionDefines,
+                    d => d != null && d.name == "com.unity.cinemachine" && d.expression == "3.0.0" && d.define == "ZEROENGINE_CINEMACHINE"),
+                Is.True,
+                $"versionDefines must bind com.unity.cinemachine >= 3.0.0 to ZEROENGINE_CINEMACHINE in {asmdefPath}");
         }
     }
 }

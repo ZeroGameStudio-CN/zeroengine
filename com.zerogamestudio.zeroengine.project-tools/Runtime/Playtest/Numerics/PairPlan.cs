@@ -189,7 +189,13 @@ namespace ZeroEngine.Playtest.Numerics
         {
             int c = string.CompareOrdinal(ExperimentId, other.ExperimentId);
             if (c != 0) return c;
+            c = string.CompareOrdinal(ExperimentVersion, other.ExperimentVersion);
+            if (c != 0) return c;
             c = string.CompareOrdinal(ScenarioId, other.ScenarioId);
+            if (c != 0) return c;
+            c = string.CompareOrdinal(ScenarioVersion, other.ScenarioVersion);
+            if (c != 0) return c;
+            c = string.CompareOrdinal(BaselineDigest, other.BaselineDigest);
             if (c != 0) return c;
             c = string.CompareOrdinal(StrategyId, other.StrategyId);
             if (c != 0) return c;

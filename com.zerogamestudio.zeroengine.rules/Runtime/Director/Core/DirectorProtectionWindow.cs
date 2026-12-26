@@ -30,7 +30,8 @@ namespace ZeroEngine.Director
         EndedByStageEnd = 3,
         EndedByDeath = 4,
         EndedByAbortOrReload = 5,
-        SupersededByNewRun = 6
+        SupersededByNewRun = 6,
+        CompletedOneNormalRoom = 7
     }
 
     public enum ProtectionWindowDiagnosticAction
@@ -39,7 +40,8 @@ namespace ZeroEngine.Director
         KeepAsIs = 1,
         InspectOpportunityOrRoomOrder = 2,
         InspectTriggerOrInputHints = 3,
-        ImproveFeedbackOnly = 4
+        ImproveFeedbackOnly = 4,
+        InspectSurvivalOrDifficulty = 5
     }
 
     /// <summary>
@@ -51,6 +53,7 @@ namespace ZeroEngine.Director
         public string MilestoneId { get; set; } = string.Empty;
         public string RunId { get; set; } = string.Empty;
         public string RoomId { get; set; } = string.Empty;
+        public long RoomEpoch { get; set; }
         public int CommittedCombatRoomIndex { get; set; }
         public UpgradeMilestoneKind Kind { get; set; } = UpgradeMilestoneKind.Other;
         public string Label { get; set; } = string.Empty;
@@ -64,6 +67,9 @@ namespace ZeroEngine.Director
     /// <summary>Read-only combat/flow telemetry observed in a room following an upgrade milestone.</summary>
     public sealed class ProtectionRoomObservation
     {
+        public string RunId { get; set; } = string.Empty;
+        public long RoomEpoch { get; set; }
+        public string ObservationId { get; set; } = string.Empty;
         public string RoomId { get; set; } = string.Empty;
         public int CommittedCombatRoomIndex { get; set; }
         public ProtectionWindowRoomKind RoomKind { get; set; } = ProtectionWindowRoomKind.NormalBattle;
@@ -93,18 +99,32 @@ namespace ZeroEngine.Director
         public string RunId { get; set; } = string.Empty;
         public UpgradeMilestone PrimaryMilestone { get; set; }
         public List<string> CoalescedLabels { get; } = new();
+        public List<string> CoalescedMilestoneIds { get; } = new();
+        public List<string> CoalescedTags { get; } = new();
+        public List<UpgradeMilestoneKind> CoalescedKinds { get; } = new();
+        internal HashSet<string> ObservedRoomKeys { get; } = new(StringComparer.Ordinal);
         public ProtectionRoomObservation RemainderObservation { get; internal set; }
         public ProtectionRoomObservation Room1 { get; internal set; }
         public ProtectionRoomObservation Room2 { get; internal set; }
         public int NonBattleRoomsWaited { get; internal set; }
         public double NonBattleWaitSeconds { get; internal set; }
         public bool HitBossBeforeFirstNormalRoom { get; internal set; }
+        public bool HitBossDirectlyNextRoom { get; internal set; }
         public bool HasConfoundedUpgrades { get; internal set; }
         public ProtectionWindowEndReason EndReason { get; internal set; } = ProtectionWindowEndReason.Active;
 
         public bool IsActive => EndReason == ProtectionWindowEndReason.Active;
         public int NormalRoomsObserved => (Room1 != null ? 1 : 0) + (Room2 != null ? 1 : 0);
         public int CoalescedCount => CoalescedLabels.Count;
+
+        public bool MatchesTag(string tagFilter)
+        {
+            if (string.IsNullOrWhiteSpace(tagFilter)) return true;
+            if (string.Equals(PrimaryMilestone?.Tag, tagFilter, StringComparison.Ordinal)) return true;
+            for (int i = 0; i < CoalescedTags.Count; i++)
+                if (string.Equals(CoalescedTags[i], tagFilter, StringComparison.Ordinal)) return true;
+            return false;
+        }
 
         public bool HasRoom1Opportunity => Room1 != null && Room1.QualifiedAttempts > 0;
         public bool DidRoom1Trigger => Room1 != null && Room1.TriggerCount > 0;
@@ -118,11 +138,16 @@ namespace ZeroEngine.Director
     {
         public string TagFilter { get; set; } = string.Empty;
         public int TotalWindows { get; set; }
+        public int EvaluatedWindowCount { get; set; }
+        public int ActiveUnobservedCount { get; set; }
+        public int AbortedUnobservedCount { get; set; }
         public int Room1ObservedCount { get; set; }
         public int Room2ObservedCount { get; set; }
+        public int ValidClearTimeSampleCount { get; set; }
         public int ConfoundedCount { get; set; }
         public double OpportunityRate { get; set; }
         public double ImmediateBossRate { get; set; }
+        public double BossBeforeFirstNormalRoomRate { get; set; }
         public double AvgNonBattleRoomsWaited { get; set; }
         public double AvgTimeToFirstTargetSeconds { get; set; }
         public double TriggerRateGivenOpportunity { get; set; }
@@ -148,15 +173,33 @@ namespace ZeroEngine.Director
     {
         private readonly List<ProtectionWindowRecord> _active = new();
         private readonly List<ProtectionWindowRecord> _completed = new();
+        private readonly int _maxCompletedHistory;
         private int _nextSequence = 1;
 
         public int MaxNormalRoomsPerWindow { get; }
+        public int Revision { get; private set; }
         public IReadOnlyList<ProtectionWindowRecord> ActiveWindows => _active;
         public IReadOnlyList<ProtectionWindowRecord> CompletedWindows => _completed;
 
         public ProtectionWindowTracker(int maxNormalRoomsPerWindow = 2)
+            : this(maxNormalRoomsPerWindow, 512)
         {
-            MaxNormalRoomsPerWindow = Math.Max(1, maxNormalRoomsPerWindow);
+        }
+
+        public ProtectionWindowTracker(int maxNormalRoomsPerWindow, int maxCompletedHistory)
+        {
+            if (maxNormalRoomsPerWindow < 1 || maxNormalRoomsPerWindow > 2)
+                throw new ArgumentOutOfRangeException(nameof(maxNormalRoomsPerWindow), "Protection window supports 1 or 2 normal battle rooms.");
+            MaxNormalRoomsPerWindow = maxNormalRoomsPerWindow;
+            _maxCompletedHistory = Math.Max(16, maxCompletedHistory);
+        }
+
+        public void ClearAll()
+        {
+            _active.Clear();
+            _completed.Clear();
+            _nextSequence = 1;
+            Revision++;
         }
 
         public ProtectionWindowRecord RecordUpgradeMilestone(UpgradeMilestone milestone)
@@ -166,15 +209,19 @@ namespace ZeroEngine.Director
             if (!milestone.IsCommittedRuntimeTransaction || milestone.IsRestoreOrMirror)
                 return null;
 
-            // If an active window is already observing a room and a new upgrade happens mid-room,
-            // mark existing active windows as confounded (without discarding them).
-            if (milestone.WasInActiveCombat)
+            // Mark any existing active window in the same run that already left its own upgrade room
+            // (or is mid-combat) as confounded when a new upgrade lands inside its observation window.
+            for (int i = 0; i < _active.Count; i++)
             {
-                for (int i = 0; i < _active.Count; i++)
-                {
-                    if (_active[i].NormalRoomsObserved > 0 || _active[i].RemainderObservation != null)
-                        _active[i].HasConfoundedUpgrades = true;
-                }
+                var w = _active[i];
+                if (!string.IsNullOrEmpty(w.RunId) && !string.IsNullOrEmpty(milestone.RunId)
+                    && !string.Equals(w.RunId, milestone.RunId, StringComparison.Ordinal))
+                    continue;
+
+                bool sameUpgradeRoom = string.Equals(w.PrimaryMilestone?.RoomId, milestone.RoomId, StringComparison.Ordinal)
+                    && (w.PrimaryMilestone?.CommittedCombatRoomIndex ?? -1) == milestone.CommittedCombatRoomIndex;
+                if (milestone.WasInActiveCombat || !sameUpgradeRoom || w.NormalRoomsObserved > 0 || w.RemainderObservation != null)
+                    w.HasConfoundedUpgrades = true;
             }
 
             // Coalesce consecutive pre-combat upgrades in the same room/run before entering Room 1.
@@ -190,6 +237,12 @@ namespace ZeroEngine.Director
                         && existing.PrimaryMilestone.CommittedCombatRoomIndex == milestone.CommittedCombatRoomIndex)
                     {
                         existing.CoalescedLabels.Add(string.IsNullOrWhiteSpace(milestone.Label) ? milestone.MilestoneId : milestone.Label);
+                        if (!string.IsNullOrWhiteSpace(milestone.MilestoneId))
+                            existing.CoalescedMilestoneIds.Add(milestone.MilestoneId);
+                        if (!string.IsNullOrWhiteSpace(milestone.Tag) && !existing.CoalescedTags.Contains(milestone.Tag, StringComparer.Ordinal))
+                            existing.CoalescedTags.Add(milestone.Tag);
+                        existing.CoalescedKinds.Add(milestone.Kind);
+                        Revision++;
                         return existing;
                     }
                 }
@@ -204,7 +257,13 @@ namespace ZeroEngine.Director
                 PrimaryMilestone = milestone
             };
             rec.CoalescedLabels.Add(string.IsNullOrWhiteSpace(milestone.Label) ? rec.WindowId : milestone.Label);
+            if (!string.IsNullOrWhiteSpace(milestone.MilestoneId))
+                rec.CoalescedMilestoneIds.Add(milestone.MilestoneId);
+            if (!string.IsNullOrWhiteSpace(milestone.Tag))
+                rec.CoalescedTags.Add(milestone.Tag);
+            rec.CoalescedKinds.Add(milestone.Kind);
             _active.Add(rec);
+            Revision++;
             return rec;
         }
 
@@ -213,13 +272,35 @@ namespace ZeroEngine.Director
             if (observation == null || _active.Count == 0)
                 return;
 
+            bool changed = false;
             for (int i = _active.Count - 1; i >= 0; i--)
             {
                 var window = _active[i];
+                // Reject cross-run observations when both sides declare a RunId.
+                if (!string.IsNullOrEmpty(observation.RunId) && !string.IsNullOrEmpty(window.RunId)
+                    && !string.Equals(observation.RunId, window.RunId, StringComparison.Ordinal))
+                    continue;
+
+                // Evaluate remainder per-window: match RoomEpoch when both declare it (handles in-battle
+                // upgrades whose CommittedCombatRoomIndex increments on clear — F11), else match RoomId+index.
+                bool isSameUpgradeRoom = window.PrimaryMilestone != null
+                    && string.Equals(window.PrimaryMilestone.RoomId, observation.RoomId, StringComparison.Ordinal)
+                    && ((window.PrimaryMilestone.RoomEpoch > 0 && observation.RoomEpoch > 0)
+                        ? window.PrimaryMilestone.RoomEpoch == observation.RoomEpoch
+                        : window.PrimaryMilestone.CommittedCombatRoomIndex == observation.CommittedCombatRoomIndex);
+                bool treatAsRemainder = observation.IsRemainderOfUpgradeRoom && isSameUpgradeRoom;
+
+                string dedupeKey = !string.IsNullOrWhiteSpace(observation.ObservationId)
+                    ? $"id:{observation.ObservationId}"
+                    : $"ep:{observation.RoomEpoch}|idx:{observation.CommittedCombatRoomIndex}|kind:{(int)observation.RoomKind}|rm:{observation.RoomId}|rem:{(treatAsRemainder ? 1 : 0)}";
+                if (!window.ObservedRoomKeys.Add(dedupeKey))
+                    continue;
+
+                changed = true;
                 if (observation.HadMixedUpgradesInRoom)
                     window.HasConfoundedUpgrades = true;
 
-                if (observation.IsRemainderOfUpgradeRoom)
+                if (treatAsRemainder)
                 {
                     if (window.NormalRoomsObserved == 0 && window.RemainderObservation == null)
                         window.RemainderObservation = observation;
@@ -227,6 +308,10 @@ namespace ZeroEngine.Director
                         CloseAtIndex(i, ProtectionWindowEndReason.EndedByDeath);
                     continue;
                 }
+
+                // If another newer upgrade happened in this room while this older window was observing it, mark confounded.
+                if (observation.IsRemainderOfUpgradeRoom && !isSameUpgradeRoom)
+                    window.HasConfoundedUpgrades = true;
 
                 switch (observation.RoomKind)
                 {
@@ -242,7 +327,11 @@ namespace ZeroEngine.Director
 
                     case ProtectionWindowRoomKind.Boss:
                         if (window.Room1 == null)
+                        {
                             window.HitBossBeforeFirstNormalRoom = true;
+                            if (window.NonBattleRoomsWaited == 0)
+                                window.HitBossDirectlyNextRoom = true;
+                        }
                         CloseAtIndex(i, observation.PlayerDied
                             ? ProtectionWindowEndReason.EndedByDeath
                             : ProtectionWindowEndReason.EndedByBoss);
@@ -257,10 +346,14 @@ namespace ZeroEngine.Director
                         if (observation.PlayerDied)
                             CloseAtIndex(i, ProtectionWindowEndReason.EndedByDeath);
                         else if (window.NormalRoomsObserved >= MaxNormalRoomsPerWindow)
-                            CloseAtIndex(i, ProtectionWindowEndReason.CompletedTwoNormalRooms);
+                            CloseAtIndex(i, MaxNormalRoomsPerWindow == 1
+                                ? ProtectionWindowEndReason.CompletedOneNormalRoom
+                                : ProtectionWindowEndReason.CompletedTwoNormalRooms);
                         break;
                 }
             }
+
+            if (changed) Revision++;
         }
 
         public void CloseAllActive(ProtectionWindowEndReason reason)
@@ -268,8 +361,10 @@ namespace ZeroEngine.Director
             if (reason == ProtectionWindowEndReason.Active)
                 reason = ProtectionWindowEndReason.EndedByAbortOrReload;
 
+            if (_active.Count == 0) return;
             for (int i = _active.Count - 1; i >= 0; i--)
                 CloseAtIndex(i, reason);
+            Revision++;
         }
 
         public IReadOnlyList<ProtectionWindowRecord> GetAllRecords()
@@ -290,8 +385,7 @@ namespace ZeroEngine.Director
             for (int i = 0; i < all.Count; i++)
             {
                 var r = all[i];
-                if (!string.IsNullOrWhiteSpace(tagFilter)
-                    && !string.Equals(r.PrimaryMilestone?.Tag, tagFilter, StringComparison.Ordinal))
+                if (!r.MatchesTag(tagFilter))
                     continue;
                 filtered.Add(r);
             }
@@ -309,10 +403,14 @@ namespace ZeroEngine.Director
                 return summary;
             }
 
+            int evaluatedCount = 0;
+            int activeUnobserved = 0;
+            int abortedUnobserved = 0;
             int room1Count = 0;
             int room2Count = 0;
             int oppCount = 0;
             int immediateBossCount = 0;
+            int bossBeforeNormalCount = 0;
             int triggerGivenOpp = 0;
             int totalConditionMetOpportunities = 0;
             int totalConditionMetMisses = 0;
@@ -332,8 +430,28 @@ namespace ZeroEngine.Director
             for (int i = 0; i < filtered.Count; i++)
             {
                 var w = filtered[i];
+                bool hasObservedOutcome = w.Room1 != null || w.HitBossBeforeFirstNormalRoom;
+                if (!hasObservedOutcome)
+                {
+                    if (w.IsActive)
+                    {
+                        activeUnobserved++;
+                        continue;
+                    }
+                    // Windows aborted/reloaded/superseded before observing any opportunity room are censored,
+                    // not missed opportunities (F18).
+                    if (w.EndReason == ProtectionWindowEndReason.EndedByAbortOrReload
+                        || w.EndReason == ProtectionWindowEndReason.SupersededByNewRun)
+                    {
+                        abortedUnobserved++;
+                        continue;
+                    }
+                }
+
+                evaluatedCount++;
                 if (w.HasConfoundedUpgrades) confounded++;
-                if (w.HitBossBeforeFirstNormalRoom) immediateBossCount++;
+                if (w.HitBossBeforeFirstNormalRoom) bossBeforeNormalCount++;
+                if (w.HitBossDirectlyNextRoom) immediateBossCount++;
                 waitRoomsSum += w.NonBattleRoomsWaited;
                 if (w.PrimaryMilestone != null && w.PrimaryMilestone.IsDefensiveUpgrade) defensiveCount++;
 
@@ -355,14 +473,18 @@ namespace ZeroEngine.Director
                     totalConditionMetOpportunities += condTotal;
                     totalConditionMetMisses += w.Room1.ConditionMetNotTriggeredCount;
 
-                    if (w.Room1.BaselineClearTimeSeconds > 1e-6 && w.Room1.ClearTimeSeconds >= 0d)
+                    // Dead or incomplete (ClearTimeSeconds <= 0) rooms MUST NOT contribute to clear-time speedup.
+                    if (!w.Room1.PlayerDied && w.Room1.BaselineClearTimeSeconds > 1e-6 && w.Room1.ClearTimeSeconds > 1e-6
+                        && IsFinite(w.Room1.BaselineClearTimeSeconds) && IsFinite(w.Room1.ClearTimeSeconds))
                     {
                         clearReductionsPct.Add((w.Room1.BaselineClearTimeSeconds - w.Room1.ClearTimeSeconds)
                                                / w.Room1.BaselineClearTimeSeconds * 100.0);
                     }
-                    if (w.Room1.BaselineHitsToKill > 0d && w.Room1.HitsToKill >= 0d)
+                    if (!w.Room1.PlayerDied && w.Room1.BaselineHitsToKill > 0d && w.Room1.HitsToKill > 0d
+                        && IsFinite(w.Room1.BaselineHitsToKill) && IsFinite(w.Room1.HitsToKill))
                         hitsReductions.Add(w.Room1.BaselineHitsToKill - w.Room1.HitsToKill);
-                    if (w.Room1.BaselineDamageTaken > 0d || w.Room1.DamageTaken > 0d)
+                    if (!w.Room1.PlayerDied && (w.Room1.BaselineDamageTaken > 0d || w.Room1.DamageTaken > 0d)
+                        && IsFinite(w.Room1.BaselineDamageTaken) && IsFinite(w.Room1.DamageTaken))
                         dmgTakenReductions.Add(w.Room1.BaselineDamageTaken - w.Room1.DamageTaken);
 
                     if (w.Room1.FeedbackPerceivedByBlindCheck.HasValue)
@@ -380,12 +502,17 @@ namespace ZeroEngine.Director
                 }
             }
 
+            summary.EvaluatedWindowCount = evaluatedCount;
+            summary.ActiveUnobservedCount = activeUnobserved;
+            summary.AbortedUnobservedCount = abortedUnobserved;
             summary.Room1ObservedCount = room1Count;
             summary.Room2ObservedCount = room2Count;
+            summary.ValidClearTimeSampleCount = clearReductionsPct.Count;
             summary.ConfoundedCount = confounded;
-            summary.OpportunityRate = (double)oppCount / filtered.Count;
-            summary.ImmediateBossRate = (double)immediateBossCount / filtered.Count;
-            summary.AvgNonBattleRoomsWaited = waitRoomsSum / filtered.Count;
+            summary.OpportunityRate = evaluatedCount > 0 ? (double)oppCount / evaluatedCount : 0d;
+            summary.ImmediateBossRate = evaluatedCount > 0 ? (double)immediateBossCount / evaluatedCount : 0d;
+            summary.BossBeforeFirstNormalRoomRate = evaluatedCount > 0 ? (double)bossBeforeNormalCount / evaluatedCount : 0d;
+            summary.AvgNonBattleRoomsWaited = evaluatedCount > 0 ? waitRoomsSum / evaluatedCount : 0d;
             summary.AvgTimeToFirstTargetSeconds = room1Count > 0 ? firstTargetSum / room1Count : 0d;
             summary.TriggerRateGivenOpportunity = oppCount > 0 ? (double)triggerGivenOpp / oppCount : 0d;
             summary.ConditionMetMissRate = totalConditionMetOpportunities > 0
@@ -401,15 +528,20 @@ namespace ZeroEngine.Director
             summary.PerceivedFeedbackRate = blindTotal > 0 ? (double)blindPerceived / blindTotal : 0d;
 
             // 4-step diagnostic decision tree (never mutates enemy HP/waves).
-            if (filtered.Count < Math.Max(1, minSampleCount))
+            if (evaluatedCount < Math.Max(1, minSampleCount))
             {
                 summary.RecommendedAction = ProtectionWindowDiagnosticAction.InsufficientSamples;
-                summary.DiagnosisSummary = $"Only {filtered.Count}/{minSampleCount} windows collected; gather more matched samples before intervening.";
+                summary.DiagnosisSummary = $"Only {evaluatedCount}/{minSampleCount} evaluated windows collected ({activeUnobserved} still active/unobserved); gather more matched samples before intervening.";
             }
-            else if (summary.OpportunityRate < 0.70 || summary.ImmediateBossRate > 0.30)
+            else if (summary.OpportunityRate < 0.70 || summary.BossBeforeFirstNormalRoomRate > 0.30)
             {
                 summary.RecommendedAction = ProtectionWindowDiagnosticAction.InspectOpportunityOrRoomOrder;
-                summary.DiagnosisSummary = $"Step 1 (Opportunity): {summary.OpportunityRate:P1} normal-room opportunity, {summary.ImmediateBossRate:P1} hit Boss immediately. Review fixed reward placement / room order offline.";
+                summary.DiagnosisSummary = $"Step 1 (Opportunity): {summary.OpportunityRate:P1} normal-room opportunity, {summary.ImmediateBossRate:P1} immediate Boss ({summary.BossBeforeFirstNormalRoomRate:P1} Boss before first normal room). Review fixed reward placement / room order offline.";
+            }
+            else if (summary.DeathRate > 0.25)
+            {
+                summary.RecommendedAction = ProtectionWindowDiagnosticAction.InspectSurvivalOrDifficulty;
+                summary.DiagnosisSummary = $"Survival alert: Room 1 death rate is {summary.DeathRate:P1} ({deaths}/{room1Count}); inspect post-upgrade room difficulty or survivability before evaluating speedup.";
             }
             else if (summary.TriggerRateGivenOpportunity < 0.75 || summary.ConditionMetMissRate > 0.25)
             {
@@ -418,20 +550,36 @@ namespace ZeroEngine.Director
             }
             else
             {
-                bool isMostlyDefensive = defensiveCount * 2 >= filtered.Count;
+                bool isMostlyDefensive = defensiveCount * 2 >= evaluatedCount;
+                bool hasGainData = isMostlyDefensive
+                    ? dmgTakenReductions.Count > 0
+                    : (clearReductionsPct.Count > 0 || hitsReductions.Count > 0);
                 bool hasMeasurableGain = isMostlyDefensive
-                    ? summary.MedianDamageTakenReduction > 0d
-                    : (summary.MedianClearTimeReductionPct >= targetClearTimeReductionPct || summary.MedianHitsReduction >= 1.0);
+                    ? (dmgTakenReductions.Count > 0 && summary.MedianDamageTakenReduction > 0d)
+                    : ((clearReductionsPct.Count > 0 && summary.MedianClearTimeReductionPct >= targetClearTimeReductionPct)
+                        || (hitsReductions.Count > 0 && summary.MedianHitsReduction >= 1.0));
 
-                if (hasMeasurableGain && blindTotal > 0 && summary.PerceivedFeedbackRate < 0.65)
+                if (!hasGainData)
+                {
+                    summary.RecommendedAction = ProtectionWindowDiagnosticAction.InsufficientSamples;
+                    summary.DiagnosisSummary = $"Step 3 (Gain): triggered ({summary.TriggerRateGivenOpportunity:P1}) but no valid non-death baseline clear/damage pairs were recorded; collect matched baseline samples.";
+                }
+                else if (hasMeasurableGain && blindTotal > 0 && summary.PerceivedFeedbackRate < 0.65)
                 {
                     summary.RecommendedAction = ProtectionWindowDiagnosticAction.ImproveFeedbackOnly;
                     summary.DiagnosisSummary = $"Step 3-4 (Perception): real combat gain confirmed ({summary.MedianClearTimeReductionPct:F1}% clear-time drop) but player perception is only {summary.PerceivedFeedbackRate:P1}. Add a brief trigger icon/cue without changing difficulty.";
                 }
+                else if (hasMeasurableGain && blindTotal == 0)
+                {
+                    // F18: Never return KeepAsIs without blind perception evidence; report InsufficientSamples
+                    // so dashboards reading only RecommendedAction cannot mistake unmeasured perception for healthy.
+                    summary.RecommendedAction = ProtectionWindowDiagnosticAction.InsufficientSamples;
+                    summary.DiagnosisSummary = $"Combat checks healthy ({summary.OpportunityRate:P1} opportunity, {summary.TriggerRateGivenOpportunity:P1} trigger, {summary.MedianClearTimeReductionPct:F1}% clear-time drop, death {summary.DeathRate:P1}), but blind perception is unmeasured (0 samples). Collect blind checks before concluding KeepAsIs.";
+                }
                 else if (hasMeasurableGain)
                 {
                     summary.RecommendedAction = ProtectionWindowDiagnosticAction.KeepAsIs;
-                    summary.DiagnosisSummary = $"All 4 checks healthy: {summary.OpportunityRate:P1} opportunity, {summary.TriggerRateGivenOpportunity:P1} trigger, {summary.MedianClearTimeReductionPct:F1}% clear-time improvement. No director intervention needed.";
+                    summary.DiagnosisSummary = $"Combat checks healthy: {summary.OpportunityRate:P1} opportunity, {summary.TriggerRateGivenOpportunity:P1} trigger, {summary.MedianClearTimeReductionPct:F1}% clear-time improvement, death {summary.DeathRate:P1}, perception {summary.PerceivedFeedbackRate:P1} ({blindTotal} blind checks). No director intervention needed.";
                 }
                 else
                 {
@@ -449,7 +597,11 @@ namespace ZeroEngine.Director
             window.EndReason = reason;
             _active.RemoveAt(activeIndex);
             _completed.Add(window);
+            if (_completed.Count > _maxCompletedHistory)
+                _completed.RemoveAt(0);
         }
+
+        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
         private static double ComputeMedian(List<double> values)
         {

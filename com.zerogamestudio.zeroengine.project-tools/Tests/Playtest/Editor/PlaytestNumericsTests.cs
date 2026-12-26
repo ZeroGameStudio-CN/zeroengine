@@ -27,11 +27,17 @@ namespace ZeroEngine.Playtest.Tests.Editor
             Assert.That(firstA, Is.EqualTo(10));
             Assert.That(firstB, Is.EqualTo(10));
 
-            // Golden determinism vector check on DeterministicRng64
+            // M07: Hardcoded golden determinism vectors on DeterministicRng64(42)
             var rngA = new DeterministicRng64(42UL);
-            var rngB = new DeterministicRng64(42UL);
-            for (int i = 0; i < 8; i++)
-                Assert.That(rngA.NextUInt64(), Is.EqualTo(rngB.NextUInt64()));
+            ulong[] expectedGolden =
+            {
+                0x15780b2e0c2ec716UL,
+                0x6104d9866d113a7eUL,
+                0xae17533239e499a1UL,
+                0xecb8ad4703b360a1UL
+            };
+            for (int i = 0; i < expectedGolden.Length; i++)
+                Assert.That(rngA.NextUInt64(), Is.EqualTo(expectedGolden[i]), $"Golden RNG vector mismatch at index {i}.");
         }
 
         [Test]
@@ -80,8 +86,11 @@ namespace ZeroEngine.Playtest.Tests.Editor
             Assert.That(summary.ExclusionCounts[SampleStatus.NonFinite], Is.EqualTo(1));
             Assert.That(summary.ExclusionCounts[SampleStatus.MetadataMismatch], Is.EqualTo(1));
             Assert.That(summary.ExclusionCounts[SampleStatus.TimedOut], Is.EqualTo(1));
-            Assert.That(summary.ArmAFailureCount, Is.EqualTo(1));
-            Assert.That(summary.ArmBFailureCount, Is.EqualTo(2));
+            Assert.That(summary.ArmAFailureCount, Is.EqualTo(2)); // Pair 2 DuplicateArm + Pair 6 TimedOut
+            Assert.That(summary.ArmADuplicateCount, Is.EqualTo(1));
+            Assert.That(summary.ArmATimedOutCount, Is.EqualTo(1));
+            Assert.That(summary.ArmBFailureCount, Is.EqualTo(2)); // Pair 3 Died + Pair 4 NonFinite
+            Assert.That(summary.ArmBDiedCount, Is.EqualTo(1));
             Assert.That(summary.MedianDelta, Is.EqualTo(15.0).Within(1e-9));
         }
 
@@ -172,6 +181,115 @@ namespace ZeroEngine.Playtest.Tests.Editor
                 EncounterRequiredDps = 210.0
             });
             Assert.That(wall.Band, Is.EqualTo(PressureBand.Wall));
+        }
+
+        [Test]
+        public void NoiseCheck_PlanReconciliation_DuplicateOrderIndependence_AndSingleClusterGuards()
+        {
+            // I20: Zero-baseline A/A without maxAbsoluteDrift is INCONCLUSIVE (never PASS as "2%");
+            // systematic bias (100 -> 102, CI=[2,2]) fails requireCiCrossesZero even when |drift|=2% <= 5%.
+            var plan4 = PairPlan.Create("exp.bias", "t", masterSeed: 777UL, pairCount: 6);
+            var zeroCol = new PairCollector();
+            var m = new MetricSpec("m", MetricDirection.HigherIsBetter, minBaselineForRelativePercent: 0.5);
+            var biasCol = new PairCollector();
+            for (int i = 0; i < 6; i++)
+            {
+                zeroCol.Add(plan4.Entries[i].Key, ExperimentArm.ArmA, "m", 0.0);
+                zeroCol.Add(plan4.Entries[i].Key, ExperimentArm.ArmB, "m", 2.0);
+                biasCol.Add(plan4.Entries[i].Key, ExperimentArm.ArmA, "m", 100.0);
+                biasCol.Add(plan4.Entries[i].Key, ExperimentArm.ArmB, "m", 102.0);
+            }
+            var zeroNoise = PairedStats.EvaluateNoiseCheck(PairedStats.Summarize(plan4, zeroCol, m, 11UL, 200), maxRelativeDriftPct: 5.0);
+            Assert.That(zeroNoise.Passed, Is.False);
+            Assert.That(zeroNoise.IsInconclusive, Is.True);
+
+            var biasNoise = PairedStats.EvaluateNoiseCheck(PairedStats.Summarize(plan4, biasCol, m, 11UL, 200), maxRelativeDriftPct: 5.0);
+            Assert.That(biasNoise.DriftWithinThreshold, Is.True);
+            Assert.That(biasNoise.CiCrossesZero, Is.False);
+            Assert.That(biasNoise.Passed, Is.False);
+
+            // I21: Duplicate arrival order MUST NOT change failure rates; plan reconciliation tracks completely missing pairs.
+            var col1 = new PairCollector();
+            var col2 = new PairCollector();
+            // Pair 0 completely missing; Pair 1 valid; Pair 2 B duplicate (Valid then Died vs Died then Valid)
+            col1.Add(plan4.Entries[1].Key, ExperimentArm.ArmA, "m", 10);
+            col1.Add(plan4.Entries[1].Key, ExperimentArm.ArmB, "m", 12);
+            col1.Add(plan4.Entries[2].Key, ExperimentArm.ArmA, "m", 10);
+            col1.Add(plan4.Entries[2].Key, ExperimentArm.ArmB, "m", 12, SampleStatus.Valid);
+            col1.Add(plan4.Entries[2].Key, ExperimentArm.ArmB, "m", 0, SampleStatus.Died);
+
+            col2.Add(plan4.Entries[1].Key, ExperimentArm.ArmA, "m", 10);
+            col2.Add(plan4.Entries[1].Key, ExperimentArm.ArmB, "m", 12);
+            col2.Add(plan4.Entries[2].Key, ExperimentArm.ArmA, "m", 10);
+            col2.Add(plan4.Entries[2].Key, ExperimentArm.ArmB, "m", 0, SampleStatus.Died);
+            col2.Add(plan4.Entries[2].Key, ExperimentArm.ArmB, "m", 12, SampleStatus.Valid);
+
+            var s1 = PairedStats.Summarize(plan4, col1, m, 22UL, 200);
+            var s2 = PairedStats.Summarize(plan4, col2, m, 22UL, 200);
+            Assert.That(s1.PlannedPairCount, Is.EqualTo(6));
+            Assert.That(s1.ObservedPairCount, Is.EqualTo(2));
+            Assert.That(s1.ArmBFailureRate, Is.EqualTo(s2.ArmBFailureRate).Within(1e-9));
+            Assert.That(s1.ArmBDuplicateCount, Is.EqualTo(1));
+            Assert.That(s2.ArmBDuplicateCount, Is.EqualTo(1));
+
+            // M04: PairKey CompareTo distinguishes ExperimentVersion; single-seed 4-arm interaction is NOT significant.
+            var k1 = new PairKey("e", "v1", "s", "1", "b", "st", 10UL, 0);
+            var k2 = new PairKey("e", "v2", "s", "1", "b", "st", 10UL, 0);
+            Assert.That(k1.Equals(k2), Is.False);
+            Assert.That(k1.CompareTo(k2), Is.Not.EqualTo(0));
+
+            var oneSeed = PairedStats.ComputeInteractionDelta(
+                new Dictionary<ulong, double> { [1UL] = 10 },
+                new Dictionary<ulong, double> { [1UL] = 12 },
+                new Dictionary<ulong, double> { [1UL] = 13 },
+                new Dictionary<ulong, double> { [1UL] = 20 },
+                resamplingSeed: 33UL, bootstrapIterations: 200);
+            Assert.That(oneSeed.InsufficientClusters, Is.True);
+            Assert.That(oneSeed.IsSignificantPositiveSynergy, Is.False);
+
+            // F16: Original 2-parameter method-group and reflection binary compatibility for EvaluateNoiseCheck
+            System.Func<PairedSummary, double?, NoiseCheckResult> legacyDelegate = PairedStats.EvaluateNoiseCheck;
+            Assert.That(legacyDelegate(s1, 5.0), Is.Not.Null);
+            Assert.That(typeof(PairedStats).GetMethod(
+                nameof(PairedStats.EvaluateNoiseCheck),
+                new[] { typeof(PairedSummary), typeof(double?) }), Is.Not.Null);
+
+            // F19: Explicit SampleStatus.MissingArm and SampleStatus.Contaminated are accounted separately!
+            var statusCol = new PairCollector();
+            statusCol.Add(plan4.Entries[0].Key, ExperimentArm.ArmA, "m", 0, SampleStatus.MissingArm);
+            statusCol.Add(plan4.Entries[0].Key, ExperimentArm.ArmB, "m", 0, SampleStatus.Contaminated);
+            var statusSum = PairedStats.Summarize(plan4, statusCol, m, 44UL, 200);
+            Assert.That(statusSum.ArmAMissingCount, Is.EqualTo(6));
+            Assert.That(statusSum.ArmBContaminatedCount, Is.EqualTo(1));
+            Assert.That(statusSum.ArmBMissingCount, Is.EqualTo(5));
+
+            // R3-M03: Legacy un-planned Summarize(collector, ...) keeps failure rates strictly in [0, 1]
+            // and treats missing null arms identically to explicit SampleStatus.MissingArm!
+            var partialNullCol = new PairCollector();
+            var partialExplicitCol = new PairCollector();
+            partialNullCol.Add(plan4.Entries[0].Key, ExperimentArm.ArmA, "m", 10);
+            partialNullCol.Add(plan4.Entries[0].Key, ExperimentArm.ArmB, "m", 12);
+            partialNullCol.Add(plan4.Entries[1].Key, ExperimentArm.ArmA, "m", 10);
+            partialNullCol.Add(plan4.Entries[2].Key, ExperimentArm.ArmA, "m", 10);
+
+            partialExplicitCol.Add(plan4.Entries[0].Key, ExperimentArm.ArmA, "m", 10);
+            partialExplicitCol.Add(plan4.Entries[0].Key, ExperimentArm.ArmB, "m", 12);
+            partialExplicitCol.Add(plan4.Entries[1].Key, ExperimentArm.ArmA, "m", 10);
+            partialExplicitCol.Add(plan4.Entries[1].Key, ExperimentArm.ArmB, "m", 0, SampleStatus.MissingArm);
+            partialExplicitCol.Add(plan4.Entries[2].Key, ExperimentArm.ArmA, "m", 10);
+            partialExplicitCol.Add(plan4.Entries[2].Key, ExperimentArm.ArmB, "m", 0, SampleStatus.MissingArm);
+
+            var sumNull = PairedStats.Summarize(partialNullCol, m, 55UL, 200);
+            var sumExplicit = PairedStats.Summarize(partialExplicitCol, m, 55UL, 200);
+            Assert.That(sumNull.ArmBMissingCount, Is.EqualTo(2));
+            Assert.That(sumNull.ArmBFailureRate, Is.EqualTo(2.0 / 3.0).Within(1e-9), "Unplanned failure rate must stay in [0, 1] (never 200%).");
+            Assert.That(sumExplicit.ArmBFailureRate, Is.EqualTo(sumNull.ArmBFailureRate).Within(1e-9));
+
+            var allMissingB = new PairCollector();
+            for (int i = 0; i < 3; i++)
+                allMissingB.Add(plan4.Entries[i].Key, ExperimentArm.ArmA, "m", 10);
+            var sumAllMissingB = PairedStats.Summarize(allMissingB, m, 56UL, 200);
+            Assert.That(sumAllMissingB.ArmBFailureRate, Is.EqualTo(1.0).Within(1e-9));
         }
     }
 }

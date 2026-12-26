@@ -7,13 +7,29 @@ namespace ZeroEngine.Playtest.Numerics
     public sealed class PairedSummary
     {
         public MetricSpec Metric { get; set; }
+        public int PlannedPairCount { get; set; }
+        public int ObservedPairCount { get; set; }
         public int TotalPairs { get; set; }
         public int ValidPairCount { get; set; }
         public int ExcludedPairCount { get; set; }
+        public int UniqueSeedClusterCount { get; set; }
+        public bool InsufficientClusters { get; set; }
         public int ArmAFailureCount { get; set; }
         public int ArmBFailureCount { get; set; }
+        public int ArmADiedCount { get; set; }
+        public int ArmBDiedCount { get; set; }
+        public int ArmATimedOutCount { get; set; }
+        public int ArmBTimedOutCount { get; set; }
+        public int ArmAMissingCount { get; set; }
+        public int ArmBMissingCount { get; set; }
+        public int ArmADuplicateCount { get; set; }
+        public int ArmBDuplicateCount { get; set; }
+        public int ArmAContaminatedCount { get; set; }
+        public int ArmBContaminatedCount { get; set; }
         public double ArmAFailureRate { get; set; }
         public double ArmBFailureRate { get; set; }
+        public double ArmADeathRate { get; set; }
+        public double ArmBDeathRate { get; set; }
         public Dictionary<SampleStatus, int> ExclusionCounts { get; } = new();
         public double MedianArmA { get; set; }
         public double MedianArmB { get; set; }
@@ -36,8 +52,13 @@ namespace ZeroEngine.Playtest.Numerics
     public sealed class NoiseCheckResult
     {
         public bool Passed { get; set; }
+        public bool IsInconclusive { get; set; }
+        public bool DriftWithinThreshold { get; set; }
         public double MedianRelativeDriftPct { get; set; }
+        public double? RelativeDriftPct { get; set; }
+        public double AbsoluteMedianDrift { get; set; }
         public double ThresholdPct { get; set; }
+        public double? AbsoluteThreshold { get; set; }
         public bool CiCrossesZero { get; set; }
         public string Summary { get; set; } = string.Empty;
     }
@@ -45,6 +66,8 @@ namespace ZeroEngine.Playtest.Numerics
     public sealed class InteractionDeltaResult
     {
         public int MatchedSeedCount { get; set; }
+        public int ExcludedSeedCount { get; set; }
+        public bool InsufficientClusters { get; set; }
         public double MedianInteractionDelta { get; set; }
         public double MeanInteractionDelta { get; set; }
         public double Ci95Low { get; set; }
@@ -59,6 +82,26 @@ namespace ZeroEngine.Playtest.Numerics
     /// </summary>
     public static class PairedStats
     {
+        public static PairedSummary Summarize(
+            PairPlan plan,
+            PairCollector collector,
+            MetricSpec metricSpec,
+            ulong resamplingSeed,
+            int bootstrapIterations = 2000,
+            int worstCount = 5)
+        {
+            if (plan == null) throw new ArgumentNullException(nameof(plan));
+            if (collector == null) throw new ArgumentNullException(nameof(collector));
+            if (metricSpec == null) throw new ArgumentNullException(nameof(metricSpec));
+            return SummarizeInternal(
+                collector.BuildObservations(plan, metricSpec.MetricId),
+                metricSpec,
+                resamplingSeed,
+                bootstrapIterations,
+                worstCount,
+                plannedPairCount: plan.Entries.Count);
+        }
+
         public static PairedSummary Summarize(
             PairCollector collector,
             MetricSpec metricSpec,
@@ -76,7 +119,16 @@ namespace ZeroEngine.Playtest.Numerics
             MetricSpec metricSpec,
             ulong resamplingSeed,
             int bootstrapIterations = 2000,
-            int worstCount = 5)
+            int worstCount = 5) =>
+            SummarizeInternal(observations, metricSpec, resamplingSeed, bootstrapIterations, worstCount, plannedPairCount: null);
+
+        private static PairedSummary SummarizeInternal(
+            IReadOnlyList<PairedObservation> observations,
+            MetricSpec metricSpec,
+            ulong resamplingSeed,
+            int bootstrapIterations,
+            int worstCount,
+            int? plannedPairCount)
         {
             if (observations == null) throw new ArgumentNullException(nameof(observations));
             if (metricSpec == null) throw new ArgumentNullException(nameof(metricSpec));
@@ -84,29 +136,69 @@ namespace ZeroEngine.Playtest.Numerics
             var summary = new PairedSummary
             {
                 Metric = metricSpec,
+                PlannedPairCount = plannedPairCount ?? observations.Count,
                 TotalPairs = observations.Count,
                 ResamplingSeed = resamplingSeed,
                 BootstrapIterations = Math.Max(100, bootstrapIterations)
             };
 
             var valid = new List<PairedObservation>();
-            int armATotal = 0;
-            int armBTotal = 0;
+            int armAObserved = 0;
+            int armBObserved = 0;
+            int observedPairs = 0;
 
             for (int i = 0; i < observations.Count; i++)
             {
                 var obs = observations[i];
+                if (obs.ArmA != null || obs.ArmB != null)
+                    observedPairs++;
+
                 if (obs.ArmA != null)
                 {
-                    armATotal++;
+                    armAObserved++;
                     if (obs.ArmA.Status != SampleStatus.Valid)
-                        summary.ArmAFailureCount++;
+                    {
+                        if (obs.ArmA.Status == SampleStatus.MissingArm)
+                        {
+                            summary.ArmAMissingCount++;
+                        }
+                        else
+                        {
+                            summary.ArmAFailureCount++;
+                            if (obs.ArmA.Status == SampleStatus.Died) summary.ArmADiedCount++;
+                            else if (obs.ArmA.Status == SampleStatus.TimedOut) summary.ArmATimedOutCount++;
+                            else if (obs.ArmA.Status == SampleStatus.DuplicateArm) summary.ArmADuplicateCount++;
+                            else if (obs.ArmA.Status == SampleStatus.Contaminated) summary.ArmAContaminatedCount++;
+                        }
+                    }
                 }
+                else
+                {
+                    summary.ArmAMissingCount++;
+                }
+
                 if (obs.ArmB != null)
                 {
-                    armBTotal++;
+                    armBObserved++;
                     if (obs.ArmB.Status != SampleStatus.Valid)
-                        summary.ArmBFailureCount++;
+                    {
+                        if (obs.ArmB.Status == SampleStatus.MissingArm)
+                        {
+                            summary.ArmBMissingCount++;
+                        }
+                        else
+                        {
+                            summary.ArmBFailureCount++;
+                            if (obs.ArmB.Status == SampleStatus.Died) summary.ArmBDiedCount++;
+                            else if (obs.ArmB.Status == SampleStatus.TimedOut) summary.ArmBTimedOutCount++;
+                            else if (obs.ArmB.Status == SampleStatus.DuplicateArm) summary.ArmBDuplicateCount++;
+                            else if (obs.ArmB.Status == SampleStatus.Contaminated) summary.ArmBContaminatedCount++;
+                        }
+                    }
+                }
+                else
+                {
+                    summary.ArmBMissingCount++;
                 }
 
                 if (obs.IsValidPair)
@@ -121,13 +213,20 @@ namespace ZeroEngine.Playtest.Numerics
                 }
             }
 
+            summary.ObservedPairCount = observedPairs;
             summary.ValidPairCount = valid.Count;
-            summary.ArmAFailureRate = armATotal > 0 ? (double)summary.ArmAFailureCount / armATotal : 0d;
-            summary.ArmBFailureRate = armBTotal > 0 ? (double)summary.ArmBFailureCount / armBTotal : 0d;
+            // R3-M03: Denominator MUST match numerator population (all observations/planned pairs when missing arms
+            // are included in FailureRate) so failure rates stay strictly within [0, 1] and treat null vs explicit MissingArm identically.
+            int denom = plannedPairCount ?? observations.Count;
+            summary.ArmAFailureRate = denom > 0 ? (double)(summary.ArmAFailureCount + summary.ArmAMissingCount) / denom : 0d;
+            summary.ArmBFailureRate = denom > 0 ? (double)(summary.ArmBFailureCount + summary.ArmBMissingCount) / denom : 0d;
+            summary.ArmADeathRate = denom > 0 ? (double)summary.ArmADiedCount / denom : 0d;
+            summary.ArmBDeathRate = denom > 0 ? (double)summary.ArmBDiedCount / denom : 0d;
 
             if (valid.Count == 0)
             {
                 summary.IsRelativePercentSuppressed = true;
+                summary.InsufficientClusters = true;
                 return summary;
             }
 
@@ -164,10 +263,12 @@ namespace ZeroEngine.Playtest.Numerics
             }
 
             // Seed-clustered bootstrap 95% CI for median(B - A).
-            var (ciLow, ciHigh) = BootstrapClusteredMedianCi95(valid, resamplingSeed, summary.BootstrapIterations);
+            var (ciLow, ciHigh, clusterCount) = BootstrapClusteredMedianCi95(valid, resamplingSeed, summary.BootstrapIterations);
+            summary.UniqueSeedClusterCount = clusterCount;
+            summary.InsufficientClusters = clusterCount < 2;
             summary.Ci95Low = ciLow;
             summary.Ci95High = ciHigh;
-            summary.CiExcludesZero = ciLow > 0d || ciHigh < 0d;
+            summary.CiExcludesZero = !summary.InsufficientClusters && (ciLow > 0d || ciHigh < 0d);
             summary.DirectionAlignedImprovement = metricSpec.Direction == MetricDirection.HigherIsBetter
                 ? summary.MedianDelta > 0d
                 : summary.MedianDelta < 0d;
@@ -190,43 +291,109 @@ namespace ZeroEngine.Playtest.Numerics
             return summary;
         }
 
-        /// <summary>Evaluates an A/A sanity run to confirm residual noise stays below threshold (default 5%).</summary>
-        public static NoiseCheckResult EvaluateNoiseCheck(PairedSummary aaSummary, double? maxRelativeDriftPct = null)
+        /// <summary>
+        /// Evaluates an A/A sanity run to confirm residual noise stays below threshold (default 5%)
+        /// and shows no systematic bias (CI95 crosses 0). Original 2-parameter binary-compatible overload.
+        /// </summary>
+        public static NoiseCheckResult EvaluateNoiseCheck(
+            PairedSummary aaSummary,
+            double? maxRelativeDriftPct = null) =>
+            EvaluateNoiseCheck(aaSummary, maxRelativeDriftPct, maxAbsoluteDrift: null, requireCiCrossesZero: true);
+
+        /// <summary>
+        /// Evaluates an A/A sanity run with explicit absolute-drift fallback and CI-crosses-zero control.
+        /// Never substitutes absolute units for percent.
+        /// </summary>
+        public static NoiseCheckResult EvaluateNoiseCheck(
+            PairedSummary aaSummary,
+            double? maxRelativeDriftPct,
+            double? maxAbsoluteDrift,
+            bool requireCiCrossesZero)
         {
             if (aaSummary == null) throw new ArgumentNullException(nameof(aaSummary));
             double threshold = maxRelativeDriftPct ?? (aaSummary.Metric != null ? aaSummary.Metric.DefaultNoiseDriftThresholdPct : 5.0);
 
-            if (aaSummary.ValidPairCount == 0)
+            if (aaSummary.ValidPairCount == 0 || aaSummary.InsufficientClusters)
             {
                 return new NoiseCheckResult
                 {
                     Passed = false,
+                    IsInconclusive = true,
+                    MedianRelativeDriftPct = double.NaN,
                     ThresholdPct = threshold,
-                    Summary = "A/A noise check failed: 0 valid pairs."
+                    AbsoluteThreshold = maxAbsoluteDrift,
+                    Summary = aaSummary.ValidPairCount == 0
+                        ? "A/A noise check INCONCLUSIVE: 0 valid pairs."
+                        : $"A/A noise check INCONCLUSIVE: only {aaSummary.UniqueSeedClusterCount} unique seed cluster(s) (< 2)."
                 };
             }
 
-            double relDrift = aaSummary.RelativeMedianDeltaPct.HasValue
-                ? Math.Abs(aaSummary.RelativeMedianDeltaPct.Value)
-                : Math.Abs(aaSummary.MedianDelta);
+            double absDrift = Math.Abs(aaSummary.MedianDelta);
             bool ciCrossesZero = aaSummary.Ci95Low <= 0d && aaSummary.Ci95High >= 0d;
-            bool passed = relDrift <= threshold;
+
+            if (aaSummary.RelativeMedianDeltaPct.HasValue)
+            {
+                double relDrift = Math.Abs(aaSummary.RelativeMedianDeltaPct.Value);
+                bool withinTol = relDrift <= threshold;
+                bool passed = withinTol && (!requireCiCrossesZero || ciCrossesZero);
+                string ciNote = ciCrossesZero ? "CI95 crosses 0" : "CI95 EXCLUDES 0 (systematic bias detected)";
+                return new NoiseCheckResult
+                {
+                    Passed = passed,
+                    IsInconclusive = false,
+                    DriftWithinThreshold = withinTol,
+                    MedianRelativeDriftPct = relDrift,
+                    RelativeDriftPct = relDrift,
+                    AbsoluteMedianDrift = absDrift,
+                    ThresholdPct = threshold,
+                    AbsoluteThreshold = maxAbsoluteDrift,
+                    CiCrossesZero = ciCrossesZero,
+                    Summary = passed
+                        ? $"A/A noise check PASSED: |drift|={relDrift:F2}% <= {threshold:F1}%, CI95=[{aaSummary.Ci95Low:F3}, {aaSummary.Ci95High:F3}] ({ciNote})."
+                        : $"A/A noise check FAILED: |drift|={relDrift:F2}% (tol {threshold:F1}%), CI95=[{aaSummary.Ci95Low:F3}, {aaSummary.Ci95High:F3}] ({ciNote})."
+                };
+            }
+
+            if (maxAbsoluteDrift.HasValue)
+            {
+                bool withinTol = absDrift <= maxAbsoluteDrift.Value;
+                bool passed = withinTol && (!requireCiCrossesZero || ciCrossesZero);
+                string ciNote = ciCrossesZero ? "CI95 crosses 0" : "CI95 EXCLUDES 0 (systematic bias detected)";
+                return new NoiseCheckResult
+                {
+                    Passed = passed,
+                    IsInconclusive = false,
+                    DriftWithinThreshold = withinTol,
+                    MedianRelativeDriftPct = double.NaN,
+                    RelativeDriftPct = null,
+                    AbsoluteMedianDrift = absDrift,
+                    ThresholdPct = threshold,
+                    AbsoluteThreshold = maxAbsoluteDrift,
+                    CiCrossesZero = ciCrossesZero,
+                    Summary = passed
+                        ? $"A/A noise check PASSED (absolute): |delta|={absDrift:F3} <= {maxAbsoluteDrift.Value:F3}, CI95=[{aaSummary.Ci95Low:F3}, {aaSummary.Ci95High:F3}] ({ciNote})."
+                        : $"A/A noise check FAILED (absolute): |delta|={absDrift:F3} (tol {maxAbsoluteDrift.Value:F3}), CI95=[{aaSummary.Ci95Low:F3}, {aaSummary.Ci95High:F3}] ({ciNote})."
+                };
+            }
 
             return new NoiseCheckResult
             {
-                Passed = passed,
-                MedianRelativeDriftPct = relDrift,
+                Passed = false,
+                IsInconclusive = true,
+                DriftWithinThreshold = false,
+                MedianRelativeDriftPct = double.NaN,
+                RelativeDriftPct = null,
+                AbsoluteMedianDrift = absDrift,
                 ThresholdPct = threshold,
+                AbsoluteThreshold = null,
                 CiCrossesZero = ciCrossesZero,
-                Summary = passed
-                    ? $"A/A noise check PASSED: |drift|={relDrift:F2}% <= {threshold:F1}%, CI95=[{aaSummary.Ci95Low:F3}, {aaSummary.Ci95High:F3}]."
-                    : $"A/A noise check FAILED: |drift|={relDrift:F2}% > {threshold:F1}%; inspect state bleed or RNG drift before A/B."
+                Summary = $"A/A noise check INCONCLUSIVE: relative % suppressed near zero baseline (|delta|={absDrift:F3}) and no maxAbsoluteDrift configured."
             };
         }
 
         /// <summary>
         /// Computes 4-arm interaction delta Y(AB) - Y(A) - Y(B) + Y(Base) across matched seeds.
-        /// Detects genuine mechanic synergy (e.g., Bow11 + Bow12 charge loop) beyond additive main effects.
+        /// Requires at least 2 distinct matched seeds to declare statistically significant synergy.
         /// </summary>
         public static InteractionDeltaResult ComputeInteractionDelta(
             IReadOnlyDictionary<ulong, double> baseBySeed,
@@ -237,6 +404,12 @@ namespace ZeroEngine.Playtest.Numerics
             int bootstrapIterations = 2000)
         {
             var matchedSeeds = new List<ulong>();
+            var unionSeeds = new HashSet<ulong>();
+            if (baseBySeed != null) foreach (ulong k in baseBySeed.Keys) unionSeeds.Add(k);
+            if (armABySeed != null) foreach (ulong k in armABySeed.Keys) unionSeeds.Add(k);
+            if (armBBySeed != null) foreach (ulong k in armBBySeed.Keys) unionSeeds.Add(k);
+            if (armABBySeed != null) foreach (ulong k in armABBySeed.Keys) unionSeeds.Add(k);
+
             if (baseBySeed != null && armABySeed != null && armBBySeed != null && armABBySeed != null)
             {
                 foreach (ulong seed in baseBySeed.Keys.OrderBy(k => k))
@@ -253,11 +426,14 @@ namespace ZeroEngine.Playtest.Numerics
                 }
             }
 
+            int excludedSeeds = Math.Max(0, unionSeeds.Count - matchedSeeds.Count);
             if (matchedSeeds.Count == 0)
             {
                 return new InteractionDeltaResult
                 {
                     MatchedSeedCount = 0,
+                    ExcludedSeedCount = excludedSeeds,
+                    InsufficientClusters = true,
                     Summary = "No complete 4-arm matched seeds available for interaction analysis."
                 };
             }
@@ -274,22 +450,27 @@ namespace ZeroEngine.Playtest.Numerics
 
             double median = Quantile(interactions, 0.50);
             double mean = sum / interactions.Length;
+            bool insufficient = matchedSeeds.Count < 2;
             var (low, high) = BootstrapScalarMedianCi95(interactions, resamplingSeed, Math.Max(100, bootstrapIterations));
-            bool significantPositive = low > 0d;
+            bool significantPositive = !insufficient && low > 0d;
 
             return new InteractionDeltaResult
             {
                 MatchedSeedCount = matchedSeeds.Count,
+                ExcludedSeedCount = excludedSeeds,
+                InsufficientClusters = insufficient,
                 MedianInteractionDelta = median,
                 MeanInteractionDelta = mean,
                 Ci95Low = low,
                 Ci95High = high,
                 IsSignificantPositiveSynergy = significantPositive,
-                Summary = $"Interaction Y(AB)-Y(A)-Y(B)+Y(0): median={median:+0.###;-0.###;0}, CI95=[{low:+0.###;-0.###;0}, {high:+0.###;-0.###;0}] across {matchedSeeds.Count} seeds."
+                Summary = insufficient
+                    ? $"Interaction Y(AB)-Y(A)-Y(B)+Y(0): median={median:+0.###;-0.###;0} across {matchedSeeds.Count} seed (insufficient clusters for significance; excluded={excludedSeeds})."
+                    : $"Interaction Y(AB)-Y(A)-Y(B)+Y(0): median={median:+0.###;-0.###;0}, CI95=[{low:+0.###;-0.###;0}, {high:+0.###;-0.###;0}] across {matchedSeeds.Count} seeds (excluded={excludedSeeds})."
             };
         }
 
-        private static (double Low, double High) BootstrapClusteredMedianCi95(
+        private static (double Low, double High, int ClusterCount) BootstrapClusteredMedianCi95(
             List<PairedObservation> valid,
             ulong resamplingSeed,
             int iterations)
@@ -304,7 +485,7 @@ namespace ZeroEngine.Playtest.Numerics
             if (clusters.Length == 1)
             {
                 double m = Quantile(clusters[0], 0.50);
-                return (m, m);
+                return (m, m, 1);
             }
 
             var rng = new DeterministicRng64(resamplingSeed);
@@ -323,7 +504,7 @@ namespace ZeroEngine.Playtest.Numerics
                 bootMedians[it] = Quantile(scratch.ToArray(), 0.50);
             }
 
-            return (Quantile(bootMedians, 0.025), Quantile(bootMedians, 0.975));
+            return (Quantile(bootMedians, 0.025), Quantile(bootMedians, 0.975), clusters.Length);
         }
 
         private static (double Low, double High) BootstrapScalarMedianCi95(double[] values, ulong resamplingSeed, int iterations)

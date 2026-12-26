@@ -135,13 +135,30 @@ namespace ZeroEngine.Playtest.Numerics
 
             if (arm == ExperimentArm.ArmA)
             {
-                if (bucket.ArmA != null) bucket.DuplicateArmA = true;
-                else bucket.ArmA = record;
+                if (bucket.ArmA != null)
+                {
+                    bucket.DuplicateArmA = true;
+                    // Order-independent duplicate sentinel so arrival order never alters failure rates.
+                    bucket.ArmA = new ArmSampleRecord(pairKey, ExperimentArm.ArmA, metricId, double.NaN,
+                        SampleStatus.DuplicateArm, detail: "Duplicate ArmA sample received.");
+                }
+                else
+                {
+                    bucket.ArmA = record;
+                }
             }
             else
             {
-                if (bucket.ArmB != null) bucket.DuplicateArmB = true;
-                else bucket.ArmB = record;
+                if (bucket.ArmB != null)
+                {
+                    bucket.DuplicateArmB = true;
+                    bucket.ArmB = new ArmSampleRecord(pairKey, ExperimentArm.ArmB, metricId, double.NaN,
+                        SampleStatus.DuplicateArm, detail: "Duplicate ArmB sample received.");
+                }
+                else
+                {
+                    bucket.ArmB = record;
+                }
             }
         }
 
@@ -152,55 +169,53 @@ namespace ZeroEngine.Playtest.Numerics
                 .Where(b => string.Equals(b.MetricId, metricId, StringComparison.Ordinal))
                 .OrderBy(b => b.Key))
             {
-                if (bucket.DuplicateArmA || bucket.DuplicateArmB)
-                {
-                    results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                        false, SampleStatus.DuplicateArm, double.NaN));
-                    continue;
-                }
-
-                if (bucket.ArmA == null || bucket.ArmB == null)
-                {
-                    results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                        false, SampleStatus.MissingArm, double.NaN));
-                    continue;
-                }
-
-                if (!string.Equals(bucket.ArmA.PlatformId, bucket.ArmB.PlatformId, StringComparison.Ordinal)
-                    || !string.Equals(bucket.ArmA.ContentDigest, bucket.ArmB.ContentDigest, StringComparison.Ordinal))
-                {
-                    results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                        false, SampleStatus.MetadataMismatch, double.NaN));
-                    continue;
-                }
-
-                if (bucket.ArmA.Status != SampleStatus.Valid)
-                {
-                    results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                        false, bucket.ArmA.Status, double.NaN));
-                    continue;
-                }
-
-                if (bucket.ArmB.Status != SampleStatus.Valid)
-                {
-                    results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                        false, bucket.ArmB.Status, double.NaN));
-                    continue;
-                }
-
-                double delta = bucket.ArmB.Value - bucket.ArmA.Value;
-                if (double.IsNaN(delta) || double.IsInfinity(delta))
-                {
-                    results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                        false, SampleStatus.NonFinite, double.NaN));
-                    continue;
-                }
-
-                results.Add(new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB,
-                    true, SampleStatus.Valid, delta));
+                results.Add(EvaluateBucket(bucket, metricId));
             }
-
             return results;
+        }
+
+        /// <summary>
+        /// Reconciles collected samples strictly against a PairPlan so completely missing pairs
+        /// remain in the planned denominator and different experiment versions never mix silently.
+        /// </summary>
+        public IReadOnlyList<PairedObservation> BuildObservations(PairPlan plan, string metricId)
+        {
+            if (plan == null) throw new ArgumentNullException(nameof(plan));
+            var results = new List<PairedObservation>(plan.Entries.Count);
+            for (int i = 0; i < plan.Entries.Count; i++)
+            {
+                var key = plan.Entries[i].Key;
+                if (_buckets.TryGetValue((key, metricId), out var bucket))
+                    results.Add(EvaluateBucket(bucket, metricId));
+                else
+                    results.Add(new PairedObservation(key, metricId, null, null, false, SampleStatus.MissingArm, double.NaN));
+            }
+            return results;
+        }
+
+        private static PairedObservation EvaluateBucket(PairBucket bucket, string metricId)
+        {
+            if (bucket.DuplicateArmA || bucket.DuplicateArmB)
+                return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, false, SampleStatus.DuplicateArm, double.NaN);
+
+            if (bucket.ArmA == null || bucket.ArmB == null)
+                return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, false, SampleStatus.MissingArm, double.NaN);
+
+            if (!string.Equals(bucket.ArmA.PlatformId, bucket.ArmB.PlatformId, StringComparison.Ordinal)
+                || !string.Equals(bucket.ArmA.ContentDigest, bucket.ArmB.ContentDigest, StringComparison.Ordinal))
+                return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, false, SampleStatus.MetadataMismatch, double.NaN);
+
+            if (bucket.ArmA.Status != SampleStatus.Valid)
+                return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, false, bucket.ArmA.Status, double.NaN);
+
+            if (bucket.ArmB.Status != SampleStatus.Valid)
+                return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, false, bucket.ArmB.Status, double.NaN);
+
+            double delta = bucket.ArmB.Value - bucket.ArmA.Value;
+            if (double.IsNaN(delta) || double.IsInfinity(delta))
+                return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, false, SampleStatus.NonFinite, double.NaN);
+
+            return new PairedObservation(bucket.Key, metricId, bucket.ArmA, bucket.ArmB, true, SampleStatus.Valid, delta);
         }
     }
 }

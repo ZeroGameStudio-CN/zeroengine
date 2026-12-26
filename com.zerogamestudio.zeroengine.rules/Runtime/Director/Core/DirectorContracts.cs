@@ -410,8 +410,14 @@ namespace ZeroEngine.Director
         public int StateRevision { get; }
         public int ExpectedOfferRevision { get; }
         public DirectorDecisionPlan Plan { get; }
+        public string RunId { get; }
+        public DirectorExecutionMode Mode { get; }
+        public string RuleDigest { get; }
+        public string InputDigest { get; }
+        public long ExpiresAtRoomEpoch { get; }
         public bool IsActive { get; internal set; }
         public bool IsConsumed { get; internal set; }
+        public bool WasCancelledNoSideEffect { get; internal set; }
 
         public DirectorReservation(
             string reservationId,
@@ -422,6 +428,37 @@ namespace ZeroEngine.Director
             int stateRevision,
             int expectedOfferRevision,
             DirectorDecisionPlan plan)
+            : this(
+                reservationId,
+                opportunityKey,
+                channel,
+                reasonGroup,
+                committedCombatRoomIndex,
+                stateRevision,
+                expectedOfferRevision,
+                plan,
+                string.Empty,
+                DirectorExecutionMode.ExecuteBounded,
+                string.Empty,
+                string.Empty,
+                0L)
+        {
+        }
+
+        public DirectorReservation(
+            string reservationId,
+            string opportunityKey,
+            string channel,
+            string reasonGroup,
+            int committedCombatRoomIndex,
+            int stateRevision,
+            int expectedOfferRevision,
+            DirectorDecisionPlan plan,
+            string runId,
+            DirectorExecutionMode mode,
+            string ruleDigest,
+            string inputDigest,
+            long expiresAtRoomEpoch)
         {
             ReservationId = reservationId;
             OpportunityKey = opportunityKey;
@@ -431,8 +468,14 @@ namespace ZeroEngine.Director
             StateRevision = stateRevision;
             ExpectedOfferRevision = expectedOfferRevision;
             Plan = plan;
+            RunId = runId ?? string.Empty;
+            Mode = mode;
+            RuleDigest = ruleDigest ?? string.Empty;
+            InputDigest = inputDigest ?? string.Empty;
+            ExpiresAtRoomEpoch = expiresAtRoomEpoch;
             IsActive = true;
             IsConsumed = false;
+            WasCancelledNoSideEffect = false;
         }
 
         internal DirectorReservation Clone() => new(
@@ -443,16 +486,23 @@ namespace ZeroEngine.Director
             CommittedCombatRoomIndex,
             StateRevision,
             ExpectedOfferRevision,
-            Plan)
+            Plan,
+            RunId,
+            Mode,
+            RuleDigest,
+            InputDigest,
+            ExpiresAtRoomEpoch)
         {
             IsActive = IsActive,
-            IsConsumed = IsConsumed
+            IsConsumed = IsConsumed,
+            WasCancelledNoSideEffect = WasCancelledNoSideEffect
         };
     }
 
     public sealed class DirectorReceipt
     {
         public string TransactionId { get; set; } = string.Empty;
+        public string RunId { get; set; } = string.Empty;
         public string OpportunityKey { get; set; } = string.Empty;
         public string ReservationId { get; set; } = string.Empty;
         public string Domain { get; set; } = string.Empty;
@@ -474,6 +524,7 @@ namespace ZeroEngine.Director
 
         public string ComputePayloadDigest() => DirectorDigest.ComputeHex(
             TransactionId,
+            RunId,
             OpportunityKey,
             ReservationId,
             Domain,
@@ -500,13 +551,125 @@ namespace ZeroEngine.Director
         public int LastCommittedCombatRoom { get; internal set; }
 
         internal readonly Dictionary<string, int> OpportunitySequences = new(StringComparer.Ordinal);
+        internal readonly Queue<string> OpportunitySequenceOrder = new();
         internal readonly List<int> GlobalSpendCombatRooms = new();
         internal readonly Dictionary<string, List<int>> ChannelSpendCombatRooms = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, int> ConsecutiveMissesByTarget = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, DirectorReservation> ReservationsByOpportunity = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, string> ProcessedReceiptDigests = new(StringComparer.Ordinal);
+        internal readonly Queue<string> ProcessedReceiptOrder = new();
         internal readonly HashSet<string> ConflictedChannels = new(StringComparer.Ordinal);
         internal readonly HashSet<long> GuaranteedSupportRoomEpochs = new();
+        internal readonly Queue<long> GuaranteedSupportEpochOrder = new();
+        private int _totalGlobalSpendsLifetime;
+
+        public const int MaxRetainedReceiptDigests = 1024;
+        public const int MaxRetainedOpportunitySequences = 1024;
+        public const int MaxRetainedGuaranteedEpochs = 512;
+
+        internal void RecordProcessedReceipt(string txId, string digest)
+        {
+            if (string.IsNullOrEmpty(txId)) return;
+            if (!ProcessedReceiptDigests.ContainsKey(txId))
+                ProcessedReceiptOrder.Enqueue(txId);
+            ProcessedReceiptDigests[txId] = digest;
+            while (ProcessedReceiptDigests.Count > MaxRetainedReceiptDigests && ProcessedReceiptOrder.Count > 0)
+            {
+                string oldest = ProcessedReceiptOrder.Dequeue();
+                ProcessedReceiptDigests.Remove(oldest);
+            }
+        }
+
+        internal void RecordOpportunitySequence(string opKey, int seq)
+        {
+            if (string.IsNullOrEmpty(opKey)) return;
+            if (!OpportunitySequences.ContainsKey(opKey))
+                OpportunitySequenceOrder.Enqueue(opKey);
+            OpportunitySequences[opKey] = seq;
+            if (OpportunitySequenceOrder.Count > MaxRetainedOpportunitySequences)
+                CompactOpportunitySequenceOrder();
+            while (OpportunitySequences.Count > MaxRetainedOpportunitySequences && OpportunitySequenceOrder.Count > 0)
+            {
+                string oldest = OpportunitySequenceOrder.Dequeue();
+                if (!ReservationsByOpportunity.TryGetValue(oldest, out var res) || !res.IsActive)
+                    OpportunitySequences.Remove(oldest);
+            }
+        }
+
+        internal void CompactOpportunitySequenceOrder()
+        {
+            if (OpportunitySequenceOrder.Count <= OpportunitySequences.Count)
+                return;
+
+            int count = OpportunitySequenceOrder.Count;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < count; i++)
+            {
+                string key = OpportunitySequenceOrder.Dequeue();
+                if (OpportunitySequences.ContainsKey(key) && seen.Add(key))
+                    OpportunitySequenceOrder.Enqueue(key);
+            }
+        }
+
+        internal void RecordGuaranteedSupportEpoch(long roomEpoch)
+        {
+            if (roomEpoch == 0) return;
+            if (GuaranteedSupportRoomEpochs.Add(roomEpoch))
+                GuaranteedSupportEpochOrder.Enqueue(roomEpoch);
+            while (GuaranteedSupportRoomEpochs.Count > MaxRetainedGuaranteedEpochs && GuaranteedSupportEpochOrder.Count > 0)
+                GuaranteedSupportRoomEpochs.Remove(GuaranteedSupportEpochOrder.Dequeue());
+        }
+
+        internal void RecordGlobalSpendRoom(int room, string channel)
+        {
+            _totalGlobalSpendsLifetime++;
+            GlobalSpendCombatRooms.Add(room);
+            string ch = channel ?? string.Empty;
+            if (!ChannelSpendCombatRooms.TryGetValue(ch, out var list))
+                ChannelSpendCombatRooms[ch] = list = new List<int>();
+            list.Add(room);
+        }
+
+        internal void PruneBoundedHistory(DirectorProfile profile, long currentRoomEpoch = 0, int currentCombatRoom = 0)
+        {
+            if (profile == null) return;
+            int keepSpan = Math.Max(profile.RollingWindowCombatRooms, profile.CooldownCombatRooms) + 4;
+            int effectiveRoom = Math.Max(LastCommittedCombatRoom, currentCombatRoom);
+            int cutoff = effectiveRoom - keepSpan;
+
+            // Expire active unreceipted reservations whose room epoch, combat room, or rolling window has passed (F22 + R3-M04).
+            foreach (var kv in ReservationsByOpportunity)
+            {
+                var res = kv.Value;
+                if (res == null || !res.IsActive || res.IsConsumed) continue;
+                bool expiredByEpoch = currentRoomEpoch > 0 && res.ExpiresAtRoomEpoch > 0 && currentRoomEpoch > res.ExpiresAtRoomEpoch;
+                bool expiredByNextRoom = currentCombatRoom > 0 && currentCombatRoom > res.CommittedCombatRoomIndex;
+                bool expiredByRoom = cutoff > 0 && res.CommittedCombatRoomIndex < cutoff;
+                if (expiredByEpoch || expiredByNextRoom || expiredByRoom)
+                    res.IsActive = false;
+            }
+
+            if (cutoff > 0)
+            {
+                GlobalSpendCombatRooms.RemoveAll(r => r < cutoff);
+                foreach (var list in ChannelSpendCombatRooms.Values)
+                    list.RemoveAll(r => r < cutoff);
+
+                var staleKeys = new List<string>();
+                foreach (var kv in ReservationsByOpportunity)
+                {
+                    if (!kv.Value.IsActive && kv.Value.CommittedCombatRoomIndex < cutoff)
+                        staleKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < staleKeys.Count; i++)
+                {
+                    ReservationsByOpportunity.Remove(staleKeys[i]);
+                    OpportunitySequences.Remove(staleKeys[i]);
+                }
+                if (staleKeys.Count > 0)
+                    CompactOpportunitySequenceOrder();
+            }
+        }
 
         public int GetConsecutiveMisses(string targetKey)
         {
@@ -526,7 +689,7 @@ namespace ZeroEngine.Director
         public bool IsChannelConflicted(string channel) =>
             !string.IsNullOrWhiteSpace(channel) && ConflictedChannels.Contains(channel);
 
-        public int TotalGlobalSpends => GlobalSpendCombatRooms.Count;
+        public int TotalGlobalSpends => Math.Max(_totalGlobalSpendsLifetime, GlobalSpendCombatRooms.Count);
 
         public int ActiveReservationCount
         {
@@ -556,10 +719,13 @@ namespace ZeroEngine.Director
                 RuleVersion = RuleVersion,
                 StateRevision = StateRevision,
                 NextLogicalSequence = NextLogicalSequence,
-                LastCommittedCombatRoom = LastCommittedCombatRoom
+                LastCommittedCombatRoom = LastCommittedCombatRoom,
+                _totalGlobalSpendsLifetime = _totalGlobalSpendsLifetime
             };
             foreach (var kv in OpportunitySequences)
                 copy.OpportunitySequences[kv.Key] = kv.Value;
+            foreach (var k in OpportunitySequenceOrder)
+                copy.OpportunitySequenceOrder.Enqueue(k);
             copy.GlobalSpendCombatRooms.AddRange(GlobalSpendCombatRooms);
             foreach (var kv in ChannelSpendCombatRooms)
                 copy.ChannelSpendCombatRooms[kv.Key] = new List<int>(kv.Value);
@@ -569,10 +735,14 @@ namespace ZeroEngine.Director
                 copy.ReservationsByOpportunity[kv.Key] = kv.Value.Clone();
             foreach (var kv in ProcessedReceiptDigests)
                 copy.ProcessedReceiptDigests[kv.Key] = kv.Value;
+            foreach (var k in ProcessedReceiptOrder)
+                copy.ProcessedReceiptOrder.Enqueue(k);
             foreach (var ch in ConflictedChannels)
                 copy.ConflictedChannels.Add(ch);
             foreach (var ep in GuaranteedSupportRoomEpochs)
                 copy.GuaranteedSupportRoomEpochs.Add(ep);
+            foreach (var ep in GuaranteedSupportEpochOrder)
+                copy.GuaranteedSupportEpochOrder.Enqueue(ep);
             return copy;
         }
     }
@@ -660,11 +830,42 @@ namespace ZeroEngine.Director
         }
     }
 
+    public sealed class DirectorReplayStepOutcome
+    {
+        public int StepIndex { get; }
+        public string OpportunityKey { get; }
+        public bool ReserveAttempted { get; }
+        public bool ReserveSucceeded { get; }
+        public string ReserveRejectionCode { get; }
+        public int ReceiptsAppliedCount { get; }
+        public int ReceiptsFailedCount { get; }
+        internal int PlanIndex { get; set; } = -1;
+
+        public DirectorReplayStepOutcome(
+            int stepIndex,
+            string opportunityKey,
+            bool reserveAttempted,
+            bool reserveSucceeded,
+            string reserveRejectionCode,
+            int receiptsAppliedCount,
+            int receiptsFailedCount)
+        {
+            StepIndex = stepIndex;
+            OpportunityKey = opportunityKey ?? string.Empty;
+            ReserveAttempted = reserveAttempted;
+            ReserveSucceeded = reserveSucceeded;
+            ReserveRejectionCode = reserveRejectionCode ?? string.Empty;
+            ReceiptsAppliedCount = receiptsAppliedCount;
+            ReceiptsFailedCount = receiptsFailedCount;
+        }
+    }
+
     public sealed class DirectorReplayReport
     {
         public string ProfileId { get; }
         public string RuleDigest { get; }
         public IReadOnlyList<DirectorDecisionPlan> Plans { get; }
+        public IReadOnlyList<DirectorReplayStepOutcome> StepOutcomes { get; }
         public DirectorState FinalState { get; }
 
         public DirectorReplayReport(
@@ -672,10 +873,21 @@ namespace ZeroEngine.Director
             string ruleDigest,
             IReadOnlyList<DirectorDecisionPlan> plans,
             DirectorState finalState)
+            : this(profileId, ruleDigest, plans, finalState, Array.Empty<DirectorReplayStepOutcome>())
+        {
+        }
+
+        public DirectorReplayReport(
+            string profileId,
+            string ruleDigest,
+            IReadOnlyList<DirectorDecisionPlan> plans,
+            DirectorState finalState,
+            IReadOnlyList<DirectorReplayStepOutcome> stepOutcomes)
         {
             ProfileId = profileId ?? string.Empty;
             RuleDigest = ruleDigest ?? string.Empty;
             Plans = plans ?? Array.Empty<DirectorDecisionPlan>();
+            StepOutcomes = stepOutcomes ?? Array.Empty<DirectorReplayStepOutcome>();
             FinalState = finalState;
         }
     }

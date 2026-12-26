@@ -28,7 +28,8 @@ namespace ZeroEngine.Director
     {
         Flat = 0,
         PercentAdd = 1,
-        PercentMult = 2
+        PercentMult = 2,
+        Unknown = 3
     }
 
     public sealed class BuildStatModifierSpec
@@ -50,6 +51,10 @@ namespace ZeroEngine.Director
         public double? SoftCap { get; set; }
         public double? HardCap { get; set; }
         public bool AllowNegative { get; set; }
+        public bool Rounded { get; set; }
+        public double? PrecomputedBeforeValue { get; set; }
+        public double? PrecomputedAfterUncappedValue { get; set; }
+        public double? PrecomputedAfterValue { get; set; }
         public string SecondaryScopeLabel { get; set; } = string.Empty;
         public double? SecondaryCurrentValue { get; set; }
         public double? SecondaryHardCap { get; set; }
@@ -239,55 +244,84 @@ namespace ZeroEngine.Director
         }
 
         /// <summary>
-        /// Evaluates ordered stat modifiers (Flat, PercentAdd, PercentMult) grouped by ascending Order,
-        /// matching StatModifierOperand.EvaluateOrdered without mutating any modifier instances.
+        /// Evaluates ordered stat modifiers (Flat, PercentAdd, PercentMult) sorted by ascending Order,
+        /// matching StatModifierArithmetic.EvaluateOrdered (adjacent PercentAdd grouped, empty list preserves
+        /// baseValue unclamped, optional negative clamp).
         /// </summary>
         public static double EvaluateOrderedStat(
             double baseValue,
             IReadOnlyList<BuildStatModifierSpec> modifiers,
             bool allowNegative = false,
-            double? hardCap = null)
-        {
-            double value = baseValue;
-            if (modifiers != null && modifiers.Count > 0)
-            {
-                var ordered = new List<BuildStatModifierSpec>(modifiers.Count);
-                for (int i = 0; i < modifiers.Count; i++)
-                {
-                    if (modifiers[i] != null && !modifiers[i].IsDynamicFormula)
-                        ordered.Add(modifiers[i]);
-                }
-                ordered.Sort((a, b) => a.Order.CompareTo(b.Order));
+            double? hardCap = null) =>
+            EvaluateOrderedStat(baseValue, modifiers, allowNegative, hardCap, rounded: false);
 
-                double percentAddSum = 0d;
-                for (int i = 0; i < ordered.Count; i++)
+        /// <summary>
+        /// Evaluates ordered stat modifiers (Flat, PercentAdd, PercentMult) sorted by ascending Order
+        /// with explicit ceiling rounding support.
+        /// </summary>
+        public static double EvaluateOrderedStat(
+            double baseValue,
+            IReadOnlyList<BuildStatModifierSpec> modifiers,
+            bool allowNegative,
+            double? hardCap,
+            bool rounded)
+        {
+            if (modifiers == null || modifiers.Count == 0)
+            {
+                return hardCap.HasValue && baseValue > hardCap.Value ? hardCap.Value : baseValue;
+            }
+
+            var ordered = new List<BuildStatModifierSpec>(modifiers.Count);
+            for (int i = 0; i < modifiers.Count; i++)
+            {
+                var m = modifiers[i];
+                if (m != null && !m.IsDynamicFormula
+                    && (m.ModKind == BuildStatModKind.Flat
+                        || m.ModKind == BuildStatModKind.PercentAdd
+                        || m.ModKind == BuildStatModKind.PercentMult))
                 {
-                    var m = ordered[i];
-                    if (m.ModKind == BuildStatModKind.Flat)
+                    ordered.Add(m);
+                }
+            }
+            if (ordered.Count == 0)
+            {
+                return hardCap.HasValue && baseValue > hardCap.Value ? hardCap.Value : baseValue;
+            }
+
+            ordered.Sort((a, b) => a.Order.CompareTo(b.Order));
+
+            double value = baseValue;
+            double percentAddSum = 0d;
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                var m = ordered[i];
+                if (m.ModKind == BuildStatModKind.Flat)
+                {
+                    value += m.Value;
+                }
+                else if (m.ModKind == BuildStatModKind.PercentAdd)
+                {
+                    percentAddSum += m.Value;
+                    bool nextIsAdditive = i + 1 < ordered.Count
+                                          && ordered[i + 1].ModKind == BuildStatModKind.PercentAdd;
+                    if (!nextIsAdditive)
                     {
-                        value += m.Value;
+                        value *= 1.0 + percentAddSum;
+                        percentAddSum = 0d;
                     }
-                    else if (m.ModKind == BuildStatModKind.PercentAdd)
-                    {
-                        percentAddSum += m.Value;
-                        bool nextIsSameGroup = i + 1 < ordered.Count
-                                               && ordered[i + 1].ModKind == BuildStatModKind.PercentAdd
-                                               && ordered[i + 1].Order == m.Order;
-                        if (!nextIsSameGroup)
-                        {
-                            value *= 1.0 + percentAddSum;
-                            percentAddSum = 0d;
-                        }
-                    }
-                    else if (m.ModKind == BuildStatModKind.PercentMult)
-                    {
-                        value *= 1.0 + m.Value;
-                    }
+                }
+                else if (m.ModKind == BuildStatModKind.PercentMult)
+                {
+                    value *= 1.0 + m.Value;
                 }
             }
 
+            if (rounded)
+                value = Math.Ceiling(value);
             if (!allowNegative && value < 0d)
                 value = 0d;
+            if (value > int.MaxValue)
+                value = int.MaxValue;
             if (hardCap.HasValue && value > hardCap.Value)
                 value = hardCap.Value;
             return value;
@@ -382,11 +416,18 @@ namespace ZeroEngine.Director
                 return;
 
             var byStat = new Dictionary<string, List<BuildStatModifierSpec>>(StringComparer.Ordinal);
+            var incompleteStats = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < candidate.StaticModifiers.Count; i++)
             {
                 var mod = candidate.StaticModifiers[i];
-                if (mod == null || string.IsNullOrWhiteSpace(mod.StatId) || mod.IsDynamicFormula)
+                if (mod == null || string.IsNullOrWhiteSpace(mod.StatId))
                     continue;
+                if (mod.IsDynamicFormula || mod.ModKind == BuildStatModKind.Unknown)
+                {
+                    // Dynamic formula or unknown modifier type on this stat prevents provable static net gain.
+                    incompleteStats.Add(mod.StatId);
+                    continue;
+                }
                 if (!byStat.TryGetValue(mod.StatId, out var list))
                 {
                     list = new List<BuildStatModifierSpec>();
@@ -397,17 +438,64 @@ namespace ZeroEngine.Director
 
             foreach (var pair in byStat.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             {
+                if (incompleteStats.Contains(pair.Key))
+                    continue;
                 if (!snapshot.StatsById.TryGetValue(pair.Key, out var statSnap) || statSnap == null)
                     continue;
 
                 var existing = statSnap.ExistingModifiers ?? new List<BuildStatModifierSpec>();
-                var combined = new List<BuildStatModifierSpec>(existing.Count + pair.Value.Count);
-                combined.AddRange(existing);
-                combined.AddRange(pair.Value);
+                bool existingIncomplete = false;
+                for (int i = 0; i < existing.Count; i++)
+                {
+                    var em = existing[i];
+                    if (em != null && (em.IsDynamicFormula
+                        || (em.ModKind != BuildStatModKind.Flat
+                            && em.ModKind != BuildStatModKind.PercentAdd
+                            && em.ModKind != BuildStatModKind.PercentMult)))
+                    {
+                        existingIncomplete = true;
+                        break;
+                    }
+                }
+                bool hasCompletePrecomputed = statSnap.PrecomputedBeforeValue.HasValue
+                    && statSnap.PrecomputedAfterValue.HasValue
+                    && !double.IsNaN(statSnap.PrecomputedBeforeValue.Value)
+                    && !double.IsInfinity(statSnap.PrecomputedBeforeValue.Value)
+                    && !double.IsNaN(statSnap.PrecomputedAfterValue.Value)
+                    && !double.IsInfinity(statSnap.PrecomputedAfterValue.Value)
+                    && (!statSnap.PrecomputedAfterUncappedValue.HasValue
+                        || (!double.IsNaN(statSnap.PrecomputedAfterUncappedValue.Value)
+                            && !double.IsInfinity(statSnap.PrecomputedAfterUncappedValue.Value)));
 
-                double before = EvaluateOrderedStat(statSnap.BaseValue, existing, statSnap.AllowNegative, statSnap.HardCap);
-                double afterUncapped = EvaluateOrderedStat(statSnap.BaseValue, combined, statSnap.AllowNegative, null);
-                double after = EvaluateOrderedStat(statSnap.BaseValue, combined, statSnap.AllowNegative, statSnap.HardCap);
+                // F17: Existing dynamic/unknown modifiers require a COMPLETE finite precomputed pair;
+                // never fall back to evaluating with dropped dynamic modifiers.
+                if (existingIncomplete && !hasCompletePrecomputed)
+                    continue;
+
+                double? effectiveCap = statSnap.HasOverflowConversion ? null : statSnap.HardCap;
+                double beforeUncapped;
+                double before;
+                double afterUncapped;
+                double after;
+                if (hasCompletePrecomputed)
+                {
+                    beforeUncapped = statSnap.PrecomputedBeforeValue.Value;
+                    before = effectiveCap.HasValue && beforeUncapped > effectiveCap.Value ? effectiveCap.Value : beforeUncapped;
+                    afterUncapped = statSnap.PrecomputedAfterUncappedValue ?? statSnap.PrecomputedAfterValue.Value;
+                    after = effectiveCap.HasValue && afterUncapped > effectiveCap.Value ? effectiveCap.Value : statSnap.PrecomputedAfterValue.Value;
+                }
+                else
+                {
+                    var combined = new List<BuildStatModifierSpec>(existing.Count + pair.Value.Count);
+                    combined.AddRange(existing);
+                    combined.AddRange(pair.Value);
+
+                    beforeUncapped = EvaluateOrderedStat(statSnap.BaseValue, existing, statSnap.AllowNegative, null, statSnap.Rounded);
+                    before = effectiveCap.HasValue && beforeUncapped > effectiveCap.Value ? effectiveCap.Value : beforeUncapped;
+                    afterUncapped = EvaluateOrderedStat(statSnap.BaseValue, combined, statSnap.AllowNegative, null, statSnap.Rounded);
+                    after = effectiveCap.HasValue && afterUncapped > effectiveCap.Value ? effectiveCap.Value : afterUncapped;
+                }
+
                 double netDelta = after - before;
                 double relGainPct = Math.Abs(before) > Epsilon ? (netDelta / Math.Abs(before)) * 100.0 : 0d;
                 string statName = string.IsNullOrWhiteSpace(statSnap.DisplayName) ? statSnap.StatId : statSnap.DisplayName;
@@ -420,9 +508,16 @@ namespace ZeroEngine.Director
                     && !statSnap.HasOverflowConversion)
                 {
                     report.HasSaturationWarning = true;
-                    string baseNote = netDelta > Epsilon
-                        ? $"其余攻击仍可提升（{before:0.##}→{after:0.##}）"
-                        : "且主体该属性也已达上限";
+                    string baseNote;
+                    if (netDelta > Epsilon)
+                        baseNote = $"其余攻击仍可提升（{before:0.##}→{after:0.##}）";
+                    else if (netDelta < -Epsilon)
+                        baseNote = $"且主体该属性将降低（{before:0.##}→{after:0.##}）";
+                    else if (statSnap.HardCap.HasValue && after >= statSnap.HardCap.Value - Epsilon)
+                        baseNote = "且主体该属性也已达上限";
+                    else
+                        baseNote = "且主体该属性无净变化";
+
                     report.Entries.Add(new BuildAdviceEntry
                     {
                         Kind = BuildAdviceKind.StatSaturationWarning,
@@ -438,24 +533,29 @@ namespace ZeroEngine.Director
                     continue;
                 }
 
-                // Primary hard-cap saturation check.
+                // Primary hard-cap saturation check: report only newly wasted overflow, not pre-existing excess.
                 if (statSnap.HardCap.HasValue && afterUncapped > statSnap.HardCap.Value + Epsilon && !statSnap.HasOverflowConversion)
                 {
-                    report.HasSaturationWarning = true;
-                    double wasted = afterUncapped - after;
-                    report.Entries.Add(new BuildAdviceEntry
+                    double preExistingOverflow = Math.Max(0d, beforeUncapped - statSnap.HardCap.Value);
+                    double totalOverflow = Math.Max(0d, afterUncapped - statSnap.HardCap.Value);
+                    double newWasted = Math.Max(0d, totalOverflow - preExistingOverflow);
+                    if (newWasted > Epsilon || netDelta > Epsilon)
                     {
-                        Kind = BuildAdviceKind.StatSaturationWarning,
-                        EvidenceLevel = BuildAdviceEvidenceLevel.ConditionallyProvable,
-                        Headline = $"{statName} 接近/触发上限（{before:0.##}→{after:0.##}，溢出 {wasted:0.##}）",
-                        Detail = $"无溢出转化机制，超出上限 {statSnap.HardCap.Value:0.##} 的部分不会生效。",
-                        Scope = "stat:" + statSnap.StatId,
-                        SeriesOrStatId = statSnap.StatId,
-                        BeforeValue = before,
-                        AfterValue = after,
-                        NetRelativeGainPct = relGainPct
-                    });
-                    continue;
+                        report.HasSaturationWarning = true;
+                        report.Entries.Add(new BuildAdviceEntry
+                        {
+                            Kind = BuildAdviceKind.StatSaturationWarning,
+                            EvidenceLevel = BuildAdviceEvidenceLevel.ConditionallyProvable,
+                            Headline = $"{statName} 接近/触发上限（{before:0.##}→{after:0.##}，新增溢出 {newWasted:0.##}）",
+                            Detail = $"无溢出转化机制，本次新增超出上限 {statSnap.HardCap.Value:0.##} 的 {newWasted:0.##} 不会生效。",
+                            Scope = "stat:" + statSnap.StatId,
+                            SeriesOrStatId = statSnap.StatId,
+                            BeforeValue = before,
+                            AfterValue = after,
+                            NetRelativeGainPct = relGainPct
+                        });
+                        continue;
+                    }
                 }
 
                 if (Math.Abs(netDelta) > Epsilon)
@@ -549,17 +649,47 @@ namespace ZeroEngine.Director
                     bestRank = rank;
                 }
             }
+
+            // If a card ability is blocked by a passive AND another unblocked synergy still crosses,
+            // keep the blocker warning primary while surfacing the still-active partial effect in one line.
+            if (best.Kind == BuildAdviceKind.AbilityInstallBlocked)
+            {
+                BuildAdviceEntry activeSynergy = null;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    if (entries[i].Kind == BuildAdviceKind.SynergyThresholdCross && string.IsNullOrEmpty(entries[i].Blocker))
+                    {
+                        activeSynergy = entries[i];
+                        break;
+                    }
+                }
+                if (activeSynergy != null)
+                {
+                    return new BuildAdviceEntry
+                    {
+                        Kind = best.Kind,
+                        EvidenceLevel = best.EvidenceLevel,
+                        Headline = $"{best.Headline}；仍激活 {activeSynergy.Headline}",
+                        Detail = $"{best.Detail} {activeSynergy.Detail}",
+                        Scope = best.Scope,
+                        Blocker = best.Blocker,
+                        SeriesOrStatId = best.SeriesOrStatId
+                    };
+                }
+            }
+
             return best;
         }
 
-        private static int GetEntryRank(BuildAdviceEntry entry) => entry.Kind switch
+        private static int GetEntryRank(BuildAdviceEntry entry)
         {
-            BuildAdviceKind.SynergyThresholdCross => 0,
-            BuildAdviceKind.MechanicCombo => 1,
-            BuildAdviceKind.StatSaturationWarning => 2,
-            BuildAdviceKind.AbilityInstallBlocked => 3,
-            BuildAdviceKind.StatMarginalGain => 4,
-            _ => 9
-        };
+            if (entry.Kind == BuildAdviceKind.AbilityInstallBlocked) return 0;
+            if (entry.Kind == BuildAdviceKind.SynergyThresholdCross && !string.IsNullOrEmpty(entry.Blocker)) return 1;
+            if (entry.Kind == BuildAdviceKind.StatSaturationWarning) return 2;
+            if (entry.Kind == BuildAdviceKind.SynergyThresholdCross) return 3;
+            if (entry.Kind == BuildAdviceKind.MechanicCombo) return 4;
+            if (entry.Kind == BuildAdviceKind.StatMarginalGain) return 5;
+            return 9;
+        }
     }
 }
