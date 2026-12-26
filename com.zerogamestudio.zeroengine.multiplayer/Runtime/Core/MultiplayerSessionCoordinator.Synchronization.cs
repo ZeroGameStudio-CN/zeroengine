@@ -300,15 +300,25 @@ namespace ZeroEngine.Multiplayer
             MultiplayerPeer peer,
             CancellationToken cancellationToken)
         {
-            OperationResult busy;
-            if (!TryBeginOperation(out busy))
+            if (peer.User.Id.IsEmpty)
             {
-                return busy;
+                return SetLastResult(OperationResult.Failure(
+                    MultiplayerErrorCode.InvalidArgument,
+                    "multiplayer.error.restore_peer_missing"));
             }
 
-            try
+            int generation;
+            lock (_pendingPeerConnectionLock)
             {
-                int generation = _operationGeneration.Begin();
+                if (_disposed || _operationInProgress ||
+                    _activePeerRestores.Contains(peer.User.Id) ||
+                    _activePeerRestores.Count >= MaxConcurrentPeerRestores)
+                {
+                    return OperationResult.Failure(
+                        MultiplayerErrorCode.Busy,
+                        "multiplayer.error.operation_in_progress");
+                }
+
                 if (!_driver.IsServer || Phase != SessionPhase.InGame)
                 {
                     return SetLastResult(OperationResult.Failure(
@@ -316,6 +326,12 @@ namespace ZeroEngine.Multiplayer
                         "multiplayer.error.server_restore_not_available"));
                 }
 
+                generation = _operationGeneration.Current;
+                _activePeerRestores.Add(peer.User.Id);
+            }
+
+            try
+            {
                 OperationResult restore = await RunWithTimeout(
                     token => _game.RestorePeerAsync(peer, token),
                     _config.InitialSyncTimeout,
@@ -323,7 +339,7 @@ namespace ZeroEngine.Multiplayer
                     MultiplayerErrorCode.SynchronizationFailed,
                     "multiplayer.error.restore_failed");
 
-                if (!IsCurrent(generation))
+                if (!IsCurrent(generation) || !_driver.IsServer || Phase != SessionPhase.InGame)
                 {
                     return SetLastResult(StaleResult());
                 }
@@ -333,13 +349,41 @@ namespace ZeroEngine.Multiplayer
                     return SetLastResult(restore);
                 }
 
-                if (_room != null)
+                bool lockAcquired = false;
+                try
                 {
-                    _room = _room.WithMemberPhase(peer.User.Id, MemberConnectionPhase.Ready);
-                    OperationResult publish = PublishCurrentRoomState();
-                    if (!publish.Succeeded)
+                    await _operationLock.WaitAsync(cancellationToken);
+                    lockAcquired = true;
+                    if (!IsCurrent(generation) || !_driver.IsServer || Phase != SessionPhase.InGame)
                     {
-                        return SetLastResult(publish);
+                        return SetLastResult(StaleResult());
+                    }
+
+                    if (_room != null)
+                    {
+                        _room = _room.WithMemberPhase(peer.User.Id, MemberConnectionPhase.Ready);
+                        OperationResult publish = PublishCurrentRoomState();
+                        if (!publish.Succeeded)
+                        {
+                            return SetLastResult(publish);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return SetLastResult(OperationResult.Failure(
+                        MultiplayerErrorCode.Cancelled,
+                        "multiplayer.error.restore_failed"));
+                }
+                catch (ObjectDisposedException)
+                {
+                    return SetLastResult(StaleResult());
+                }
+                finally
+                {
+                    if (lockAcquired)
+                    {
+                        try { _operationLock.Release(); } catch (ObjectDisposedException) { }
                     }
                 }
 
@@ -347,7 +391,12 @@ namespace ZeroEngine.Multiplayer
             }
             finally
             {
-                EndOperation();
+                lock (_pendingPeerConnectionLock)
+                {
+                    _activePeerRestores.Remove(peer.User.Id);
+                }
+
+                TryStartPendingPeerSynchronization();
             }
         }
 
@@ -410,6 +459,7 @@ namespace ZeroEngine.Multiplayer
         {
             while (true)
             {
+                List<MultiplayerPeer> concurrentRestores = null;
                 PlatformUserId userId = default(PlatformUserId);
                 MultiplayerPeer peer = default(MultiplayerPeer);
                 bool restoring = false;
@@ -425,30 +475,82 @@ namespace ZeroEngine.Multiplayer
                         return;
                     }
 
-                    bool found = false;
-                    foreach (PlatformUserId pendingUserId in _pendingPeerConnections)
+                    restoring = Phase == SessionPhase.InGame;
+                    if (restoring)
                     {
-                        if (!TryGetPeer(pendingUserId, out peer))
+                        int availableSlots = MaxConcurrentPeerRestores - _activePeerRestores.Count;
+                        if (availableSlots <= 0)
                         {
-                            continue;
+                            _peerConnectionPumpRunning = false;
+                            return;
                         }
 
-                        userId = pendingUserId;
-                        found = true;
-                        break;
-                    }
+                        var readyUsers = new List<PlatformUserId>();
+                        foreach (PlatformUserId pendingUserId in _pendingPeerConnections)
+                        {
+                            if (readyUsers.Count >= availableSlots)
+                            {
+                                break;
+                            }
 
-                    if (!found)
+                            if (_activePeerRestores.Contains(pendingUserId) || !TryGetPeer(pendingUserId, out MultiplayerPeer candidate))
+                            {
+                                continue;
+                            }
+
+                            readyUsers.Add(pendingUserId);
+                            concurrentRestores ??= new List<MultiplayerPeer>();
+                            concurrentRestores.Add(candidate);
+                        }
+
+                        if (concurrentRestores == null || concurrentRestores.Count == 0)
+                        {
+                            _peerConnectionPumpRunning = false;
+                            return;
+                        }
+
+                        for (int i = 0; i < readyUsers.Count; i++)
+                        {
+                            _pendingPeerConnections.Remove(readyUsers[i]);
+                        }
+                    }
+                    else
                     {
-                        _peerConnectionPumpRunning = false;
-                        return;
-                    }
+                        bool found = false;
+                        foreach (PlatformUserId pendingUserId in _pendingPeerConnections)
+                        {
+                            if (!TryGetPeer(pendingUserId, out peer))
+                            {
+                                continue;
+                            }
 
-                    _pendingPeerConnections.Remove(userId);
-                    restoring = Phase == SessionPhase.InGame;
+                            userId = pendingUserId;
+                            found = true;
+                            break;
+                        }
+
+                        if (!found)
+                        {
+                            _peerConnectionPumpRunning = false;
+                            return;
+                        }
+
+                        _pendingPeerConnections.Remove(userId);
+                    }
                 }
 
-                OperationResult result = await SynchronizeConnectedPeerAsync(peer, restoring);
+                if (restoring)
+                {
+                    for (int i = 0; i < concurrentRestores.Count; i++)
+                    {
+                        MultiplayerPeer restoreTarget = concurrentRestores[i];
+                        _ = RunConcurrentPeerRestoreAsync(restoreTarget);
+                    }
+
+                    continue;
+                }
+
+                OperationResult result = await SynchronizeConnectedPeerAsync(peer, false);
                 if (!result.Succeeded && result.ErrorCode == MultiplayerErrorCode.Busy)
                 {
                     lock (_pendingPeerConnectionLock)
@@ -461,6 +563,24 @@ namespace ZeroEngine.Multiplayer
                     TryStartPendingPeerSynchronization();
                     return;
                 }
+            }
+        }
+
+        private async Task RunConcurrentPeerRestoreAsync(MultiplayerPeer peer)
+        {
+            OperationResult result = await SynchronizeConnectedPeerAsync(peer, true);
+            if (!result.Succeeded && result.ErrorCode == MultiplayerErrorCode.Busy)
+            {
+                lock (_pendingPeerConnectionLock)
+                {
+                    if (!_disposed && !_intentionalLeave)
+                    {
+                        _pendingPeerConnections.Add(peer.User.Id);
+                    }
+                }
+
+                await Task.Yield();
+                TryStartPendingPeerSynchronization();
             }
         }
 

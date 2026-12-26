@@ -62,6 +62,7 @@ namespace ZeroEngine.Render
         public event Action ArtDirectionChanged;
 
         public int ActiveFloorPuddles => WorldSplatters ? WorldSplatters.ActiveFloorPuddles : 0;
+        public int ActiveKeyedFloorResidues => WorldSplatters ? WorldSplatters.ActiveKeyedFloorResidues : 0;
         public int ActiveWallSplatters => WorldSplatters ? WorldSplatters.ActiveWallSplatters : 0;
         public int ActiveFootprints => WorldSplatters ? WorldSplatters.ActiveFootprints : 0;
         public int ActiveDrips => WorldSplatters ? WorldSplatters.ActiveDrips : 0;
@@ -135,6 +136,12 @@ namespace ZeroEngine.Render
 
         public void SpawnFootprint(Vector3 footWorldPos, float facingDirX, Vector2 pixelSize, float opacityScale, uint seed) =>
             BloodWorldSplatterPool.SpawnFootprint(this, footWorldPos, facingDirX, pixelSize, opacityScale, seed);
+
+        public bool UpsertFloorResidue(in BloodFloorResidue state) =>
+            BloodWorldSplatterPool.UpsertFloorResidue(this, in state);
+
+        public bool RemoveFloorResidue(uint localId) =>
+            BloodWorldSplatterPool.RemoveFloorResidue(this, localId);
 
         public void PlayLensOverlay(Vector2 hitDirection, uint seed, bool isDeath = true) =>
             BloodDeathLensOverlay.Play(this, hitDirection, seed, isDeath);

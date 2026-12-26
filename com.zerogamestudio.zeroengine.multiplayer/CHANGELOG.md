@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.0] - 2026-12-26
+### Added
+- **ZeroEngine.Multiplayer.Replication** (engine-free):
+  - `ReplicatedAudioSessionLedger<TKey>`: transport- and audio-backend-neutral epoch/one-shot sliding-window deduplication and multi-entity ref-counted loop ledger (consumed by `ReplicatedAudioGate` and custom project audio managers without requiring `com.zerogamestudio.zeroengine.audio`).
+  - `ReplicatedVisualContracts` & `CompactVisualCodec`: compact StateDerived / Cue visual contracts and codecs — 12B `ReplicatedBloodStainState` (tier-preserving quantization at 0.28/0.65), 24B `ReplicatedBloodWorldCue` + `BloodWorldCueBudgeter` (20Hz, <=2 cues/batch, 1360B/s/observer cap, spatial coalescing, DeathBurst priority), 24B `ReplicatedBloodFloorResidueState` + 8-puddle `ReplicatedFloorResidueLedger`, 2–22B full 10-bit `ReplicatedBodyVisualState` + `BodyVisualSourceSet` matching `BodyVisualHost` merge semantics, 4B `ReplicatedAfterImageCue`, 1B `ReplicatedWeaponBloodState`, and 2B `ReplicatedOutlineState` + priority-ordered `ReplicatedOutlineArbiter`.
+- **ZeroEngine.Multiplayer.Render** (`ZE_MULTIPLAYER_HAS_RENDER_VISUALS >= 1.1.1`, `ZE_MULTIPLAYER_HAS_RENDER_FLOOR_RESIDUE >= 1.2.0`):
+  - `ReplicatedBloodStainDriver` (deterministic `BloodSurface` reconstruction with mandatory `FlushPending` & local drips), `ReplicatedBloodWorldPlayer` (hit/death/puddle/wet-zone playback, independent per-actor `BloodSole` footsteps, and persistent floor puddle baseline reconciliation), `ReplicatedWeaponBloodDriver` (`BloodFormation`), `ReplicatedBodyVisualDriver` (unified player/enemy `BodyVisualHost` diffing with 0.65s freeze reconnect pre-advance), and `ReplicatedAfterImageDriver` (`SpritePoseHistory`).
+- **ZeroEngine.Multiplayer.RenderUrp** (new optional asmdef, `ZE_MULTIPLAYER_HAS_RENDER_URP >= 1.1.0`):
+  - `LocalProxyRimLightingBinder` (zero-network `SpriteRimLighting` binding for remote proxies/enemies) and `ReplicatedSilhouetteOutlineDriver` (2B priority-arbitrated outline driver supporting both `SpriteSilhouetteOutlineRegistry` and pluggable `IReplicatedOutlineApplier` for transparent-queue single-sprite shaders).
+- **ZeroEngine.Multiplayer.FishNet**: Transport-only `VisualBloodWorldBatchBroadcast`, `VisualFloorResidueBaselineBroadcast`, and `VisualAfterImageCueBroadcast` (zero Render/URP dependencies).
+### Fixed
+- **ZeroEngine.Multiplayer.Core**: Allow up to 4 concurrent `RestorePeerAsync` peer recoveries per session (scoped per `PlatformUserId` instead of holding the global single-slot operation lock) so simultaneous 3–4 player reconnects no longer serialize into cascading 15s timeouts, while still fencing against global session lifecycle transitions (`LeaveAsync`/`DisposeAsync`) and serializing room-snapshot phase publishes.
+
 ## [0.14.0] - 2026-12-25
 ### Added
 - **ZeroEngine.Multiplayer.Motion** (engine-free):

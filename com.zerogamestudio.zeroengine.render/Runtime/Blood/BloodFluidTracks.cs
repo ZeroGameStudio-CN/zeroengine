@@ -737,18 +737,28 @@ namespace ZeroEngine.Render
 
         public bool StepActor(Vector2 foot, bool supported, Vector2 groundNormal, Vector2 groundPoint, float actorZ, float speedX, float facingX, bool stepEvent, float now, Transform roomRoot = null)
         {
-            var stride = Sole.Move(foot, supported, speedX, stepEvent);
+            return StepActor(ref Sole, Audio, foot, supported, groundNormal, groundPoint, actorZ, speedX, facingX, stepEvent, now, roomRoot);
+        }
+
+        public bool StepActor(ref BloodSole actorSole, Vector2 foot, bool supported, Vector2 groundNormal, Vector2 groundPoint, float actorZ, float speedX, float facingX, bool stepEvent, float now, Transform roomRoot = null)
+        {
+            return StepActor(ref actorSole, null, foot, supported, groundNormal, groundPoint, actorZ, speedX, facingX, stepEvent, now, roomRoot);
+        }
+
+        public bool StepActor(ref BloodSole actorSole, BloodFootstepAudioTracker actorAudio, Vector2 foot, bool supported, Vector2 groundNormal, Vector2 groundPoint, float actorZ, float speedX, float facingX, bool stepEvent, float now, Transform roomRoot = null)
+        {
+            var stride = actorSole.Move(foot, supported, speedX, stepEvent);
             if (stride == BloodStride.None) return false;
             Vector2 n = groundNormal.sqrMagnitude > 0.01f ? groundNormal.normalized : Vector2.up;
             float facing = Mathf.Abs(speedX) > 0.35f ? Mathf.Sign(speedX) : (Mathf.Abs(facingX) > 0.05f ? Mathf.Sign(facingX) : 1f);
             float x = foot.x + (stride == BloodStride.Land ? 0f : 0.10f * facing);
             Vector3 p = new(x, groundPoint.y - (x - groundPoint.x) * n.x / Mathf.Max(0.05f, n.y), actorZ);
             bool wet = Contacts.Touching(p, n, now, out var touchedFluid, context);
-            float transfer = Sole.Transfer(stride, wet, touchedFluid, out var stampedFluid);
+            float transfer = actorSole.Transfer(stride, wet, touchedFluid, out var stampedFluid);
             if (wet)
             {
                 WetSteps++; if (stride == BloodStride.Land) WetLandings++;
-                LastContactCount = Contacts.LastHits; LastContact = p; Audio.NotifyWetRefill(); Kick(p, stride, facing, touchedFluid);
+                LastContactCount = Contacts.LastHits; LastContact = p; actorAudio?.NotifyWetRefill(); Kick(p, stride, facing, touchedFluid);
                 return true;
             }
             if (transfer <= 0f) return false;
@@ -778,8 +788,8 @@ namespace ZeroEngine.Render
                 else if (ProbeSpan(p.x + 0.34f, out deckMinZ, out deckMaxZ) == BloodDeckProbeOutcome.Supported3D) { p.x += 0.34f; hasDeck = true; }
                 else allowStamp = false;
             }
-            if (allowStamp && Stamp(p, n, Sole.Left, facing, transfer, stampedFluid, hasDeck, deckMinZ, deckMaxZ))
-            { Prints++; LastTransfer = transfer; LastContact = p; LastLeft = Sole.Left; return true; }
+            if (allowStamp && Stamp(p, n, actorSole.Left, facing, transfer, stampedFluid, hasDeck, deckMinZ, deckMaxZ))
+            { Prints++; LastTransfer = transfer; LastContact = p; LastLeft = actorSole.Left; return true; }
             return false;
         }
 

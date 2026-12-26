@@ -21,6 +21,9 @@ namespace ZeroEngine.Multiplayer
         private readonly object _pendingPeerConnectionLock = new object();
         private readonly HashSet<PlatformUserId> _pendingPeerConnections =
             new HashSet<PlatformUserId>();
+        private readonly HashSet<PlatformUserId> _activePeerRestores =
+            new HashSet<PlatformUserId>();
+        private const int MaxConcurrentPeerRestores = 4;
 
         private RoomSnapshot _room;
         private OperationResult _lastResult = OperationResult.Success();

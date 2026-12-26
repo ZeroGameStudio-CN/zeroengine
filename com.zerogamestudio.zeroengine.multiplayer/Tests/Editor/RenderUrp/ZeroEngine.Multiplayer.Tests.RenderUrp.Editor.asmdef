@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.Multiplayer.Tests.RenderUrp.Editor",
+  "rootNamespace": "ZeroEngine.Multiplayer.Tests.RenderUrp",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Multiplayer.RenderUrp",
+    "ZeroEngine.Render.Urp",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_MULTIPLAYER_HAS_RENDER_URP"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.render.urp",
+      "expression": "1.1.0",
+      "define": "ZE_MULTIPLAYER_HAS_RENDER_URP"
+    }
+  ],
+  "noEngineReferences": false
+}

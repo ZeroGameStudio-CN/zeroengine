@@ -1,0 +1,25 @@
+{
+  "name": "ZeroEngine.Multiplayer.RenderUrp",
+  "rootNamespace": "ZeroEngine.Multiplayer.RenderUrp",
+  "references": [
+    "ZeroEngine.Multiplayer.Replication",
+    "ZeroEngine.Render.Urp"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_RENDER_URP"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.render.urp",
+      "expression": "1.1.0",
+      "define": "ZE_MULTIPLAYER_HAS_RENDER_URP"
+    }
+  ],
+  "noEngineReferences": false
+}

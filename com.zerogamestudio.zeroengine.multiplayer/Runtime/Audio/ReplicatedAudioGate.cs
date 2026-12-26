@@ -17,34 +17,30 @@ namespace ZeroEngine.Multiplayer.Audio
     /// <summary>
     /// Deduplicates replicated one-shot audio events by session epoch and event ID, and manages
     /// continuous entity-scoped audio leases over <see cref="IAudioEventService"/>.
+    /// Delegates epoch, one-shot sliding window, and ref-counted loop state to
+    /// <see cref="ReplicatedAudioSessionLedger{TKey}"/>.
     /// </summary>
     public sealed class ReplicatedAudioGate
     {
         private readonly IAudioEventService _audio;
-        private readonly SlidingWindowEventLedger _oneShotEvents = new();
-        private readonly Dictionary<NetworkEntityKey, HashSet<AudioEventId>> _activeLoops = new();
-        private readonly Dictionary<AudioEventId, int> _loopRefCounts = new();
-        private uint _sessionEpoch;
+        private readonly ReplicatedAudioSessionLedger<AudioEventId> _ledger;
+        private readonly List<AudioEventId> _stoppedScratch = new();
 
         public ReplicatedAudioGate(IAudioEventService audio)
         {
             _audio = audio ?? throw new ArgumentNullException(nameof(audio));
+            _ledger = new ReplicatedAudioSessionLedger<AudioEventId>(
+                isValidKey: static id => !string.IsNullOrWhiteSpace(id.Value));
         }
 
-        public uint SessionEpoch => _sessionEpoch;
-        public int ActiveLoopEntityCount => _activeLoops.Count;
+        public uint SessionEpoch => _ledger.SessionEpoch;
+        public int ActiveLoopEntityCount => _ledger.ActiveLoopEntityCount;
 
         public void BeginEpoch(uint stateEpoch)
         {
-            if (stateEpoch == 0u)
-                throw new ArgumentOutOfRangeException(nameof(stateEpoch));
-
-            if (stateEpoch != _sessionEpoch)
-            {
-                StopAllLoops();
-                _oneShotEvents.Reset();
-                _sessionEpoch = stateEpoch;
-            }
+            _stoppedScratch.Clear();
+            _ledger.BeginEpoch(stateEpoch, _stoppedScratch);
+            StopDrainedLoops();
         }
 
         public bool TryPlayOneShot(
@@ -55,20 +51,16 @@ namespace ZeroEngine.Multiplayer.Audio
             bool isLocalOwner,
             ReplicatedAudioAudience audience = ReplicatedAudioAudience.All)
         {
-            if (stateEpoch == 0u || eventId == 0u || string.IsNullOrWhiteSpace(audioEvent.Value))
-                return false;
-
-            if (audience == ReplicatedAudioAudience.LocalOwnerOnly && !isLocalOwner)
-                return false;
-            if (audience == ReplicatedAudioAudience.RemoteObserversOnly && isLocalOwner)
-                return false;
-
-            if (stateEpoch < _sessionEpoch)
-                return false;
-            if (stateEpoch > _sessionEpoch)
-                BeginEpoch(stateEpoch);
-
-            if (!_oneShotEvents.TryAccept(eventId, out _))
+            _stoppedScratch.Clear();
+            bool accepted = _ledger.TryAcceptOneShot(
+                stateEpoch,
+                eventId,
+                audioEvent,
+                isLocalOwner,
+                (ReplicatedAudioAudienceKind)(byte)audience,
+                _stoppedScratch);
+            StopDrainedLoops();
+            if (!accepted)
                 return false;
 
             _audio.Play(audioEvent, worldPosition);
@@ -77,78 +69,44 @@ namespace ZeroEngine.Multiplayer.Audio
 
         public bool TryStartLoop(NetworkEntityKey entity, AudioEventId audioEvent, Vector3 worldPosition)
         {
-            if (!entity.IsValid || string.IsNullOrWhiteSpace(audioEvent.Value))
+            if (!_ledger.TryStartLoop(entity, audioEvent, out bool becameActive))
                 return false;
 
-            if (!_activeLoops.TryGetValue(entity, out HashSet<AudioEventId> set))
-            {
-                set = new HashSet<AudioEventId>();
-                _activeLoops[entity] = set;
-            }
-
-            if (!set.Add(audioEvent))
-                return false;
-
-            _loopRefCounts.TryGetValue(audioEvent, out int count);
-            _loopRefCounts[audioEvent] = count + 1;
-            if (count == 0)
+            if (becameActive)
                 _audio.Play(audioEvent, worldPosition);
             return true;
         }
 
         public bool TryStopLoop(NetworkEntityKey entity, AudioEventId audioEvent)
         {
-            if (!entity.IsValid || !_activeLoops.TryGetValue(entity, out HashSet<AudioEventId> set))
+            if (!_ledger.TryStopLoop(entity, audioEvent, out bool becameInactive))
                 return false;
 
-            if (!set.Remove(audioEvent))
-                return false;
-
-            if (set.Count == 0)
-                _activeLoops.Remove(entity);
-
-            ReleaseLoopRef(audioEvent);
+            if (becameInactive)
+                _audio.Stop(audioEvent);
             return true;
         }
 
         public int StopEntityLoops(NetworkEntityKey entity)
         {
-            if (!entity.IsValid || !_activeLoops.TryGetValue(entity, out HashSet<AudioEventId> set))
-                return 0;
-
-            _activeLoops.Remove(entity);
-            int stopped = 0;
-            foreach (AudioEventId id in set)
-            {
-                ReleaseLoopRef(id);
-                stopped++;
-            }
-
+            _stoppedScratch.Clear();
+            int stopped = _ledger.StopEntityLoops(entity, _stoppedScratch);
+            StopDrainedLoops();
             return stopped;
         }
 
         public void StopAllLoops()
         {
-            foreach (AudioEventId id in _loopRefCounts.Keys)
-                _audio.Stop(id);
-
-            _activeLoops.Clear();
-            _loopRefCounts.Clear();
+            _stoppedScratch.Clear();
+            _ledger.StopAllLoops(_stoppedScratch);
+            StopDrainedLoops();
         }
 
-        private void ReleaseLoopRef(AudioEventId id)
+        private void StopDrainedLoops()
         {
-            if (!_loopRefCounts.TryGetValue(id, out int count))
-                return;
-            if (count <= 1)
-            {
-                _loopRefCounts.Remove(id);
-                _audio.Stop(id);
-            }
-            else
-            {
-                _loopRefCounts[id] = count - 1;
-            }
+            for (int i = 0; i < _stoppedScratch.Count; i++)
+                _audio.Stop(_stoppedScratch[i]);
+            _stoppedScratch.Clear();
         }
     }
 }

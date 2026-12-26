@@ -62,6 +62,7 @@
     <Compile Include="../../Tests/Editor/Recovery/TwoPhaseTransitionGateTests.cs" />
     <Compile Include="../../Tests/Editor/Recovery/UnanimousChoiceGateTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ActorReplicationAndAnimationTests.cs" />
+    <Compile Include="../../Tests/Editor/Replication/ReplicatedVisualAndAudioLedgerTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicationKernelTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicationWindowTests.cs" />
     <Compile Include="../../Tests/Editor/SessionOperationQueueTests.cs" />

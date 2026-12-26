@@ -682,6 +682,83 @@ namespace ZeroEngine.Multiplayer.Tests
         }
 
         [Test]
+        public void RestorePeer_AllowsThreePeersToRestoreConcurrentlyWithoutSerialLockCascade()
+        {
+            var guest2 = new PlatformUser(new PlatformUserId("guest-2"), "Guest2");
+            var guest3 = new PlatformUser(new PlatformUserId("guest-3"), "Guest3");
+            ReachInGameHost();
+
+            // Expand active in-game room to 4 seats (Host + 3 reconnecting guests).
+            var members = new[]
+            {
+                new RoomMember(TestData.Host, MemberConnectionPhase.Ready, true, 0),
+                new RoomMember(TestData.Guest, MemberConnectionPhase.Disconnected, false, 1),
+                new RoomMember(guest2, MemberConnectionPhase.Disconnected, false, 2),
+                new RoomMember(guest3, MemberConnectionPhase.Disconnected, false, 3),
+            };
+            RoomSnapshot currentRoom = _coordinator.CurrentRoom;
+            var fourPlayerRoom = new RoomSnapshot(
+                currentRoom.Id,
+                currentRoom.HostId,
+                members,
+                4,
+                currentRoom.Visibility,
+                currentRoom.IsJoinable,
+                currentRoom.ProductId,
+                currentRoom.ProtocolVersion,
+                currentRoom.GameProtocolVersion,
+                currentRoom.ContentRevision,
+                currentRoom.BuildVersion,
+                currentRoom.GameRoomId,
+                currentRoom.SessionId,
+                currentRoom.SessionGeneration,
+                SessionPhase.InGame,
+                false);
+            _platform.EmitRoomEvent(new PlatformRoomEvent(
+                RoomEventType.RoomUpdated,
+                fourPlayerRoom.Id,
+                fourPlayerRoom.SessionGeneration,
+                fourPlayerRoom,
+                default(PlatformUserId)));
+
+            var gates = new Dictionary<PlatformUserId, TaskCompletionSource<OperationResult>>
+            {
+                [TestData.Guest.Id] = new TaskCompletionSource<OperationResult>(),
+                [guest2.Id] = new TaskCompletionSource<OperationResult>(),
+                [guest3.Id] = new TaskCompletionSource<OperationResult>(),
+            };
+            var started = new HashSet<PlatformUserId>();
+            _game.RestoreHandler = (peer, token) =>
+            {
+                started.Add(peer.User.Id);
+                return gates[peer.User.Id].Task;
+            };
+
+            Task<OperationResult> t1 = _coordinator.RestorePeerAsync(new MultiplayerPeer(TestData.Guest, 1), CancellationToken.None);
+            Task<OperationResult> t2 = _coordinator.RestorePeerAsync(new MultiplayerPeer(guest2, 2), CancellationToken.None);
+            Task<OperationResult> t3 = _coordinator.RestorePeerAsync(new MultiplayerPeer(guest3, 3), CancellationToken.None);
+
+            // All 3 restores must be executing concurrently before any of them completes.
+            Assert.AreEqual(3, started.Count, "All 3 peers must enter RestorePeerAsync concurrently without blocking each other.");
+            Assert.IsFalse(t1.IsCompleted || t2.IsCompleted || t3.IsCompleted);
+
+            // Duplicate restore for the same peer while already in-flight must still return Busy.
+            OperationResult duplicate = Complete(_coordinator.RestorePeerAsync(new MultiplayerPeer(TestData.Guest, 1), CancellationToken.None));
+            Assert.IsFalse(duplicate.Succeeded);
+            Assert.AreEqual(MultiplayerErrorCode.Busy, duplicate.ErrorCode);
+
+            foreach (var gate in gates.Values)
+                gate.SetResult(OperationResult.Success());
+
+            Assert.IsTrue(Complete(t1).Succeeded);
+            Assert.IsTrue(Complete(t2).Succeeded);
+            Assert.IsTrue(Complete(t3).Succeeded);
+            Assert.AreEqual(MemberConnectionPhase.Ready, _coordinator.CurrentRoom.Members[1].ConnectionPhase);
+            Assert.AreEqual(MemberConnectionPhase.Ready, _coordinator.CurrentRoom.Members[2].ConnectionPhase);
+            Assert.AreEqual(MemberConnectionPhase.Ready, _coordinator.CurrentRoom.Members[3].ConnectionPhase);
+        }
+
+        [Test]
         public void PlatformMembershipRefresh_DoesNotRegressKnownReadyPhases()
         {
             Assert.IsTrue(Complete(_coordinator.InitializeAsync(CancellationToken.None)).Succeeded);

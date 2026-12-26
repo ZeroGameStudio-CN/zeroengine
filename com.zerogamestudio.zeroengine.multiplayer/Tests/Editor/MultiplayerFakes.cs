@@ -251,6 +251,7 @@ namespace ZeroEngine.Multiplayer.Tests
         public OperationResult LocalSynchronizeResult { get; set; } = OperationResult.Success();
         public OperationResult SynchronizeResult { get; set; } = OperationResult.Success();
         public OperationResult RestoreResult { get; set; } = OperationResult.Success();
+        public Func<MultiplayerPeer, CancellationToken, Task<OperationResult>> RestoreHandler { get; set; }
         public int PrepareCalls { get; private set; }
         public int LocalSynchronizeCalls { get; private set; }
         public int SynchronizeCalls { get; private set; }
@@ -300,7 +301,9 @@ namespace ZeroEngine.Multiplayer.Tests
             CancellationToken cancellationToken)
         {
             RestoreCalls++;
-            return Task.FromResult(RestoreResult);
+            return RestoreHandler != null
+                ? RestoreHandler(peer, cancellationToken)
+                : Task.FromResult(RestoreResult);
         }
 
         public void OnPeerDisconnected(MultiplayerPeer peer, TimeSpan gracePeriod)

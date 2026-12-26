@@ -21,6 +21,7 @@ namespace ZeroEngine.Render
         private struct DecalSlot
         {
             public Transform Transform; public MeshRenderer Renderer; public int Kind, StyleId;
+            public uint LocalId;
             public float Age, Hold, Fade, Ox, Spread, Drip, Seed, DirX, WallDepth;
             public Vector2 PixelSize, QuadSize; public Vector4 ClipRect, Pigment; public bool Active;
         }
@@ -47,6 +48,7 @@ namespace ZeroEngine.Render
         private bool hasLastWall, disposing;
 
         public int ActiveFloorPuddles => CountActive(floorSlots);
+        public int ActiveKeyedFloorResidues => CountKeyedActive(floorSlots);
         public int ActiveWallSplatters => CountActive(wallSlots);
         public int ActiveFootprints => CountActive(footSlots);
         public int ActiveDrips => CountActiveDrips();
@@ -133,6 +135,24 @@ namespace ZeroEngine.Render
 
         internal static void SpawnFootprint(BloodVisualContext ctx, Vector3 pos, float dirX, Vector2 px, float op, uint seed)
         { var h = EnsureActiveHost(ctx, out var p); if (h) h.EmitFootprint(pos, dirX, px, p, op, seed); }
+
+        internal static bool UpsertFloorResidue(BloodVisualContext ctx, in BloodFloorResidue state)
+        {
+            if (ctx == null || state.LocalId == 0u) return false;
+            if (!state.IsValid)
+            {
+                RemoveFloorResidue(ctx, state.LocalId);
+                return false;
+            }
+            var h = EnsureActiveHost(ctx, out var profile);
+            return h && h.UpsertFloorResidueInternal(in state, in profile);
+        }
+
+        internal static bool RemoveFloorResidue(BloodVisualContext ctx, uint localId)
+        {
+            if (ctx == null || localId == 0u || !ctx.WorldSplatters) return false;
+            return ctx.WorldSplatters.RemoveFloorResidueInternal(localId);
+        }
 
         internal static void Clear(BloodVisualContext ctx)
         {
@@ -312,13 +332,80 @@ namespace ZeroEngine.Render
                 Mathf.Abs(dirX) > 0.05f ? Mathf.Sign(dirX) : 1f, UnclippedRect, 0f, BloodFluidProfile.Blood, oxMul: 0.7f, startAge: 0f);
         }
 
+        private bool UpsertFloorResidueInternal(in BloodFloorResidue state, in BloodArtProfile p)
+        {
+            int idx = -1;
+            for (int i = 0; i < floorSlots.Length; i++)
+            {
+                if (floorSlots[i].Active && floorSlots[i].LocalId == state.LocalId)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0)
+            {
+                idx = NextSlotPreferUnkeyed(floorSlots, ref floorCur);
+            }
+
+            Vector3 nn = state.Normal.sqrMagnitude > 0.01f ? state.Normal.normalized : Vector3.up;
+            Vector3 pos = state.Position + nn * (0.016f + (idx % 7) * 0.0014f);
+            Quaternion rot = Quaternion.FromToRotation(Vector3.up, nn) * Quaternion.Euler(90f, 0f, 0f);
+            ref var s = ref floorSlots[idx];
+            if (!s.Renderer)
+            {
+                var go = MakeGo("FloorPuddle_" + idx, out var mr);
+                s.Transform = go.transform;
+                s.Renderer = mr;
+            }
+
+            s.Transform.SetPositionAndRotation(pos, rot);
+            s.Transform.localScale = new Vector3(state.Size.x, state.Size.y, 1f);
+            s.LocalId = state.LocalId;
+            s.StyleId = p.StyleId;
+            s.Age = state.Age;
+            s.Hold = state.HoldSeconds;
+            s.Fade = state.FadeSeconds;
+            s.Ox = p.OxidationSeconds;
+            s.Spread = 0.34f;
+            s.Drip = 0f;
+            s.Seed = 1f + (state.Seed % 997u);
+            s.DirX = 0f;
+            s.PixelSize = new Vector2(Mathf.Max(0.03f, state.PixelSize.x), Mathf.Max(0.03f, state.PixelSize.y));
+            s.QuadSize = state.Size;
+            s.ClipRect = UnclippedRect;
+            s.WallDepth = 0f;
+            s.Pigment = ToVec(state.Fluid.ResolveShaderPigment());
+            s.Active = true;
+            s.Renderer.enabled = true;
+            ApplyDecal(in s);
+            enabled = true;
+            return true;
+        }
+
+        private bool RemoveFloorResidueInternal(uint localId)
+        {
+            bool removed = false;
+            for (int i = 0; i < floorSlots.Length; i++)
+            {
+                ref var s = ref floorSlots[i];
+                if (!s.Active || s.LocalId != localId) continue;
+                s.Active = false;
+                s.LocalId = 0u;
+                if (s.Renderer) s.Renderer.enabled = false;
+                removed = true;
+            }
+            return removed;
+        }
+
         private void AllocDecal(DecalSlot[] arr, ref int cur, string prefix, Vector3 pos, Quaternion rot, Vector2 sz, Vector2 px, in BloodArtProfile p, uint seed,
             float hold, float fade, float spread, float drip, float dirX, Vector4 clip, float wd, BloodFluidProfile fluid, float oxMul = 1f, float startAge = 0.02f)
         {
-            int idx = NextSlot(arr, ref cur);
+            int idx = NextSlotPreferUnkeyed(arr, ref cur);
             ref var s = ref arr[idx];
             if (!s.Renderer) { var go = MakeGo(prefix + "_" + idx, out var mr); s.Transform = go.transform; s.Renderer = mr; }
             s.Transform.SetPositionAndRotation(pos, rot); s.Transform.localScale = new Vector3(sz.x, sz.y, 1f);
+            s.LocalId = 0u;
             s.StyleId = p.StyleId; s.Age = startAge; s.Hold = hold; s.Fade = fade; s.Ox = p.OxidationSeconds * oxMul; s.Spread = spread; s.Drip = drip;
             s.Seed = 1f + (seed % 997u); s.DirX = Mathf.Clamp(dirX, -1f, 1f);
             s.PixelSize = new Vector2(Mathf.Max(0.03f, px.x), Mathf.Max(0.03f, px.y)); s.QuadSize = sz; s.ClipRect = clip; s.WallDepth = wd;
@@ -352,7 +439,7 @@ namespace ZeroEngine.Render
             {
                 ref var s = ref arr[i]; if (!s.Active) continue;
                 s.Age += dt;
-                if (s.Age >= s.Hold + s.Fade) { s.Active = false; if (s.Renderer) s.Renderer.enabled = false; continue; }
+                if (s.Age >= s.Hold + s.Fade) { s.Active = false; s.LocalId = 0u; if (s.Renderer) s.Renderer.enabled = false; continue; }
                 if (s.Age <= s.Spread + 0.06f || (s.Age > s.Hold && ((f + i) & 1) == 0) ||
                     (((s.Ox > 0.01f && s.Age <= 0.45f + s.Ox) || (s.Drip > 0.01f && s.Age <= 0.22f + s.Drip)) && ((f + i) & 3) == 0)) ApplyDecal(in s);
                 alive++;
@@ -459,8 +546,23 @@ namespace ZeroEngine.Render
         private static float Hash(uint s, uint m, uint a) => (unchecked(s * m + a) >> 16) / 65535f;
         private static Vector4 ToVec(Color c) => new(c.r, c.g, c.b, c.a);
         private static int CountActive(DecalSlot[] arr) { int n = 0; for (int i = 0; i < arr.Length; i++) if (arr[i].Active) n++; return n; }
+        private static int CountKeyedActive(DecalSlot[] arr) { int n = 0; for (int i = 0; i < arr.Length; i++) if (arr[i].Active && arr[i].LocalId != 0u) n++; return n; }
         private int CountActiveDrips() { int n = 0; for (int i = 0; i < MaxDrips; i++) if (dripSlots[i].Active) n++; return n; }
         private static int NextSlot(DecalSlot[] arr, ref int cur) { for (int i = 0; i < arr.Length; i++) if (!arr[i].Active) return i; int i2 = cur; cur = (cur + 1) % arr.Length; return i2; }
+        private static int NextSlotPreferUnkeyed(DecalSlot[] arr, ref int cur)
+        {
+            for (int i = 0; i < arr.Length; i++) if (!arr[i].Active) return i;
+            for (int step = 0; step < arr.Length; step++)
+            {
+                int candidate = (cur + step) % arr.Length;
+                if (arr[candidate].LocalId == 0u)
+                {
+                    cur = (candidate + 1) % arr.Length;
+                    return candidate;
+                }
+            }
+            return NextSlot(arr, ref cur);
+        }
 
         private static Mesh BuildQuad()
         {
@@ -474,7 +576,7 @@ namespace ZeroEngine.Render
         private void OnDisable()
         {
             if (disposing) return;
-            foreach (var arr in new[] { floorSlots, wallSlots, footSlots }) for (int i = 0; i < arr.Length; i++) { arr[i].Active = false; if (arr[i].Renderer) arr[i].Renderer.enabled = false; }
+            foreach (var arr in new[] { floorSlots, wallSlots, footSlots }) for (int i = 0; i < arr.Length; i++) { arr[i].Active = false; arr[i].LocalId = 0u; if (arr[i].Renderer) arr[i].Renderer.enabled = false; }
             for (int i = 0; i < MaxDrips; i++) { dripSlots[i].Active = false; if (dripSlots[i].Renderer) dripSlots[i].Renderer.enabled = false; }
             recentCrowd.Clear(); recentHitFloor.Clear(); hasLastWall = false; enabled = false;
         }

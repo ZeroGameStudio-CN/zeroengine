@@ -116,6 +116,8 @@ namespace ZeroEngine.Render
             allowLensOverlay: false,
             enableFootstepAudio: true);
 
+        public static BloodFluidProfile ResolveBuiltIn(byte id) => id == Oil.Id ? Oil : Blood;
+
         public Color ResolveShaderPigment() => Id == 0 && PigmentColor.r <= 0f && PigmentColor.g <= 0f && PigmentColor.b <= 0f
             ? Blood.PigmentColor
             : PigmentColor;

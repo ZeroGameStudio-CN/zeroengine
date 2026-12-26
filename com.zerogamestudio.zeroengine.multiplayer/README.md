@@ -6,7 +6,7 @@ Configurable room and multiplayer-session orchestration for ZeroEngine projects.
 
 ## Status
 
-Version `0.5.0` adds engine-free resolved motion continuation for steering, speed curves, delayed gravity, parabola, and following display anchors. The existing SDK-neutral replication primitives, FishNet prediction
+Version `0.15.1` provides engine-free session orchestration, concurrent multi-peer reconnect restoration (`RestorePeerAsync` per-peer concurrency without serial `_operationLock` cascade), resolved motion continuation, and optional inter-package bridges (UI, Localization, TCE Presentation, GameFeel, Preview, Persistence, ModSystem, DLC, Audio, FogOfWar, Achievement, Combat, and Festival). The existing SDK-neutral replication primitives, FishNet prediction
 configuration lease, and reusable Steam invitation contract are retained. The shared
 room/session foundation provides:
 

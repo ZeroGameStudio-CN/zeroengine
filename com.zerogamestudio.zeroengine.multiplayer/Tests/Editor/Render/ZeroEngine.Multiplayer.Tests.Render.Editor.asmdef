@@ -2,6 +2,7 @@
   "name": "ZeroEngine.Multiplayer.Tests.Render.Editor",
   "rootNamespace": "ZeroEngine.Multiplayer.Tests.Render",
   "references": [
+    "ZeroEngine.Multiplayer.Replication",
     "ZeroEngine.Multiplayer.Presentation",
     "ZeroEngine.Multiplayer.Render",
     "ZeroEngine.Render",
@@ -27,6 +28,16 @@
       "name": "com.zerogamestudio.zeroengine.render",
       "expression": "0.14.0",
       "define": "ZE_MULTIPLAYER_HAS_RENDER"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.render",
+      "expression": "1.1.1",
+      "define": "ZE_MULTIPLAYER_HAS_RENDER_VISUALS"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.render",
+      "expression": "1.2.0",
+      "define": "ZE_MULTIPLAYER_HAS_RENDER_FLOOR_RESIDUE"
     }
   ],
   "noEngineReferences": false
