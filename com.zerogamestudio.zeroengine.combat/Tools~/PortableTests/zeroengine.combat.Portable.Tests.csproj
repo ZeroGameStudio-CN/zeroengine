@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../Tests/Editor/Core/AttackContextAndAttributionTests.cs" />
+    <Compile Include="../../Tests/Editor/Core/EncounterSchedulerAndTacticalChannelTests.cs" />
     <Compile Include="../../Tests/Editor/MultiPart/ChoreographyRunnerTests.cs" />
     <Compile Include="../../Tests/Editor/MultiPart/PartMotionKernelTests.cs" />
     <Compile Include="../../Tests/Editor/MultiPart/PartRosterRuntimeTests.cs" />

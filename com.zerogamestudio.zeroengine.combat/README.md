@@ -11,7 +11,7 @@ Consolidated combat suite: Combat and Turn-Based RPG.
 战斗系统框架包。
 
 ## 版本
-- **当前版本**: 3.2.0
+- **当前版本**: 4.1.0
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Physics2D、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
@@ -22,8 +22,11 @@ Consolidated combat suite: Combat and Turn-Based RPG.
 
 ## 包含模块
 
-### Combat.Core 与 2D/3D 驱动（3.0.0–3.2.0）
+### Combat.Core 与 2D/3D 驱动（3.0.0–4.1.0）
 - `ZeroEngine.Combat.Core`（纯 C#，`noEngineReferences: true`，零 Unity/Odin/网络 SDK 依赖）：
+  - 4.1.0 增加可选的房间战斗调度。由宿主创建 `EncounterScheduler`，按组配置 `Off`、`Shadow` 或 `Enforced`，收集同帧出手意图并读取许可、等待指令与裁决记录。观察模式下，调用方应保留原有目标和准入决策。
+  - `HazardLeaseRegistry` 记录脱离原状态后仍生效的危险区域。`TacticalChannel` 提供带有效期的战术信号和认领、提交、释放流程。宿主在离场时清理会话，按游戏时钟推进过期检查。
+  - `ThreatTable<TTarget>.GetRankedCandidates` 将候选按嘲讽和威胁优先级追加到调用方列表，查询不修改仇恨表。
   - `AttackAttribution`、`AttackGeometry`、`AttackIdentity`（3.2.0 新增：显式分离施加者/归属主体/来源部件、命中几何与行为标识，用于多部件 Boss 反伤与联机命中归因）。
   - `DodgeOwnershipLedger`、`DamageImmunityLedger`、`SuperArmorLedger<TLevel>`（多来源所有权与周期挂靠自动失效账本）。
   - `DamagePipeline`（支持嵌套重入差值精确记账、护盾/血量结算、破坏物规则、免疫与闪避门控、不可变 `CombatHitReceipt` 权威回执，3.2.0 支持透传 `AttackAttribution`/`AttackGeometry`/`AttackIdentity`）。

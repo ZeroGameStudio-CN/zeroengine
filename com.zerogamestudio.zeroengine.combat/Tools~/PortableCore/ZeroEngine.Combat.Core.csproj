@@ -11,9 +11,13 @@
     <Compile Include="../../Runtime/Core/CombatPrimitives.cs" />
     <Compile Include="../../Runtime/Core/CombatReceiptsAndSnapshots.cs" />
     <Compile Include="../../Runtime/Core/DamagePipeline.cs" />
+    <Compile Include="../../Runtime/Core/EncounterScheduler.cs" />
+    <Compile Include="../../Runtime/Core/EncounterSchedulerTypes.cs" />
+    <Compile Include="../../Runtime/Core/HazardLeaseRegistry.cs" />
     <Compile Include="../../Runtime/Core/HitboxActivationState.cs" />
     <Compile Include="../../Runtime/Core/KnockBackStateMachine.cs" />
     <Compile Include="../../Runtime/Core/ParryWindowState.cs" />
     <Compile Include="../../Runtime/Core/PoiseStateMachine.cs" />
+    <Compile Include="../../Runtime/Core/TacticalChannel.cs" />
   </ItemGroup>
 </Project>

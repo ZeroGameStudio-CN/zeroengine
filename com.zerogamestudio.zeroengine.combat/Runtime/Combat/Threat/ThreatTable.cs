@@ -228,6 +228,19 @@ namespace ZeroEngine.Combat
             public float TauntPriority;
         }
 
+        private static readonly IComparer<(TTarget Target, float Threat, bool IsTaunted, float TauntPriority)> RankedCandidateComparer =
+            Comparer<(TTarget Target, float Threat, bool IsTaunted, float TauntPriority)>.Create((a, b) =>
+            {
+                int cmp = b.IsTaunted.CompareTo(a.IsTaunted);
+                if (cmp != 0) return cmp;
+                if (a.IsTaunted)
+                {
+                    cmp = b.TauntPriority.CompareTo(a.TauntPriority);
+                    if (cmp != 0) return cmp;
+                }
+                return b.Threat.CompareTo(a.Threat);
+            });
+
         private readonly Dictionary<TTarget, Entry> _entries = new();
         private readonly List<TTarget> _scratch = new();
 
@@ -254,6 +267,37 @@ namespace ZeroEngine.Combat
             if (target is null || !float.IsFinite(now) || !_entries.TryGetValue(target, out var entry)) return 0f;
             float value = policy.Evaluate(entry.Value, now - entry.LastTouched);
             return float.IsFinite(value) ? Mathf.Max(0f, value) : 0f;
+        }
+
+        /// <summary>
+        /// Side-effect-free ranked candidate query preserving active taunt priority without mutating
+        /// timestamps or pruning entries. Used by multi-target encounter schedulers to balance pressure.
+        /// </summary>
+        public int GetRankedCandidates(
+            float now,
+            in ThreatDecayPolicy policy,
+            Func<TTarget, bool> isAvailable,
+            Func<TTarget, bool> isTauntEligible,
+            List<(TTarget Target, float Threat, bool IsTaunted, float TauntPriority)> destination)
+        {
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+            if (!float.IsFinite(now) || _entries.Count == 0) return 0;
+
+            int startCount = destination.Count;
+            foreach (var pair in _entries)
+            {
+                var entry = pair.Value;
+                bool isTaunted = entry.TauntUntil > now && isTauntEligible(pair.Key);
+                float threat = policy.Evaluate(entry.Value, now - entry.LastTouched);
+                if (!float.IsFinite(threat)) threat = 0f;
+                if (!isTaunted && (threat <= policy.PruneThreshold || !isAvailable(pair.Key)))
+                    continue;
+                destination.Add((pair.Key, Mathf.Max(0f, threat), isTaunted, isTaunted ? entry.TauntPriority : 0f));
+            }
+
+            int added = destination.Count - startCount;
+            if (added > 1) destination.Sort(startCount, added, RankedCandidateComparer);
+            return added;
         }
 
         /// <summary>Refresh temporary priority while preserving ordinary threat.</summary>

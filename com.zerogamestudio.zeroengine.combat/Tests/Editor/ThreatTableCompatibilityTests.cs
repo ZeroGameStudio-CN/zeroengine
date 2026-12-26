@@ -144,6 +144,27 @@ namespace ZeroEngine.Combat.Tests
             Assert.That(choice.Target, Is.EqualTo(4));
         }
 
+        [Test]
+        public void GetRankedCandidates_PreservesTauntOrderWithoutMutatingTable()
+        {
+            var table = new ThreatTable<string>();
+            var policy = new ThreatDecayPolicy(ThreatDecayMode.AbsolutePerSecond, 1f, 0.5f);
+            table.AddThreat("p1", 50f, 10f);
+            table.AddThreat("p2", 20f, 10f);
+            table.AddThreat("dead", 90f, 10f);
+            table.ApplyTaunt("p2", 5f, 4f, 10f);
+
+            var ranked = new System.Collections.Generic.List<(string Target, float Threat, bool IsTaunted, float TauntPriority)>();
+            int count = table.GetRankedCandidates(12f, policy, key => key != "dead", key => key != "dead", ranked);
+
+            Assert.That(count, Is.EqualTo(2));
+            Assert.That(ranked[0].Target, Is.EqualTo("p2"));
+            Assert.That(ranked[0].IsTaunted, Is.True);
+            Assert.That(ranked[1].Target, Is.EqualTo("p1"));
+            Assert.That(ranked[1].IsTaunted, Is.False);
+            Assert.That(table.Count, Is.EqualTo(3), "Read-only candidate query must not prune or mutate stored threat entries.");
+        }
+
         private static bool IsEligible<T>(T _) => true;
     }
 }
