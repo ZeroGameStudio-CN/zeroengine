@@ -517,24 +517,40 @@ namespace ZeroEngine.Pathfinding2D
             out string failureReason) =>
             TryCheckPosition(root, body, position, options, commit: true, captureFailureReason: true, out failureReason);
 
+        internal static int LiveGeometricClearanceCallCount;
+
+        internal static void TransformLocalPointWithOffsetDouble(
+            in Matrix4x4 matrix, Vector2 localPoint, Vector2 offset, out double worldX, out double worldY)
+        {
+            double lx = (double)localPoint.x + offset.x;
+            double ly = (double)localPoint.y + offset.y;
+            worldX = (double)matrix.m00 * lx + (double)matrix.m01 * ly + matrix.m03;
+            worldY = (double)matrix.m10 * lx + (double)matrix.m11 * ly + matrix.m13;
+        }
+
         internal static bool TrySetNoAlloc(
             Transform root,
             Collider2D body,
             Vector2 position,
             TeleportLandingOptions2D options,
-            float requiredClearance = 0f) =>
-            TryCheckPosition(root, body, position, options, commit: true, captureFailureReason: false, requiredClearance, out _);
+            float requiredClearance = 0f,
+            bool exactRootMatch = false,
+            int strictHalfPlaneSign = 0,
+            float halfPlaneOriginX = 0f) =>
+            TryCheckPosition(root, body, position, options, commit: true, captureFailureReason: false,
+                requiredClearance, exactRootMatch, strictHalfPlaneSign, halfPlaneOriginX, out _);
 
         private static bool TryCheckPosition(Transform root, Collider2D body, Vector2 position,
             TeleportLandingOptions2D options, bool commit, out string failureReason) =>
-            TryCheckPosition(root, body, position, options, commit, captureFailureReason: true, 0f, out failureReason);
+            TryCheckPosition(root, body, position, options, commit, captureFailureReason: true, 0f, false, 0, 0f, out failureReason);
 
         private static bool TryCheckPosition(Transform root, Collider2D body, Vector2 position,
             TeleportLandingOptions2D options, bool commit, bool captureFailureReason, out string failureReason) =>
-            TryCheckPosition(root, body, position, options, commit, captureFailureReason, 0f, out failureReason);
+            TryCheckPosition(root, body, position, options, commit, captureFailureReason, 0f, false, 0, 0f, out failureReason);
 
         private static bool TryCheckPosition(Transform root, Collider2D body, Vector2 position,
-            TeleportLandingOptions2D options, bool commit, bool captureFailureReason, float requiredClearance, out string failureReason)
+            TeleportLandingOptions2D options, bool commit, bool captureFailureReason, float requiredClearance,
+            bool exactRootMatch, int strictHalfPlaneSign, float halfPlaneOriginX, out string failureReason)
         {
             failureReason = captureFailureReason ? "body_unavailable" : string.Empty;
             if (!root || !body || !body.isActiveAndEnabled ||
@@ -545,6 +561,8 @@ namespace ZeroEngine.Pathfinding2D
             if (!IsFinite(position.x) || !IsFinite(position.y)) return false;
             if (!IsFinite(requiredClearance) || requiredClearance < 0f) return false;
             Vector3 originalPosition = root.position;
+            Vector3 originalLocalPosition = root.localPosition;
+            Transform originalParent = root.parent;
             if (!IsFinite(originalPosition.x) || !IsFinite(originalPosition.y) || !IsFinite(originalPosition.z))
                 return false;
             if (captureFailureReason) failureReason = "missing_blocking_mask";
@@ -564,6 +582,17 @@ namespace ZeroEngine.Pathfinding2D
                 root.position = finalPosition;
                 Physics2D.SyncTransforms();
 
+                if (exactRootMatch && (root.position.x != position.x || root.position.y != position.y))
+                {
+                    if (captureFailureReason) failureReason = "root_quantization_drift";
+                    return false;
+                }
+                if (strictHalfPlaneSign != 0 &&
+                    ((double)root.position.x - halfPlaneOriginX) * strictHalfPlaneSign < 0.0)
+                {
+                    if (captureFailureReason) failureReason = "half_plane_violated";
+                    return false;
+                }
                 if (requiredClearance > 0f &&
                     (Mathf.Abs(root.position.x - position.x) > 1e-5f || Mathf.Abs(root.position.y - position.y) > 1e-5f))
                 {
@@ -575,8 +604,16 @@ namespace ZeroEngine.Pathfinding2D
                 if (captureFailureReason) failureReason = "invalid_body_bounds";
                 if (bounds.size.x <= 0f || bounds.size.y <= 0f) return false;
                 if (captureFailureReason) failureReason = "outside_active_boundary";
-                Vector2 requiredHalf = (Vector2)bounds.extents + Vector2.one * requiredClearance;
-                if (!IsLandingEnvelopeInsideBoundary(bounds.center, requiredHalf, options.Boundary)) return false;
+                if (requiredClearance > 0f)
+                {
+                    if (options.Boundary && !IsLiveBodyInsideBoundaryDouble(body, requiredClearance, options.Boundary))
+                        return false;
+                }
+                else
+                {
+                    if (!IsLandingEnvelopeInsideBoundary(bounds.center, bounds.extents, options.Boundary))
+                        return false;
+                }
 
                 var filter = new ContactFilter2D();
                 filter.SetLayerMask(options.QueryBlockingMask);
@@ -631,14 +668,123 @@ namespace ZeroEngine.Pathfinding2D
                 CommitHitShapes.Clear();
                 if (!committed && root)
                 {
-                    root.position = originalPosition;
+                    if (root.parent == originalParent)
+                        root.localPosition = originalLocalPosition;
+                    else
+                        root.position = originalPosition;
                     Physics2D.SyncTransforms();
                 }
             }
         }
 
+        private static bool IsLiveBodyInsideBoundaryDouble(Collider2D body, double requiredClearance, PolygonCollider2D boundary)
+        {
+            CommitBodyShapes.Clear();
+            int sc = body.GetShapes(CommitBodyShapes);
+            if (sc <= 0) return false;
+
+            Matrix4x4 bodyToWorld = CommitBodyShapes.localToWorldMatrix;
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            for (int s = 0; s < sc; s++)
+            {
+                PhysicsShape2D sh = CommitBodyShapes.GetShape(s);
+                double r = System.Math.Max(0.0, (double)sh.radius);
+                for (int vi = 0; vi < sh.vertexCount; vi++)
+                {
+                    Vector3 w = bodyToWorld.MultiplyPoint3x4(CommitBodyShapes.GetShapeVertex(s, vi));
+                    double x0 = w.x - r, x1 = w.x + r;
+                    double y0 = w.y - r, y1 = w.y + r;
+                    if (x0 < minX) minX = x0;
+                    if (x1 > maxX) maxX = x1;
+                    if (y0 < minY) minY = y0;
+                    if (y1 > maxY) maxY = y1;
+                }
+            }
+            if (maxX < minX || maxY < minY) return false;
+
+            double pad = System.Math.Max(0.0, requiredClearance - 1e-5);
+            double eMinX = minX - pad, eMaxX = maxX + pad;
+            double eMinY = minY - pad, eMaxY = maxY + pad;
+            double eCx = 0.5 * (eMinX + eMaxX);
+            double eCy = 0.5 * (eMinY + eMaxY);
+
+            Matrix4x4 bm = boundary.transform.localToWorldMatrix;
+            Vector2 bOff = boundary.offset;
+
+            bool cIn = false, llIn = false, lrIn = false, urIn = false, ulIn = false;
+            bool cOn = false, llOn = false, lrOn = false, urOn = false, ulOn = false;
+            double clipMinX = eMinX + 1e-4, clipMaxX = eMaxX - 1e-4;
+            double clipMinY = eMinY + 1e-4, clipMaxY = eMaxY - 1e-4;
+
+            try
+            {
+                for (int path = 0; path < boundary.pathCount; path++)
+                {
+                    int count = boundary.GetPath(path, BoundaryPathPoints);
+                    if (count < 3) continue;
+                    for (int i = 0, j = count - 1; i < count; j = i++)
+                    {
+                        TransformLocalPointWithOffsetDouble(bm, BoundaryPathPoints[j], bOff, out double ax, out double ay);
+                        TransformLocalPointWithOffsetDouble(bm, BoundaryPathPoints[i], bOff, out double bx, out double by);
+
+                        StepRayCastDouble(eCx, eCy, ax, ay, bx, by, ref cIn, ref cOn);
+                        StepRayCastDouble(eMinX, eMinY, ax, ay, bx, by, ref llIn, ref llOn);
+                        StepRayCastDouble(eMaxX, eMinY, ax, ay, bx, by, ref lrIn, ref lrOn);
+                        StepRayCastDouble(eMaxX, eMaxY, ax, ay, bx, by, ref urIn, ref urOn);
+                        StepRayCastDouble(eMinX, eMaxY, ax, ay, bx, by, ref ulIn, ref ulOn);
+
+                        if (clipMaxX > clipMinX && clipMaxY > clipMinY)
+                        {
+                            double start = 0.0, end = 1.0;
+                            if (ClipDouble(ax, bx - ax, clipMinX, clipMaxX, ref start, ref end) &&
+                                ClipDouble(ay, by - ay, clipMinY, clipMaxY, ref start, ref end))
+                                return false;
+                        }
+                    }
+                }
+                return (cIn || cOn) && (llIn || llOn) && (lrIn || lrOn) && (urIn || urOn) && (ulIn || ulOn);
+            }
+            finally
+            {
+                BoundaryPathPoints.Clear();
+            }
+        }
+
+        private static void StepRayCastDouble(
+            double px, double py, double ax, double ay, double bx, double by,
+            ref bool inside, ref bool onEdge)
+        {
+            double ex = bx - ax, ey = by - ay;
+            double rx = px - ax, ry = py - ay;
+            double cross = ex * ry - ey * rx;
+            double lenSqr = ex * ex + ey * ey;
+            if (lenSqr > 1e-18 && cross * cross <= 1e-18 * lenSqr)
+            {
+                double dot = (px - ax) * (px - bx) + (py - ay) * (py - by);
+                if (dot <= 1e-12)
+                {
+                    onEdge = true;
+                    return;
+                }
+            }
+            if ((ay > py) != (by > py) && px < ax + (py - ay) * ex / ey)
+                inside = !inside;
+        }
+
+        private static bool ClipDouble(double origin, double delta, double minimum, double maximum, ref double start, ref double end)
+        {
+            if (System.Math.Abs(delta) < 1e-9) return origin > minimum && origin < maximum;
+            double first = (minimum - origin) / delta, last = (maximum - origin) / delta;
+            if (first > last) (first, last) = (last, first);
+            if (first > start) start = first;
+            if (last < end) end = last;
+            return start <= end;
+        }
+
         private static bool HasLiveGeometricClearance(Collider2D body, Collider2D hit, double minAllowedDistance)
         {
+            LiveGeometricClearanceCallCount++;
             CommitBodyShapes.Clear();
             CommitHitShapes.Clear();
             int bodyCount = body.GetShapes(CommitBodyShapes);

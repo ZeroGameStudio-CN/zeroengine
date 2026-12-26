@@ -273,6 +273,18 @@ namespace ZeroEngine.Pathfinding2D
         private static readonly double[] HeightCapEventsX = new double[32];
         private static readonly Transform[] BodyChainScratch = new Transform[MaxTransformChainDepth];
         private static readonly Matrix4x4[] BodyChainLocalMatrices = new Matrix4x4[MaxTransformChainDepth];
+        private static readonly Matrix4x4[] ShapeOwnerChainLocalMatrices = new Matrix4x4[MaxTransformChainDepth];
+        private static readonly Vector2[] BodyOwnerLocalVertices = new Vector2[MaxBodyVertices];
+        private static readonly int[] BodyOwnerShapeOffset = new int[MaxBodyShapes];
+        private static readonly int[] BodyOwnerShapeCount = new int[MaxBodyShapes];
+        private static readonly List<Vector2> EdgePointsScratch = new List<Vector2>(64);
+        private static readonly Vec2D[] TargetBodyVertScratch = new Vec2D[TeleportCspaceGeometry2D.MaxHullInput];
+        private static readonly Vec2D[] TargetNegBodyVertScratch = new Vec2D[TeleportCspaceGeometry2D.MaxHullInput];
+        private static readonly Vec2D[] TargetMinkowskiVertScratch = new Vec2D[TeleportCspaceGeometry2D.MaxHullInput * 2 + 4];
+        private static readonly ConvexPrimitive2D[] TargetNegBodyShapes = new ConvexPrimitive2D[MaxBodyShapes];
+        private static readonly Vec2D[] TargetNegBodyPool = new Vec2D[MaxBodyVertices];
+        private static readonly ConvexPrimitive2D[] LiveStartNegBodyShapes = new ConvexPrimitive2D[MaxBodyShapes];
+        private static readonly Vec2D[] LiveStartNegBodyPool = new Vec2D[MaxBodyVertices];
 
         private static bool s_inUse;
         private static double s_minDroppedCandidateCost;
@@ -282,14 +294,21 @@ namespace ZeroEngine.Pathfinding2D
         private static bool s_hardSearchOverflow;
         private static int s_cspaceVertexCount;
 
-        // Precomputed exact float32 hierarchy transform model for root -> body collider centre prediction.
+        // Precomputed exact float32 hierarchy transform model for root -> body collider centre & shape owner prediction.
         private static Transform s_activeRoot;
         private static Matrix4x4 s_rootBaseLocalToWorld;
         private static float s_rootOriginalZ;
         private static int s_bodyChainLen;
+        private static int s_shapeOwnerChainLen;
+        private static Transform s_shapeOwnerTransform;
         private static Vector3 s_bodyLocalCentre;
         private static int s_bodyVertexCount;
         private static bool s_bodyCheckVertexDrift;
+        private static bool s_bodyHasExactOwnerLocalVerts;
+        private static bool s_bodyUsesRbShapeMatrix;
+        private static Matrix4x4 s_rbStartShapeToWorld;
+        private static int s_liveStartBodyShapeCount;
+        private static Aabb2D s_liveStartBodyEnvLocal;
         private static double s_startBodyVertexQuantizationMargin;
 
         /// <summary>
@@ -345,7 +364,7 @@ namespace ZeroEngine.Pathfinding2D
 
                 // 1. Capture exact float32 Transform hierarchy model first so originWorld matches the exact live
                 //    body centre (avoiding float32 AABB (min+max)/2 rounding across power-of-2 coordinate boundaries),
-                //    then extract world-space body shapes relative to originWorld.
+                //    then extract exact body shapes relative to originWorld.
                 if (!TryPrepareBodyTransformModel(root, body, bodyBounds, out Vec2D originWorld) ||
                     !TryExtractBodyShapes(body, originWorld, out int bodyShapeCount, out double maxBodyRadius))
                 {
@@ -353,6 +372,20 @@ namespace ZeroEngine.Pathfinding2D
                     return false;
                 }
                 Vec2D bodyOffset = originWorld - rootWorld;
+                {
+                    double bMinX = BodyShapes[0].Aabb.MinX, bMaxX = BodyShapes[0].Aabb.MaxX;
+                    double bMinY = BodyShapes[0].Aabb.MinY, bMaxY = BodyShapes[0].Aabb.MaxY;
+                    for (int bi = 1; bi < bodyShapeCount; bi++)
+                    {
+                        Aabb2D ba = BodyShapes[bi].Aabb;
+                        if (ba.MinX < bMinX) bMinX = ba.MinX;
+                        if (ba.MaxX > bMaxX) bMaxX = ba.MaxX;
+                        if (ba.MinY < bMinY) bMinY = ba.MinY;
+                        if (ba.MaxY > bMaxY) bMaxY = ba.MaxY;
+                    }
+                    bodyHalfX = Math.Max(bodyHalfX, 0.5 * (bMaxX - bMinX));
+                    bodyHalfY = Math.Max(bodyHalfY, 0.5 * (bMaxY - bMinY));
+                }
 
                 Vec2D targetLocal = new Vec2D(query.TargetPosition.x, query.TargetPosition.y) - originWorld;
                 double highestCentreLocalY = float.IsPositiveInfinity(query.HighestCentreY)
@@ -417,9 +450,16 @@ namespace ZeroEngine.Pathfinding2D
                 }
 
                 // 5. Recover legal geometric start A* if caster rests with slight Box2D skin/ULP penetration on upper support.
-                if (!TryResolveGeometricEndpoint(new Vec2D(0.0, 0.0), cspaceCount, out Vec2D startA))
+                bool startOverflow = false;
+                if (!TryResolveGeometricEndpoint(
+                        new Vec2D(0.0, 0.0), cspaceCount, obstacleCount,
+                        checkLiveStartShapes: s_bodyHasExactOwnerLocalVerts && s_liveStartBodyShapeCount > 0,
+                        ref startOverflow, out Vec2D startA))
                 {
-                    result = new TeleportLandingResult2D(false, default, TeleportLandingFailure2D.InvalidStartPenetration, 0, cspaceCount, 0, false);
+                    TeleportLandingFailure2D startFailure = startOverflow
+                        ? TeleportLandingFailure2D.BudgetExhausted
+                        : TeleportLandingFailure2D.InvalidStartPenetration;
+                    result = new TeleportLandingResult2D(false, default, startFailure, 0, cspaceCount, 0, startOverflow);
                     return false;
                 }
 
@@ -462,12 +502,16 @@ namespace ZeroEngine.Pathfinding2D
                         return true;
                     }
 
-                    // A hard search-cap overflow (e.g. MaxPairwiseChecks=4096) on the primary side must fail closed
+                    // A hard search-cap or geometry overflow on the primary side must fail closed
                     // for the entire request rather than being masked by the mirrored side.
                     if (s_hardSearchOverflow)
                     {
+                        TeleportLandingFailure2D hardFailure =
+                            sideFailure == TeleportLandingFailure2D.GeometryOverflow
+                                ? TeleportLandingFailure2D.GeometryOverflow
+                                : TeleportLandingFailure2D.BudgetExhausted;
                         result = new TeleportLandingResult2D(
-                            false, default, TeleportLandingFailure2D.BudgetExhausted,
+                            false, default, hardFailure,
                             totalCandidatesTested, cspaceCount, totalTraversalChecks, true);
                         return false;
                     }
@@ -487,7 +531,9 @@ namespace ZeroEngine.Pathfinding2D
             {
                 Array.Clear(OverlapHits, 0, Math.Min(overlapCount, OverlapHits.Length));
                 Array.Clear(BodyChainScratch, 0, BodyChainScratch.Length);
+                EdgePointsScratch.Clear();
                 s_activeRoot = null;
+                s_shapeOwnerTransform = null;
                 ShapeGroup.Clear();
                 BoundaryPathPoints.Clear();
                 s_inUse = false;
@@ -517,8 +563,14 @@ namespace ZeroEngine.Pathfinding2D
                 ignoredRoot: query.IgnoredTargetRoot,
                 ignoredLayers: commitIgnoredLayers);
             float requiredClearance = Mathf.Max(0.001f, query.Clearance);
+            int strictHalfPlaneSign =
+                Math.Abs(query.PreferredOffset.x) > 0.0 && !query.AllowMirroredHorizontalSide
+                    ? Math.Sign(query.PreferredOffset.x)
+                    : 0;
 
-            if (!TeleportLanding2D.TrySetNoAlloc(root, body, result.RootPosition, options, requiredClearance))
+            if (!TeleportLanding2D.TrySetNoAlloc(
+                    root, body, result.RootPosition, options, requiredClearance,
+                    exactRootMatch: true, strictHalfPlaneSign, query.TargetPosition.x))
             {
                 result = new TeleportLandingResult2D(
                     false, default, TeleportLandingFailure2D.CommitRejected,
@@ -599,8 +651,9 @@ namespace ZeroEngine.Pathfinding2D
                     return false;
 
                 // Apply identical shallow upper-support contact/float32-ULP recovery symmetrically to both endpoints.
-                if (!TryResolveGeometricEndpoint(aLocal, cspaceCount, out Vec2D resolvedA) ||
-                    !TryResolveGeometricEndpoint(bLocal, cspaceCount, out Vec2D resolvedB))
+                bool epOverflow = false;
+                if (!TryResolveGeometricEndpoint(aLocal, cspaceCount, obstacleCount, checkLiveStartShapes: false, ref epOverflow, out Vec2D resolvedA) ||
+                    !TryResolveGeometricEndpoint(bLocal, cspaceCount, obstacleCount, checkLiveStartShapes: false, ref epOverflow, out Vec2D resolvedB))
                     return false;
 
                 int outerEdgesState = 0;
@@ -614,9 +667,26 @@ namespace ZeroEngine.Pathfinding2D
             finally
             {
                 Array.Clear(OverlapHits, 0, Math.Min(overlapCount, OverlapHits.Length));
+                EdgePointsScratch.Clear();
                 ShapeGroup.Clear();
                 s_inUse = false;
             }
+        }
+
+        private static Vec2D TransformPointDouble(in Matrix4x4 m, Vector2 localPt)
+        {
+            return new Vec2D(
+                (double)m.m00 * localPt.x + (double)m.m01 * localPt.y + (double)m.m03,
+                (double)m.m10 * localPt.x + (double)m.m11 * localPt.y + (double)m.m13);
+        }
+
+        private static void RecordStartVertexUlpMargin(double worldX, double worldY)
+        {
+            double halfUlpX = 0.5 * FloatUlpAt(worldX);
+            double halfUlpY = 0.5 * FloatUlpAt(worldY);
+            double startDrift = Math.Sqrt(halfUlpX * halfUlpX + halfUlpY * halfUlpY);
+            if (startDrift > s_startBodyVertexQuantizationMargin)
+                s_startBodyVertexQuantizationMargin = startDrift;
         }
 
         private static bool TryExtractBodyShapes(
@@ -625,13 +695,32 @@ namespace ZeroEngine.Pathfinding2D
         {
             bodyShapeCount = 0;
             maxBodyRadius = 0.0;
+            s_bodyHasExactOwnerLocalVerts = false;
+            s_bodyUsesRbShapeMatrix = false;
+            s_rbStartShapeToWorld = Matrix4x4.identity;
+            s_liveStartBodyShapeCount = 0;
+            s_startBodyVertexQuantizationMargin = 0.0;
             ShapeGroup.Clear();
             int count = body.GetShapes(ShapeGroup);
             if (count <= 0 || count > MaxBodyShapes) return false;
 
             Matrix4x4 toWorld = ShapeGroup.localToWorldMatrix;
+            Vector3 ownerStartPos = s_shapeOwnerTransform != null ? s_shapeOwnerTransform.position : Vector3.zero;
+            bool toWorldMatchesOwnerPos =
+                Mathf.Abs(toWorld.m03 - ownerStartPos.x) <= 1e-3f &&
+                Mathf.Abs(toWorld.m13 - ownerStartPos.y) <= 1e-3f;
+            bool rbLocalExact =
+                body.attachedRigidbody != null &&
+                s_shapeOwnerTransform != null &&
+                body.attachedRigidbody.transform == s_shapeOwnerTransform &&
+                toWorldMatchesOwnerPos;
+            s_bodyUsesRbShapeMatrix = rbLocalExact;
+            s_rbStartShapeToWorld = toWorld;
+            bool allShapesHaveOwnerLocal = rbLocalExact;
+
             int vOff = 0;
             int negOff = 0;
+            int ownerOff = 0;
 
             for (int s = 0; s < count; s++)
             {
@@ -645,12 +734,87 @@ namespace ZeroEngine.Pathfinding2D
 
                 if (shape.shapeType == PhysicsShapeType2D.Edges)
                 {
+                    EdgeCollider2D edgeCollider = (!rbLocalExact && count == 1) ? (body as EdgeCollider2D) : null;
+                    bool useAnalyticEdge =
+                        edgeCollider != null &&
+                        edgeCollider.pointCount >= 2 &&
+                        edgeCollider.pointCount == vc;
+
+                    if (useAnalyticEdge)
+                    {
+                        allShapesHaveOwnerLocal = true;
+                        EdgePointsScratch.Clear();
+                        edgeCollider.GetPoints(EdgePointsScratch);
+                        Vector2 eOff = edgeCollider.offset;
+                        Matrix4x4 edgeMat = body.transform.localToWorldMatrix;
+                        int segPairs = EdgePointsScratch.Count - 1;
+                        for (int k = 0; k < segPairs; k++)
+                        {
+                            Vector2 lv0 = EdgePointsScratch[k] + eOff;
+                            Vector2 lv1 = EdgePointsScratch[k + 1] + eOff;
+                            Vec2D p0 = TransformPointDouble(edgeMat, lv0) - originWorld;
+                            Vec2D p1 = TransformPointDouble(edgeMat, lv1) - originWorld;
+                            if (Vec2D.SqrDistance(p0, p1) <= TeleportCspaceGeometry2D.CoincidentSqrEps)
+                                continue;
+
+                            if (bodyShapeCount >= MaxBodyShapes ||
+                                vOff + 2 > MaxBodyVertices || negOff + 2 > MaxBodyVertices ||
+                                ownerOff + 2 > MaxBodyVertices)
+                                return false;
+
+                            int startV = vOff;
+                            int startNeg = negOff;
+                            int startOwner = ownerOff;
+                            BodyVertices[vOff++] = p0;
+                            BodyVertices[vOff++] = p1;
+                            NegatedBodyVertices[negOff++] = -p0;
+                            NegatedBodyVertices[negOff++] = -p1;
+                            BodyOwnerLocalVertices[ownerOff++] = lv0;
+                            BodyOwnerLocalVertices[ownerOff++] = lv1;
+                            BodyOwnerShapeOffset[bodyShapeCount] = startOwner;
+                            BodyOwnerShapeCount[bodyShapeCount] = 2;
+
+                            BodyShapes[bodyShapeCount] = new ConvexPrimitive2D
+                            {
+                                VertexOffset = startV,
+                                VertexCount = 2,
+                                Radius = radius,
+                                Aabb = TeleportCspaceGeometry2D.ComputeAabb(BodyVertices, startV, 2, radius)
+                            };
+                            NegatedBodyShapes[bodyShapeCount] = new ConvexPrimitive2D
+                            {
+                                VertexOffset = startNeg,
+                                VertexCount = 2,
+                                Radius = radius,
+                                Aabb = TeleportCspaceGeometry2D.ComputeAabb(NegatedBodyVertices, startNeg, 2, radius)
+                            };
+                            bodyShapeCount++;
+                        }
+                        EdgePointsScratch.Clear();
+                        continue;
+                    }
+
                     if (vc == 1)
                     {
-                        if (bodyShapeCount >= MaxBodyShapes || vOff + 1 > MaxBodyVertices || negOff + 1 > MaxBodyVertices)
+                        if (bodyShapeCount >= MaxBodyShapes || vOff + 1 > MaxBodyVertices || negOff + 1 > MaxBodyVertices ||
+                            (rbLocalExact && ownerOff + 1 > MaxBodyVertices))
                             return false;
-                        Vector3 w0 = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, 0));
-                        Vec2D p0 = new Vec2D(w0.x - originWorld.X, w0.y - originWorld.Y);
+                        Vector2 raw0 = ShapeGroup.GetShapeVertex(s, 0);
+                        Vec2D p0;
+                        if (rbLocalExact)
+                        {
+                            p0 = TransformPointDouble(toWorld, raw0) - originWorld;
+                            BodyOwnerShapeOffset[bodyShapeCount] = ownerOff;
+                            BodyOwnerShapeCount[bodyShapeCount] = 1;
+                            BodyOwnerLocalVertices[ownerOff++] = raw0;
+                        }
+                        else
+                        {
+                            allShapesHaveOwnerLocal = false;
+                            Vector3 w0 = toWorld.MultiplyPoint3x4(raw0);
+                            p0 = new Vec2D(w0.x - originWorld.X, w0.y - originWorld.Y);
+                            RecordStartVertexUlpMargin(w0.x, w0.y);
+                        }
                         int startV = vOff;
                         int startNeg = negOff;
                         BodyVertices[vOff++] = p0;
@@ -675,19 +839,32 @@ namespace ZeroEngine.Pathfinding2D
 
                     // PhysicsShapeType2D.Edges encodes vc-1 real consecutive segments; closed outlines explicitly repeat v[0]
                     // at v[vc-1]. useAdjacentStart/useAdjacentEnd only supply ghost normals and never synthesize a closing edge.
-                    int segPairs = vc - 1;
-                    for (int k = 0; k < segPairs; k++)
+                    int segPairsFallback = vc - 1;
+                    for (int k = 0; k < segPairsFallback; k++)
                     {
-                        int i0 = k;
-                        int i1 = k + 1;
-                        Vector3 w0 = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, i0));
-                        Vector3 w1 = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, i1));
-                        Vec2D p0 = new Vec2D(w0.x - originWorld.X, w0.y - originWorld.Y);
-                        Vec2D p1 = new Vec2D(w1.x - originWorld.X, w1.y - originWorld.Y);
+                        Vector2 raw0 = ShapeGroup.GetShapeVertex(s, k);
+                        Vector2 raw1 = ShapeGroup.GetShapeVertex(s, k + 1);
+                        Vec2D p0, p1;
+                        if (rbLocalExact)
+                        {
+                            p0 = TransformPointDouble(toWorld, raw0) - originWorld;
+                            p1 = TransformPointDouble(toWorld, raw1) - originWorld;
+                        }
+                        else
+                        {
+                            allShapesHaveOwnerLocal = false;
+                            Vector3 w0 = toWorld.MultiplyPoint3x4(raw0);
+                            Vector3 w1 = toWorld.MultiplyPoint3x4(raw1);
+                            p0 = new Vec2D(w0.x - originWorld.X, w0.y - originWorld.Y);
+                            p1 = new Vec2D(w1.x - originWorld.X, w1.y - originWorld.Y);
+                            RecordStartVertexUlpMargin(w0.x, w0.y);
+                            RecordStartVertexUlpMargin(w1.x, w1.y);
+                        }
                         if (Vec2D.SqrDistance(p0, p1) <= TeleportCspaceGeometry2D.CoincidentSqrEps)
                             continue;
 
-                        if (bodyShapeCount >= MaxBodyShapes || vOff + 2 > MaxBodyVertices || negOff + 2 > MaxBodyVertices)
+                        if (bodyShapeCount >= MaxBodyShapes || vOff + 2 > MaxBodyVertices || negOff + 2 > MaxBodyVertices ||
+                            (rbLocalExact && ownerOff + 2 > MaxBodyVertices))
                             return false;
 
                         int startV = vOff;
@@ -696,6 +873,13 @@ namespace ZeroEngine.Pathfinding2D
                         BodyVertices[vOff++] = p1;
                         NegatedBodyVertices[negOff++] = -p0;
                         NegatedBodyVertices[negOff++] = -p1;
+                        if (rbLocalExact)
+                        {
+                            BodyOwnerShapeOffset[bodyShapeCount] = ownerOff;
+                            BodyOwnerShapeCount[bodyShapeCount] = 2;
+                            BodyOwnerLocalVertices[ownerOff++] = raw0;
+                            BodyOwnerLocalVertices[ownerOff++] = raw1;
+                        }
 
                         BodyShapes[bodyShapeCount] = new ConvexPrimitive2D
                         {
@@ -722,60 +906,78 @@ namespace ZeroEngine.Pathfinding2D
 
                 int startVPoly = vOff;
                 int startNegPoly = negOff;
-                BoxCollider2D boxCollider = body as BoxCollider2D;
+                BoxCollider2D boxCollider = (!rbLocalExact && count == 1) ? (body as BoxCollider2D) : null;
+                CircleCollider2D circleCollider = (!rbLocalExact && count == 1) ? (body as CircleCollider2D) : null;
                 bool usedAnalyticBox =
-                    count == 1 &&
-                    body.attachedRigidbody == null &&
                     boxCollider != null &&
+                    !boxCollider.autoTiling &&
+                    boxCollider.size.x > 0f &&
+                    boxCollider.size.y > 0f &&
                     shape.shapeType == PhysicsShapeType2D.Polygon &&
                     vc == 4;
+                bool usedAnalyticCircle =
+                    circleCollider != null &&
+                    shape.shapeType == PhysicsShapeType2D.Circle &&
+                    vc == 1;
 
-                if (usedAnalyticBox)
+                if (rbLocalExact)
                 {
-                    // Reconstruct BoxCollider2D corners analytically in double precision from unquantized local size
-                    // so moving a static BoxCollider2D from a coarse float32 region (>65536) to a finer region never
-                    // underestimates its actual half-extents.
-                    Matrix4x4 bodyMat = body.transform.localToWorldMatrix;
-                    Vector3 boxCentreW = bodyMat.MultiplyPoint3x4(new Vector3(boxCollider.offset.x, boxCollider.offset.y, 0f));
-                    Vec2D centreDelta = new Vec2D(boxCentreW.x - originWorld.X, boxCentreW.y - originWorld.Y);
-                    double hx = 0.5 * Math.Abs((double)boxCollider.size.x);
-                    double hy = 0.5 * Math.Abs((double)boxCollider.size.y);
-                    double m00 = bodyMat.m00, m01 = bodyMat.m01;
-                    double m10 = bodyMat.m10, m11 = bodyMat.m11;
-                    for (int cIdx = 0; cIdx < 4; cIdx++)
+                    if (ownerOff + vc > MaxBodyVertices) return false;
+                    BodyOwnerShapeOffset[bodyShapeCount] = ownerOff;
+                    BodyOwnerShapeCount[bodyShapeCount] = vc;
+                    for (int i = 0; i < vc; i++)
                     {
-                        double lx = (cIdx == 0 || cIdx == 3) ? -hx : hx;
-                        double ly = (cIdx < 2) ? -hy : hy;
-                        Vec2D local = new Vec2D(
-                            centreDelta.X + m00 * lx + m01 * ly,
-                            centreDelta.Y + m10 * lx + m11 * ly);
+                        Vector2 raw = ShapeGroup.GetShapeVertex(s, i);
+                        BodyOwnerLocalVertices[ownerOff++] = raw;
+                        Vec2D local = TransformPointDouble(toWorld, raw) - originWorld;
                         BodyVertices[vOff++] = local;
                         NegatedBodyVertices[negOff++] = -local;
                     }
-                    s_startBodyVertexQuantizationMargin = 0.0;
+                }
+                else if (usedAnalyticBox)
+                {
+                    if (ownerOff + 4 > MaxBodyVertices) return false;
+                    allShapesHaveOwnerLocal = true;
+                    BodyOwnerShapeOffset[bodyShapeCount] = ownerOff;
+                    BodyOwnerShapeCount[bodyShapeCount] = 4;
+                    Matrix4x4 bodyMat = body.transform.localToWorldMatrix;
+                    Vector2 bOff = boxCollider.offset;
+                    float hxF = 0.5f * Mathf.Abs(boxCollider.size.x);
+                    float hyF = 0.5f * Mathf.Abs(boxCollider.size.y);
+                    for (int cIdx = 0; cIdx < 4; cIdx++)
+                    {
+                        float lx = (cIdx == 0 || cIdx == 3) ? -hxF : hxF;
+                        float ly = (cIdx < 2) ? -hyF : hyF;
+                        Vector2 lv = new Vector2(bOff.x + lx, bOff.y + ly);
+                        BodyOwnerLocalVertices[ownerOff++] = lv;
+                        Vec2D local = TransformPointDouble(bodyMat, lv) - originWorld;
+                        BodyVertices[vOff++] = local;
+                        NegatedBodyVertices[negOff++] = -local;
+                    }
+                }
+                else if (usedAnalyticCircle)
+                {
+                    if (ownerOff + 1 > MaxBodyVertices) return false;
+                    allShapesHaveOwnerLocal = true;
+                    BodyOwnerShapeOffset[bodyShapeCount] = ownerOff;
+                    BodyOwnerShapeCount[bodyShapeCount] = 1;
+                    Vector2 lv = circleCollider.offset;
+                    BodyOwnerLocalVertices[ownerOff++] = lv;
+                    Vec2D local = TransformPointDouble(body.transform.localToWorldMatrix, lv) - originWorld;
+                    BodyVertices[vOff++] = local;
+                    NegatedBodyVertices[negOff++] = -local;
                 }
                 else
                 {
+                    allShapesHaveOwnerLocal = false;
                     for (int i = 0; i < vc; i++)
                     {
                         Vector3 w = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, i));
                         Vec2D local = new Vec2D(w.x - originWorld.X, w.y - originWorld.Y);
                         BodyVertices[vOff++] = local;
                         NegatedBodyVertices[negOff++] = -local;
-                    }
-                    if (body.attachedRigidbody == null && !(body is CircleCollider2D))
-                    {
-                        for (int i = 0; i < vc; i++)
-                        {
-                            Vec2D lv = BodyVertices[startVPoly + i];
-                            double wx = originWorld.X + lv.X;
-                            double wy = originWorld.Y + lv.Y;
-                            double halfUlpX = 0.5 * FloatUlpAt(wx);
-                            double halfUlpY = 0.5 * FloatUlpAt(wy);
-                            double startDrift = Math.Sqrt(halfUlpX * halfUlpX + halfUlpY * halfUlpY);
-                            if (startDrift > s_startBodyVertexQuantizationMargin)
-                                s_startBodyVertexQuantizationMargin = startDrift;
-                        }
+                        if (!(body is CircleCollider2D))
+                            RecordStartVertexUlpMargin(w.x, w.y);
                     }
                 }
 
@@ -804,13 +1006,128 @@ namespace ZeroEngine.Pathfinding2D
             }
 
             s_bodyVertexCount = vOff;
+            s_bodyHasExactOwnerLocalVerts = allShapesHaveOwnerLocal && bodyShapeCount > 0 && s_shapeOwnerTransform != null;
+            if (s_bodyHasExactOwnerLocalVerts && !TryCaptureLiveStartNegShapes(count, toWorld, originWorld))
+                return false;
             return bodyShapeCount > 0;
         }
 
+        private static bool TryCaptureLiveStartNegShapes(int shapeGroupCount, in Matrix4x4 toWorld, Vec2D originWorld)
+        {
+            s_liveStartBodyShapeCount = 0;
+            int poolOff = 0;
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+
+            for (int s = 0; s < shapeGroupCount; s++)
+            {
+                PhysicsShape2D shape = ShapeGroup.GetShape(s);
+                int vc = shape.vertexCount;
+                if (vc <= 0) return false;
+                double radius = Math.Max(0.0, (double)shape.radius);
+
+                if (shape.shapeType == PhysicsShapeType2D.Edges && vc >= 2)
+                {
+                    for (int k = 0; k < vc - 1; k++)
+                    {
+                        Vector3 w0 = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, k));
+                        Vector3 w1 = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, k + 1));
+                        Vec2D p0 = new Vec2D(w0.x - originWorld.X, w0.y - originWorld.Y);
+                        Vec2D p1 = new Vec2D(w1.x - originWorld.X, w1.y - originWorld.Y);
+                        if (Vec2D.SqrDistance(p0, p1) <= TeleportCspaceGeometry2D.CoincidentSqrEps)
+                            continue;
+                        if (s_liveStartBodyShapeCount >= MaxBodyShapes || poolOff + 2 > LiveStartNegBodyPool.Length)
+                            return false;
+
+                        if (p0.X - radius < minX) minX = p0.X - radius;
+                        if (p0.X + radius > maxX) maxX = p0.X + radius;
+                        if (p0.Y - radius < minY) minY = p0.Y - radius;
+                        if (p0.Y + radius > maxY) maxY = p0.Y + radius;
+                        if (p1.X - radius < minX) minX = p1.X - radius;
+                        if (p1.X + radius > maxX) maxX = p1.X + radius;
+                        if (p1.Y - radius < minY) minY = p1.Y - radius;
+                        if (p1.Y + radius > maxY) maxY = p1.Y + radius;
+
+                        int startOff = poolOff;
+                        LiveStartNegBodyPool[poolOff++] = -p0;
+                        LiveStartNegBodyPool[poolOff++] = -p1;
+                        LiveStartNegBodyShapes[s_liveStartBodyShapeCount++] = new ConvexPrimitive2D
+                        {
+                            VertexOffset = startOff,
+                            VertexCount = 2,
+                            Radius = radius,
+                            Aabb = TeleportCspaceGeometry2D.ComputeAabb(LiveStartNegBodyPool, startOff, 2, radius)
+                        };
+                    }
+                    continue;
+                }
+
+                if (s_liveStartBodyShapeCount >= MaxBodyShapes || vc > TargetNegBodyVertScratch.Length)
+                    return false;
+                for (int i = 0; i < vc; i++)
+                {
+                    Vector3 w = toWorld.MultiplyPoint3x4(ShapeGroup.GetShapeVertex(s, i));
+                    double lx = w.x - originWorld.X;
+                    double ly = w.y - originWorld.Y;
+                    if (lx - radius < minX) minX = lx - radius;
+                    if (lx + radius > maxX) maxX = lx + radius;
+                    if (ly - radius < minY) minY = ly - radius;
+                    if (ly + radius > maxY) maxY = ly + radius;
+                    TargetNegBodyVertScratch[i] = new Vec2D(-lx, -ly);
+                }
+
+                int normNeg = TeleportCspaceGeometry2D.NormalizeConvex(TargetNegBodyVertScratch, 0, vc);
+                if (normNeg <= 0 || poolOff + normNeg > LiveStartNegBodyPool.Length)
+                    return false;
+
+                int dstOff = poolOff;
+                for (int i = 0; i < normNeg; i++)
+                    LiveStartNegBodyPool[poolOff++] = TargetNegBodyVertScratch[i];
+
+                LiveStartNegBodyShapes[s_liveStartBodyShapeCount++] = new ConvexPrimitive2D
+                {
+                    VertexOffset = dstOff,
+                    VertexCount = normNeg,
+                    Radius = radius,
+                    Aabb = TeleportCspaceGeometry2D.ComputeAabb(LiveStartNegBodyPool, dstOff, normNeg, radius)
+                };
+            }
+
+            if (s_liveStartBodyShapeCount <= 0 || maxX < minX || maxY < minY)
+                return false;
+            s_liveStartBodyEnvLocal = new Aabb2D(minX, minY, maxX, maxY);
+            return true;
+        }
+
+        private static bool TryBuildTransformChain(
+            Transform root, Transform descendant, Matrix4x4[] dstMatrices, out int chainLen)
+        {
+            chainLen = 0;
+            int depth = 0;
+            Transform cur = descendant;
+            while (cur != null && cur != root)
+            {
+                if (depth >= MaxTransformChainDepth)
+                    return false;
+                BodyChainScratch[depth++] = cur;
+                cur = cur.parent;
+            }
+            if (cur != root)
+                return false;
+
+            chainLen = depth;
+            for (int i = 0; i < depth; i++)
+            {
+                Transform t = BodyChainScratch[depth - 1 - i];
+                dstMatrices[i] = Matrix4x4.TRS(t.localPosition, t.localRotation, t.localScale);
+            }
+            return true;
+        }
+
         /// <summary>
-        /// Captures the exact float32 Transform hierarchy from <paramref name="root"/> down to the collider's owning
-        /// transform so quantized candidate roots predict the exact live world-space collider centre after root moves,
-        /// and returns the exact start body centre <paramref name="startBodyCentreWorld"/> free of AABB rounding drift.
+        /// Captures the exact float32 Transform hierarchy from <paramref name="root"/> down to both the body-centre
+        /// transform and the physics shape-owner transform (Rigidbody2D transform when attached, else collider transform),
+        /// returning the exact start body centre <paramref name="startBodyCentreWorld"/> free of AABB rounding drift.
         /// </summary>
         private static bool TryPrepareBodyTransformModel(
             Transform root, Collider2D body, Bounds bodyBounds, out Vec2D startBodyCentreWorld)
@@ -820,11 +1137,19 @@ namespace ZeroEngine.Pathfinding2D
             s_rootBaseLocalToWorld = root.localToWorldMatrix;
             s_rootOriginalZ = root.position.z;
             s_bodyChainLen = 0;
+            s_shapeOwnerChainLen = 0;
+            s_shapeOwnerTransform = body.transform;
             s_bodyLocalCentre = Vector3.zero;
-            s_bodyCheckVertexDrift = body.attachedRigidbody == null && !(body is CircleCollider2D);
+            s_bodyCheckVertexDrift = !(body is CircleCollider2D);
+            s_bodyHasExactOwnerLocalVerts = false;
             s_startBodyVertexQuantizationMargin = 0.0;
 
-            Transform targetTransform = body.transform;
+            bool hasRbInSubtree =
+                body.attachedRigidbody != null &&
+                (body.attachedRigidbody.transform == root || body.attachedRigidbody.transform.IsChildOf(root));
+            s_shapeOwnerTransform = hasRbInSubtree ? body.attachedRigidbody.transform : body.transform;
+
+            Transform centreTransform = body.transform;
             bool primitiveAnalyticCentre =
                 body is CircleCollider2D || body is BoxCollider2D || body is CapsuleCollider2D;
 
@@ -833,10 +1158,9 @@ namespace ZeroEngine.Pathfinding2D
                 Vector2 off = body.offset;
                 s_bodyLocalCentre = new Vector3(off.x, off.y, 0f);
             }
-            else if (body.attachedRigidbody != null &&
-                     (body.attachedRigidbody.transform == root || body.attachedRigidbody.transform.IsChildOf(root)))
+            else if (hasRbInSubtree)
             {
-                targetTransform = body.attachedRigidbody.transform;
+                centreTransform = body.attachedRigidbody.transform;
                 ShapeGroup.Clear();
                 int sc = body.GetShapes(ShapeGroup);
                 bool hasLocal = false;
@@ -863,68 +1187,214 @@ namespace ZeroEngine.Pathfinding2D
                         }
                     }
                 }
-                s_bodyLocalCentre = hasLocal
-                    ? new Vector3(0.5f * (minX + maxX), 0.5f * (minY + maxY), 0f)
-                    : targetTransform.worldToLocalMatrix.MultiplyPoint3x4(bodyBounds.center);
+                Matrix4x4 sgMat = ShapeGroup.localToWorldMatrix;
+                bool sgMatchesCentrePos =
+                    Mathf.Abs(sgMat.m03 - centreTransform.position.x) <= 1e-3f &&
+                    Mathf.Abs(sgMat.m13 - centreTransform.position.y) <= 1e-3f;
+                if (hasLocal && sgMatchesCentrePos)
+                {
+                    // Pure linear basis change (MultiplyVector) avoids adding/subtracting large world translations
+                    // (e.g. 65538) while still removing Rigidbody2D scale so startMat/centreMat never double-scales.
+                    Vector3 rbCenter = new Vector3(0.5f * (minX + maxX), 0.5f * (minY + maxY), 0f);
+                    s_bodyLocalCentre = centreTransform.worldToLocalMatrix.MultiplyVector(sgMat.MultiplyVector(rbCenter));
+                }
+                else
+                {
+                    s_bodyLocalCentre = centreTransform.worldToLocalMatrix.MultiplyPoint3x4(bodyBounds.center);
+                }
             }
             else
             {
-                s_bodyLocalCentre = targetTransform.worldToLocalMatrix.MultiplyPoint3x4(bodyBounds.center);
+                s_bodyLocalCentre = centreTransform.worldToLocalMatrix.MultiplyPoint3x4(bodyBounds.center);
             }
 
-            // Walk from targetTransform up to root (exclusive), then reverse into root-to-target multiplication order.
-            int depth = 0;
-            Transform cur = targetTransform;
-            while (cur != null && cur != root)
-            {
-                if (depth >= MaxTransformChainDepth)
-                    return false;
-                BodyChainScratch[depth++] = cur;
-                cur = cur.parent;
-            }
-            if (cur != root)
+            if (!TryBuildTransformChain(root, centreTransform, BodyChainLocalMatrices, out s_bodyChainLen) ||
+                !TryBuildTransformChain(root, s_shapeOwnerTransform, ShapeOwnerChainLocalMatrices, out s_shapeOwnerChainLen))
                 return false;
 
-            s_bodyChainLen = depth;
-            for (int i = 0; i < depth; i++)
-            {
-                Transform t = BodyChainScratch[depth - 1 - i];
-                BodyChainLocalMatrices[i] = Matrix4x4.TRS(t.localPosition, t.localRotation, t.localScale);
-            }
-
-            PredictActualRootAndBodyCentreWorld(
-                new Vector2(root.position.x, root.position.y), out _, out Vector2 predictedStart);
-            if (!IsFinite(predictedStart.x) || !IsFinite(predictedStart.y))
+            // Compute exact double-precision start body centre from startMat so small local offsets survive large coords.
+            Matrix4x4 startMat = s_rootBaseLocalToWorld;
+            for (int i = 0; i < s_bodyChainLen; i++)
+                startMat = startMat * BodyChainLocalMatrices[i];
+            Vec2D cStartD = TransformPointDouble(startMat, new Vector2(s_bodyLocalCentre.x, s_bodyLocalCentre.y));
+            if (double.IsNaN(cStartD.X) || double.IsInfinity(cStartD.X) ||
+                double.IsNaN(cStartD.Y) || double.IsInfinity(cStartD.Y))
                 return false;
-            startBodyCentreWorld = new Vec2D(predictedStart.x, predictedStart.y);
+            startBodyCentreWorld = cStartD;
             return true;
         }
 
-        private static void PredictActualRootAndBodyCentreWorld(
-            Vector2 requestedRootWorld, out Vector2 actualRootWorld, out Vector2 actualCentreWorld)
+        private static bool TryPredictActualRootPose(
+            Vector2 requestedRootWorld,
+            out Vector2 actualRootWorld,
+            out Vector2 actualCentreWorld,
+            out Matrix4x4 targetShapeOwnerMatrix)
         {
-            Matrix4x4 m;
+            actualRootWorld = default;
+            actualCentreWorld = default;
+            targetShapeOwnerMatrix = Matrix4x4.identity;
+
+            Matrix4x4 rootMat;
             Transform parent = s_activeRoot != null ? s_activeRoot.parent : null;
             if (parent != null)
             {
-                Vector3 localPos = parent.InverseTransformPoint(new Vector3(requestedRootWorld.x, requestedRootWorld.y, s_rootOriginalZ));
-                m = parent.localToWorldMatrix * Matrix4x4.TRS(localPos, s_activeRoot.localRotation, s_activeRoot.localScale);
-                actualRootWorld = new Vector2(m.m03, m.m13);
+                // Model setting root.position = requestedRootWorld and iterate until exact component-wise
+                // float32 fixed-point stability (F(w) == w bit-for-bit on both X and Y).
+                // Reject non-converging scaled-parent drift instead of returning a coordinate that shifts on commit.
+                Vector2 curW = requestedRootWorld;
+                Matrix4x4 curMat = default;
+                bool converged = false;
+                for (int iter = 0; iter < 4; iter++)
+                {
+                    Vector3 loc = parent.InverseTransformPoint(new Vector3(curW.x, curW.y, s_rootOriginalZ));
+                    Matrix4x4 m = parent.localToWorldMatrix * Matrix4x4.TRS(loc, s_activeRoot.localRotation, s_activeRoot.localScale);
+                    Vector2 nextW = new Vector2(m.m03, m.m13);
+                    if (!IsFinite(nextW.x) || !IsFinite(nextW.y))
+                        return false;
+                    if (iter > 0 && nextW.x == curW.x && nextW.y == curW.y)
+                    {
+                        curMat = m;
+                        curW = nextW;
+                        converged = true;
+                        break;
+                    }
+                    curMat = m;
+                    curW = nextW;
+                }
+                if (!converged)
+                {
+                    Vector3 confirmLoc = parent.InverseTransformPoint(new Vector3(curW.x, curW.y, s_rootOriginalZ));
+                    Matrix4x4 confirmMat = parent.localToWorldMatrix * Matrix4x4.TRS(confirmLoc, s_activeRoot.localRotation, s_activeRoot.localScale);
+                    if (confirmMat.m03 != curW.x || confirmMat.m13 != curW.y)
+                        return false;
+                    curMat = confirmMat;
+                }
+                rootMat = curMat;
+                actualRootWorld = curW;
             }
             else
             {
-                m = s_rootBaseLocalToWorld;
-                m.m03 = requestedRootWorld.x;
-                m.m13 = requestedRootWorld.y;
-                m.m23 = s_rootOriginalZ;
+                rootMat = s_rootBaseLocalToWorld;
+                rootMat.m03 = requestedRootWorld.x;
+                rootMat.m13 = requestedRootWorld.y;
+                rootMat.m23 = s_rootOriginalZ;
                 actualRootWorld = requestedRootWorld;
             }
 
+            Matrix4x4 centreMat = rootMat;
             for (int i = 0; i < s_bodyChainLen; i++)
-                m = m * BodyChainLocalMatrices[i];
-
-            Vector3 c = m.MultiplyPoint3x4(s_bodyLocalCentre);
+                centreMat = centreMat * BodyChainLocalMatrices[i];
+            Vector3 c = centreMat.MultiplyPoint3x4(s_bodyLocalCentre);
             actualCentreWorld = new Vector2(c.x, c.y);
+
+            Matrix4x4 ownerMat = rootMat;
+            for (int i = 0; i < s_shapeOwnerChainLen; i++)
+                ownerMat = ownerMat * ShapeOwnerChainLocalMatrices[i];
+            targetShapeOwnerMatrix = ownerMat;
+
+            return IsFinite(actualRootWorld.x) && IsFinite(actualRootWorld.y) &&
+                   IsFinite(actualCentreWorld.x) && IsFinite(actualCentreWorld.y);
+        }
+
+        private static bool TryBuildQuantizedTargetBodyShapes(
+            in Matrix4x4 targetShapeOwnerMatrix,
+            Vec2D originWorld,
+            int bodyShapeCount,
+            out Aabb2D targetEnvLocal)
+        {
+            targetEnvLocal = default;
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            int negPoolOff = 0;
+
+            // For Rigidbody2D fixtures, PhysicsShapeGroup2D vertices already bake lossyScale and
+            // localToWorldMatrix is pure translation+rotation; update only translation to avoid double-scaling.
+            Matrix4x4 evalMat = targetShapeOwnerMatrix;
+            if (s_bodyUsesRbShapeMatrix)
+            {
+                evalMat = s_rbStartShapeToWorld;
+                evalMat.m03 = targetShapeOwnerMatrix.m03;
+                evalMat.m13 = targetShapeOwnerMatrix.m13;
+                evalMat.m23 = targetShapeOwnerMatrix.m23;
+            }
+
+            for (int b = 0; b < bodyShapeCount; b++)
+            {
+                int rawOff = BodyOwnerShapeOffset[b];
+                int rawCount = BodyOwnerShapeCount[b];
+                double radius = BodyShapes[b].Radius;
+                if (rawCount <= 0 || rawCount > TargetBodyVertScratch.Length)
+                    return false;
+
+                for (int i = 0; i < rawCount; i++)
+                {
+                    Vector3 w = evalMat.MultiplyPoint3x4(BodyOwnerLocalVertices[rawOff + i]);
+                    double lx = w.x - originWorld.X;
+                    double ly = w.y - originWorld.Y;
+                    TargetBodyVertScratch[i] = new Vec2D(lx, ly);
+                    TargetNegBodyVertScratch[i] = new Vec2D(-lx, -ly);
+                    if (lx - radius < minX) minX = lx - radius;
+                    if (lx + radius > maxX) maxX = lx + radius;
+                    if (ly - radius < minY) minY = ly - radius;
+                    if (ly + radius > maxY) maxY = ly + radius;
+                }
+
+                int normNeg = TeleportCspaceGeometry2D.NormalizeConvex(TargetNegBodyVertScratch, 0, rawCount);
+                if (normNeg <= 0 || negPoolOff + normNeg > TargetNegBodyPool.Length)
+                    return false;
+
+                int dstOff = negPoolOff;
+                for (int i = 0; i < normNeg; i++)
+                    TargetNegBodyPool[negPoolOff++] = TargetNegBodyVertScratch[i];
+
+                TargetNegBodyShapes[b] = new ConvexPrimitive2D
+                {
+                    VertexOffset = dstOff,
+                    VertexCount = normNeg,
+                    Radius = radius,
+                    Aabb = TeleportCspaceGeometry2D.ComputeAabb(TargetNegBodyPool, dstOff, normNeg, radius)
+                };
+            }
+
+            if (maxX < minX || maxY < minY)
+                return false;
+            targetEnvLocal = new Aabb2D(minX, minY, maxX, maxY);
+            return true;
+        }
+
+        private static bool CheckTargetPoseExactPlacement(
+            in Aabb2D targetEnvLocal, int bodyShapeCount, int obstacleCount,
+            double clearance, bool includeNonTerrainActors)
+        {
+            double req = clearance - 1e-4;
+            Vec2D zero = new Vec2D(0.0, 0.0);
+
+            for (int i = 0; i < obstacleCount; i++)
+            {
+                bool isTerrain = (Obstacles[i].Flags & ObstacleFlags.SolidTerrain) != 0;
+                if (!includeNonTerrainActors && !isTerrain) continue;
+
+                ConvexPrimitive2D obsPrim = Obstacles[i].Primitive;
+                if (!obsPrim.Aabb.Overlaps(targetEnvLocal, clearance + 1e-4)) continue;
+
+                for (int b = 0; b < bodyShapeCount; b++)
+                {
+                    int mVertCount = 0;
+                    if (!TeleportCspaceGeometry2D.TryComputeMinkowskiSum(
+                            obsPrim, ObstacleVertices,
+                            TargetNegBodyShapes[b], TargetNegBodyPool,
+                            TargetMinkowskiVertScratch, ref mVertCount,
+                            out ConvexPrimitive2D minkowski))
+                        return false;
+
+                    double sd = TeleportCspaceGeometry2D.SignedDistanceToConvex(
+                        zero, minkowski, TargetMinkowskiVertScratch, out _, out _);
+                    if (sd < req)
+                        return false;
+                }
+            }
+
+            return true;
         }
 
         private static double FloatUlpAt(double value)
@@ -937,7 +1407,7 @@ namespace ZeroEngine.Pathfinding2D
 
         private static double ComputeStaticBodyVertexQuantizationMargin(Vector2 actualCentreWorld)
         {
-            if (!s_bodyCheckVertexDrift || s_bodyVertexCount <= 0)
+            if (s_bodyHasExactOwnerLocalVerts || !s_bodyCheckVertexDrift || s_bodyVertexCount <= 0)
                 return 0.0;
 
             double maxDrift = 0.0;
@@ -1169,19 +1639,22 @@ namespace ZeroEngine.Pathfinding2D
         {
             edgeCount = 0;
             if (!boundary) return true;
+            Matrix4x4 bm = boundary.transform.localToWorldMatrix;
+            Vector2 bOff = boundary.offset;
             try
             {
                 for (int path = 0; path < boundary.pathCount; path++)
                 {
                     int count = boundary.GetPath(path, BoundaryPathPoints);
+                    if (count < 3) continue;
                     for (int i = 0; i < count; i++)
                     {
                         if (edgeCount >= MaxBoundaryEdges)
                             return false;
-                        Vector2 wa = boundary.transform.TransformPoint(BoundaryPathPoints[i] + boundary.offset);
-                        Vector2 wb = boundary.transform.TransformPoint(BoundaryPathPoints[(i + 1) % count] + boundary.offset);
-                        BoundarySegA[edgeCount] = new Vec2D(wa.x - originWorld.X, wa.y - originWorld.Y);
-                        BoundarySegB[edgeCount] = new Vec2D(wb.x - originWorld.X, wb.y - originWorld.Y);
+                        TeleportLanding2D.TransformLocalPointWithOffsetDouble(bm, BoundaryPathPoints[i], bOff, out double wax, out double way);
+                        TeleportLanding2D.TransformLocalPointWithOffsetDouble(bm, BoundaryPathPoints[(i + 1) % count], bOff, out double wbx, out double wby);
+                        BoundarySegA[edgeCount] = new Vec2D(wax - originWorld.X, way - originWorld.Y);
+                        BoundarySegB[edgeCount] = new Vec2D(wbx - originWorld.X, wby - originWorld.Y);
                         edgeCount++;
                     }
                 }
@@ -1193,7 +1666,9 @@ namespace ZeroEngine.Pathfinding2D
             return true;
         }
 
-        private static bool TryResolveGeometricEndpoint(Vec2D point, int cspaceCount, out Vec2D resolved)
+        private static bool TryResolveGeometricEndpoint(
+            Vec2D point, int cspaceCount, int obstacleCount, bool checkLiveStartShapes,
+            ref bool overflow, out Vec2D resolved)
         {
             resolved = point;
             bool penetrated = false;
@@ -1217,11 +1692,50 @@ namespace ZeroEngine.Pathfinding2D
                 penetrated = true;
             }
 
+            // 1b. Also check actual live float32-quantized GetShapes() start vertices against solid terrain so
+            //     analytically extracted shapes never miss a live float32 start-pose side/non-exempt penetration.
+            if (checkLiveStartShapes)
+            {
+                for (int i = 0; i < obstacleCount; i++)
+                {
+                    ObstacleFlags flags = Obstacles[i].Flags;
+                    if ((flags & ObstacleFlags.SolidTerrain) == 0) continue;
+                    ConvexPrimitive2D obsPrim = Obstacles[i].Primitive;
+                    if (!obsPrim.Aabb.Overlaps(s_liveStartBodyEnvLocal, TouchEps + 1e-4)) continue;
+
+                    for (int b = 0; b < s_liveStartBodyShapeCount; b++)
+                    {
+                        int mVertCount = 0;
+                        if (!TeleportCspaceGeometry2D.TryComputeMinkowskiSum(
+                                obsPrim, ObstacleVertices,
+                                LiveStartNegBodyShapes[b], LiveStartNegBodyPool,
+                                TargetMinkowskiVertScratch, ref mVertCount,
+                                out ConvexPrimitive2D minkowski))
+                        {
+                            overflow = true;
+                            return false;
+                        }
+
+                        double sd = TeleportCspaceGeometry2D.SignedDistanceToConvex(
+                            point, minkowski, TargetMinkowskiVertScratch, out _, out _);
+                        if (sd >= -TouchEps) continue;
+
+                        if ((flags & (ObstacleFlags.AirPlatform | ObstacleFlags.Trigger | ObstacleFlags.DynamicOrMoving)) != 0)
+                            return false;
+
+                        penetrated = true;
+                    }
+                }
+            }
+
             if (!penetrated) return true;
 
             // 2. Decomposition-invariant recovery on the merged static solid C-space union at x = point.X:
-            //    Find the single merged vertical occupied interval containing point.Y and measure its outer top Y.
-            if (!TryGetUnionSurfaceTopAt(point.X, point.Y, cspaceCount, out double topCenter))
+            //    Find the single merged vertical occupied interval containing point.Y across both analytic
+            //    and (when enabled) live float32 start Minkowski primitives, obtaining the exact vertical top Y.
+            if (!TryGetUnionSurfaceTopAt(
+                    point.X, point.Y, cspaceCount, obstacleCount, checkLiveStartShapes,
+                    ref overflow, out double topCenter))
                 return false;
 
             double requiredLift = topCenter - point.Y;
@@ -1231,7 +1745,8 @@ namespace ZeroEngine.Pathfinding2D
             // 3. Verify the merged union outer surface at (point.X, topCenter) has an upward-facing support slope
             //    (|dy/dx| <= sqrt(3) => normal.Y >= 0.5) using exact analytical Danskin one-sided derivatives of the
             //    union upper envelope U(x) = max_i hi_i(x) (no finite differences across sharp V-valleys or seams!).
-            if (!TryGetUnionSurfaceOneSidedSlopesAt(point.X, topCenter, cspaceCount,
+            if (!TryGetUnionSurfaceOneSidedSlopesAt(
+                    point.X, topCenter, cspaceCount, obstacleCount, checkLiveStartShapes,
                     out bool hasLeftSlope, out double unionLeftSlope,
                     out bool hasRightSlope, out double unionRightSlope))
                 return false;
@@ -1251,12 +1766,42 @@ namespace ZeroEngine.Pathfinding2D
                     lifted, CspaceItems[i].Primitive, CspaceVertices, out _, out _);
                 if (sd < -TouchEps) return false;
             }
+            if (checkLiveStartShapes)
+            {
+                Aabb2D liftedEnv = new Aabb2D(
+                    s_liveStartBodyEnvLocal.MinX, s_liveStartBodyEnvLocal.MinY + requiredLift + 1e-4,
+                    s_liveStartBodyEnvLocal.MaxX, s_liveStartBodyEnvLocal.MaxY + requiredLift + 1e-4);
+                for (int i = 0; i < obstacleCount; i++)
+                {
+                    if ((Obstacles[i].Flags & ObstacleFlags.SolidTerrain) == 0) continue;
+                    ConvexPrimitive2D obsPrim = Obstacles[i].Primitive;
+                    if (!obsPrim.Aabb.Overlaps(liftedEnv, TouchEps + 1e-4)) continue;
+                    for (int b = 0; b < s_liveStartBodyShapeCount; b++)
+                    {
+                        int mVertCount = 0;
+                        if (!TeleportCspaceGeometry2D.TryComputeMinkowskiSum(
+                                obsPrim, ObstacleVertices,
+                                LiveStartNegBodyShapes[b], LiveStartNegBodyPool,
+                                TargetMinkowskiVertScratch, ref mVertCount,
+                                out ConvexPrimitive2D minkowski))
+                        {
+                            overflow = true;
+                            return false;
+                        }
+                        double sd = TeleportCspaceGeometry2D.SignedDistanceToConvex(
+                            lifted, minkowski, TargetMinkowskiVertScratch, out _, out _);
+                        if (sd < -TouchEps) return false;
+                    }
+                }
+            }
 
             resolved = lifted;
             return true;
         }
 
-        private static bool TryGetUnionSurfaceTopAt(double x, double refY, int cspaceCount, out double surfaceTopY)
+        private static bool TryGetUnionSurfaceTopAt(
+            double x, double refY, int cspaceCount, int obstacleCount,
+            bool includeLiveStartShapes, ref bool overflow, out double surfaceTopY)
         {
             surfaceTopY = double.NegativeInfinity;
             int blkCount = 0;
@@ -1268,10 +1813,58 @@ namespace ZeroEngine.Pathfinding2D
                 if (TeleportCspaceGeometry2D.TryIntersectVerticalLine(
                         CspaceItems[i].Primitive, CspaceVertices, x, out double lo, out double hi))
                 {
-                    if (blkCount >= BlockedScratch.Length) return false;
+                    // Intervals strictly below refY - 1e-3 cannot raise topCenter or bridge upward across refY.
+                    if (hi < refY - 1e-3) continue;
+                    if (blkCount >= BlockedScratch.Length)
+                    {
+                        overflow = true;
+                        return false;
+                    }
                     BlockedScratch[blkCount++] = new YInterval { Lo = lo, Hi = hi, BotK = i, TopK = i };
                 }
             }
+
+            if (includeLiveStartShapes)
+            {
+                for (int i = 0; i < obstacleCount; i++)
+                {
+                    ObstacleFlags flags = Obstacles[i].Flags;
+                    if ((flags & ObstacleFlags.SolidTerrain) == 0) continue;
+                    if ((flags & (ObstacleFlags.AirPlatform | ObstacleFlags.Trigger | ObstacleFlags.DynamicOrMoving)) != 0) continue;
+                    ConvexPrimitive2D obsPrim = Obstacles[i].Primitive;
+                    if (x < obsPrim.Aabb.MinX - s_liveStartBodyEnvLocal.MaxX - 1e-4 ||
+                        x > obsPrim.Aabb.MaxX - s_liveStartBodyEnvLocal.MinX + 1e-4)
+                        continue;
+                    if (obsPrim.Aabb.MaxY - s_liveStartBodyEnvLocal.MinY < refY - 1e-3)
+                        continue;
+
+                    for (int b = 0; b < s_liveStartBodyShapeCount; b++)
+                    {
+                        int mVertCount = 0;
+                        if (!TeleportCspaceGeometry2D.TryComputeMinkowskiSum(
+                                obsPrim, ObstacleVertices,
+                                LiveStartNegBodyShapes[b], LiveStartNegBodyPool,
+                                TargetMinkowskiVertScratch, ref mVertCount,
+                                out ConvexPrimitive2D minkowski))
+                        {
+                            overflow = true;
+                            return false;
+                        }
+                        if (TeleportCspaceGeometry2D.TryIntersectVerticalLine(
+                                minkowski, TargetMinkowskiVertScratch, x, out double lo, out double hi))
+                        {
+                            if (hi < refY - 1e-3) continue;
+                            if (blkCount >= BlockedScratch.Length)
+                            {
+                                overflow = true;
+                                return false;
+                            }
+                            BlockedScratch[blkCount++] = new YInterval { Lo = lo, Hi = hi, BotK = -1, TopK = -1 };
+                        }
+                    }
+                }
+            }
+
             if (blkCount == 0) return false;
 
             int merged = MergeYIntervals(BlockedScratch, blkCount, MergedBlocked, 1e-3);
@@ -1287,7 +1880,7 @@ namespace ZeroEngine.Pathfinding2D
         }
 
         private static bool TryGetUnionSurfaceOneSidedSlopesAt(
-            double x, double surfaceTopY, int cspaceCount,
+            double x, double surfaceTopY, int cspaceCount, int obstacleCount, bool includeLiveStartShapes,
             out bool hasLeft, out double unionLeftSlope,
             out bool hasRight, out double unionRightSlope)
         {
@@ -1325,6 +1918,49 @@ namespace ZeroEngine.Pathfinding2D
                 {
                     if (!hasRight || pRightSlope > unionRightSlope) unionRightSlope = pRightSlope;
                     hasRight = true;
+                }
+            }
+
+            if (includeLiveStartShapes)
+            {
+                for (int i = 0; i < obstacleCount; i++)
+                {
+                    ObstacleFlags flags = Obstacles[i].Flags;
+                    if ((flags & ObstacleFlags.SolidTerrain) == 0) continue;
+                    if ((flags & (ObstacleFlags.AirPlatform | ObstacleFlags.Trigger | ObstacleFlags.DynamicOrMoving)) != 0) continue;
+                    ConvexPrimitive2D obsPrim = Obstacles[i].Primitive;
+                    if (x < obsPrim.Aabb.MinX - s_liveStartBodyEnvLocal.MaxX - 1e-4 ||
+                        x > obsPrim.Aabb.MaxX - s_liveStartBodyEnvLocal.MinX + 1e-4)
+                        continue;
+                    if (obsPrim.Aabb.MaxY - s_liveStartBodyEnvLocal.MinY < surfaceTopY - 1e-4)
+                        continue;
+
+                    for (int b = 0; b < s_liveStartBodyShapeCount; b++)
+                    {
+                        int mVertCount = 0;
+                        if (!TeleportCspaceGeometry2D.TryComputeMinkowskiSum(
+                                obsPrim, ObstacleVertices,
+                                LiveStartNegBodyShapes[b], LiveStartNegBodyPool,
+                                TargetMinkowskiVertScratch, ref mVertCount,
+                                out ConvexPrimitive2D minkowski))
+                            continue;
+                        if (!TeleportCspaceGeometry2D.TryGetUpperBoundaryOneSidedSlopesAtX(
+                                minkowski, TargetMinkowskiVertScratch, x, out double topY,
+                                out bool pLeft, out double pLeftSlope, out bool pRight, out double pRightSlope))
+                            continue;
+                        if (topY < surfaceTopY - 1e-4 || topY > surfaceTopY + 1e-4) continue;
+
+                        if (pLeft)
+                        {
+                            if (!hasLeft || pLeftSlope < unionLeftSlope) unionLeftSlope = pLeftSlope;
+                            hasLeft = true;
+                        }
+                        if (pRight)
+                        {
+                            if (!hasRight || pRightSlope > unionRightSlope) unionRightSlope = pRightSlope;
+                            hasRight = true;
+                        }
+                    }
                 }
             }
 
@@ -1416,16 +2052,38 @@ namespace ZeroEngine.Pathfinding2D
                 s_phaseExamined = examined;
                 totalCandidatesTested++;
 
-                bool boundaryOk = IsEnvelopeInsideBoundary(cand, bodyHalfX + clearance, bodyHalfY + clearance, query.Boundary, originWorld);
-                bool heightOk = !IsFinite(highestCentreLocalY) || cand.Y <= highestCentreLocalY + 5e-4;
-                bool terrainOk = CheckPlacement(cand, cspaceCount, clearance, includeNonTerrainActors: false);
+                Vec2D evalCand = cand;
+                bool boundaryOk;
+                bool terrainOk;
+                bool heightOk;
+                if (maxDist == 0.0 && s_bodyHasExactOwnerLocalVerts &&
+                    Vec2D.SqrDistance(cand, preferredCentre) <= 1e-10 &&
+                    TryEvaluateExactZeroDistTargetPlacement(
+                        preferredRootWorld, originWorld, query, bodyShapeCount, obstacleCount, boundaryEdgeCount,
+                        clearance, includeNonTerrainActors: false,
+                        out Vec2D zActualCentreLocal, out Aabb2D zTargetEnvLocal,
+                        out bool zBoundaryOk, out bool zTerrainOk))
+                {
+                    evalCand = zActualCentreLocal;
+                    boundaryOk = zBoundaryOk;
+                    terrainOk = zTerrainOk;
+                    double envCenterY = 0.5 * (zTargetEnvLocal.MinY + zTargetEnvLocal.MaxY);
+                    heightOk = !IsFinite(highestCentreLocalY) ||
+                        (evalCand.Y <= highestCentreLocalY + 5e-4 && envCenterY <= highestCentreLocalY + 5e-4);
+                }
+                else
+                {
+                    boundaryOk = IsEnvelopeInsideBoundary(cand, bodyHalfX + clearance, bodyHalfY + clearance, query.Boundary, boundaryEdgeCount);
+                    terrainOk = CheckPlacement(cand, cspaceCount, clearance, includeNonTerrainActors: false);
+                    heightOk = !IsFinite(highestCentreLocalY) || cand.Y <= highestCentreLocalY + 5e-4;
+                }
 
                 if (boundaryOk && heightOk && terrainOk)
                 {
-                    if (IsSameTargetSpace(cand, targetLocal, obstacleCount, out int separatingCount))
+                    if (IsSameTargetSpace(evalCand, targetLocal, obstacleCount, out int separatingCount))
                     {
                         foundQ = true;
-                        intentQ = cand;
+                        intentQ = evalCand;
                         break;
                     }
                     failure = TeleportLandingFailure2D.TargetSeparated;
@@ -1505,24 +2163,44 @@ namespace ZeroEngine.Pathfinding2D
                     obstacleCount, cspaceCount, ref outerEdgesState, ref outerEdgeCount,
                     ref travOverflow, out TeleportLandingFailure2D intentFailure))
             {
-                if (travOverflow) anyBudgetExhausted = true;
+                if (travOverflow)
+                {
+                    anyBudgetExhausted = true;
+                    s_hardSearchOverflow = true;
+                }
                 failure = intentFailure;
                 return false;
             }
 
             // Phase 3: Quantize to exact float32 Vector2 and verify full placement + constraints + reachability.
-            if (CheckPlacement(intentQ, cspaceCount, clearance, includeNonTerrainActors: true))
+            bool phase3PlacementOk =
+                (maxDist == 0.0 && s_bodyHasExactOwnerLocalVerts &&
+                 TryEvaluateExactZeroDistTargetPlacement(
+                     preferredRootWorld, originWorld, query, bodyShapeCount, obstacleCount, boundaryEdgeCount,
+                     clearance, includeNonTerrainActors: true,
+                     out _, out _, out bool z3BoundaryOk, out bool z3FullOk))
+                ? (z3BoundaryOk && z3FullOk)
+                : CheckPlacement(intentQ, cspaceCount, clearance, includeNonTerrainActors: true);
+            if (phase3PlacementOk)
             {
                 if (TryQuantizeAndVerifyRoot(
                         intentQ, originWorld, bodyOffset, query, bodyHalfX, bodyHalfY, clearance,
                         targetLocal, preferredCentre, preferredRootWorld, halfPlaneNormal, minCentreProjection, highestCentreLocalY,
-                        maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount,
+                        maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount, boundaryEdgeCount,
                         ref outerEdgesState, ref outerEdgeCount, ref totalTraversalChecks, ref anyBudgetExhausted,
                         out Vector2 quantizedRoot, out TeleportLandingFailure2D qFailure))
                 {
                     landingRootWorld = quantizedRoot;
                     failure = TeleportLandingFailure2D.None;
                     return true;
+                }
+                if (s_hardSearchOverflow)
+                {
+                    anyBudgetExhausted = true;
+                    failure = qFailure == TeleportLandingFailure2D.GeometryOverflow
+                        ? TeleportLandingFailure2D.GeometryOverflow
+                        : TeleportLandingFailure2D.BudgetExhausted;
+                    return false;
                 }
                 failure = MergeFailure(failure, qFailure);
             }
@@ -1563,7 +2241,7 @@ namespace ZeroEngine.Pathfinding2D
                 s_phaseExamined = actorExamined;
                 totalCandidatesTested++;
 
-                bool boundaryOk = IsEnvelopeInsideBoundary(cand, bodyHalfX + clearance, bodyHalfY + clearance, query.Boundary, originWorld);
+                bool boundaryOk = IsEnvelopeInsideBoundary(cand, bodyHalfX + clearance, bodyHalfY + clearance, query.Boundary, boundaryEdgeCount);
                 bool heightOk = !IsFinite(highestCentreLocalY) || cand.Y <= highestCentreLocalY + 5e-4;
                 bool fullOk = CheckPlacement(cand, cspaceCount, clearance, includeNonTerrainActors: true);
 
@@ -1579,13 +2257,21 @@ namespace ZeroEngine.Pathfinding2D
                     if (TryQuantizeAndVerifyRoot(
                             cand, originWorld, bodyOffset, query, bodyHalfX, bodyHalfY, clearance,
                             targetLocal, preferredCentre, preferredRootWorld, halfPlaneNormal, minCentreProjection, highestCentreLocalY,
-                            maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount,
+                            maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount, boundaryEdgeCount,
                             ref outerEdgesState, ref outerEdgeCount, ref totalTraversalChecks, ref anyBudgetExhausted,
                             out Vector2 quantizedRoot, out TeleportLandingFailure2D bFailure))
                     {
                         landingRootWorld = quantizedRoot;
                         failure = TeleportLandingFailure2D.None;
                         return true;
+                    }
+                    if (s_hardSearchOverflow)
+                    {
+                        anyBudgetExhausted = true;
+                        failure = bFailure == TeleportLandingFailure2D.GeometryOverflow
+                            ? TeleportLandingFailure2D.GeometryOverflow
+                            : TeleportLandingFailure2D.BudgetExhausted;
+                        return false;
                     }
                     failure = MergeFailure(failure, bFailure);
                 }
@@ -1624,6 +2310,40 @@ namespace ZeroEngine.Pathfinding2D
                 failure = MergeFailure(failure, TeleportLandingFailure2D.BudgetExhausted);
             }
             return false;
+        }
+
+        private static bool TryEvaluateExactZeroDistTargetPlacement(
+            Vec2D preferredRootWorld,
+            Vec2D originWorld,
+            in TeleportLandingQuery2D query,
+            int bodyShapeCount,
+            int obstacleCount,
+            int boundaryEdgeCount,
+            double clearance,
+            bool includeNonTerrainActors,
+            out Vec2D actualCentreLocal,
+            out Aabb2D targetEnvLocal,
+            out bool boundaryOk,
+            out bool placementOk)
+        {
+            actualCentreLocal = default;
+            targetEnvLocal = default;
+            boundaryOk = false;
+            placementOk = false;
+            Vector2 exactPreferredRoot = new Vector2((float)preferredRootWorld.X, (float)preferredRootWorld.Y);
+            if (!IsFinite(exactPreferredRoot.x) || !IsFinite(exactPreferredRoot.y))
+                return false;
+            if (!TryPredictActualRootPose(exactPreferredRoot, out Vector2 actualRoot, out Vector2 actualCentreWorld, out Matrix4x4 targetShapeOwnerMatrix))
+                return false;
+            if (actualRoot.x != exactPreferredRoot.x || actualRoot.y != exactPreferredRoot.y)
+                return false;
+            if (!TryBuildQuantizedTargetBodyShapes(targetShapeOwnerMatrix, originWorld, bodyShapeCount, out targetEnvLocal))
+                return false;
+
+            actualCentreLocal = new Vec2D(actualCentreWorld.x, actualCentreWorld.y) - originWorld;
+            boundaryOk = !query.Boundary || IsAabbInsideExtractedBoundary(targetEnvLocal.Expanded(clearance), boundaryEdgeCount);
+            placementOk = CheckTargetPoseExactPlacement(targetEnvLocal, bodyShapeCount, obstacleCount, clearance, includeNonTerrainActors);
+            return true;
         }
 
         private static bool CheckPlacement(
@@ -1733,94 +2453,86 @@ namespace ZeroEngine.Pathfinding2D
                 else
                 {
                     overflow = true;
+                    s_hardSearchOverflow = true;
                     s_minDroppedCandidateCost = 0.0;
                 }
             }
         }
 
         private static bool IsEnvelopeInsideBoundary(
-            Vec2D centreLocal, double halfX, double halfY, PolygonCollider2D boundary, Vec2D originWorld)
+            Vec2D centreLocal, double halfX, double halfY, PolygonCollider2D boundary, int boundaryEdgeCount)
         {
             if (!boundary) return true;
-            Vector2 c = new Vector2((float)(originWorld.X + centreLocal.X), (float)(originWorld.Y + centreLocal.Y));
-            Vector2 half = new Vector2((float)halfX, (float)halfY);
-
-            if (!ContainsBoundaryPoint(boundary, c) ||
-                !ContainsBoundaryPoint(boundary, c + half) ||
-                !ContainsBoundaryPoint(boundary, c - half) ||
-                !ContainsBoundaryPoint(boundary, c + new Vector2(half.x, -half.y)) ||
-                !ContainsBoundaryPoint(boundary, c + new Vector2(-half.x, half.y)))
-                return false;
-
-            // Check concave notches / holes enclosed by the body envelope.
-            Vector2 minimum = c - half + Vector2.one * 0.0001f;
-            Vector2 maximum = c + half - Vector2.one * 0.0001f;
-            try
-            {
-                for (int path = 0; path < boundary.pathCount; path++)
-                {
-                    int count = boundary.GetPath(path, BoundaryPathPoints);
-                    for (int i = 0; i < count; i++)
-                    {
-                        Vector2 a = boundary.transform.TransformPoint(BoundaryPathPoints[i] + boundary.offset);
-                        Vector2 b = boundary.transform.TransformPoint(BoundaryPathPoints[(i + 1) % count] + boundary.offset);
-                        float start = 0f, end = 1f;
-                        Vector2 delta = b - a;
-                        if (ClipAxis(a.x, delta.x, minimum.x, maximum.x, ref start, ref end) &&
-                            ClipAxis(a.y, delta.y, minimum.y, maximum.y, ref start, ref end))
-                            return false;
-                    }
-                }
-                return true;
-            }
-            finally
-            {
-                BoundaryPathPoints.Clear();
-            }
+            return IsAabbInsideExtractedBoundary(
+                new Aabb2D(centreLocal.X - halfX, centreLocal.Y - halfY, centreLocal.X + halfX, centreLocal.Y + halfY),
+                boundaryEdgeCount);
         }
 
-        private static bool ContainsBoundaryPoint(PolygonCollider2D boundary, Vector2 point)
+        private static bool IsAabbInsideExtractedBoundary(in Aabb2D envLocal, int boundaryEdgeCount)
         {
-            if (boundary.isActiveAndEnabled) return boundary.OverlapPoint(point);
+            if (boundaryEdgeCount <= 0) return false;
+            double minX = envLocal.MinX, maxX = envLocal.MaxX;
+            double minY = envLocal.MinY, maxY = envLocal.MaxY;
+            double cx = 0.5 * (minX + maxX);
+            double cy = 0.5 * (minY + maxY);
 
-            Vector2 localPoint = (Vector2)boundary.transform.InverseTransformPoint(point) - boundary.offset;
-            bool inside = false;
-            try
+            bool cIn = false, llIn = false, lrIn = false, urIn = false, ulIn = false;
+            bool cOn = false, llOn = false, lrOn = false, urOn = false, ulOn = false;
+            double clipMinX = minX + 1e-4, clipMaxX = maxX - 1e-4;
+            double clipMinY = minY + 1e-4, clipMaxY = maxY - 1e-4;
+
+            for (int i = 0; i < boundaryEdgeCount; i++)
             {
-                for (int path = 0; path < boundary.pathCount; path++)
+                Vec2D a = BoundarySegA[i];
+                Vec2D b = BoundarySegB[i];
+
+                StepBoundaryRayCast(cx, cy, a.X, a.Y, b.X, b.Y, ref cIn, ref cOn);
+                StepBoundaryRayCast(minX, minY, a.X, a.Y, b.X, b.Y, ref llIn, ref llOn);
+                StepBoundaryRayCast(maxX, minY, a.X, a.Y, b.X, b.Y, ref lrIn, ref lrOn);
+                StepBoundaryRayCast(maxX, maxY, a.X, a.Y, b.X, b.Y, ref urIn, ref urOn);
+                StepBoundaryRayCast(minX, maxY, a.X, a.Y, b.X, b.Y, ref ulIn, ref ulOn);
+
+                if (clipMaxX > clipMinX && clipMaxY > clipMinY)
                 {
-                    int count = boundary.GetPath(path, BoundaryPathPoints);
-                    if (count < 3) continue;
-                    for (int i = 0, j = count - 1; i < count; j = i++)
-                    {
-                        Vector2 a = BoundaryPathPoints[j];
-                        Vector2 b = BoundaryPathPoints[i];
-                        Vector2 edge = b - a;
-                        Vector2 relative = localPoint - a;
-                        float cross = edge.x * relative.y - edge.y * relative.x;
-                        if (cross == 0f && Vector2.Dot(localPoint - a, localPoint - b) <= 0f)
-                            return true;
-                        if ((a.y > localPoint.y) != (b.y > localPoint.y) &&
-                            localPoint.x < a.x + (localPoint.y - a.y) * edge.x / edge.y)
-                            inside = !inside;
-                    }
+                    double start = 0.0, end = 1.0;
+                    if (ClipAxisDouble(a.X, b.X - a.X, clipMinX, clipMaxX, ref start, ref end) &&
+                        ClipAxisDouble(a.Y, b.Y - a.Y, clipMinY, clipMaxY, ref start, ref end))
+                        return false;
                 }
-                return inside;
             }
-            finally
-            {
-                BoundaryPathPoints.Clear();
-            }
+
+            return (cIn || cOn) && (llIn || llOn) && (lrIn || lrOn) && (urIn || urOn) && (ulIn || ulOn);
         }
 
-        private static bool ClipAxis(float origin, float delta, float minimum, float maximum, ref float start, ref float end)
+        private static void StepBoundaryRayCast(
+            double px, double py, double ax, double ay, double bx, double by,
+            ref bool inside, ref bool onEdge)
         {
-            if (Mathf.Abs(delta) < 0.000001f) return origin > minimum && origin < maximum;
-            float first = (minimum - origin) / delta;
-            float last = (maximum - origin) / delta;
+            double ex = bx - ax, ey = by - ay;
+            double rx = px - ax, ry = py - ay;
+            double cross = ex * ry - ey * rx;
+            double lenSqr = ex * ex + ey * ey;
+            if (lenSqr > 1e-18 && cross * cross <= 1e-18 * lenSqr)
+            {
+                double dot = (px - ax) * (px - bx) + (py - ay) * (py - by);
+                if (dot <= 1e-12)
+                {
+                    onEdge = true;
+                    return;
+                }
+            }
+            if ((ay > py) != (by > py) && px < ax + (py - ay) * ex / ey)
+                inside = !inside;
+        }
+
+        private static bool ClipAxisDouble(double origin, double delta, double minimum, double maximum, ref double start, ref double end)
+        {
+            if (Math.Abs(delta) < 1e-9) return origin > minimum && origin < maximum;
+            double first = (minimum - origin) / delta;
+            double last = (maximum - origin) / delta;
             if (first > last) (first, last) = (last, first);
-            start = Mathf.Max(start, first);
-            end = Mathf.Min(end, last);
+            if (first > start) start = first;
+            if (last < end) end = last;
             return start <= end;
         }
 
@@ -1934,8 +2646,13 @@ namespace ZeroEngine.Pathfinding2D
                     // Extract monotone downward support contour Gamma_H from H toward L.
                     double signX = L.X >= H.X ? 1.0 : -1.0;
                     int contourCount = ExtractMonotoneSupportContour(
-                        H, L, bodyHalfX, bodyHalfY, signX, obstacleCount, outerEdgeCount);
+                        H, L, bodyHalfX, bodyHalfY, signX, obstacleCount, outerEdgeCount, ref overflow);
 
+                    if (overflow)
+                    {
+                        failure = TeleportLandingFailure2D.BudgetExhausted;
+                        return false;
+                    }
                     if (contourCount <= 0)
                     {
                         failure = TeleportLandingFailure2D.IntentBlocked;
@@ -1972,9 +2689,9 @@ namespace ZeroEngine.Pathfinding2D
                     }
 
                     // Reject independent intervening shelves above the lower endpoint L when invoking step-support exemption.
-                    if (HasIntermediateFloorAtLowerEndpoint(L, H.Y, cspaceCount))
+                    if (HasIntermediateFloorAtLowerEndpoint(L, H.Y, cspaceCount, ref overflow))
                     {
-                        failure = TeleportLandingFailure2D.IntentBlocked;
+                        failure = overflow ? TeleportLandingFailure2D.BudgetExhausted : TeleportLandingFailure2D.IntentBlocked;
                         return false;
                     }
                 }
@@ -2789,7 +3506,7 @@ namespace ZeroEngine.Pathfinding2D
 
         private static int ExtractMonotoneSupportContour(
             Vec2D H, Vec2D L, double bodyHalfX, double bodyHalfY, double signX,
-            int obstacleCount, int outerEdgeCount)
+            int obstacleCount, int outerEdgeCount, ref bool overflow)
         {
             // 1. Find the highest unobstructed upward-facing outer edge beneath H's horizontal footprint.
             double footMinX = H.X - bodyHalfX - 0.02;
@@ -2856,7 +3573,7 @@ namespace ZeroEngine.Pathfinding2D
             double minU = -bodyHalfX - 0.25;
             const double VertexConnectSqrEps = 1e-4 * 1e-4;
 
-            while (qHead < qTail && contourCount < MaxContourEdges)
+            while (qHead < qTail)
             {
                 int curIdx = BfsQueue[qHead++];
                 DirectedEdge cur = OuterEdges[curIdx];
@@ -2864,7 +3581,7 @@ namespace ZeroEngine.Pathfinding2D
                 double curBackU = (curBack.X - H.X) * signX;
                 double curFwdU = (curFwd.X - H.X) * signX;
 
-                for (int nxtIdx = 0; nxtIdx < outerEdgeCount && contourCount < MaxContourEdges; nxtIdx++)
+                for (int nxtIdx = 0; nxtIdx < outerEdgeCount; nxtIdx++)
                 {
                     if (OuterEdgeVisited[nxtIdx]) continue;
                     DirectedEdge nxt = OuterEdges[nxtIdx];
@@ -2888,9 +3605,14 @@ namespace ZeroEngine.Pathfinding2D
                             bool validDropStepWall = Math.Abs(du) <= 1e-3 && dy < -1e-4 && (nxt.Normal.X * signX) > 0.5;
                             if (validUpperDown || validDropStepWall)
                             {
+                                if (contourCount >= MaxContourEdges || (toU <= maxU + 1e-3 && qTail >= BfsQueue.Length))
+                                {
+                                    overflow = true;
+                                    return 0;
+                                }
                                 OuterEdgeVisited[nxtIdx] = true;
                                 ContourEdgeIndices[contourCount++] = nxtIdx;
-                                if (toU <= maxU + 1e-3 && qTail < MaxContourEdges) BfsQueue[qTail++] = nxtIdx;
+                                if (toU <= maxU + 1e-3) BfsQueue[qTail++] = nxtIdx;
                                 continue;
                             }
                         }
@@ -2909,9 +3631,14 @@ namespace ZeroEngine.Pathfinding2D
                             double toU = (pTo.X - H.X) * signX;
                             if (dy <= 1e-3 && toU <= curBackU + 1e-4)
                             {
+                                if (contourCount >= MaxContourEdges || (toU >= minU - 1e-3 && qTail >= BfsQueue.Length))
+                                {
+                                    overflow = true;
+                                    return 0;
+                                }
                                 OuterEdgeVisited[nxtIdx] = true;
                                 ContourEdgeIndices[contourCount++] = nxtIdx;
-                                if (toU >= minU - 1e-3 && qTail < MaxContourEdges) BfsQueue[qTail++] = nxtIdx;
+                                if (toU >= minU - 1e-3) BfsQueue[qTail++] = nxtIdx;
                             }
                         }
                     }
@@ -3011,12 +3738,12 @@ namespace ZeroEngine.Pathfinding2D
                         return false;
                     if (isZeroThicknessOutline)
                     {
-                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(x, penLo, contourTopY, obstacleCount))
+                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(x, penLo, contourTopY, obstacleCount, ref overflow))
                             return false;
                     }
                     else if (contourTopY - penHi > 1e-3)
                     {
-                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(x, penHi, contourTopY, obstacleCount))
+                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(x, penHi, contourTopY, obstacleCount, ref overflow))
                             return false;
                     }
                 }
@@ -3138,12 +3865,12 @@ namespace ZeroEngine.Pathfinding2D
                         return false;
                     if (isZeroThicknessOutline)
                     {
-                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(xs, sBotY, contourTopY, obstacleCount))
+                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(xs, sBotY, contourTopY, obstacleCount, ref overflow))
                             return false;
                     }
                     else if (contourTopY - sTopY > 1e-3)
                     {
-                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(xs, sTopY, contourTopY, obstacleCount))
+                        if (!IsVerticalSegmentCoveredBySolidStaticTerrain(xs, sTopY, contourTopY, obstacleCount, ref overflow))
                             return false;
                     }
                 }
@@ -3260,7 +3987,7 @@ namespace ZeroEngine.Pathfinding2D
         }
 
         private static bool IsVerticalSegmentCoveredBySolidStaticTerrain(
-            double x, double yLo, double yHi, int obstacleCount)
+            double x, double yLo, double yHi, int obstacleCount, ref bool overflow)
         {
             int blkCount = 0;
             for (int i = 0; i < obstacleCount; i++)
@@ -3270,7 +3997,11 @@ namespace ZeroEngine.Pathfinding2D
                         Obstacles[i].Primitive, ObstacleVertices, x, out double lo, out double hi))
                 {
                     if (hi < yLo - 1e-4 || lo > yHi + 1e-4) continue;
-                    if (blkCount >= BlockedScratch.Length) return false;
+                    if (blkCount >= BlockedScratch.Length)
+                    {
+                        overflow = true;
+                        return false;
+                    }
                     BlockedScratch[blkCount++] = new YInterval { Lo = lo, Hi = hi };
                 }
             }
@@ -3289,7 +4020,7 @@ namespace ZeroEngine.Pathfinding2D
         /// any non-ThroughWall solid C-space occupied interval [a, b] at x = L.X with L.Y < a < b <= H.Y + eps.
         /// Low ceilings extending above H.Y (b > H.Y) are NOT rejected here and are resolved by monotone free space.
         /// </summary>
-        private static bool HasIntermediateFloorAtLowerEndpoint(Vec2D L, double highY, int cspaceCount)
+        private static bool HasIntermediateFloorAtLowerEndpoint(Vec2D L, double highY, int cspaceCount, ref bool overflow)
         {
             int blkCount = 0;
             for (int i = 0; i < cspaceCount; i++)
@@ -3299,7 +4030,14 @@ namespace ZeroEngine.Pathfinding2D
                 if (TeleportCspaceGeometry2D.TryIntersectVerticalLine(
                         CspaceItems[i].Primitive, CspaceVertices, L.X, out double lo, out double hi))
                 {
-                    if (blkCount >= BlockedScratch.Length) return true; // fail-closed
+                    // Intervals strictly below L.Y - 1e-4 or strictly above highY + 2e-4 cannot merge with any
+                    // intervening shelf in (L.Y + 1e-4, highY + 1e-4] under mergeEps = 1e-6.
+                    if (hi < L.Y - 1e-4 || lo > highY + 2e-4) continue;
+                    if (blkCount >= BlockedScratch.Length)
+                    {
+                        overflow = true;
+                        return true; // fail-closed with request-level overflow
+                    }
                     BlockedScratch[blkCount++] = new YInterval { Lo = lo, Hi = hi, BotK = i, TopK = i };
                 }
             }
@@ -3590,48 +4328,134 @@ namespace ZeroEngine.Pathfinding2D
                     ConvexPrimitive2D rPrim = CspaceItems[rIdx].Primitive;
                     if (rPrim.Aabb.MinX - lPrim.Aabb.MaxX > PinchEps) continue;
 
-                    if (!TryFindHorizontalPinchSealQuad(
-                            lPrim, rPrim, minX, maxX, yLo, yHi,
-                            out double pLo, out double pHi,
-                            out double aX, out double bX, out double cX, out double dX))
-                        continue;
-
-                    // Ignore horizontal pinches lying strictly outside the vertical motion band [yLo, yHi].
-                    if (pHi < yLo - 1e-7 || pLo > yHi + 1e-7)
-                        continue;
-
-                    if (totalCspaceCount >= CspaceItems.Length || csVert + 4 > CspaceVertices.Length)
+                    if (!TryAppendHorizontalPinchSealsForPair(
+                            lIdx, lPrim, rIdx, rPrim, minX, maxX, yLo, yHi, realCspaceCount,
+                            ref totalCspaceCount, ref csVert))
                         return false;
-
-                    int vOff = csVert;
-                    CspaceVertices[csVert++] = new Vec2D(aX, pLo);
-                    CspaceVertices[csVert++] = new Vec2D(bX, pLo);
-                    CspaceVertices[csVert++] = new Vec2D(cX, pHi);
-                    CspaceVertices[csVert++] = new Vec2D(dX, pHi);
-                    int normCount = TeleportCspaceGeometry2D.NormalizeConvex(CspaceVertices, vOff, 4);
-                    if (normCount <= 0)
-                        return false;
-                    csVert = vOff + normCount;
-
-                    int sealIdx = totalCspaceCount++;
-                    CspaceThroughWall[sealIdx] = false;
-                    CspaceItems[sealIdx] = new CspaceItem
-                    {
-                        ObstacleIndex = -1,
-                        ColliderIndex = -1,
-                        Flags = ObstacleFlags.SolidTerrain | ObstacleFlags.PinchSeal,
-                        Primitive = new ConvexPrimitive2D
-                        {
-                            VertexOffset = vOff,
-                            VertexCount = normCount,
-                            Radius = 0.0,
-                            Aabb = TeleportCspaceGeometry2D.ComputeAabb(CspaceVertices, vOff, normCount, 0.0)
-                        }
-                    };
                 }
             }
 
             return true;
+        }
+
+        private static bool IsQuadCoveredByRealObstacle(
+            Vec2D v0, Vec2D v1, Vec2D v2, Vec2D v3, int lIdx, int rIdx, int realCspaceCount)
+        {
+            double qMinX = Math.Min(Math.Min(v0.X, v1.X), Math.Min(v2.X, v3.X));
+            double qMaxX = Math.Max(Math.Max(v0.X, v1.X), Math.Max(v2.X, v3.X));
+            double qMinY = Math.Min(Math.Min(v0.Y, v1.Y), Math.Min(v2.Y, v3.Y));
+            double qMaxY = Math.Max(Math.Max(v0.Y, v1.Y), Math.Max(v2.Y, v3.Y));
+
+            for (int m = 0; m < realCspaceCount; m++)
+            {
+                if (m == lIdx || m == rIdx) continue;
+                if ((CspaceItems[m].Flags & ObstacleFlags.SolidTerrain) == 0) continue;
+                if (CspaceThroughWall[m]) continue;
+
+                ConvexPrimitive2D km = CspaceItems[m].Primitive;
+                // Match TryComputeFreeIntervalsAtX open X-interior blocking semantics: K_m only blocks boundary
+                // vertical lines strictly inside (MinX + 1e-6, MaxX - 1e-6), so require Q to lie strictly inside
+                // K_m's open X-interior AND strictly inside K_m (sd <= -1e-5 on all 4 corners).
+                if (qMinX <= km.Aabb.MinX + 1e-5 || qMaxX >= km.Aabb.MaxX - 1e-5 ||
+                    qMinY < km.Aabb.MinY - 1e-6 || qMaxY > km.Aabb.MaxY + 1e-6)
+                    continue;
+
+                // By convexity of K_m, strict interior containment of all 4 vertices guarantees Q lies strictly inside K_m.
+                if (TeleportCspaceGeometry2D.SignedDistanceToConvex(v0, km, CspaceVertices, out _, out _) <= -1e-5 &&
+                    TeleportCspaceGeometry2D.SignedDistanceToConvex(v1, km, CspaceVertices, out _, out _) <= -1e-5 &&
+                    TeleportCspaceGeometry2D.SignedDistanceToConvex(v2, km, CspaceVertices, out _, out _) <= -1e-5 &&
+                    TeleportCspaceGeometry2D.SignedDistanceToConvex(v3, km, CspaceVertices, out _, out _) <= -1e-5)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryEmitPinchSealQuad(
+            double aX, double bX, double cX, double dX, double pLo, double pHi,
+            int lIdx, int rIdx, int realCspaceCount,
+            ref int totalCspaceCount, ref int csVert)
+        {
+            if (IsQuadCoveredByRealObstacle(
+                    new Vec2D(aX, pLo), new Vec2D(bX, pLo), new Vec2D(cX, pHi), new Vec2D(dX, pHi),
+                    lIdx, rIdx, realCspaceCount))
+                return true;
+
+            if (totalCspaceCount >= CspaceItems.Length || csVert + 4 > CspaceVertices.Length)
+                return false;
+
+            int vOff = csVert;
+            CspaceVertices[csVert++] = new Vec2D(aX, pLo);
+            CspaceVertices[csVert++] = new Vec2D(bX, pLo);
+            CspaceVertices[csVert++] = new Vec2D(cX, pHi);
+            CspaceVertices[csVert++] = new Vec2D(dX, pHi);
+            int normCount = TeleportCspaceGeometry2D.NormalizeConvex(CspaceVertices, vOff, 4);
+            if (normCount <= 0)
+                return false;
+            csVert = vOff + normCount;
+
+            int sealIdx = totalCspaceCount++;
+            CspaceThroughWall[sealIdx] = false;
+            CspaceItems[sealIdx] = new CspaceItem
+            {
+                ObstacleIndex = -1,
+                ColliderIndex = -1,
+                Flags = ObstacleFlags.SolidTerrain | ObstacleFlags.PinchSeal,
+                Primitive = new ConvexPrimitive2D
+                {
+                    VertexOffset = vOff,
+                    VertexCount = normCount,
+                    Radius = 0.0,
+                    Aabb = TeleportCspaceGeometry2D.ComputeAabb(CspaceVertices, vOff, normCount, 0.0)
+                }
+            };
+            return true;
+        }
+
+        private static bool TryEmitPositivePinchBand(
+            int lIdx, in ConvexPrimitive2D lPrim, int rIdx, in ConvexPrimitive2D rPrim,
+            double ovMinY, double ovMaxY, double bLo, double bHi, double yLo, double yHi,
+            int realCspaceCount, ref int totalCspaceCount, ref int csVert)
+        {
+            // Filter against [yLo, yHi] using the TRUE unexpanded pinch range BEFORE any degenerate point expansion.
+            if (bHi < yLo - 1e-7 || bLo > yHi + 1e-7)
+                return true;
+
+            double evalLo = Math.Max(ovMinY, Math.Min(ovMaxY, bLo));
+            double evalHi = Math.Max(ovMinY, Math.Min(ovMaxY, bHi));
+            if (!TeleportCspaceGeometry2D.TryIntersectHorizontalLine(lPrim, CspaceVertices, evalLo, out _, out double xLLo) ||
+                !TeleportCspaceGeometry2D.TryIntersectHorizontalLine(rPrim, CspaceVertices, evalLo, out double xRLo, out _) ||
+                !TeleportCspaceGeometry2D.TryIntersectHorizontalLine(lPrim, CspaceVertices, evalHi, out _, out double xLHi) ||
+                !TeleportCspaceGeometry2D.TryIntersectHorizontalLine(rPrim, CspaceVertices, evalHi, out double xRHi, out _))
+                return true;
+
+            double aX = Math.Min(xLLo, xRLo);
+            double bX = Math.Max(xLLo, xRLo);
+            double dX = Math.Min(xLHi, xRHi);
+            double cX = Math.Max(xLHi, xRHi);
+
+            // Check exact real-obstacle containment on the unexpanded quad before any point expansion.
+            if (IsQuadCoveredByRealObstacle(
+                    new Vec2D(aX, bLo), new Vec2D(bX, bLo), new Vec2D(cX, bHi), new Vec2D(dX, bHi),
+                    lIdx, rIdx, realCspaceCount))
+                return true;
+
+            double sealLo = bLo;
+            double sealHi = bHi;
+            if (sealHi - sealLo < 1e-4)
+            {
+                bool oppositeDiagonal =
+                    (lPrim.Aabb.MinY < sealLo - 1e-4 && rPrim.Aabb.MaxY > sealHi + 1e-4) ||
+                    (rPrim.Aabb.MinY < sealLo - 1e-4 && lPrim.Aabb.MaxY > sealHi + 1e-4);
+                if (oppositeDiagonal)
+                {
+                    sealLo -= 1e-4;
+                    sealHi += 1e-4;
+                }
+            }
+
+            return TryEmitPinchSealQuad(aX, bX, cX, dX, sealLo, sealHi, lIdx, rIdx, realCspaceCount, ref totalCspaceCount, ref csVert);
         }
 
         private static double EvaluateLowerBoundAtX(int botK, double x, double yLo)
@@ -3824,23 +4648,25 @@ namespace ZeroEngine.Pathfinding2D
                    rMinX - lMaxX <= PinchEps;
         }
 
-        private static bool TryFindHorizontalPinchSealQuad(
-            in ConvexPrimitive2D lPrim, in ConvexPrimitive2D rPrim,
+        private static bool TryAppendHorizontalPinchSealsForPair(
+            int lIdx, in ConvexPrimitive2D lPrim, int rIdx, in ConvexPrimitive2D rPrim,
             double stripMinX, double stripMaxX,
-            double yLo, double yHi,
-            out double pLo, out double pHi,
-            out double aX, out double bX, out double cX, out double dX)
+            double yLo, double yHi, int realCspaceCount,
+            ref int totalCspaceCount, ref int csVert)
         {
-            pLo = 0.0;
-            pHi = 0.0;
-            aX = bX = cX = dX = 0.0;
-
             double ovMinY = Math.Max(Math.Max(lPrim.Aabb.MinY, rPrim.Aabb.MinY), yLo - PinchEps);
             double ovMaxY = Math.Min(Math.Min(lPrim.Aabb.MaxY, rPrim.Aabb.MaxY), yHi + PinchEps);
 
-            if (ovMaxY >= ovMinY - 1e-6)
+            // Use exact GeomEps matching TryIntersectHorizontalLine so sub-1e-6 positive corner separations
+            // cleanly enter the disjoint corner pinch branch below rather than being dropped.
+            if (ovMaxY >= ovMinY - TeleportCspaceGeometry2D.GeomEps)
             {
-                if (ovMaxY < ovMinY) ovMaxY = ovMinY;
+                if (ovMaxY < ovMinY)
+                {
+                    double midOvY = 0.5 * (ovMinY + ovMaxY);
+                    ovMinY = midOvY;
+                    ovMaxY = midOvY;
+                }
                 double bestY = 0.5 * (ovMinY + ovMaxY);
                 double bestGap = EvalHorizontalClearanceAtY(lPrim, rPrim, bestY);
 
@@ -3887,9 +4713,10 @@ namespace ZeroEngine.Pathfinding2D
                     if (fMid < bestGap) { bestGap = fMid; bestY = mid; }
                 }
 
-                if (bestGap > PinchEps) return false;
+                if (bestGap > PinchEps) return true;
 
                 // Monotonic bisection of exact sub-interval {y in [ovMinY, ovMaxY] : g_H(y) <= PinchEps}.
+                double pLo, pHi;
                 if (gMin <= PinchEps)
                 {
                     pLo = ovMinY;
@@ -3922,92 +4749,111 @@ namespace ZeroEngine.Pathfinding2D
                     pHi = a;
                 }
 
-                // Verify (lPrim, rPrim) genuinely form a left/right corridor pinch across [stripMinX, stripMaxX]
-                // rather than two overlapping floor tiles or a floor beneath a single wall.
+                // Verify (lPrim, rPrim) genuinely form a left/right corridor pinch across [stripMinX, stripMaxX].
                 if (!IsOrderedPinchSideAtY(lPrim, rPrim, stripMinX, stripMaxX, bestY) &&
                     !IsOrderedPinchSideAtY(lPrim, rPrim, stripMinX, stripMaxX, pLo) &&
                     !IsOrderedPinchSideAtY(lPrim, rPrim, stripMinX, stripMaxX, pHi))
                 {
-                    return false;
+                    return true;
                 }
 
-                // Evaluate exact left/right boundary X at pLo and pHi before any point-pinch micro-expansion.
-                double evalLo = Math.Max(ovMinY, Math.Min(ovMaxY, pLo));
-                double evalHi = Math.Max(ovMinY, Math.Min(ovMaxY, pHi));
-                if (!TeleportCspaceGeometry2D.TryIntersectHorizontalLine(lPrim, CspaceVertices, evalLo, out _, out double xLLo) ||
-                    !TeleportCspaceGeometry2D.TryIntersectHorizontalLine(rPrim, CspaceVertices, evalLo, out double xRLo, out _) ||
-                    !TeleportCspaceGeometry2D.TryIntersectHorizontalLine(lPrim, CspaceVertices, evalHi, out _, out double xLHi) ||
-                    !TeleportCspaceGeometry2D.TryIntersectHorizontalLine(rPrim, CspaceVertices, evalHi, out double xRHi, out _))
-                    return false;
-
-                // By convexity of g_H(y) = x_R(y) - x_L(y), strictly negative gap at both endpoints implies
-                // g_H(y) < -1e-5 across the entire [pLo, pHi], so K_L and K_R already overlap strictly in X-interior
-                // with zero air gap or zero-width seam (prevents quadratic redundant seals across segmented coplanar tiles).
-                if (xRLo - xLLo < -1e-5 && xRHi - xLHi < -1e-5)
-                    return false;
-
-                // Filter against [yLo, yHi] using the TRUE unexpanded pinch range BEFORE any degenerate point expansion.
-                if (pHi < yLo - 1e-7 || pLo > yHi + 1e-7)
-                    return false;
-
-                aX = Math.Min(xLLo, xRLo);
-                bX = Math.Max(xLLo, xRLo);
-                dX = Math.Min(xLHi, xRHi);
-                cX = Math.Max(xLHi, xRHi);
-
-                // Single-point opposite diagonal pinch strictly separating lower and upper obstacles:
-                // ensure non-zero split width without EVER expanding above flush floors!
-                if (pHi - pLo < 1e-4)
+                // TryComputeFreeIntervalsAtX contracts each real obstacle by 1e-6 on each side (2e-6 combined),
+                // so only skip sealing when K_L and K_R strictly overlap by MORE than 1e-5 (5x the 2e-6 margin).
+                const double OverlapSealThreshold = -1e-5;
+                if (bestGap >= OverlapSealThreshold)
                 {
-                    bool oppositeDiagonal =
-                        (lPrim.Aabb.MinY < pLo - 1e-4 && rPrim.Aabb.MaxY > pHi + 1e-4) ||
-                        (rPrim.Aabb.MinY < pLo - 1e-4 && lPrim.Aabb.MaxY > pHi + 1e-4);
-                    if (oppositeDiagonal)
-                    {
-                        pLo -= 1e-4;
-                        pHi += 1e-4;
-                    }
+                    return TryEmitPositivePinchBand(
+                        lIdx, lPrim, rIdx, rPrim, ovMinY, ovMaxY, pLo, pHi, yLo, yHi,
+                        realCspaceCount, ref totalCspaceCount, ref csVert);
                 }
+
+                // K_L and K_R strictly overlap by > 1e-5 over {g_H(y) <= -1e-5}.
+                // Only emit seals for genuine outer cusp bands opening past +1e-5, extending each cusp seal down
+                // to g_H(y) <= -1e-5 so zero dead zone exists around the 1e-6 open X-interior boundary.
+                double gLo = EvalHorizontalClearanceAtY(lPrim, rPrim, pLo);
+                if (gLo > 1e-5)
+                {
+                    double a = pLo, b = bestY;
+                    for (int iter = 0; iter < 28; iter++)
+                    {
+                        double m = 0.5 * (a + b);
+                        if (EvalHorizontalClearanceAtY(lPrim, rPrim, m) <= OverlapSealThreshold) b = m;
+                        else a = m;
+                    }
+                    if (!TryEmitPositivePinchBand(
+                            lIdx, lPrim, rIdx, rPrim, ovMinY, ovMaxY, pLo, b, yLo, yHi,
+                            realCspaceCount, ref totalCspaceCount, ref csVert))
+                        return false;
+                }
+
+                double gHi = EvalHorizontalClearanceAtY(lPrim, rPrim, pHi);
+                if (gHi > 1e-5)
+                {
+                    double a = bestY, b = pHi;
+                    for (int iter = 0; iter < 28; iter++)
+                    {
+                        double m = 0.5 * (a + b);
+                        if (EvalHorizontalClearanceAtY(lPrim, rPrim, m) <= OverlapSealThreshold) a = m;
+                        else b = m;
+                    }
+                    if (!TryEmitPositivePinchBand(
+                            lIdx, lPrim, rIdx, rPrim, ovMinY, ovMaxY, a, pHi, yLo, yHi,
+                            realCspaceCount, ref totalCspaceCount, ref csVert))
+                        return false;
+                }
+
                 return true;
             }
 
-            // Disjoint Y-ranges separated by <= PinchEps vertically (sharp diagonal corner pinch).
-            if (rPrim.Aabb.MinY >= lPrim.Aabb.MaxY - 1e-6 && rPrim.Aabb.MinY - lPrim.Aabb.MaxY <= PinchEps)
+            // Disjoint Y-ranges separated by (GeomEps, PinchEps] vertically (sharp diagonal corner pinch).
+            if (rPrim.Aabb.MinY > lPrim.Aabb.MaxY + TeleportCspaceGeometry2D.GeomEps &&
+                rPrim.Aabb.MinY - lPrim.Aabb.MaxY <= PinchEps)
             {
                 if (rPrim.Aabb.MinY < yLo - 1e-7 || lPrim.Aabb.MaxY > yHi + 1e-7)
-                    return false;
+                    return true;
                 if (TeleportCspaceGeometry2D.TryIntersectHorizontalLine(lPrim, CspaceVertices, lPrim.Aabb.MaxY, out double minXL, out double maxXL) &&
                     TeleportCspaceGeometry2D.TryIntersectHorizontalLine(rPrim, CspaceVertices, rPrim.Aabb.MinY, out double minXR, out double maxXR) &&
                     maxXL <= stripMaxX + PinchEps && minXR >= stripMinX - PinchEps &&
                     minXL <= minXR + 1e-6 && maxXL <= maxXR + 1e-6 &&
                     minXR - maxXL <= PinchEps)
                 {
-                    pLo = lPrim.Aabb.MaxY - 1e-4;
-                    pHi = rPrim.Aabb.MinY + 1e-4;
-                    aX = dX = Math.Min(maxXL, minXR);
-                    bX = cX = Math.Max(maxXL, minXR);
-                    return true;
+                    double aX = Math.Min(maxXL, minXR);
+                    double bX = Math.Max(maxXL, minXR);
+                    if (IsQuadCoveredByRealObstacle(
+                            new Vec2D(aX, lPrim.Aabb.MaxY), new Vec2D(bX, lPrim.Aabb.MaxY),
+                            new Vec2D(bX, rPrim.Aabb.MinY), new Vec2D(aX, rPrim.Aabb.MinY),
+                            lIdx, rIdx, realCspaceCount))
+                        return true;
+                    return TryEmitPinchSealQuad(
+                        aX, bX, bX, aX, lPrim.Aabb.MaxY - 1e-4, rPrim.Aabb.MinY + 1e-4,
+                        lIdx, rIdx, realCspaceCount, ref totalCspaceCount, ref csVert);
                 }
             }
-            else if (lPrim.Aabb.MinY >= rPrim.Aabb.MaxY - 1e-6 && lPrim.Aabb.MinY - rPrim.Aabb.MaxY <= PinchEps)
+            else if (lPrim.Aabb.MinY > rPrim.Aabb.MaxY + TeleportCspaceGeometry2D.GeomEps &&
+                     lPrim.Aabb.MinY - rPrim.Aabb.MaxY <= PinchEps)
             {
                 if (lPrim.Aabb.MinY < yLo - 1e-7 || rPrim.Aabb.MaxY > yHi + 1e-7)
-                    return false;
+                    return true;
                 if (TeleportCspaceGeometry2D.TryIntersectHorizontalLine(rPrim, CspaceVertices, rPrim.Aabb.MaxY, out double minXR, out double maxXR) &&
                     TeleportCspaceGeometry2D.TryIntersectHorizontalLine(lPrim, CspaceVertices, lPrim.Aabb.MinY, out double minXL, out double maxXL) &&
                     maxXL <= stripMaxX + PinchEps && minXR >= stripMinX - PinchEps &&
                     minXL <= minXR + 1e-6 && maxXL <= maxXR + 1e-6 &&
                     minXR - maxXL <= PinchEps)
                 {
-                    pLo = rPrim.Aabb.MaxY - 1e-4;
-                    pHi = lPrim.Aabb.MinY + 1e-4;
-                    aX = dX = Math.Min(maxXL, minXR);
-                    bX = cX = Math.Max(maxXL, minXR);
-                    return true;
+                    double aX = Math.Min(maxXL, minXR);
+                    double bX = Math.Max(maxXL, minXR);
+                    if (IsQuadCoveredByRealObstacle(
+                            new Vec2D(aX, rPrim.Aabb.MaxY), new Vec2D(bX, rPrim.Aabb.MaxY),
+                            new Vec2D(bX, lPrim.Aabb.MinY), new Vec2D(aX, lPrim.Aabb.MinY),
+                            lIdx, rIdx, realCspaceCount))
+                        return true;
+                    return TryEmitPinchSealQuad(
+                        aX, bX, bX, aX, rPrim.Aabb.MaxY - 1e-4, lPrim.Aabb.MinY + 1e-4,
+                        lIdx, rIdx, realCspaceCount, ref totalCspaceCount, ref csVert);
                 }
             }
 
-            return false;
+            return true;
         }
 
         private static double EvalHorizontalClearanceAtY(
@@ -4509,6 +5355,7 @@ namespace ZeroEngine.Pathfinding2D
             int bodyShapeCount,
             int obstacleCount,
             int cspaceCount,
+            int boundaryEdgeCount,
             ref int outerEdgesState,
             ref int outerEdgeCount,
             ref int totalTraversalChecks,
@@ -4519,26 +5366,31 @@ namespace ZeroEngine.Pathfinding2D
             quantizedRoot = default;
             failure = TeleportLandingFailure2D.NoPlacement;
 
-            Vec2D rawRootD = originWorld + cand - bodyOffset;
-            Vector2 baseRoot = rawRootD.ToVector2();
+            Vector2 baseRoot = query.MaximumDistance == 0f
+                ? new Vector2((float)preferredRootWorld.X, (float)preferredRootWorld.Y)
+                : (originWorld + cand - bodyOffset).ToVector2();
             if (!IsFinite(baseRoot.x) || !IsFinite(baseRoot.y))
                 return false;
 
-            // Clamp onto strict float32 requested half-plane if baseRoot rounded slightly past TargetPosition.x.
-            if (hasHalfPlane && (baseRoot.x - query.TargetPosition.x) * halfPlaneNormal.X < 0.0)
+            // Clamp onto strict float32 requested half-plane if baseRoot rounded slightly past TargetPosition.x (only when movement is permitted).
+            if (query.MaximumDistance > 0f && hasHalfPlane && (baseRoot.x - query.TargetPosition.x) * halfPlaneNormal.X < 0.0)
                 baseRoot.x = query.TargetPosition.x;
 
-            // Fast path: check exact rounded float32 Vector2 first (returning exact representable root under parent).
+            // Fast path: check exact rounded float32 Vector2 first (returning exact representable fixed-point root under parent).
             if (TryVerifyQuantizedCandidate(
                     baseRoot, originWorld, query, bodyHalfX, bodyHalfY, clearance,
                     targetLocal, preferredRootWorld, halfPlaneNormal, highestCentreLocalY,
-                    maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount,
+                    maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount, boundaryEdgeCount,
                     ref outerEdgesState, ref outerEdgeCount, ref totalTraversalChecks, ref anyBudgetExhausted,
                     out Vector2 verifiedRoot, out failure))
             {
                 quantizedRoot = verifiedRoot;
                 return true;
             }
+
+            // MaximumDistance == 0 forbids snapping to any different ULP neighbor.
+            if (query.MaximumDistance == 0f || s_hardSearchOverflow)
+                return false;
 
             // Float32 ULP fallback at large world coordinates / exponent boundaries:
             // search immediate 1-ULP ring first, then 2-ULP ring if needed (also stepping parent-local ULP when parented),
@@ -4565,7 +5417,7 @@ namespace ZeroEngine.Pathfinding2D
                         if (TryVerifyQuantizedCandidate(
                                 probeRoot, originWorld, query, bodyHalfX, bodyHalfY, clearance,
                                 targetLocal, preferredRootWorld, halfPlaneNormal, highestCentreLocalY,
-                                maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount,
+                                maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount, boundaryEdgeCount,
                                 ref outerEdgesState, ref outerEdgeCount, ref totalTraversalChecks, ref anyBudgetExhausted,
                                 out Vector2 actualProbeRoot, out TeleportLandingFailure2D probeFailure))
                         {
@@ -4580,6 +5432,7 @@ namespace ZeroEngine.Pathfinding2D
                         else
                         {
                             failure = MergeFailure(failure, probeFailure);
+                            if (s_hardSearchOverflow) return false;
                         }
 
                         if (parent != null)
@@ -4592,7 +5445,7 @@ namespace ZeroEngine.Pathfinding2D
                             if (TryVerifyQuantizedCandidate(
                                     parentProbeRoot, originWorld, query, bodyHalfX, bodyHalfY, clearance,
                                     targetLocal, preferredRootWorld, halfPlaneNormal, highestCentreLocalY,
-                                    maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount,
+                                    maxDistSqr, hasHalfPlane, startA, bodyShapeCount, obstacleCount, cspaceCount, boundaryEdgeCount,
                                     ref outerEdgesState, ref outerEdgeCount, ref totalTraversalChecks, ref anyBudgetExhausted,
                                     out Vector2 actualParentRoot, out TeleportLandingFailure2D parentFailure))
                             {
@@ -4607,6 +5460,7 @@ namespace ZeroEngine.Pathfinding2D
                             else
                             {
                                 failure = MergeFailure(failure, parentFailure);
+                                if (s_hardSearchOverflow) return false;
                             }
                         }
                     }
@@ -4639,6 +5493,7 @@ namespace ZeroEngine.Pathfinding2D
             int bodyShapeCount,
             int obstacleCount,
             int cspaceCount,
+            int boundaryEdgeCount,
             ref int outerEdgesState,
             ref int outerEdgeCount,
             ref int totalTraversalChecks,
@@ -4651,37 +5506,74 @@ namespace ZeroEngine.Pathfinding2D
             if (!IsFinite(rootWorld.x) || !IsFinite(rootWorld.y))
                 return false;
 
-            // Predict BOTH the exact live float32 root.position (after parent InverseTransformPoint/TransformPoint
-            // quantization) AND the live world-space body centre, then enforce ALL constraints on the actual pose.
-            PredictActualRootAndBodyCentreWorld(rootWorld, out actualRootWorld, out Vector2 actualCentreWorld);
-            if (!IsFinite(actualRootWorld.x) || !IsFinite(actualRootWorld.y) ||
-                !IsFinite(actualCentreWorld.x) || !IsFinite(actualCentreWorld.y))
+            // Predict BOTH the exact fixed-point live float32 root.position (after parent InverseTransformPoint/TransformPoint
+            // quantization) AND the live world-space body centre & shape-owner matrix.
+            if (!TryPredictActualRootPose(rootWorld, out actualRootWorld, out Vector2 actualCentreWorld, out Matrix4x4 targetShapeOwnerMatrix))
                 return false;
 
-            // Strict float32 half-plane side and MaximumDistance enforcement on the actual committed root coordinate.
-            if (hasHalfPlane && (actualRootWorld.x - query.TargetPosition.x) * halfPlaneNormal.X < 0.0)
+            // Strict float32 half-plane side and exact MaximumDistance enforcement on the actual committed root coordinate.
+            if (hasHalfPlane && ((double)actualRootWorld.x - query.TargetPosition.x) * halfPlaneNormal.X < 0.0)
                 return false;
-            if (Vec2D.SqrDistance(new Vec2D(actualRootWorld.x, actualRootWorld.y), preferredRootWorld) > maxDistSqr)
-                return false;
+            if (query.MaximumDistance == 0f)
+            {
+                Vector2 exactPreferredRoot = new Vector2((float)preferredRootWorld.X, (float)preferredRootWorld.Y);
+                if (actualRootWorld.x != exactPreferredRoot.x || actualRootWorld.y != exactPreferredRoot.y)
+                    return false;
+            }
+            else
+            {
+                double strictMaxDist = query.MaximumDistance;
+                if (Vec2D.SqrDistance(new Vec2D(actualRootWorld.x, actualRootWorld.y), preferredRootWorld) >
+                    strictMaxDist * strictMaxDist)
+                    return false;
+            }
 
             Vec2D qCentre = new Vec2D(actualCentreWorld.x, actualCentreWorld.y) - originWorld;
-            double effectiveClearance = clearance + ComputeStaticBodyVertexQuantizationMargin(actualCentreWorld);
-
             if (IsFinite(highestCentreLocalY) && qCentre.Y > highestCentreLocalY + 5e-4)
             {
                 failure = TeleportLandingFailure2D.HeightExceeded;
                 return false;
             }
-            if (!IsEnvelopeInsideBoundary(qCentre, bodyHalfX + effectiveClearance, bodyHalfY + effectiveClearance, query.Boundary, originWorld))
+
+            if (s_bodyHasExactOwnerLocalVerts)
             {
-                failure = TeleportLandingFailure2D.OutsideBoundary;
-                return false;
+                if (!TryBuildQuantizedTargetBodyShapes(targetShapeOwnerMatrix, originWorld, bodyShapeCount, out Aabb2D targetEnvLocal))
+                {
+                    failure = TeleportLandingFailure2D.NoPlacement;
+                    return false;
+                }
+                if (IsFinite(highestCentreLocalY) &&
+                    0.5 * (targetEnvLocal.MinY + targetEnvLocal.MaxY) > highestCentreLocalY + 5e-4)
+                {
+                    failure = TeleportLandingFailure2D.HeightExceeded;
+                    return false;
+                }
+                if (query.Boundary && !IsAabbInsideExtractedBoundary(targetEnvLocal.Expanded(clearance), boundaryEdgeCount))
+                {
+                    failure = TeleportLandingFailure2D.OutsideBoundary;
+                    return false;
+                }
+                if (!CheckTargetPoseExactPlacement(targetEnvLocal, bodyShapeCount, obstacleCount, clearance, includeNonTerrainActors: true))
+                {
+                    failure = TeleportLandingFailure2D.NoPlacement;
+                    return false;
+                }
             }
-            if (!CheckPlacement(qCentre, cspaceCount, effectiveClearance, includeNonTerrainActors: true))
+            else
             {
-                failure = TeleportLandingFailure2D.NoPlacement;
-                return false;
+                double effectiveClearance = clearance + ComputeStaticBodyVertexQuantizationMargin(actualCentreWorld);
+                if (!IsEnvelopeInsideBoundary(qCentre, bodyHalfX + effectiveClearance, bodyHalfY + effectiveClearance, query.Boundary, boundaryEdgeCount))
+                {
+                    failure = TeleportLandingFailure2D.OutsideBoundary;
+                    return false;
+                }
+                if (!CheckPlacement(qCentre, cspaceCount, effectiveClearance, includeNonTerrainActors: true))
+                {
+                    failure = TeleportLandingFailure2D.NoPlacement;
+                    return false;
+                }
             }
+
             if (!IsSameTargetSpace(qCentre, targetLocal, obstacleCount, out _))
             {
                 failure = TeleportLandingFailure2D.TargetSeparated;
@@ -4695,7 +5587,11 @@ namespace ZeroEngine.Pathfinding2D
                     obstacleCount, cspaceCount, ref outerEdgesState, ref outerEdgeCount,
                     ref travOverflow, out TeleportLandingFailure2D travFailure))
             {
-                if (travOverflow) anyBudgetExhausted = true;
+                if (travOverflow)
+                {
+                    anyBudgetExhausted = true;
+                    s_hardSearchOverflow = true;
+                }
                 failure = travFailure;
                 return false;
             }

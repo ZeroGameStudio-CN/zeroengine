@@ -363,6 +363,58 @@ namespace ZeroEngine.Pathfinding2D.Tests.Editor
             Assert.That(commitAllOk, Is.True);
             Assert.That(commitAllocated, Is.EqualTo(0L),
                 $"Expected 0 managed bytes allocated across 5 TryResolveAndSet calls, got {commitAllocated} bytes.");
+
+            // Forced skin-overlap + active boundary check: place a static Box (edgeRadius=0) 0.002u away from a Solid circle
+            // (< 0.005u Box2D polygon skin so Physics2D.Distance reports isOverlapped=true and forces HasLiveGeometricClearance
+            // AND IsLiveBodyInsideBoundaryDouble to execute), asserting both exact execution count (5/5) and 0 managed bytes.
+            Vector2 skinOrigin = o + new Vector2(120f, 0f);
+            var skinObs = CreateCircle("GcSkinObs", "Solid", skinOrigin + new Vector2(0f, 0f), 0.5f);
+            var skinBoundary = CreatePolygon("GcSkinBoundary", "Air", skinOrigin, new[]
+            {
+                new Vector2(-4f, -4f), new Vector2(4f, -4f), new Vector2(4f, 4f), new Vector2(-4f, 4f)
+            });
+            skinBoundary.enabled = false;
+            var skinBody = CreatePlayerBody(skinOrigin + new Vector2(3f, 0f), new Vector2(1f, 1f), 0f);
+            Physics2D.SyncTransforms();
+
+            Vector3 skinStart = skinBody.transform.position;
+            var skinQuery = new TeleportLandingQuery2D(
+                targetPosition: skinOrigin + new Vector2(1.002f, 0f),
+                preferredOffset: Vector2.zero,
+                maximumDistance: 0f,
+                clearance: 0.001f,
+                highestCentreY: float.PositiveInfinity,
+                blockingMask: SolidLayerMask,
+                solidTerrainMask: SolidLayerMask,
+                boundary: skinBoundary);
+
+            // Warmup once and confirm Unity Physics2D actually triggers the skin-overlap / below-clearance branch.
+            int warmupCallsBefore = TeleportLanding2D.LiveGeometricClearanceCallCount;
+            Assert.That(TeleportLandingModel2D.TryResolveAndSet(skinBody.transform, skinBody, in skinQuery, out _), Is.True);
+            var liveDist = Physics2D.Distance(skinBody, skinObs);
+            Assert.That(liveDist.isValid, Is.True);
+            Assert.That(liveDist.isOverlapped, Is.True,
+                $"Expected strict Box2D polygon-skin isOverlapped=true at 0.002u gap, got isOverlapped={liveDist.isOverlapped}, dist={liveDist.distance:F6}");
+            Assert.That(TeleportLanding2D.LiveGeometricClearanceCallCount - warmupCallsBefore, Is.EqualTo(1),
+                "Warmup must execute HasLiveGeometricClearance exactly once.");
+            skinBody.transform.position = skinStart;
+            Physics2D.SyncTransforms();
+
+            bool skinAllOk = true;
+            int skinCallsBefore = TeleportLanding2D.LiveGeometricClearanceCallCount;
+            long skinBefore = System.GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 5; i++)
+            {
+                skinBody.transform.position = skinStart;
+                skinAllOk &= TeleportLandingModel2D.TryResolveAndSet(skinBody.transform, skinBody, in skinQuery, out _);
+            }
+            long skinAllocated = System.GC.GetAllocatedBytesForCurrentThread() - skinBefore;
+            int skinCallsExecuted = TeleportLanding2D.LiveGeometricClearanceCallCount - skinCallsBefore;
+            Assert.That(skinAllOk, Is.True);
+            Assert.That(skinCallsExecuted, Is.EqualTo(5),
+                $"Expected HasLiveGeometricClearance to execute on all 5 measured iterations, got {skinCallsExecuted}.");
+            Assert.That(skinAllocated, Is.EqualTo(0L),
+                $"Expected 0 managed bytes in forced HasLiveGeometricClearance + IsLiveBodyInsideBoundaryDouble path, got {skinAllocated} bytes.");
         }
 
         // =========================================================================
@@ -2525,6 +2577,1264 @@ namespace ZeroEngine.Pathfinding2D.Tests.Editor
                 Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in qMirrored, out var res), Is.False,
                     $"layer={layers[li]}: primary hard pairwise overflow must fail closed even when mirrored side is open.");
                 Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.BudgetExhausted));
+                Assert.That(res.BudgetExhausted, Is.True);
+            }
+        }
+
+        [Test]
+        public void AstraAudit_I1_StaticChildBoxAcross65536Boundary_DoublePrecisionBoundaryClearance()
+        {
+            // Case A: static child Box (width 1.0068359375) across 65536 -> left edge 65534.49609375 violates boundary x=65534.5.
+            // Case B: static child Box (width 1.005859375) -> left edge 65534.49609375 sits flush (0 clearance) on boundary x=65534.49609375.
+            // Both must be rejected in BOTH TryResolve and TryResolveAndSet at MaximumDistance=0, and accept +1 ULP (65534.87890625) when flex allowed.
+            float[] boxWidths = { 1.0068359375f, 1.005859375f };
+            float[] boundaryMinXs = { -0.5f, -0.50390625f };
+
+            for (int ci = 0; ci < boxWidths.Length; ci++)
+            {
+                float yOff = 820f + ci * 20f;
+                var boundary = CreatePolygon($"AuditI1_Boundary_{ci}", "Air", new Vector2(65535f, yOff), new[]
+                {
+                    new Vector2(boundaryMinXs[ci], -2f),
+                    new Vector2(5f, -2f),
+                    new Vector2(5f, 2f),
+                    new Vector2(boundaryMinXs[ci], 2f)
+                });
+                boundary.enabled = false;
+
+                var rootGo = new GameObject($"AuditI1_Root_{ci}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(65537.875f, yOff, 0f);
+                var childGo = new GameObject($"AuditI1_Child_{ci}");
+                childGo.layer = ActorLayer;
+                childGo.transform.SetParent(rootGo.transform, false);
+                childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                var body = childGo.AddComponent<BoxCollider2D>();
+                body.size = new Vector2(boxWidths[ci], 1f);
+                body.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var qZero = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65534.875f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    boundary: boundary);
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in qZero, out var resZero), Is.False,
+                    $"Case {ci}: TryResolve must reject out-of-boundary / zero-clearance landing at 65534.875.");
+                Assert.That(resZero.Failure, Is.EqualTo(TeleportLandingFailure2D.OutsideBoundary));
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in qZero, out _), Is.False,
+                    $"Case {ci}: TryResolveAndSet must also reject 65534.875.");
+
+                var qFlex = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65534.875f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 1f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    boundary: boundary);
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in qFlex, out var resFlex), Is.True,
+                    $"Case {ci}: TryResolve with flex must find safe interior neighbor, got {resFlex.Failure}");
+                Assert.That(resFlex.RootPosition.x, Is.GreaterThan(65534.875f));
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in qFlex, out var commitFlex), Is.True,
+                    $"Case {ci}: TryResolveAndSet must commit safe interior neighbor, got {commitFlex.Failure}");
+                Assert.That(rootGo.transform.position.x, Is.EqualTo(resFlex.RootPosition.x));
+            }
+        }
+
+        [Test]
+        public void AstraAudit_I2_StaticEdgeAndRigidbodyBoxAcross65536_RejectsPenetrationAndSelectsSafeUlp()
+        {
+            // Variant 0: static EdgeCollider2D on child; Variant 1: Rigidbody2D on root + Box on child; Variant 2: Rigidbody2D + Box on root.
+            for (int variant = 0; variant < 3; variant++)
+            {
+                float yOff = 880f + variant * 20f;
+                CreateCircle($"AuditI2_Obs_{variant}", "Solid", new Vector2(65534f, yOff), 0.498046875f);
+
+                var rootGo = new GameObject($"AuditI2_Root_{variant}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(variant == 2 ? 65538f : 65537.875f, yOff, 0f);
+                createdObjects.Add(rootGo);
+
+                Collider2D body;
+                if (variant == 0)
+                {
+                    var childGo = new GameObject("AuditI2_EdgeChild");
+                    childGo.layer = ActorLayer;
+                    childGo.transform.SetParent(rootGo.transform, false);
+                    childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                    var edge = childGo.AddComponent<EdgeCollider2D>();
+                    edge.edgeRadius = 0f;
+                    float h = 0.5029296875f;
+                    edge.points = new[]
+                    {
+                        new Vector2(-h, -0.5f),
+                        new Vector2(-h, 0.5f),
+                        new Vector2(h, 0.5f),
+                        new Vector2(h, -0.5f)
+                    };
+                    body = edge;
+                }
+                else if (variant == 1)
+                {
+                    var rb = rootGo.AddComponent<Rigidbody2D>();
+                    rb.bodyType = RigidbodyType2D.Kinematic;
+                    rb.simulated = true;
+                    var childGo = new GameObject("AuditI2_RbBoxChild");
+                    childGo.layer = ActorLayer;
+                    childGo.transform.SetParent(rootGo.transform, false);
+                    childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                    var box = childGo.AddComponent<BoxCollider2D>();
+                    box.size = new Vector2(1.005859375f, 1f);
+                    box.edgeRadius = 0f;
+                    body = box;
+                }
+                else
+                {
+                    var rb = rootGo.AddComponent<Rigidbody2D>();
+                    rb.bodyType = RigidbodyType2D.Kinematic;
+                    rb.simulated = true;
+                    var box = rootGo.AddComponent<BoxCollider2D>();
+                    box.size = new Vector2(1.005859375f, 1f);
+                    box.edgeRadius = 0f;
+                    body = box;
+                }
+                Physics2D.SyncTransforms();
+
+                float targetX = variant == 2 ? 65535f : 65534.875f;
+                var qZero = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(targetX, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in qZero, out _), Is.False,
+                    $"variant={variant}: TryResolve must reject penetrating targetX={targetX}.");
+
+                var qFlex = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(targetX, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 1f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in qFlex, out var resolveRes), Is.True,
+                    $"variant={variant}: expected safe neighbor, got {resolveRes.Failure}");
+                Assert.That(resolveRes.RootPosition.x, Is.GreaterThan(targetX),
+                    $"variant={variant}: must step past penetrating {targetX}, got {resolveRes.RootPosition.x:R}");
+
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in qFlex, out var commitRes), Is.True,
+                    $"variant={variant}: TryResolveAndSet must commit safe neighbor, got {commitRes.Failure}");
+                var liveShapes = new PhysicsShapeGroup2D(8, 32);
+                int sc = body.GetShapes(liveShapes);
+                Assert.That(sc, Is.GreaterThan(0));
+                float liveMinX = float.PositiveInfinity;
+                Matrix4x4 bodyMat = liveShapes.localToWorldMatrix;
+                for (int si = 0; si < sc; si++)
+                {
+                    PhysicsShape2D sh = liveShapes.GetShape(si);
+                    for (int vi = 0; vi < sh.vertexCount; vi++)
+                    {
+                        float vx = bodyMat.MultiplyPoint3x4(liveShapes.GetShapeVertex(si, vi)).x - sh.radius;
+                        if (vx < liveMinX) liveMinX = vx;
+                    }
+                }
+                double liveGap = liveMinX - (65534.0 + 0.498046875);
+                Assert.That(liveGap, Is.GreaterThanOrEqualTo(0.001 - 1e-4),
+                    $"variant={variant}: committed live GetShapes gap must be >= 0.001 (got {liveGap:F6}).");
+            }
+        }
+
+        [Test]
+        public void AstraAudit_I3_MaximumDistanceZeroUnderParentQuantization_NeverAcceptsShiftedNeighbor()
+        {
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                float yOff = 960f + (sign + 1) * 10f;
+                var parentGo = new GameObject($"AuditI3_Parent_{sign}");
+                parentGo.transform.position = new Vector3(-sign * 64f, yOff, 0f);
+                var rootGo = new GameObject($"AuditI3_Root_{sign}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.SetParent(parentGo.transform, false);
+                rootGo.transform.position = new Vector3(sign * 2f, yOff, 0f);
+                var body = rootGo.AddComponent<CircleCollider2D>();
+                body.radius = 0.5f;
+                createdObjects.Add(parentGo);
+                Physics2D.SyncTransforms();
+
+                Vector3 origLocal = rootGo.transform.localPosition;
+                float targetX = sign * (1f / 524288f);   // 2^-19
+                float offsetX = sign * (1f / 1048576f);  // 2^-20 (exact float sum = 3 * 2^-20, shifts to 2^-17 under parent ±64)
+                var qZero = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(targetX, yOff),
+                    preferredOffset: new Vector2(offsetX, 0f),
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    allowMirroredHorizontalSide: false);
+
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in qZero, out _), Is.False,
+                    $"sign={sign}: MaximumDistance=0 must reject parent-quantized shift (~4.77e-6).");
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in qZero, out _), Is.False,
+                    $"sign={sign}: TryResolveAndSet must also reject shifted coordinate.");
+                Assert.That(rootGo.transform.localPosition, Is.EqualTo(origLocal));
+            }
+
+            // Scaled parent (1.5x) fixed-point idempotence: TryResolve root must match committed root bit-exact and respect half-plane.
+            {
+                float yOff = 1000f;
+                var parentGo = new GameObject("AuditI3_ScaledParent");
+                parentGo.transform.position = new Vector3(0f, yOff, 0f);
+                parentGo.transform.localScale = new Vector3(1.5f, 1.5f, 1f);
+                var rootGo = new GameObject("AuditI3_ScaledRoot");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.SetParent(parentGo.transform, false);
+                rootGo.transform.position = new Vector3(48f, yOff, 0f);
+                var body = rootGo.AddComponent<CircleCollider2D>();
+                body.radius = 0.25f;
+                createdObjects.Add(parentGo);
+                Physics2D.SyncTransforms();
+
+                var qScaled = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(51.20000457763672f, yOff),
+                    preferredOffset: new Vector2(-3.814697265625e-6f, 0f),
+                    maximumDistance: 0.01f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    allowMirroredHorizontalSide: false);
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in qScaled, out var resScaled), Is.True,
+                    $"Scaled parent query should resolve fixed-point negative-side root, got {resScaled.Failure}");
+                Assert.That(rootGo.transform.position.x, Is.EqualTo(resScaled.RootPosition.x),
+                    "Committed root.position.x under 1.5x parent must match resolved fixed-point RootPosition bit-exact.");
+                Assert.That((double)rootGo.transform.position.x, Is.LessThanOrEqualTo((double)qScaled.TargetPosition.x),
+                    "Committed root.position.x under 1.5x parent must never cross negative offset half-plane.");
+            }
+        }
+
+        [Test]
+        public void AstraAudit_I4_CommitRejectedUnderLargeCoordParent_PreservesExactLocalPosition()
+        {
+            for (int triggerCount = 63; triggerCount <= 64; triggerCount++)
+            {
+                float yOff = 1040f + (triggerCount - 63) * 20f;
+                Vector2 targetPos = new Vector2(65540f, yOff);
+                for (int i = 0; i < triggerCount; i++)
+                {
+                    var trg = CreateCircle($"AuditI4_Trg_{triggerCount}_{i}", "Solid", targetPos, 0.25f);
+                    trg.isTrigger = true;
+                }
+
+                var parentGo = new GameObject($"AuditI4_Parent_{triggerCount}");
+                parentGo.transform.position = new Vector3(65536f, yOff, 0f);
+                var rootGo = new GameObject($"AuditI4_Root_{triggerCount}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.SetParent(parentGo.transform, false);
+                rootGo.transform.localPosition = new Vector3(0.003f, 0f, 0f);
+                var body = rootGo.AddComponent<CircleCollider2D>();
+                body.radius = 0.5f;
+                createdObjects.Add(parentGo);
+                Physics2D.SyncTransforms();
+
+                Vector3 expectedLocal = rootGo.transform.localPosition;
+                Vector3 expectedWorld = rootGo.transform.position;
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: targetPos,
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    triggerBlockingMask: default);
+
+                bool committed = TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in q, out var res);
+                if (triggerCount == 63)
+                {
+                    Assert.That(committed, Is.True, $"63 non-blocking triggers control should commit cleanly, got {res.Failure}");
+                }
+                else
+                {
+                    Assert.That(committed, Is.False, "64 non-blocking triggers at target must trigger CommitRejected.");
+                    Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.CommitRejected));
+                    Assert.That(rootGo.transform.localPosition, Is.EqualTo(expectedLocal),
+                        $"CommitRejected rollback must preserve exact localPosition.x=0.003f, got {rootGo.transform.localPosition.x:R}.");
+                    Assert.That(rootGo.transform.position, Is.EqualTo(expectedWorld));
+
+                    // Verify shifting parent back to origin reveals original local offset intact.
+                    parentGo.transform.position = new Vector3(0f, yOff, 0f);
+                    Assert.That(rootGo.transform.position.x, Is.EqualTo(0.003f).Within(1e-7f),
+                        "Moving parent to origin after CommitRejected rollback must preserve 0.003f local offset.");
+                }
+            }
+        }
+
+        [Test]
+        public void AstraAudit_M1_StaticChildBoxFineToCoarseInwardRounding_AcceptedUnderZeroMaxDist()
+        {
+            float yOff = 1100f;
+            CreateCircle("AuditM1_Obs", "Solid", new Vector2(65538f, yOff), 0.4951171875f);
+            var rootGo = new GameObject("AuditM1_Root");
+            rootGo.layer = ActorLayer;
+            rootGo.transform.position = new Vector3(65534.875f, yOff, 0f);
+            var childGo = new GameObject("AuditM1_Child");
+            childGo.layer = ActorLayer;
+            childGo.transform.SetParent(rootGo.transform, false);
+            childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+            var body = childGo.AddComponent<BoxCollider2D>();
+            body.size = new Vector2(1.005859375f, 1f);
+            body.edgeRadius = 0f;
+            createdObjects.Add(rootGo);
+            Physics2D.SyncTransforms();
+
+            var q = new TeleportLandingQuery2D(
+                targetPosition: new Vector2(65536.875f, yOff),
+                preferredOffset: Vector2.zero,
+                maximumDistance: 0f,
+                clearance: 0.001f,
+                highestCentreY: float.PositiveInfinity,
+                blockingMask: SolidLayerMask,
+                solidTerrainMask: SolidLayerMask);
+
+            Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in q, out var res), Is.True,
+                $"Fine->coarse inward rounding with true 0.00488 clearance must be accepted at MaxDist=0, got {res.Failure}");
+            Assert.That(res.RootPosition.x, Is.EqualTo(65536.875f));
+            Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in q, out var commitRes), Is.True,
+                $"TryResolveAndSet must also accept fine->coarse inward rounding landing, got {commitRes.Failure}");
+            Assert.That(rootGo.transform.position.x, Is.EqualTo(65536.875f));
+        }
+
+        [Test]
+        public void AstraAudit_M2_CircleAndCapsuleBodiesOver24CoplanarTiles_ZeroRedundantPinchOverflow()
+        {
+            int[] segmentCounts = { 1, 22, 24 };
+            for (int shapeMode = 0; shapeMode < 2; shapeMode++)
+            {
+                for (int si = 0; si < segmentCounts.Length; si++)
+                {
+                    int count = segmentCounts[si];
+                    Vector2 o = new Vector2(shapeMode * 60f, 1160f + si * 30f);
+                    float totalW = 0.75f;
+                    float segW = totalW / count;
+                    for (int k = 0; k < count; k++)
+                    {
+                        float cx = -0.375f + (k + 0.5f) * segW;
+                        CreateBox($"AuditM2_Seg_{shapeMode}_{count}_{k}", "Solid", o + new Vector2(cx, -1f), new Vector2(segW, 1f));
+                    }
+
+                    var bodyGo = new GameObject($"AuditM2_Body_{shapeMode}_{count}");
+                    bodyGo.layer = ActorLayer;
+                    bodyGo.transform.position = o + new Vector2(-1.25f, 2f);
+                    Collider2D body;
+                    if (shapeMode == 0)
+                    {
+                        var c = bodyGo.AddComponent<CircleCollider2D>();
+                        c.radius = 0.5f;
+                        body = c;
+                    }
+                    else
+                    {
+                        var cap = bodyGo.AddComponent<CapsuleCollider2D>();
+                        cap.direction = CapsuleDirection2D.Vertical;
+                        cap.size = new Vector2(0.6f, 1.0f);
+                        body = cap;
+                    }
+                    createdObjects.Add(bodyGo);
+                    Physics2D.SyncTransforms();
+
+                    Vector2 a = o + new Vector2(-1.25f, 2f);
+                    Vector2 b = o + new Vector2(2.25f, -0.4375f);
+                    AssertSymmetricResult(body, a, b, SolidLayerMask, default, expected: true,
+                        $"M2 shapeMode={shapeMode} tiles={count}");
+
+                    var q = new TeleportLandingQuery2D(
+                        targetPosition: o + new Vector2(-1.25f, -0.4375f),
+                        preferredOffset: new Vector2(3.5f, 0f),
+                        maximumDistance: 0f,
+                        clearance: 0.02f,
+                        highestCentreY: float.PositiveInfinity,
+                        blockingMask: SolidLayerMask,
+                        solidTerrainMask: SolidLayerMask,
+                        allowMirroredHorizontalSide: true);
+                    Assert.That(TeleportLandingModel2D.TryResolve(bodyGo.transform, body, in q, out var res), Is.True,
+                        $"M2 shapeMode={shapeMode} tiles={count} must select primary side without pinch overflow, got {res.Failure}");
+                    Assert.That(res.RootPosition.x, Is.EqualTo(b.x).Within(1e-4f));
+                }
+            }
+        }
+
+        [Test]
+        public void AstraAudit_M3_DiagonalCornerPinchSubMicroGap_ConsistentAcrossDeltas()
+        {
+            float[] deltas = { 0f, 1f / 2097152f, 1f / 1048576f, 1f / 524288f }; // 0, 2^-21, 2^-20, 2^-19
+            for (int di = 0; di < deltas.Length; di++)
+            {
+                float delta = deltas[di];
+                // Keep y near 0 so 1f + 2^-21 and -0.00005f remain strictly distinct in float32.
+                Vector2 o = new Vector2(di * 30f, 0f);
+                CreateBox($"AuditM3_LL_{di}", "Solid", o + new Vector2(-1f, -1f), Vector2.one);
+                CreateBox($"AuditM3_UR_{di}", "Solid", o + new Vector2(1.0019f, 1f + delta), Vector2.one);
+                var body = CreatePlayerBody(o + new Vector2(0.00095f, 0.5f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                // Crossing through the 1.9mm diagonal pinch must be blocked symmetrically for ALL deltas including 2^-21!
+                AssertSymmetricResult(body, o + new Vector2(0.00095f, 0.5f), o + new Vector2(0.00095f, -0.5f),
+                    SolidLayerMask, default, expected: false, $"M3 crossing delta={delta:G9}");
+
+                var qCross = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0.00095f, -0.5f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in qCross, out _), Is.False,
+                    $"M3 delta={delta:G9}: TryResolve must reject crossing through 1.9mm diagonal pinch.");
+
+                // Downward escape strictly below the pinch must still pass symmetrically.
+                AssertSymmetricResult(body, o + new Vector2(0.00095f, -0.00005f), o + new Vector2(0.00095f, -3f),
+                    SolidLayerMask, default, expected: true, $"M3 escape delta={delta:G9}");
+            }
+        }
+
+        [Test]
+        public void AstraAudit_M4_PrimaryTraversalCapacityOverflow_NeverMaskedByMirroredSide()
+        {
+            int[] obsCounts = { 1, 70 };
+            for (int ci = 0; ci < obsCounts.Length; ci++)
+            {
+                int count = obsCounts[ci];
+                Vector2 o = new Vector2(ci * 60f, 1400f);
+                for (int i = 0; i < count; i++)
+                {
+                    float cx = -1.6f + 0.008f * i;
+                    float cy = 0.35f + 0.007f * (i % 10);
+                    float r = 0.15f + 0.0012f * i;
+                    CreateCircle($"AuditM4_Obs_{count}_{i}", "Solid", o + new Vector2(cx, cy), r);
+                }
+
+                var bodyGo = new GameObject($"AuditM4_Body_{count}");
+                bodyGo.layer = ActorLayer;
+                bodyGo.transform.position = o + new Vector2(-3f, 3.0f);
+                var body = bodyGo.AddComponent<CircleCollider2D>();
+                body.radius = 0.5f;
+                createdObjects.Add(bodyGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0f, -0.2f),
+                    preferredOffset: new Vector2(3f, 0f),
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    allowMirroredHorizontalSide: true);
+
+                bool ok = TeleportLandingModel2D.TryResolve(bodyGo.transform, body, in q, out var res);
+                if (count == 1)
+                {
+                    Assert.That(ok, Is.True, $"1-circle control must succeed on primary side, got {res.Failure}");
+                    Assert.That(res.RootPosition.x, Is.EqualTo(o.x + 3f).Within(1e-4f));
+                }
+                else
+                {
+                    Assert.That(ok, Is.False,
+                        $"Primary-side traversal event overflow (>2048 events) must fail closed even when mirrored side (-3,-0.2) is open, got {res.RootPosition}");
+                    Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.BudgetExhausted));
+                    Assert.That(res.BudgetExhausted, Is.True);
+                }
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_01_ZeroWidthPinchWithContainedOrDuplicateWall_RemainsBlocked()
+        {
+            // (a) Vertical zero-width slit between (-1,0) and (1,0), with/without flush contained inner wall (-0.75,0) size (0.5,1) and duplicate wall (-1,0).
+            for (int mode = 0; mode < 3; mode++)
+            {
+                Vector2 o = new Vector2(mode * 30f, 1520f);
+                CreateBox($"R201_L_{mode}", "Solid", o + new Vector2(-1f, 0f), Vector2.one);
+                CreateBox($"R201_R_{mode}", "Solid", o + new Vector2(1f, 0f), Vector2.one);
+                if (mode == 1)
+                    CreateBox("R201_Contained", "Solid", o + new Vector2(-0.75f, 0f), new Vector2(0.5f, 1f));
+                else if (mode == 2)
+                    CreateBox("R201_Dup", "Solid", o + new Vector2(-1f, 0f), Vector2.one);
+
+                var body = CreatePlayerBody(o + new Vector2(0f, 3f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                AssertSymmetricResult(body, o + new Vector2(0f, 3f), o + new Vector2(0f, -3f),
+                    SolidLayerMask, default, expected: false, $"R2-01 vertical zero-width slit mode={mode}");
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0f, -3f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.False,
+                    $"R2-01 mode={mode}: zero-width slit must stay blocked regardless of contained/duplicate wall.");
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.TraversalBlocked));
+            }
+
+            // (b) Diagonal zero-width contact (-1,-1) & (1,1) with contained flush box (-0.75,-0.75) size (0.5,0.5) + 1.9mm/2.1mm control.
+            {
+                Vector2 o = new Vector2(120f, 1520f);
+                CreateBox("R201_DiagL", "Solid", o + new Vector2(-1f, -1f), Vector2.one);
+                CreateBox("R201_DiagR", "Solid", o + new Vector2(1f, 1f), Vector2.one);
+                CreateBox("R201_DiagInner", "Solid", o + new Vector2(-0.75f, -0.75f), new Vector2(0.5f, 0.5f));
+                var body = CreatePlayerBody(o + new Vector2(0f, 3f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+                AssertSymmetricResult(body, o + new Vector2(0f, 3f), o + new Vector2(0f, -3f),
+                    SolidLayerMask, default, expected: false, "R2-01 diagonal zero-width contact with contained box");
+            }
+            {
+                // 2.1mm corridor with contained inner box MUST still pass.
+                Vector2 o = new Vector2(150f, 1520f);
+                CreateBox("R201_OpenL", "Solid", o + new Vector2(-1f, 0f), Vector2.one);
+                CreateBox("R201_OpenR", "Solid", o + new Vector2(1.0021f, 0f), Vector2.one);
+                CreateBox("R201_OpenInner", "Solid", o + new Vector2(-0.75f, 0f), new Vector2(0.5f, 1f));
+                var body = CreatePlayerBody(o + new Vector2(0.00105f, 3f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+                AssertSymmetricResult(body, o + new Vector2(0.00105f, 3f), o + new Vector2(0.00105f, -3f),
+                    SolidLayerMask, default, expected: true, "R2-01 2.1mm open slit with contained box");
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_02_LiveStartSidePenetrationUnderFloat32Rounding_ReturnsInvalidStartPenetration()
+        {
+            // Variant 0: static child EdgeCollider2D; Variant 1: Rigidbody2D child BoxCollider2D.
+            // Both start at x=65534.875 + 0.125 where float32 live left vertex rounds to 65534.49609375,
+            // penetrating NonExemptTerrainMask circle (65534, y, r=0.49658203125) by -0.00048828125.
+            for (int variant = 0; variant < 2; variant++)
+            {
+                float yOff = 1580f + variant * 20f;
+                CreateCircle($"R202_Obs_{variant}", "Air", new Vector2(65534f, yOff), 0.49658203125f);
+
+                var rootGo = new GameObject($"R202_Root_{variant}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(65534.875f, yOff, 0f);
+                createdObjects.Add(rootGo);
+
+                Collider2D body;
+                if (variant == 0)
+                {
+                    var childGo = new GameObject("R202_EdgeChild");
+                    childGo.layer = ActorLayer;
+                    childGo.transform.SetParent(rootGo.transform, false);
+                    childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                    var edge = childGo.AddComponent<EdgeCollider2D>();
+                    edge.edgeRadius = 0f;
+                    float h = 0.502197265625f;
+                    edge.points = new[]
+                    {
+                        new Vector2(-h, -0.5f),
+                        new Vector2(-h, 0.5f),
+                        new Vector2(h, 0.5f),
+                        new Vector2(h, -0.5f)
+                    };
+                    body = edge;
+                }
+                else
+                {
+                    var rb = rootGo.AddComponent<Rigidbody2D>();
+                    rb.bodyType = RigidbodyType2D.Kinematic;
+                    rb.simulated = true;
+                    var childGo = new GameObject("R202_RbBoxChild");
+                    childGo.layer = ActorLayer;
+                    childGo.transform.SetParent(rootGo.transform, false);
+                    childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                    var box = childGo.AddComponent<BoxCollider2D>();
+                    box.size = new Vector2(1.00439453125f, 1f);
+                    box.edgeRadius = 0f;
+                    body = box;
+                }
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65537.875f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask | AirLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    nonExemptTerrainMask: AirLayerMask);
+
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in q, out var res), Is.False,
+                    $"R2-02 variant={variant}: live float32 start penetration must return InvalidStartPenetration.");
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.InvalidStartPenetration));
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in q, out var commitRes), Is.False);
+                Assert.That(commitRes.Failure, Is.EqualTo(TeleportLandingFailure2D.InvalidStartPenetration));
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_03_ScaledAndFlippedRigidbody2D_NeverDoubleScalesGetShapesVertices()
+        {
+            // (a) 0.5x scaled Rigidbody2D Box (size=2.0087890625 -> baked half-width 0.502197265625) across 65536 -> must reject penetrating 65535.
+            {
+                float yOff = 1640f;
+                CreateCircle("R203_ObsHalf", "Solid", new Vector2(65534f, yOff), 0.49658203125f);
+                var rootGo = new GameObject("R203_RbHalf");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(65538f, yOff, 0f);
+                rootGo.transform.localScale = new Vector3(0.5f, 0.5f, 1f);
+                var rb = rootGo.AddComponent<Rigidbody2D>();
+                rb.bodyType = RigidbodyType2D.Kinematic;
+                rb.simulated = true;
+                var box = rootGo.AddComponent<BoxCollider2D>();
+                box.size = new Vector2(2.0087890625f, 2f);
+                box.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var qZero = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65535f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, box, in qZero, out _), Is.False,
+                    "0.5x scaled Rigidbody2D Box must match live GetShapes penetration at x=65535 (no double 0.25x shrinking).");
+            }
+
+            // (b) 2.0x scaled Rigidbody2D Box (size=0.5 -> baked half-width 0.5) must accept clear landing 1.05u from wall (not false-reject as 2.0u box!).
+            {
+                float yOff = 1660f;
+                CreateBox("R203_WallDouble", "Solid", new Vector2(2f, yOff), Vector2.one);
+                var rootGo = new GameObject("R203_RbDouble");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(-2f, yOff, 0f);
+                rootGo.transform.localScale = new Vector3(2f, 2f, 1f);
+                var rb = rootGo.AddComponent<Rigidbody2D>();
+                rb.bodyType = RigidbodyType2D.Kinematic;
+                rb.simulated = true;
+                var box = rootGo.AddComponent<BoxCollider2D>();
+                box.size = new Vector2(0.5f, 0.5f);
+                box.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(0.95f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, box, in q, out var res), Is.True,
+                    $"2.0x scaled Rigidbody2D Box (effective width 1.0) at x=0.95 clear of wall [1.5,2.5] must succeed, got {res.Failure}");
+            }
+
+            // (c) Negative X scale (-1, 1, 1) Rigidbody2D Box with offset.x = +1 (world box sits at [-1.5, -0.5]) -> wall at +1 must NOT block x=0!
+            {
+                float yOff = 1680f;
+                CreateBox("R203_WallNeg", "Solid", new Vector2(1f, yOff), Vector2.one);
+                var rootGo = new GameObject("R203_RbNeg");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(-4f, yOff, 0f);
+                rootGo.transform.localScale = new Vector3(-1f, 1f, 1f);
+                var rb = rootGo.AddComponent<Rigidbody2D>();
+                rb.bodyType = RigidbodyType2D.Kinematic;
+                rb.simulated = true;
+                var box = rootGo.AddComponent<BoxCollider2D>();
+                box.size = Vector2.one;
+                box.offset = new Vector2(1f, 0f);
+                box.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(0f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, box, in q, out var res), Is.True,
+                    $"Negative-X flipped Rigidbody2D Box with offset.x=+1 has world box at [-1.5,-0.5] and must not collide with wall at +1, got {res.Failure}");
+            }
+
+            // (d) 1.5x parent scale + Rigidbody2D child Box must match live GetShapes identically.
+            {
+                float yOff = 1700f;
+                CreateBox("R203_WallParent", "Solid", new Vector2(3f, yOff), Vector2.one);
+                var parentGo = new GameObject("R203_ParentScale");
+                parentGo.transform.position = new Vector3(0f, yOff, 0f);
+                parentGo.transform.localScale = new Vector3(1.5f, 1.5f, 1f);
+                var rootGo = new GameObject("R203_RbUnderScaledParent");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.SetParent(parentGo.transform, false);
+                rootGo.transform.position = new Vector3(-3f, yOff, 0f);
+                var rb = rootGo.AddComponent<Rigidbody2D>();
+                rb.bodyType = RigidbodyType2D.Kinematic;
+                rb.simulated = true;
+                var box = rootGo.AddComponent<BoxCollider2D>();
+                box.size = new Vector2(1f, 1f); // world width = 1.5 (half = 0.75)
+                box.edgeRadius = 0f;
+                createdObjects.Add(parentGo);
+                Physics2D.SyncTransforms();
+
+                // At x=1.5, box right edge is 2.25 vs wall left edge 2.5 (clearance 0.25 -> must pass; double-scaled 1.5^2 would give 2.625 and falsely fail!).
+                var qPass = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(1.5f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, box, in qPass, out var resPass), Is.True,
+                    $"1.5x parent-scaled Rigidbody2D Box at x=1.5 (0.25u clear of wall) must succeed, got {resPass.Failure}");
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_04_NonZeroBoundaryOffsetAtLargeCoords_DoublePrecisionEquivalence()
+        {
+            // Compare (transform=0, offset=0) vs equivalent (transform=-3/2048, offset=+3/2048) and opposite sign.
+            float[] offsets = { 0f, 3f / 2048f, -3f / 2048f };
+            for (int oi = 0; oi < offsets.Length; oi++)
+            {
+                float off = offsets[oi];
+                float yOff = 1740f + oi * 20f;
+                var boundary = CreatePolygon($"R204_Boundary_{oi}", "Air", new Vector2(-off, yOff), new[]
+                {
+                    new Vector2(65534.5f, -2f),
+                    new Vector2(65540f, -2f),
+                    new Vector2(65540f, 2f),
+                    new Vector2(65534.5f, 2f)
+                });
+                boundary.offset = new Vector2(off, 0f);
+                boundary.enabled = false;
+
+                var rootGo = new GameObject($"R204_Root_{oi}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(65537.875f, yOff, 0f);
+                var childGo = new GameObject($"R204_Child_{oi}");
+                childGo.layer = ActorLayer;
+                childGo.transform.SetParent(rootGo.transform, false);
+                childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                var body = childGo.AddComponent<BoxCollider2D>();
+                body.size = Vector2.one;
+                body.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var qZero = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65534.875f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    boundary: boundary);
+
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in qZero, out var res), Is.False,
+                    $"R2-04 offset={off:R}: zero-clearance boundary landing must fail in TryResolve.");
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.OutsideBoundary));
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in qZero, out _), Is.False);
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_05_ScaledParent7x_BitExactFixedPointCommitAndRepeatWriteIdempotence()
+        {
+            float[] maxDists = { 0.01f, 0.00001f };
+            for (int mi = 0; mi < maxDists.Length; mi++)
+            {
+                float yOff = 1800f + mi * 20f;
+                var parentGo = new GameObject($"R205_Parent7x_{mi}");
+                parentGo.transform.position = new Vector3(0f, yOff, 0f);
+                parentGo.transform.localScale = new Vector3(7f, 7f, 1f);
+                var rootGo = new GameObject($"R205_Root7x_{mi}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.SetParent(parentGo.transform, false);
+                rootGo.transform.localPosition = new Vector3(14f, 0f, 0f);
+                var body = rootGo.AddComponent<CircleCollider2D>();
+                body.radius = 0.25f;
+                createdObjects.Add(parentGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(102.4f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: maxDists[mi],
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+
+                bool resolved = TeleportLandingModel2D.TryResolve(rootGo.transform, body, in q, out var res);
+                bool committed = TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in q, out var commitRes);
+                Assert.That(committed, Is.EqualTo(resolved), $"R2-05 maxDist={maxDists[mi]}: TryResolve and TryResolveAndSet must agree.");
+                if (committed)
+                {
+                    Assert.That(rootGo.transform.position.x, Is.EqualTo(commitRes.RootPosition.x),
+                        $"R2-05 maxDist={maxDists[mi]}: committed root.position.x must equal RootPosition.x bit-exact.");
+                    Assert.That(rootGo.transform.position.y, Is.EqualTo(commitRes.RootPosition.y),
+                        $"R2-05 maxDist={maxDists[mi]}: committed root.position.y must equal RootPosition.y bit-exact.");
+                    // Re-writing root.position = RootPosition a second time must be a true bitwise fixed point!
+                    rootGo.transform.position = new Vector3(commitRes.RootPosition.x, commitRes.RootPosition.y, rootGo.transform.position.z);
+                    Assert.That(rootGo.transform.position.x, Is.EqualTo(commitRes.RootPosition.x),
+                        $"R2-05 maxDist={maxDists[mi]}: second write drifted away from resolved RootPosition.x!");
+                    double actualDist = Vector2.Distance(commitRes.RootPosition, q.TargetPosition);
+                    Assert.That(actualDist, Is.LessThanOrEqualTo(maxDists[mi] + 1e-7),
+                        $"R2-05 maxDist={maxDists[mi]}: committed distance {actualDist:G9} exceeded strict maxDist budget.");
+                }
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_06_FineToCoarseInwardRoundingTightRadius_AcceptedForTerrainAndNonTerrain()
+        {
+            string[] layers = { "Solid", "DynamicBlocker" };
+            for (int li = 0; li < layers.Length; li++)
+            {
+                float yOff = 1860f + li * 20f;
+                // Ideal gap = +0.00048828125 < 0.001, but actual float32 quantized gap = +0.00341796875 >= 0.001!
+                CreateCircle($"R206_Obs_{li}", layers[li], new Vector2(65538f, yOff), 0.49658203125f);
+                var rootGo = new GameObject($"R206_Root_{li}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(65534.875f, yOff, 0f);
+                var childGo = new GameObject($"R206_Child_{li}");
+                childGo.layer = ActorLayer;
+                childGo.transform.SetParent(rootGo.transform, false);
+                childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                var body = childGo.AddComponent<BoxCollider2D>();
+                body.size = new Vector2(1.005859375f, 1f);
+                body.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65536.875f, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask | DynamicBlockerLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in q, out var res), Is.True,
+                    $"R2-06 layer={layers[li]}: safe inward-rounded landing (live gap 0.00342 >= 0.001) must succeed at MaxDist=0, got {res.Failure}");
+                Assert.That(res.RootPosition.x, Is.EqualTo(65536.875f));
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in q, out var commitRes), Is.True,
+                    $"R2-06 layer={layers[li]}: TryResolveAndSet must also succeed, got {commitRes.Failure}");
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_07_LowerEndpointIntervalOverflow_IrrelevantBelowInvariantAndInBandFailsClosed()
+        {
+            // (a) Irrelevant segments strictly below L.Y: N=256 and N=257 both select primary side (3,0) identically.
+            int[] belowCounts = { 256, 257 };
+            for (int ci = 0; ci < belowCounts.Length; ci++)
+            {
+                int n = belowCounts[ci];
+                Vector2 o = new Vector2(ci * 40f, 1920f);
+                // Step support edge from (0.51, 1.5) to (1.5, 1.5) penetrated by direct sweep from (0,2) to (3,0).
+                CreateEdge($"R207_Step_{n}", "Solid", o, 0f, new[] { new Vector2(0.51f, 1.5f), new Vector2(1.5f, 1.5f) });
+                // Add N zig-zag segments strictly below L.Y=0 in chunks of 64 segments.
+                for (int start = 0; start < n; start += 64)
+                {
+                    int segs = Math.Min(64, n - start);
+                    var pts = new Vector2[segs + 1];
+                    for (int k = 0; k <= segs; k++)
+                    {
+                        int idx = start + k;
+                        pts[k] = new Vector2(3f + ((idx & 1) == 0 ? 0.125f : -0.125f), -0.75f - idx / 256f);
+                    }
+                    CreateEdge($"R207_Below_{n}_{start}", "Solid", o, 0f, pts);
+                }
+
+                var body = CreatePlayerBody(o + new Vector2(0f, 2f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0f, 0f),
+                    preferredOffset: new Vector2(3f, 0f),
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    allowMirroredHorizontalSide: true,
+                    allowStepSupportTraversal: true,
+                    allowThroughFullHeightWall: false);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.True,
+                    $"R2-07 below N={n}: irrelevant segments below L.Y must not fail or flip to mirrored side, got {res.Failure}");
+                Assert.That(res.RootPosition.x, Is.EqualTo(o.x + 3f).Within(1e-4f));
+            }
+
+            // (b) 257 genuine segments INSIDE (L.Y, H.Y) at x=3 (y in [1.15, 1.45], clear of direct sweep top ~0.92 at x=2.875)
+            // exceed BlockedScratch[256] -> must fail closed with BudgetExhausted even when mirrored side is open!
+            {
+                Vector2 o = new Vector2(100f, 1920f);
+                CreateEdge("R207_InBandStep", "Solid", o, 0f, new[] { new Vector2(0.51f, 1.5f), new Vector2(1.5f, 1.5f) });
+                int n = 257;
+                for (int start = 0; start < n; start += 64)
+                {
+                    int segs = Math.Min(64, n - start);
+                    var pts = new Vector2[segs + 1];
+                    for (int k = 0; k <= segs; k++)
+                    {
+                        int idx = start + k;
+                        pts[k] = new Vector2(3f + ((idx & 1) == 0 ? 0.125f : -0.125f), 1.15f + idx * (0.30f / 257f));
+                    }
+                    CreateEdge($"R207_InBand_{start}", "Solid", o, 0f, pts);
+                }
+
+                var body = CreatePlayerBody(o + new Vector2(0f, 2f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                var qMirrored = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0f, 0f),
+                    preferredOffset: new Vector2(3f, 0f),
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    allowMirroredHorizontalSide: true,
+                    allowStepSupportTraversal: true,
+                    allowThroughFullHeightWall: false);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in qMirrored, out var res), Is.False,
+                    "R2-07 in-band 257 intervals must fail closed and never fall through to mirrored side.");
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.BudgetExhausted));
+                Assert.That(res.BudgetExhausted, Is.True);
+            }
+        }
+
+        [Test]
+        public void AstraAuditR2_08_UlpNeighborOuterContourOverflow_PreservesGeometryOverflowFailure()
+        {
+            // Compare base offset (1/256 -> hits GeometryOverflow on base candidate) vs sub-ULP offset (3/2048 -> base fails NoPlacement, ULP neighbor hits GeometryOverflow).
+            float[] offsetsY = { 1f / 256f, 3f / 2048f };
+            for (int oi = 0; oi < offsetsY.Length; oi++)
+            {
+                float yBase = 65535f;
+                float xOff = oi * 80f;
+                CreateCircle($"R208_TopObs_{oi}", "Solid", new Vector2(xOff + 3f, yBase + 1f), 0.498046875f);
+                CreateCircle($"R208_BotObs_{oi}", "Solid", new Vector2(xOff + 4.25f, yBase - 1f), 0.5f);
+                CreateBox($"R208_Slab_{oi}", "Solid", new Vector2(xOff + 2f, yBase - 1.625f), new Vector2(4f, 0.25f));
+                for (int i = 0; i < 64; i++)
+                    CreateBox($"R208_Tooth_{oi}_{i}", "Solid", new Vector2(xOff + 0.03125f + i * 0.0625f, yBase - 1.5f), new Vector2(0.03125f, 0.25f));
+
+                var body = CreatePlayerBody(new Vector2(xOff, yBase), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(xOff + 4f, yBase),
+                    preferredOffset: new Vector2(0f, offsetsY[oi]),
+                    maximumDistance: 0.1f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.False,
+                    $"R2-08 offsetY={offsetsY[oi]:R}: must fail closed on outer contour GeometryOverflow.");
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.GeometryOverflow),
+                    $"R2-08 offsetY={offsetsY[oi]:R}: expected GeometryOverflow (never downgraded to BudgetExhausted), got {res.Failure}");
+                Assert.That(res.BudgetExhausted, Is.True);
+            }
+        }
+
+        [Test]
+        public void AstraAuditR3_01_NegativeGap1UlpSlit_RemainsBlockedAcrossAllDeltas()
+        {
+            float[] deltas = { 0f, 1f / 2097152f, 1f / 1048576f, 1f / 524288f }; // 0, 2^-21, 2^-20, 2^-19
+            for (int di = 0; di < deltas.Length; di++)
+            {
+                float d = deltas[di];
+                float yOff = 2020f + di * 20f;
+                CreateBox($"R301_L_{di}", "Solid", new Vector2(11f + d, yOff), Vector2.one);
+                CreateBox($"R301_R_{di}", "Solid", new Vector2(13f - d, yOff), Vector2.one);
+                var body = CreatePlayerBody(new Vector2(12f, yOff + 3f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                AssertSymmetricResult(body, new Vector2(12f, yOff + 3f), new Vector2(12f, yOff - 3f),
+                    SolidLayerMask, default, expected: false, $"R3-01 negative-gap slit delta={d:G9}");
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(12f, yOff - 3f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.False,
+                    $"R3-01 delta={d:G9}: negative-gap vertical slit must remain blocked.");
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.TraversalBlocked));
+            }
+        }
+
+        [Test]
+        public void AstraAuditR3_02_LiveStartShallowSlopeAndCircleContact_RecoversCleanly()
+        {
+            // (a) 45-degree Solid Edge shallow contact at y=8193 where vertical lift (0.0009765625) exceeds Euclidean normal depth.
+            {
+                CreateEdge("R302_Slope45", "Solid", Vector2.zero, 0f,
+                    new[] { new Vector2(-2f, 8190f), new Vector2(2f, 8194f) });
+                var body = CreatePlayerBody(new Vector2(0f, 8193f), new Vector2(1f, 1.001220703125f), 0f);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(0f, 8196f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.True,
+                    $"R3-02 45-degree shallow floor contact must recover cleanly, got {res.Failure}");
+            }
+
+            // (b) Horizontal Solid circle contact at y=65535 where live float32 penetrates -0.000488 while analytic gap is +0.00122.
+            {
+                CreateCircle("R302_Circle65535", "Solid", new Vector2(40f, 65534f), 0.49658203125f);
+                var body = CreatePlayerBody(new Vector2(40f, 65535f), new Vector2(1f, 1.00439453125f), 0f);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(40f, 65538f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.True,
+                    $"R3-02 live-only shallow circle contact at 65535 must recover cleanly, got {res.Failure}");
+            }
+        }
+
+        [Test]
+        public void AstraAuditR3_03_RigidbodyPolygonAcross65536_PreservesLocalCentreOffsetForHeightCap()
+        {
+            // d=3/1024 must be rejected with HeightExceeded at HighestCentreY=65534; d=0 control must succeed.
+            float[] offsets = { 3f / 1024f, 0f };
+            for (int oi = 0; oi < offsets.Length; oi++)
+            {
+                float d = offsets[oi];
+                float xOff = oi * 20f;
+                var rootGo = new GameObject($"R303_RbPoly_{oi}");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(xOff, 65538f, 0f);
+                var rb = rootGo.AddComponent<Rigidbody2D>();
+                rb.bodyType = RigidbodyType2D.Kinematic;
+                rb.simulated = true;
+                var poly = rootGo.AddComponent<PolygonCollider2D>();
+                poly.SetPath(0, new[]
+                {
+                    new Vector2(-0.5f, -0.5f + d),
+                    new Vector2(0.5f, -0.5f + d),
+                    new Vector2(0.5f, 0.5f + d),
+                    new Vector2(-0.5f, 0.5f + d)
+                });
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(xOff, 65534f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: 65534f,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+
+                bool ok = TeleportLandingModel2D.TryResolve(rootGo.transform, poly, in q, out var res);
+                if (d > 0f)
+                {
+                    Assert.That(ok, Is.False, "R3-03 d=3/1024 RB polygon centre 65534.0039 exceeds HighestCentreY=65534.");
+                    Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.HeightExceeded));
+                }
+                else
+                {
+                    Assert.That(ok, Is.True, $"R3-03 d=0 control must succeed, got {res.Failure}");
+                }
+            }
+        }
+
+        [Test]
+        public void AstraAuditR3_04_PositiveSmallMaxDistance_EnforcesStrictFinalDistanceBudget()
+        {
+            float yOff = 2120f;
+            var parentGo = new GameObject("R304_Parent");
+            parentGo.transform.position = new Vector3(-64f, yOff, 0f);
+            var rootGo = new GameObject("R304_Root");
+            rootGo.layer = ActorLayer;
+            rootGo.transform.SetParent(parentGo.transform, false);
+            rootGo.transform.position = new Vector3(1f, yOff, 0f);
+            var body = rootGo.AddComponent<CircleCollider2D>();
+            body.radius = 0.25f;
+            createdObjects.Add(parentGo);
+            Physics2D.SyncTransforms();
+
+            float targetX = 3f / 1048576f; // nearest parent-local representable root is 0 (dist = 2.861e-6)
+            float[] maxDists = { 0f, 1e-6f, 1e-5f };
+            bool[] expected = { false, false, true };
+            for (int i = 0; i < maxDists.Length; i++)
+            {
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(targetX, yOff),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: maxDists[i],
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(rootGo.transform, body, in q, out var res), Is.EqualTo(expected[i]),
+                    $"R3-04 maxDist={maxDists[i]:G9}: expected {expected[i]}, got {!expected[i]} (failure={res.Failure}, root={res.RootPosition.x:G9}).");
+            }
+        }
+
+        [Test]
+        public void AstraAuditR3_05_ZeroDistSubUlpPreferredOffset_ConsistentHeightAndIntent()
+        {
+            // (a) Unrepresentable +3/2048 Y offset at y=65535 rounds to 65535 and must satisfy HighestCentreY=65535.
+            {
+                var body = CreatePlayerBody(new Vector2(80f, 65532f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(80f, 65535f),
+                    preferredOffset: new Vector2(0f, 3f / 2048f),
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: 65535f,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(body.transform, body, in q, out var res), Is.True,
+                    $"R3-05(a): quantized root y=65535 satisfies HighestCentreY=65535, got {res.Failure}");
+            }
+
+            // (b) R2-06 Solid inward-rounding scene with sub-ULP PreferredOffset.x=3/2048 (same quantized root 65536.875) must still succeed.
+            {
+                float yOff = 2160f;
+                CreateCircle("R305_Obs", "Solid", new Vector2(65538f, yOff), 0.49658203125f);
+                var rootGo = new GameObject("R305_Root");
+                rootGo.layer = ActorLayer;
+                rootGo.transform.position = new Vector3(65534.875f, yOff, 0f);
+                var childGo = new GameObject("R305_Child");
+                childGo.layer = ActorLayer;
+                childGo.transform.SetParent(rootGo.transform, false);
+                childGo.transform.localPosition = new Vector3(0.125f, 0f, 0f);
+                var body = childGo.AddComponent<BoxCollider2D>();
+                body.size = new Vector2(1.005859375f, 1f);
+                body.edgeRadius = 0f;
+                createdObjects.Add(rootGo);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: new Vector2(65536.875f, yOff),
+                    preferredOffset: new Vector2(3f / 2048f, 0f),
+                    maximumDistance: 0f,
+                    clearance: 0.001f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask,
+                    allowMirroredHorizontalSide: false);
+                Assert.That(TeleportLandingModel2D.TryResolveAndSet(rootGo.transform, body, in q, out var res), Is.True,
+                    $"R3-05(b): sub-ULP offset mapping to identical quantized root 65536.875 must succeed, got {res.Failure}");
+            }
+        }
+
+        [Test]
+        public void AstraAuditR3_06_StartSupportRecoveryBuriedSegments_InvariantAndTrueOverflowReportsBudgetExhausted()
+        {
+            // (a) 255 and 256 buried segments strictly below floor surface must both recover cleanly.
+            int[] buriedCounts = { 255, 256 };
+            for (int bi = 0; bi < buriedCounts.Length; bi++)
+            {
+                int n = buriedCounts[bi];
+                Vector2 o = new Vector2(bi * 40f, 2220f);
+                CreateBox($"R306_Ground_{n}", "Solid", o + new Vector2(0f, -1f), new Vector2(20f, 2f));
+                for (int start = 0; start < n; start += 64)
+                {
+                    int segs = Math.Min(64, n - start);
+                    var pts = new Vector2[segs + 1];
+                    for (int k = 0; k <= segs; k++)
+                    {
+                        int idx = start + k;
+                        pts[k] = new Vector2((idx & 1) == 0 ? 0.125f : -0.125f, -0.75f - idx / 512f);
+                    }
+                    CreateEdge($"R306_Buried_{n}_{start}", "Solid", o, 0f, pts);
+                }
+
+                var body = CreatePlayerBody(o + new Vector2(0f, 0.485f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0f, 3f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.True,
+                    $"R3-06 buried N={n}: underground segments must not break shallow floor recovery, got {res.Failure}");
+            }
+
+            // (b) 257 genuine intervals crossing refY at start X must report BudgetExhausted (not InvalidStartPenetration).
+            {
+                Vector2 o = new Vector2(100f, 2220f);
+                CreateBox("R306_OvGround", "Solid", o + new Vector2(0f, -1f), new Vector2(20f, 2f));
+                int n = 257;
+                for (int start = 0; start < n; start += 64)
+                {
+                    int segs = Math.Min(64, n - start);
+                    var pts = new Vector2[segs + 1];
+                    for (int k = 0; k <= segs; k++)
+                    {
+                        int idx = start + k;
+                        pts[k] = new Vector2((idx & 1) == 0 ? 0.125f : -0.125f, 0.002f + idx * (0.005f / 257f));
+                    }
+                    CreateEdge($"R306_OvEdge_{start}", "Solid", o, 0f, pts);
+                }
+
+                var body = CreatePlayerBody(o + new Vector2(0f, 0.485f), Vector2.one, 0f);
+                Physics2D.SyncTransforms();
+
+                var q = new TeleportLandingQuery2D(
+                    targetPosition: o + new Vector2(0f, 3f),
+                    preferredOffset: Vector2.zero,
+                    maximumDistance: 0f,
+                    clearance: 0.02f,
+                    highestCentreY: float.PositiveInfinity,
+                    blockingMask: SolidLayerMask,
+                    solidTerrainMask: SolidLayerMask);
+                Assert.That(TeleportLandingModel2D.TryResolve(body.transform, body, in q, out var res), Is.False);
+                Assert.That(res.Failure, Is.EqualTo(TeleportLandingFailure2D.BudgetExhausted),
+                    $"R3-06 genuine start support interval overflow must report BudgetExhausted, got {res.Failure}");
                 Assert.That(res.BudgetExhausted, Is.True);
             }
         }
