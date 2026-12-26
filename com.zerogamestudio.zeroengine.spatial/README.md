@@ -534,31 +534,67 @@ Merged from the former `com.zerogamestudio.zeroengine.fogofwar.urp` companion pa
 
 <!-- Consolidated module: com.zerogamestudio.zeroengine.hub-decoration -->
 
-# ZeroEngine.HubDecoration
+# ZeroEngine.HubDecoration (`spatial >= 1.1.0`)
 
-Universal, game-independent hub/base decoration system with unified spatial placement (`Slot`, 1D `Track`, 2D/3D `Zone`, and parent-child `AttachedSurface` stacking), transactional Undo/Redo editing, preset management, finite/infinite ownership stock & room complexity budgets, layered Festival conflict arbitration, incremental zero-residue Unity mounting, optional URP surface-influence integration, and a compact pure-C# host-to-guest multiplayer snapshot contract.
+Universal, game-independent 2D/3D hub & base decoration system designed for minimal game glue:
 
-Requires Unity 6000.6 or later and `com.zerogamestudio.zeroengine.editor-ui` 1.6.0+. Zero POB, Odin, Addressables, FishNet, Festival, Render.Urp, or Multiplayer hard dependencies (cross-package bridges activate automatically via `versionDefines`).
+- **Unified Spatial Model**: fixed `Slot`, 1D `Track`, 2D/3D `Zone` (`HubZoneOrientation.FloorXZ` & `HubZoneOrientation.WallXY`), and parent-child `AttachedSurface` stacking with occupancy, bounds, budget, and stock validation.
+- **Transactional Editing & Presets**: `HubEditSession` (Undo/Redo, preset save/load, dirty tracking) + UI-agnostic `HubDecorationEditorViewModel`.
+- **Built-in Spatial UX & Shaders**: analytic GPU grid (`DefaultHubGridVisualizer` + `HubPlacementGrid.shader` supporting both FloorXZ and WallXY), 2-pass Fresnel Ghost hologram preview with smooth spring motion & landing bounce (`DefaultHubDecorationGhostPreview` + `HubGhostHologram.shader`), selection/slot highlighters, camera framing, and offscreen thumbnail cache.
+- **Zero-Glue Themeable Runtime UI & InputSystem**: `HubDecorationEditorPanel` ships 3 layout skeletons (`BottomVisualDock` flagship workbench, `EditorialLeftScrim`, `DockedCard`), DI via `HubDecorationEditorServices`, and optional `HubEditorInputSystemShortcuts` (auto-binds to `HubDecorationEditorServices.DefaultShortcutPoller`). Games only supply palette/font (`HubDecorationEditorTheme`), catalog/room binding, and optional store/ownership adapters.
+- **Festival Fusion & URP Surface Baking**: layered arbitration between personal decor and festival dressing (`FestivalHubLayerBridge` + `FestivalPresentationLeaseContributor`), plus dynamic warm-light/contact-shadow/snow-melt emitters (`HubUrpSurfaceInfluenceContributor`).
+- **Host-to-Guest Multiplayer Sync Contract**: pure-C# `HubPresentationSnapshot` + bounded binary `HubPresentationSnapshotCodec` + `HubMultiplayerSyncCoordinator` (`HubAuthorityMode.RemoteReadOnly` / `GuestPending`); guests render the host's base with zero mutation to guest saves and zero-residue leave-revert.
+
+Requires Unity 6000.6+, `com.unity.modules.ui`, and `com.zerogamestudio.zeroengine.editor-ui` 1.6.0+. Zero POB, Odin, Addressables, FishNet, Festival, Render.Urp, or Multiplayer hard dependencies—all cross-package bridges activate automatically via `versionDefines`.
 
 ## Assembly Boundaries
 
-| Assembly | Responsibility | Hard Dependencies |
+| Assembly | Responsibility | Activation / Hard Dependencies |
 | --- | --- | --- |
-| `ZeroEngine.HubDecoration.Core` | Pure C# (`noEngineReferences: true`) spatial descriptors (`Slot`/`Track`/`Zone`/`AttachedSurface`), validation, `HubEditSession` (Undo/Redo/Presets), `HubLayerComposer`, `HubPresentationSnapshot` + bounded binary codec, `HubPresentationAuthorityController` | None |
-| `ZeroEngine.HubDecoration.Unity` | `IHubRoomBinding`, drop-in `HubRoomAnchorBinding`, `HubDecorationCatalogAsset`/`HubDecorationDefinitionAsset` (with typed `Extensions`), `IHubDecorationAssetLoader`, `IHubPresentationContributor`, incremental Diff zero-residue `HubDecorationSession`, `HubDecorationRuntime` | Core + UnityEngine |
-| `ZeroEngine.HubDecoration.Festival` | Optional bridge (`com.zerogamestudio.zeroengine.festival >= 0.2.0`): `FestivalHubLayerExtension`, `FestivalHubLayerBridge` | Core + Unity + Festival |
-| `ZeroEngine.HubDecoration.RenderUrp` | Optional bridge (`com.zerogamestudio.zeroengine.render.urp >= 0.13.0`): `HubSurfaceInfluenceExtension`, `HubUrpSurfaceInfluenceCollector` | Core + Unity + Render.Urp |
-| `ZeroEngine.HubDecoration.Multiplayer` | Optional bridge (`com.zerogamestudio.zeroengine.multiplayer >= 0.10.0`, `noEngineReferences: true`): `IHubSnapshotTransport`, `HubMultiplayerSyncCoordinator` over `EpochVersionedMirror<HubPresentationSnapshot>` | Core + Multiplayer.Replication |
-| `ZeroEngine.HubDecoration.Editor` | SceneView Slot/Track/Zone gizmos, catalog/room validator, non-destructive `ZGS > 工作台` preview panel | Core + Unity + EditorUI |
+| `ZeroEngine.HubDecoration.Core` | Pure C# (`noEngineReferences: true`): spatial descriptors (`Slot`/`Track`/`Zone`/`AttachedSurface`, `FloorXZ`/`WallXY`), `HubPlacementValidator`, `HubEditSession` (Undo/Redo/Presets), `HubDecorationEditorViewModel`, `HubLayerComposer`, `HubPresentationSnapshot` + `HubPresentationSnapshotCodec`, `HubPresentationAuthorityController` | Always on (zero Unity dependency) |
+| `ZeroEngine.HubDecoration.Unity` | `IHubRoomBinding`, `HubRoomAnchorBinding`, `HubRoomAuthoringUtility`, `HubDecorationCatalogAsset`/`HubDecorationDefinitionAsset`, `IHubDecorationAssetLoader`, `IHubPresentationContributor`/`IHubPresentationLifecycleContributor`, incremental zero-residue `HubDecorationSession`, `HubDecorationRuntime`, `DefaultHubGridVisualizer`, `DefaultHubSelectionHighlighter`, `DefaultHubDecorationGhostPreview`, `DefaultHubDecorationCameraController`, `DefaultHubDecorationThumbnailProvider` | Core + UnityEngine |
+| `ZeroEngine.HubDecoration.UI` | Themeable runtime workbench `HubDecorationEditorPanel` (`BottomVisualDock` / `EditorialLeftScrim` / `DockedCard`), `HubDecorationEditorTheme`, `HubDecorationEditorServices` | Auto (`com.unity.ugui >= 2.0.0`) + TextMeshPro |
+| `ZeroEngine.HubDecoration.InputSystem` | Zero-config keyboard shortcuts (`HubEditorInputSystemShortcuts`: Undo/Redo, Move X/Y/Z, Rotate, Flip, Variant, Grid toggle, Remove, Overview, Cancel; respects TMP focus) | Auto (`com.unity.ugui >= 2.0.0` + `com.unity.inputsystem` + `ENABLE_INPUT_SYSTEM`) |
+| `ZeroEngine.HubDecoration.Festival` | `FestivalHubLayerExtension`, `FestivalHubLayerBridge`, `FestivalCatalogEntryAssetResolver`, `FestivalPresentationLeaseContributor` | Auto (`com.zerogamestudio.zeroengine.rules >= 1.0.0` OR `com.zerogamestudio.zeroengine.festival >= 0.2.0`; presentation lease control at `rules >= 1.0.0` / `festival >= 0.5.0`) |
+| `ZeroEngine.HubDecoration.RenderUrp` | `HubSurfaceInfluenceExtension`, `HubUrpSurfaceInfluenceCollector`, `HubUrpSurfaceInfluenceContributor` | Auto (`com.zerogamestudio.zeroengine.render.urp >= 0.13.5`) |
+| `ZeroEngine.HubDecoration.Multiplayer` | Pure C# (`noEngineReferences: true`): `IHubSnapshotTransport`, `HubRemoteSnapshotReceipt`, `HubMultiplayerSyncCoordinator` over `EpochVersionedMirror<HubPresentationSnapshot>` | Auto (`com.zerogamestudio.zeroengine.multiplayer >= 0.10.0`) |
+| `ZeroEngine.HubDecoration.Editor` | SceneView Slot/Track/Zone gizmos, catalog/room validator, non-destructive `ZGS > 工作台` preview panel | Editor + EditorUI |
 
-## Host Integration
+## Minimal-Glue Host Integration
 
-1. Author a `HubDecorationCatalogAsset` with `HubDecorationDefinitionAsset` entries (direct prefabs or async Addressables keys, optional `HubSurfaceInfluenceExtension` or game-specific extensions).
-2. Add `HubRoomAnchorBinding` to hub rooms or implement `IHubRoomBinding` on an existing room binding component (preserving Prefab GUIDs).
-3. Initialize `HubDecorationRuntime.Initialize(catalog, layoutStore, ownershipProvider, assetLoader)` and drive rooms via `HubDecorationSession.ApplyComposition(...)`.
-4. For multiplayer hubs, connect `HubMultiplayerSyncCoordinator` to your transport's peer-sync & broadcast callbacks so hosts publish `HubPresentationSnapshot` and guests view it in `HubAuthorityMode.RemoteReadOnly` without touching guest saves; call `EndSession()` on leave to restore the guest's own hub cleanly.
+1. **Author catalog & room bindings**:
+   - Create a `HubDecorationCatalogAsset` with `HubDecorationDefinitionAsset` entries (direct prefabs or async asset keys; attach `HubSurfaceInfluenceExtension` or game-specific extensions as needed).
+   - Add `HubRoomAnchorBinding` to hub rooms (defining `Slot`s, 1D `Track`s, and `FloorXZ`/`WallXY` `Zone`s) or implement `IHubRoomBinding` on an existing hub room binding component.
+2. **Initialize runtime & mount a room**:
+   ```csharp
+   HubDecorationRuntime.Initialize(catalog, layoutStore, ownershipProvider, assetLoader);
+   // Compose personal + optional festival layer and mount incrementally with zero residue:
+   session.ApplyComposition(composition, authorityMode);
+   ```
+3. **Open the built-in themed editor workbench (minimal game UI code)**:
+   ```csharp
+   var theme = HubDecorationEditorTheme.CreateBottomDockPreset(gameFont); // or CreateEditorialPreset / CreateDockedCardPreset
+   theme.accent = gameAccentColor;
+   var panel = HubDecorationEditorPanel.CreateRuntimeInstance(theme, ownsTheme: true);
+   var services = new HubDecorationEditorServices
+   {
+       ActiveSession = session,
+       WorldCameraProvider = () => Camera.main,
+       MountedInstancesProvider = () => session.MountedInstances,
+       // GridVisualizer, GhostPreview, SelectionHighlighter, CameraController, ThumbnailProvider,
+       // and InputSystem ShortcutPoller all use built-in defaults unless overridden.
+   };
+   panel.OpenWithServices(viewModel, roomBinding, services);
+   ```
+4. **Festival fusion**:
+   - Attach `FestivalHubLayerExtension` to festival definitions (`ZeroEngine.Festival`) and register `FestivalPresentationLeaseContributor` on `HubDecorationSession` so personal decor and festival props arbitrate cleanly (`Coexist` / `FestivalOverridesSlot` / `PersonalHidesFestival`) and suppress duplicate legacy scene-dressing layers automatically.
+5. **Multiplayer host-to-guest readonly sync**:
+   - Wire `HubMultiplayerSyncCoordinator` to your transport's `IHubSnapshotTransport` & peer-join snapshot pull.
+   - Hosts publish monotonic `HubPresentationSnapshot` revisions; guests enter `HubAuthorityMode.GuestPending` -> `HubAuthorityMode.RemoteReadOnly` (read-only visitor banner, never mutates guest `IHubLayoutStore`); call `EndSession()` on leave to cleanly restore the guest's own hub.
 
 ## Verification
 
-- Pure `.NET` fast lane (~2s): `dotnet test com.zerogamestudio.zeroengine.hub-decoration/Tools~/HubDecoration.Tests/HubDecoration.Tests.csproj`
-- Unity EditMode tests: `ZeroEngine.HubDecoration.Tests.Editor` (covers Core, Unity Diff session, async fence, Festival bridge, URP dynamic surface-influence baking, and Multiplayer host-to-guest sync + leave-revert).
+- **Pure `.NET` fast lane (~2–5s, zero Unity slots)**:
+  - `dotnet test com.zerogamestudio.zeroengine.spatial/Tools~/PortableTests/HubDecoration.Tests.csproj`
+- **Unity EditMode tests**:
+  - `ZeroEngine.HubDecoration.Tests.Editor` (Core, Unity Diff session, async fence, Grid/WallXY, Ghost/Spring, UI/InputSystem, Festival bridge, URP surface-influence baking, and Multiplayer host-to-guest sync + leave-revert).
