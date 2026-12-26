@@ -45,7 +45,12 @@ namespace ZeroEngine.HubDecoration.UI
         MoveForwardOrUp = 9,
         MoveBackOrDown = 10,
         Rotate = 11,
-        ToggleGrid = 12
+        ToggleGrid = 12,
+        Flip = 13,
+        CycleVariant = 14,
+        Remove = 15,
+        MoveVertUp = 16,
+        MoveVertDown = 17
     }
 
     /// <summary>

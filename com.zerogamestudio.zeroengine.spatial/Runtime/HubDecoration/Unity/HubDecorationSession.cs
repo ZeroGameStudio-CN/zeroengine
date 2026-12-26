@@ -7,11 +7,231 @@ using UnityEngine;
 namespace ZeroEngine.HubDecoration.Unity
 {
     /// <summary>
-    /// Internal marker attached to every <see cref="HubDecorationSession"/> PoseRoot so parent
-    /// variant/highlight traversals never bleed across mounted child boundaries.
+    /// Marker attached to every <see cref="HubDecorationSession"/> PoseRoot so parent
+    /// variant/highlight traversals never bleed across mounted child boundaries and logical world
+    /// transforms remain discoverable independently of visual spring animations.
     /// </summary>
-    internal sealed class HubDecorationPoseRootMarker : MonoBehaviour
+    public sealed class HubDecorationPoseRootMarker : MonoBehaviour
     {
+    }
+
+    /// <summary>
+    /// Lightweight per-prop visual spring/damping driver mounted on an intermediate MotionPivot under PoseRoot
+    /// in PlayMode only. Logical PoseRoot always snaps immediately for deterministic validation, surface baking,
+    /// and tests while visible meshes glide smoothly into place with tactile pop-in and collision-reject shake.
+    /// </summary>
+    internal sealed class HubDecorationVisualMotion : MonoBehaviour
+    {
+        private Vector3 _posOffset;
+        private Quaternion _rotOffset = Quaternion.identity;
+        private float _popElapsed = 1f;
+        private float _popDuration = 0.20f;
+        private float _shakeElapsed = 1f;
+        private float _shakeDuration = 0.16f;
+        private float _shakeAmplitude = 0.08f;
+        private bool _active;
+        private Transform _selfPoseRoot;
+        private HubDecorationVisualMotion _parentMotion;
+
+        public bool IsLocallyActive => _active;
+
+        public void BindHierarchy(Transform selfPoseRoot, HubDecorationVisualMotion parentMotion)
+        {
+            _selfPoseRoot = selfPoseRoot;
+            _parentMotion = parentMotion;
+            if (HasActiveAncestorMotion())
+            {
+                enabled = true;
+                ApplyCurrentTransform();
+            }
+        }
+
+        public void WakeForAncestorMotion()
+        {
+            enabled = true;
+            ApplyCurrentTransform();
+        }
+
+        public void PlayPopIn(float duration = 0.20f)
+        {
+            _popDuration = Mathf.Max(0.05f, duration);
+            _popElapsed = 0f;
+            _active = true;
+            enabled = true;
+            ApplyCurrentTransform();
+        }
+
+        public void AddVisualGlideDelta(Vector3 localPosDelta, Quaternion localRotDelta)
+        {
+            // Rotate any prior residual glide offset into the new local frame so combined move + rotate stays continuous (R-5).
+            _posOffset = localRotDelta * _posOffset;
+            // Clamp extreme jumps (e.g. preset teleport across the room) to a snappy subtle glide
+            if (localPosDelta.sqrMagnitude > 16f)
+                localPosDelta = localPosDelta.normalized * 4f;
+            _posOffset += localPosDelta;
+            _rotOffset = localRotDelta * _rotOffset;
+            _active = true;
+            enabled = true;
+            ApplyCurrentTransform();
+        }
+
+        public void TriggerRejectionShake(float amplitude = 0.09f, float duration = 0.16f)
+        {
+            _shakeAmplitude = Mathf.Clamp(amplitude, 0.02f, 0.25f);
+            _shakeDuration = Mathf.Max(0.06f, duration);
+            _shakeElapsed = 0f;
+            _active = true;
+            enabled = true;
+            ApplyCurrentTransform();
+        }
+
+        public void SnapImmediate()
+        {
+            _posOffset = Vector3.zero;
+            _rotOffset = Quaternion.identity;
+            _popElapsed = _popDuration;
+            _shakeElapsed = _shakeDuration;
+            _active = false;
+            transform.localPosition = Vector3.zero;
+            transform.localRotation = Quaternion.identity;
+            transform.localScale = Vector3.one;
+            enabled = HasActiveAncestorMotion();
+        }
+
+        internal void StepForTests(float dt)
+        {
+            AdvanceOwnMotion(dt);
+            ApplyCurrentTransform();
+            if (!_active && !HasActiveAncestorMotion())
+                SnapImmediate();
+        }
+
+        private bool HasActiveAncestorMotion(int depth = 0)
+        {
+            if (_parentMotion == null || depth > 8)
+                return false;
+            return _parentMotion._active || _parentMotion.HasActiveAncestorMotion(depth + 1);
+        }
+
+        private void AdvanceOwnMotion(float rawDt)
+        {
+            if (!_active)
+                return;
+
+            float dt = Mathf.Min(Mathf.Max(0f, rawDt), 0.05f);
+            float damp = 1f - Mathf.Exp(-24f * dt);
+            _posOffset = Vector3.Lerp(_posOffset, Vector3.zero, damp);
+            _rotOffset = Quaternion.Slerp(_rotOffset, Quaternion.identity, damp);
+
+            if (_popElapsed < _popDuration)
+                _popElapsed = Mathf.Min(_popDuration, _popElapsed + dt);
+            if (_shakeElapsed < _shakeDuration)
+                _shakeElapsed = Mathf.Min(_shakeDuration, _shakeElapsed + dt);
+
+            bool posDone = _posOffset.sqrMagnitude < 1e-5f;
+            bool rotDone = Quaternion.Angle(_rotOffset, Quaternion.identity) < 0.08f;
+            if (posDone && rotDone && _popElapsed >= _popDuration && _shakeElapsed >= _shakeDuration)
+            {
+                _posOffset = Vector3.zero;
+                _rotOffset = Quaternion.identity;
+                _popElapsed = _popDuration;
+                _shakeElapsed = _shakeDuration;
+                _active = false;
+            }
+        }
+
+        private void Update()
+        {
+            if (!_active && !HasActiveAncestorMotion())
+            {
+                SnapImmediate();
+                return;
+            }
+
+            AdvanceOwnMotion(Time.unscaledDeltaTime);
+        }
+
+        private void LateUpdate()
+        {
+            // F06: Evaluate chained parent->child visual transforms AFTER all Update() springs advance
+            // so eccentric AttachedSurface descendants ride parent Slerp/glide/shake with 0.000m error
+            // regardless of script execution order while logical PoseRoot/LogicalSurfaceAnchor stay untouched.
+            if (!_active && !HasActiveAncestorMotion())
+            {
+                SnapImmediate();
+                return;
+            }
+
+            ApplyCurrentTransform();
+        }
+
+        private void EvaluateOwnOffset(out Vector3 ownPos, out Quaternion ownRot, out float ownScale)
+        {
+            Vector3 shakeOffset = Vector3.zero;
+            if (_shakeElapsed < _shakeDuration)
+            {
+                float u = _shakeElapsed / _shakeDuration;
+                float decay = 1f - u;
+                shakeOffset.x = Mathf.Sin(u * Mathf.PI * 5f) * _shakeAmplitude * decay;
+            }
+
+            float scaleMul = 1f;
+            if (_popElapsed < _popDuration)
+            {
+                float u = _popElapsed / _popDuration;
+                // Smooth overshoot spring: 0.82 -> 1.055 -> 1.00
+                scaleMul = u < 0.65f
+                    ? Mathf.Lerp(0.82f, 1.055f, 1f - Mathf.Pow(1f - u / 0.65f, 2.2f))
+                    : Mathf.Lerp(1.055f, 1.00f, (u - 0.65f) / 0.35f);
+            }
+
+            ownPos = _posOffset + shakeOffset;
+            ownRot = _rotOffset;
+            ownScale = scaleMul;
+        }
+
+        private void MapWorldPoseFromLogicalToVisual(ref Vector3 worldPos, ref Quaternion worldRot, out float totalScaleMul, int depth = 0)
+        {
+            if (_selfPoseRoot == null || depth > 8)
+            {
+                totalScaleMul = 1f;
+                return;
+            }
+
+            EvaluateOwnOffset(out Vector3 ownPos, out Quaternion ownRot, out float ownScale);
+            Vector3 lp = _selfPoseRoot.InverseTransformPoint(worldPos);
+            Quaternion lr = Quaternion.Inverse(_selfPoseRoot.rotation) * worldRot;
+            lp = ownPos + ownRot * (lp * ownScale);
+            lr = ownRot * lr;
+            worldPos = _selfPoseRoot.TransformPoint(lp);
+            worldRot = _selfPoseRoot.rotation * lr;
+            totalScaleMul = ownScale;
+
+            if (_parentMotion != null)
+            {
+                _parentMotion.MapWorldPoseFromLogicalToVisual(ref worldPos, ref worldRot, out float ancestorScale, depth + 1);
+                totalScaleMul *= ancestorScale;
+            }
+        }
+
+        internal void ApplyCurrentTransform()
+        {
+            EvaluateOwnOffset(out Vector3 ownPos, out Quaternion ownRot, out float ownScale);
+            if (_parentMotion == null || _selfPoseRoot == null)
+            {
+                transform.localPosition = ownPos;
+                transform.localRotation = ownRot;
+                transform.localScale = Vector3.one * ownScale;
+                return;
+            }
+
+            Vector3 targetWorldPos = _selfPoseRoot.TransformPoint(ownPos);
+            Quaternion targetWorldRot = _selfPoseRoot.rotation * ownRot;
+            _parentMotion.MapWorldPoseFromLogicalToVisual(ref targetWorldPos, ref targetWorldRot, out float ancestorScaleMul);
+            transform.localPosition = _selfPoseRoot.InverseTransformPoint(targetWorldPos);
+            transform.localRotation = Quaternion.Inverse(_selfPoseRoot.rotation) * targetWorldRot;
+            transform.localScale = Vector3.one * (ownScale * ancestorScaleMul);
+        }
     }
 
     public readonly struct HubPresentationPreMountContext
@@ -93,6 +313,9 @@ namespace ZeroEngine.HubDecoration.Unity
         {
             public ResolvedDecorationEntry Entry;
             public GameObject PoseRoot;
+            public GameObject LogicalSurfaceAnchor;
+            public GameObject MotionPivot;
+            public HubDecorationVisualMotion MotionDriver;
             public IHubDecorationHandle Handle;
             public CancellationTokenSource LoadCts;
             public int MountGeneration;
@@ -111,13 +334,17 @@ namespace ZeroEngine.HubDecoration.Unity
         private readonly IHubDecorationAssetLoader _assetLoader;
         private readonly IHubFestivalEntryAssetResolver _festivalAssetResolver;
         private readonly bool _markDontSavePreview;
+        private readonly bool _enableVisualMotion;
         private readonly List<IHubPresentationContributor> _contributors = new List<IHubPresentationContributor>();
         private readonly Dictionary<string, MountedRecord> _mountedByKey = new Dictionary<string, MountedRecord>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _mountOrder = new List<string>();
         private readonly Dictionary<string, GameObject> _liveInstancesView = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<ResolvedDecorationEntry>> _pendingChildrenByParentKey = new Dictionary<string, List<ResolvedDecorationEntry>>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _failedRetryKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _failedSignatureByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _failedMissingParentByChildKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _skippedUnknownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal bool ForceVisualMotionForTests { get; set; }
 
         private ResolvedHubComposition _currentComposition;
         private ulong _currentVisualHash;
@@ -149,7 +376,8 @@ namespace ZeroEngine.HubDecoration.Unity
             IHubDecorationAssetLoader assetLoader = null,
             IEnumerable<IHubPresentationContributor> contributors = null,
             bool markDontSavePreview = false,
-            IHubFestivalEntryAssetResolver festivalAssetResolver = null)
+            IHubFestivalEntryAssetResolver festivalAssetResolver = null,
+            bool enableVisualMotion = true)
         {
             _sessionToken = _nextSessionToken++;
             _roomBinding = roomBinding ?? throw new ArgumentNullException(nameof(roomBinding));
@@ -157,6 +385,7 @@ namespace ZeroEngine.HubDecoration.Unity
             _assetLoader = assetLoader ?? DefaultPrefabHubDecorationAssetLoader.Instance;
             _festivalAssetResolver = festivalAssetResolver ?? HubDecorationRuntime.FestivalAssetResolver;
             _markDontSavePreview = markDontSavePreview;
+            _enableVisualMotion = enableVisualMotion;
             if (contributors != null)
             {
                 foreach (var c in contributors)
@@ -176,7 +405,14 @@ namespace ZeroEngine.HubDecoration.Unity
         public void ApplyComposition(
             ResolvedHubComposition composition,
             HubAuthorityMode authorityMode = HubAuthorityMode.LocalOwned,
-            string presentationSourceKey = "")
+            string presentationSourceKey = "") =>
+            ApplyCompositionInternal(composition, authorityMode, presentationSourceKey, forceRetryFailed: false);
+
+        private void ApplyCompositionInternal(
+            ResolvedHubComposition composition,
+            HubAuthorityMode authorityMode,
+            string presentationSourceKey,
+            bool forceRetryFailed)
         {
             if (_disposed || composition == null || _roomBinding.RootTransform == null)
                 return;
@@ -187,13 +423,17 @@ namespace ZeroEngine.HubDecoration.Unity
                               _currentAuthorityMode == authorityMode &&
                               string.Equals(_currentPresentationSourceKey, normalizedSource, StringComparison.Ordinal);
 
-            if (sameVisual && _failedRetryKeys.Count == 0 && _pendingChildrenByParentKey.Count == 0)
+            // Prevent permanent retry thrashing (F9): only retry previously failed mounts when
+            // explicitly requested by ReconcilePendingOrFailedMounts() or when composition/source changed.
+            if (sameVisual && !forceRetryFailed && _pendingChildrenByParentKey.Count == 0)
             {
                 // Always refresh non-visual metadata (e.g. SuspendedPersonalEntries) without triggering remounts.
                 if (_currentComposition.MetadataHash != composition.MetadataHash)
                     _currentComposition = composition;
                 return;
             }
+
+            bool isInitialRoomPopulate = _currentComposition == null;
 
             IReadOnlyList<string> previousSuppressed = _currentComposition != null
                 ? _currentComposition.SuppressedLegacyLayerIds
@@ -213,9 +453,41 @@ namespace ZeroEngine.HubDecoration.Unity
                     desiredByKey[entry.InstanceKey] = entry;
             }
 
-            // Clear stale pending/failed state before reconciling against the new desired set.
+            // Clear stale pending children; retain previously failed entries ONLY while their structural
+            // mount signature (DecorationId + Kind + TargetId + ParentInstanceKey + AssetRefKind) stays unchanged,
+            // so repairing a bad target/parent automatically retries while unrelated edits never thrash-retry (F9/I06).
             _pendingChildrenByParentKey.Clear();
-            _failedRetryKeys.Clear();
+            if (forceRetryFailed)
+            {
+                _failedRetryKeys.Clear();
+                _failedSignatureByKey.Clear();
+                _failedMissingParentByChildKey.Clear();
+            }
+            else if (_failedRetryKeys.Count > 0)
+            {
+                var toPrune = new List<string>();
+                foreach (string failedKey in _failedRetryKeys)
+                {
+                    bool missingParentRecovered =
+                        _failedMissingParentByChildKey.TryGetValue(failedKey, out string missingParentKey) &&
+                        !string.IsNullOrEmpty(missingParentKey) &&
+                        (desiredByKey.ContainsKey(missingParentKey) || _mountedByKey.ContainsKey(missingParentKey));
+
+                    if (missingParentRecovered ||
+                        !desiredByKey.TryGetValue(failedKey, out var desiredEntry) ||
+                        !_failedSignatureByKey.TryGetValue(failedKey, out string prevSig) ||
+                        !string.Equals(prevSig, BuildFailedMountSignature(desiredEntry), StringComparison.OrdinalIgnoreCase))
+                    {
+                        toPrune.Add(failedKey);
+                    }
+                }
+                for (int i = 0; i < toPrune.Count; i++)
+                {
+                    _failedRetryKeys.Remove(toPrune[i]);
+                    _failedSignatureByKey.Remove(toPrune[i]);
+                    _failedMissingParentByChildKey.Remove(toPrune[i]);
+                }
+            }
 
             // Notify lifecycle contributors BEFORE unmounting/mounting with the UNION of previous and next
             // suppressed legacy IDs so no old legacy layer re-enables before old unified props unmount!
@@ -267,12 +539,33 @@ namespace ZeroEngine.HubDecoration.Unity
                 {
                     if (existing.Entry.VisualFingerprint != entry.VisualFingerprint)
                     {
+                        bool poseChanged = !existing.Entry.LocalPose.ApproxEquals(entry.LocalPose, 1e-4f);
+                        bool variantChanged = !string.Equals(existing.Entry.VariantId ?? string.Empty, entry.VariantId ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+                        // F06: Capture ONLY this entry's own local pose relative to its AnchorParent before snapping
+                        // logical PoseRoot; mounted AttachedSurface descendants automatically derive their exact
+                        // visual pose through parent's HubDecorationVisualMotion chain (0.000m rotational arc error).
+                        bool useMotion = poseChanged && (Application.isPlaying || ForceVisualMotionForTests) && _enableVisualMotion &&
+                                         existing.PoseRoot != null && existing.MotionDriver != null;
+                        Vector3 prevLocalPos = useMotion ? existing.PoseRoot.transform.localPosition : Vector3.zero;
+                        Quaternion prevLocalRot = useMotion ? existing.PoseRoot.transform.localRotation : Quaternion.identity;
+
                         existing.Entry = entry;
                         if (existing.PoseRoot != null)
                         {
                             GameObject liveGo = existing.Handle?.Instance;
                             if (liveGo != null) OnBeforeInstanceVisualUpdate?.Invoke(liveGo);
-                            ApplyEntryPoseAndVariant(existing.PoseRoot, liveGo, entry, existing.BaseLocalOffset, existing.Orientation);
+                            ApplyEntryPoseAndVariant(existing.PoseRoot, liveGo, entry, existing.BaseLocalOffset, existing.Orientation, forceApplyEmptyVariant: variantChanged);
+                            if (useMotion)
+                            {
+                                Transform parentTf = existing.PoseRoot.transform.parent;
+                                Vector3 prevWorldInAnchor = parentTf != null ? parentTf.TransformPoint(prevLocalPos) : prevLocalPos;
+                                Quaternion prevRotInAnchor = parentTf != null ? parentTf.rotation * prevLocalRot : prevLocalRot;
+                                Vector3 localDelta = existing.PoseRoot.transform.InverseTransformVector(prevWorldInAnchor - existing.PoseRoot.transform.position);
+                                Quaternion rotDelta = Quaternion.Inverse(existing.PoseRoot.transform.rotation) * prevRotInAnchor;
+                                existing.MotionDriver.AddVisualGlideDelta(localDelta, rotDelta);
+                                WakeDescendantMotionDrivers(entry.InstanceKey);
+                            }
                             if (liveGo != null) OnAfterInstanceVisualUpdate?.Invoke(liveGo);
                             InPlaceUpdateCount++;
                         }
@@ -280,10 +573,97 @@ namespace ZeroEngine.HubDecoration.Unity
                     continue;
                 }
 
-                TryMountSingleEntry(entry, desiredByKey);
+                if (!forceRetryFailed && _failedRetryKeys.Contains(entry.InstanceKey))
+                    continue;
+
+                TryMountSingleEntry(entry, desiredByKey, playPopIn: !isInitialRoomPopulate && entry.SourceLayer == HubEntrySourceLayer.Personal);
             }
 
             NotifyContributors();
+        }
+
+        /// <summary>
+        /// Triggers a subtle tactile rejection shake on a mounted personal decoration when a move/rotate fails.
+        /// </summary>
+        public void TriggerRejectionShake(string placementId)
+        {
+            if (_disposed || (!Application.isPlaying && !ForceVisualMotionForTests) || !_enableVisualMotion || string.IsNullOrWhiteSpace(placementId))
+                return;
+
+            string trimmed = placementId.Trim();
+            string resolvedKey = "personal:" + trimmed;
+            if (!_mountedByKey.ContainsKey(resolvedKey))
+                resolvedKey = trimmed;
+            if (!_mountedByKey.TryGetValue(resolvedKey, out MountedRecord targetRec))
+                return;
+
+            targetRec?.MotionDriver?.TriggerRejectionShake();
+            WakeDescendantMotionDrivers(resolvedKey);
+        }
+
+        private void WakeDescendantMotionDrivers(string rootKey)
+        {
+            var descKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectMountedDescendants(rootKey, descKeys);
+            descKeys.Remove(rootKey);
+            foreach (string dk in descKeys)
+            {
+                if (_mountedByKey.TryGetValue(dk, out MountedRecord dr))
+                    dr?.MotionDriver?.WakeForAncestorMotion();
+            }
+        }
+
+        internal HubDecorationVisualMotion GetMotionDriverForTests(string instanceKey) =>
+            !string.IsNullOrEmpty(instanceKey) && _mountedByKey.TryGetValue(instanceKey, out MountedRecord rec)
+                ? rec.MotionDriver
+                : null;
+
+        /// <summary>
+        /// Resolves the logical PoseRoot transform for a mounted instance key (unaffected by transient visual motion).
+        /// </summary>
+        public bool TryGetLogicalPoseTransform(string instanceKey, out Transform poseRoot)
+        {
+            poseRoot = null;
+            if (_disposed || string.IsNullOrWhiteSpace(instanceKey))
+                return false;
+            if (_mountedByKey.TryGetValue(instanceKey.Trim(), out MountedRecord rec) && rec.PoseRoot != null)
+            {
+                poseRoot = rec.PoseRoot.transform;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Resolves the mount parent transform and surface-local offset for <see cref="HubPlacementKind.AttachedSurface"/>
+        /// previews and overlays on a mounted personal parent placement.
+        /// </summary>
+        public bool TryResolveAttachedSurfaceMount(string parentPlacementId, out Transform parentTransform, out Vector3 surfaceLocalOffset)
+        {
+            parentTransform = null;
+            surfaceLocalOffset = Vector3.zero;
+            if (_disposed || string.IsNullOrWhiteSpace(parentPlacementId))
+                return false;
+
+            string trimmed = parentPlacementId.Trim();
+            if (!_mountedByKey.TryGetValue("personal:" + trimmed, out MountedRecord parentRec))
+                _mountedByKey.TryGetValue(trimmed, out parentRec);
+
+            if (parentRec == null || parentRec.Handle == null || parentRec.Handle.Instance == null)
+                return false;
+
+            // I05: Always return the pure logical anchor under PoseRoot (never under animated MotionPivot)
+            // so child poses, Ghost previews, and URP emitters stay 100% immune to parent visual motion.
+            if (parentRec.LogicalSurfaceAnchor != null)
+            {
+                parentTransform = parentRec.LogicalSurfaceAnchor.transform;
+                surfaceLocalOffset = Vector3.zero;
+                return true;
+            }
+
+            parentTransform = parentRec.PoseRoot != null ? parentRec.PoseRoot.transform : parentRec.Handle.Instance.transform;
+            surfaceLocalOffset = parentRec.SurfaceLocalOffset;
+            return true;
         }
 
         /// <summary>
@@ -296,12 +676,13 @@ namespace ZeroEngine.HubDecoration.Unity
                 return;
             if (_failedRetryKeys.Count == 0 && _pendingChildrenByParentKey.Count == 0)
                 return;
-            ApplyComposition(_currentComposition, _currentAuthorityMode, _currentPresentationSourceKey);
+            ApplyCompositionInternal(_currentComposition, _currentAuthorityMode, _currentPresentationSourceKey, forceRetryFailed: true);
         }
 
         private void TryMountSingleEntry(
             ResolvedDecorationEntry entry,
-            Dictionary<string, ResolvedDecorationEntry> desiredByKey)
+            Dictionary<string, ResolvedDecorationEntry> desiredByKey,
+            bool playPopIn = false)
         {
             if (_disposed || entry == null || string.IsNullOrEmpty(entry.InstanceKey))
                 return;
@@ -310,7 +691,7 @@ namespace ZeroEngine.HubDecoration.Unity
 
             if (!TryResolveEntryAsset(entry, out string assetKey, out GameObject directPrefab, out Vector3 surfaceOffset, out bool normalizeRootTransform, out string resolveErr))
             {
-                _failedRetryKeys.Add(entry.InstanceKey);
+                RecordFailedEntry(entry);
                 if (_skippedUnknownIds.Add(entry.DecorationId))
                     Debug.LogWarning($"[HubDecorationSession] {resolveErr} (room={_currentComposition?.RoomBindingId}, key={entry.InstanceKey}).");
                 OnEntryMountFailed?.Invoke(entry, resolveErr);
@@ -344,7 +725,10 @@ namespace ZeroEngine.HubDecoration.Unity
                 }
                 else
                 {
-                    _failedRetryKeys.Add(entry.InstanceKey);
+                    string missingParent = entry.Kind == HubPlacementKind.AttachedSurface && !string.IsNullOrEmpty(entry.ParentInstanceKey)
+                        ? entry.ParentInstanceKey
+                        : null;
+                    RecordFailedEntry(entry, missingParent);
                 }
                 return;
             }
@@ -358,10 +742,34 @@ namespace ZeroEngine.HubDecoration.Unity
             if (_markDontSavePreview)
                 poseRoot.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable;
 
+            GameObject motionPivot = null;
+            HubDecorationVisualMotion motionDriver = null;
+            Transform mountParentTf = poseRoot.transform;
+            if ((Application.isPlaying || ForceVisualMotionForTests) && _enableVisualMotion && entry.SourceLayer == HubEntrySourceLayer.Personal)
+            {
+                motionPivot = new GameObject("MotionPivot");
+                motionPivot.transform.SetParent(poseRoot.transform, false);
+                motionDriver = motionPivot.AddComponent<HubDecorationVisualMotion>();
+                motionDriver.enabled = false;
+                HubDecorationVisualMotion parentMotion = null;
+                if (entry.Kind == HubPlacementKind.AttachedSurface &&
+                    !string.IsNullOrEmpty(entry.ParentInstanceKey) &&
+                    _mountedByKey.TryGetValue(entry.ParentInstanceKey, out MountedRecord parentRecForMotion))
+                {
+                    parentMotion = parentRecForMotion.MotionDriver;
+                }
+                motionDriver.BindHierarchy(poseRoot.transform, parentMotion);
+                if (playPopIn)
+                    motionDriver.PlayPopIn();
+                mountParentTf = motionPivot.transform;
+            }
+
             var record = new MountedRecord
             {
                 Entry = entry,
                 PoseRoot = poseRoot,
+                MotionPivot = motionPivot,
+                MotionDriver = motionDriver,
                 MountGeneration = 1,
                 AnchorParent = parentTf,
                 BaseLocalOffset = baseOffset,
@@ -380,7 +788,7 @@ namespace ZeroEngine.HubDecoration.Unity
                 mountTask = _assetLoader.MountAsync(
                     assetKey,
                     directPrefab,
-                    poseRoot.transform,
+                    mountParentTf,
                     record.LoadCts.Token);
             }
             catch (Exception ex)
@@ -470,10 +878,25 @@ namespace ZeroEngine.HubDecoration.Unity
                 _mountedByKey.Remove(key);
                 _liveInstancesView.Remove(key);
                 _mountOrder.Remove(key);
-                _failedRetryKeys.Add(key);
+                RecordFailedEntry(record.Entry);
             }
             OnEntryMountFailed?.Invoke(record.Entry, error ?? "Mount failed.");
         }
+
+        private void RecordFailedEntry(ResolvedDecorationEntry entry, string missingParentKey = null)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.InstanceKey))
+                return;
+            _failedRetryKeys.Add(entry.InstanceKey);
+            _failedSignatureByKey[entry.InstanceKey] = BuildFailedMountSignature(entry);
+            if (!string.IsNullOrEmpty(missingParentKey))
+                _failedMissingParentByChildKey[entry.InstanceKey] = missingParentKey;
+            else
+                _failedMissingParentByChildKey.Remove(entry.InstanceKey);
+        }
+
+        private static string BuildFailedMountSignature(ResolvedDecorationEntry entry) =>
+            $"{entry.DecorationId ?? string.Empty}|{(byte)entry.Kind}|{entry.TargetId ?? string.Empty}|{entry.ParentInstanceKey ?? string.Empty}|{(byte)entry.AssetRefKind}";
 
         private void FinalizeMountedHandle(string key, MountedRecord record, int generation, IHubDecorationHandle handle, bool notifyContributors)
         {
@@ -497,17 +920,45 @@ namespace ZeroEngine.HubDecoration.Unity
 
             record.Handle = handle;
             _failedRetryKeys.Remove(key);
-            // Preserve the prefab's own authored local transform under PoseRoot unless the asset resolver
+            _failedSignatureByKey.Remove(key);
+            _failedMissingParentByChildKey.Remove(key);
+            // Preserve the prefab's own authored local transform under MotionPivot/PoseRoot unless the asset resolver
             // explicitly requested root normalization (for legacy scene-dressing layers that overwrite prefab TRS).
-            if (handle.Instance.transform.parent != record.PoseRoot.transform)
-                handle.Instance.transform.SetParent(record.PoseRoot.transform, false);
+            Transform targetParentTf = record.MotionPivot != null ? record.MotionPivot.transform : record.PoseRoot.transform;
+            if (handle.Instance.transform.parent != targetParentTf)
+                handle.Instance.transform.SetParent(targetParentTf, false);
             if (record.NormalizeInstanceRootTransform)
             {
                 handle.Instance.transform.localPosition = Vector3.zero;
                 handle.Instance.transform.localRotation = Quaternion.identity;
                 handle.Instance.transform.localScale = Vector3.one;
             }
-            ApplyEntryPoseAndVariant(record.PoseRoot, handle.Instance, record.Entry, record.BaseLocalOffset, record.Orientation);
+            ApplyEntryPoseAndVariant(record.PoseRoot, handle.Instance, record.Entry, record.BaseLocalOffset, record.Orientation, forceApplyEmptyVariant: false);
+
+            // I05 + F07: Capture any authored IHubDecorationSurfaceAnchor rest pose (including static relative
+            // scale below MotionPivot, excluding transient MotionPivot pop/glide scale) into a pure logical anchor
+            // directly under PoseRoot.
+            var surfaceAnchor = handle.Instance.GetComponentInChildren<IHubDecorationSurfaceAnchor>(true);
+            if (surfaceAnchor != null && surfaceAnchor.SurfaceAnchorTransform != null && record.PoseRoot != null)
+            {
+                Transform anchorTf = surfaceAnchor.SurfaceAnchorTransform;
+                Vector3 restLocalPos = targetParentTf.InverseTransformPoint(anchorTf.position);
+                Quaternion restLocalRot = Quaternion.Inverse(targetParentTf.rotation) * anchorTf.rotation;
+                Vector3 restLocalScale = Vector3.one;
+                Transform cur = anchorTf;
+                while (cur != null && cur != targetParentTf)
+                {
+                    restLocalScale = Vector3.Scale(restLocalScale, cur.localScale);
+                    cur = cur.parent;
+                }
+                var logicalAnchor = new GameObject("LogicalSurfaceAnchor");
+                logicalAnchor.transform.SetParent(record.PoseRoot.transform, false);
+                logicalAnchor.transform.localPosition = restLocalPos;
+                logicalAnchor.transform.localRotation = restLocalRot;
+                logicalAnchor.transform.localScale = restLocalScale;
+                record.LogicalSurfaceAnchor = logicalAnchor;
+            }
+
             if (_markDontSavePreview)
                 SetHideFlagsRecursive(record.PoseRoot, HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild | HideFlags.NotEditable);
             _liveInstancesView[key] = handle.Instance;
@@ -615,16 +1066,14 @@ namespace ZeroEngine.HubDecoration.Unity
                 if (_mountedByKey.TryGetValue(entry.ParentInstanceKey, out MountedRecord parentRec) &&
                     parentRec.Handle != null && parentRec.Handle.Instance != null)
                 {
-                    GameObject parentGo = parentRec.Handle.Instance;
-                    var surfaceAnchor = parentGo.GetComponentInChildren<IHubDecorationSurfaceAnchor>(true);
-                    if (surfaceAnchor != null && surfaceAnchor.SurfaceAnchorTransform != null)
+                    if (parentRec.LogicalSurfaceAnchor != null)
                     {
-                        parentTf = surfaceAnchor.SurfaceAnchorTransform;
+                        parentTf = parentRec.LogicalSurfaceAnchor.transform;
                         baseOffset = Vector3.zero;
                         return true;
                     }
 
-                    parentTf = parentRec.PoseRoot != null ? parentRec.PoseRoot.transform : parentGo.transform;
+                    parentTf = parentRec.PoseRoot != null ? parentRec.PoseRoot.transform : parentRec.Handle.Instance.transform;
                     baseOffset = parentRec.SurfaceLocalOffset;
                     return true;
                 }
@@ -659,12 +1108,13 @@ namespace ZeroEngine.HubDecoration.Unity
             GameObject instance,
             ResolvedDecorationEntry entry,
             Vector3 baseOffset,
-            HubZoneOrientation orientation)
+            HubZoneOrientation orientation,
+            bool forceApplyEmptyVariant = false)
         {
             if (poseRoot != null)
                 HubUnityMathExtensions.ApplyLocalPose(poseRoot.transform, entry.LocalPose, baseOffset, orientation);
-            if (instance != null && !string.IsNullOrEmpty(entry.VariantId))
-                ApplyVariantToOwnedSubtree(instance.transform, instance.transform, entry.VariantId);
+            if (instance != null && (forceApplyEmptyVariant || !string.IsNullOrEmpty(entry.VariantId)))
+                ApplyVariantToOwnedSubtree(instance.transform, instance.transform, entry.VariantId ?? string.Empty);
         }
 
         private static void ApplyVariantToOwnedSubtree(Transform root, Transform current, string variantId)
@@ -811,6 +1261,8 @@ namespace ZeroEngine.HubDecoration.Unity
             _liveInstancesView.Clear();
             _pendingChildrenByParentKey.Clear();
             _failedRetryKeys.Clear();
+            _failedSignatureByKey.Clear();
+            _failedMissingParentByChildKey.Clear();
             _currentComposition = null;
 
             for (int i = _contributors.Count - 1; i >= 0; i--)

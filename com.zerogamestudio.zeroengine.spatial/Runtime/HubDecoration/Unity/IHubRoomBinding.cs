@@ -6,7 +6,7 @@ namespace ZeroEngine.HubDecoration.Unity
 {
     /// <summary>
     /// Host-agnostic room binding interface implemented either by <see cref="HubRoomAnchorBinding"/>
-    /// or by an existing project room binding component (such as POB's PobHubPresentationBinding)
+    /// or by an existing project room binding component via <see cref="HubRoomAuthoringUtility"/>
     /// without changing existing Prefab GUIDs.
     /// </summary>
     public interface IHubRoomBinding
@@ -102,135 +102,20 @@ namespace ZeroEngine.HubDecoration.Unity
         public TrackAuthoring[] Tracks => tracks;
         public ZoneAuthoring[] Zones => zones;
 
-        public HubRoomDescriptor BuildRoomDescriptor()
-        {
-            var slotDescs = new List<HubSlotDescriptor>(slots != null ? slots.Length : 0);
-            if (slots != null)
-            {
-                for (int i = 0; i < slots.Length; i++)
-                {
-                    var s = slots[i];
-                    if (string.IsNullOrWhiteSpace(s.slotId)) continue;
-                    Vector3 anchorLocal;
-                    Vector3 anchorEuler = Vector3.zero;
-                    Vector3 anchorScale = Vector3.one;
-                    if (s.anchorTransform != null)
-                    {
-                        Matrix4x4 anchorToRoom = transform.worldToLocalMatrix * s.anchorTransform.localToWorldMatrix;
-                        anchorLocal = anchorToRoom.MultiplyPoint3x4(s.localOffset);
-                        anchorEuler = (Quaternion.Inverse(transform.rotation) * s.anchorTransform.rotation).eulerAngles;
-                        anchorScale = new Vector3(
-                            anchorToRoom.GetColumn(0).magnitude,
-                            anchorToRoom.GetColumn(1).magnitude,
-                            anchorToRoom.GetColumn(2).magnitude);
-                    }
-                    else
-                    {
-                        anchorLocal = s.localOffset;
-                    }
-                    slotDescs.Add(new HubSlotDescriptor(
-                        s.slotId,
-                        s.displayName,
-                        s.allowedTags,
-                        s.exclusiveGroup,
-                        anchorLocal.ToHub(),
-                        s.offsetMin.ToHub(),
-                        s.offsetMax.ToHub(),
-                        s.rotationMode,
-                        s.allowFlipX,
-                        s.scaleMin > 0.05f ? s.scaleMin : 1f,
-                        s.scaleMax > 0.05f ? s.scaleMax : 1f,
-                        s.festivalPolicy,
-                        s.defaultDecorationId,
-                        s.defaultVariantId,
-                        isPlayerEditable: !s.nonPlayerEditable,
-                        spatialConflictGroup: s.spatialConflictGroup,
-                        anchorEulerAngles: anchorEuler.ToHub(),
-                        anchorScale: anchorScale.ToHub()));
-                }
-            }
-
-            var trackDescs = new List<HubTrackDescriptor>(tracks != null ? tracks.Length : 0);
-            if (tracks != null)
-            {
-                for (int i = 0; i < tracks.Length; i++)
-                {
-                    var t = tracks[i];
-                    if (string.IsNullOrWhiteSpace(t.trackId) || (t.endLocal - t.startLocal).sqrMagnitude < 1e-4f)
-                        continue;
-                    trackDescs.Add(new HubTrackDescriptor(
-                        t.trackId,
-                        t.startLocal.ToHub(),
-                        t.endLocal.ToHub(),
-                        t.displayName,
-                        t.allowedTags,
-                        t.snapStep,
-                        t.allowFlipX,
-                        t.rotationMode,
-                        t.festivalPolicy,
-                        t.spatialConflictGroup));
-                }
-            }
-
-            var zoneDescs = new List<HubZoneDescriptor>(zones != null ? zones.Length : 0);
-            if (zones != null)
-            {
-                for (int i = 0; i < zones.Length; i++)
-                {
-                    var z = zones[i];
-                    if (string.IsNullOrWhiteSpace(z.zoneId)) continue;
-                    zoneDescs.Add(new HubZoneDescriptor(
-                        z.zoneId,
-                        new HubBounds3(z.boundsMin.ToHub(), z.boundsMax.ToHub()),
-                        z.orientation,
-                        z.displayName,
-                        z.allowedTags,
-                        z.gridCellSize,
-                        z.rotationMode,
-                        z.allowFlipX,
-                        z.allowStacking,
-                        z.festivalPolicy,
-                        z.spatialConflictGroup));
-                }
-            }
-
-            return new HubRoomDescriptor(
+        public HubRoomDescriptor BuildRoomDescriptor() =>
+            HubRoomAuthoringUtility.BuildDescriptor(
                 RoomBindingId,
                 roomTags,
+                transform,
                 defaultBaseThemeId,
                 maxPlacementCount,
                 maxComplexityBudget,
-                slotDescs,
-                trackDescs,
-                zoneDescs);
-        }
+                slots,
+                tracks,
+                zones);
 
-        public bool TryResolveTargetAnchor(HubPlacementKind kind, string targetId, out Transform parentTransform, out Vector3 baseLocalOffset)
-        {
-            parentTransform = transform;
-            baseLocalOffset = Vector3.zero;
-
-            if (kind == HubPlacementKind.Slot && slots != null && !string.IsNullOrWhiteSpace(targetId))
-            {
-                string trimmed = targetId.Trim();
-                for (int i = 0; i < slots.Length; i++)
-                {
-                    if (!string.Equals(slots[i].slotId, trimmed, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    parentTransform = slots[i].anchorTransform != null ? slots[i].anchorTransform : transform;
-                    baseLocalOffset = slots[i].localOffset;
-                    return true;
-                }
-                return false;
-            }
-
-            // Tracks and Zones are authored in room-root local space.
-            if (kind == HubPlacementKind.Track || kind == HubPlacementKind.Zone)
-                return true;
-
-            return false;
-        }
+        public bool TryResolveTargetAnchor(HubPlacementKind kind, string targetId, out Transform parentTransform, out Vector3 baseLocalOffset) =>
+            HubRoomAuthoringUtility.TryResolveTargetAnchor(transform, slots, kind, targetId, out parentTransform, out baseLocalOffset);
 
         public void ConfigureForScript(
             string id,

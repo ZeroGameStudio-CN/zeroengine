@@ -66,11 +66,13 @@ namespace ZeroEngine.HubDecoration.UI
             public bool IsEquipped;
             public bool IsHovered;
             public bool IsInteractable;
+            public bool IsUnlocked;
             public int BoundThumbnailGeneration;
         }
 
         private sealed class WorldSlotPinWidget
         {
+            public string Key;
             public bool IsZonePlacement;
             public bool IsTrackPlacement;
             public bool IsSurfacePlacement;
@@ -83,14 +85,18 @@ namespace ZeroEngine.HubDecoration.UI
             public bool IsDedicatedFestival;
             public bool IsOccupied;
             public bool IsHovered;
+            public bool UseValidGreenAccent;
             public RectTransform Root;
             public Button Button;
             public Image OuterRing;
             public Image CoreCircle;
+            public GameObject OccupiedDotRoot;
+            public GameObject FestivalDiamondRoot;
             public TMP_Text GlyphLabel;
             public GameObject NameTagRoot;
             public TMP_Text NameTagLabel;
             public HoverRelay Relay;
+            public Action OnClickAction;
         }
 
         // BottomVisualDock chrome roots
@@ -174,6 +180,7 @@ namespace ZeroEngine.HubDecoration.UI
         private readonly List<TopPillButton> _staticTopPills = new List<TopPillButton>();
         private readonly List<CatalogCardWidget> _catalogCards = new List<CatalogCardWidget>();
         private readonly List<WorldSlotPinWidget> _worldPinWidgets = new List<WorldSlotPinWidget>();
+        private readonly List<Renderer> _pinBoundsScratch = new List<Renderer>(8);
         private float _pinPulseTime;
 
         private void ClearBottomDockLists()
@@ -276,8 +283,8 @@ namespace ZeroEngine.HubDecoration.UI
             AddAccentEdge(_topBarRoot, top: false, height: 1f, _theme.hairlineColor);
 
             var hlg = barGo.AddComponent<HorizontalLayoutGroup>();
-            hlg.padding = new RectOffset(16, 14, 7, 7);
-            hlg.spacing = 10f;
+            hlg.padding = new RectOffset(12, 12, 7, 7);
+            hlg.spacing = 8f;
             hlg.childAlignment = TextAnchor.MiddleLeft;
             hlg.childControlWidth = true;
             hlg.childControlHeight = true;
@@ -295,14 +302,14 @@ namespace ZeroEngine.HubDecoration.UI
             _topTitleLabel = CreateLabel("Title", _topBarRoot, _theme.Localize(_theme.titleText), 20f, _theme.inkFocused, FontStyles.Bold);
             _topTitleLabel.overflowMode = TextOverflowModes.Overflow;
             var titleLe = _topTitleLabel.gameObject.AddComponent<LayoutElement>();
-            titleLe.minWidth = 92f;
+            titleLe.minWidth = 76f;
             titleLe.preferredWidth = 92f;
 
             var loadGroup = new GameObject("LoadMeter", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(LayoutElement));
             loadGroup.transform.SetParent(_topBarRoot, false);
             var loadLe = loadGroup.GetComponent<LayoutElement>();
-            loadLe.minWidth = 172f;
-            loadLe.preferredWidth = 172f;
+            loadLe.minWidth = 132f;
+            loadLe.preferredWidth = 168f;
             var loadVlg = loadGroup.GetComponent<VerticalLayoutGroup>();
             loadVlg.spacing = 3f;
             loadVlg.childAlignment = TextAnchor.MiddleLeft;
@@ -439,16 +446,16 @@ namespace ZeroEngine.HubDecoration.UI
 
             _dockToastLabel = CreateLabel("DockToast", (RectTransform)headerGo.transform, string.Empty, 13.5f, _theme.warningAccent, FontStyles.Bold);
             _dockToastLabel.alignment = TextAlignmentOptions.MidlineRight;
-            _dockToastLabel.overflowMode = TextOverflowModes.Overflow;
+            _dockToastLabel.overflowMode = TextOverflowModes.Ellipsis;
             var toastLe = _dockToastLabel.gameObject.AddComponent<LayoutElement>();
-            toastLe.minWidth = 270f;
+            toastLe.minWidth = 160f;
             toastLe.preferredWidth = 270f;
 
-            _dockSlotCaption = CreateLabel("SlotCaption", (RectTransform)headerGo.transform, "甲板平面 (XZ)", 14f, _theme.inkFocused, FontStyles.Bold);
+            _dockSlotCaption = CreateLabel("SlotCaption", (RectTransform)headerGo.transform, "摆放区域", 14f, _theme.inkFocused, FontStyles.Bold);
             _dockSlotCaption.alignment = TextAlignmentOptions.MidlineRight;
-            _dockSlotCaption.overflowMode = TextOverflowModes.Overflow;
+            _dockSlotCaption.overflowMode = TextOverflowModes.Ellipsis;
             var captionLe = _dockSlotCaption.gameObject.AddComponent<LayoutElement>();
-            captionLe.minWidth = 280f;
+            captionLe.minWidth = 200f;
             captionLe.preferredWidth = 280f;
 
             _dockPrevSlotBtn = CreateCompactStepButton("DockPrevSlot", (RectTransform)headerGo.transform, "< Q", () => _viewModel?.SelectPreviousSlot(), width: 46f, height: 26f);
@@ -670,7 +677,7 @@ namespace ZeroEngine.HubDecoration.UI
             festChipLe.minWidth = 112f;
             festChipLe.preferredWidth = 112f;
             _visitorFestivalChip.GetComponent<Image>().color = _theme.warningWashColor;
-            _visitorFestivalLabel = CreateLabel("FestLabel", (RectTransform)_visitorFestivalChip.transform, "圣诞节装扮", 13f, _theme.warningAccent, FontStyles.Bold);
+            _visitorFestivalLabel = CreateLabel("FestLabel", (RectTransform)_visitorFestivalChip.transform, "节日装扮", 13f, _theme.warningAccent, FontStyles.Bold);
             _visitorFestivalLabel.alignment = TextAlignmentOptions.Center;
             Stretch(_visitorFestivalLabel.rectTransform, left: 6f, right: 6f);
 
@@ -800,8 +807,10 @@ namespace ZeroEngine.HubDecoration.UI
             _dockToastLabel.text = state.ToastMessage;
             bool isErrorToast = (state.HasMovePreview && !state.MovePreviewValid) ||
                                 (state.TargetKind == HubEditorTargetKind.Zone && !state.GridCursorValidation.IsValid) ||
-                                (!string.IsNullOrEmpty(state.ToastMessage) && state.ToastMessage.StartsWith("无法", StringComparison.Ordinal));
-            _dockToastLabel.color = isErrorToast ? _theme.invalidFootprintColor : _theme.warningAccent;
+                                state.ToastSeverity == HubEditorToastSeverity.Error;
+            _dockToastLabel.color = isErrorToast
+                ? _theme.invalidFootprintColor
+                : (state.ToastSeverity == HubEditorToastSeverity.Success ? _theme.validFootprintColor : _theme.warningAccent);
 
             RebuildCatalogCards(state);
 
@@ -1146,6 +1155,7 @@ namespace ZeroEngine.HubDecoration.UI
             if (card == null) return;
             card.IsEquipped = item.IsEquippedInSelectedSlot;
             card.IsInteractable = item.CanPlace;
+            card.IsUnlocked = item.IsUnlocked;
             if (card.Button != null)
                 card.Button.interactable = item.CanPlace;
 
@@ -1320,6 +1330,7 @@ namespace ZeroEngine.HubDecoration.UI
                 SeasonalTag = seasonalGo,
                 IsEquipped = item.IsEquippedInSelectedSlot,
                 IsInteractable = item.CanPlace,
+                IsUnlocked = item.IsUnlocked,
                 BoundThumbnailGeneration = _thumbnailProviderGeneration
             };
 
@@ -1328,13 +1339,32 @@ namespace ZeroEngine.HubDecoration.UI
             {
                 widget.IsHovered = h;
                 ApplyCardVisual(widget);
-                if (h && widget.IsInteractable) _viewModel?.HoverDecoration(decoId);
+                // M10: Allow unlocked cards blocked only by spatial collision/bounds to still preview a RED Ghost!
+                if (h && (widget.IsInteractable || widget.IsUnlocked)) _viewModel?.HoverDecoration(decoId);
                 else if (!h) _viewModel?.ClearHoverDecoration();
             };
             widget.Relay = relay;
 
             ApplyCardVisual(widget);
+            ApplyUiLayer(cardGo);
             return widget;
+        }
+
+        private void HandleAsyncThumbnailReady(string decorationId, Sprite sprite)
+        {
+            if (_isDestroyed || sprite == null || string.IsNullOrEmpty(decorationId))
+                return;
+
+            for (int i = 0; i < _catalogCards.Count; i++)
+            {
+                var card = _catalogCards[i];
+                if (card != null && card.ThumbnailImage != null &&
+                    string.Equals(card.DecorationId, decorationId, StringComparison.OrdinalIgnoreCase))
+                {
+                    card.ThumbnailImage.sprite = sprite;
+                    card.BoundThumbnailGeneration = _thumbnailProviderGeneration;
+                }
+            }
         }
 
         private void ApplyCardVisual(CatalogCardWidget card)
@@ -1352,15 +1382,50 @@ namespace ZeroEngine.HubDecoration.UI
 
         private void RebuildWorldSlotPins(HubEditorViewState state)
         {
-            for (int i = 0; i < _worldPinWidgets.Count; i++) _worldPinWidgets[i]?.Relay?.ClearCallbacks();
-            _worldPinWidgets.Clear();
             if (_worldPinsLayer == null) return;
-            for (int i = _worldPinsLayer.childCount - 1; i >= 0; i--)
-                DestroyUnityObject(_worldPinsLayer.GetChild(i).gameObject);
+
+            // F6: Pool & diff world pins by stable key instead of destroying/recreating every state update!
+            var reusable = new Dictionary<string, WorldSlotPinWidget>(_worldPinWidgets.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _worldPinWidgets.Count; i++)
+            {
+                var w = _worldPinWidgets[i];
+                if (w != null && w.Root != null && !string.IsNullOrEmpty(w.Key))
+                    reusable[w.Key] = w;
+            }
+
+            var nextPins = new List<WorldSlotPinWidget>(16);
+
+            WorldSlotPinWidget AcquirePin(
+                string key,
+                string goName,
+                bool isSelected,
+                bool isDedicatedFestival,
+                bool isOccupied,
+                string tagText,
+                bool showTagByDefault,
+                bool useValidGreenAccent,
+                Action onClick)
+            {
+                if (reusable.TryGetValue(key, out var existing))
+                {
+                    reusable.Remove(key);
+                    existing.IsZonePlacement = false;
+                    existing.IsTrackPlacement = false;
+                    existing.IsSurfacePlacement = false;
+                    existing.SlotId = string.Empty;
+                    existing.PlacementId = string.Empty;
+                    existing.ZoneId = string.Empty;
+                    existing.OnClickAction = onClick;
+                    UpdateWorldPinWidgetVisual(existing, isSelected, isDedicatedFestival, isOccupied, tagText, showTagByDefault, useValidGreenAccent);
+                    return existing;
+                }
+
+                var created = CreateWorldPinWidget(key, goName, isSelected, isDedicatedFestival, isOccupied, tagText, showTagByDefault, useValidGreenAccent, onClick);
+                return created;
+            }
 
             if (state.TargetKind == HubEditorTargetKind.Zone)
             {
-                // Render crisp clickable pins for all placed Zone decorations
                 if (state.ZonePlacements != null)
                 {
                     for (int i = 0; i < state.ZonePlacements.Count; i++)
@@ -1370,8 +1435,9 @@ namespace ZeroEngine.HubDecoration.UI
                         string tag = zp.IsSelected
                             ? $"{zp.DisplayName} · {HubDecorationEditorViewModel.FormatCoordinates(zp.Orientation, zp.LocalPose.Position)}"
                             : zp.DisplayName;
-                        var widget = CreateWorldPinWidget(
-                            name: $"ZonePin_{pid}",
+                        var widget = AcquirePin(
+                            key: "Z:" + pid,
+                            goName: $"ZonePin_{pid}",
                             isSelected: zp.IsSelected,
                             isDedicatedFestival: false,
                             isOccupied: true,
@@ -1384,11 +1450,10 @@ namespace ZeroEngine.HubDecoration.UI
                         widget.ZoneId = zp.ZoneId;
                         widget.ZoneLocalPos = zp.LocalPose.Position;
                         widget.ZoneOrientation = zp.Orientation;
-                        _worldPinWidgets.Add(widget);
+                        nextPins.Add(widget);
                     }
                 }
 
-                // Also surface active dedicated festival scenic spots (e.g. Christmas Tree) cleanly without cluttering empty legacy slots
                 if (state.AllSlots != null)
                 {
                     for (int i = 0; i < state.AllSlots.Count; i++)
@@ -1398,8 +1463,9 @@ namespace ZeroEngine.HubDecoration.UI
                             continue;
                         string targetSlotId = slot.SlotId;
                         string tagText = string.IsNullOrEmpty(slot.DisplayName) ? slot.SlotId : slot.DisplayName;
-                        var widget = CreateWorldPinWidget(
-                            name: $"FestPin_{slot.SlotId}",
+                        var widget = AcquirePin(
+                            key: "F:" + targetSlotId,
+                            goName: $"FestPin_{slot.SlotId}",
                             isSelected: false,
                             isDedicatedFestival: true,
                             isOccupied: true,
@@ -1408,13 +1474,11 @@ namespace ZeroEngine.HubDecoration.UI
                             useValidGreenAccent: false,
                             onClick: () => _viewModel?.SelectSlotById(targetSlotId));
                         widget.SlotId = slot.SlotId;
-                        _worldPinWidgets.Add(widget);
+                        nextPins.Add(widget);
                     }
                 }
-                return;
             }
-
-            if (state.TargetKind == HubEditorTargetKind.Track)
+            else if (state.TargetKind == HubEditorTargetKind.Track)
             {
                 if (state.TrackPlacements != null)
                 {
@@ -1422,8 +1486,9 @@ namespace ZeroEngine.HubDecoration.UI
                     {
                         var tp = state.TrackPlacements[i];
                         string pid = tp.PlacementId;
-                        var widget = CreateWorldPinWidget(
-                            name: $"TrackPin_{pid}",
+                        var widget = AcquirePin(
+                            key: "T:" + pid,
+                            goName: $"TrackPin_{pid}",
                             isSelected: tp.IsSelected,
                             isDedicatedFestival: false,
                             isOccupied: true,
@@ -1434,13 +1499,11 @@ namespace ZeroEngine.HubDecoration.UI
                         widget.IsTrackPlacement = true;
                         widget.PlacementId = pid;
                         widget.ZoneLocalPos = tp.LocalPose.Position;
-                        _worldPinWidgets.Add(widget);
+                        nextPins.Add(widget);
                     }
                 }
-                return;
             }
-
-            if (state.TargetKind == HubEditorTargetKind.AttachedSurface)
+            else if (state.TargetKind == HubEditorTargetKind.AttachedSurface)
             {
                 if (state.SurfacePlacements != null)
                 {
@@ -1448,8 +1511,9 @@ namespace ZeroEngine.HubDecoration.UI
                     {
                         var sp = state.SurfacePlacements[i];
                         string pid = sp.PlacementId;
-                        var widget = CreateWorldPinWidget(
-                            name: $"SurfacePin_{pid}",
+                        var widget = AcquirePin(
+                            key: "A:" + pid,
+                            goName: $"SurfacePin_{pid}",
                             isSelected: sp.IsSelected,
                             isDedicatedFestival: false,
                             isOccupied: true,
@@ -1460,38 +1524,48 @@ namespace ZeroEngine.HubDecoration.UI
                         widget.IsSurfacePlacement = true;
                         widget.PlacementId = pid;
                         widget.ZoneLocalPos = sp.LocalPose.Position;
-                        _worldPinWidgets.Add(widget);
+                        nextPins.Add(widget);
                     }
                 }
-                return;
             }
-
-            if (state.AllSlots == null || state.AllSlots.Count == 0)
-                return;
-
-            for (int i = 0; i < state.AllSlots.Count; i++)
+            else if (state.AllSlots != null && state.AllSlots.Count > 0)
             {
-                var slot = state.AllSlots[i];
-                bool isSelected = state.HasSelectedSlot &&
-                                  string.Equals(state.SelectedSlot.SlotId, slot.SlotId, StringComparison.OrdinalIgnoreCase);
-                string targetSlotId = slot.SlotId;
-                string tagText = string.IsNullOrEmpty(slot.DisplayName) ? slot.SlotId : slot.DisplayName;
-                bool showTag = isSelected || (slot.IsDedicatedFestivalSlot && !string.IsNullOrEmpty(slot.FestivalOccupantId));
-                var widget = CreateWorldPinWidget(
-                    name: $"SlotPin_{slot.SlotId}",
-                    isSelected: isSelected,
-                    isDedicatedFestival: slot.IsDedicatedFestivalSlot,
-                    isOccupied: slot.HasAnyOccupant,
-                    tagText: tagText,
-                    showTagByDefault: showTag,
-                    useValidGreenAccent: false,
-                    onClick: () => _viewModel?.SelectSlotById(targetSlotId));
-                widget.SlotId = slot.SlotId;
-                _worldPinWidgets.Add(widget);
+                for (int i = 0; i < state.AllSlots.Count; i++)
+                {
+                    var slot = state.AllSlots[i];
+                    bool isSelected = state.HasSelectedSlot &&
+                                      string.Equals(state.SelectedSlot.SlotId, slot.SlotId, StringComparison.OrdinalIgnoreCase);
+                    string targetSlotId = slot.SlotId;
+                    string tagText = string.IsNullOrEmpty(slot.DisplayName) ? slot.SlotId : slot.DisplayName;
+                    bool showTag = isSelected || (slot.IsDedicatedFestivalSlot && !string.IsNullOrEmpty(slot.FestivalOccupantId));
+                    var widget = AcquirePin(
+                        key: "S:" + targetSlotId,
+                        goName: $"SlotPin_{slot.SlotId}",
+                        isSelected: isSelected,
+                        isDedicatedFestival: slot.IsDedicatedFestivalSlot,
+                        isOccupied: slot.HasAnyOccupant,
+                        tagText: tagText,
+                        showTagByDefault: showTag,
+                        useValidGreenAccent: false,
+                        onClick: () => _viewModel?.SelectSlotById(targetSlotId));
+                    widget.SlotId = slot.SlotId;
+                    nextPins.Add(widget);
+                }
             }
+
+            foreach (var stale in reusable.Values)
+            {
+                stale.Relay?.ClearCallbacks();
+                if (stale.Root != null)
+                    DestroyUnityObject(stale.Root.gameObject);
+            }
+
+            _worldPinWidgets.Clear();
+            _worldPinWidgets.AddRange(nextPins);
         }
 
         private WorldSlotPinWidget CreateWorldPinWidget(
+            string key,
             string name,
             bool isSelected,
             bool isDedicatedFestival,
@@ -1507,26 +1581,15 @@ namespace ZeroEngine.HubDecoration.UI
             rt.anchorMin = new Vector2(0.5f, 0.5f);
             rt.anchorMax = new Vector2(0.5f, 0.5f);
             rt.pivot = new Vector2(0.5f, 0.5f);
-            float pinSize = isSelected ? 38f : (isDedicatedFestival ? 36f : 28f);
-            rt.sizeDelta = new Vector2(pinSize, pinSize);
 
             var btn = pinGo.GetComponent<Button>();
             btn.transition = Selectable.Transition.None;
-            if (onClick != null)
-                btn.onClick.AddListener(() => onClick());
-
-            Color activeHighlight = useValidGreenAccent ? _theme.validFootprintColor : _theme.accent;
 
             var coreGo = new GameObject("Core", typeof(RectTransform), typeof(Image));
             coreGo.transform.SetParent(rt, false);
             Stretch((RectTransform)coreGo.transform, left: 4f, right: 4f, top: 4f, bottom: 4f);
             var coreImg = coreGo.GetComponent<Image>();
             coreImg.sprite = _pinCircleSprite;
-            coreImg.color = isSelected
-                ? activeHighlight
-                : (isDedicatedFestival
-                    ? new Color(0.18f, 0.12f, 0.05f, 0.88f)
-                    : new Color(0.055f, 0.065f, 0.095f, 0.78f));
             btn.targetGraphic = coreImg;
 
             var ringGo = new GameObject("OuterRing", typeof(RectTransform), typeof(Image));
@@ -1534,46 +1597,31 @@ namespace ZeroEngine.HubDecoration.UI
             Stretch((RectTransform)ringGo.transform);
             var ringImg = ringGo.GetComponent<Image>();
             ringImg.sprite = _pinRingSprite;
-            ringImg.color = isSelected
-                ? _theme.inkFocused
-                : (isDedicatedFestival
-                    ? _theme.warningAccent
-                    : (isOccupied ? _theme.gridLineColor : new Color(1f, 1f, 1f, 0.55f)));
             ringImg.raycastTarget = false;
 
-            TMP_Text glyphLbl = null;
-            if (isDedicatedFestival)
-            {
-                var diaGo = new GameObject("FestivalDiamond", typeof(RectTransform), typeof(Image));
-                diaGo.transform.SetParent(rt, false);
-                var dRt = (RectTransform)diaGo.transform;
-                dRt.anchorMin = new Vector2(0.5f, 0.5f);
-                dRt.anchorMax = new Vector2(0.5f, 0.5f);
-                dRt.sizeDelta = new Vector2(11f, 11f);
-                dRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
-                var dImg = diaGo.GetComponent<Image>();
-                dImg.color = isSelected ? _theme.inkFocused : _theme.warningAccent;
-                dImg.raycastTarget = false;
-            }
-            else if (isOccupied)
-            {
-                var dotGo = new GameObject("OccupiedDot", typeof(RectTransform), typeof(Image));
-                dotGo.transform.SetParent(rt, false);
-                var dRt = (RectTransform)dotGo.transform;
-                dRt.anchorMin = new Vector2(0.5f, 0.5f);
-                dRt.anchorMax = new Vector2(0.5f, 0.5f);
-                dRt.sizeDelta = new Vector2(isSelected ? 10f : 8f, isSelected ? 10f : 8f);
-                var dImg = dotGo.GetComponent<Image>();
-                dImg.sprite = _pinCircleSprite;
-                dImg.color = _theme.inkFocused;
-                dImg.raycastTarget = false;
-            }
-            else
-            {
-                glyphLbl = CreateLabel("Glyph", rt, "+", isSelected ? 20f : 16f, _theme.inkFocused, FontStyles.Bold);
-                glyphLbl.alignment = TextAlignmentOptions.Center;
-                Stretch(glyphLbl.rectTransform);
-            }
+            var diaGo = new GameObject("FestivalDiamond", typeof(RectTransform), typeof(Image));
+            diaGo.transform.SetParent(rt, false);
+            var dRt = (RectTransform)diaGo.transform;
+            dRt.anchorMin = new Vector2(0.5f, 0.5f);
+            dRt.anchorMax = new Vector2(0.5f, 0.5f);
+            dRt.sizeDelta = new Vector2(11f, 11f);
+            dRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            diaGo.GetComponent<Image>().raycastTarget = false;
+
+            var dotGo = new GameObject("OccupiedDot", typeof(RectTransform), typeof(Image));
+            dotGo.transform.SetParent(rt, false);
+            var dotRt = (RectTransform)dotGo.transform;
+            dotRt.anchorMin = new Vector2(0.5f, 0.5f);
+            dotRt.anchorMax = new Vector2(0.5f, 0.5f);
+            dotRt.sizeDelta = new Vector2(9f, 9f);
+            var dotImg = dotGo.GetComponent<Image>();
+            dotImg.sprite = _pinCircleSprite;
+            dotImg.color = _theme.inkFocused;
+            dotImg.raycastTarget = false;
+
+            var glyphLbl = CreateLabel("Glyph", rt, "+", 16f, _theme.inkFocused, FontStyles.Bold);
+            glyphLbl.alignment = TextAlignmentOptions.Center;
+            Stretch(glyphLbl.rectTransform);
 
             var tagGo = new GameObject("NameTag", typeof(RectTransform), typeof(Image));
             tagGo.transform.SetParent(rt, false);
@@ -1582,41 +1630,96 @@ namespace ZeroEngine.HubDecoration.UI
             tagRt.anchorMax = new Vector2(0.5f, 0f);
             tagRt.pivot = new Vector2(0.5f, 1f);
             tagRt.anchoredPosition = new Vector2(0f, -4f);
-            tagRt.sizeDelta = new Vector2(Mathf.Max(94f, tagText.Length * 11.5f + 22f), 22f);
             var tagBg = tagGo.GetComponent<Image>();
             tagBg.color = new Color(0.045f, 0.052f, 0.075f, 0.90f);
             tagBg.raycastTarget = false;
 
-            var tagLbl = CreateLabel("TagText", tagRt, tagText, 12f,
-                isDedicatedFestival ? _theme.warningAccent : _theme.inkFocused,
-                isSelected ? FontStyles.Bold : FontStyles.Normal);
+            var tagLbl = CreateLabel("TagText", tagRt, tagText, 12f, _theme.inkFocused, FontStyles.Normal);
             tagLbl.alignment = TextAlignmentOptions.Center;
             Stretch(tagLbl.rectTransform, left: 6f, right: 6f);
-            tagGo.SetActive(showTagByDefault);
 
             var widget = new WorldSlotPinWidget
             {
-                IsSelected = isSelected,
-                IsDedicatedFestival = isDedicatedFestival,
-                IsOccupied = isOccupied,
+                Key = key,
                 Root = rt,
                 Button = btn,
                 OuterRing = ringImg,
                 CoreCircle = coreImg,
+                OccupiedDotRoot = dotGo,
+                FestivalDiamondRoot = diaGo,
                 GlyphLabel = glyphLbl,
                 NameTagRoot = tagGo,
-                NameTagLabel = tagLbl
+                NameTagLabel = tagLbl,
+                OnClickAction = onClick
             };
+
+            btn.onClick.AddListener(() => widget.OnClickAction?.Invoke());
 
             var relay = pinGo.AddComponent<HoverRelay>();
             relay.OnHoverChanged = h =>
             {
                 widget.IsHovered = h;
                 if (widget.NameTagRoot != null)
-                    widget.NameTagRoot.SetActive(widget.IsSelected || widget.IsHovered || (widget.IsDedicatedFestival && widget.IsOccupied));
+                {
+                    bool show = widget.IsSelected || widget.IsHovered || (widget.IsDedicatedFestival && widget.IsOccupied);
+                    SetActiveIfChanged(widget.NameTagRoot, show);
+                }
             };
             widget.Relay = relay;
+
+            UpdateWorldPinWidgetVisual(widget, isSelected, isDedicatedFestival, isOccupied, tagText, showTagByDefault, useValidGreenAccent);
+            ApplyUiLayer(pinGo);
             return widget;
+        }
+
+        private void UpdateWorldPinWidgetVisual(
+            WorldSlotPinWidget widget,
+            bool isSelected,
+            bool isDedicatedFestival,
+            bool isOccupied,
+            string tagText,
+            bool showTagByDefault,
+            bool useValidGreenAccent)
+        {
+            widget.IsSelected = isSelected;
+            widget.IsDedicatedFestival = isDedicatedFestival;
+            widget.IsOccupied = isOccupied;
+            widget.UseValidGreenAccent = useValidGreenAccent;
+
+            float pinSize = isSelected ? 38f : (isDedicatedFestival ? 36f : 28f);
+            widget.Root.sizeDelta = new Vector2(pinSize, pinSize);
+
+            Color activeHighlight = useValidGreenAccent ? _theme.validFootprintColor : _theme.accent;
+            widget.CoreCircle.color = isSelected
+                ? activeHighlight
+                : (isDedicatedFestival
+                    ? new Color(0.18f, 0.12f, 0.05f, 0.88f)
+                    : new Color(0.055f, 0.065f, 0.095f, 0.78f));
+
+            widget.OuterRing.color = isSelected
+                ? _theme.inkFocused
+                : (isDedicatedFestival
+                    ? _theme.warningAccent
+                    : (isOccupied ? _theme.gridLineColor : new Color(1f, 1f, 1f, 0.55f)));
+
+            SetActiveIfChanged(widget.FestivalDiamondRoot, isDedicatedFestival);
+            if (isDedicatedFestival && widget.FestivalDiamondRoot != null)
+                widget.FestivalDiamondRoot.GetComponent<Image>().color = isSelected ? _theme.inkFocused : _theme.warningAccent;
+
+            SetActiveIfChanged(widget.OccupiedDotRoot, !isDedicatedFestival && isOccupied);
+            if (!isDedicatedFestival && isOccupied && widget.OccupiedDotRoot != null)
+                ((RectTransform)widget.OccupiedDotRoot.transform).sizeDelta = new Vector2(isSelected ? 10f : 8f, isSelected ? 10f : 8f);
+
+            SetActiveIfChanged(widget.GlyphLabel.gameObject, !isDedicatedFestival && !isOccupied);
+            if (!isDedicatedFestival && !isOccupied)
+                widget.GlyphLabel.fontSize = isSelected ? 20f : 16f;
+
+            string safeTag = tagText ?? string.Empty;
+            widget.NameTagLabel.text = safeTag;
+            widget.NameTagLabel.color = isDedicatedFestival ? _theme.warningAccent : _theme.inkFocused;
+            widget.NameTagLabel.fontStyle = isSelected ? FontStyles.Bold : FontStyles.Normal;
+            ((RectTransform)widget.NameTagRoot.transform).sizeDelta = new Vector2(Mathf.Max(94f, safeTag.Length * 11.5f + 22f), 22f);
+            SetActiveIfChanged(widget.NameTagRoot, showTagByDefault || widget.IsHovered);
         }
 
         private void RenderWorldContextBar(HubEditorViewState state)
@@ -1800,10 +1903,13 @@ namespace ZeroEngine.HubDecoration.UI
             if (!TryRaycastActiveZone(eventData.position, sliceY, out HubZoneDescriptor zone, out Vector3 roomLocal))
                 return;
 
-            // Check if user clicked on an already-placed item in this zone
+            // F12: Pick NEAREST overlapping placement by planar distance instead of first list match
             var placements = state.ZonePlacements;
             if (placements != null)
             {
+                bool foundBest = false;
+                float bestDistSq = float.MaxValue;
+                HubEditorZonePlacementSummary bestZp = default;
                 for (int i = 0; i < placements.Count; i++)
                 {
                     var zp = placements[i];
@@ -1817,12 +1923,29 @@ namespace ZeroEngine.HubDecoration.UI
                         HubZoneOrientation.WallZY => roomLocal.z >= box.Min.Z && roomLocal.z <= box.Max.Z && roomLocal.y >= box.Min.Y && roomLocal.y <= box.Max.Y,
                         _ => box.ContainsPoint(roomLocal.ToHub(), 0.2f)
                     };
-                    if (hit)
+                    if (!hit) continue;
+
+                    Vector3 center = zp.LocalPose.Position.ToUnity();
+                    float distSq = zone.Orientation switch
                     {
-                        _viewModel.SelectPlacementById(zp.PlacementId);
-                        ArmPointerDrag(eventData.pointerId, zp.PlacementId, zone.ZoneId, zp.LocalPose.Position.ToUnity(), roomLocal);
-                        return;
+                        HubZoneOrientation.FloorXZ => (roomLocal.x - center.x) * (roomLocal.x - center.x) + (roomLocal.z - center.z) * (roomLocal.z - center.z),
+                        HubZoneOrientation.WallXY => (roomLocal.x - center.x) * (roomLocal.x - center.x) + (roomLocal.y - center.y) * (roomLocal.y - center.y),
+                        HubZoneOrientation.WallZY => (roomLocal.z - center.z) * (roomLocal.z - center.z) + (roomLocal.y - center.y) * (roomLocal.y - center.y),
+                        _ => (roomLocal - center).sqrMagnitude
+                    };
+                    if (distSq < bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        bestZp = zp;
+                        foundBest = true;
                     }
+                }
+
+                if (foundBest)
+                {
+                    _viewModel.SelectPlacementById(bestZp.PlacementId);
+                    ArmPointerDrag(eventData.pointerId, bestZp.PlacementId, zone.ZoneId, bestZp.LocalPose.Position.ToUnity(), roomLocal);
+                    return;
                 }
             }
 
@@ -2107,14 +2230,8 @@ namespace ZeroEngine.HubDecoration.UI
 
             float halfW = canvasRect.width * 0.5f;
             float halfH = canvasRect.height * 0.5f;
-            float canvasAspect = canvasRect.width / Mathf.Max(1f, canvasRect.height);
             float minPinY = -halfH + _theme.bottomDockHeight + 28f;
             float maxPinY = halfH - _theme.topBarHeight - 30f;
-
-            Matrix4x4 worldToCam = worldCam.worldToCameraMatrix;
-            bool isOrtho = worldCam.orthographic;
-            float orthoHalfH = worldCam.orthographicSize;
-            float tanHalfFov = Mathf.Tan(worldCam.fieldOfView * 0.5f * Mathf.Deg2Rad);
             float nearClip = Mathf.Max(0.05f, worldCam.nearClipPlane);
 
             Vector2 selectedPinCanvasPos = Vector2.zero;
@@ -2126,31 +2243,21 @@ namespace ZeroEngine.HubDecoration.UI
                 if (pin == null || pin.Root == null) continue;
 
                 Vector3 worldPos;
-                if (pin.IsZonePlacement)
+                if (pin.IsZonePlacement || pin.IsTrackPlacement || pin.IsSurfacePlacement)
                 {
-                    if (!_roomBinding.TryResolveTargetAnchor(HubPlacementKind.Zone, pin.ZoneId, out Transform parent, out Vector3 offset) || parent == null)
+                    if (TryGetMountedPinWorldPos(pin.PlacementId, out Vector3 boundsTopPos))
                     {
-                        pin.Root.gameObject.SetActive(false);
-                        continue;
+                        worldPos = boundsTopPos;
                     }
-                    float yOff = pin.ZoneOrientation == HubZoneOrientation.WallXY || pin.ZoneOrientation == HubZoneOrientation.WallZY ? 0.65f : 1.05f;
-                    worldPos = parent.TransformPoint(offset + pin.ZoneLocalPos.ToUnity()) + new Vector3(0f, yOff, 0f);
-                }
-                else if (pin.IsTrackPlacement)
-                {
-                    if (_roomBinding.RootTransform == null)
+                    else if (pin.IsZonePlacement)
                     {
-                        pin.Root.gameObject.SetActive(false);
-                        continue;
-                    }
-                    worldPos = _roomBinding.RootTransform.TransformPoint(pin.ZoneLocalPos.ToUnity()) + new Vector3(0f, 1.05f, 0f);
-                }
-                else if (pin.IsSurfacePlacement)
-                {
-                    GameObject liveInst = ResolveMountedInstanceForPlacement(pin.PlacementId);
-                    if (liveInst != null)
-                    {
-                        worldPos = liveInst.transform.position + new Vector3(0f, 0.65f, 0f);
+                        if (!_roomBinding.TryResolveTargetAnchor(HubPlacementKind.Zone, pin.ZoneId, out Transform parent, out Vector3 offset) || parent == null)
+                        {
+                            SetActiveIfChanged(pin.Root.gameObject, false);
+                            continue;
+                        }
+                        float yOff = pin.ZoneOrientation == HubZoneOrientation.WallXY || pin.ZoneOrientation == HubZoneOrientation.WallZY ? 0.65f : 1.05f;
+                        worldPos = parent.TransformPoint(offset + pin.ZoneLocalPos.ToUnity()) + new Vector3(0f, yOff, 0f);
                     }
                     else if (_roomBinding.RootTransform != null)
                     {
@@ -2158,7 +2265,7 @@ namespace ZeroEngine.HubDecoration.UI
                     }
                     else
                     {
-                        pin.Root.gameObject.SetActive(false);
+                        SetActiveIfChanged(pin.Root.gameObject, false);
                         continue;
                     }
                 }
@@ -2166,7 +2273,7 @@ namespace ZeroEngine.HubDecoration.UI
                 {
                     if (!_roomBinding.TryResolveTargetAnchor(HubPlacementKind.Slot, pin.SlotId, out Transform parent, out Vector3 offset) || parent == null)
                     {
-                        pin.Root.gameObject.SetActive(false);
+                        SetActiveIfChanged(pin.Root.gameObject, false);
                         continue;
                     }
 
@@ -2176,30 +2283,14 @@ namespace ZeroEngine.HubDecoration.UI
                     worldPos = parent.TransformPoint(offset) + new Vector3(0f, pinHeightOffset, 0f);
                 }
 
-                Vector3 viewPos = worldToCam.MultiplyPoint3x4(worldPos);
-                float depth = -viewPos.z;
-                if (depth <= nearClip)
-                {
-                    pin.Root.gameObject.SetActive(false);
-                    continue;
-                }
-
-                float frustumHalfH = isOrtho ? orthoHalfH : (depth * tanHalfFov);
-                float frustumHalfW = frustumHalfH * canvasAspect;
-                if (frustumHalfH <= 1e-4f || frustumHalfW <= 1e-4f)
-                {
-                    pin.Root.gameObject.SetActive(false);
-                    continue;
-                }
-
-                float ndcX = viewPos.x / frustumHalfW;
-                float ndcY = viewPos.y / frustumHalfH;
-                bool inView = ndcX >= -0.96f && ndcX <= 0.96f && ndcY >= -0.96f && ndcY <= 0.96f;
-                pin.Root.gameObject.SetActive(inView);
+                // F7: Use Unity's exact WorldToViewportPoint (handles lens-shift, physical cameras, ortho & perspective cleanly)
+                Vector3 vp = worldCam.WorldToViewportPoint(worldPos);
+                bool inView = vp.z > nearClip && vp.x >= 0.02f && vp.x <= 0.98f && vp.y >= 0.02f && vp.y <= 0.98f;
+                SetActiveIfChanged(pin.Root.gameObject, inView);
                 if (!inView) continue;
 
-                float lx = ndcX * halfW;
-                float ly = Mathf.Clamp(ndcY * halfH, minPinY, maxPinY);
+                float lx = (vp.x - 0.5f) * canvasRect.width;
+                float ly = Mathf.Clamp((vp.y - 0.5f) * canvasRect.height, minPinY, maxPinY);
                 pin.Root.anchoredPosition = new Vector2(lx, ly);
 
                 if (pin.IsSelected)
@@ -2222,6 +2313,35 @@ namespace ZeroEngine.HubDecoration.UI
             }
         }
 
+        private bool TryGetMountedPinWorldPos(string placementId, out Vector3 topWorldPos)
+        {
+            topWorldPos = Vector3.zero;
+            GameObject live = ResolveMountedInstanceForPlacement(placementId);
+            if (live == null) return false;
+
+            _pinBoundsScratch.Clear();
+            live.GetComponentsInChildren(false, _pinBoundsScratch);
+            Bounds b = default;
+            bool hasBounds = false;
+            for (int i = 0; i < _pinBoundsScratch.Count; i++)
+            {
+                var r = _pinBoundsScratch[i];
+                if (r == null || !r.enabled) continue;
+                if (!hasBounds) { b = r.bounds; hasBounds = true; }
+                else b.Encapsulate(r.bounds);
+            }
+            if (!hasBounds) return false;
+
+            topWorldPos = new Vector3(b.center.x, b.max.y + 0.28f, b.center.z);
+            return true;
+        }
+
+        private static void SetActiveIfChanged(GameObject go, bool active)
+        {
+            if (go != null && go.activeSelf != active)
+                go.SetActive(active);
+        }
+
         private TopPillButton CreateTopPillButton(
             string name,
             RectTransform parent,
@@ -2234,7 +2354,8 @@ namespace ZeroEngine.HubDecoration.UI
             var go = new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
             go.transform.SetParent(parent, false);
             var le = go.GetComponent<LayoutElement>();
-            le.minWidth = preferredWidth;
+            // M15: Allow non-primary pills to flex down slightly on 4:3/narrow viewports so Commit/Cancel never clip!
+            le.minWidth = isPrimary ? preferredWidth : Mathf.Min(preferredWidth, Mathf.Max(46f, preferredWidth * 0.72f));
             le.preferredWidth = preferredWidth;
             le.minHeight = 28f;
 
@@ -2257,8 +2378,11 @@ namespace ZeroEngine.HubDecoration.UI
 
             var label = CreateLabel("Label", (RectTransform)go.transform, text, 13.5f, _theme.inkFocused, isPrimary ? FontStyles.Bold : FontStyles.Normal);
             label.alignment = TextAlignmentOptions.Center;
-            label.overflowMode = TextOverflowModes.Overflow;
-            Stretch(label.rectTransform, left: 6f, right: 6f);
+            label.enableAutoSizing = true;
+            label.fontSizeMin = 10.5f;
+            label.fontSizeMax = 13.5f;
+            label.overflowMode = TextOverflowModes.Ellipsis;
+            Stretch(label.rectTransform, left: 4f, right: 4f);
 
             var pill = new TopPillButton
             {
@@ -2279,6 +2403,7 @@ namespace ZeroEngine.HubDecoration.UI
             pill.Relay = relay;
 
             ApplyPillVisual(pill);
+            ApplyUiLayer(go);
             return pill;
         }
 

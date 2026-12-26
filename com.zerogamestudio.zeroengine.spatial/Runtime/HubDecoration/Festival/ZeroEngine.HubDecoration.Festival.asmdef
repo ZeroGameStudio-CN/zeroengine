@@ -26,6 +26,16 @@
             "name": "com.zerogamestudio.zeroengine.rules",
             "expression": "1.0.0",
             "define": "ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.festival",
+            "expression": "0.2.0",
+            "define": "ZE_HUBDECOR_HAS_FESTIVAL"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.festival",
+            "expression": "0.5.0",
+            "define": "ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL"
         }
     ],
     "noEngineReferences": false

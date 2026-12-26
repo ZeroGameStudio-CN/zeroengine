@@ -150,6 +150,15 @@ namespace ZeroEngine.HubDecoration
         DecorationStockInfo GetStock(string decorationId);
     }
 
+    /// <summary>
+    /// Optional extension allowing ownership providers whose unlock/stock state can mutate live
+    /// (e.g. reward grants or preview unlock toggles) to invalidate editor catalog caches deterministically (M14).
+    /// </summary>
+    public interface IVersionedDecorationOwnershipProvider : IDecorationOwnershipProvider
+    {
+        int OwnershipVersion { get; }
+    }
+
     public sealed class UnlockAllDecorationOwnershipProvider : IDecorationOwnershipProvider
     {
         public static readonly UnlockAllDecorationOwnershipProvider Instance = new UnlockAllDecorationOwnershipProvider();

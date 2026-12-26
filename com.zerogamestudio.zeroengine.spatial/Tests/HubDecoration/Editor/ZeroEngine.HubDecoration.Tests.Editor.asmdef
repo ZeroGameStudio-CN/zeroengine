@@ -59,6 +59,16 @@
             "name": "com.unity.ugui",
             "expression": "2.0.0",
             "define": "ZE_HUBDECOR_HAS_UGUI"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.festival",
+            "expression": "0.2.0",
+            "define": "ZE_HUBDECOR_HAS_FESTIVAL"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.festival",
+            "expression": "0.5.0",
+            "define": "ZE_HUBDECOR_HAS_FESTIVAL_PRESENTATION_CONTROL"
         }
     ],
     "noEngineReferences": false

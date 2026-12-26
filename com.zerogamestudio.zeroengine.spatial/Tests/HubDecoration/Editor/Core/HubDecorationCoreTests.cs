@@ -1461,5 +1461,135 @@ namespace ZeroEngine.HubDecoration.Tests
             badParentDoc.GetOrCreateRoom("r").Placements.Add(new DecorationPlacement("bad1", HubPlacementKind.Slot, "a", "unit_box", HubLocalPose.Identity, parentPlacementId: "p"));
             Assert.IsFalse(HubPresentationSnapshotCodec.TryEncodeDocument(badParentDoc, out _, out _));
         }
+
+        [Test]
+        public void V2ElevationRegression_ToastSeverity_RejectionEvent_AndCachedCatalogFiltering()
+        {
+            var stock = UnlockAllDecorationOwnershipProvider.Instance;
+            var spec = new DecorationSpec("lamp", "Lamp", "Light", new[] { "floor" }, HubPlacementMask.Zone,
+                footprintSize: new HubVec3(1f, 2f, 1f));
+            var cat = new HubDecorationCatalog(new[] { spec });
+            var room = new HubRoomDescriptor("r_v2",
+                zones: new[]
+                {
+                    new HubZoneDescriptor("z1", new HubBounds3(new HubVec3(0f, 0f, 0f), new HubVec3(4f, 0f, 4f)),
+                        HubZoneOrientation.FloorXZ, gridCellSize: 1f, allowedTags: new[] { "floor" })
+                });
+
+            var session = new HubEditSession(new[] { room }, cat, stock, null, new HubLayoutDocument());
+            Assert.IsTrue(session.TryPlace("r_v2", HubPlacementKind.Zone, "z1", "lamp", new HubLocalPose(new HubVec3(1f, 0f, 1f)), out var p1).IsValid);
+            Assert.IsTrue(session.TryPlace("r_v2", HubPlacementKind.Zone, "z1", "lamp", new HubLocalPose(new HubVec3(2f, 0f, 1f)), out var p2).IsValid);
+
+            using var vm = new HubDecorationEditorViewModel(room, session, cat, stock);
+            Assert.IsTrue(vm.SelectPlacementById(p2.PlacementId));
+
+            string rejectedId = null;
+            vm.OnPlacementActionRejected += (pid, _) => rejectedId = pid;
+
+            // Colliding nudge -> ToastSeverity.Error (F11) AND OnPlacementActionRejected fires for tactile shake
+            var res = vm.MoveSelectedByGridDelta(-1, 0);
+            Assert.IsFalse(res.IsValid);
+            Assert.That(vm.State.ToastSeverity, Is.EqualTo(HubEditorToastSeverity.Error));
+            Assert.That(rejectedId, Is.EqualTo(p2.PlacementId));
+
+            // Valid nudge -> ToastSeverity.Success
+            Assert.IsTrue(vm.MoveSelectedByGridDelta(+1, 0).IsValid);
+            Assert.That(vm.State.ToastSeverity, Is.EqualTo(HubEditorToastSeverity.Success));
+
+            // Cached catalog filtering: transient hover / overview / category toggle preserves VisibleItems cleanly (F6)
+            var beforeCount = vm.State.VisibleItems.Count;
+            vm.HoverDecoration("lamp");
+            Assert.That(vm.State.VisibleItems.Count, Is.EqualTo(beforeCount));
+            vm.SetOverviewCameraMode(true);
+            Assert.That(vm.State.VisibleItems.Count, Is.EqualTo(beforeCount));
+            vm.ClearHoverDecoration();
+            Assert.That(vm.State.VisibleItems.Count, Is.EqualTo(beforeCount));
+        }
+
+        private sealed class MutableVersionedOwnership : IVersionedDecorationOwnershipProvider
+        {
+            private readonly HashSet<string> _unlocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public int OwnershipVersion { get; private set; }
+            public void Unlock(string id) { _unlocked.Add(id); OwnershipVersion++; }
+            public DecorationStockInfo GetStock(string decorationId) =>
+                _unlocked.Contains(decorationId) ? DecorationStockInfo.Finite(1) : DecorationStockInfo.Locked;
+            public string GetUnlockHint(string decorationId) => string.Empty;
+        }
+
+        [Test]
+        public void V2Round2AuditRegression_TargetSwitchClearsToast_CommitMovePreservesReason_AndVersionedOwnershipRefresh()
+        {
+            var ownership = new MutableVersionedOwnership();
+            ownership.Unlock("lamp");
+            var lampSpec = new DecorationSpec("lamp", "Lamp", "Light", new[] { "floor" }, HubPlacementMask.Zone | HubPlacementMask.Slot,
+                footprintSize: new HubVec3(1f, 2f, 1f));
+            var globeSpec = new DecorationSpec("snowglobe", "Snowglobe", "Light", new[] { "floor" }, HubPlacementMask.Zone | HubPlacementMask.Slot,
+                footprintSize: new HubVec3(1f, 1f, 1f));
+            var cat = new HubDecorationCatalog(new[] { lampSpec, globeSpec });
+            var room = new HubRoomDescriptor("r_m11",
+                slots: new[] { new HubSlotDescriptor("s1", allowedTags: new[] { "floor" }) },
+                zones: new[]
+                {
+                    new HubZoneDescriptor("z1", new HubBounds3(new HubVec3(0f, 0f, 0f), new HubVec3(4f, 0f, 4f)),
+                        HubZoneOrientation.FloorXZ, gridCellSize: 1f, allowedTags: new[] { "floor" })
+                });
+
+            var session = new HubEditSession(new[] { room }, cat, ownership, null, new HubLayoutDocument());
+            Assert.IsTrue(session.TryPlace("r_m11", HubPlacementKind.Zone, "z1", "lamp", new HubLocalPose(new HubVec3(1f, 0f, 1f)), out var p1).IsValid);
+
+            using var vm = new HubDecorationEditorViewModel(room, session, cat, ownership);
+            Assert.IsTrue(vm.SelectPlacementById(p1.PlacementId));
+
+            // M11a: CommitMovePreview preserves the exact OutOfBounds failure reason rather than collapsing to OverlapConflict!
+            vm.PreviewMoveSelectedToZonePosition("z1", new HubVec3(99f, 0f, 99f));
+            var oobRes = vm.CommitMovePreview();
+            Assert.IsFalse(oobRes.IsValid);
+            Assert.That(oobRes.Reason, Is.EqualTo(PlacementFailureReason.OutOfBounds));
+            Assert.That(vm.State.ToastSeverity, Is.EqualTo(HubEditorToastSeverity.Error));
+            Assert.IsNotEmpty(vm.State.ToastMessage);
+
+            // M11b: Switching target clears stale toast immediately
+            Assert.IsTrue(vm.SelectSlotById("s1"));
+            Assert.That(vm.State.ToastMessage, Is.Empty, "Switching target must clear stale toast from previous target.");
+
+            // M14: Versioned ownership mutation + RefreshExternalState invalidates catalog cache and unlocks snowglobe immediately
+            Assert.IsTrue(vm.SelectZoneById("z1"));
+            HubEditorCatalogItemView beforeGlobe = default;
+            for (int i = 0; i < vm.State.VisibleItems.Count; i++)
+                if (vm.State.VisibleItems[i].DecorationId == "snowglobe") beforeGlobe = vm.State.VisibleItems[i];
+            Assert.IsFalse(beforeGlobe.IsUnlocked);
+            Assert.IsFalse(beforeGlobe.CanPlace);
+
+            ownership.Unlock("snowglobe");
+            // Hover triggers a reuseCatalogCache:true rebuild -> OwnershipVersion bump MUST invalidate the cache!
+            vm.HoverDecoration("lamp");
+            vm.ClearHoverDecoration();
+
+            HubEditorCatalogItemView afterGlobe = default;
+            for (int i = 0; i < vm.State.VisibleItems.Count; i++)
+                if (vm.State.VisibleItems[i].DecorationId == "snowglobe") afterGlobe = vm.State.VisibleItems[i];
+            Assert.IsTrue(afterGlobe.IsUnlocked, "IVersionedDecorationOwnershipProvider increment must invalidate cached VisibleItems.");
+            Assert.IsTrue(afterGlobe.CanPlace);
+            Assert.That(afterGlobe.RemainingCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void V2Round3AuditRegression_TrackOnlyRoomInitializesCursorPositionOnOpen()
+        {
+            var lampSpec = new DecorationSpec("lamp", "Lamp", "Light", new[] { "floor" }, HubPlacementMask.Track,
+                footprintSize: new HubVec3(1f, 1f, 1f));
+            var cat = new HubDecorationCatalog(new[] { lampSpec });
+            var track = new HubTrackDescriptor("t_only", new HubVec3(2f, 3f, 1f), new HubVec3(12f, 3f, 1f),
+                snapStep: 1f, allowedTags: new[] { "floor" }, displayName: "OnlyTrack");
+            var room = new HubRoomDescriptor("r_track_only", tracks: new[] { track });
+            var session = new HubEditSession(new[] { room }, cat, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+
+            using var vm = new HubDecorationEditorViewModel(room, session, cat, UnlockAllDecorationOwnershipProvider.Instance);
+            Assert.That(vm.State.TargetKind, Is.EqualTo(HubEditorTargetKind.Track));
+            Assert.IsTrue(vm.State.HasSelectedTrack);
+            Assert.That(vm.State.GridCursorPosition.X, Is.EqualTo(7f).Within(0.01f), "Track-only room must initialize GridCursorPosition to track midpoint (F09).");
+            Assert.That(vm.State.GridCursorPosition.Y, Is.EqualTo(3f).Within(0.01f));
+            Assert.That(vm.State.GridCursorPosition.Z, Is.EqualTo(1f).Within(0.01f));
+        }
     }
 }

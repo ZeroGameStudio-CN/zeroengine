@@ -20,6 +20,8 @@ namespace ZeroEngine.HubDecoration.Unity
         private static HubLayoutDocument _localDocument;
         private static int _editSessionEpoch;
         private static Func<bool> _editSessionAllowedPredicate;
+        private static IHubDecorationThumbnailProvider _sharedThumbnailProvider;
+        private static HubDecorationCatalogAsset _sharedThumbnailCatalog;
 
         public static HubPresentationAuthorityController Authority => _authority ??= new HubPresentationAuthorityController();
         public static HubDecorationCatalogAsset CatalogAsset => _catalogAsset;
@@ -51,9 +53,40 @@ namespace ZeroEngine.HubDecoration.Unity
             _localDocument = null;
             _editSessionEpoch = 0;
             _editSessionAllowedPredicate = null;
+            DisposeSharedThumbnailProvider();
             IsInitialized = false;
             OnLocalDocumentCommitted = null;
             HubDecorationSession.ResetTokenCounter();
+        }
+
+        /// <summary>
+        /// Returns a catalog-scoped persistent thumbnail provider shared across editor Open/Close cycles
+        /// so opening the decoration workbench never repeats synchronous offscreen captures (F3).
+        /// Automatically disposed on catalog change or <see cref="ResetStaticState"/>.
+        /// </summary>
+        public static IHubDecorationThumbnailProvider GetOrCreateSharedThumbnailProvider(
+            Func<IHubDecorationThumbnailProvider> customFactory = null)
+        {
+            if (_sharedThumbnailProvider != null && ReferenceEquals(_sharedThumbnailCatalog, _catalogAsset))
+                return _sharedThumbnailProvider;
+
+            DisposeSharedThumbnailProvider();
+            _sharedThumbnailCatalog = _catalogAsset;
+            _sharedThumbnailProvider = customFactory != null
+                ? customFactory()
+                : new DefaultHubDecorationThumbnailProvider(_catalogAsset, AssetLoader, enableOffscreenRender: Application.isPlaying);
+            return _sharedThumbnailProvider;
+        }
+
+        public static void DisposeSharedThumbnailProvider()
+        {
+            if (_sharedThumbnailProvider != null)
+            {
+                try { _sharedThumbnailProvider.Dispose(); }
+                catch { /* Ignore teardown exceptions on static reset */ }
+                _sharedThumbnailProvider = null;
+            }
+            _sharedThumbnailCatalog = null;
         }
 
         public static void Initialize(
@@ -63,6 +96,8 @@ namespace ZeroEngine.HubDecoration.Unity
             IHubDecorationAssetLoader assetLoader = null,
             IDecorationOwnershipProvider commitOwnership = null)
         {
+            if (!ReferenceEquals(_catalogAsset, catalogAsset))
+                DisposeSharedThumbnailProvider();
             _catalogAsset = catalogAsset;
             _catalog = catalogAsset != null ? catalogAsset.BuildCatalog() : new HubDecorationCatalog(Array.Empty<DecorationSpec>());
             _layoutStore = layoutStore ?? new InMemoryHubLayoutStore();

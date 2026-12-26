@@ -22,6 +22,7 @@ namespace ZeroEngine.HubDecoration.UI
     /// All state and <see cref="HubAuthorityMode.RemoteReadOnly"/> gating live in the pure-C#
     /// <see cref="HubDecorationEditorViewModel"/>. Zero dependency on <c>Unity.InputSystem</c> or game assemblies.
     /// </summary>
+    [DefaultExecutionOrder(200)]
     public sealed partial class HubDecorationEditorPanel : MonoBehaviour
     {
         private sealed class HoverRelay : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, ISelectHandler, IDeselectHandler
@@ -83,6 +84,8 @@ namespace ZeroEngine.HubDecoration.UI
         private IHubSelectionHighlighter _selectionHighlighter;
         private bool _ownsSelectionHighlighter;
         private Func<IReadOnlyDictionary<string, GameObject>> _mountedInstancesProvider;
+        private Func<HubEditorShortcutAction> _shortcutPoller;
+        private Func<Camera> _worldCameraProvider;
         private HubDecorationSession _boundDecorationSession;
         private IHubDecorationCameraController _cameraController;
         private bool _ownsCameraController;
@@ -91,6 +94,7 @@ namespace ZeroEngine.HubDecoration.UI
         private IHubDecorationThumbnailProvider _thumbnailProvider;
         private bool _ownsThumbnailProvider;
         private int _thumbnailProviderGeneration;
+        private int _uiLayer = -1;
 
         private Canvas _canvas;
         private RectTransform _canvasRoot;
@@ -229,6 +233,159 @@ namespace ZeroEngine.HubDecoration.UI
                 RenderState(_viewModel.State);
         }
 
+        /// <summary>
+        /// Opens the editor panel using a clean <see cref="HubDecorationEditorServices"/> DI container.
+        /// Uses a distinct method name so legacy <c>Open(vm, binding, null)</c> callers never hit overload ambiguity (M08).
+        /// </summary>
+        public void OpenWithServices(
+            HubDecorationEditorViewModel viewModel,
+            IHubRoomBinding roomBinding,
+            HubDecorationEditorServices services = null)
+        {
+            if (_isDestroyed) return;
+            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
+
+            services ??= new HubDecorationEditorServices();
+
+            DetachViewModel();
+            ReleaseSpatialHelpers();
+
+            _viewModel = viewModel;
+            _ownsViewModel = services.OwnsViewModel;
+            _roomBinding = roomBinding;
+            _shortcutPoller = services.ShortcutPoller ?? _theme?.ShortcutPoller ?? HubDecorationEditorServices.DefaultShortcutPoller;
+            _worldCameraProvider = services.WorldCameraProvider ?? _theme?.WorldCameraProvider;
+            _mountedInstancesProvider = services.MountedInstancesProvider ?? _theme?.MountedInstancesProvider;
+            _lastCameraFocusKey = string.Empty;
+            _viewModel.OnStateChanged += OnViewModelStateChanged;
+            _viewModel.OnPlacementActionRejected += HandlePlacementActionRejected;
+
+            // 1. Slot reticle highlighter
+            if (services.SlotHighlighter != null)
+            {
+                _highlighter = services.SlotHighlighter;
+                _ownsHighlighter = services.OwnsSlotHighlighter;
+            }
+            else if (_theme?.HighlighterFactory != null)
+            {
+                _highlighter = _theme.HighlighterFactory();
+                _ownsHighlighter = true;
+            }
+            else
+            {
+                _highlighter = new DefaultHubSlotHighlighter(
+                    normalColor: _theme != null ? _theme.accent : (Color?)null,
+                    warningColor: _theme != null ? _theme.warningAccent : (Color?)null);
+                _ownsHighlighter = true;
+            }
+
+            // 1b. Universal 2D/2.5D/3D placement grid & footprint visualizer
+            if (services.GridVisualizer != null)
+            {
+                _gridVisualizer = services.GridVisualizer;
+                _ownsGridVisualizer = services.OwnsGridVisualizer;
+            }
+            else if (_theme?.GridVisualizerFactory != null)
+            {
+                _gridVisualizer = _theme.GridVisualizerFactory();
+                _ownsGridVisualizer = true;
+            }
+            else
+            {
+                _gridVisualizer = new DefaultHubGridVisualizer(
+                    validColor: _theme != null ? _theme.validFootprintColor : (Color?)null,
+                    invalidColor: _theme != null ? _theme.invalidFootprintColor : (Color?)null,
+                    gridColor: _theme != null ? _theme.gridLineColor : (Color?)null);
+                _ownsGridVisualizer = true;
+            }
+
+            // 1c. Live selected-prop non-destructive highlight & corner-bracket frame
+            if (services.SelectionHighlighter != null)
+            {
+                _selectionHighlighter = services.SelectionHighlighter;
+                _ownsSelectionHighlighter = services.OwnsSelectionHighlighter;
+            }
+            else if (_theme?.SelectionHighlighterFactory != null)
+            {
+                _selectionHighlighter = _theme.SelectionHighlighterFactory();
+                _ownsSelectionHighlighter = true;
+            }
+            else
+            {
+                _selectionHighlighter = new DefaultHubSelectionHighlighter();
+                _ownsSelectionHighlighter = true;
+            }
+
+            HubDecorationSession resolvedSession = services.ActiveSession ?? _theme?.ActiveSessionProvider?.Invoke();
+            BindActiveDecorationSession(resolvedSession);
+            if (_mountedInstancesProvider == null && resolvedSession != null)
+                _mountedInstancesProvider = () => resolvedSession.MountedInstances;
+
+            // 2. Camera framing controller (only engaged during writable local decoration, never hijacking visitor walkaround)
+            if (!viewModel.State.IsReadOnly)
+            {
+                if (services.CameraController != null)
+                {
+                    _cameraController = services.CameraController;
+                    _ownsCameraController = services.OwnsCameraController;
+                }
+                else if (_theme?.CameraControllerFactory != null)
+                {
+                    _cameraController = _theme.CameraControllerFactory();
+                    _ownsCameraController = true;
+                }
+                _cameraController?.OnEnterEditMode(_roomBinding, _viewModel.Room);
+            }
+
+            // 3. Ghost preview
+            if (services.GhostPreview != null)
+            {
+                _ghostPreview = services.GhostPreview;
+                _ownsGhostPreview = services.OwnsGhostPreview;
+            }
+            else if (_theme?.GhostPreviewFactory != null)
+            {
+                _ghostPreview = _theme.GhostPreviewFactory();
+                _ownsGhostPreview = true;
+            }
+            else
+            {
+                _ghostPreview = new DefaultHubDecorationGhostPreview();
+                _ownsGhostPreview = true;
+            }
+
+            // 4. Thumbnail provider (supports async upgrade notifications, F3)
+            if (services.ThumbnailProvider != null)
+            {
+                _thumbnailProvider = services.ThumbnailProvider;
+                _ownsThumbnailProvider = services.OwnsThumbnailProvider;
+            }
+            else if (_theme?.ThumbnailProviderFactory != null)
+            {
+                _thumbnailProvider = _theme.ThumbnailProviderFactory();
+                _ownsThumbnailProvider = true;
+            }
+            else
+            {
+                _thumbnailProvider = new DefaultHubDecorationThumbnailProvider();
+                _ownsThumbnailProvider = true;
+            }
+            if (_thumbnailProvider is IHubDecorationAsyncThumbnailProvider asyncThumb)
+                asyncThumb.OnThumbnailReady += HandleAsyncThumbnailReady;
+            _thumbnailProviderGeneration++;
+
+            if (EventSystem.current != null)
+                _previousSelectedGo = EventSystem.current.currentSelectedGameObject;
+
+            if (!_chromeBuilt)
+                RebuildChrome();
+
+            _isOpen = true;
+            gameObject.SetActive(true);
+            RenderState(_viewModel.State);
+            PlayEnterMotion(snapIfNotPlaying: !Application.isPlaying);
+        }
+
         public void Open(
             HubDecorationEditorViewModel viewModel,
             IHubRoomBinding roomBinding,
@@ -247,146 +404,29 @@ namespace ZeroEngine.HubDecoration.UI
             Func<IReadOnlyDictionary<string, GameObject>> mountedInstancesProvider = null,
             bool ownsViewModel = false)
         {
-            if (_isDestroyed) return;
-            if (viewModel == null) throw new ArgumentNullException(nameof(viewModel));
-
-            DetachViewModel();
-            ReleaseSpatialHelpers();
-
-            _viewModel = viewModel;
-            _ownsViewModel = ownsViewModel;
-            _roomBinding = roomBinding;
-            _mountedInstancesProvider = mountedInstancesProvider ?? _theme?.MountedInstancesProvider;
-            _lastCameraFocusKey = string.Empty;
-            _viewModel.OnStateChanged += OnViewModelStateChanged;
-
-            // 1. Slot reticle highlighter
-            if (highlighter != null)
+            OpenWithServices(viewModel, roomBinding, new HubDecorationEditorServices
             {
-                _highlighter = highlighter;
-                _ownsHighlighter = ownsHighlighter;
-            }
-            else if (_theme?.HighlighterFactory != null)
-            {
-                _highlighter = _theme.HighlighterFactory();
-                _ownsHighlighter = true;
-            }
-            else
-            {
-                _highlighter = new DefaultHubSlotHighlighter(
-                    normalColor: _theme != null ? _theme.accent : (Color?)null,
-                    warningColor: _theme != null ? _theme.warningAccent : (Color?)null);
-                _ownsHighlighter = true;
-            }
-
-            // 1b. Universal 2D/2.5D/3D placement grid & footprint visualizer
-            if (gridVisualizer != null)
-            {
-                _gridVisualizer = gridVisualizer;
-                _ownsGridVisualizer = ownsGridVisualizer;
-            }
-            else if (_theme?.GridVisualizerFactory != null)
-            {
-                _gridVisualizer = _theme.GridVisualizerFactory();
-                _ownsGridVisualizer = true;
-            }
-            else
-            {
-                _gridVisualizer = new DefaultHubGridVisualizer(
-                    validColor: _theme != null ? _theme.validFootprintColor : (Color?)null,
-                    invalidColor: _theme != null ? _theme.invalidFootprintColor : (Color?)null,
-                    gridColor: _theme != null ? _theme.gridLineColor : (Color?)null);
-                _ownsGridVisualizer = true;
-            }
-
-            // 1c. Live selected-prop non-destructive highlight & corner-bracket frame
-            if (selectionHighlighter != null)
-            {
-                _selectionHighlighter = selectionHighlighter;
-                _ownsSelectionHighlighter = ownsSelectionHighlighter;
-            }
-            else if (_theme?.SelectionHighlighterFactory != null)
-            {
-                _selectionHighlighter = _theme.SelectionHighlighterFactory();
-                _ownsSelectionHighlighter = true;
-            }
-            else
-            {
-                _selectionHighlighter = new DefaultHubSelectionHighlighter();
-                _ownsSelectionHighlighter = true;
-            }
-
-            BindActiveDecorationSession(_theme?.ActiveSessionProvider?.Invoke());
-
-            // 2. Camera framing controller (only engaged during writable local decoration, never hijacking visitor walkaround)
-            if (!viewModel.State.IsReadOnly)
-            {
-                if (cameraController != null)
-                {
-                    _cameraController = cameraController;
-                    _ownsCameraController = ownsCameraController;
-                }
-                else if (_theme?.CameraControllerFactory != null)
-                {
-                    _cameraController = _theme.CameraControllerFactory();
-                    _ownsCameraController = true;
-                }
-                _cameraController?.OnEnterEditMode(_roomBinding, _viewModel.Room);
-            }
-
-            // 3. Ghost preview
-            if (ghostPreview != null)
-            {
-                _ghostPreview = ghostPreview;
-                _ownsGhostPreview = ownsGhostPreview;
-            }
-            else if (_theme?.GhostPreviewFactory != null)
-            {
-                _ghostPreview = _theme.GhostPreviewFactory();
-                _ownsGhostPreview = true;
-            }
-            else
-            {
-                _ghostPreview = new DefaultHubDecorationGhostPreview();
-                _ownsGhostPreview = true;
-            }
-
-            // 4. Thumbnail provider
-            if (thumbnailProvider != null)
-            {
-                _thumbnailProvider = thumbnailProvider;
-                _ownsThumbnailProvider = ownsThumbnailProvider;
-            }
-            else if (_theme?.ThumbnailProviderFactory != null)
-            {
-                _thumbnailProvider = _theme.ThumbnailProviderFactory();
-                _ownsThumbnailProvider = true;
-            }
-            else
-            {
-                _thumbnailProvider = new DefaultHubDecorationThumbnailProvider();
-                _ownsThumbnailProvider = true;
-            }
-            _thumbnailProviderGeneration++;
-
-            if (EventSystem.current != null)
-                _previousSelectedGo = EventSystem.current.currentSelectedGameObject;
-
-            if (!_chromeBuilt)
-                RebuildChrome();
-
-            _isOpen = true;
-            Canvas.willRenderCanvases += OnWillRenderCanvases;
-            gameObject.SetActive(true);
-            RenderState(_viewModel.State);
-            PlayEnterMotion(snapIfNotPlaying: !Application.isPlaying);
+                SlotHighlighter = highlighter,
+                OwnsSlotHighlighter = ownsHighlighter,
+                CameraController = cameraController,
+                OwnsCameraController = ownsCameraController,
+                GhostPreview = ghostPreview,
+                OwnsGhostPreview = ownsGhostPreview,
+                ThumbnailProvider = thumbnailProvider,
+                OwnsThumbnailProvider = ownsThumbnailProvider,
+                GridVisualizer = gridVisualizer,
+                OwnsGridVisualizer = ownsGridVisualizer,
+                SelectionHighlighter = selectionHighlighter,
+                OwnsSelectionHighlighter = ownsSelectionHighlighter,
+                MountedInstancesProvider = mountedInstancesProvider,
+                OwnsViewModel = ownsViewModel
+            });
         }
 
         public void Close(bool discard = false)
         {
             if (!_isOpen) return;
             _isOpen = false;
-            Canvas.willRenderCanvases -= OnWillRenderCanvases;
             CancelActivePointerDrag();
 
             if (discard && _viewModel != null && !_viewModel.EditSession.IsReadOnly)
@@ -432,9 +472,10 @@ namespace ZeroEngine.HubDecoration.UI
 
             float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
 
-            if (_theme?.ShortcutPoller != null && _viewModel != null)
+            var poller = _shortcutPoller ?? _theme?.ShortcutPoller ?? HubDecorationEditorServices.DefaultShortcutPoller;
+            if (poller != null && _viewModel != null)
             {
-                switch (_theme.ShortcutPoller())
+                switch (poller())
                 {
                     case HubEditorShortcutAction.PrevSlot:
                         _viewModel.SelectPreviousSlot();
@@ -454,8 +495,23 @@ namespace ZeroEngine.HubDecoration.UI
                     case HubEditorShortcutAction.MoveBackOrDown:
                         _viewModel.MoveSelectedByGridDelta(0, -1);
                         break;
+                    case HubEditorShortcutAction.MoveVertUp:
+                        _viewModel.MoveSelectedByGridDelta(0, 0, +1);
+                        break;
+                    case HubEditorShortcutAction.MoveVertDown:
+                        _viewModel.MoveSelectedByGridDelta(0, 0, -1);
+                        break;
                     case HubEditorShortcutAction.Rotate:
                         _viewModel.RotateSelectedStep();
+                        break;
+                    case HubEditorShortcutAction.Flip:
+                        _viewModel.FlipSelected();
+                        break;
+                    case HubEditorShortcutAction.CycleVariant:
+                        _viewModel.CycleVariantSelected();
+                        break;
+                    case HubEditorShortcutAction.Remove:
+                        _viewModel.RemoveSelected();
                         break;
                     case HubEditorShortcutAction.ToggleGrid:
                         _viewModel.ToggleGridVisible();
@@ -522,18 +578,9 @@ namespace ZeroEngine.HubDecoration.UI
             UpdateWorldProjectedWidgets();
         }
 
-        private void OnWillRenderCanvases()
-        {
-            if (!_isOpen || _isDestroyed || ActiveLayoutStyle != HubEditorLayoutStyle.BottomVisualDock)
-                return;
-
-            UpdateWorldProjectedWidgets();
-        }
-
         private void OnDestroy()
         {
             _isDestroyed = true;
-            Canvas.willRenderCanvases -= OnWillRenderCanvases;
             DetachViewModel();
             ReleaseSpatialHelpers();
             ReleaseOwnedChromeAssets();
@@ -549,11 +596,18 @@ namespace ZeroEngine.HubDecoration.UI
             if (_viewModel != null)
             {
                 _viewModel.OnStateChanged -= OnViewModelStateChanged;
+                _viewModel.OnPlacementActionRejected -= HandlePlacementActionRejected;
                 if (_ownsViewModel)
                     _viewModel.Dispose();
                 _viewModel = null;
             }
             _ownsViewModel = false;
+        }
+
+        private void HandlePlacementActionRejected(string placementId, PlacementValidationResult _)
+        {
+            if (!string.IsNullOrEmpty(placementId))
+                _boundDecorationSession?.TriggerRejectionShake(placementId);
         }
 
         private void BindActiveDecorationSession(HubDecorationSession session)
@@ -635,11 +689,15 @@ namespace ZeroEngine.HubDecoration.UI
 
             if (_thumbnailProvider != null)
             {
+                if (_thumbnailProvider is IHubDecorationAsyncThumbnailProvider asyncThumb)
+                    asyncThumb.OnThumbnailReady -= HandleAsyncThumbnailReady;
                 if (_ownsThumbnailProvider) _thumbnailProvider.Dispose();
                 _thumbnailProvider = null;
                 _thumbnailProviderGeneration++;
             }
             _ownsThumbnailProvider = false;
+            _shortcutPoller = null;
+            _worldCameraProvider = null;
         }
 
         private void ReleaseOwnedChromeAssets()
@@ -728,10 +786,16 @@ namespace ZeroEngine.HubDecoration.UI
                 BuildSurfaceHierarchy(_canvasRoot, isEditorial);
             }
 
-            int uiLayer = LayerMask.NameToLayer("UI");
-            if (uiLayer >= 0)
-                SetLayerRecursive(canvasGo, uiLayer);
+            _uiLayer = LayerMask.NameToLayer("UI");
+            if (_uiLayer >= 0)
+                SetLayerRecursive(canvasGo, _uiLayer);
             _chromeBuilt = true;
+        }
+
+        private void ApplyUiLayer(GameObject go)
+        {
+            if (_uiLayer >= 0 && go != null)
+                SetLayerRecursive(go, _uiLayer);
         }
 
         private static void SetLayerRecursive(GameObject go, int layer)
@@ -1050,10 +1114,6 @@ namespace ZeroEngine.HubDecoration.UI
             {
                 RenderLegacySidePanelState(state);
             }
-
-            int uiLayer = LayerMask.NameToLayer("UI");
-            if (uiLayer >= 0 && _canvasRoot != null)
-                SetLayerRecursive(_canvasRoot.gameObject, uiLayer);
         }
 
         private void UpdateSpatialControllers(HubEditorViewState state)
@@ -1079,21 +1139,76 @@ namespace ZeroEngine.HubDecoration.UI
             // 3. Real-time selected object visual highlight (non-destructive MPB pulse + 3D corner brackets)
             SyncSelectionHighlighter(state);
 
-            // 4. Camera framing focus / overview sync
+            // 4. Camera framing focus / overview sync (I09: Track mode frames target position, never unrelated Slot!)
             if (_cameraController != null)
             {
-                string focusKey = state.IsOverviewCameraMode
-                    ? "__overview__"
-                    : (state.TargetKind == HubEditorTargetKind.Zone
-                        ? $"zone:{state.SelectedZone.ZoneId}"
-                        : (state.HasSelectedSlot ? state.SelectedSlot.SlotId : "__overview__"));
+                string focusKey;
+                if (state.IsOverviewCameraMode)
+                {
+                    focusKey = "__overview__";
+                }
+                else if (state.TargetKind == HubEditorTargetKind.Zone)
+                {
+                    focusKey = $"zone:{state.SelectedZone.ZoneId}";
+                }
+                else if (state.TargetKind == HubEditorTargetKind.Track && state.HasSelectedTrack)
+                {
+                    focusKey = $"track:{state.SelectedTrack.TrackId}:{state.GridCursorPosition.X:F1},{state.GridCursorPosition.Y:F1},{state.GridCursorPosition.Z:F1}";
+                }
+                else if (state.TargetKind == HubEditorTargetKind.AttachedSurface && state.HasSelectedSurfaceParent)
+                {
+                    focusKey = $"surface:{state.SelectedSurfaceParent.ParentPlacementId}";
+                }
+                else if (state.TargetKind == HubEditorTargetKind.Slot && state.HasSelectedSlot)
+                {
+                    focusKey = $"slot:{state.SelectedSlot.SlotId}";
+                }
+                else
+                {
+                    focusKey = "__overview__";
+                }
+
                 if (!string.Equals(_lastCameraFocusKey, focusKey, StringComparison.Ordinal))
                 {
                     _lastCameraFocusKey = focusKey;
-                    if (state.IsOverviewCameraMode || state.TargetKind == HubEditorTargetKind.Zone || !state.HasSelectedSlot)
+                    if (state.IsOverviewCameraMode || state.TargetKind == HubEditorTargetKind.Zone)
+                    {
                         _cameraController.FocusOverview(_roomBinding, _viewModel.Room);
-                    else
+                    }
+                    else if (state.TargetKind == HubEditorTargetKind.Track && state.HasSelectedTrack)
+                    {
+                        if (_cameraController is IHubDecorationTargetCameraController trackTargetCam && _roomBinding?.RootTransform != null)
+                        {
+                            Vector3 trackWorld = _roomBinding.RootTransform.TransformPoint(state.GridCursorPosition.ToUnity());
+                            trackTargetCam.FocusWorldPosition(_roomBinding, trackWorld);
+                        }
+                        else
+                        {
+                            _cameraController.FocusOverview(_roomBinding, _viewModel.Room);
+                        }
+                    }
+                    else if (state.TargetKind == HubEditorTargetKind.AttachedSurface && state.HasSelectedSurfaceParent)
+                    {
+                        if (_cameraController is IHubDecorationTargetCameraController surfaceTargetCam &&
+                            _boundDecorationSession != null &&
+                            _boundDecorationSession.TryResolveAttachedSurfaceMount(state.SelectedSurfaceParent.ParentPlacementId, out Transform parentTf, out Vector3 surfOff) &&
+                            parentTf != null)
+                        {
+                            surfaceTargetCam.FocusWorldPosition(_roomBinding, parentTf.TransformPoint(surfOff));
+                        }
+                        else
+                        {
+                            _cameraController.FocusOverview(_roomBinding, _viewModel.Room);
+                        }
+                    }
+                    else if (state.TargetKind == HubEditorTargetKind.Slot && state.HasSelectedSlot)
+                    {
                         _cameraController.FocusSlot(_roomBinding, state.SelectedSlot);
+                    }
+                    else
+                    {
+                        _cameraController.FocusOverview(_roomBinding, _viewModel.Room);
+                    }
                 }
             }
 
@@ -1141,19 +1256,38 @@ namespace ZeroEngine.HubDecoration.UI
                     }
                     else if (state.TargetKind == HubEditorTargetKind.AttachedSurface && state.HasSelectedSurfaceParent)
                     {
-                        // Surface ghost uses exact candidate pose in surface-local space (or selected child's pose on replace)
-                        // instead of falling through to a Slot target.
+                        // F4: Anchor tabletop ghost directly to the live mounted parent's surface transform!
                         HubLocalPose surfPose = state.SelectedPlacement != null && state.SelectedPlacement.Kind == HubPlacementKind.AttachedSurface
                             ? new HubLocalPose(state.SelectedPlacement.LocalPose.Position, state.SelectedPlacement.LocalPose.EulerAngles, HubVec3.One, state.HoverPreviewFlipX)
                             : new HubLocalPose(new HubVec3(state.GridCursorPosition.X, 0f, state.GridCursorPosition.Z), state.GridCursorEuler, HubVec3.One, false);
-                        _ghostPreview.ShowGhostAtPose(
-                            _roomBinding,
-                            HubPlacementKind.AttachedSurface,
-                            state.SelectedSurfaceParent.ParentPlacementId,
-                            surfPose,
-                            HubZoneOrientation.FloorXZ,
-                            state.HoveredDecorationId,
-                            canPlace);
+
+                        if (_boundDecorationSession != null &&
+                            _ghostPreview is IHubDecorationTransformGhostPreview tfGhost &&
+                            _boundDecorationSession.TryResolveAttachedSurfaceMount(
+                                state.SelectedSurfaceParent.ParentPlacementId,
+                                out Transform surfParent,
+                                out Vector3 surfOffset))
+                        {
+                            tfGhost.ShowGhostOnTransform(
+                                surfParent,
+                                surfOffset,
+                                state.SelectedSurfaceParent.ParentPlacementId,
+                                surfPose,
+                                HubZoneOrientation.FloorXZ,
+                                state.HoveredDecorationId,
+                                canPlace);
+                        }
+                        else
+                        {
+                            _ghostPreview.ShowGhostAtPose(
+                                _roomBinding,
+                                HubPlacementKind.AttachedSurface,
+                                state.SelectedSurfaceParent.ParentPlacementId,
+                                surfPose,
+                                HubZoneOrientation.FloorXZ,
+                                state.HoveredDecorationId,
+                                canPlace);
+                        }
                     }
                     else if (state.TargetKind == HubEditorTargetKind.Slot && state.HasSelectedSlot)
                     {
@@ -1445,6 +1579,7 @@ namespace ZeroEngine.HubDecoration.UI
                     Underline = underline,
                     IsActive = active
                 });
+                ApplyUiLayer(tabGo);
             }
         }
 
@@ -1769,6 +1904,7 @@ namespace ZeroEngine.HubDecoration.UI
             widget.Relay = relay;
 
             ApplyEditorialRowVisual(widget);
+            ApplyUiLayer(go);
             return widget;
         }
 
@@ -1886,7 +2022,8 @@ namespace ZeroEngine.HubDecoration.UI
 
         private Camera ResolveWorldCamera()
         {
-            Camera cam = _theme?.WorldCameraProvider != null ? _theme.WorldCameraProvider() : null;
+            var provider = _worldCameraProvider ?? _theme?.WorldCameraProvider;
+            Camera cam = provider != null ? provider() : null;
             return cam != null ? cam : Camera.main;
         }
 

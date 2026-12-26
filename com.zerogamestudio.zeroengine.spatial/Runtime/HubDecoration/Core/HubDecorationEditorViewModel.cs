@@ -11,6 +11,14 @@ namespace ZeroEngine.HubDecoration
         AttachedSurface = 3
     }
 
+    public enum HubEditorToastSeverity : byte
+    {
+        Info = 0,
+        Success = 1,
+        Warning = 2,
+        Error = 3
+    }
+
     public sealed class HubEditorQuickAction
     {
         public string ActionId { get; }
@@ -372,6 +380,7 @@ namespace ZeroEngine.HubDecoration
         public bool CanChangeFestivalMode { get; }
         public bool CanCommit { get; }
         public string ToastMessage { get; }
+        public HubEditorToastSeverity ToastSeverity { get; }
 
         public HubEditorViewState(
             string roomBindingId,
@@ -440,7 +449,8 @@ namespace ZeroEngine.HubDecoration
             IReadOnlyList<HubEditorZonePlacementSummary> surfacePlacements = null,
             bool hoverPreviewFlipX = false,
             bool canCycleRotationAxis = false,
-            int selectedFree3DAxis = 0)
+            int selectedFree3DAxis = 0,
+            HubEditorToastSeverity toastSeverity = HubEditorToastSeverity.Info)
         {
             RoomBindingId = roomBindingId ?? string.Empty;
             IsReadOnly = isReadOnly;
@@ -509,6 +519,7 @@ namespace ZeroEngine.HubDecoration
             CanChangeFestivalMode = canChangeFestivalMode;
             CanCommit = canCommit;
             ToastMessage = toastMessage ?? string.Empty;
+            ToastSeverity = toastSeverity;
         }
     }
 
@@ -581,6 +592,7 @@ namespace ZeroEngine.HubDecoration
         private HubVec3 _movePreviewEuler;
         private HubVec3 _movePreviewFootprint;
         private bool _movePreviewValid = true;
+        private PlacementValidationResult _movePreviewValidation = PlacementValidationResult.Valid;
         private bool _gridVisible;
         private int _selectedCategoryIndex;
         private string _hoveredDecorationId = string.Empty;
@@ -591,7 +603,14 @@ namespace ZeroEngine.HubDecoration
         private long _lastObservedHistoryVersion;
         private bool _disposed;
         private string _toastMessage = string.Empty;
+        private HubEditorToastSeverity _toastSeverity = HubEditorToastSeverity.Info;
         private HubEditorViewState _state;
+
+        // Cached catalog eligibility list so transient Hover / MovePreview / Camera / Category toggles
+        // never re-run O(specs * placements) validation (F6).
+        private string _cachedCatalogKey = string.Empty;
+        private List<HubEditorCatalogItemView> _cachedAllCandidates;
+        private List<string> _cachedOrderedCategories;
 
         public HubEditorViewState State => _state;
         public HubRoomDescriptor Room => _room;
@@ -616,6 +635,7 @@ namespace ZeroEngine.HubDecoration
         public string SelectedPlacementId => _selectedPlacementId;
 
         public event Action<HubEditorViewState> OnStateChanged;
+        public event Action<string, PlacementValidationResult> OnPlacementActionRejected;
 
         public HubDecorationEditorViewModel(
             HubRoomDescriptor room,
@@ -784,6 +804,7 @@ namespace ZeroEngine.HubDecoration
                     _targetKind = HubEditorTargetKind.Track;
                     _selectedTrackIndex = 0;
                     _trackCursorDistance = _room.Tracks[0].Length * 0.5f;
+                    _gridCursorPosition = _room.Tracks[0].EvaluatePosition(_trackCursorDistance);
                     return;
                 }
                 _targetKind = HubEditorTargetKind.Slot;
@@ -836,11 +857,26 @@ namespace ZeroEngine.HubDecoration
             }
         }
 
-        public void Refresh(string toastOverride = null)
+        public void Refresh(string toastOverride = null) => RefreshWithSeverity(toastOverride, null, reuseCatalogCache: false);
+
+        private void RefreshWithSeverity(string toastOverride, HubEditorToastSeverity? severity, bool reuseCatalogCache)
         {
             if (toastOverride != null)
+            {
                 _toastMessage = toastOverride;
-            RebuildState(notify: true);
+                _toastSeverity = severity ?? HubEditorToastSeverity.Info;
+            }
+            else if (severity.HasValue)
+            {
+                _toastSeverity = severity.Value;
+            }
+            RebuildState(notify: true, reuseCatalogCache: reuseCatalogCache);
+        }
+
+        private void ClearTransientFeedbackOnTargetSwitch()
+        {
+            _toastMessage = string.Empty;
+            _toastSeverity = HubEditorToastSeverity.Info;
         }
 
         public void SelectSlotByIndex(int index)
@@ -854,6 +890,7 @@ namespace ZeroEngine.HubDecoration
             _hoveredDecorationId = string.Empty;
             _hasMovePreview = false;
             _isOverviewCameraMode = false;
+            ClearTransientFeedbackOnTargetSwitch();
             RebuildState(notify: true);
         }
 
@@ -887,6 +924,7 @@ namespace ZeroEngine.HubDecoration
             _hasMovePreview = false;
             _isOverviewCameraMode = false;
             _selectedCategoryIndex = 0;
+            ClearTransientFeedbackOnTargetSwitch();
 
             if (initialCursor.HasValue)
             {
@@ -938,6 +976,7 @@ namespace ZeroEngine.HubDecoration
             _hasMovePreview = false;
             _isOverviewCameraMode = false;
             _selectedCategoryIndex = 0;
+            ClearTransientFeedbackOnTargetSwitch();
 
             if (initialDistance.HasValue)
             {
@@ -1005,6 +1044,7 @@ namespace ZeroEngine.HubDecoration
             _hasMovePreview = false;
             _isOverviewCameraMode = false;
             _selectedCategoryIndex = 0;
+            ClearTransientFeedbackOnTargetSwitch();
 
             if (localSurfacePos.HasValue)
             {
@@ -1065,6 +1105,7 @@ namespace ZeroEngine.HubDecoration
                 _hoveredDecorationId = string.Empty;
                 _hasMovePreview = false;
                 _isOverviewCameraMode = false;
+                ClearTransientFeedbackOnTargetSwitch();
                 RebuildState(notify: true);
                 return true;
             }
@@ -1080,6 +1121,7 @@ namespace ZeroEngine.HubDecoration
                 _hoveredDecorationId = string.Empty;
                 _hasMovePreview = false;
                 _isOverviewCameraMode = false;
+                ClearTransientFeedbackOnTargetSwitch();
                 RebuildState(notify: true);
                 return true;
             }
@@ -1094,6 +1136,7 @@ namespace ZeroEngine.HubDecoration
                 _hoveredDecorationId = string.Empty;
                 _hasMovePreview = false;
                 _isOverviewCameraMode = false;
+                ClearTransientFeedbackOnTargetSwitch();
                 RebuildState(notify: true);
                 return true;
             }
@@ -1118,6 +1161,7 @@ namespace ZeroEngine.HubDecoration
             }
             _hasMovePreview = false;
             _isOverviewCameraMode = false;
+            ClearTransientFeedbackOnTargetSwitch();
             RebuildState(notify: true);
             return true;
         }
@@ -1215,7 +1259,7 @@ namespace ZeroEngine.HubDecoration
                 return;
             _selectedCategoryIndex = Math.Max(0, Math.Min(categoryIndex, cats.Count - 1));
             _hoveredDecorationId = string.Empty;
-            RebuildState(notify: true);
+            RebuildState(notify: true, reuseCatalogCache: true);
         }
 
         public void HoverDecoration(string decorationId)
@@ -1225,7 +1269,7 @@ namespace ZeroEngine.HubDecoration
                 return;
             _hoveredDecorationId = normalized;
             _hasMovePreview = false;
-            RebuildState(notify: true);
+            RebuildState(notify: true, reuseCatalogCache: true);
         }
 
         public void ClearHoverDecoration()
@@ -1233,7 +1277,7 @@ namespace ZeroEngine.HubDecoration
             if (string.IsNullOrEmpty(_hoveredDecorationId))
                 return;
             _hoveredDecorationId = string.Empty;
-            RebuildState(notify: true);
+            RebuildState(notify: true, reuseCatalogCache: true);
         }
 
         public void SetOverviewCameraMode(bool overview)
@@ -1241,7 +1285,7 @@ namespace ZeroEngine.HubDecoration
             if (_isOverviewCameraMode == overview)
                 return;
             _isOverviewCameraMode = overview;
-            RebuildState(notify: true);
+            RebuildState(notify: true, reuseCatalogCache: true);
         }
 
         public void ToggleOverviewCameraMode() => SetOverviewCameraMode(!_isOverviewCameraMode);
@@ -1273,7 +1317,7 @@ namespace ZeroEngine.HubDecoration
             if (_editSession.IsReadOnly)
             {
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "RemoteReadOnly");
-                Refresh(TranslateFailure(ro.Reason));
+                RefreshWithSeverity(TranslateFailure(ro.Reason), HubEditorToastSeverity.Error, reuseCatalogCache: true);
                 return ro;
             }
 
@@ -1305,7 +1349,10 @@ namespace ZeroEngine.HubDecoration
             _hoveredDecorationId = string.Empty;
             _hasMovePreview = false;
             string title = ResolveSpecTitle(decorationId);
-            Refresh(result.IsValid ? $"已摆放：{title}" : $"无法摆放：{TranslateFailure(result.Reason)}");
+            RefreshWithSeverity(
+                result.IsValid ? $"已摆放：{title}" : $"无法摆放：{TranslateFailure(result.Reason)}",
+                result.IsValid ? HubEditorToastSeverity.Success : HubEditorToastSeverity.Error,
+                reuseCatalogCache: false);
             return result;
         }
 
@@ -1356,11 +1403,11 @@ namespace ZeroEngine.HubDecoration
                 _gridCursorPosition = placed.LocalPose.Position;
                 _gridCursorEuler = placed.LocalPose.EulerAngles;
                 _hasMovePreview = false;
-                Refresh($"已摆放至轨道：{title}");
+                RefreshWithSeverity($"已摆放至轨道：{title}", HubEditorToastSeverity.Success, reuseCatalogCache: false);
             }
             else
             {
-                Refresh($"无法摆放：{TranslateFailure(result.Reason)}");
+                RefreshWithSeverity($"无法摆放：{TranslateFailure(result.Reason)}", HubEditorToastSeverity.Error, reuseCatalogCache: true);
             }
             return result;
         }
@@ -1411,11 +1458,11 @@ namespace ZeroEngine.HubDecoration
                 _gridCursorPosition = placed.LocalPose.Position;
                 _gridCursorEuler = placed.LocalPose.EulerAngles;
                 _hasMovePreview = false;
-                Refresh($"已叠放至台面：{title}");
+                RefreshWithSeverity($"已叠放至台面：{title}", HubEditorToastSeverity.Success, reuseCatalogCache: false);
             }
             else
             {
-                Refresh($"无法叠放：{TranslateFailure(result.Reason)}");
+                RefreshWithSeverity($"无法叠放：{TranslateFailure(result.Reason)}", HubEditorToastSeverity.Error, reuseCatalogCache: true);
             }
             return result;
         }
@@ -1426,7 +1473,7 @@ namespace ZeroEngine.HubDecoration
             if (_editSession.IsReadOnly)
             {
                 var ro = PlacementValidationResult.Fail(PlacementFailureReason.ReadOnlyAuthority, "RemoteReadOnly");
-                Refresh(TranslateFailure(ro.Reason));
+                RefreshWithSeverity(TranslateFailure(ro.Reason), HubEditorToastSeverity.Error, reuseCatalogCache: true);
                 return ro;
             }
 
@@ -1475,7 +1522,7 @@ namespace ZeroEngine.HubDecoration
                 _gridCursorPosition = placed.LocalPose.Position;
                 _gridCursorEuler = placed.LocalPose.EulerAngles;
                 _hasMovePreview = false;
-                Refresh($"已摆放：{title} · {FormatCoordinates(zone.Orientation, placed.LocalPose.Position)}");
+                RefreshWithSeverity($"已摆放：{title} · {FormatCoordinates(zone.Orientation, placed.LocalPose.Position)}", HubEditorToastSeverity.Success, reuseCatalogCache: false);
             }
             else
             {
@@ -1485,7 +1532,7 @@ namespace ZeroEngine.HubDecoration
                 _movePreviewEuler = candidatePose.EulerAngles;
                 _movePreviewFootprint = _catalog.TryGet(decorationId, out var failSpec) ? failSpec.FootprintSize : HubVec3.One;
                 _movePreviewValid = false;
-                Refresh($"无法摆放：{TranslateFailure(result.Reason)}");
+                RefreshWithSeverity($"无法摆放：{TranslateFailure(result.Reason)}", HubEditorToastSeverity.Error, reuseCatalogCache: true);
             }
             return result;
         }
@@ -1535,11 +1582,12 @@ namespace ZeroEngine.HubDecoration
                     _trackCursorDistance = nextDist;
                     _gridCursorPosition = nextPos;
                     _hasMovePreview = false;
-                    Refresh($"已沿轨道移动 · D {nextDist:0.0}m");
+                    RefreshWithSeverity($"已沿轨道移动 · D {nextDist:0.0}m", HubEditorToastSeverity.Success, reuseCatalogCache: false);
                 }
                 else
                 {
-                    Refresh($"无法移动：{TranslateFailure(resT.Reason)}");
+                    OnPlacementActionRejected?.Invoke(selTrack.PlacementId, resT);
+                    RefreshWithSeverity($"无法移动：{TranslateFailure(resT.Reason)}", HubEditorToastSeverity.Error, reuseCatalogCache: true);
                 }
                 return resT;
             }
@@ -1561,11 +1609,12 @@ namespace ZeroEngine.HubDecoration
                 if (resS.IsValid)
                 {
                     _gridCursorPosition = nextSurfPos;
-                    Refresh($"已调整台面位置 · X {nextSurfPos.X:0.00} · Z {nextSurfPos.Z:0.00}");
+                    RefreshWithSeverity($"已调整台面位置 · X {nextSurfPos.X:0.00} · Z {nextSurfPos.Z:0.00}", HubEditorToastSeverity.Success, reuseCatalogCache: false);
                 }
                 else
                 {
-                    Refresh($"无法移动：{TranslateFailure(resS.Reason)}");
+                    OnPlacementActionRejected?.Invoke(selChild.PlacementId, resS);
+                    RefreshWithSeverity($"无法移动：{TranslateFailure(resS.Reason)}", HubEditorToastSeverity.Error, reuseCatalogCache: true);
                 }
                 return resS;
             }
@@ -1628,9 +1677,13 @@ namespace ZeroEngine.HubDecoration
             _movePreviewEuler = selected.LocalPose.EulerAngles;
             _movePreviewFootprint = _catalog.TryGet(selected.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
             _movePreviewValid = check.IsValid;
-            Refresh(check.IsValid
-                ? $"松手放置 · {FormatCoordinates(zone.Orientation, snapped)}"
-                : $"无法移动：{TranslateFailure(check.Reason)}");
+            _movePreviewValidation = check;
+            RefreshWithSeverity(
+                check.IsValid
+                    ? LocalizeOrFallback("drag_release_valid", $"松手放置 · {FormatCoordinates(zone.Orientation, snapped)}")
+                    : LocalizeOrFallback("drag_release_invalid", $"无法移动：{TranslateFailure(check.Reason)}"),
+                check.IsValid ? HubEditorToastSeverity.Info : HubEditorToastSeverity.Error,
+                reuseCatalogCache: true);
             return check;
         }
 
@@ -1642,13 +1695,22 @@ namespace ZeroEngine.HubDecoration
             string targetZoneId = string.IsNullOrEmpty(_movePreviewZoneId) ? SelectedZoneId : _movePreviewZoneId;
             HubVec3 targetPos = _movePreviewPosition;
             bool wasValid = _movePreviewValid;
+            PlacementValidationResult previewResult = _movePreviewValidation;
 
             if (!wasValid)
             {
                 _hasMovePreview = false;
                 _movePreviewZoneId = string.Empty;
-                Refresh("位置冲突，已还原原位");
-                return PlacementValidationResult.Fail(PlacementFailureReason.FootprintCollision);
+                var rejected = !previewResult.IsValid
+                    ? previewResult
+                    : PlacementValidationResult.Fail(PlacementFailureReason.FootprintCollision);
+                if (!string.IsNullOrEmpty(_selectedPlacementId))
+                    OnPlacementActionRejected?.Invoke(_selectedPlacementId, rejected);
+                RefreshWithSeverity(
+                    LocalizeOrFallback("move_conflict_reverted", $"无法移动：{TranslateFailure(rejected.Reason)}，已还原原位"),
+                    HubEditorToastSeverity.Error,
+                    reuseCatalogCache: true);
+                return rejected;
             }
 
             return MoveSelectedToZonePosition(targetZoneId, targetPos);
@@ -1660,7 +1722,7 @@ namespace ZeroEngine.HubDecoration
                 return;
             _hasMovePreview = false;
             _movePreviewZoneId = string.Empty;
-            RebuildState(notify: true);
+            RebuildState(notify: true, reuseCatalogCache: true);
         }
 
         public PlacementValidationResult MoveSelectedToZonePosition(string zoneId, HubVec3 localPosition)
@@ -1704,7 +1766,7 @@ namespace ZeroEngine.HubDecoration
                 _gridCursorPosition = snapped;
                 _hasMovePreview = false;
                 _movePreviewZoneId = string.Empty;
-                Refresh($"已移动 · {FormatCoordinates(zone.Orientation, snapped)}");
+                RefreshWithSeverity(LocalizeOrFallback("move_ok", $"已移动 · {FormatCoordinates(zone.Orientation, snapped)}"), HubEditorToastSeverity.Success, reuseCatalogCache: false);
             }
             else
             {
@@ -1714,7 +1776,8 @@ namespace ZeroEngine.HubDecoration
                 _movePreviewEuler = selected.LocalPose.EulerAngles;
                 _movePreviewFootprint = _catalog.TryGet(selected.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
                 _movePreviewValid = false;
-                Refresh($"无法移动：{TranslateFailure(result.Reason)}");
+                OnPlacementActionRejected?.Invoke(selected.PlacementId, result);
+                RefreshWithSeverity(LocalizeOrFallback("move_fail", $"无法移动：{TranslateFailure(result.Reason)}"), HubEditorToastSeverity.Error, reuseCatalogCache: true);
             }
             return result;
         }
@@ -1738,7 +1801,7 @@ namespace ZeroEngine.HubDecoration
             if (rotMode == HubRotationMode.Locked)
             {
                 var locked = PlacementValidationResult.Fail(PlacementFailureReason.RotationNotAllowed);
-                Refresh(TranslateFailure(locked.Reason));
+                RefreshWithSeverity(TranslateFailure(locked.Reason), HubEditorToastSeverity.Error, reuseCatalogCache: true);
                 return locked;
             }
 
@@ -1766,7 +1829,7 @@ namespace ZeroEngine.HubDecoration
             {
                 _gridCursorEuler = nextEuler;
                 _hasMovePreview = false;
-                Refresh($"已旋转至 {(int)Math.Round(ExtractPrimaryAngle(rotMode, nextEuler, free3DAxis))}°");
+                RefreshWithSeverity(LocalizeOrFallback("rotate_ok", $"已旋转至 {(int)Math.Round(ExtractPrimaryAngle(rotMode, nextEuler, free3DAxis))}°"), HubEditorToastSeverity.Success, reuseCatalogCache: false);
             }
             else
             {
@@ -1776,7 +1839,8 @@ namespace ZeroEngine.HubDecoration
                 _movePreviewEuler = nextEuler;
                 _movePreviewFootprint = _catalog.TryGet(selected.DecorationId, out var spec) ? spec.FootprintSize : HubVec3.One;
                 _movePreviewValid = false;
-                Refresh($"无法旋转：{TranslateFailure(result.Reason)}");
+                OnPlacementActionRejected?.Invoke(selected.PlacementId, result);
+                RefreshWithSeverity(LocalizeOrFallback("rotate_fail", $"无法旋转：{TranslateFailure(result.Reason)}"), HubEditorToastSeverity.Error, reuseCatalogCache: true);
             }
             return result;
         }
@@ -1795,7 +1859,9 @@ namespace ZeroEngine.HubDecoration
 
             var result = ExecuteTrackedSessionMutation(() => _editSession.TryFlipX(_room.RoomBindingId, occ.PlacementId));
             _hasMovePreview = false;
-            Refresh(result.IsValid ? "已水平翻转" : TranslateFailure(result.Reason));
+            if (!result.IsValid)
+                OnPlacementActionRejected?.Invoke(occ.PlacementId, result);
+            RefreshWithSeverity(result.IsValid ? "已水平翻转" : TranslateFailure(result.Reason), result.IsValid ? HubEditorToastSeverity.Success : HubEditorToastSeverity.Error, reuseCatalogCache: false);
             return result;
         }
 
@@ -1832,7 +1898,7 @@ namespace ZeroEngine.HubDecoration
             string nextVariant = variants[(curIdx + 1) % variants.Count];
             var result = ExecuteTrackedSessionMutation(() => _editSession.TrySetVariant(_room.RoomBindingId, occ.PlacementId, nextVariant));
             _hasMovePreview = false;
-            Refresh(result.IsValid ? $"配色已切换：{LocalizeVariantLabel(nextVariant)}" : TranslateFailure(result.Reason));
+            RefreshWithSeverity(result.IsValid ? $"配色已切换：{LocalizeVariantLabel(nextVariant)}" : TranslateFailure(result.Reason), result.IsValid ? HubEditorToastSeverity.Success : HubEditorToastSeverity.Error, reuseCatalogCache: false);
             return result;
         }
 
@@ -2826,7 +2892,7 @@ namespace ZeroEngine.HubDecoration
             }
         }
 
-        private void RebuildState(bool notify)
+        private void RebuildState(bool notify, bool reuseCatalogCache = false)
         {
             bool readOnly = _editSession.IsReadOnly;
             HubLayoutDocument doc = _editSession.WorkingDocument;
@@ -3008,93 +3074,125 @@ namespace ZeroEngine.HubDecoration
                 EvaluateGridCursorValidation(activeZoneDesc, doc, roomLayout, selectedPlacement, out cursorFootprint, out cursorValidation);
             }
 
-            // Build item candidate views & smart-filtered categories using the exact same validator as Place!
-            var allCandidates = new List<HubEditorCatalogItemView>();
-            var activeCategories = new List<string> { _allCategoryLabel };
-            var activeCategorySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _allCategoryLabel };
-
-            var specs = _catalog.Definitions;
-            for (int i = 0; i < specs.Count; i++)
+            // Build or reuse item candidate views & smart-filtered categories (F6: skip O(specs*placements)
+            // revalidation during transient Hover / MovePreview / Camera / Category updates).
+            string activeTargetIdForCache = _targetKind switch
             {
-                var spec = specs[i];
-                if (spec == null) continue;
+                HubEditorTargetKind.Zone => activeZoneDesc?.ZoneId ?? string.Empty,
+                HubEditorTargetKind.Track => activeTrackDesc?.TrackId ?? string.Empty,
+                HubEditorTargetKind.AttachedSurface => _selectedSurfaceParentId ?? string.Empty,
+                _ => activeSlotDesc?.SlotId ?? string.Empty
+            };
+            string cursorPart = selectedPlacement != null
+                ? $"{selectedPlacement.PlacementId}:{selectedPlacement.DecorationId}"
+                : $"{_gridCursorPosition.X:F2},{_gridCursorPosition.Y:F2},{_gridCursorPosition.Z:F2},{_gridCursorEuler.Y:F0},{_trackCursorDistance:F2}";
+            int ownershipVer = _ownership is IVersionedDecorationOwnershipProvider versionedOwn ? versionedOwn.OwnershipVersion : 0;
+            string catalogCacheKey = $"{_editSession.HistoryVersion}|{doc.Revision}|{ownershipVer}|{readOnly}|{(byte)_targetKind}|{activeTargetIdForCache}|{cursorPart}|{_filterIncompatibleItems}";
 
-                DecorationStockInfo stock = _ownership.GetStock(spec.DecorationId);
-                int usedGlobal = doc.CountGlobalPlacements(spec.DecorationId);
-                int remaining = stock.IsInfinite ? int.MaxValue : Math.Max(0, stock.OwnedCount - usedGlobal);
+            List<HubEditorCatalogItemView> allCandidates;
+            List<string> orderedCategories;
 
-                bool tagCompatible;
-                bool maskCompatible;
-                if (_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null)
-                {
-                    maskCompatible = (spec.PlacementMask & HubPlacementMask.Zone) != 0;
-                    tagCompatible = maskCompatible && HubDescriptorHelpers.AnyTagMatches(activeZoneDesc.AllowedTags, spec.Tags);
-                }
-                else if (_targetKind == HubEditorTargetKind.Track && activeTrackDesc != null)
-                {
-                    maskCompatible = (spec.PlacementMask & HubPlacementMask.Track) != 0;
-                    tagCompatible = maskCompatible && HubDescriptorHelpers.AnyTagMatches(activeTrackDesc.AllowedTags, spec.Tags);
-                }
-                else if (_targetKind == HubEditorTargetKind.AttachedSurface && activeSurfaceParentSpec != null)
-                {
-                    maskCompatible = (spec.PlacementMask & HubPlacementMask.AttachedSurface) != 0;
-                    tagCompatible = maskCompatible &&
-                                    (spec.RequiredSurfaceTags.Count == 0 ||
-                                     HubDescriptorHelpers.ContainsTag(spec.RequiredSurfaceTags, activeSurfaceParentSpec.ProvidedSurfaceTag));
-                }
-                else
-                {
-                    maskCompatible = (spec.PlacementMask & HubPlacementMask.Slot) != 0;
-                    tagCompatible = maskCompatible &&
-                                    (activeSlotDesc == null || (activeSlotDesc.IsPlayerEditable && HubDescriptorHelpers.AnyTagMatches(activeSlotDesc.AllowedTags, spec.Tags)));
-                }
-
-                bool hasActiveFilterTarget =
-                    (_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null) ||
-                    (_targetKind == HubEditorTargetKind.Track && activeTrackDesc != null) ||
-                    (_targetKind == HubEditorTargetKind.AttachedSurface && activeSurfaceParentSpec != null) ||
-                    (_targetKind == HubEditorTargetKind.Slot && activeSlotDesc != null);
-
-                if (_filterIncompatibleItems && hasActiveFilterTarget && !tagCompatible)
-                    continue;
-
-                bool equipped = selectedPlacement != null &&
-                                string.Equals(selectedPlacement.DecorationId, spec.DecorationId, StringComparison.OrdinalIgnoreCase);
-
-                bool canPlaceNow = !readOnly && tagCompatible &&
-                                   (equipped || ValidateCatalogCandidateForCurrentTarget(spec, doc, roomLayout, activeSlotDesc, activeZoneDesc, activeTrackDesc, selectedPlacement).IsValid);
-
-                bool isSeasonal = spec.IsSeasonal;
-
-                allCandidates.Add(new HubEditorCatalogItemView(
-                    spec.DecorationId,
-                    LocalizeOrFallback($"deco:{spec.DecorationId}", string.IsNullOrEmpty(spec.DisplayName) ? spec.DecorationId : spec.DisplayName),
-                    spec.Category,
-                    stock.IsUnlocked,
-                    stock.IsInfinite,
-                    stock.OwnedCount,
-                    remaining,
-                    tagCompatible,
-                    canPlaceNow,
-                    equipped,
-                    spec.ComplexityCost,
-                    isSeasonal));
-
-                if (!string.IsNullOrWhiteSpace(spec.Category) && activeCategorySet.Add(spec.Category))
-                    activeCategories.Add(spec.Category);
+            if (reuseCatalogCache &&
+                _cachedAllCandidates != null &&
+                _cachedOrderedCategories != null &&
+                string.Equals(_cachedCatalogKey, catalogCacheKey, StringComparison.Ordinal))
+            {
+                allCandidates = _cachedAllCandidates;
+                orderedCategories = _cachedOrderedCategories;
             }
+            else
+            {
+                allCandidates = new List<HubEditorCatalogItemView>();
+                var activeCategories = new List<string> { _allCategoryLabel };
+                var activeCategorySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { _allCategoryLabel };
 
-            var orderedCategories = new List<string>(_allCategories.Count);
-            for (int i = 0; i < _allCategories.Count; i++)
-            {
-                string c = _allCategories[i];
-                if (!_filterIncompatibleItems || activeCategorySet.Contains(c))
-                    orderedCategories.Add(c);
-            }
-            for (int i = 0; i < activeCategories.Count; i++)
-            {
-                if (!orderedCategories.Contains(activeCategories[i]))
-                    orderedCategories.Add(activeCategories[i]);
+                var specs = _catalog.Definitions;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    var spec = specs[i];
+                    if (spec == null) continue;
+
+                    DecorationStockInfo stock = _ownership.GetStock(spec.DecorationId);
+                    int usedGlobal = doc.CountGlobalPlacements(spec.DecorationId);
+                    int remaining = stock.IsInfinite ? int.MaxValue : Math.Max(0, stock.OwnedCount - usedGlobal);
+
+                    bool tagCompatible;
+                    bool maskCompatible;
+                    if (_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null)
+                    {
+                        maskCompatible = (spec.PlacementMask & HubPlacementMask.Zone) != 0;
+                        tagCompatible = maskCompatible && HubDescriptorHelpers.AnyTagMatches(activeZoneDesc.AllowedTags, spec.Tags);
+                    }
+                    else if (_targetKind == HubEditorTargetKind.Track && activeTrackDesc != null)
+                    {
+                        maskCompatible = (spec.PlacementMask & HubPlacementMask.Track) != 0;
+                        tagCompatible = maskCompatible && HubDescriptorHelpers.AnyTagMatches(activeTrackDesc.AllowedTags, spec.Tags);
+                    }
+                    else if (_targetKind == HubEditorTargetKind.AttachedSurface && activeSurfaceParentSpec != null)
+                    {
+                        maskCompatible = (spec.PlacementMask & HubPlacementMask.AttachedSurface) != 0;
+                        tagCompatible = maskCompatible &&
+                                        (spec.RequiredSurfaceTags.Count == 0 ||
+                                         HubDescriptorHelpers.ContainsTag(spec.RequiredSurfaceTags, activeSurfaceParentSpec.ProvidedSurfaceTag));
+                    }
+                    else
+                    {
+                        maskCompatible = (spec.PlacementMask & HubPlacementMask.Slot) != 0;
+                        tagCompatible = maskCompatible &&
+                                        (activeSlotDesc == null || (activeSlotDesc.IsPlayerEditable && HubDescriptorHelpers.AnyTagMatches(activeSlotDesc.AllowedTags, spec.Tags)));
+                    }
+
+                    bool hasActiveFilterTarget =
+                        (_targetKind == HubEditorTargetKind.Zone && activeZoneDesc != null) ||
+                        (_targetKind == HubEditorTargetKind.Track && activeTrackDesc != null) ||
+                        (_targetKind == HubEditorTargetKind.AttachedSurface && activeSurfaceParentSpec != null) ||
+                        (_targetKind == HubEditorTargetKind.Slot && activeSlotDesc != null);
+
+                    if (_filterIncompatibleItems && hasActiveFilterTarget && !tagCompatible)
+                        continue;
+
+                    bool equipped = selectedPlacement != null &&
+                                    string.Equals(selectedPlacement.DecorationId, spec.DecorationId, StringComparison.OrdinalIgnoreCase);
+
+                    bool canPlaceNow = !readOnly && tagCompatible &&
+                                       (equipped || ValidateCatalogCandidateForCurrentTarget(spec, doc, roomLayout, activeSlotDesc, activeZoneDesc, activeTrackDesc, selectedPlacement).IsValid);
+
+                    bool isSeasonal = spec.IsSeasonal;
+
+                    allCandidates.Add(new HubEditorCatalogItemView(
+                        spec.DecorationId,
+                        LocalizeOrFallback($"deco:{spec.DecorationId}", string.IsNullOrEmpty(spec.DisplayName) ? spec.DecorationId : spec.DisplayName),
+                        spec.Category,
+                        stock.IsUnlocked,
+                        stock.IsInfinite,
+                        stock.OwnedCount,
+                        remaining,
+                        tagCompatible,
+                        canPlaceNow,
+                        equipped,
+                        spec.ComplexityCost,
+                        isSeasonal));
+
+                    if (!string.IsNullOrWhiteSpace(spec.Category) && activeCategorySet.Add(spec.Category))
+                        activeCategories.Add(spec.Category);
+                }
+
+                orderedCategories = new List<string>(_allCategories.Count);
+                for (int i = 0; i < _allCategories.Count; i++)
+                {
+                    string c = _allCategories[i];
+                    if (!_filterIncompatibleItems || activeCategorySet.Contains(c))
+                        orderedCategories.Add(c);
+                }
+                for (int i = 0; i < activeCategories.Count; i++)
+                {
+                    if (!orderedCategories.Contains(activeCategories[i]))
+                        orderedCategories.Add(activeCategories[i]);
+                }
+
+                _cachedCatalogKey = catalogCacheKey;
+                _cachedAllCandidates = allCandidates;
+                _cachedOrderedCategories = orderedCategories;
             }
 
             if (_selectedCategoryIndex >= orderedCategories.Count)
@@ -3251,7 +3349,8 @@ namespace ZeroEngine.HubDecoration
                 surfacePlacements: surfacePlacements,
                 hoverPreviewFlipX: hoverPreviewFlipX,
                 canCycleRotationAxis: !readOnly && activeRotMode == HubRotationMode.Free3D,
-                selectedFree3DAxis: _selectedFree3DAxis);
+                selectedFree3DAxis: _selectedFree3DAxis,
+                toastSeverity: _toastSeverity);
 
             if (notify)
                 OnStateChanged?.Invoke(_state);

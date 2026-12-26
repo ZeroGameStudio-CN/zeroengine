@@ -1433,7 +1433,15 @@ namespace ZeroEngine.HubDecoration.Tests
                     mr.GetPropertyBlock(finalMpb);
                     Assert.That(finalMpb.GetFloat("_CustomExtFloat"), Is.EqualTo(42f).Within(0.001f), "External MPB float must survive deselect.");
                     if (testMat.HasProperty("_BaseColor"))
-                        Assert.That(finalMpb.GetColor("_BaseColor").g, Is.EqualTo(goldCol.g).Within(0.01f), "Restored MPB color must match updated gold variant, not stale warm.");
+                    {
+                        // I07 + I17: Per-material slot highlight clears cleanly without injecting a permanent _BaseColor override into renderer-level MPB,
+                        // so sharedMaterial goldCol renders unshadowed AND external renderer-level floats survive intact!
+                        Assert.IsFalse(finalMpb.HasColor("_BaseColor"), "No-MPB renderer must not acquire a permanent _BaseColor override in renderer-level MPB.");
+                        var slot0Mpb = new MaterialPropertyBlock();
+                        mr.GetPropertyBlock(slot0Mpb, 0);
+                        Assert.IsTrue(slot0Mpb.isEmpty, "Per-material highlight slot block must be completely cleared on Clear().");
+                        Assert.That(mr.sharedMaterial.GetColor("_BaseColor").g, Is.EqualTo(goldCol.g).Within(0.01f), "sharedMaterial color must remain goldCol.");
+                    }
                 }
                 UnityEngine.Object.DestroyImmediate(matObj);
                 UnityEngine.Object.DestroyImmediate(testMat);
@@ -1483,6 +1491,867 @@ namespace ZeroEngine.HubDecoration.Tests
                 var tcs = new TaskCompletionSource<IHubDecorationHandle>();
                 ct.Register(() => throw new InvalidOperationException("Simulated throwing cancel callback"));
                 return tcs.Task;
+            }
+        }
+
+        [Test]
+        public void V2ElevationRegression_GuestToHostTransition_StationaryHighlighter_NoRetryThrash_AndSurfaceGhost()
+        {
+#if ZE_HUBDECOR_HAS_MULTIPLAYER
+            // F1: Direct Guest(epoch 1) -> Host(epoch 2) atomic transition succeeds without ReadOnly deadlock,
+            // while same/older epoch is strictly refused!
+            var f1Auth = new HubPresentationAuthorityController();
+            var f1Coord = new HubMultiplayerSyncCoordinator(f1Auth, requireExplicitGuestSession: true);
+            Assert.IsTrue(f1Coord.BeginGuestSession(1u));
+            Assert.IsTrue(f1Auth.IsReadOnly);
+
+            var snapEpoch2 = new HubPresentationSnapshot(1u, "new_host", "", false, Array.Empty<HubRoomSnapshot>());
+            Assert.IsFalse(f1Coord.TryTransitionToHostSession(1u, snapEpoch2, out _), "Same epoch must NOT transition Guest to Host.");
+            Assert.IsTrue(f1Auth.IsReadOnly);
+
+            Assert.IsTrue(f1Coord.TryTransitionToHostSession(2u, snapEpoch2, out string transErr), transErr);
+            Assert.IsTrue(f1Coord.IsHostSessionActive);
+            Assert.IsFalse(f1Coord.IsGuestViewingHost);
+            Assert.That(f1Auth.Mode, Is.EqualTo(HubAuthorityMode.LocalOwned));
+#endif
+
+            var roomGo = new GameObject("V2ElevRoom");
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript("v2_room", new[] { "Test" },
+                zoneList: new[]
+                {
+                    new HubRoomAnchorBinding.ZoneAuthoring
+                    {
+                        zoneId = "deck",
+                        orientation = HubZoneOrientation.FloorXZ,
+                        boundsMin = new Vector3(-4f, 0f, -4f),
+                        boundsMax = new Vector3(4f, 4f, 4f),
+                        gridCellSize = 1f,
+                        allowedTags = new[] { "floor", "table" },
+                        allowStacking = true
+                    }
+                });
+
+            var tablePrefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var cupPrefab = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            var defTable = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defTable.ConfigureForScript("v2_tbl", "Table", "furniture", new[] { "floor", "table" }, tablePrefab,
+                mask: HubPlacementMask.Zone, providedSurface: "top", surfaceOffset: new Vector3(0f, 1.25f, 0f), surfaceBounds: new Vector3(2f, 1f, 2f));
+            var defCup = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defCup.ConfigureForScript("v2_cup", "Cup", "small", new[] { "small" }, cupPrefab,
+                mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" });
+            var defBroken = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defBroken.ConfigureForScript("v2_missing", "Missing", "floor", new[] { "floor" }, null,
+                mask: HubPlacementMask.Zone);
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalogAsset.SetDefinitionsForScript(new[] { defTable, defCup, defBroken });
+
+            HubDecorationSession session = null;
+            DefaultHubSelectionHighlighter hl = null;
+            DefaultHubDecorationGhostPreview ghost = null;
+            try
+            {
+                // F2: Stationary selection highlighter Tick() performs ZERO additional mesh rebuilds!
+                hl = new DefaultHubSelectionHighlighter();
+                var stationaryCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                hl.HighlightTarget(stationaryCube, Color.green, false);
+                int buildsAfterHighlight = hl.BoxMeshRebuildCount;
+                Assert.That(buildsAfterHighlight, Is.EqualTo(1));
+                for (int f = 0; f < 30; f++)
+                    hl.Tick(0.016f);
+                Assert.That(hl.BoxMeshRebuildCount, Is.EqualTo(buildsAfterHighlight), "Stationary Tick() must NOT rebuild bracket mesh every frame.");
+                hl.Clear();
+                UnityEngine.Object.DestroyImmediate(stationaryCube);
+
+                // F9: Failed mount is NOT retried on unrelated ApplyComposition calls; only ReconcilePendingOrFailedMounts retries!
+                int mountAttempts = 0;
+                var countingLoader = new CallbackAssetLoader((key, prefab, parent) =>
+                {
+                    if (prefab == null)
+                    {
+                        mountAttempts++;
+                        return Task.FromResult<IHubDecorationHandle>(null);
+                    }
+                    return DefaultPrefabHubDecorationAssetLoader.Instance.MountAsync(key, prefab, parent, CancellationToken.None);
+                });
+                session = new HubDecorationSession(binding, catalogAsset, countingLoader);
+                var compWithMissing = new ResolvedHubComposition("v2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:tbl1", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "deck", "", "v2_tbl", "", new HubLocalPose(new HubVec3(1f, 0f, 0f))),
+                        new ResolvedDecorationEntry("personal:bad1", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "deck", "", "v2_missing", "", new HubLocalPose(new HubVec3(-1f, 0f, 0f)))
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compWithMissing);
+                Assert.That(mountAttempts, Is.EqualTo(1));
+                Assert.That(session.FailedEntryKeys, Does.Contain("personal:bad1"));
+
+                // Apply an unrelated composition edit (move tbl1) -> bad1 must NOT thrash-retry!
+                var compMoved = new ResolvedHubComposition("v2_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:tbl1", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "deck", "", "v2_tbl", "", new HubLocalPose(new HubVec3(2f, 0f, 0f))),
+                        new ResolvedDecorationEntry("personal:bad1", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "deck", "", "v2_missing", "", new HubLocalPose(new HubVec3(-1f, 0f, 0f)))
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compMoved);
+                Assert.That(mountAttempts, Is.EqualTo(1), "Unrelated ApplyComposition must NOT retry already-failed mounts (F9).");
+
+                session.ReconcilePendingOrFailedMounts();
+                Assert.That(mountAttempts, Is.EqualTo(2), "Explicit ReconcilePendingOrFailedMounts must retry failed mounts.");
+
+                // F4: AttachedSurface mount resolution + ShowGhostOnTransform mounts ghost directly on parent's surface!
+                Assert.IsTrue(session.TryResolveAttachedSurfaceMount("tbl1", out Transform surfParent, out Vector3 surfOffset));
+                Assert.IsNotNull(surfParent);
+                Assert.That(surfOffset.y, Is.EqualTo(1.25f).Within(0.01f));
+
+                ghost = new DefaultHubDecorationGhostPreview(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance);
+                ghost.ShowGhostOnTransform(surfParent, surfOffset, "tbl1", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "v2_cup", isValid: true);
+                Assert.IsTrue(ghost.IsShowing);
+                Assert.IsNotNull(ghost.PivotTransform);
+                Assert.That(ghost.PivotTransform.position.x, Is.EqualTo(2f).Within(0.05f), "Surface ghost must inherit live parent X=2 position.");
+                Assert.That(ghost.PivotTransform.position.y, Is.GreaterThan(1.2f), "Surface ghost must sit atop parent tabletop surface offset.");
+                ghost.Hide();
+            }
+            finally
+            {
+                ghost?.Dispose();
+                hl?.Dispose();
+                session?.Dispose();
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(tablePrefab);
+                UnityEngine.Object.DestroyImmediate(cupPrefab);
+                UnityEngine.Object.DestroyImmediate(defTable);
+                UnityEngine.Object.DestroyImmediate(defCup);
+                UnityEngine.Object.DestroyImmediate(defBroken);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
+
+        private sealed class CallbackAssetLoader : IHubDecorationAssetLoader
+        {
+            private readonly Func<string, GameObject, Transform, Task<IHubDecorationHandle>> _fn;
+            public CallbackAssetLoader(Func<string, GameObject, Transform, Task<IHubDecorationHandle>> fn) => _fn = fn;
+            public Task<IHubDecorationHandle> MountAsync(string assetKey, GameObject directPrefab, Transform parent, CancellationToken ct) =>
+                _fn(assetKey, directPrefab, parent);
+        }
+
+        private sealed class FakeSurfaceAnchorComponent : MonoBehaviour, IHubDecorationSurfaceAnchor
+        {
+            public Transform AnchorTransform;
+            public Transform SurfaceAnchorTransform => AnchorTransform;
+        }
+
+        private sealed class SpyTargetCameraController : IHubDecorationTargetCameraController
+        {
+            public int FocusSlotCount;
+            public int FocusOverviewCount;
+            public int FocusWorldPosCount;
+            public Vector3 LastWorldPos;
+            public void OnEnterEditMode(IHubRoomBinding roomBinding, HubRoomDescriptor room) { }
+            public void FocusSlot(IHubRoomBinding roomBinding, HubEditorSlotSummary slot) => FocusSlotCount++;
+            public void FocusOverview(IHubRoomBinding roomBinding, HubRoomDescriptor room) => FocusOverviewCount++;
+            public void FocusWorldPosition(IHubRoomBinding roomBinding, Vector3 worldPosition) { FocusWorldPosCount++; LastWorldPos = worldPosition; }
+            public void Tick(float unscaledDeltaTime) { }
+            public void OnExitEditMode() { }
+            public void Dispose() { }
+        }
+
+        [Test]
+        public void V2Round2AuditRegression_UnitySurfaceAnchorRetryMpbThumbUrpGhostOpenAndNarrowViewport()
+        {
+            var roomGo = new GameObject("R2AuditRoom");
+            var camGo = new GameObject("R2AuditCam");
+            var cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(0f, 3f, -12f);
+
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript(
+                "r2_audit_room",
+                new[] { "MainBase" },
+                slotList: new[]
+                {
+                    new HubRoomAnchorBinding.SlotAuthoring { slotId = "s_fallback", displayName = "Fallback", localOffset = new Vector3(-10f, 0f, 0f), allowedTags = new[] { "floor" } }
+                },
+                trackList: new[]
+                {
+                    new HubRoomAnchorBinding.TrackAuthoring { trackId = "t_main", displayName = "MainTrack", startLocal = new Vector3(2f, 0f, 1f), endLocal = new Vector3(12f, 0f, 1f), allowedTags = new[] { "floor" } }
+                },
+                zoneList: new[]
+                {
+                    new HubRoomAnchorBinding.ZoneAuthoring { zoneId = "z_deck", displayName = "Deck", orientation = HubZoneOrientation.FloorXZ, boundsMin = new Vector3(-6f, 0f, -4f), boundsMax = new Vector3(6f, 4f, 4f), gridCellSize = 1f, allowedTags = new[] { "floor", "table" }, allowStacking = true },
+                    new HubRoomAnchorBinding.ZoneAuthoring { zoneId = "z_wall", displayName = "Wall", orientation = HubZoneOrientation.WallXY, boundsMin = new Vector3(-6f, 1f, 3f), boundsMax = new Vector3(6f, 5f, 3.2f), gridCellSize = 1f, allowedTags = new[] { "wall" } }
+                });
+
+            // Parent prefab with explicit IHubDecorationSurfaceAnchor child
+            var parentPrefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            parentPrefab.AddComponent<FakeVariantReceiver>();
+            var anchorChild = new GameObject("TabletopAnchor");
+            anchorChild.transform.SetParent(parentPrefab.transform, false);
+            anchorChild.transform.localPosition = new Vector3(0f, 1.4f, 0.25f);
+            var anchorComp = parentPrefab.AddComponent<FakeSurfaceAnchorComponent>();
+            anchorComp.AnchorTransform = anchorChild.transform;
+
+            var childPrefab = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+
+            var defParent = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defParent.ConfigureForScript("r2_tbl", "Table", "furniture", new[] { "floor", "table" }, parentPrefab,
+                mask: HubPlacementMask.Zone | HubPlacementMask.Track | HubPlacementMask.Slot,
+                variants: new[] { "warm", "frost" },
+                providedSurface: "top", surfaceOffset: new Vector3(0f, 1.4f, 0f), surfaceBounds: new Vector3(2f, 1f, 2f));
+            var defChild = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+#if ZE_HUBDECOR_HAS_RENDER_URP
+            var influenceExt = ScriptableObject.CreateInstance<HubSurfaceInfluenceExtension>();
+            influenceExt.contactAO = 0.5f;
+            influenceExt.coverageRemoval = 0.8f;
+            defChild.ConfigureForScript("r2_cup", "Cup", "small", new[] { "small" }, childPrefab,
+                mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" },
+                extensionAssets: new ScriptableObject[] { influenceExt });
+#else
+            defChild.ConfigureForScript("r2_cup", "Cup", "small", new[] { "small" }, childPrefab,
+                mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" });
+#endif
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalogAsset.SetDefinitionsForScript(new[] { defParent, defChild });
+
+            HubDecorationSession session = null;
+            DefaultHubSelectionHighlighter hl = null;
+            DefaultHubDecorationThumbnailProvider thumb = null;
+            DefaultHubDecorationGhostPreview ghost = null;
+            HubDecorationEditorPanel panel = null;
+            Material unshadowedMat = null;
+            Material multiMat0 = null;
+            Material multiMat1 = null;
+            GameObject multiPrefab = null;
+            GameObject cleanCube = null;
+            try
+            {
+                // 1. I05 + M09: Parent with IHubDecorationSurfaceAnchor uses LogicalSurfaceAnchor under PoseRoot
+                //    AND clearing variant "warm" -> "" notifies IHubDecorationVariantReceiver!
+                session = new HubDecorationSession(binding, catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance);
+                var comp1 = new ResolvedHubComposition("r2_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p1", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z_deck", "", "r2_tbl", "warm", new HubLocalPose(new HubVec3(1f, 0f, 0f))),
+                        new ResolvedDecorationEntry("personal:c1", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p1", "r2_cup", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(comp1);
+                var p1Go = session.MountedInstances["personal:p1"];
+                var c1Go = session.MountedInstances["personal:c1"];
+                Assert.That(p1Go.GetComponent<FakeVariantReceiver>().LastVariant, Is.EqualTo("warm"));
+                Assert.IsFalse(c1Go.transform.IsChildOf(p1Go.transform), "AttachedSurface child PoseRoot must live under LogicalSurfaceAnchor (under PoseRoot), NOT inside parent instance/MotionPivot (I05).");
+                Assert.That(c1Go.transform.position.y, Is.EqualTo(1.4f).Within(0.02f));
+                Assert.That(c1Go.transform.position.z, Is.EqualTo(0.25f).Within(0.02f));
+
+                // Update parent to X=4 AND reset variant back to "" (M09)
+                var comp2 = new ResolvedHubComposition("r2_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p1", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z_deck", "", "r2_tbl", "", new HubLocalPose(new HubVec3(4f, 0f, 0f))),
+                        new ResolvedDecorationEntry("personal:c1", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p1", "r2_cup", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(comp2);
+                Assert.That(p1Go.GetComponent<FakeVariantReceiver>().LastVariant, Is.EqualTo(string.Empty), "Clearing variant to empty string must notify IHubDecorationVariantReceiver (M09).");
+                Assert.That(c1Go.transform.position.x, Is.EqualTo(4f).Within(0.02f), "Child LogicalSurfaceAnchor must snap immediately to parent's new X=4 logical position.");
+
+#if ZE_HUBDECOR_HAS_RENDER_URP
+                // M05 + R-6: HubUrpSurfaceInfluenceContributor collects exact logical child emitter at X=4 AND AfterUnmountAll + Dispose publishes null at most ONCE!
+                int nullPublishCount = 0;
+                int nonNullPublishCount = 0;
+                Vector2 lastEmitterPos = Vector2.zero;
+                var urpContrib = new HubUrpSurfaceInfluenceContributor(emitters =>
+                {
+                    if (emitters == null || emitters.Count == 0)
+                        nullPublishCount++;
+                    else
+                    {
+                        nonNullPublishCount++;
+                        lastEmitterPos = emitters[0].positionXZ;
+                    }
+                });
+                session.AddContributor(urpContrib);
+                session.ApplyComposition(comp2, HubAuthorityMode.LocalOwned, presentationSourceKey: "urp_check");
+                Assert.That(nonNullPublishCount, Is.EqualTo(1));
+                Assert.That(lastEmitterPos.x, Is.EqualTo(4f).Within(0.02f), "URP emitter must reflect child's logical settled X=4 position.");
+                urpContrib.AfterUnmountAll();
+                urpContrib.AfterUnmountAll();
+                urpContrib.Dispose();
+                Assert.That(nullPublishCount, Is.EqualTo(1), "Idempotent ClearPublished must fire null publish at most once across AfterUnmountAll + Dispose (M05).");
+#endif
+
+                // 2. I06: Failed mount due to bad Slot TargetId auto-retries when TargetId is fixed on the same InstanceKey + DecorationId!
+                var compBadTarget = new ResolvedHubComposition("r2_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p_fix", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "nonexistent_slot", "", "r2_tbl", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compBadTarget);
+                Assert.That(session.FailedEntryKeys, Does.Contain("personal:p_fix"));
+                var compFixedTarget = new ResolvedHubComposition("r2_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p_fix", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "s_fallback", "", "r2_tbl", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compFixedTarget);
+                Assert.IsTrue(session.MountedInstances.ContainsKey("personal:p_fix"), "Fixing TargetId on same InstanceKey+DecorationId must clear failure signature and auto-retry (I06).");
+
+                // 3. I07: No-MPB renderer Highlight -> Clear leaves HasPropertyBlock() == false so subsequent sharedMaterial edits are unshadowed!
+                cleanCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                var cleanMr = cleanCube.GetComponent<MeshRenderer>();
+                unshadowedMat = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+                if (unshadowedMat.HasProperty("_BaseColor")) unshadowedMat.SetColor("_BaseColor", Color.red);
+                cleanMr.sharedMaterial = unshadowedMat;
+                Assert.IsFalse(cleanMr.HasPropertyBlock());
+                hl = new DefaultHubSelectionHighlighter();
+                hl.HighlightTarget(cleanCube, Color.cyan, false);
+                hl.Clear();
+                Assert.IsFalse(cleanMr.HasPropertyBlock(), "No-MPB renderer must return to HasPropertyBlock()==false after Clear() so sharedMaterial edits are never shadowed (I07).");
+                var cleanSlot0 = new MaterialPropertyBlock();
+                cleanMr.GetPropertyBlock(cleanSlot0, 0);
+                Assert.IsTrue(cleanSlot0.isEmpty);
+
+                // 4. I08 + R-1 + F12: Serialized async thumbnail queue prevents concurrent mounts into shared _studioStageRoot
+                //    even under GraphicsDeviceType.Null via CaptureOverrideForTests!
+                var deferredThumbLoader = new DeferredAssetLoader();
+                var stubTex = new Texture2D(4, 4);
+                var stubSprite = Sprite.Create(stubTex, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f));
+                try
+                {
+                    thumb = new DefaultHubDecorationThumbnailProvider(catalogAsset, deferredThumbLoader, enableOffscreenRender: true, allowEditModeOffscreen: true)
+                    {
+                        CaptureOverrideForTests = (_, _) => stubSprite
+                    };
+                    thumb.GetThumbnail("r2_tbl");
+                    thumb.GetThumbnail("r2_cup");
+                    Assert.That(deferredThumbLoader.Pending.Count, Is.EqualTo(1), "Async thumbnail capture must serialize strictly 1 mount at a time to prevent photobombing (I08).");
+                    var firstThumbGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    var firstHandle = new CountingHandle(firstThumbGo);
+                    deferredThumbLoader.Pending[0].SetResult(firstHandle);
+                    Assert.That(firstHandle.ReleaseCount, Is.EqualTo(1), "First thumbnail handle must be released immediately after capture.");
+                    Assert.That(deferredThumbLoader.Pending.Count, Is.EqualTo(2), "Second queued thumbnail should begin mounting only after first capture finishes.");
+                    deferredThumbLoader.Pending[1].SetCanceled();
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(stubSprite);
+                    UnityEngine.Object.DestroyImmediate(stubTex);
+                }
+
+                // 5. M06 + M07: Ghost recovers after failed load AND clears per-material indexed MPBs!
+                bool failNextGhost = true;
+                multiPrefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                multiMat0 = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+                multiMat1 = new Material(Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard"));
+                var multiMr = multiPrefab.GetComponent<MeshRenderer>();
+                multiMr.sharedMaterials = new[] { multiMat0, multiMat1 };
+                var multiSlotMpb = new MaterialPropertyBlock();
+                multiSlotMpb.SetFloat("_TestSlotKey", 9f);
+                multiMr.SetPropertyBlock(multiSlotMpb, 1);
+                var defMulti = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+                defMulti.ConfigureForScript("r2_multi", "Multi", "furniture", new[] { "floor" }, multiPrefab, mask: HubPlacementMask.Zone);
+                catalogAsset.SetDefinitionsForScript(new[] { defParent, defChild, defMulti });
+                var flakyLoader = new CallbackAssetLoader((key, prefab, parent) =>
+                {
+                    if (failNextGhost)
+                    {
+                        failNextGhost = false;
+                        return Task.FromResult<IHubDecorationHandle>(null);
+                    }
+                    var t = DefaultPrefabHubDecorationAssetLoader.Instance.MountAsync(key, prefab, parent, CancellationToken.None);
+                    // Simulate a prop Awake() / pooled instance applying a per-material indexed MPB on slot 1 (M07)
+                    if (t.IsCompletedSuccessfully && t.Result?.Instance != null)
+                    {
+                        var instMr = t.Result.Instance.GetComponentInChildren<MeshRenderer>();
+                        if (instMr != null)
+                            instMr.SetPropertyBlock(multiSlotMpb, 1);
+                    }
+                    return t;
+                });
+                ghost = new DefaultHubDecorationGhostPreview(catalogAsset, flakyLoader);
+                ghost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "r2_multi", isValid: true);
+                Assert.IsFalse(ghost.IsShowing, "Null ghost handle must cleanly reset active ghost state (M06).");
+                ghost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "r2_multi", isValid: true);
+                Assert.IsTrue(ghost.IsShowing, "Subsequent ghost hover must recover cleanly after prior failed load (M06).");
+                var ghostMr = ghost.PivotTransform.GetComponentInChildren<MeshRenderer>();
+                Assert.IsNotNull(ghostMr);
+                var ghostSlot1 = new MaterialPropertyBlock();
+                ghostMr.GetPropertyBlock(ghostSlot1, 1);
+                Assert.IsTrue(ghostSlot1.isEmpty, "Ghost must clear per-material indexed MPBs on all submeshes (M07).");
+                UnityEngine.Object.DestroyImmediate(defMulti);
+
+                // 6. M08 + I09 + M15: Unambiguous Open(vm, binding, null) + OpenWithServices + Track camera FocusWorldPosition + 4:3 CommitPill fit!
+                var coreCatalog = catalogAsset.BuildCatalog();
+                var roomDesc = binding.BuildRoomDescriptor();
+                var editSession = new HubEditSession(new[] { roomDesc }, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+                var presets = new[]
+                {
+                    new HubEditorPresetSlot("p1", "温馨"),
+                    new HubEditorPresetSlot("p2", "冰霜"),
+                    new HubEditorPresetSlot("p3", "清爽")
+                };
+                var vm = new HubDecorationEditorViewModel(roomDesc, editSession, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance, presetSlots: presets);
+                var spyCam = new SpyTargetCameraController();
+                panel = HubDecorationEditorPanel.CreateRuntimeInstance(HubDecorationEditorTheme.CreateBottomDockPreset(), ownsTheme: true);
+                // M08: legacy 3-arg null compiles with zero ambiguity
+                panel.Open(vm, binding, null);
+                panel.Close();
+                // Services entry with Track camera controller (I09)
+                panel.OpenWithServices(vm, binding, new HubDecorationEditorServices
+                {
+                    CameraController = spyCam,
+                    OwnsCameraController = false,
+                    WorldCameraProvider = () => cam
+                });
+                int slotFocusBefore = spyCam.FocusSlotCount;
+                Assert.IsTrue(vm.SelectTrackById("t_main"));
+                Assert.That(spyCam.FocusWorldPosCount, Is.GreaterThanOrEqualTo(1), "Selecting Track must focus track world position via IHubDecorationTargetCameraController (I09).");
+                Assert.That(spyCam.FocusSlotCount, Is.EqualTo(slotFocusBefore), "Selecting Track must NOT falsely focus an unrelated Slot.");
+
+                // M15: Narrow 4:3 (1024x768 -> scaled 1663x1247) TopFloatingBar must keep CommitPill completely inside TopFloatingBar!
+                panel.CanvasRoot.sizeDelta = new Vector2(1663f, 1247f);
+                var topBar = panel.CanvasRoot.Find("BottomDockWorkbench/TopFloatingBar") as RectTransform;
+                var commitPill = topBar?.Find("CommitPill") as RectTransform;
+                Assert.IsNotNull(topBar);
+                Assert.IsNotNull(commitPill);
+                UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(topBar);
+                var barCorners = new Vector3[4];
+                var commitCorners = new Vector3[4];
+                topBar.GetWorldCorners(barCorners);
+                commitPill.GetWorldCorners(commitCorners);
+                Assert.That(commitCorners[2].x, Is.LessThanOrEqualTo(barCorners[2].x + 0.5f),
+                    "CommitPill right edge must stay completely inside TopFloatingBar at 4:3 viewport (M15).");
+                panel.Close();
+            }
+            finally
+            {
+                if (panel != null) UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                ghost?.Dispose();
+                thumb?.Dispose();
+                hl?.Dispose();
+                session?.Dispose();
+                if (cleanCube != null) UnityEngine.Object.DestroyImmediate(cleanCube);
+                if (multiPrefab != null) UnityEngine.Object.DestroyImmediate(multiPrefab);
+                if (unshadowedMat != null) UnityEngine.Object.DestroyImmediate(unshadowedMat);
+                if (multiMat0 != null) UnityEngine.Object.DestroyImmediate(multiMat0);
+                if (multiMat1 != null) UnityEngine.Object.DestroyImmediate(multiMat1);
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(camGo);
+                UnityEngine.Object.DestroyImmediate(parentPrefab);
+                UnityEngine.Object.DestroyImmediate(childPrefab);
+                UnityEngine.Object.DestroyImmediate(defParent);
+                UnityEngine.Object.DestroyImmediate(defChild);
+#if ZE_HUBDECOR_HAS_RENDER_URP
+                UnityEngine.Object.DestroyImmediate(influenceExt);
+#endif
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
+
+        private sealed class SyncCancelOnTokenLoader : IHubDecorationAssetLoader
+        {
+            private readonly bool _returnNullInsteadOfCancel;
+            public int MountCalls { get; private set; }
+            public SyncCancelOnTokenLoader(bool returnNullInsteadOfCancel) => _returnNullInsteadOfCancel = returnNullInsteadOfCancel;
+
+            public Task<IHubDecorationHandle> MountAsync(string assetKey, GameObject directPrefab, Transform parent, CancellationToken ct)
+            {
+                MountCalls++;
+                var tcs = new TaskCompletionSource<IHubDecorationHandle>();
+                ct.Register(() =>
+                {
+                    if (_returnNullInsteadOfCancel)
+                        tcs.TrySetResult(null);
+                    else
+                        tcs.TrySetCanceled();
+                });
+                return tcs.Task;
+            }
+        }
+
+        private sealed class ThrowingCancelAndReleaseLoader : IHubDecorationAssetLoader
+        {
+            private readonly bool _throwOnCancel;
+            private readonly bool _throwOnRelease;
+            public ThrowingCancelAndReleaseLoader(bool throwOnCancel, bool throwOnRelease)
+            {
+                _throwOnCancel = throwOnCancel;
+                _throwOnRelease = throwOnRelease;
+            }
+
+            private sealed class ThrowingHandle : IHubDecorationHandle
+            {
+                public GameObject Instance { get; }
+                private readonly bool _throwOnRelease;
+                public ThrowingHandle(GameObject go, bool throwOnRelease) { Instance = go; _throwOnRelease = throwOnRelease; }
+                public void Release()
+                {
+                    if (Instance != null) UnityEngine.Object.DestroyImmediate(Instance);
+                    if (_throwOnRelease) throw new InvalidOperationException("Simulated handle release error");
+                }
+            }
+
+            public Task<IHubDecorationHandle> MountAsync(string assetKey, GameObject directPrefab, Transform parent, CancellationToken ct)
+            {
+                if (_throwOnCancel)
+                {
+                    var tcs = new TaskCompletionSource<IHubDecorationHandle>();
+                    ct.Register(() => throw new InvalidOperationException("Simulated cancel callback error"));
+                    return tcs.Task;
+                }
+                var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                go.transform.SetParent(parent, false);
+                return Task.FromResult<IHubDecorationHandle>(new ThrowingHandle(go, _throwOnRelease));
+            }
+        }
+
+        [Test]
+        public void V2Round3AuditRegression_GhostSyncCancel_ScaledSurfaceAnchor_MissingParentRetry_EccentricRotateFollow_TrackInitVerticalFocus_AndAuxShader()
+        {
+            var roomGo = new GameObject("R3AuditRoom");
+            var camGo = new GameObject("R3AuditCam");
+            var cam = camGo.AddComponent<Camera>();
+            cam.transform.position = new Vector3(0f, 3f, -12f);
+
+            var binding = roomGo.AddComponent<HubRoomAnchorBinding>();
+            binding.ConfigureForScript(
+                "r3_audit_room",
+                new[] { "MainBase" },
+                zoneList: new[]
+                {
+                    new HubRoomAnchorBinding.ZoneAuthoring { zoneId = "z_deck", displayName = "Deck", orientation = HubZoneOrientation.FloorXZ, boundsMin = new Vector3(-8f, 0f, -6f), boundsMax = new Vector3(8f, 4f, 6f), gridCellSize = 1f, allowedTags = new[] { "floor", "table" }, allowStacking = true }
+                });
+
+            // Prefab 1: Eccentric anchor (0, 1.4, 0.25) with unit scale for F06 rotation follow
+            var parentEccentricPrefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var eccentricAnchorGo = new GameObject("EccentricAnchor");
+            eccentricAnchorGo.transform.SetParent(parentEccentricPrefab.transform, false);
+            eccentricAnchorGo.transform.localPosition = new Vector3(0f, 1.4f, 0.25f);
+            parentEccentricPrefab.AddComponent<FakeSurfaceAnchorComponent>().AnchorTransform = eccentricAnchorGo.transform;
+
+            // Prefab 2: Scaled surface anchor (localScale = 2,2,2) for F07 static anchor scale preservation
+            var parentScaledPrefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var scaledAnchorGo = new GameObject("ScaledAnchor");
+            scaledAnchorGo.transform.SetParent(parentScaledPrefab.transform, false);
+            scaledAnchorGo.transform.localPosition = new Vector3(0f, 1.0f, 0f);
+            scaledAnchorGo.transform.localScale = new Vector3(2f, 2f, 2f);
+            parentScaledPrefab.AddComponent<FakeSurfaceAnchorComponent>().AnchorTransform = scaledAnchorGo.transform;
+
+            // Child prefab also provides a surface for 2-level nesting (grandchild on child on parent!)
+            var childPrefab = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            var childTopGo = new GameObject("ChildTopAnchor");
+            childTopGo.transform.SetParent(childPrefab.transform, false);
+            childTopGo.transform.localPosition = new Vector3(0f, 0.5f, 0.15f);
+            childPrefab.AddComponent<FakeSurfaceAnchorComponent>().AnchorTransform = childTopGo.transform;
+
+            var grandChildPrefab = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+
+            var defEcc = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defEcc.ConfigureForScript("r3_ecc", "EccTable", "furniture", new[] { "floor", "table" }, parentEccentricPrefab,
+                mask: HubPlacementMask.Zone | HubPlacementMask.Track,
+                providedSurface: "top", surfaceOffset: new Vector3(0f, 1.4f, 0f), surfaceBounds: new Vector3(2f, 1f, 2f));
+            var defScaled = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defScaled.ConfigureForScript("r3_scaled", "ScaledTable", "furniture", new[] { "floor", "table" }, parentScaledPrefab,
+                mask: HubPlacementMask.Zone,
+                providedSurface: "top", surfaceOffset: new Vector3(0f, 1.0f, 0f), surfaceBounds: new Vector3(2f, 1f, 2f));
+            var defChild = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defChild.ConfigureForScript("r3_child", "ChildLamp", "small", new[] { "small" }, childPrefab,
+                mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "top" },
+                providedSurface: "mini_top", surfaceOffset: new Vector3(0f, 0.5f, 0f), surfaceBounds: new Vector3(1f, 0.5f, 1f));
+            var defGrand = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defGrand.ConfigureForScript("r3_grand", "GrandGem", "small", new[] { "small" }, grandChildPrefab,
+                mask: HubPlacementMask.AttachedSurface, requiredSurfaces: new[] { "mini_top" });
+
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalogAsset.SetDefinitionsForScript(new[] { defEcc, defScaled, defChild, defGrand });
+
+            HubDecorationSession session = null;
+            GameObject trackRoomGo = null;
+            GameObject vertRoomGo = null;
+            HubDecorationEditorPanel panel = null;
+            try
+            {
+                // 1. F01: Ghost preview handles synchronous TrySetCanceled() AND synchronous TrySetResult(null)
+                //    inside CancellationToken.Register on Hide(), Dispose(), and hover target switch with ZERO NRE!
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    bool returnNull = mode == 1;
+                    var syncCancelLoader = new SyncCancelOnTokenLoader(returnNull);
+                    var ghost = new DefaultHubDecorationGhostPreview(catalogAsset, syncCancelLoader);
+                    try
+                    {
+                        // Target switch cancels in-flight load synchronously
+                        ghost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "r3_ecc", isValid: true);
+                        Assert.DoesNotThrow(() =>
+                            ghost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", new HubLocalPose(new HubVec3(1f, 0f, 0f)), HubZoneOrientation.FloorXZ, "r3_scaled", isValid: true),
+                            $"Hover switch must not throw NRE on synchronous {(returnNull ? "TrySetResult(null)" : "TrySetCanceled()")} (F01).");
+                        // Hide cancels in-flight load synchronously
+                        Assert.DoesNotThrow(() => ghost.Hide(),
+                            $"Hide() must not throw NRE on synchronous {(returnNull ? "TrySetResult(null)" : "TrySetCanceled()")} (F01).");
+                        Assert.IsFalse(ghost.IsShowing);
+                        // Re-hover then Dispose cancels in-flight load synchronously
+                        ghost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "r3_ecc", isValid: true);
+                        Assert.DoesNotThrow(() => ghost.Dispose(),
+                            $"Dispose() must not throw NRE on synchronous {(returnNull ? "TrySetResult(null)" : "TrySetCanceled()")} (F01).");
+                    }
+                    finally
+                    {
+                        ghost.Dispose();
+                    }
+                }
+
+                // 1b. R3-M08: Throwing cancellation callback OR throwing handle.Release() must still destroy
+                //     the Ghost pivot cleanly without throwing out of Hide()/Dispose()!
+                {
+                    UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
+                    var throwingCancelGhost = new DefaultHubDecorationGhostPreview(catalogAsset, new ThrowingCancelAndReleaseLoader(throwOnCancel: true, throwOnRelease: false));
+                    var throwingReleaseGhost = new DefaultHubDecorationGhostPreview(catalogAsset, new ThrowingCancelAndReleaseLoader(throwOnCancel: false, throwOnRelease: true));
+                    try
+                    {
+                        throwingCancelGhost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "r3_ecc", isValid: true);
+                        Transform pivotBeforeCancel = throwingCancelGhost.PivotTransform;
+                        Assert.IsNotNull(pivotBeforeCancel);
+                        Assert.DoesNotThrow(() => throwingCancelGhost.Dispose());
+                        Assert.IsTrue(pivotBeforeCancel == null, "Ghost pivot must be destroyed even when cancel callback throws (R3-M08).");
+
+                        throwingReleaseGhost.ShowGhostAtPose(binding, HubPlacementKind.Zone, "z_deck", HubLocalPose.Identity, HubZoneOrientation.FloorXZ, "r3_ecc", isValid: true);
+                        Transform pivotBeforeRelease = throwingReleaseGhost.PivotTransform;
+                        Assert.IsNotNull(pivotBeforeRelease);
+                        Assert.DoesNotThrow(() => throwingReleaseGhost.Hide());
+                        Assert.IsTrue(pivotBeforeRelease == null, "Ghost pivot must be destroyed even when handle.Release() throws (R3-M08).");
+                    }
+                    finally
+                    {
+                        throwingCancelGhost.Dispose();
+                        throwingReleaseGhost.Dispose();
+                        UnityEngine.TestTools.LogAssert.ignoreFailingMessages = false;
+                    }
+                }
+
+                // 2. F06: Eccentric AttachedSurface child + grandchild ride parent's visual MotionPivot
+                //    with 0.000m error on EVERY mid-Slerp frame during combined translation + 90-deg rotation!
+                session = new HubDecorationSession(binding, catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance)
+                {
+                    ForceVisualMotionForTests = true
+                };
+                var compStart = new ResolvedHubComposition("r3_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p_ecc", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z_deck", "", "r3_ecc", "", new HubLocalPose(new HubVec3(0f, 0f, 0f))),
+                        new ResolvedDecorationEntry("personal:c_ecc", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p_ecc", "r3_child", "", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("personal:g_ecc", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:c_ecc", "r3_grand", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compStart);
+
+                var pMotion = session.GetMotionDriverForTests("personal:p_ecc");
+                var cMotion = session.GetMotionDriverForTests("personal:c_ecc");
+                var gMotion = session.GetMotionDriverForTests("personal:g_ecc");
+                Assert.IsNotNull(pMotion);
+                Assert.IsNotNull(cMotion);
+                Assert.IsNotNull(gMotion);
+                pMotion.SnapImmediate();
+                cMotion.SnapImmediate();
+                gMotion.SnapImmediate();
+
+                // Simultaneously translate parent (+2, 0, +1) AND rotate yaw 90 deg!
+                var compMoved = new ResolvedHubComposition("r3_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p_ecc", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z_deck", "", "r3_ecc", "", new HubLocalPose(new HubVec3(2f, 0f, 1f), new HubVec3(0f, 90f, 0f), HubVec3.One, false)),
+                        new ResolvedDecorationEntry("personal:c_ecc", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p_ecc", "r3_child", "", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("personal:g_ecc", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:c_ecc", "r3_grand", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compMoved);
+
+                Transform parentVisAnchor = session.MountedInstances["personal:p_ecc"].transform.Find("EccentricAnchor");
+                Transform childVisAnchor = session.MountedInstances["personal:c_ecc"].transform.Find("ChildTopAnchor");
+                Transform childVisRoot = session.MountedInstances["personal:c_ecc"].transform;
+                Transform grandVisRoot = session.MountedInstances["personal:g_ecc"].transform;
+                Assert.IsNotNull(parentVisAnchor);
+                Assert.IsNotNull(childVisAnchor);
+
+                // Step frame-by-frame across the entire Slerp/glide arc (NOT just settled state!)
+                for (int step = 0; step < 12; step++)
+                {
+                    pMotion.StepForTests(0.016f);
+                    cMotion.StepForTests(0.016f);
+                    gMotion.StepForTests(0.016f);
+                    float childErr = Vector3.Distance(childVisRoot.position, parentVisAnchor.position);
+                    float grandErr = Vector3.Distance(grandVisRoot.position, childVisAnchor.position);
+                    Assert.That(childErr, Is.LessThan(0.002f), $"Mid-rotation frame {step}: child visual drifted from parent eccentric anchor by {childErr:F4}m (F06).");
+                    Assert.That(grandErr, Is.LessThan(0.002f), $"Mid-rotation frame {step}: grandchild visual drifted from child eccentric anchor by {grandErr:F4}m (F06).");
+                }
+                // Logical PoseRoot stayed snapped to final pose (2.25, 1.4, 1.0) even while visual glided
+                Assert.IsTrue(session.TryGetLogicalPoseTransform("personal:c_ecc", out Transform childLogicalRoot));
+                Assert.That(Vector3.Distance(childLogicalRoot.position, new Vector3(2.25f, 1.4f, 1.0f)), Is.LessThan(0.002f));
+
+                // 3. F07: Scaled IHubDecorationSurfaceAnchor (localScale=2) preserves static relative scale on LogicalSurfaceAnchor
+                var compScaled = new ResolvedHubComposition("r3_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:p_sc", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z_deck", "", "r3_scaled", "", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("personal:c_sc", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p_sc", "r3_child", "", new HubLocalPose(new HubVec3(0.4f, 0f, 0f)))
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compScaled);
+                Assert.IsTrue(session.TryGetLogicalPoseTransform("personal:c_sc", out Transform scaledChildPose));
+                Assert.That(scaledChildPose.position.x, Is.EqualTo(0.8f).Within(0.005f), "LogicalSurfaceAnchor must preserve static surface anchor scale (0.4 * 2 = 0.8, F07).");
+
+                // 4. F08: Failed orphan AttachedSurface child auto-retries when same ParentInstanceKey later appears
+                //    (while unrelated failed entries stay debounced!)
+                var compOrphan = new ResolvedHubComposition("r3_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:c_orphan", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p_later", "r3_child", "", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("personal:bad_unrelated", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "missing_slot", "", "r3_ecc", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compOrphan);
+                Assert.That(session.FailedEntryKeys, Does.Contain("personal:c_orphan"));
+                Assert.That(session.FailedEntryKeys, Does.Contain("personal:bad_unrelated"));
+                int mountsBeforeParentReturn = session.MountCallCount;
+
+                // Supply p_later alongside the EXACT same c_orphan entry (even listed child-first!)
+                var compRecovered = new ResolvedHubComposition("r3_audit_room", "", "", false, HubFestivalOverlayMode.Off,
+                    new[]
+                    {
+                        new ResolvedDecorationEntry("personal:c_orphan", HubEntrySourceLayer.Personal, HubPlacementKind.AttachedSurface, "", "personal:p_later", "r3_child", "", HubLocalPose.Identity),
+                        new ResolvedDecorationEntry("personal:p_later", HubEntrySourceLayer.Personal, HubPlacementKind.Zone, "z_deck", "", "r3_ecc", "", new HubLocalPose(new HubVec3(-2f, 0f, 0f))),
+                        new ResolvedDecorationEntry("personal:bad_unrelated", HubEntrySourceLayer.Personal, HubPlacementKind.Slot, "missing_slot", "", "r3_ecc", "", HubLocalPose.Identity)
+                    },
+                    Array.Empty<SuspendedPersonalEntry>());
+                session.ApplyComposition(compRecovered);
+                Assert.IsTrue(session.MountedInstances.ContainsKey("personal:p_later"));
+                Assert.IsTrue(session.MountedInstances.ContainsKey("personal:c_orphan"), "Previously failed orphan child must auto-mount once same ParentInstanceKey appears (F08).");
+                Assert.That(session.FailedEntryKeys, Does.Contain("personal:bad_unrelated"), "Unrelated failed entry must remain debounced.");
+                Assert.That(session.MountCallCount, Is.EqualTo(mountsBeforeParentReturn + 2), "Only recovered parent + child should mount.");
+
+                // 5. F09: Track-only room opens with exact track midpoint focus (NOT world origin) AND vertical Y-track updates focus!
+                var coreCatalog = catalogAsset.BuildCatalog();
+                trackRoomGo = new GameObject("R3TrackOnlyRoom");
+                var trackBinding = trackRoomGo.AddComponent<HubRoomAnchorBinding>();
+                trackBinding.ConfigureForScript("r3_track_only", new[] { "MainBase" },
+                    trackList: new[]
+                    {
+                        new HubRoomAnchorBinding.TrackAuthoring { trackId = "t_horiz", displayName = "HorizTrack", startLocal = new Vector3(2f, 0f, 1f), endLocal = new Vector3(12f, 0f, 1f), snapStep = 1f, allowedTags = new[] { "floor" } }
+                    });
+                var trackDesc = trackBinding.BuildRoomDescriptor();
+                var trackEdit = new HubEditSession(new[] { trackDesc }, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+                var trackVm = new HubDecorationEditorViewModel(trackDesc, trackEdit, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance);
+                var spyCam = new SpyTargetCameraController();
+                panel = HubDecorationEditorPanel.CreateRuntimeInstance(HubDecorationEditorTheme.CreateBottomDockPreset(), ownsTheme: true);
+                panel.OpenWithServices(trackVm, trackBinding, new HubDecorationEditorServices
+                {
+                    CameraController = spyCam,
+                    OwnsCameraController = false,
+                    WorldCameraProvider = () => cam
+                });
+                Assert.That(spyCam.FocusWorldPosCount, Is.GreaterThanOrEqualTo(1));
+                Assert.That(Vector3.Distance(spyCam.LastWorldPos, new Vector3(7f, 0f, 1f)), Is.LessThan(0.05f),
+                    "Track-only room initial camera focus must land on track midpoint (7,0,1), not (0,0,0) (F09).");
+                panel.Close();
+
+                vertRoomGo = new GameObject("R3VertTrackRoom");
+                var vertBinding = vertRoomGo.AddComponent<HubRoomAnchorBinding>();
+                vertBinding.ConfigureForScript("r3_vert_track", new[] { "MainBase" },
+                    trackList: new[]
+                    {
+                        new HubRoomAnchorBinding.TrackAuthoring { trackId = "t_vert", displayName = "VertTrack", startLocal = new Vector3(2f, 0f, 1f), endLocal = new Vector3(2f, 6f, 1f), snapStep = 1f, allowedTags = new[] { "floor" } }
+                    });
+                var vertDesc = vertBinding.BuildRoomDescriptor();
+                var vertEdit = new HubEditSession(new[] { vertDesc }, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance, null, new HubLayoutDocument());
+                var vertVm = new HubDecorationEditorViewModel(vertDesc, vertEdit, coreCatalog, UnlockAllDecorationOwnershipProvider.Instance);
+                var vertSpyCam = new SpyTargetCameraController();
+                panel.OpenWithServices(vertVm, vertBinding, new HubDecorationEditorServices
+                {
+                    CameraController = vertSpyCam,
+                    OwnsCameraController = false,
+                    WorldCameraProvider = () => cam
+                });
+                int vertCountBefore = vertSpyCam.FocusWorldPosCount;
+                float vertYBefore = vertSpyCam.LastWorldPos.y;
+                Assert.IsTrue(vertVm.MoveSelectedByGridDelta(1, 0).IsValid, "Moving along vertical Y-only track should advance track cursor.");
+                Assert.That(vertSpyCam.FocusWorldPosCount, Is.GreaterThan(vertCountBefore), "Vertical Y-only track move must update camera focusKey (F09).");
+                Assert.That(vertSpyCam.LastWorldPos.y, Is.GreaterThan(vertYBefore + 0.5f));
+                panel.Close();
+
+                // 6. F11: HubPlacementGrid analytic shader supports _VertexColorMode for auxiliary vertex-colored meshes
+                Shader gridShader = Resources.Load<Shader>("ZeroEngine/HubDecoration/HubPlacementGrid")
+                                    ?? Shader.Find("ZeroEngine/HubDecoration/PlacementGrid");
+                Assert.IsNotNull(gridShader);
+                var gridMat = new Material(gridShader);
+                try
+                {
+                    Assert.IsTrue(gridMat.HasProperty("_VertexColorMode"), "HubPlacementGrid shader must expose _VertexColorMode for standalone aux mesh rendering (F11).");
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(gridMat);
+                }
+            }
+            finally
+            {
+                if (panel != null) UnityEngine.Object.DestroyImmediate(panel.gameObject);
+                session?.Dispose();
+                if (trackRoomGo != null) UnityEngine.Object.DestroyImmediate(trackRoomGo);
+                if (vertRoomGo != null) UnityEngine.Object.DestroyImmediate(vertRoomGo);
+                UnityEngine.Object.DestroyImmediate(roomGo);
+                UnityEngine.Object.DestroyImmediate(camGo);
+                UnityEngine.Object.DestroyImmediate(parentEccentricPrefab);
+                UnityEngine.Object.DestroyImmediate(parentScaledPrefab);
+                UnityEngine.Object.DestroyImmediate(childPrefab);
+                UnityEngine.Object.DestroyImmediate(grandChildPrefab);
+                UnityEngine.Object.DestroyImmediate(defEcc);
+                UnityEngine.Object.DestroyImmediate(defScaled);
+                UnityEngine.Object.DestroyImmediate(defChild);
+                UnityEngine.Object.DestroyImmediate(defGrand);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
+            }
+        }
+
+        [Test]
+        public void OffscreenThumbnailGpuCapture_ProducesRealSpriteWhenGraphicsDeviceAvailable()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                Assert.Ignore("Skipping hardware GPU offscreen thumbnail capture under GraphicsDeviceType.Null (F12).");
+
+            var prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var emptyPrefab = new GameObject("NoRendererFallbackCube");
+            var def = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            def.ConfigureForScript("gpu_thumb_cube", "Cube", "furniture", new[] { "floor" }, prefab, mask: HubPlacementMask.Zone);
+            var defFallback = ScriptableObject.CreateInstance<HubDecorationDefinitionAsset>();
+            defFallback.ConfigureForScript("gpu_thumb_empty", "Empty", "furniture", new[] { "floor" }, emptyPrefab, mask: HubPlacementMask.Zone);
+            var catalogAsset = ScriptableObject.CreateInstance<HubDecorationCatalogAsset>();
+            catalogAsset.SetDefinitionsForScript(new[] { def, defFallback });
+            DefaultHubDecorationThumbnailProvider thumb = null;
+            try
+            {
+                thumb = new DefaultHubDecorationThumbnailProvider(catalogAsset, DefaultPrefabHubDecorationAssetLoader.Instance, enableOffscreenRender: true, allowEditModeOffscreen: true);
+                Sprite realCaptured = thumb.GetThumbnail("gpu_thumb_cube");
+                Assert.IsNotNull(realCaptured);
+                // R3-M07: Real studio RenderTexture capture is strictly 144x144 (procedural fallback is 96x96).
+                Assert.That(realCaptured.texture.width, Is.EqualTo(144), "GPU thumbnail test must verify actual 144x144 studio capture, not 96x96 procedural fallback (R3-M07).");
+                Assert.That(realCaptured.texture.height, Is.EqualTo(144));
+                Assert.That(realCaptured.name, Does.Not.Contain("Fallback"));
+
+                // Counter-example: renderer-less prefab MUST fall back to 96x96 procedural silhouette
+                Sprite fallbackSprite = thumb.GetThumbnail("gpu_thumb_empty");
+                Assert.IsNotNull(fallbackSprite);
+                Assert.That(fallbackSprite.texture.width, Is.EqualTo(96));
+            }
+            finally
+            {
+                thumb?.Dispose();
+                UnityEngine.Object.DestroyImmediate(prefab);
+                UnityEngine.Object.DestroyImmediate(emptyPrefab);
+                UnityEngine.Object.DestroyImmediate(def);
+                UnityEngine.Object.DestroyImmediate(defFallback);
+                UnityEngine.Object.DestroyImmediate(catalogAsset);
             }
         }
 #endif

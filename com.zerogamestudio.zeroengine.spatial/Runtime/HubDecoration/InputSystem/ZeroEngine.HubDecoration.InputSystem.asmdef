@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.HubDecoration.InputSystem",
+  "rootNamespace": "ZeroEngine.HubDecoration.UI",
+  "references": [
+    "ZeroEngine.HubDecoration.UI",
+    "Unity.InputSystem",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_HUBDECOR_HAS_UGUI",
+    "ZE_HUBDECOR_HAS_INPUT_SYSTEM",
+    "ENABLE_INPUT_SYSTEM"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "ZE_HUBDECOR_HAS_UGUI"
+    },
+    {
+      "name": "com.unity.inputsystem",
+      "expression": "",
+      "define": "ZE_HUBDECOR_HAS_INPUT_SYSTEM"
+    }
+  ],
+  "noEngineReferences": false
+}

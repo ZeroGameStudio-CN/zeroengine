@@ -100,7 +100,22 @@ namespace ZeroEngine.HubDecoration.Multiplayer
         public string LastHostPublishError { get; private set; } = string.Empty;
         public bool LastHostPublishFailed { get; private set; }
 
-        public bool TryBeginHostSession(uint stateEpoch, HubPresentationSnapshot initialSnapshot, out string error)
+        public bool TryBeginHostSession(uint stateEpoch, HubPresentationSnapshot initialSnapshot, out string error) =>
+            TryBeginHostSessionInternal(stateEpoch, initialSnapshot, allowEndPriorGuestOnNewEpoch: false, out error);
+
+        /// <summary>
+        /// Transitions directly from a prior Guest session on an older epoch to a Host session on a strictly newer
+        /// <paramref name="stateEpoch"/> without leaving authority deadlocked in ReadOnly mode.
+        /// Validates and encodes <paramref name="initialSnapshot"/> BEFORE mutating any guest or host state.
+        /// </summary>
+        public bool TryTransitionToHostSession(uint stateEpoch, HubPresentationSnapshot initialSnapshot, out string error) =>
+            TryBeginHostSessionInternal(stateEpoch, initialSnapshot, allowEndPriorGuestOnNewEpoch: true, out error);
+
+        private bool TryBeginHostSessionInternal(
+            uint stateEpoch,
+            HubPresentationSnapshot initialSnapshot,
+            bool allowEndPriorGuestOnNewEpoch,
+            out string error)
         {
             error = null;
             if (stateEpoch == 0u)
@@ -110,8 +125,12 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             }
             if (_isGuestSessionActive || _authority.IsReadOnly)
             {
-                error = "Cannot begin Host session while an active Guest read-only session is in progress; call EndSession first.";
-                return false;
+                uint activeGuestEpoch = Math.Max(_guestSessionEpoch, _authority.RemoteEpoch);
+                if (!allowEndPriorGuestOnNewEpoch || stateEpoch <= activeGuestEpoch)
+                {
+                    error = "Cannot begin Host session while an active Guest read-only session is in progress; call EndSession first.";
+                    return false;
+                }
             }
             if (initialSnapshot == null)
             {
@@ -120,6 +139,14 @@ namespace ZeroEngine.HubDecoration.Multiplayer
             }
             if (!HubPresentationSnapshotCodec.TryEncode(initialSnapshot, out byte[] wire, out error))
                 return false;
+
+            if (_isGuestSessionActive || _authority.IsReadOnly)
+            {
+                uint endedGuest = Math.Max(_guestSessionEpoch, _authority.RemoteEpoch);
+                if (endedGuest > _lastEndedEpoch)
+                    _lastEndedEpoch = endedGuest;
+                _authority.ExitRemoteSession();
+            }
 
             _isGuestSessionActive = false;
             _guestSessionEpoch = 0u;
