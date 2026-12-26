@@ -94,6 +94,11 @@ namespace ZeroEngine.Pathfinding2D
         private static readonly List<Bounds> BodyShapeBounds = new(4);
         private static readonly List<Vector2> BoundaryPathPoints = new(8);
         private static readonly PhysicsShapeGroup2D LandingProbeShapes = new(4, 16);
+        private static readonly PhysicsShapeGroup2D CommitBodyShapes = new(16, 128);
+        private static readonly PhysicsShapeGroup2D CommitHitShapes = new(16, 128);
+        private static readonly Vec2D[] CommitShapeVertsA = new Vec2D[TeleportCspaceGeometry2D.MaxHullInput];
+        private static readonly Vec2D[] CommitShapeVertsB = new Vec2D[TeleportCspaceGeometry2D.MaxHullInput];
+        private static readonly Vec2D[] CommitMinkowskiVerts = new Vec2D[TeleportCspaceGeometry2D.MaxHullInput * 2 + 4];
 
         /// <summary>
         /// Finds a nearby root position that fits the live collider in its physics scene.
@@ -510,23 +515,45 @@ namespace ZeroEngine.Pathfinding2D
             Vector2 position,
             TeleportLandingOptions2D options,
             out string failureReason) =>
-            TryCheckPosition(root, body, position, options, commit: true, out failureReason);
+            TryCheckPosition(root, body, position, options, commit: true, captureFailureReason: true, out failureReason);
+
+        internal static bool TrySetNoAlloc(
+            Transform root,
+            Collider2D body,
+            Vector2 position,
+            TeleportLandingOptions2D options,
+            float requiredClearance = 0f) =>
+            TryCheckPosition(root, body, position, options, commit: true, captureFailureReason: false, requiredClearance, out _);
 
         private static bool TryCheckPosition(Transform root, Collider2D body, Vector2 position,
-            TeleportLandingOptions2D options, bool commit, out string failureReason)
+            TeleportLandingOptions2D options, bool commit, out string failureReason) =>
+            TryCheckPosition(root, body, position, options, commit, captureFailureReason: true, 0f, out failureReason);
+
+        private static bool TryCheckPosition(Transform root, Collider2D body, Vector2 position,
+            TeleportLandingOptions2D options, bool commit, bool captureFailureReason, out string failureReason) =>
+            TryCheckPosition(root, body, position, options, commit, captureFailureReason, 0f, out failureReason);
+
+        private static bool TryCheckPosition(Transform root, Collider2D body, Vector2 position,
+            TeleportLandingOptions2D options, bool commit, bool captureFailureReason, float requiredClearance, out string failureReason)
         {
-            failureReason = "body_unavailable";
+            failureReason = captureFailureReason ? "body_unavailable" : string.Empty;
             if (!root || !body || !body.isActiveAndEnabled ||
                 body.transform != root && !body.transform.IsChildOf(root) ||
                 body.attachedRigidbody && !body.attachedRigidbody.simulated)
                 return false;
-            failureReason = "invalid_position";
+            if (captureFailureReason) failureReason = "invalid_position";
             if (!IsFinite(position.x) || !IsFinite(position.y)) return false;
+            if (!IsFinite(requiredClearance) || requiredClearance < 0f) return false;
             Vector3 originalPosition = root.position;
             if (!IsFinite(originalPosition.x) || !IsFinite(originalPosition.y) || !IsFinite(originalPosition.z))
                 return false;
-            failureReason = "missing_blocking_mask";
+            if (captureFailureReason) failureReason = "missing_blocking_mask";
             if (options.BlockingMask.value == 0) return false;
+
+            Scene bodyScene = body.gameObject.scene;
+            if (!bodyScene.IsValid() || !bodyScene.isLoaded) return false;
+            PhysicsScene2D physicsScene = bodyScene.GetPhysicsScene2D();
+            if (!physicsScene.IsValid()) return false;
 
             bool committed = false;
             try
@@ -537,18 +564,29 @@ namespace ZeroEngine.Pathfinding2D
                 root.position = finalPosition;
                 Physics2D.SyncTransforms();
 
+                if (requiredClearance > 0f &&
+                    (Mathf.Abs(root.position.x - position.x) > 1e-5f || Mathf.Abs(root.position.y - position.y) > 1e-5f))
+                {
+                    if (captureFailureReason) failureReason = "root_quantization_drift";
+                    return false;
+                }
+
                 Bounds bounds = GetBodyBounds(body);
-                failureReason = "invalid_body_bounds";
+                if (captureFailureReason) failureReason = "invalid_body_bounds";
                 if (bounds.size.x <= 0f || bounds.size.y <= 0f) return false;
-                failureReason = "outside_active_boundary";
-                if (!IsLandingEnvelopeInsideBoundary(bounds.center, bounds.extents, options.Boundary)) return false;
+                if (captureFailureReason) failureReason = "outside_active_boundary";
+                Vector2 requiredHalf = (Vector2)bounds.extents + Vector2.one * requiredClearance;
+                if (!IsLandingEnvelopeInsideBoundary(bounds.center, requiredHalf, options.Boundary)) return false;
 
                 var filter = new ContactFilter2D();
                 filter.SetLayerMask(options.QueryBlockingMask);
                 filter.useTriggers = true;
-                int count = body.Overlap(filter, LandingOverlaps);
-                failureReason = "landing_overlap_limit";
+                int count = requiredClearance > 0f
+                    ? physicsScene.OverlapBox(bounds.center, (Vector2)bounds.size + Vector2.one * (requiredClearance * 2f + 0.002f), 0f, filter, LandingOverlaps)
+                    : body.Overlap(filter, LandingOverlaps);
+                if (captureFailureReason) failureReason = "landing_overlap_limit";
                 if (count >= LandingOverlaps.Length) return false;
+                float minAllowedDistance = requiredClearance > 0f ? requiredClearance - 1e-4f : 0f;
                 for (int i = 0; i < count; i++)
                 {
                     var hit = LandingOverlaps[i];
@@ -556,9 +594,23 @@ namespace ZeroEngine.Pathfinding2D
                     if (options.IsIgnored(hit)) continue;
                     if (options.IgnoreTriggers && hit.isTrigger && !IsLayerInMask(hit.gameObject.layer, options.TriggerBlockingMask)) continue;
                     var separation = body.Distance(hit);
-                    if (!separation.isValid || separation.isOverlapped)
+                    if (!separation.isValid)
                     {
-                        failureReason = "blocked_by:" + hit.name;
+                        if (captureFailureReason) failureReason = "blocked_by:" + hit.name;
+                        return false;
+                    }
+                    if (requiredClearance > 0f)
+                    {
+                        if ((separation.isOverlapped || separation.distance < minAllowedDistance) &&
+                            !HasLiveGeometricClearance(body, hit, minAllowedDistance))
+                        {
+                            if (captureFailureReason) failureReason = "blocked_by:" + hit.name;
+                            return false;
+                        }
+                    }
+                    else if (separation.isOverlapped)
+                    {
+                        if (captureFailureReason) failureReason = "blocked_by:" + hit.name;
                         return false;
                     }
                 }
@@ -569,18 +621,124 @@ namespace ZeroEngine.Pathfinding2D
             }
             catch (System.Exception exception)
             {
-                failureReason = "landing_validation_failed:" + exception.Message;
+                if (captureFailureReason) failureReason = "landing_validation_failed:" + exception.Message;
                 return false;
             }
             finally
             {
                 System.Array.Clear(LandingOverlaps, 0, LandingOverlaps.Length);
+                CommitBodyShapes.Clear();
+                CommitHitShapes.Clear();
                 if (!committed && root)
                 {
                     root.position = originalPosition;
                     Physics2D.SyncTransforms();
                 }
             }
+        }
+
+        private static bool HasLiveGeometricClearance(Collider2D body, Collider2D hit, double minAllowedDistance)
+        {
+            CommitBodyShapes.Clear();
+            CommitHitShapes.Clear();
+            int bodyCount = body.GetShapes(CommitBodyShapes);
+            int hitCount = hit.GetShapes(CommitHitShapes);
+            if (bodyCount <= 0 || hitCount <= 0) return false;
+
+            Matrix4x4 bodyToWorld = CommitBodyShapes.localToWorldMatrix;
+            Matrix4x4 hitToWorld = CommitHitShapes.localToWorldMatrix;
+            Vec2D origin = new Vec2D(body.bounds.center.x, body.bounds.center.y);
+
+            for (int bs = 0; bs < bodyCount; bs++)
+            {
+                PhysicsShape2D bShape = CommitBodyShapes.GetShape(bs);
+                int bVc = bShape.vertexCount;
+                if (bVc <= 0) return false;
+                double bRad = System.Math.Max(0.0, (double)bShape.radius);
+
+                int bSubCount = bShape.shapeType == PhysicsShapeType2D.Edges && bVc >= 2 ? bVc - 1 : 1;
+                for (int bSub = 0; bSub < bSubCount; bSub++)
+                {
+                    if (!TryBuildCommitPrimitive(CommitBodyShapes, bs, bShape, bSub, bodyToWorld, origin, negate: true,
+                            CommitShapeVertsA, bRad, out ConvexPrimitive2D negBodyPrim))
+                        return false;
+
+                    for (int hs = 0; hs < hitCount; hs++)
+                    {
+                        PhysicsShape2D hShape = CommitHitShapes.GetShape(hs);
+                        int hVc = hShape.vertexCount;
+                        if (hVc <= 0) return false;
+                        double hRad = System.Math.Max(0.0, (double)hShape.radius);
+
+                        int hSubCount = hShape.shapeType == PhysicsShapeType2D.Edges && hVc >= 2 ? hVc - 1 : 1;
+                        for (int hSub = 0; hSub < hSubCount; hSub++)
+                        {
+                            if (!TryBuildCommitPrimitive(CommitHitShapes, hs, hShape, hSub, hitToWorld, origin, negate: false,
+                                    CommitShapeVertsB, hRad, out ConvexPrimitive2D hitPrim))
+                                return false;
+
+                            int mVertCount = 0;
+                            if (!TeleportCspaceGeometry2D.TryComputeMinkowskiSum(
+                                    hitPrim, CommitShapeVertsB, negBodyPrim, CommitShapeVertsA,
+                                    CommitMinkowskiVerts, ref mVertCount, out ConvexPrimitive2D minkowski))
+                                return false;
+
+                            double sd = TeleportCspaceGeometry2D.SignedDistanceToConvex(
+                                new Vec2D(0.0, 0.0), minkowski, CommitMinkowskiVerts, out _, out _);
+                            if (sd < minAllowedDistance)
+                                return false;
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static bool TryBuildCommitPrimitive(
+            PhysicsShapeGroup2D group, int shapeIndex, in PhysicsShape2D shape, int subIndex,
+            in Matrix4x4 toWorld, Vec2D origin, bool negate, Vec2D[] dstVerts, double radius,
+            out ConvexPrimitive2D primitive)
+        {
+            primitive = default;
+            int vc = shape.vertexCount;
+            if (shape.shapeType == PhysicsShapeType2D.Edges && vc >= 2)
+            {
+                Vector3 w0 = toWorld.MultiplyPoint3x4(group.GetShapeVertex(shapeIndex, subIndex));
+                Vector3 w1 = toWorld.MultiplyPoint3x4(group.GetShapeVertex(shapeIndex, subIndex + 1));
+                Vec2D p0 = new Vec2D(w0.x - origin.X, w0.y - origin.Y);
+                Vec2D p1 = new Vec2D(w1.x - origin.X, w1.y - origin.Y);
+                if (negate) { p0 = -p0; p1 = -p1; }
+                dstVerts[0] = p0;
+                dstVerts[1] = p1;
+                int n = Vec2D.SqrDistance(p0, p1) <= TeleportCspaceGeometry2D.CoincidentSqrEps ? 1 : 2;
+                primitive = new ConvexPrimitive2D
+                {
+                    VertexOffset = 0,
+                    VertexCount = n,
+                    Radius = radius,
+                    Aabb = TeleportCspaceGeometry2D.ComputeAabb(dstVerts, 0, n, radius)
+                };
+                return true;
+            }
+
+            if (vc > dstVerts.Length) return false;
+            for (int i = 0; i < vc; i++)
+            {
+                Vector3 w = toWorld.MultiplyPoint3x4(group.GetShapeVertex(shapeIndex, i));
+                Vec2D p = new Vec2D(w.x - origin.X, w.y - origin.Y);
+                dstVerts[i] = negate ? -p : p;
+            }
+            int norm = TeleportCspaceGeometry2D.NormalizeConvex(dstVerts, 0, vc);
+            if (norm <= 0) return false;
+            primitive = new ConvexPrimitive2D
+            {
+                VertexOffset = 0,
+                VertexCount = norm,
+                Radius = radius,
+                Aabb = TeleportCspaceGeometry2D.ComputeAabb(dstVerts, 0, norm, radius)
+            };
+            return true;
         }
 
         private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

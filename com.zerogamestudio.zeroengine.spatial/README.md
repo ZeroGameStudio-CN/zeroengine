@@ -38,8 +38,38 @@ Consolidated 2D spatial suite: Pathfinding2D, FogOfWar, and Hub Decoration.
 - **身体安全落点与转换锚点** (v1.7.0+)：每个平台段（包括 direct Tilemap span）生成 body-safe landing 节点；physical transition anchor 独立用于 Fall/DropDown 路由
 - **高度转换索引** (v1.7.0+)：按实际 X 区间查找高度转换，不在图生成阶段用固定 8m 高差截断，最终跳跃/下落限制仍由 JumpLinkConfig 执行
 - **2D 表面/偏移落点求解器 `SurfacePlacement2D`** (v1.9.0+)：主线程零分配的通用刷怪/召唤/偏移落点求解器，与 `TeleportLanding2D` 并列，支持真实体型贴地、复合碰撞体分层、同层连通平台防穿薄地面/防越墙偏移、多点互不重叠分配与已实例化刚体贴地修正。
+- **精确 C-space 对称瞬移落点模型 `TeleportLandingModel2D`** (`spatial` v1.2.0+)：纯双精度 2D 闵可夫斯基构型空间 + 固定结构意图 + 严格对称单调垂直分解可达性（`Reachable(A, B) == Reachable(B, A)`）零 GC 通用瞬移求解器，适用于横版平台、动作肉鸽、类银河城与俯视角 2D 游戏的追击、闪现、突进与传送。
 
 ## 核心组件
+
+### TeleportLandingModel2D (`spatial` v1.2.0+)
+
+通用零 GC 2D 瞬移落点求解器，统一判定 $\text{Accept}(B) = \text{Placement}(B) \wedge \text{Intent}(A^*, Q, B) \wedge \text{Reachable}(A^*, B)$：
+
+- **精确 2D C-space（`TeleportCspaceGeometry2D`）**：直接读取真实 `Collider2D` 形状（多边形、圆角盒 `edgeRadius`、胶囊、圆、`CompositeCollider2D` Polygons & Outlines）并在双精度局部坐标系计算精确闵可夫斯基和 $K = O \oplus (-S_b)$。
+- **结构落点 $Q$ 确定性与 fail-closed 容量守卫**：KKT 活跃集单次展开（$O(1)$ 代际标记去重与配对工作量上限）+ 顶-K 候选保留 + 全分隔障碍确定性展开 + 最终 `float32` `Vector2` 量化复核，容量或预算溢出时严格 fail-closed（`GeometryOverflow` / `BudgetExhausted`）。
+- **严格双向对称可达性**：`IsSymmetricMonotoneReachable(A, B) == IsSymmetricMonotoneReachable(B, A)`，原生支持连续多阶梯台、贴墙目标、接触间隙与圆角/窄缝双方向净宽门禁，并精确拦截跨楼层、斜底空腔与独立零厚度 Outline 挡板。
+- **跨游戏通用配置（`TeleportLandingQuery2D`）**：`highestCentreY` 支持 `float.PositiveInfinity`（无高度上限，适用于俯视角或自由闪现）；`allowMirroredHorizontalSide` 控制主侧被堵时是否允许镜像到目标另一侧；提供 `TryResolve`（纯计算）与 `TryResolveAndSet`（原子提交并保留 Z 轴，失败自动还原原姿态）。
+
+~~~csharp
+var query = new TeleportLandingQuery2D(
+    targetPosition: targetPos,
+    preferredOffset: new Vector2(-1.2f, 0f),
+    maximumDistance: 9.6f,
+    clearance: 0.02f,
+    highestCentreY: float.PositiveInfinity,
+    blockingMask: blockingLayers,
+    solidTerrainMask: solidLayers,
+    nonExemptTerrainMask: specialBlockingLayers,
+    boundary: roomBoundary);
+
+if (TeleportLandingModel2D.TryResolveAndSet(root, body, in query, out var result))
+{
+    // 已原子提交安全落点 result.RootPosition
+}
+~~~
+
+两项入口均须在 Unity 主线程同步调用（预热后 `TryResolve` 及 `TryResolveAndSet` 成功/常规重叠拒绝路径均无托管分配；求解阶段具备不可重入守卫）。
 
 ### TeleportLanding2D
 
