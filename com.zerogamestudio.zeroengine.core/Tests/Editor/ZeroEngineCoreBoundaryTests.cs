@@ -20,5 +20,23 @@ namespace ZeroEngine.Tests.Editor
             StringAssert.DoesNotContain("ODIN_INSPECTOR", json, "ZeroEngine.Core must not declare ODIN_INSPECTOR versionDefine.");
             StringAssert.DoesNotContain("com.sirenix.odin", json, "ZeroEngine.Core must not reference Odin Inspector package.");
         }
+
+        [Test]
+        public void ZeroEngineCoreRuntimeSources_HaveZeroOdinDirectivesOrAttributes()
+        {
+            var info = PackageInfo.FindForPackageName("com.zerogamestudio.zeroengine.core");
+            Assert.That(info, Is.Not.Null, "Expected com.zerogamestudio.zeroengine.core package.");
+            string runtimeDir = Path.Combine(info.resolvedPath, "Runtime");
+            Assert.That(Directory.Exists(runtimeDir), Is.True, $"Missing {runtimeDir}");
+
+            foreach (string file in Directory.GetFiles(runtimeDir, "*.cs", SearchOption.AllDirectories))
+            {
+                string src = File.ReadAllText(file);
+                StringAssert.DoesNotContain("ODIN_INSPECTOR", src, $"Odin directive leaked in {file}");
+                StringAssert.DoesNotContain("Sirenix", src, $"Sirenix reference leaked in {file}");
+                StringAssert.DoesNotContain("ShowInInspector", src, $"Odin ShowInInspector attribute leaked in {file}");
+                StringAssert.DoesNotContain("FoldoutGroup", src, $"Odin FoldoutGroup attribute leaked in {file}");
+            }
+        }
     }
 }

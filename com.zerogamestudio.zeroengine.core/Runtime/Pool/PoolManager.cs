@@ -124,15 +124,9 @@ namespace ZeroEngine.Pool
 
         #endregion
 
-#if ODIN_INSPECTOR
-        [ShowInInspector, ReadOnly, FoldoutGroup("Pools Overview")]
-#endif
         private readonly Dictionary<PoolObjectId, SmartPool> _poolsById = new();
 
 #if ADDRESSABLES_ENABLED
-#if ODIN_INSPECTOR
-        [ShowInInspector, ReadOnly, FoldoutGroup("Pools Overview")]
-#endif
         private readonly Dictionary<string, SmartPool> _poolsByAddressableKey = new();
 #endif
 
