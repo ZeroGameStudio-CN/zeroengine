@@ -435,6 +435,54 @@ namespace ZeroEngine.Playtest.Tests.Editor
             }
         }
 
+        [Test]
+        public void PlaytestVerdictEvaluator_NeverTreatsIsolationFailureAsPass_EvenWhenCompletedIsTrue()
+        {
+            var isolationFailedEvidence = new PlayerEvidence
+            {
+                Completed = true,
+                Isolation = new IsolationProof { FailureReason = "save_root_not_isolated" },
+                Steps = new List<StepExecutionRecord>()
+            };
+
+            PlaytestVerdictReport isoReport = PlaytestVerdictEvaluator.Evaluate(isolationFailedEvidence);
+            Assert.That(isoReport.IsPass, Is.False);
+            Assert.That(isoReport.Verdict, Is.EqualTo(PlaytestSessionVerdict.IsolationFailed));
+
+            var passingEvidence = new PlayerEvidence
+            {
+                Completed = true,
+                Isolation = new IsolationProof
+                {
+                    Policy = IsolationPolicies.Offline,
+                    IsolatedSaveRootVerified = true,
+                    AllSaveProvidersIsolated = true,
+                    AnalyticsIsolated = true,
+                    PlatformWriteBlocked = true
+                },
+                Plan = new PlanIdentity { Fidelity = ExecutionFidelities.Real },
+                Steps = new List<StepExecutionRecord>
+                {
+                    new() { StepInstance = "01-basic-r1", Attempt = 1, Status = PlaytestStepStatuses.Failed },
+                    new() { StepInstance = "01-basic-r1", Attempt = 2, Status = PlaytestStepStatuses.Passed }
+                },
+                Witnesses = new List<PositiveWitness>
+                {
+                    new() { Id = "room.cleared", Required = true, Satisfied = true, ObservedCount = 1 }
+                },
+                RuntimeErrorCountInProcess = 0
+            };
+
+            PlaytestVerdictReport passReport = PlaytestVerdictEvaluator.Evaluate(passingEvidence);
+            Assert.That(passReport.IsPass, Is.True);
+            Assert.That(passReport.Verdict, Is.EqualTo(PlaytestSessionVerdict.Passed));
+
+            passingEvidence.Witnesses[0].Satisfied = false;
+            PlaytestVerdictReport witnessFail = PlaytestVerdictEvaluator.Evaluate(passingEvidence);
+            Assert.That(witnessFail.IsPass, Is.False);
+            Assert.That(witnessFail.Verdict, Is.EqualTo(PlaytestSessionVerdict.WitnessUnsatisfied));
+        }
+
         private sealed class StubScenario : IPlaytestScenario
         {
             private readonly Func<PlaytestExecutionContext, PlaytestScenarioOutcome> handler;

@@ -1,6 +1,6 @@
 {
     "name": "com.zerogamestudio.zeroengine.narrative",
-    "version": "3.2.1",
+    "version": "3.3.0",
     "displayName": "ZeroEngine Narrative",
     "description": "Dialogue, quest and legacy achievement adapters; retains P5 generic dialog commands and quest snapshots.",
     "unity": "6000.6",

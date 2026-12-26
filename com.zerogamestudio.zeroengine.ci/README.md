@@ -13,3 +13,7 @@ Editor-only, zero-game-dependency CI Quality Gate runtime for Unity 6+ projects.
 ## Integration
 
 Create a thin Editor entrypoint in your project that constructs a `CiQualityGateAdapterConfig` (project ID, category names, optional `ICiQualityGateReadinessProvider`) and delegates to `CiQualityGateRunner.Run(adapter)`.
+
+## v0.2.0 — Configurable Progress Recorder Stems & Immediate Flush
+
+- Added optional `customStemResolver` and `autoFlushEachEvent` parameters to `CiTestProgressRecorder` for project-specific layer stem aliases and crash-tail per-line flush guarantees.

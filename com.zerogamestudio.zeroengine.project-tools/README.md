@@ -222,3 +222,7 @@ Pure-C# (`noEngineReferences: true`, `autoReferenced: false`, zero dependencies)
 - **`PairCollector`**: Enforces finite values, duplicate/missing-arm checks, and platform/content metadata matching while preserving failed/timed-out/died arms in exact denominators.
 - **`PairedStats`**: Nonparametric `B - A` median, P10/P90, seed-clustered bootstrap 95% CI, zero-baseline relative-% guard, direction-aware worst/best pair indexing, A/A noise check (`EvaluateNoiseCheck`, default `5%` threshold), and 4-arm synergy interaction delta `Y(AB) - Y(A) - Y(B) + Y(Base)` (`ComputeInteractionDelta`).
 - **`PressureBaseline`**: Offline encounter pressure scanner around configurable reference ratios (default `1.30x` above effective player DPS) for designer benchmarking only; never scales enemy stats at runtime.
+
+## v1.2.0 — Unified Fail-Closed Playtest Verdict Evaluator
+
+- Added `ZeroEngine.Playtest.PlaytestVerdictEvaluator` (`PlaytestSessionVerdict`) ensuring `Completed == true` with invalid isolation, unsatisfied required witnesses, coverage invalidation, or runtime errors always fails closed.

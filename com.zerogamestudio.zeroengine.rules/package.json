@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.rules",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "displayName": "ZeroEngine Rules",
-  "description": "Consolidated rules and simulation suite: Formula, TCE, Clock, Festival, and Director.",
+  "description": "Consolidated rules and simulation suite: Formula, TCE, Clock, Festival, Director, and pure-C# Rooms.Core.",
   "unity": "6000.6",
   "author": {
     "name": "ZeroGameStudio",

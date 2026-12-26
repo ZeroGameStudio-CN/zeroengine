@@ -168,3 +168,8 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 
 ### Throttled Resource Cleanup Gate (2.13.0)
 - `ZeroEngine.Performance.ThrottledResourceCleanupGate` - 纯 C# 单调时钟清理门控（`Request` / `TryBegin` / `Complete` / `Reset`）：合并重复的 `UnloadUnusedAssets` 等清理请求，强制单次在途、成功后冷却、最大延期兜底与紧急内存压力放行，失败时保留待处理状态。单测：`ZeroEngine.Tests.Editor.ThrottledResourceCleanupGateTests`。
+
+## v2.15.0 — Bounded Log Guard & Generational Resource Leases
+
+- Added `ZeroEngine.Diagnostics.BoundedLogGuard` (opt-in Player log/exception signature budgeting, UTF-8 byte/char caps, and DAG-safe `AggregateException` summaries).
+- Added `ZeroEngine.Pool.GenerationalResourceLeaseTable<TKey>` and `DeferredResourceReleaseQueue<TResource>` for generation-fenced demand leases and next-frame deferred handle release.

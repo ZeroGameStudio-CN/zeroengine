@@ -26,3 +26,7 @@ In 3.2.0, bind `tutorial.Context.QueryQuestState = questManager.GetTutorialState
 Combines the published 3.0.0 achievement extraction with the consumer-tested 2.1.0 dialog commands, graph-provider commands, quest snapshots and runtime services. These P5-origin generic contracts and their tests remain in this package.
 
 Achievement definitions keep their script GUIDs and legacy assembly-qualified type names forward to `ZeroEngine.Achievement`. Legacy gameplay rewards and the explicit slot-save bridge stay here. Steam achievement integration is an optional separate package; P5 has no direct achievement or Steam achievement provider consumer in this scope. P5's project-owned save contract is not migrated.
+
+## v3.3.0 — Editor Quest Production Audit
+
+- Added `ZeroEngine.Narrative.Editor` (`ZeroEngine.Narrative.Editor.QuestProduction`) providing quest graph building, reference scanning, localization key auditing, and release policy reporting.

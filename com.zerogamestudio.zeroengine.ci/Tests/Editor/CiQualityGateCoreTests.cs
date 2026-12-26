@@ -513,6 +513,43 @@ namespace ZeroEngine.CI.Tests
             }
         }
 
+        [Test]
+        public void ProgressRecorder_SupportsCustomStemResolver_AndImmediateAutoFlushForCrashTails()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ze-ci-progress-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Func<string, string> resolver = layer =>
+                    string.Equals(layer, "POB.AgentDefaultEditMode", StringComparison.OrdinalIgnoreCase)
+                        ? "FastEditMode"
+                        : null;
+
+                Assert.That(CiTestProgressRecorder.GetArtifactStem("POB.AgentDefaultEditMode", resolver), Is.EqualTo("FastEditMode"));
+                Assert.That(CiTestProgressRecorder.GetArtifactStem("Source", resolver), Is.EqualTo("SourceCheck"));
+
+                using var recorder = new CiTestProgressRecorder(
+                    "POB.AgentDefaultEditMode",
+                    tempDir,
+                    customStemResolver: resolver,
+                    autoFlushEachEvent: true);
+
+                Assert.That(Path.GetFileName(recorder.ProgressPath), Is.EqualTo("FastEditMode.progress.ndjson"));
+                recorder.RecordStarted("Example.Suite.Case1", "Example.Tests.dll", "Unclassified", DateTime.UtcNow);
+                recorder.RecordStarted("Example.Suite.Case2", "Example.Tests.dll", "Unclassified", DateTime.UtcNow);
+
+                using var stream = new FileStream(recorder.ProgressPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                string[] lines = reader.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                Assert.That(lines, Has.Length.EqualTo(2));
+                StringAssert.Contains("Example.Suite.Case2", lines[1]);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+        }
+
         private sealed class StubTestAdaptor : ITestAdaptor
         {
             public static StubTestAdaptor Suite(string name, string fullName, bool isAssembly, params StubTestAdaptor[] children)

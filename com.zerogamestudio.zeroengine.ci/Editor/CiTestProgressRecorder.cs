@@ -20,12 +20,22 @@ namespace ZeroEngine.CI
         private static readonly long FlushIntervalTicks = Math.Max(1L, Stopwatch.Frequency / 4);
         private readonly string layer;
         private readonly StreamWriter writer;
+        private readonly bool autoFlushEachEvent;
         private readonly List<CompletedTestRecord> completed = new List<CompletedTestRecord>();
         private long lastFlushTimestamp;
         private bool hasFlushedAny;
         private bool disposed;
 
         public CiTestProgressRecorder(string layerName, string outputDirectory)
+            : this(layerName, outputDirectory, customStemResolver: null, autoFlushEachEvent: false)
+        {
+        }
+
+        public CiTestProgressRecorder(
+            string layerName,
+            string outputDirectory,
+            Func<string, string> customStemResolver = null,
+            bool autoFlushEachEvent = false)
         {
             if (string.IsNullOrWhiteSpace(layerName))
                 throw new ArgumentException("Layer is required.", nameof(layerName));
@@ -33,8 +43,9 @@ namespace ZeroEngine.CI
                 throw new ArgumentException("Output directory is required.", nameof(outputDirectory));
 
             layer = layerName;
+            this.autoFlushEachEvent = autoFlushEachEvent;
             Directory.CreateDirectory(outputDirectory);
-            string stem = GetArtifactStem(layerName);
+            string stem = GetArtifactStem(layerName, customStemResolver);
             ProgressPath = Path.Combine(outputDirectory, stem + ".progress.ndjson");
             ReportPath = Path.Combine(outputDirectory, stem + ".timings.json");
             MarkdownPath = Path.Combine(outputDirectory, stem + ".timings.md");
@@ -43,9 +54,12 @@ namespace ZeroEngine.CI
                 FileMode.Create,
                 FileAccess.Write,
                 FileShare.ReadWrite | FileShare.Delete,
-                16384,
+                autoFlushEachEvent ? 4096 : 16384,
                 FileOptions.SequentialScan);
-            writer = new StreamWriter(stream, Utf8NoBom, 16384) { AutoFlush = false };
+            writer = new StreamWriter(stream, Utf8NoBom, autoFlushEachEvent ? 4096 : 16384)
+            {
+                AutoFlush = autoFlushEachEvent
+            };
             lastFlushTimestamp = Stopwatch.GetTimestamp();
         }
 
@@ -136,7 +150,20 @@ namespace ZeroEngine.CI
         }
 
         public static string GetArtifactStem(string layerName)
+            => GetArtifactStem(layerName, customStemResolver: null);
+
+        public static string GetArtifactStem(string layerName, Func<string, string> customStemResolver)
         {
+            if (customStemResolver != null)
+            {
+                string custom = customStemResolver(layerName);
+                if (!string.IsNullOrWhiteSpace(custom))
+                {
+                    char[] invalidCustom = Path.GetInvalidFileNameChars();
+                    return new string(custom.Select(c => invalidCustom.Contains(c) ? '_' : c).ToArray());
+                }
+            }
+
             if (string.Equals(layerName, "Fast", StringComparison.OrdinalIgnoreCase))
                 return "FastEditMode";
             if (string.Equals(layerName, "Source", StringComparison.OrdinalIgnoreCase))
@@ -237,6 +264,12 @@ namespace ZeroEngine.CI
                 AppendJsonString(json, resultState);
                 json.Append('}');
                 writer.WriteLine(json.ToString());
+
+                if (autoFlushEachEvent)
+                {
+                    hasFlushedAny = true;
+                    return;
+                }
 
                 // Batch kernel flushes to ~4 Hz (250 ms) while immediately flushing first event,
                 // any non-passing test, or slow tests (>= 0.25s) so external watchdogs stay fresh
