@@ -28,4 +28,6 @@ dotnet test com.zerogamestudio.zeroengine.localization/Tools~/PortableTests/Zero
 
 ## Version
 
+`2.4.0` - AI-safe incremental delta sync (`SourceHash` concurrency guard, header target-locale validation, duplicate-key rejection, BOM & `Default` header preservation), glossary `:BodyAllowed` separation & dead-anchor detection & domain-scoped dialogue validation, real audit execution coverage counters (`LocalizationAuditReport.Coverage`), player vs non-player dialogue menu severity separation + dialogue body/linguistic completeness, and fail-closed foreign-asset overwrite guard + `syncCatalogAsset` in `LocalizationTableCompiler` (100% backward-compatible with `2.3.0`).
+
 `2.3.0` - Pure-C# `ZeroEngine.Localization.Core` platform layer, unified `LocalizationMessageFormatter`, `CompositeLocalizationCatalog`, translator delta CSV sync, composable 11-gate audit engine, zero-glue Editor auto-wiring, and unified `RuntimeLocalizationHub` (100% backward-compatible with `2.2.0`).

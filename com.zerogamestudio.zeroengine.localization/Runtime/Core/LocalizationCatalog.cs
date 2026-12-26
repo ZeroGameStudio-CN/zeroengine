@@ -245,14 +245,28 @@ namespace ZeroEngine.Localization
         public IReadOnlyList<string> Warnings { get; }
     }
 
-    /// <summary>Incremental translator handoff toolkit: export missing/stale cells and safely merge one locale column back.</summary>
+    /// <summary>Incremental translator handoff toolkit: export missing/stale cells with source-hash concurrency guards and safely merge one locale column back.</summary>
     public static class LocalizationSyncCodec
     {
+        /// <summary>Deterministic 8-hex FNV-1a hash of normalized reference text used to detect concurrent source edits during delta merge.</summary>
+        public static string ComputeSourceHash(string text)
+        {
+            string norm = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            uint hash = 2166136261u;
+            byte[] bytes = Encoding.UTF8.GetBytes(norm);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                hash ^= bytes[i];
+                hash *= 16777619u;
+            }
+            return hash.ToString("x8", CultureInfo.InvariantCulture);
+        }
+
         public static string ExportDeltaCsv(ILocalizationCatalog catalog, string targetLocale, string referenceLocale = null, bool includeExisting = false, string onlyTableId = null)
         {
             if (catalog == null) return "";
             string target = LocaleId.Normalize(targetLocale), refLoc = LocaleId.Normalize(string.IsNullOrWhiteSpace(referenceLocale) ? catalog.ReferenceLocale : referenceLocale);
-            var rows = new List<IReadOnlyList<string>> { new[] { "TableId", "Key", $"Reference({refLoc})", $"Translation({target})", "Notes" } };
+            var rows = new List<IReadOnlyList<string>> { new[] { "TableId", "Key", $"Reference({refLoc})", $"Translation({target})", "SourceHash", "Notes" } };
             foreach (var tid in catalog.TableIds)
             {
                 if (!string.IsNullOrWhiteSpace(onlyTableId) && !tid.Equals(onlyTableId, StringComparison.OrdinalIgnoreCase)) continue;
@@ -262,23 +276,87 @@ namespace ZeroEngine.Localization
                 {
                     tbl.TryGetExact(k, refLoc, out string rv); if (string.IsNullOrWhiteSpace(rv)) continue;
                     tbl.TryGetExact(k, target, out string cv); if (!includeExisting && !string.IsNullOrWhiteSpace(cv)) continue;
-                    rows.Add(new[] { tid, k, rv, cv ?? "", mem != null && mem.TryGetRecord(k, out var rec) ? rec.Notes : "" });
+                    rows.Add(new[] { tid, k, rv, cv ?? "", ComputeSourceHash(rv), mem != null && mem.TryGetRecord(k, out var rec) ? rec.Notes : "" });
                 }
             }
             return LocalizationCsvCodec.SerializeRows(rows);
         }
 
-        public static InMemoryLocalizationTable MergeDeltaCsv(ILocalizationTableSnapshot baseTable, string deltaCsv, string targetLocale, out LocalizationMergeResult result, bool allowNewKeys = false)
+        public static InMemoryLocalizationTable MergeDeltaCsv(ILocalizationTableSnapshot baseTable, string deltaCsv, string targetLocale, out LocalizationMergeResult result, bool allowNewKeys = false, string referenceLocale = null, bool requireExplicitTableId = false)
         {
             if (baseTable == null) throw new ArgumentNullException(nameof(baseTable));
             string target = LocaleId.Normalize(targetLocale);
             var warnings = new List<string>(); var incoming = new Dictionary<string, string>(StringComparer.Ordinal); int skipped = 0;
-            foreach (var row in LocalizationCsvCodec.ParseRows(deltaCsv).Skip(1))
+            var allRows = LocalizationCsvCodec.ParseRows(deltaCsv);
+            if (allRows.Count < 2)
             {
-                if (row.Length < 4) continue;
-                string tid = (row[0] ?? "").Trim(); if (tid.Length > 0 && !tid.Equals(baseTable.TableId, StringComparison.OrdinalIgnoreCase)) continue;
-                string key = (row[1] ?? "").Trim(), val = row[3] ?? "";
+                result = new LocalizationMergeResult(0, 0, 0, warnings);
+                return CloneTable(baseTable);
+            }
+
+            // Inspect header row: validate Translation(<loc>) matches targetLocale & locate optional SourceHash / Reference(<refLoc>) columns.
+            var hdr = allRows[0];
+            int cTid = 0, cKey = 1, cRef = 2, cTrans = 3, cHash = -1;
+            string declaredRefLoc = LocaleId.Normalize(referenceLocale);
+            string declaredTargetLoc = "";
+            for (int c = 0; c < hdr.Length; c++)
+            {
+                string h = (hdr[c] ?? "").Trim();
+                if (h.Equals("TableId", StringComparison.OrdinalIgnoreCase)) cTid = c;
+                else if (h.Equals("Key", StringComparison.OrdinalIgnoreCase) || h.Equals("Field", StringComparison.OrdinalIgnoreCase)) cKey = c;
+                else if (h.Equals("SourceHash", StringComparison.OrdinalIgnoreCase)) cHash = c;
+                else if (h.StartsWith("Reference(", StringComparison.OrdinalIgnoreCase) && h.EndsWith(")", StringComparison.Ordinal))
+                {
+                    cRef = c;
+                    if (string.IsNullOrEmpty(declaredRefLoc))
+                        declaredRefLoc = LocaleId.Normalize(h.Substring("Reference(".Length, h.Length - "Reference(".Length - 1));
+                }
+                else if (h.StartsWith("Translation(", StringComparison.OrdinalIgnoreCase) && h.EndsWith(")", StringComparison.Ordinal))
+                {
+                    cTrans = c;
+                    declaredTargetLoc = LocaleId.Normalize(h.Substring("Translation(".Length, h.Length - "Translation(".Length - 1));
+                }
+            }
+
+            if (!string.IsNullOrEmpty(declaredTargetLoc) && !string.Equals(declaredTargetLoc, target, StringComparison.OrdinalIgnoreCase))
+            {
+                warnings.Add($"Rejected delta CSV for '{baseTable.TableId}': header declares Translation({declaredTargetLoc}) but targetLocale is '{target}'.");
+                result = new LocalizationMergeResult(0, 0, 0, warnings);
+                return CloneTable(baseTable);
+            }
+
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in allRows.Skip(1))
+            {
+                if (row.Length <= cTrans) continue;
+                string tid = cTid < row.Length ? (row[cTid] ?? "").Trim() : "";
+                if (tid.Length == 0 && requireExplicitTableId)
+                {
+                    warnings.Add($"Rejected delta row with empty TableId while merging '{baseTable.TableId}' [{target}].");
+                    continue;
+                }
+                if (tid.Length > 0 && !tid.Equals(baseTable.TableId, StringComparison.OrdinalIgnoreCase)) continue;
+                string key = cKey < row.Length ? (row[cKey] ?? "").Trim() : "";
+                string val = row[cTrans] ?? "";
                 if (key.Length == 0 || string.IsNullOrWhiteSpace(val)) { skipped++; continue; }
+                if (!seenKeys.Add(key))
+                {
+                    warnings.Add($"Rejected duplicate delta key '{baseTable.TableId}/{key}' [{target}].");
+                    continue;
+                }
+                if (cHash >= 0 && cHash < row.Length && !string.IsNullOrWhiteSpace(row[cHash]) && !string.IsNullOrEmpty(declaredRefLoc))
+                {
+                    string expectedHash = row[cHash].Trim();
+                    if (baseTable.TryGetExact(key, declaredRefLoc, out string liveRef))
+                    {
+                        string liveHash = ComputeSourceHash(liveRef);
+                        if (!string.Equals(expectedHash, liveHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            warnings.Add($"Rejected stale '{baseTable.TableId}/{key}' [{target}]: source text [{declaredRefLoc}] changed (hash {expectedHash} != {liveHash}).");
+                            continue;
+                        }
+                    }
+                }
                 if (LinguisticLinters.ContainsLiteralEscapeArtifact(val, out string esc)) { warnings.Add($"Rejected '{baseTable.TableId}/{key}' [{target}]: literal escape '{esc}'."); continue; }
                 incoming[key] = val;
             }
@@ -296,6 +374,14 @@ namespace ZeroEngine.Localization
                 foreach (var p in incoming) if (seen.Add(p.Key)) { entries.Add(new LocalizationEntryRecord(p.Key, new Dictionary<string, string> { [target] = p.Value })); added++; }
             result = new LocalizationMergeResult(updated, added, skipped, warnings);
             return new InMemoryLocalizationTable(baseTable.TableId, locs, entries);
+        }
+
+        private static InMemoryLocalizationTable CloneTable(ILocalizationTableSnapshot src)
+        {
+            if (src is InMemoryLocalizationTable m) return m;
+            var locs = src.Locales.ToList();
+            var entries = src.Keys.Select(k => new LocalizationEntryRecord(k, locs.ToDictionary(l => l, l => src.TryGetExact(k, l, out string v) ? (v ?? "") : "", StringComparer.OrdinalIgnoreCase))).ToList();
+            return new InMemoryLocalizationTable(src.TableId, locs, entries);
         }
     }
 

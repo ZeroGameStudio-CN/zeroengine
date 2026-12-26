@@ -269,5 +269,59 @@ namespace ZeroEngine.Localization.Tests
             Assert.That(RuntimeLocalizationHub.GetFormattedOrFallback("UI", "Gain", "剣"), Is.EqualTo("剣を獲得"));
             Assert.That(RuntimeLocalizationHub.GetOrFallback("UI", "DlcKey"), Is.EqualTo("DLC専用"));
         }
+
+        [Test]
+        public void TableCompiler_240_PreservesDefaultHeaderAndBom_AndSyncsCatalogAsset()
+        {
+            string csvPath = Path.Combine(_tempDir, "UI_Default.csv");
+            File.WriteAllText(csvPath, "Field,Default,ja-JP\nHello,你好,\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            var tableAsset = Own(ScriptableObject.CreateInstance<LocalizationTableAsset>());
+            var catalogAsset = Own(ScriptableObject.CreateInstance<LocalizationCatalogAsset>());
+            var manifestAsset = Own(ScriptableObject.CreateInstance<LocalizationProjectManifestAsset>());
+            manifestAsset.Configure("zh-CN", new[] { "zh-CN", "ja-JP" }, catalogAsset, null, new[]
+            {
+                new TableManifestBinding { TableId = "UI_Default", Role = LocalizationTableRole.UiLabel, SourceCsvPath = csvPath, TargetAsset = tableAsset }
+            });
+
+            string delta = LocalizationTableCompiler.ExportDeltaCsvForLocale(manifestAsset, "ja-JP", projectRootPath: _tempDir);
+            string translated = delta.Replace(",你好,,", ",你好,こんにちは,");
+            var merge = LocalizationTableCompiler.MergeDeltaCsvIntoSources(manifestAsset, "ja-JP", translated, _tempDir);
+            Assert.That(merge.UpdatedCells, Is.EqualTo(1));
+
+            byte[] savedBytes = File.ReadAllBytes(csvPath);
+            Assert.That(savedBytes.Length >= 3 && savedBytes[0] == 0xEF && savedBytes[1] == 0xBB && savedBytes[2] == 0xBF, Is.False, "Must preserve no-BOM encoding.");
+            string savedText = Encoding.UTF8.GetString(savedBytes);
+            Assert.That(savedText, Does.StartWith("Field,Default,ja-JP\n"), "Must preserve Default column alias rather than rewriting to zh-CN.");
+
+            var compile = LocalizationTableCompiler.CompileAll(manifestAsset, _tempDir, createMissingAssets: false, syncCatalogAsset: true);
+            Assert.That(compile.Succeeded, Is.True);
+            Assert.That(catalogAsset.TableIds, Contains.Item("UI_Default"));
+            Assert.That(catalogAsset.TryGetExact("UI_Default", "Hello", "ja-JP", out string ja) && ja == "こんにちは", Is.True);
+
+            // Fail-closed foreign asset guard: an existing non-LocalizationTableAsset file at Assets/.../UI_Default.asset must be refused.
+            string fakeAssetsDir = Path.Combine(_tempDir, "Assets", "FakeDialogueTables");
+            Directory.CreateDirectory(fakeAssetsDir);
+            string foreignFile = Path.Combine(fakeAssetsDir, "UI_Default.asset");
+            File.WriteAllText(foreignFile, "%YAML 1.1\n# Pixel Crushers TextTable sentinel\n", new UTF8Encoding(false));
+            Assert.That(LocalizationTableCompiler.IsForeignAssetAtPath("Assets/FakeDialogueTables/UI_Default.asset", _tempDir), Is.True);
+
+            var guardManifest = Own(ScriptableObject.CreateInstance<LocalizationProjectManifestAsset>());
+            guardManifest.Configure(
+                "zh-CN",
+                new[] { "zh-CN", "ja-JP" },
+                catalogAsset: null,
+                glossaryAsset: null,
+                tables: Array.Empty<TableManifestBinding>(),
+                discoveryFolders: new[]
+                {
+                    new TableDiscoveryFolder { SourceCsvDirectory = _tempDir, TargetAssetDirectory = "Assets/FakeDialogueTables" }
+                });
+            UnityEngine.TestTools.LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("Refusing to overwrite existing foreign asset"));
+            var blocked = LocalizationTableCompiler.CompileAll(guardManifest, _tempDir, createMissingAssets: true);
+            Assert.That(blocked.CreatedAssets, Is.EqualTo(0));
+            Assert.That(blocked.MissingTargets, Is.GreaterThanOrEqualTo(1));
+            Assert.That(File.ReadAllText(foreignFile), Does.Contain("Pixel Crushers TextTable sentinel"));
+        }
     }
 }

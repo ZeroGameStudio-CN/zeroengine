@@ -467,6 +467,110 @@ namespace ZeroEngine.Localization.Tests
             Assert.That(merged.TryGetExact("Play", "en-US", out string keptEn) && keptEn == "Play", Is.True);
         }
 
+        [Test]
+        public void SyncCodec_240_EnforcesTargetLocaleHeader_SourceHashConcurrency_AndDuplicateKeyRejection()
+        {
+            var baseTbl = new InMemoryLocalizationTable("UI", new[] { "zh-CN", "en-US", "fr-FR" }, new[]
+            {
+                new LocalizationEntryRecord("Play", new Dictionary<string, string> { ["zh-CN"] = "开始游戏", ["en-US"] = "Play", ["fr-FR"] = "" }),
+                new LocalizationEntryRecord("Quit", new Dictionary<string, string> { ["zh-CN"] = "退出", ["en-US"] = "Quit", ["fr-FR"] = "" })
+            });
+
+            string exported = LocalizationSyncCodec.ExportDeltaCsv(new InMemoryLocalizationCatalog(new[] { baseTbl }), "fr-FR", "zh-CN");
+            Assert.That(exported, Does.Contain("SourceHash"));
+            Assert.That(exported, Does.Contain(LocalizationSyncCodec.ComputeSourceHash("开始游戏")));
+
+            // Wrong targetLocale vs header Translation(fr-FR) -> fail closed with 0 writes
+            var wrongLoc = LocalizationSyncCodec.MergeDeltaCsv(baseTbl, exported.Replace("开始游戏,,", "开始游戏,Jouer,"), "de-DE", out var wrongRes);
+            Assert.That(wrongRes.UpdatedCells, Is.EqualTo(0));
+            Assert.That(wrongRes.Warnings.Any(w => w.Contains("Translation(fr-FR)")), Is.True);
+
+            // Stale SourceHash after source edit + duplicate key in delta
+            string playHash = LocalizationSyncCodec.ComputeSourceHash("旧源文");
+            string quitHash = LocalizationSyncCodec.ComputeSourceHash("退出");
+            string staleAndDupe =
+                "TableId,Key,Reference(zh-CN),Translation(fr-FR),SourceHash,Notes\n" +
+                $"UI,Play,旧源文,Jouer,{playHash},\n" +
+                $"UI,Quit,退出,Quitter,{quitHash},\n" +
+                $"UI,Quit,退出,Sortir,{quitHash},\n";
+            var merged = LocalizationSyncCodec.MergeDeltaCsv(baseTbl, staleAndDupe, "fr-FR", out var res, referenceLocale: "zh-CN", requireExplicitTableId: true);
+            Assert.That(res.UpdatedCells, Is.EqualTo(1));
+            Assert.That(merged.TryGetExact("Play", "fr-FR", out string pVal) && pVal == "", Is.True, "Stale SourceHash row must be rejected.");
+            Assert.That(merged.TryGetExact("Quit", "fr-FR", out string qVal) && qVal == "Quitter", Is.True, "First valid row must apply while duplicate is rejected.");
+            Assert.That(res.Warnings.Any(w => w.Contains("stale")), Is.True);
+            Assert.That(res.Warnings.Any(w => w.Contains("duplicate")), Is.True);
+        }
+
+        [Test]
+        public void Glossary_240_SeparatesAnchorAllowedFromBodyAllowed_FlagsDeadAnchors_AndScopesDialoguesByDomain()
+        {
+            var statTerm = new GlossaryTermEntry(
+                conceptId: "stat.armor",
+                domain: "inrun.stat",
+                canonicalByLocale: new Dictionary<string, string> { ["zh-CN"] = "护甲", ["de-DE"] = "Rüstung" },
+                sourceAnchor: new LocKey("UI_Stats", "Armor"),
+                allowedVariantsByLocale: new Dictionary<string, IReadOnlyList<string>>(),
+                forbiddenTermsByLocale: null,
+                enforceInBodyText: true,
+                bodyAllowedVariantsByLocale: new Dictionary<string, IReadOnlyList<string>> { ["de-DE"] = new[] { "Rüstungsboost" } });
+            var deadAnchorTerm = new GlossaryTermEntry(
+                conceptId: "stat.ghost",
+                domain: "inrun.stat",
+                canonicalByLocale: new Dictionary<string, string> { ["zh-CN"] = "幽灵", ["de-DE"] = "Geist" },
+                sourceAnchor: new LocKey("UI_Stats", "MissingKey"));
+            var dlgTerm = new GlossaryTermEntry(
+                conceptId: "dialogue.garrison",
+                domain: "dialogue.worldview",
+                canonicalByLocale: new Dictionary<string, string> { ["zh-CN"] = "驻军", ["de-DE"] = "Garnison" },
+                forbiddenTermsByLocale: new Dictionary<string, IReadOnlyList<string>> { ["de-DE"] = new[] { "Wehrmacht" } });
+
+            var glossary = new LocalizationGlossary(new[] { statTerm, deadAnchorTerm, dlgTerm });
+            // Verify CSV & JSON roundtrip preserves BodyAllowed
+            var rtCsv = LocalizationGlossaryCodec.FromCsv(LocalizationGlossaryCodec.ToCsv(glossary, new[] { "zh-CN", "de-DE" }));
+            var rtJson = LocalizationGlossaryCodec.FromJson(LocalizationGlossaryCodec.ToJson(glossary));
+            Assert.That(rtCsv.TryGet("stat.armor", out var cTerm) && cTerm.GetBodyAllowedVariants("de-DE").Contains("Rüstungsboost"), Is.True);
+            Assert.That(rtJson.TryGet("stat.armor", out var jTerm) && jTerm.GetBodyAllowedVariants("de-DE").Contains("Rüstungsboost"), Is.True);
+
+            var statsTable = new InMemoryLocalizationTable("UI_Stats", new[] { "zh-CN", "de-DE" }, new[]
+            {
+                // Using BodyAllowed ("Rüstungsboost") at an Anchor MUST FAIL!
+                new LocalizationEntryRecord("Armor", new Dictionary<string, string> { ["zh-CN"] = "护甲", ["de-DE"] = "Rüstungsboost" }),
+                // Using BodyAllowed in body text MUST PASS without body-term-drift!
+                new LocalizationEntryRecord("ArmorTip", new Dictionary<string, string> { ["zh-CN"] = "提升护甲", ["de-DE"] = "Gewährt Rüstungsboost" }),
+                // Dialogue-only forbidden word inside a TextTable must NOT false-hit TextTables!
+                new LocalizationEntryRecord("HistoryNote", new Dictionary<string, string> { ["zh-CN"] = "历史", ["de-DE"] = "Wehrmacht" })
+            });
+            var dlgSource = new FakeDialogueSource(new[]
+            {
+                new DialogueAuditNode("Sifu_Base", "51", false, "选项", "驻军来了",
+                    new Dictionary<string, string>(),
+                    new Dictionary<string, string> { ["de-DE"] = "Die Wehrmacht kommt." })
+            });
+
+            var report = LocalizationAuditRunner.Run(
+                new LocalizationAuditManifest { ReferenceLocale = "zh-CN", ReleaseLocales = new List<string> { "zh-CN", "de-DE" } },
+                new LocalizationAuditInput
+                {
+                    RuntimeCatalog = new InMemoryLocalizationCatalog(new[] { statsTable }, new[] { "zh-CN", "de-DE" }, "zh-CN"),
+                    Glossary = rtCsv,
+                    DialogueSources = new IDialogueAuditSource[] { dlgSource }
+                });
+
+            Assert.That(report.Coverage.TablesAudited, Is.EqualTo(1));
+            Assert.That(report.Coverage.KeysAudited, Is.EqualTo(3));
+            Assert.That(report.Coverage.DialogueNodesAudited, Is.EqualTo(1));
+            Assert.That(report.Coverage.GlossaryTermsLoaded, Is.EqualTo(3));
+            Assert.That(report.Coverage.GlossaryAnchorsChecked, Is.EqualTo(2));
+
+            Assert.That(report.Findings.Any(f => f.RuleCode == "glossary-anchor-mismatch" && f.EntryKey == "Armor"), Is.True, "BodyAllowed must not satisfy SourceAnchor.");
+            Assert.That(report.Findings.Any(f => f.RuleCode == "glossary-body-term-drift" && f.EntryKey == "ArmorTip"), Is.False, "BodyAllowed must satisfy body check.");
+            Assert.That(report.Findings.Any(f => f.RuleCode == "glossary-anchor-missing" && f.EntryKey == "MissingKey"), Is.True, "Missing anchor key must emit Error.");
+            Assert.That(report.Findings.Any(f => f.RuleCode == "glossary-forbidden-term" && f.EntryKey == "HistoryNote"), Is.False, "Dialogue-only domain must not scan TextTables.");
+            Assert.That(report.Findings.Any(f => f.RuleCode == "glossary-dialogue-forbidden-term" && f.EntryKey == "Sifu_Base:51"), Is.True, "Dialogue-only forbidden must catch dialogue node.");
+            Assert.That(report.Findings.Any(f => f.RuleCode == "dialogue-nonplayer-menu-empty" && f.Severity == LocalizationAuditSeverity.Warning), Is.True, "Non-player empty MenuText must emit Warning, not Error.");
+            Assert.That(report.Findings.Any(f => f.RuleCode == "dialogue-menu-fallback-to-default" && f.EntryKey == "Sifu_Base:51"), Is.False);
+        }
+
         private sealed class FakeCustomRule : ILocalizationAuditRule
         {
             public string GateId => "gate.custom-test";

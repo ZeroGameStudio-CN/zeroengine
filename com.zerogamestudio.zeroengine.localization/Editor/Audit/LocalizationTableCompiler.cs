@@ -22,25 +22,32 @@ namespace ZeroEngine.Localization.Editor
     /// <summary>One-way CSV->Asset compiler, untracked-table detector, and incremental translator CSV export/merge engine.</summary>
     public static class LocalizationTableCompiler
     {
-        public static LocalizationCompileResult CompileAll(LocalizationProjectManifestAsset manifest, string projectRootPath = null, bool createMissingAssets = false)
+        public static LocalizationCompileResult CompileAll(LocalizationProjectManifestAsset manifest, string projectRootPath = null, bool createMissingAssets = false, bool syncCatalogAsset = false)
         {
             if (manifest == null) throw new ArgumentNullException(nameof(manifest));
             string root = LocalizationProjectManifestAsset.ResolveProjectRoot(projectRootPath);
             var headerMap = manifest.BuildHeaderLocaleMap();
             int compiled = 0, created = 0, missingSrc = 0, missingDst = 0;
+            var compiledAssets = new List<LocalizationTableAsset>();
 
             foreach (var b in manifest.ResolveAllTableBindings(root))
             {
                 string src = LocalizationProjectManifestAsset.ResolveFullPath(root, b.SourceCsvPath);
                 if (string.IsNullOrEmpty(src) || !File.Exists(src)) { missingSrc++; continue; }
-                var dst = b.TargetAsset ?? (createMissingAssets ? TryCreateTargetAsset(manifest, b.TableId) : null);
+                var dst = b.TargetAsset ?? (createMissingAssets ? TryCreateTargetAsset(manifest, b.TableId, root) : null);
                 if (b.TargetAsset == null && dst != null) created++;
                 if (dst == null) { missingDst++; continue; }
 
                 string csv = File.ReadAllText(src, Encoding.UTF8);
                 dst.ReplaceFromSnapshot(b.TableId, LocalizationCsvCodec.ParseTable(b.TableId, csv, headerMap), "en-US", Sha256(csv));
                 EditorUtility.SetDirty(dst);
+                compiledAssets.Add(dst);
                 compiled++;
+            }
+            if (syncCatalogAsset && manifest.CatalogAsset != null && compiledAssets.Count > 0)
+            {
+                manifest.CatalogAsset.Configure(manifest.ReferenceLocale, new List<string>(manifest.ReleaseLocales).ToArray(), compiledAssets.ToArray());
+                EditorUtility.SetDirty(manifest.CatalogAsset);
             }
             if (compiled > 0 || created > 0) AssetDatabase.SaveAssets();
             return new LocalizationCompileResult(compiled, created, missingSrc, missingDst);
@@ -125,7 +132,7 @@ namespace ZeroEngine.Localization.Editor
             return csv;
         }
 
-        /// <summary>Safely merges translated delta CSV back into matching source CSV files for <paramref name="targetLocale"/> only.</summary>
+        /// <summary>Safely merges translated delta CSV back into matching source CSV files for <paramref name="targetLocale"/> only, preserving original header aliases and UTF-8 BOM.</summary>
         public static LocalizationMergeResult MergeDeltaCsvIntoSources(LocalizationProjectManifestAsset manifest, string targetLocale, string deltaCsvText, string projectRootPath = null)
         {
             string root = LocalizationProjectManifestAsset.ResolveProjectRoot(projectRootPath);
@@ -137,26 +144,91 @@ namespace ZeroEngine.Localization.Editor
             {
                 string srcPath = LocalizationProjectManifestAsset.ResolveFullPath(root, b.SourceCsvPath);
                 if (string.IsNullOrEmpty(srcPath) || !File.Exists(srcPath)) continue;
-                var table = LocalizationCsvCodec.ParseTable(b.TableId, File.ReadAllText(srcPath, Encoding.UTF8), headerMap);
-                var merged = LocalizationSyncCodec.MergeDeltaCsv(table, deltaCsvText, targetLocale, out var res);
+                byte[] rawBytes = File.ReadAllBytes(srcPath);
+                bool hasBom = rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF;
+                string rawCsv = Encoding.UTF8.GetString(rawBytes, hasBom ? 3 : 0, rawBytes.Length - (hasBom ? 3 : 0));
+                var rawRows = LocalizationCsvCodec.ParseRows(rawCsv);
+                var origHeader = rawRows.Count > 0 ? rawRows[0] : Array.Empty<string>();
+                string keyColHeader = origHeader.Length > 0 && !string.IsNullOrWhiteSpace(origHeader[0]) ? origHeader[0].Trim() : "Field";
+
+                var table = LocalizationCsvCodec.ParseTable(b.TableId, rawCsv, headerMap);
+                var merged = LocalizationSyncCodec.MergeDeltaCsv(table, deltaCsvText, targetLocale, out var res, allowNewKeys: false, referenceLocale: manifest.ReferenceLocale, requireExplicitTableId: true);
                 updated += res.UpdatedCells; added += res.AddedKeys; skipped += res.SkippedEmpty;
                 warnings.AddRange(res.Warnings);
                 if (res.UpdatedCells > 0 || res.AddedKeys > 0)
-                    File.WriteAllText(srcPath, LocalizationCsvCodec.SerializeTable(merged), new UTF8Encoding(true));
+                {
+                    // Preserve original header labels (e.g. "Default" instead of rewriting to "zh-CN") to prevent duplicate-column drift.
+                    string serialized = SerializePreservingHeaders(merged, origHeader, headerMap, keyColHeader);
+                    File.WriteAllText(srcPath, serialized, new UTF8Encoding(hasBom));
+                }
             }
             return new LocalizationMergeResult(updated, added, skipped, warnings);
         }
 
-        private static LocalizationTableAsset TryCreateTargetAsset(LocalizationProjectManifestAsset manifest, string tableId)
+        private static string SerializePreservingHeaders(ILocalizationTableSnapshot table, string[] origHeader, IReadOnlyDictionary<string, string> headerMap, string keyColHeader)
+        {
+            var rawToNorm = new List<(string Raw, string Norm)>();
+            var seenNorm = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string notesColRaw = null;
+            for (int c = 1; c < origHeader.Length; c++)
+            {
+                string raw = (origHeader[c] ?? "").Trim();
+                if (raw.Length == 0) continue;
+                if (raw.Equals("Notes", StringComparison.OrdinalIgnoreCase) || raw.Equals("Comment", StringComparison.OrdinalIgnoreCase))
+                {
+                    notesColRaw = raw;
+                    continue;
+                }
+                string norm = (headerMap != null && headerMap.TryGetValue(raw, out string ov)) ? ov : (LocaleRegistry.Default.TryGetProfile(raw, out var p) ? p.CanonicalCode : LocaleId.Normalize(raw));
+                if (norm.Length > 0 && seenNorm.Add(norm)) rawToNorm.Add((raw, norm));
+            }
+            foreach (var loc in table.Locales)
+                if (seenNorm.Add(loc)) rawToNorm.Add((loc, loc));
+
+            var mem = table as InMemoryLocalizationTable;
+            var rows = new List<IReadOnlyList<string>>(table.Keys.Count + 1);
+            var hdr = new List<string>(rawToNorm.Count + 2) { keyColHeader };
+            for (int i = 0; i < rawToNorm.Count; i++) hdr.Add(rawToNorm[i].Raw);
+            if (notesColRaw != null) hdr.Add(notesColRaw);
+            rows.Add(hdr);
+            foreach (var k in table.Keys)
+            {
+                var r = new List<string>(hdr.Count) { k };
+                for (int i = 0; i < rawToNorm.Count; i++) r.Add(table.TryGetExact(k, rawToNorm[i].Norm, out string v) ? (v ?? "") : "");
+                if (notesColRaw != null) r.Add(mem != null && mem.TryGetRecord(k, out var rec) ? (rec.Notes ?? "") : "");
+                rows.Add(r);
+            }
+            return LocalizationCsvCodec.SerializeRows(rows);
+        }
+
+        /// <summary>Returns true when a file or Unity asset already exists at <paramref name="unityAssetPath"/> and is not a <see cref="LocalizationTableAsset"/>.</summary>
+        public static bool IsForeignAssetAtPath(string unityAssetPath, string projectRootPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(unityAssetPath)) return false;
+            if (AssetDatabase.LoadAssetAtPath<LocalizationTableAsset>(unityAssetPath) != null) return false;
+            if (AssetDatabase.GetMainAssetTypeAtPath(unityAssetPath) != null) return true;
+            string root = LocalizationProjectManifestAsset.ResolveProjectRoot(projectRootPath);
+            string fullPath = LocalizationProjectManifestAsset.ResolveFullPath(root, unityAssetPath);
+            return !string.IsNullOrEmpty(fullPath) && File.Exists(fullPath);
+        }
+
+        private static LocalizationTableAsset TryCreateTargetAsset(LocalizationProjectManifestAsset manifest, string tableId, string root)
         {
             foreach (var f in manifest.DiscoveryFolders)
             {
                 string dir = (f.TargetAssetDirectory ?? "").Trim().Replace('\\', '/').TrimEnd('/');
                 if (!dir.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) && !dir.Equals("Assets", StringComparison.OrdinalIgnoreCase)) continue;
-                EnsureFolder(dir);
                 string path = dir + "/" + tableId + ".asset";
                 var existing = AssetDatabase.LoadAssetAtPath<LocalizationTableAsset>(path);
                 if (existing != null) return existing;
+                // Fail closed: NEVER overwrite an existing non-LocalizationTableAsset (e.g. Pixel Crushers TextTable).
+                if (IsForeignAssetAtPath(path, root))
+                {
+                    var existingType = AssetDatabase.GetMainAssetTypeAtPath(path);
+                    Debug.LogError($"[ZeroEngine.Localization] Refusing to overwrite existing foreign asset '{path}' ({existingType?.FullName ?? "file on disk"}) with LocalizationTableAsset.");
+                    return null;
+                }
+                EnsureFolder(dir);
                 var created = ScriptableObject.CreateInstance<LocalizationTableAsset>();
                 AssetDatabase.CreateAsset(created, path);
                 return created;

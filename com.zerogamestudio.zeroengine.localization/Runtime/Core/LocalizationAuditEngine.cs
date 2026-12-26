@@ -65,11 +65,27 @@ namespace ZeroEngine.Localization
         public override string ToString() => $"[{Severity}][{GateId}:{RuleCode}] {TableId}/{EntryKey} [{Locale}] {Message}";
     }
 
+    public readonly struct LocalizationAuditCoverage
+    {
+        public LocalizationAuditCoverage(int tablesAudited, int keysAudited, int dialogueNodesAudited, int sourceFilesAudited, int glossaryTermsLoaded, int glossaryAnchorsChecked)
+        {
+            TablesAudited = tablesAudited; KeysAudited = keysAudited; DialogueNodesAudited = dialogueNodesAudited;
+            SourceFilesAudited = sourceFilesAudited; GlossaryTermsLoaded = glossaryTermsLoaded; GlossaryAnchorsChecked = glossaryAnchorsChecked;
+        }
+        public int TablesAudited { get; }
+        public int KeysAudited { get; }
+        public int DialogueNodesAudited { get; }
+        public int SourceFilesAudited { get; }
+        public int GlossaryTermsLoaded { get; }
+        public int GlossaryAnchorsChecked { get; }
+    }
+
     public sealed class LocalizationAuditReport
     {
-        public LocalizationAuditReport(IReadOnlyList<LocalizationAuditFinding> findings)
+        public LocalizationAuditReport(IReadOnlyList<LocalizationAuditFinding> findings, LocalizationAuditCoverage coverage = default)
         {
             Findings = findings ?? Array.Empty<LocalizationAuditFinding>();
+            Coverage = coverage;
             var byGate = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in Findings)
             {
@@ -81,13 +97,20 @@ namespace ZeroEngine.Localization
             CountsByGate = byGate;
         }
         public IReadOnlyList<LocalizationAuditFinding> Findings { get; }
+        public LocalizationAuditCoverage Coverage { get; }
         public int ErrorCount { get; } public int WarningCount { get; } public int InfoCount { get; }
         public bool HasBlockingErrors => ErrorCount > 0;
         public IReadOnlyDictionary<string, int> CountsByGate { get; }
 
         public string ToJson(bool indented = true) => LocalizationJsonCodec.Serialize(new Dictionary<string, object>
         {
-            ["schemaVersion"] = 1, ["errorCount"] = ErrorCount, ["warningCount"] = WarningCount, ["infoCount"] = InfoCount,
+            ["schemaVersion"] = 2, ["errorCount"] = ErrorCount, ["warningCount"] = WarningCount, ["infoCount"] = InfoCount,
+            ["coverage"] = new Dictionary<string, object>
+            {
+                ["tablesAudited"] = Coverage.TablesAudited, ["keysAudited"] = Coverage.KeysAudited,
+                ["dialogueNodesAudited"] = Coverage.DialogueNodesAudited, ["sourceFilesAudited"] = Coverage.SourceFilesAudited,
+                ["glossaryTermsLoaded"] = Coverage.GlossaryTermsLoaded, ["glossaryAnchorsChecked"] = Coverage.GlossaryAnchorsChecked
+            },
             ["countsByGate"] = CountsByGate.ToDictionary(p => p.Key, p => (object)p.Value),
             ["findings"] = Findings.Select(f => (object)new Dictionary<string, object> { ["severity"] = f.Severity.ToString(), ["gate"] = f.GateId, ["code"] = f.RuleCode, ["table"] = f.TableId, ["key"] = f.EntryKey, ["locale"] = f.Locale, ["message"] = f.Message }).ToList()
         }, indented);
@@ -143,6 +166,18 @@ namespace ZeroEngine.Localization
         public ILocalizationCatalog ActiveCatalog { get; } public IReadOnlyList<string> ReleaseLocales { get; }
         public LocaleRegistry Registry { get; } public ICollection<LocalizationAuditFinding> Findings { get; }
         public Dictionary<string, List<string>> TextsByLocale { get; }
+        internal int TablesAuditedCount { get; private set; }
+        internal int KeysAuditedCount { get; private set; }
+        internal int DialogueNodesAuditedCount { get; private set; }
+        internal int SourceFilesAuditedCount { get; private set; }
+        internal int GlossaryTermsLoadedCount { get; private set; }
+        internal int GlossaryAnchorsCheckedCount { get; private set; }
+
+        internal void RecordTableAudited(int keyCount) { TablesAuditedCount++; KeysAuditedCount += keyCount; }
+        internal void RecordDialogueNodeAudited() { DialogueNodesAuditedCount++; }
+        internal void RecordSourceFileAudited() { SourceFilesAuditedCount++; }
+        internal void RecordGlossaryCoverage(int termsLoaded, int anchorsChecked) { GlossaryTermsLoadedCount = termsLoaded; GlossaryAnchorsCheckedCount = anchorsChecked; }
+        internal LocalizationAuditCoverage BuildCoverage() => new LocalizationAuditCoverage(TablesAuditedCount, KeysAuditedCount, DialogueNodesAuditedCount, SourceFilesAuditedCount, GlossaryTermsLoadedCount, GlossaryAnchorsCheckedCount);
 
         public void Emit(LocalizationAuditSeverity sev, string gateId, string code, string table, string key, string loc, string msg)
         { if (Manifest.IsGateEnabled(gateId) && !Manifest.IsAllowlisted(gateId, table, key, loc)) Findings.Add(new LocalizationAuditFinding(sev, gateId, code, table, key, loc, msg)); }
@@ -171,7 +206,7 @@ namespace ZeroEngine.Localization
             RunFonts(ctx);
             RunSourceGov(ctx);
             if (input.ExtraRules != null) foreach (var r in input.ExtraRules) if (r != null && manifest.IsGateEnabled(r.GateId)) r.Evaluate(ctx);
-            return new LocalizationAuditReport(findings);
+            return new LocalizationAuditReport(findings, ctx.BuildCoverage());
         }
 
         private static void RunDrift(LocalizationAuditContext ctx)
@@ -225,6 +260,7 @@ namespace ZeroEngine.Localization
             foreach (var tid in ctx.ActiveCatalog.TableIds)
             {
                 if (!ctx.ActiveCatalog.TryGetTable(tid, out var tbl)) continue;
+                ctx.RecordTableAudited(tbl.Keys.Count);
                 var spec = ctx.Manifest.FindTableSpec(tid);
                 var role = spec?.Role ?? LocalizationTableRole.General; int maxUi = spec?.MaxUiLabelChars ?? 28; double maxRatio = spec?.MaxUiExpansionRatio ?? 2.2;
 
@@ -288,27 +324,65 @@ namespace ZeroEngine.Localization
 
         private static void RunDialogues(LocalizationAuditContext ctx)
         {
-            if (ctx.Input.DialogueSources == null || !ctx.Manifest.IsGateEnabled(LocalizationAuditGateId.DialogueMenuFallback)) return;
+            if (ctx.Input.DialogueSources == null) return;
+            bool chkMenu = ctx.Manifest.IsGateEnabled(LocalizationAuditGateId.DialogueMenuFallback);
+            bool chkComp = ctx.Manifest.IsGateEnabled(LocalizationAuditGateId.Completeness);
+            bool chkLit = ctx.Manifest.IsGateEnabled(LocalizationAuditGateId.LiteralEscape);
+            bool chkLing = ctx.Manifest.IsGateEnabled(LocalizationAuditGateId.LinguisticQuality);
+            if (!chkMenu && !chkComp && !chkLit && !chkLing) return;
+
             string refLoc = LocaleId.Normalize(ctx.Manifest.ReferenceLocale);
             foreach (var src in ctx.Input.DialogueSources.Where(s => s != null))
             {
                 string srcName = string.IsNullOrEmpty(src.SourceName) ? "Dialogue" : src.SourceName;
                 foreach (var n in src.EnumerateNodes().Where(n => n != null))
                 {
+                    ctx.RecordDialogueNodeAudited();
                     bool hasMenu = !string.IsNullOrWhiteSpace(n.DefaultMenuText) && n.DefaultMenuText.Any(char.IsLetter);
+                    bool hasBody = !string.IsNullOrWhiteSpace(n.DefaultDialogueText);
                     string nodeKey = $"{n.ConversationId}:{n.EntryId}";
                     foreach (var loc in ctx.ReleaseLocales)
                     {
                         if (loc.Equals(refLoc, StringComparison.OrdinalIgnoreCase)) continue;
-                        n.LocalizedMenuText.TryGetValue(loc, out string m);
-                        if (hasMenu && string.IsNullOrWhiteSpace(m))
-                            ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.DialogueMenuFallback, "dialogue-menu-fallback-to-default", srcName, nodeKey, loc, $"Empty MenuText in [{loc}] while Default is '{n.DefaultMenuText}'.");
                         var prof = ctx.Registry.GetProfileOrDefault(loc);
-                        if (prof != null && !prof.Typography.UsesFullWidthPunctuation && n.LocalizedDialogueText.TryGetValue(loc, out string d) && !string.IsNullOrWhiteSpace(d) && LinguisticLinters.ContainsCjkPunctuation(d, out string p))
-                            ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.LinguisticQuality, "dialogue-cjk-punctuation-in-non-cjk", srcName, nodeKey, loc, $"Dialogue text contains full-width CJK punctuation '{p}'.");
+
+                        n.LocalizedMenuText.TryGetValue(loc, out string m);
+                        if (chkMenu && hasMenu && string.IsNullOrWhiteSpace(m))
+                        {
+                            if (n.IsPlayerNode)
+                                ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.DialogueMenuFallback, "dialogue-menu-fallback-to-default", srcName, nodeKey, loc, $"Empty MenuText in [{loc}] while Default is '{n.DefaultMenuText}'.");
+                            else
+                                ctx.Emit(LocalizationAuditSeverity.Warning, LocalizationAuditGateId.DialogueMenuFallback, "dialogue-nonplayer-menu-empty", srcName, nodeKey, loc, $"Non-player node has empty MenuText in [{loc}] while Default is '{n.DefaultMenuText}'.");
+                        }
+
+                        n.LocalizedDialogueText.TryGetValue(loc, out string d);
+                        if (chkComp && hasBody && string.IsNullOrWhiteSpace(d))
+                            ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.Completeness, "dialogue-body-empty", srcName, nodeKey, loc, $"Empty dialogue text in [{loc}] while [{refLoc}] has content.");
+
+                        CheckDialogueTextQuality(ctx, chkLit, chkLing, prof, srcName, nodeKey, loc, n.DefaultDialogueText, d);
+                        if (n.IsPlayerNode) CheckDialogueTextQuality(ctx, chkLit, chkLing, prof, srcName, nodeKey + "#menu", loc, n.DefaultMenuText, m);
                     }
                 }
             }
+        }
+
+        private static void CheckDialogueTextQuality(LocalizationAuditContext ctx, bool chkLit, bool chkLing, LocaleProfile prof, string srcName, string nodeKey, string loc, string refText, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            if (chkLit && LinguisticLinters.ContainsLiteralEscapeArtifact(text, out string art))
+                ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.LiteralEscape, "dialogue-literal-escape", srcName, nodeKey, loc, $"Dialogue contains literal escape '{art}'.");
+            if (!chkLing || prof == null) return;
+            if (!prof.Typography.UsesFullWidthPunctuation && LinguisticLinters.ContainsCjkPunctuation(text, out string p))
+                ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.LinguisticQuality, "dialogue-cjk-punctuation-in-non-cjk", srcName, nodeKey, loc, $"Dialogue text contains full-width CJK punctuation '{p}'.");
+            if (LinguisticLinters.ContainsUntranslatedCjkInNonCjk(text, prof))
+                ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.LinguisticQuality, "dialogue-untranslated-cjk", srcName, nodeKey, loc, "Dialogue text contains untranslated CJK ideographs.");
+            if (prof.Id.Script == LocaleScript.Hant)
+            {
+                var sc = LinguisticLinters.FindSimplifiedTokensInTraditionalChinese(text);
+                if (sc.Count > 0) ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.LinguisticQuality, "dialogue-simplified-in-traditional-chinese", srcName, nodeKey, loc, $"Dialogue zh-TW contains Simplified chars: {string.Join(", ", sc)}.");
+            }
+            foreach (var u in LinguisticLinters.FindUnfinishedPlaceholderTokens(text, refText))
+                ctx.Emit(LocalizationAuditSeverity.Error, LocalizationAuditGateId.LinguisticQuality, "dialogue-unfinished-placeholder", srcName, nodeKey, loc, $"Dialogue contains unfinished placeholder '{u}'.");
         }
 
         private static void RunFonts(LocalizationAuditContext ctx)
@@ -324,6 +398,7 @@ namespace ZeroEngine.Localization
             if (ctx.Input.SourceFiles == null || !ctx.Manifest.IsGateEnabled(LocalizationAuditGateId.SourceGovernance)) return;
             foreach (var file in ctx.Input.SourceFiles.Where(f => !string.IsNullOrEmpty(f.Content)))
             {
+                ctx.RecordSourceFileAudited();
                 var lines = file.Content.Split('\n');
                 for (int i = 0; i < lines.Length; i++)
                 {
