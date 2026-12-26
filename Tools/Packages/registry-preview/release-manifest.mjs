@@ -2002,13 +2002,37 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "fb86025b30db3e223edf1b1f75a224c1bc074cc0f5be38c81c79ec7cf6065cc6",
           "excludedFileCount": 63,
-          "excludedFilesSha256": "ad7432dfc9d1a530931d498ea761b5e90076e333c6d2c20251dd26112cba060f"
+          "excludedFilesSha256": "ad7432dfc9d1a530931d498ea761b5e90076e333c6d2c20251dd26112cba060f",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f3ae001-452b8832fadc/"
+        },
+        "2.17.1": {
+          "asset": "com.zerogamestudio.zeroengine.core-2.17.1.tgz",
+          "bytes": 126047,
+          "sha256": "65465390dc1e0cdb25abdf4348035debcfd8fb95c2446c00670c40bea0c6925e",
+          "sha512": "sha512-JtjxGqvznUZBc574eU8QlNvmW6bfCxZrBBaxVjBMN/5e6tN2eJHFkVCWh449FGtc0wnGHhEThP0qgVfpww7xdA==",
+          "sourceCommit": "0f49455f58a1ca44d28479a5a174d3aff0038977",
+          "sourceTree": "03bccb8d843e4ec31360f8ca6710a49524b745c7",
+          "matchedSourceFiles": 174,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "70ca9bf9d6569edb74ea483265434327bd1da821664cfd2f23e9e85d456b0c8c",
+          "excludedFileCount": 63,
+          "excludedFilesSha256": "2c153fc624a1b7821fea720503170a5c1e6782311265819e34132e1ca5550476"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f3ae001-452b8832fadc/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0f49455f-03ae7f406231/",
       "metadataAsset": "com.zerogamestudio.zeroengine.core-registry.json",
       "tags": {
-        "latest": "2.17.0",
+        "latest": "2.17.1",
         "preview": "2.2.4-ze-pob.history-pad.1"
       },
       "summary": {
@@ -10210,5 +10234,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-26T04:30:42Z"
+  "updatedAt": "2026-12-26T04:44:11Z"
 };
