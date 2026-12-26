@@ -571,8 +571,46 @@ namespace ZeroEngine.Actor.Physics2D
     public static class ActorPlatformSupport2D
     {
         private static readonly List<ContactPoint2D> ContactScratch = new(8);
-        private static readonly RaycastHit2D[] RayHitScratch = new RaycastHit2D[8];
+        private static readonly RaycastHit2D[] RayHitScratch = new RaycastHit2D[16];
+        private static readonly RaycastHit2D[] RayHitOverflowScratch = new RaycastHit2D[64];
         private static ActorSupportContactSample2D[] sampleBuffer = new ActorSupportContactSample2D[8];
+
+        /// <summary>
+        /// Computes the world-space collider bounds aligned to the attached <see cref="Rigidbody2D"/> physics position
+        /// so interpolated <see cref="Transform"/> lag or unsynced <see cref="Rigidbody2D.position"/> updates do not
+        /// skew containment or sensor bounds.
+        /// </summary>
+        public static bool TryGetPhysicsBodyBounds(Collider2D bodyCollider, out Bounds bounds)
+        {
+            if (!bodyCollider)
+            {
+                bounds = default;
+                return false;
+            }
+
+            bounds = bodyCollider.bounds;
+            Rigidbody2D rb = bodyCollider.attachedRigidbody;
+            if (rb && (bodyCollider is BoxCollider2D || bodyCollider is CircleCollider2D || bodyCollider is CapsuleCollider2D))
+            {
+                Vector2 worldCenter = bodyCollider.transform.TransformPoint(bodyCollider.offset);
+                Vector2 delta = rb.position - (Vector2)rb.transform.position;
+                if (float.IsFinite(worldCenter.x) && float.IsFinite(worldCenter.y) &&
+                    float.IsFinite(delta.x) && float.IsFinite(delta.y))
+                {
+                    worldCenter += delta;
+                    bounds.center = new Vector3(worldCenter.x, worldCenter.y, bounds.center.z);
+                }
+            }
+
+            Vector3 size = bounds.size;
+            if (!float.IsFinite(size.x) || !float.IsFinite(size.y) || size.x <= 0f || size.y <= 0f)
+            {
+                bounds = default;
+                return false;
+            }
+
+            return true;
+        }
 
         public static bool HasSupportingGroundContact(
             Collider2D bodyCollider,
@@ -760,8 +798,10 @@ namespace ZeroEngine.Actor.Physics2D
 
         /// <summary>
         /// Sweeps <paramref name="rayCount"/> downward rays across [<paramref name="rayStart"/>, <paramref name="rayEnd"/>]
-        /// and returns the nearest valid hit on <paramref name="expectedCollider"/>, rejecting ignored layers/colliders
-        /// and disabled one-way contacts.
+        /// and returns the nearest valid hit on <paramref name="expectedCollider"/>, skipping self and foreground colliders
+        /// ignored via <see cref="UnityEngine.Physics2D.GetIgnoreCollision"/> or
+        /// <see cref="UnityEngine.Physics2D.GetIgnoreLayerCollision"/>, while still letting solid non-ignored foregrounds
+        /// occlude <paramref name="expectedCollider"/> and rejecting disabled one-way contacts.
         /// </summary>
         public static bool TryRaycastSupportingCollider(
             Collider2D bodyCollider,
@@ -775,9 +815,10 @@ namespace ZeroEngine.Actor.Physics2D
             float minNormalY = 0.5f)
         {
             matchedHit = default;
-            if (!bodyCollider || !expectedCollider || maxDistance <= 0f) return false;
+            if (!bodyCollider || !expectedCollider || !float.IsFinite(maxDistance) || maxDistance <= 0f) return false;
+            int bodyLayer = bodyCollider.gameObject.layer;
             if (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, expectedCollider) ||
-                UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyCollider.gameObject.layer, expectedCollider.gameObject.layer))
+                UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyLayer, expectedCollider.gameObject.layer))
                 return false;
             if (HasDisabledContact(bodyCollider, expectedCollider, supportMask))
                 return false;
@@ -793,22 +834,81 @@ namespace ZeroEngine.Actor.Physics2D
             {
                 float t = count > 1 ? (float)i / (count - 1) : 0.5f;
                 Vector2 origin = Vector2.Lerp(rayStart, rayEnd, t);
-                int hitCount = physicsScene.Raycast(origin, Vector2.down, maxDistance, filter, RayHitScratch);
-                for (int h = 0; h < hitCount; h++)
+                if (TryRaycastSupportingSingleRay(
+                        physicsScene, origin, maxDistance, filter, bodyCollider, bodyLayer,
+                        expectedCollider, minNormalY, out RaycastHit2D hit) &&
+                    hit.distance < bestDistance)
                 {
-                    RaycastHit2D hit = RayHitScratch[h];
-                    if (!hit.collider || hit.collider == bodyCollider) continue;
-                    if (hit.collider == expectedCollider && hit.normal.y >= minNormalY && hit.distance < bestDistance)
-                    {
-                        bestDistance = hit.distance;
-                        matchedHit = hit;
-                        found = true;
-                    }
-                    break;
+                    bestDistance = hit.distance;
+                    matchedHit = hit;
+                    found = true;
                 }
             }
 
             return found;
+        }
+
+        private static bool TryRaycastSupportingSingleRay(
+            PhysicsScene2D physicsScene,
+            Vector2 origin,
+            float maxDistance,
+            ContactFilter2D filter,
+            Collider2D bodyCollider,
+            int bodyLayer,
+            Collider2D expectedCollider,
+            float minNormalY,
+            out RaycastHit2D matchedHit)
+        {
+            if (TryScanSupportingRayBuffer(
+                    physicsScene, origin, maxDistance, filter, bodyCollider, bodyLayer,
+                    expectedCollider, minNormalY, RayHitScratch, out matchedHit, out bool resolvedOrOccluded))
+            {
+                return true;
+            }
+
+            if (resolvedOrOccluded)
+                return false;
+
+            return TryScanSupportingRayBuffer(
+                physicsScene, origin, maxDistance, filter, bodyCollider, bodyLayer,
+                expectedCollider, minNormalY, RayHitOverflowScratch, out matchedHit, out _);
+        }
+
+        private static bool TryScanSupportingRayBuffer(
+            PhysicsScene2D physicsScene,
+            Vector2 origin,
+            float maxDistance,
+            ContactFilter2D filter,
+            Collider2D bodyCollider,
+            int bodyLayer,
+            Collider2D expectedCollider,
+            float minNormalY,
+            RaycastHit2D[] buffer,
+            out RaycastHit2D matchedHit,
+            out bool resolvedOrOccluded)
+        {
+            matchedHit = default;
+            int hitCount = physicsScene.Raycast(origin, Vector2.down, maxDistance, filter, buffer);
+            for (int h = 0; h < hitCount; h++)
+            {
+                RaycastHit2D hit = buffer[h];
+                Collider2D hitCol = hit.collider;
+                if (!hitCol || hitCol == bodyCollider) continue;
+                if (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, hitCol) ||
+                    UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyLayer, hitCol.gameObject.layer))
+                    continue;
+
+                resolvedOrOccluded = true;
+                if (hitCol == expectedCollider && hit.normal.y >= minNormalY)
+                {
+                    matchedHit = hit;
+                    return true;
+                }
+                return false;
+            }
+
+            resolvedOrOccluded = hitCount < buffer.Length;
+            return false;
         }
 
         /// <summary>
@@ -866,6 +966,7 @@ namespace ZeroEngine.Actor.Physics2D
         private double stepStartCarryFixedTime;
 
         public Collider2D CarriedCollider => carriedCollider;
+        public Collider2D StepStartCarriedCollider => stepStartCarriedCollider;
         public float FollowRaycastDistance { get; set; } = 0.15f;
         public float MinNormalAngle { get; set; } = 30f;
         public float MaxNormalAngle { get; set; } = 150f;
@@ -902,6 +1003,49 @@ namespace ZeroEngine.Actor.Physics2D
         {
             carriedCollider = null;
             ClearStepStartGrace();
+        }
+
+        /// <summary>
+        /// Clears live platform carry or current-step carry grace only when owned by <paramref name="platformCollider"/>.
+        /// When live carry matched and <paramref name="stripBodyVelocity"/> is true on a dynamic <paramref name="body"/>,
+        /// strips applied carry from <paramref name="state"/> and writes back relative velocity to <paramref name="body"/>.
+        /// When <paramref name="stripBodyVelocity"/> is false (e.g. externally simulated or replay actors), resets tracker
+        /// ownership and clears desired platform carry without overwriting authoritative rigidbody velocity.
+        /// When only step-start grace matched, clears grace only without disturbing unrelated live carry or body velocity.
+        /// </summary>
+        public bool ClearCarryForCollider(
+            Collider2D platformCollider,
+            ActorMotionState state,
+            Rigidbody2D body,
+            float timeScale,
+            bool enabled = true,
+            bool stripBodyVelocity = true)
+        {
+            if (!platformCollider || state == null) return false;
+
+            bool hasLive = HasLiveCarry(state) && carriedCollider == platformCollider;
+            bool hasGrace = stepStartCarriedCollider == platformCollider &&
+                HasStepStartGrace(state, body, timeScale, enabled);
+            if (!hasLive && !hasGrace) return false;
+
+            if (hasLive)
+            {
+                Reset();
+                if (stripBodyVelocity && body && body.bodyType == RigidbodyType2D.Dynamic)
+                {
+                    var observed = body.linearVelocity;
+                    if (state.StripPlatformVelocity(new ActorVector3(observed.x, observed.y, 0f), timeScale, out var relative))
+                        body.linearVelocity = new Vector2(relative.X, relative.Y);
+                }
+                else
+                {
+                    state.ClearPlatformVelocity();
+                }
+                return true;
+            }
+
+            ClearStepStartGrace();
+            return true;
         }
 
         /// <summary>

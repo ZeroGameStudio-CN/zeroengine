@@ -173,3 +173,15 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 
 - Added `ZeroEngine.Diagnostics.BoundedLogGuard` (opt-in Player log/exception signature budgeting, UTF-8 byte/char caps, and DAG-safe `AggregateException` summaries).
 - Added `ZeroEngine.Pool.GenerationalResourceLeaseTable<TKey>` and `DeferredResourceReleaseQueue<TResource>` for generation-fenced demand leases and next-frame deferred handle release.
+
+## v2.18.0 — 2D Platform Ignored-Collision Filtering, Targeted Carry Strip & Arena Containment
+
+- `ActorPlatformSupport2D` (`ZeroEngine.Actor.Physics2D`):
+  - `TryRaycastSupportingCollider` now skips foreground colliders ignored via `Physics2D.GetIgnoreCollision` or `Physics2D.GetIgnoreLayerCollision` (with overflow retry), while preserving occlusion by solid non-ignored foregrounds.
+  - Added `TryGetPhysicsBodyBounds(Collider2D, out Bounds)` aligned to the attached `Rigidbody2D.position`.
+- `ActorPlatformCarryTracker2D` & `ActorMotor2D`:
+  - Exposed `StepStartCarriedCollider` and added `ClearCarryForCollider(...)` to strip live carry or step-start grace owned by a specific platform collider (with `stripBodyVelocity: false` support for externally simulated / replay hosts).
+- `SpatialSensor2D`:
+  - Added reusable `RaycastRespectingIgnored` helpers (skipping self, ignored colliders/layers, and optional disabled one-way contacts with overflow retry) and wired ceiling, front/back wall, and ledge-ahead probes to them.
+- `ActorContainment2D` (`ContainmentBreachEdges2D`, `ActorContainmentConfig2D`):
+  - Added Odin-free 2D rectangular arena containment helpers: local-to-world bounds projection, multi-edge breach detection, outward-only velocity stripping, strict `floorTolerance`-preserving safe-history & placement checks, bounded full-span obstacle-free search, and overflow-safe fail-closed Physics2D overlap filtering.

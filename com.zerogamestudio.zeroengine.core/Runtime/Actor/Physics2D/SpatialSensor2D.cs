@@ -48,10 +48,12 @@ namespace ZeroEngine.Actor.Physics2D
 
             var physicsScene = gameObject.scene.GetPhysicsScene2D();
             RaycastHit2D groundHit = CastGround(physicsScene, bodyCollider, footLeft, footRight, groundCheckDistance, groundMask);
-            RaycastHit2D ceilingHit = physicsScene.Raycast(headMid, Vector2.up, groundCheckDistance, wallMask);
-            RaycastHit2D frontHit = physicsScene.Raycast(frontMid, Vector2.right * facing, wallCheckDistance, wallMask);
-            RaycastHit2D backHit = physicsScene.Raycast(backMid, Vector2.left * facing, wallCheckDistance, wallMask);
-            RaycastHit2D ledgeAheadHit = physicsScene.Raycast(aheadFoot, Vector2.down, ledgeCheckDistance, groundMask);
+            RaycastHit2D ceilingHit = RaycastRespectingIgnored(physicsScene, bodyCollider, headMid, Vector2.up, groundCheckDistance, wallMask);
+            RaycastHit2D frontHit = RaycastRespectingIgnored(physicsScene, bodyCollider, frontMid, Vector2.right * facing, wallCheckDistance, wallMask);
+            RaycastHit2D backHit = RaycastRespectingIgnored(physicsScene, bodyCollider, backMid, Vector2.left * facing, wallCheckDistance, wallMask);
+            RaycastHit2D ledgeAheadHit = RaycastRespectingIgnored(
+                physicsScene, bodyCollider, aheadFoot, Vector2.down, ledgeCheckDistance, groundMask,
+                includeTriggers: false, skipDisabledContacts: true);
 
             boundsCache.ReadOrCompute(
                 new ActorVector3(center.x, center.y, 0f),
@@ -84,32 +86,135 @@ namespace ZeroEngine.Actor.Physics2D
             };
         }
 
-        private static readonly RaycastHit2D[] GroundRayScratch = new RaycastHit2D[8];
+        private static readonly RaycastHit2D[] RayScratch = new RaycastHit2D[16];
+        private static readonly RaycastHit2D[] RayOverflowScratch = new RaycastHit2D[64];
+
+        /// <summary>
+        /// Casts a 2D ray in <paramref name="bodyCollider"/>'s physics scene and returns the nearest hit that is
+        /// neither <paramref name="bodyCollider"/> nor ignored via
+        /// <see cref="UnityEngine.Physics2D.GetIgnoreCollision"/> or
+        /// <see cref="UnityEngine.Physics2D.GetIgnoreLayerCollision"/>.
+        /// </summary>
+        public static RaycastHit2D RaycastRespectingIgnored(
+            Collider2D bodyCollider,
+            Vector2 origin,
+            Vector2 direction,
+            float maxDistance,
+            LayerMask layerMask,
+            bool includeTriggers = false,
+            bool skipDisabledContacts = false)
+        {
+            if (!bodyCollider) return default;
+            return RaycastRespectingIgnored(
+                bodyCollider.gameObject.scene.GetPhysicsScene2D(),
+                bodyCollider,
+                origin,
+                direction,
+                maxDistance,
+                layerMask,
+                includeTriggers,
+                skipDisabledContacts);
+        }
+
+        /// <summary>
+        /// Casts a 2D ray and returns the nearest hit that is neither <paramref name="bodyCollider"/> nor ignored via
+        /// <see cref="UnityEngine.Physics2D.GetIgnoreCollision"/> or
+        /// <see cref="UnityEngine.Physics2D.GetIgnoreLayerCollision"/> (and optionally skips disabled one-way contacts).
+        /// </summary>
+        public static RaycastHit2D RaycastRespectingIgnored(
+            PhysicsScene2D physicsScene,
+            Collider2D bodyCollider,
+            Vector2 origin,
+            Vector2 direction,
+            float maxDistance,
+            LayerMask layerMask,
+            bool includeTriggers = false,
+            bool skipDisabledContacts = false)
+        {
+            if (!float.IsFinite(maxDistance) || maxDistance < 0f ||
+                !float.IsFinite(origin.x) || !float.IsFinite(origin.y) ||
+                !float.IsFinite(direction.x) || !float.IsFinite(direction.y) ||
+                direction.sqrMagnitude <= 1e-12f)
+            {
+                return default;
+            }
+
+            var filter = new ContactFilter2D { useTriggers = includeTriggers };
+            filter.SetLayerMask(layerMask);
+            int bodyLayer = bodyCollider ? bodyCollider.gameObject.layer : 0;
+
+            if (TryScanRayRespectingIgnored(
+                    physicsScene, bodyCollider, bodyLayer, origin, direction, maxDistance,
+                    filter, layerMask, skipDisabledContacts, RayScratch, out RaycastHit2D hit, out bool saturated))
+            {
+                return hit;
+            }
+
+            if (!saturated)
+                return default;
+
+            TryScanRayRespectingIgnored(
+                physicsScene, bodyCollider, bodyLayer, origin, direction, maxDistance,
+                filter, layerMask, skipDisabledContacts, RayOverflowScratch, out hit, out _);
+            return hit;
+        }
+
+        private static bool TryScanRayRespectingIgnored(
+            PhysicsScene2D physicsScene,
+            Collider2D bodyCollider,
+            int bodyLayer,
+            Vector2 origin,
+            Vector2 direction,
+            float maxDistance,
+            ContactFilter2D filter,
+            LayerMask layerMask,
+            bool skipDisabledContacts,
+            RaycastHit2D[] buffer,
+            out RaycastHit2D bestHit,
+            out bool saturated)
+        {
+            bestHit = default;
+            int hitCount = physicsScene.Raycast(origin, direction, maxDistance, filter, buffer);
+            saturated = hitCount >= buffer.Length;
+            float bestDist = float.PositiveInfinity;
+            bool found = false;
+
+            for (int h = 0; h < hitCount; h++)
+            {
+                RaycastHit2D hit = buffer[h];
+                Collider2D hitCol = hit.collider;
+                if (!hitCol || hitCol == bodyCollider) continue;
+                if (found && hit.distance >= bestDist) break;
+                if (bodyCollider &&
+                    (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, hitCol) ||
+                     UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyLayer, hitCol.gameObject.layer) ||
+                     (skipDisabledContacts && ActorPlatformSupport2D.HasDisabledContact(bodyCollider, hitCol, layerMask))))
+                {
+                    continue;
+                }
+
+                bestHit = hit;
+                bestDist = hit.distance;
+                found = true;
+            }
+
+            return found;
+        }
 
         private static RaycastHit2D CastGround(PhysicsScene2D scene, Collider2D bodyCollider, Vector2 left, Vector2 right, float dist, LayerMask mask)
         {
             RaycastHit2D best = default;
             float bestDist = float.PositiveInfinity;
-            var filter = new ContactFilter2D { useTriggers = false };
-            filter.SetLayerMask(mask);
-            int bodyLayer = bodyCollider ? bodyCollider.gameObject.layer : 0;
             for (int i = 0; i < 3; i++)
             {
                 Vector2 origin = Vector2.Lerp(left, right, i * 0.5f);
-                int hitCount = scene.Raycast(origin, Vector2.down, dist, filter, GroundRayScratch);
-                for (int h = 0; h < hitCount; h++)
+                RaycastHit2D hit = RaycastRespectingIgnored(
+                    scene, bodyCollider, origin, Vector2.down, dist, mask,
+                    includeTriggers: false, skipDisabledContacts: true);
+                if (hit.collider && hit.distance < bestDist)
                 {
-                    var hit = GroundRayScratch[h];
-                    if (!hit.collider || hit.collider == bodyCollider) continue;
-                    if (hit.distance >= bestDist) break;
-                    if (bodyCollider &&
-                        (UnityEngine.Physics2D.GetIgnoreCollision(bodyCollider, hit.collider) ||
-                         UnityEngine.Physics2D.GetIgnoreLayerCollision(bodyLayer, hit.collider.gameObject.layer) ||
-                         ActorPlatformSupport2D.HasDisabledContact(bodyCollider, hit.collider, mask)))
-                        continue;
                     best = hit;
                     bestDist = hit.distance;
-                    break;
                 }
             }
             return best;

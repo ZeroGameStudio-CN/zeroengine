@@ -55,6 +55,19 @@ namespace ZeroEngine.Actor.Physics2D
             motionState.ClearPlatformVelocity();
         }
 
+        /// <summary>
+        /// Clears active carry or current-step carry grace only when owned by <paramref name="platformCollider"/>.
+        /// </summary>
+        public bool ClearPlatformCarryForCollider(
+            Collider2D platformCollider,
+            bool enablePlatformCarry = true,
+            bool stripBodyVelocity = true)
+        {
+            if (isStatic) return false;
+            return platformCarryTracker.ClearCarryForCollider(
+                platformCollider, motionState, body, localTimeScale, enablePlatformCarry, stripBodyVelocity);
+        }
+
         public void SyncFromBody()
         {
             if (isStatic || !body) return;
