@@ -758,6 +758,12 @@ namespace ZeroEngine.Render
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
         }
 
+        public void ClearWorldDrops()
+        {
+            bleedWorldDrops?.Clear();
+            lastBleedClock = -1f;
+        }
+
         public void Clear()
         {
             if (clearing) return;

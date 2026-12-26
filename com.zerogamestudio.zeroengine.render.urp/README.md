@@ -22,6 +22,13 @@ the consumer. The underlying Render package remains independent of URP.
 - `ZeroEngine/Blood/SurfaceBlood` unifies art-direction stain response on the proven Baseline silhouette shading so dark/lit characters avoid over-saturated neon red highlights across Linear and Gamma pipelines.
 - `ZeroEngine/Blood/BloodDecal` consumes `_WallDepthParams.w` (`fadeEnd`, matching `BloodVisualContext.WallDepthFadeEnd`) for configurable 3D depth attenuation on far-Z wall splatters.
 
+## Unified 16-PPU multi-fluid shaders (1.1.0)
+
+- Requires `com.zerogamestudio.zeroengine.render` `1.1.0`.
+- `ZeroEngine/Blood/BloodDecal` and `ZeroEngine/Blood/PixelBlood16` support multi-fluid tint/gloss/ink-immunity properties driven by `BloodFluidProfile`, `BloodFluidImpacts`, and `BloodFluidTracks` (covering flesh blood and mechanical oil without duplicate consumer shaders).
+
+Focused verification: `ZeroEngine.Render.Tests.BloodFluidTracksTests`, `ZeroEngine.Render.Tests.BloodPresentationSuiteTests`.
+
 ## Idle Room & Wallpaper Presentation Pipeline (0.13.1)
 
 Zero-C#-per-room URP presentation pipeline under `ZeroEngine.Render.Urp`:

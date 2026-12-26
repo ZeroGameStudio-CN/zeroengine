@@ -11,8 +11,10 @@ namespace ZeroEngine.Render
 
         public BloodVisualResources Resources {get;}
         public BloodSurfaceUploadQueue Uploads {get;} = new();
+        public BloodGeometryProbe GeometryProbe {get;} = new();
         public Func<float> DeltaTime {get;set;} = () => Time.deltaTime;
         public Func<float> RealtimeDeltaTime {get;set;} = () => Time.unscaledDeltaTime;
+        public Func<float> GameplayNow {get;set;} = () => Time.time;
         public Func<Camera> ViewCamera {get;set;} = () => Camera.main;
         public Func<Color,Color> RemapBlood {get;set;} = value => value;
         public Action<GameObject> PrepareAuthoredSpray {get;set;}
@@ -30,6 +32,7 @@ namespace ZeroEngine.Render
         public float WallDepthFadeEnd {get;set;} = 5.6f;
         public bool WallProbeFallbackOffsets {get;set;}
         public int DeathWallSplatterCount {get;set;} = 1;
+        public bool DeathFloorPuddleEnabled {get;set;} = true;
         /// <summary>Death floor puddles also scatter satellites in front of / behind the actor (world Z). 0 keeps the legacy single puddle.</summary>
         public float FloorDepthSpread {get;set;}
         public BloodArtDirection ArtDirection {get;private set;} = BloodArtDirection.Baseline;
@@ -42,6 +45,7 @@ namespace ZeroEngine.Render
                 useInkPalette = value;
                 Shader.SetGlobalFloat(ZeroBloodPaletteId, useInkPalette ? 1f : 0f);
                 BloodWorldSplatterPool.RefreshPalette(this);
+                FluidTracksInstance?.RefreshPalette(useInkPalette);
                 if (DeathLens) DeathLens.RefreshUniforms();
             }
         }
@@ -52,6 +56,8 @@ namespace ZeroEngine.Render
         internal BloodResidueStore Residue;
         internal BloodWorldSplatterPool WorldSplatters;
         internal BloodDeathLensOverlay DeathLens;
+        internal BloodFluidTracks FluidTracksInstance;
+        public BloodFluidTracks FluidTracks => FluidTracksInstance;
         public event Action PaletteChanged;
         public event Action ArtDirectionChanged;
 
@@ -89,8 +95,24 @@ namespace ZeroEngine.Render
             if (IsDisposed) return;
             Shader.SetGlobalFloat(ZeroBloodPaletteId, useInkPalette ? 1f : 0f);
             BloodWorldSplatterPool.RefreshPalette(this);
+            FluidTracksInstance?.RefreshPalette(useInkPalette);
             if (DeathLens) DeathLens.RefreshUniforms();
             PaletteChanged?.Invoke();
+        }
+
+        public BloodFluidTracks GetOrCreateFluidTracks(Transform parent = null)
+        {
+            if (IsDisposed) return null;
+            if (FluidTracksInstance != null) return FluidTracksInstance;
+            if (!Resources.Pixel16Shader || !Resources.Pixel16Shader.isSupported) return null;
+            FluidTracksInstance = new BloodFluidTracks(parent, Resources.Pixel16Shader, this);
+            return FluidTracksInstance;
+        }
+
+        public void ReleaseFluidTracks()
+        {
+            FluidTracksInstance?.Dispose();
+            FluidTracksInstance = null;
         }
 
         public void OnDeathBurst(Vector3 origin, Vector2 direction, Vector2 pixelSize, uint seed) =>
@@ -107,6 +129,9 @@ namespace ZeroEngine.Render
 
         public void SpawnBodyDrip(Vector3 origin, Vector2 pixelSize, uint seed) =>
             BloodWorldSplatterPool.SpawnBodyDrip(this, origin, pixelSize, seed);
+
+        public void SpawnBodyDrip(Vector3 origin, Vector2 pixelSize, uint seed, BloodFluidProfile fluid) =>
+            BloodWorldSplatterPool.SpawnBodyDrip(this, origin, pixelSize, seed, fluid);
 
         public void SpawnFootprint(Vector3 footWorldPos, float facingDirX, Vector2 pixelSize, float opacityScale, uint seed) =>
             BloodWorldSplatterPool.SpawnFootprint(this, footWorldPos, facingDirX, pixelSize, opacityScale, seed);
@@ -134,9 +159,11 @@ namespace ZeroEngine.Render
         public void ClearScope()
         {
             ScopeVersion++;
+            GeometryProbe.Invalidate();
             BloodResidueStore.Clear(this);
             BloodWorldSplatterPool.Clear(this);
             BloodDeathLensOverlay.StopAndClear(this);
+            FluidTracksInstance?.ClearRoom();
             Uploads.Clear();
         }
 
@@ -152,6 +179,7 @@ namespace ZeroEngine.Render
             ArtDirection = BloodArtDirection.Baseline;
             useInkPalette = false;
             ClearScope();
+            ReleaseFluidTracks();
             PaletteChanged = null;
             ArtDirectionChanged = null;
             Resources.Dispose();

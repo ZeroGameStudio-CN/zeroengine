@@ -1,0 +1,475 @@
+using System;
+using UnityEngine;
+
+namespace ZeroEngine.Render
+{
+    public enum BloodDropOutcome : byte
+    {
+        Expired = 0,
+        RangeLimit = 1,
+        Wall = 2,
+        Floor = 3
+    }
+
+    // 16-PPU world pixel grid helper & crisp unoutlined sole silhouette (73 filled = 60 core + 13 edge).
+    public static class PixelBloodInk
+    {
+        public const int Ppu = 16;
+        public const float Unit = 1f / Ppu;
+
+        private static readonly string[] Sole =
+        {
+            "................",
+            "..oo......oooo..",
+            ".oOOo...ooOOOOo.",
+            ".OOOOo.oOOOOOOOo",
+            ".OOOOo..OOOOOOOO",
+            ".oOOOo.oOOOOOOOo",
+            "..ooo...ooOOOOo.",
+            "..........oooo.."
+        };
+
+        public static float Snap(float world) => Mathf.Round(world * Ppu) * Unit;
+        public static Vector3 Snap(Vector3 world) => new(Snap(world.x), Snap(world.y), Snap(world.z));
+
+        public static Color32[] DrawSolePixels()
+        {
+            var pixels = new Color32[16 * 8];
+            for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                char mark = Sole[y][x];
+                byte grade = mark == 'O' ? (byte)180 : mark == 'o' ? (byte)120 : (byte)0;
+                if (grade != 0) pixels[y * 16 + x] = new Color32(grade, 0, 0, 255);
+            }
+            return pixels;
+        }
+
+        public static Texture2D CreateSoleTexture()
+        {
+            var tex = new Texture2D(16, 8, TextureFormat.RGBA32, false, true)
+            {
+                name = "Fluid sole 16",
+                filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            tex.SetPixels32(DrawSolePixels());
+            tex.Apply(false, false);
+            return tex;
+        }
+    }
+
+    // Ballistic 3D fluid spray (death 134 drops / hit up to 32 drops) feeding airborne flight, wall, and floor impacts.
+    public sealed class BloodDepthBurst
+    {
+        public const float Reach = 15f;
+        public const float Foreground = 2.4f;
+        public const float HitForeground = 1.8f;
+        public const float Duration = 0.68f;
+        public const float HitDuration = 0.54f;
+        public const float Gravity = 17.5f;
+        public const int BaseDeathCount = 106;
+        public const int DeathFloorFanCount = 28;
+        public const int Count = BaseDeathCount + DeathFloorFanCount;
+        public const int HitFloorFanCount = 6;
+        public const int HitMaxCount = 32;
+
+        public struct Drop
+        {
+            public Vector3 Start, Velocity;
+            public float End, FloorTime, Radius;
+            public bool Hit;
+            public BloodDropOutcome Outcome;
+            public Vector3 At(float t) => Start + Velocity * t - Vector3.up * (0.5f * Gravity * t * t);
+        }
+
+        public readonly Drop[] Drops = new Drop[Count];
+        public int ActiveCount { get; private set; }
+        public float FlightDuration { get; private set; } = Duration;
+        public bool IsHit { get; private set; }
+        public int HitCount { get; private set; }
+        public int FloorHitCount { get; private set; }
+        public float FirstHit { get; private set; }
+        public float LastHit { get; private set; }
+        private uint state;
+
+        private float Next()
+        {
+            state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+            return (state & 65535u) / 65536f;
+        }
+
+        private static float SolveDownwardFloorTime(float startY, float vy, float floorY)
+        {
+            float dy = startY - floorY;
+            if (dy < -0.05f) return float.PositiveInfinity;
+            float disc = vy * vy + 2f * Gravity * Mathf.Max(0f, dy);
+            if (disc < 0f) return float.PositiveInfinity;
+            float t = (vy + Mathf.Sqrt(disc)) / Gravity;
+            return (t > 0.001f && vy - Gravity * t <= -0.05f) ? t : float.PositiveInfinity;
+        }
+
+        public void Launch(Vector3 origin, Vector2 direction, uint seed, float groundY, bool hasValidFloor = true, float floorMinZ = -2.2f, float floorMaxZ = 2.8f)
+        {
+            state = unchecked(seed * 747796405u + 2891336453u); if (state == 0) state = 1;
+            IsHit = false; ActiveCount = hasValidFloor ? Count : BaseDeathCount; FlightDuration = Duration;
+            HitCount = FloorHitCount = 0; FirstHit = Duration; LastHit = 0f;
+            float sign = Mathf.Abs(direction.x) > 0.05f ? Mathf.Sign(direction.x) : (Next() < 0.5f ? -1f : 1f);
+            float pitch = Mathf.Clamp(direction.y, -1f, 1f);
+
+            for (int i = 0; i < BaseDeathCount; i++)
+            {
+                bool front = i >= 90, mist = i >= 52;
+                float lane = i < 22 ? -0.36f : i < 40 ? 0.13f : i < 52 ? 0.65f : 0.21f;
+                float spread = lane + (Next() + Next() - 1f) * (mist ? 2.1f : 0.71f);
+                float vy = 5.1f + 3.4f * pitch + spread * 1.85f + (Next() + Next() - 1f) * (mist ? 5.5f : 2.4f);
+                float vx = sign * (4.8f + 5.3f * spread);
+                float vz = front ? -Mathf.Lerp(2.15f, 6.2f, Next()) : Mathf.Lerp(11.0f, 35.5f, Next());
+                float life = Mathf.Lerp(0.36f, Duration, Next());
+                float limit = (front ? Foreground : Reach) / Mathf.Abs(vz);
+                float toFloor = hasValidFloor ? SolveDownwardFloorTime(origin.y, vy, groundY) : float.PositiveInfinity;
+                InitDrop(ref Drops[i], origin, new Vector3(vx, vy, vz), mist ? 0.5f : Mathf.Lerp(0.57f, 1.16f, Next()), life, limit, toFloor);
+            }
+
+            if (!hasValidFloor) return;
+            float zLo = Mathf.Max(origin.z - 2.2f, floorMinZ), zHi = Mathf.Min(origin.z + 2.8f, floorMaxZ);
+            if (zHi < zLo + 0.10f) { zLo = origin.z - 0.5f; zHi = origin.z + 0.5f; }
+            for (int k = 0; k < DeathFloorFanCount; k++)
+            {
+                bool front = k < (DeathFloorFanCount * 45) / 100;
+                float u = Mathf.Pow(Next(), 0.72f);
+                float targetZ = front ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), u) : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), u);
+                float strata = (k + Next()) / DeathFloorFanCount;
+                float targetX = origin.x + sign * Mathf.Lerp(0.18f, 2.35f, strata) + (Next() + Next() - 1f) * 0.80f;
+                float ft = Mathf.Lerp(0.22f, 0.55f, Next());
+                Vector3 vel = (new Vector3(targetX, groundY, targetZ) - origin) / ft + Vector3.up * (0.5f * Gravity * ft);
+                float rad = k < 10 ? Mathf.Lerp(0.76f, 1.12f, Next()) : Mathf.Lerp(0.50f, 0.84f, Next());
+                InitDrop(ref Drops[BaseDeathCount + k], origin, vel, rad, Mathf.Min(Duration, ft + 0.04f), float.PositiveInfinity, ft);
+            }
+        }
+
+        public void LaunchHit(Vector3 origin, Vector2 direction, uint seed, float groundY, float intensity = 0.45f, bool hasValidFloor = true, float floorMinZ = -1.2f, float floorMaxZ = 1.6f)
+        {
+            state = unchecked(seed * 277803737u + 1442695041u); if (state == 0) state = 1;
+            IsHit = true;
+            float clamped = Mathf.Clamp01(float.IsFinite(intensity) ? intensity : 0.45f);
+            int baseCount = Mathf.Clamp(Mathf.RoundToInt(Mathf.Lerp(16f, 26f, clamped)), 14, 26);
+            int floorCount = hasValidFloor ? HitFloorFanCount : 0;
+            ActiveCount = Mathf.Min(HitMaxCount, baseCount + floorCount);
+            FlightDuration = HitDuration; HitCount = FloorHitCount = 0; FirstHit = HitDuration; LastHit = 0f;
+            float sign = Mathf.Abs(direction.x) > 0.05f ? Mathf.Sign(direction.x) : (Next() < 0.5f ? -1f : 1f);
+            float pitch = Mathf.Clamp(direction.y, -0.85f, 0.85f);
+
+            for (int i = 0; i < baseCount; i++)
+            {
+                bool front = i >= baseCount - 4, fine = i >= baseCount / 2;
+                float spread = (fine ? 0.24f : -0.22f) + (Next() + Next() - 1f) * (fine ? 1.10f : 0.45f);
+                float vy = 4.6f + 2.8f * pitch + spread * 1.45f + (Next() + Next() - 1f) * (fine ? 3.0f : 1.4f);
+                float vx = sign * (4.1f + 3.2f * spread);
+                float vz = front ? -Mathf.Lerp(2.0f, 5.2f, Next()) : Mathf.Lerp(14.5f, 35.5f, Next());
+                float life = Mathf.Lerp(0.34f, HitDuration, Next());
+                float limit = (front ? HitForeground : Reach) / Mathf.Abs(vz);
+                float toFloor = hasValidFloor ? SolveDownwardFloorTime(origin.y, vy, groundY) : float.PositiveInfinity;
+                InitDrop(ref Drops[i], origin, new Vector3(vx, vy, vz), fine ? 0.5f : Mathf.Lerp(0.52f, 0.92f, Next()), life, limit, toFloor);
+            }
+
+            if (floorCount <= 0) return;
+            float zLo = Mathf.Max(origin.z - 1.2f, floorMinZ), zHi = Mathf.Min(origin.z + 1.6f, floorMaxZ);
+            if (zHi < zLo + 0.10f) { zLo = origin.z - 0.35f; zHi = origin.z + 0.35f; }
+            for (int k = 0; k < floorCount && baseCount + k < ActiveCount; k++)
+            {
+                float targetZ = k < 3
+                    ? Mathf.Lerp(origin.z, Mathf.Min(zLo, origin.z), Mathf.Pow(Next(), 0.8f))
+                    : Mathf.Lerp(origin.z, Mathf.Max(zHi, origin.z), Mathf.Pow(Next(), 0.8f));
+                float targetX = origin.x + sign * Mathf.Lerp(0.25f, 1.55f, Next()) + (Next() - 0.5f) * 0.45f;
+                float ft = Mathf.Lerp(0.16f, 0.40f, Next());
+                Vector3 vel = (new Vector3(targetX, groundY, targetZ) - origin) / ft + Vector3.up * (0.5f * Gravity * ft);
+                InitDrop(ref Drops[baseCount + k], origin, vel, Mathf.Lerp(0.50f, 0.80f, Next()), Mathf.Min(HitDuration, ft + 0.03f), float.PositiveInfinity, ft);
+            }
+        }
+
+        private static void InitDrop(ref Drop d, Vector3 origin, Vector3 velocity, float radius, float life, float rangeTime, float floorTime)
+        {
+            d.Start = origin; d.Velocity = velocity; d.Radius = radius; d.FloorTime = floorTime; d.Hit = false;
+            float end = life; var outcome = BloodDropOutcome.Expired;
+            if (rangeTime < end) { end = rangeTime; outcome = BloodDropOutcome.RangeLimit; }
+            if (floorTime > 0.001f && floorTime <= end + 0.0001f) { end = floorTime; outcome = BloodDropOutcome.Floor; }
+            d.End = end; d.Outcome = outcome;
+        }
+
+        public static bool Crossing(Drop d, Vector3 point, Vector3 normal, out float t)
+        {
+            float a = -0.5f * Gravity * normal.y, b = Vector3.Dot(d.Velocity, normal), c = Vector3.Dot(d.Start - point, normal);
+            t = -1f;
+            if (Mathf.Abs(a) < 0.0001f) { if (Mathf.Abs(b) < 0.0001f) return false; t = -c / b; }
+            else
+            {
+                float disc = b * b - 4f * a * c; if (disc < 0f) return false;
+                float s = Mathf.Sqrt(disc), u = (-b - s) / (2f * a), v = (-b + s) / (2f * a);
+                t = u > 0f && v > 0f ? Mathf.Min(u, v) : Mathf.Max(u, v);
+            }
+            return t > 0f && t <= d.End + 0.00001f;
+        }
+
+        public bool EstimateWallHitCenter(Vector3 planePt, Quaternion rot, Vector4 surfaceClip, Func<Vector3, bool> accepts, out Vector3 centered)
+        {
+            centered = planePt;
+            Vector3 normal = rot * Vector3.forward; Quaternion inv = Quaternion.Inverse(rot);
+            float minX = float.PositiveInfinity, maxX = float.NegativeInfinity, minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
+            int hits = 0;
+            for (int i = 0; i < ActiveCount; i++)
+            {
+                var d = Drops[i];
+                if (d.Hit || Vector3.Dot(d.Velocity, normal) <= 0.05f || !Crossing(d, planePt, normal, out float t)) continue;
+                var p = d.At(t);
+                if (p.x < surfaceClip.x || p.y < surfaceClip.y || p.x > surfaceClip.z || p.y > surfaceClip.w) continue;
+                if (accepts != null && !accepts(p)) continue;
+                var loc = inv * (p - planePt);
+                if (Mathf.Abs(loc.x) > 5.0f || Mathf.Abs(loc.y) > 4.5f) continue;
+                if (loc.x < minX) minX = loc.x; if (loc.x > maxX) maxX = loc.x;
+                if (loc.y < minY) minY = loc.y; if (loc.y > maxY) maxY = loc.y;
+                hits++;
+            }
+            if (hits == 0) return false;
+            centered = planePt + rot * new Vector3(PixelBloodInk.Snap((minX + maxX) * 0.5f), PixelBloodInk.Snap((minY + maxY) * 0.5f), 0f);
+            return true;
+        }
+
+        public void Intersect(Vector3 point, Quaternion orientation, Vector4 clip, Func<Vector3, bool> accepts = null)
+        {
+            Vector3 normal = orientation * Vector3.forward; Quaternion inv = Quaternion.Inverse(orientation);
+            for (int i = 0; i < ActiveCount; i++)
+            {
+                ref var d = ref Drops[i];
+                if (d.Hit || Vector3.Dot(d.Velocity, normal) <= 0.05f || !Crossing(d, point, normal, out float t)) continue;
+                var p = d.At(t);
+                bool inside = p.x >= clip.x && p.y >= clip.y && p.x <= clip.z && p.y <= clip.w;
+                if (accepts != null ? !accepts(p) : !inside) continue;
+                d.End = t; d.Outcome = BloodDropOutcome.Wall;
+                if (!inside) continue;
+                var off = inv * (p - point);
+                if (Mathf.Abs(off.x) * PixelBloodInk.Ppu >= BloodWallImpacts.Width * 0.5f - 1f ||
+                    Mathf.Abs(off.y) * PixelBloodInk.Ppu >= BloodWallImpacts.Height * 0.5f - 1f) continue;
+                d.Hit = true; FirstHit = Mathf.Min(FirstHit, t); LastHit = Mathf.Max(LastHit, t); HitCount++;
+            }
+        }
+
+        public void ResolveFloorHits(Func<Vector3, bool> acceptsFloor)
+        {
+            FloorHitCount = 0;
+            for (int i = 0; i < ActiveCount; i++)
+            {
+                ref var d = ref Drops[i];
+                if (d.Outcome != BloodDropOutcome.Floor) continue;
+                if (acceptsFloor == null || !acceptsFloor(d.At(d.End))) { d.Outcome = BloodDropOutcome.Expired; continue; }
+                FloorHitCount++;
+            }
+        }
+    }
+
+    // 96x80 (6m x 5m) 16-PPU wall arrival rasterizer with optional gravity runs.
+    public sealed class BloodWallImpacts
+    {
+        public const int Width = 96, Height = 80;
+        public readonly Color32[] Cells = new Color32[Width * Height];
+        public int Impacts { get; private set; }
+        public int Runs { get; private set; }
+        private uint state;
+
+        private float Next() { state ^= state << 13; state ^= state >> 17; state ^= state << 5; return (state & 65535u) / 65536f; }
+
+        private void Deposit(int x, int y, int weight, int arrival, int maxAlpha = 248)
+        {
+            if ((uint)x >= Width || (uint)y >= Height) return;
+            ref var c = ref Cells[y * Width + x];
+            c.g = (byte)(c.a == 0 ? arrival : Mathf.Min(c.g, arrival));
+            c.r = (byte)Mathf.Min(255, c.r + weight);
+            c.a = (byte)Mathf.Min(maxAlpha, 162 + c.r / 2);
+        }
+
+        public void Paint(BloodDepthBurst burst, Vector3 center, Quaternion rotation, bool isHit)
+        {
+            Array.Clear(Cells, 0, Cells.Length);
+            Impacts = Runs = 0; state = 1871;
+            var inv = Quaternion.Inverse(rotation);
+            float dur = Mathf.Max(0.05f, burst.FlightDuration);
+            for (int i = 0; i < burst.ActiveCount; i++)
+            {
+                var d = burst.Drops[i];
+                if (!d.Hit) continue;
+                var pos = inv * (d.At(d.End) - center);
+                int x = Width / 2 + Mathf.RoundToInt(pos.x * PixelBloodInk.Ppu);
+                int y = Height / 2 + Mathf.RoundToInt(pos.y * PixelBloodInk.Ppu);
+                int arrival = Mathf.Clamp(Mathf.CeilToInt(d.End / dur * 255f), 1, 255);
+                int weight = isHit ? (d.Radius <= 0.55f ? 44 : 74) : (d.Radius <= 0.5f ? 58 : 102);
+                Deposit(x, y, weight, arrival, isHit ? 215 : 248);
+                Impacts++;
+                if (isHit)
+                {
+                    if (d.Radius <= 0.78f) continue;
+                    var v = inv * (d.Velocity - Vector3.up * (BloodDepthBurst.Gravity * d.End));
+                    var slope = new Vector2(v.x, v.y).normalized;
+                    Deposit(x + Mathf.RoundToInt(slope.x), y + Mathf.RoundToInt(slope.y), 46, arrival, 205);
+                }
+                else if (d.Radius > 0.5f)
+                {
+                    var v = inv * (d.Velocity - Vector3.up * (BloodDepthBurst.Gravity * d.End));
+                    var slope = new Vector2(v.x, v.y).normalized;
+                    int len = d.Radius > 0.86f ? 3 : 1;
+                    for (int j = 1; j <= len; j++)
+                    {
+                        int u = x + Mathf.RoundToInt(j * slope.x), w = y + Mathf.RoundToInt(j * slope.y);
+                        Deposit(u, w, 70, arrival);
+                        if (j == 1 && len == 3) Deposit(u, w - 1, 62, arrival);
+                    }
+                }
+            }
+            if (!isHit) Drain();
+        }
+
+        private void Drain()
+        {
+            int last = -10;
+            for (int x = 2; x < Width - 2; x++)
+            {
+                if (x - last < 6) continue;
+                int best = 0, bottom = 0;
+                for (int y = 4; y < Height - 5; y++)
+                {
+                    int idx = y * Width + x;
+                    if (Cells[idx].a == 0 || Cells[idx - Width].a != 0) continue;
+                    int wet = 0;
+                    for (int j = 0; j < 5; j++) { int k = idx + j * Width; if (Cells[k].a == 0) break; wet += Cells[k].r + (Cells[k - 1].r + Cells[k + 1].r) / 4; }
+                    if (wet > best) { best = wet; bottom = y; }
+                }
+                if (best < 410) continue;
+                int len = Mathf.Min(bottom - 1, 2 + Mathf.RoundToInt(Mathf.Min(11f, best * 0.009f) * (0.64f + 0.46f * Next())));
+                float onset = 0.08f + 0.31f * Next();
+                int wick = Next() > 0.5f ? 1 : -1;
+                for (int y = 1; y <= len; y++)
+                {
+                    int idx = (bottom - y) * Width + x;
+                    if (Cells[idx].a > 0) break;
+                    byte delay = (byte)Mathf.Min(247, Mathf.RoundToInt(255f * (onset + 0.52f * y / len)));
+                    byte arrived = Cells[bottom * Width + x].g;
+                    Cells[idx] = new Color32(115, arrived, delay, 212);
+                    if (((y == 1 && best > 760) || (y == len && len > 6)) && Cells[idx + wick].a == 0)
+                        Cells[idx + wick] = new Color32(126, arrived, delay, 212);
+                }
+                last = x;
+                if (++Runs >= 3) break;
+            }
+        }
+    }
+
+    // 96x88 (6m x 5.5m) 16-PPU horizontal floor arrival rasterizer with strict per-pixel XZ support trim.
+    public sealed class BloodFloorImpacts
+    {
+        public const int Width = 96, Depth = 88;
+        public readonly Color32[] Cells = new Color32[Width * Depth];
+        private readonly bool[] colSupported = new bool[Width];
+        private readonly float[] colMinZ = new float[Width], colMaxZ = new float[Width];
+        public int Impacts { get; private set; }
+        public int VisiblePixels { get; private set; }
+        public int TrimmedPixels { get; private set; }
+        public float PaintedMinX { get; private set; }
+        public float PaintedMaxX { get; private set; }
+        public float PaintedMinZ { get; private set; }
+        public float PaintedMaxZ { get; private set; }
+
+        private void Deposit(int x, int z, int weight, int arrival, int maxAlpha = 248)
+        {
+            if ((uint)x >= Width || (uint)z >= Depth) return;
+            ref var c = ref Cells[z * Width + x];
+            c.g = (byte)(c.a == 0 ? arrival : Mathf.Min(c.g, arrival));
+            c.r = (byte)Mathf.Min(255, c.r + weight);
+            c.b = 0;
+            c.a = (byte)Mathf.Min(maxAlpha, 166 + c.r / 2);
+        }
+
+        public void BuildSupportColumns(Vector3 floorCenter, float floorY, float refZ, BloodGeometryProbe.FloorSpanProbe probe)
+        {
+            for (int ix = 0; ix < Width; ix++)
+            {
+                float wx = floorCenter.x + (ix + 0.5f - Width * 0.5f) * PixelBloodInk.Unit;
+                if (probe != null && probe(wx, floorY, refZ, out float minZ, out float maxZ) && maxZ - minZ >= PixelBloodInk.Unit)
+                { colSupported[ix] = true; colMinZ[ix] = minZ; colMaxZ[ix] = maxZ; }
+                else { colSupported[ix] = false; colMinZ[ix] = colMaxZ[ix] = 0f; }
+            }
+        }
+
+        public bool IsWorldPointSupported(Vector3 floorCenter, float wx, float wz)
+        {
+            int ix = Mathf.FloorToInt((wx - floorCenter.x) * PixelBloodInk.Ppu + Width * 0.5f);
+            if ((uint)ix >= Width || !colSupported[ix]) return false;
+            float halfU = PixelBloodInk.Unit * 0.5f;
+            return wz - halfU >= colMinZ[ix] && wz + halfU <= colMaxZ[ix];
+        }
+
+        public void Paint(BloodDepthBurst burst, Vector3 floorCenter, bool isHit, float floorY = 0f, BloodGeometryProbe.FloorPointProbe exactPoint = null)
+        {
+            Array.Clear(Cells, 0, Cells.Length);
+            Impacts = VisiblePixels = TrimmedPixels = 0;
+            PaintedMinX = PaintedMinZ = float.PositiveInfinity;
+            PaintedMaxX = PaintedMaxZ = float.NegativeInfinity;
+            if (burst == null) return;
+
+            float dur = Mathf.Max(0.05f, burst.FlightDuration);
+            float halfW = Width * 0.5f, halfD = Depth * 0.5f;
+            for (int i = 0; i < burst.ActiveCount; i++)
+            {
+                var d = burst.Drops[i];
+                if (d.Outcome != BloodDropOutcome.Floor) continue;
+                var p = d.At(d.End);
+                int ix = Mathf.FloorToInt((p.x - floorCenter.x) * PixelBloodInk.Ppu + halfW);
+                int iz = Mathf.FloorToInt((p.z - floorCenter.z) * PixelBloodInk.Ppu + halfD);
+                if ((uint)ix >= Width || (uint)iz >= Depth) continue;
+
+                int arrival = Mathf.Clamp(Mathf.CeilToInt(d.End / dur * 254f), 1, 254);
+                int weight = isHit ? (d.Radius <= 0.55f ? 52 : 84) : (d.Radius <= 0.55f ? 66 : 112);
+                int maxAlpha = isHit ? 222 : 248;
+                Deposit(ix, iz, weight, arrival, maxAlpha);
+                Impacts++;
+
+                var horiz = new Vector2(d.Velocity.x, d.Velocity.z);
+                float hMag = horiz.magnitude;
+                if (!isHit && d.Radius > 0.56f && hMag > 0.6f)
+                {
+                    var dir = horiz / hMag;
+                    int streak = d.Radius > 0.88f ? 3 : 2;
+                    for (int s = 1; s <= streak; s++) Deposit(ix + Mathf.RoundToInt(dir.x * s), iz + Mathf.RoundToInt(dir.y * s), weight * 2 / 3, arrival, maxAlpha);
+                    if (d.Radius > 0.82f)
+                    {
+                        int px = Mathf.RoundToInt(-dir.y), pz = Mathf.RoundToInt(dir.x);
+                        Deposit(ix + px, iz + pz, weight / 2, arrival, maxAlpha);
+                        if (d.Radius > 0.96f) Deposit(ix - px, iz - pz, weight / 2, arrival, maxAlpha);
+                    }
+                }
+                else if (isHit && d.Radius > 0.76f && hMag > 0.8f)
+                {
+                    var dir = horiz / hMag;
+                    Deposit(ix + Mathf.RoundToInt(dir.x), iz + Mathf.RoundToInt(dir.y), weight / 2, arrival, 212);
+                }
+            }
+
+            float halfU = PixelBloodInk.Unit * 0.5f;
+            for (int iz = 0; iz < Depth; iz++)
+            {
+                float wz = floorCenter.z + (iz + 0.5f - halfD) * PixelBloodInk.Unit;
+                int row = iz * Width;
+                for (int ix = 0; ix < Width; ix++)
+                {
+                    int idx = row + ix;
+                    if (Cells[idx].a == 0) continue;
+                    float wx = floorCenter.x + (ix + 0.5f - halfW) * PixelBloodInk.Unit;
+                    if (!colSupported[ix] || wz - halfU < colMinZ[ix] || wz + halfU > colMaxZ[ix] || (exactPoint != null && !exactPoint(wx, floorY, wz)))
+                    { Cells[idx] = default; TrimmedPixels++; continue; }
+                    VisiblePixels++;
+                    if (wx < PaintedMinX) PaintedMinX = wx; if (wx > PaintedMaxX) PaintedMaxX = wx;
+                    if (wz < PaintedMinZ) PaintedMinZ = wz; if (wz > PaintedMaxZ) PaintedMaxZ = wz;
+                }
+            }
+        }
+    }
+}

@@ -316,6 +316,16 @@ Focused verification: `ZeroEngine.Render.Tests.Editor.ShaderWarmupSchedulerTests
 
 Focused verification: `ZeroEngine.Render.Tests.Blood.BloodStainMaskTests`, `ZeroEngine.Render.Tests.Blood.BloodPresentationSuiteTests`.
 
+## Unified 16-PPU multi-fluid impacts, footprints and geometry probes in 1.1.0
+
+- `BloodFluidProfile` defines caller-configured multi-fluid appearance and physics (`BloodFluidProfile.FleshBlood` and `BloodFluidProfile.Oil`, plus palette-remap opt-out `RespectVisualPalette` so non-gore fluids such as mechanical oil stay immune to ink-black gore filters).
+- `BloodGeometryProbe` validates real 3D/2D floors and walls against actual geometry/collider coverage (`ProbeFloor` / `ProbeWall` with overhang rejection and per-room static cache invalidation) so puddles and wall splatters never float past real surfaces.
+- `BloodFluidImpacts` runs 3D gravity droplets, directional floor splats, wall splatters, and shoe splashes with per-fluid `BloodFluidProfile` tinting, bounded pools, and zero-allocation updates.
+- `BloodFluidTracks` manages sole fluid wetness carry, bounded distance/time-decaying 16-PPU footprints (with per-fluid pitch/volume footstep cues), wet-zone transfer, and explicit room-exit rebase (`ClearScene` / `RebaseSoleCarry`) without gameplay dependencies.
+- `BloodVisualContext.DeathFloorPuddleEnabled` lets consumers disable legacy double-layered death floor puddles when `BloodFluidImpacts` owns 3D depth floor pools, and `BodyVisualHost.ClearBleedWorldDrops()` clears owned world bleed drops on room exit or in-room warp.
+
+Focused verification: `ZeroEngine.Render.Tests.BloodFluidTracksTests`, `ZeroEngine.Render.Tests.BloodPresentationSuiteTests`, `ZeroEngine.Render.Tests.BloodStainMaskTests`.
+
 ---
 
 <!-- Consolidated module: com.zerogamestudio.zeroengine.gamefeel -->

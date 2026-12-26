@@ -8,6 +8,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
         _WallClipRect ("Surface bounds", Vector) = (-100000,-100000,100000,100000)
         _QuadSize ("Engine dimensions", Vector) = (1,1,0,0)
         _WallDepthParams ("WallDepthMeters DepthFactor01 PaletteOverride FadeEnd", Vector) = (0,0,0,18)
+        _PigmentColor ("Fluid pigment RGB and respect-global-ink A", Vector) = (1,0.012,0.016,1)
         _FlightProgress ("Time of flight", Float) = -1
         _Trail ("Velocity trail in pixels, width, breakup", Vector) = (0,0,0,0)
     }
@@ -35,7 +36,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
             TEXTURE2D(_Ink);
             SAMPLER(sampler_Ink);
             CBUFFER_START(UnityPerMaterial)
-                float4 _DecalParams, _DecalTiming, _WallClipRect, _QuadSize, _WallDepthParams, _Trail;
+                float4 _DecalParams, _DecalTiming, _WallClipRect, _QuadSize, _WallDepthParams, _Trail, _PigmentColor;
                 float4 _Ink_TexelSize;
                 float _FlightProgress;
             CBUFFER_END
@@ -46,9 +47,10 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 float2 uv : TEXCOORD0;
                 float3 world : TEXCOORD1;
                 float fogFactor : TEXCOORD2;
+                half4 color : COLOR;
             };
 
-            Varyings Vert(float3 vertex : POSITION, float2 uv : TEXCOORD0)
+            Varyings Vert(float3 vertex : POSITION, float2 uv : TEXCOORD0, half4 color : COLOR)
             {
                 Varyings o;
                 float3 p = vertex;
@@ -58,6 +60,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 o.pos = TransformWorldToHClip(o.world);
                 o.uv = uv;
                 o.fogFactor = ComputeFogFactor(o.pos.z);
+                o.color = color;
                 return o;
             }
 
@@ -68,27 +71,30 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                 return frac((q.x + q.y) * q.z);
             }
 
-            half3 ResolvePixelBloodColor(half red, bool isInk)
+            half3 ResolveFluidColor(half tone, half4 pigment, bool isInk)
             {
-                if (isInk)
+                if (pigment.a > 0.5 && isInk)
                 {
-                    half tone = saturate(red * 1.15);
-                    return half3(tone * 0.036, tone * 0.072, tone * 0.152);
+                    half ink = saturate(tone * 1.15);
+                    return half3(ink * 0.036, ink * 0.072, ink * 0.152);
                 }
-                return half3(red, red * 0.012, red * 0.016);
+                return pigment.rgb * tone;
             }
 
             half4 Frag(Varyings i) : SV_Target
             {
                 float2 uv = saturate(i.uv);
                 float alpha = _DecalTiming.y;
-                float red = 0.39;
+                float tone = 0.39;
                 int kind = (int)round(_DecalParams.x);
                 bool isInk = (_WallDepthParams.z > 0.5) || (_WallDepthParams.z >= -0.5 && _ZeroBloodPalette > 0.5);
 
                 if (kind == 5)
                 {
-                    half3 airCol = MixFog(ResolvePixelBloodColor(i.uv.x, isInk), i.fogFactor);
+                    // Airborne droplets pass per-vertex pigment tint in vertex color (RGB=pigment, A=respectsInk)
+                    // so Blood and Oil droplets share one dynamic airborne mesh with zero extra draw calls.
+                    half4 dropPigment = (i.color.r + i.color.g + i.color.b) > 0.001 ? i.color : (half4)_PigmentColor;
+                    half3 airCol = MixFog(ResolveFluidColor(i.uv.x, dropPigment, isInk), i.fogFactor);
                     return half4(airCol, saturate(i.uv.y));
                 }
 
@@ -106,7 +112,7 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                     float depthDim = lerp(0.56, 1.0, nearShoulder);
                     float depthAlpha = lerp(0.68, 1.0, nearShoulder);
                     // Wet spots deepen together as their deposits overlap.
-                    red = lerp(0.34, 0.16, drop.r) * lerp(1.0, 0.68, _DecalTiming.x) * depthDim;
+                    tone = lerp(0.34, 0.16, drop.r) * lerp(1.0, 0.68, _DecalTiming.x) * depthDim;
                     alpha *= drop.a * depthAlpha;
                 }
                 else if (kind == 2)
@@ -118,13 +124,12 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                     clip(grade - 0.01);
                     float grain = Grain(cell + _DecalParams.y);
                     clip(alpha + 0.22 - grain);
-                    red = lerp(0.31, 0.43, grain) * lerp(1.0, 0.74, _DecalTiming.x);
+                    tone = lerp(0.31, 0.43, grain) * lerp(1.0, 0.74, _DecalTiming.x);
                     alpha *= grade > 0.59 ? 1.0 : 0.78;
                 }
                 else
                 {
-                    // A short segment of the actual trajectory, rasterized in whole pixels.
-                    // Fast first frames taper; gravity then breaks the tail into flat flecks.
+                    // Short trajectory segment rasterized in whole pixels.
                     float2 p = floor(uv * 16.0) - float2(8.0, 8.0);
                     if (_Trail.z >= 0.72) p += 0.5;
                     float2 tail = _Trail.xy;
@@ -133,10 +138,10 @@ Shader "Hidden/ZeroEngine/Blood/Pixel16"
                     float radius = _Trail.z * (1.0 - 0.61 * u);
                     clip(radius * radius - dot(q, q));
                     if (u > 0.5 && u < 0.79 && _Trail.w > 0.54) discard;
-                    red = _DecalParams.z;
+                    tone = _DecalParams.z;
                 }
 
-                half3 col = MixFog(ResolvePixelBloodColor(red, isInk), i.fogFactor);
+                half3 col = MixFog(ResolveFluidColor(tone, (half4)_PigmentColor, isInk), i.fogFactor);
                 return half4(col, saturate(alpha));
             }
             ENDHLSL
