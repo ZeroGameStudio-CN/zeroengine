@@ -10451,13 +10451,36 @@ export default {
             "com.unity.modules.tilemap": "1.0.0",
             "com.unity.modules.ui": "1.0.0",
             "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.6"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-cf9912fd-208bd0eabff6/"
+        },
+        "1.2.1": {
+          "asset": "com.zerogamestudio.zeroengine.spatial-1.2.1.tgz",
+          "bytes": 540055,
+          "sha256": "08ae9412e753042ee6c1e2946cffced442754aeea47b0e3bf9e860a2b0937bf2",
+          "sha512": "sha512-j4EgVITrxKwsTQ1lcmuL6UaHYfVdEG5IOxASOe3CvN3npJeivYEyNWaZcCodBy//Zl3j1TtOxBfIbNs6CJ8Kdg==",
+          "sourceCommit": "ed96d652ffd0b5b9011f938e392827691c8af1d6",
+          "sourceTree": "4a8205d2179f396d8aeb51cc5ba4c2654f8a7f01",
+          "matchedSourceFiles": 297,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.ui": "1.0.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.6"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-cf9912fd-208bd0eabff6/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-ed96d652-0f6b0d4e97ed/",
       "metadataAsset": "com.zerogamestudio.zeroengine.spatial-registry.json",
       "tags": {
-        "latest": "1.2.0"
+        "latest": "1.2.1"
       },
       "summary": {
         "displayName": "ZeroEngine Spatial",
@@ -10466,5 +10489,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-26T05:18:22Z"
+  "updatedAt": "2026-12-26T07:47:23Z"
 };
