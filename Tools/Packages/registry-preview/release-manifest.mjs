@@ -5972,13 +5972,41 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "9076525e808132b57e1de4aae1b0d1c271d094423f1ff170e00c1fcbbdf1d3ba",
           "excludedFileCount": 114,
+          "excludedFilesSha256": "add0ab3f11201397e14cfd785d418961a7f4d278e3718742fd9ca3febd242b0f",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/"
+        },
+        "1.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.render-1.1.0.tgz",
+          "bytes": 427388,
+          "sha256": "d1f0104e0451c32805f292dc8d266993e90ce4ee957e606f73c05503870b7cd3",
+          "sha512": "sha512-6CSmNU2oyd3A+A26APFz+9xC6np/UMRvAYIiIDa54nEt/zKO4TZKfFR81psjcdQ277Qqb4KS2bsEf8EbTO3ffQ==",
+          "sourceCommit": "7f7301436b1a943dd644608143d70d069068f8d1",
+          "sourceTree": "f0f22d4b047fa0b09d6be5a2011b84a216095690",
+          "matchedSourceFiles": 307,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.unity.modules.particlesystem": "1.0.0",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "9da1e142caa48c4b737218fa2cbab6b41742af65291e28e8daaf387bbb7d5977",
+          "excludedFileCount": 114,
           "excludedFilesSha256": "add0ab3f11201397e14cfd785d418961a7f4d278e3718742fd9ca3febd242b0f"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7f730143-241ece79ae04/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render-registry.json",
       "tags": {
-        "latest": "1.0.0"
+        "latest": "1.1.0"
       },
       "summary": {
         "displayName": "ZeroEngine Render",
@@ -6436,13 +6464,39 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "cc2fe0e2cb47cc2f36bae0067ec10739ecf408a0b2c61d141bf8ebabe96c018d",
           "excludedFileCount": 0,
+          "excludedFilesSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/"
+        },
+        "1.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.render.urp-1.1.0.tgz",
+          "bytes": 354835,
+          "sha256": "071c2d929016c3bce551564ad56f5b44a6296707fe59b37c98429b7e7cb58f40",
+          "sha512": "sha512-bplqHuQs2FP1o8Ubma6YxCRmMDQfAkqWSz/5dpcn0kkx5lkOcGZYfdkRMGI7CghuWECpg9Trts2ynGHyrJUnRg==",
+          "sourceCommit": "7f7301436b1a943dd644608143d70d069068f8d1",
+          "sourceTree": "87ef0ed909cc505517534d8210cef11567d44d31",
+          "matchedSourceFiles": 321,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.animation": "1.0.0",
+            "com.unity.modules.terrain": "1.0.0",
+            "com.unity.render-pipelines.universal": "17.6.0",
+            "com.zerogamestudio.zeroengine.render": "1.1.0"
+          },
+          "deliveryProfile": "full-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "77ea57b48bad4dfa81419fd2be1b29c486614cd617300bc4c8a14ffc49d27313",
+          "excludedFileCount": 0,
           "excludedFilesSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7f730143-241ece79ae04/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render.urp-registry.json",
       "tags": {
-        "latest": "1.0.0",
+        "latest": "1.1.0",
         "preview": "0.4.5-ze-pob.create-menus.1"
       },
       "summary": {
@@ -9768,5 +9822,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-26T02:57:58Z"
+  "updatedAt": "2026-12-26T03:16:20Z"
 };
