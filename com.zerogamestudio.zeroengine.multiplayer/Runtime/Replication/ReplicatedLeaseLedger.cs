@@ -65,4 +65,57 @@ namespace ZeroEngine.Multiplayer.Replication
             return true;
         }
     }
+
+    /// <summary>
+    /// Generation-fenced presentation/animator lease that captures baseline state on first acquisition
+    /// and deterministically restores baseline state when released or recycled back into a pool.
+    /// </summary>
+    public sealed class ReplicatedPresentationLease<TSnapshot>
+    {
+        private uint _generation;
+        private bool _isActive;
+        private TSnapshot _baseline;
+
+        public bool IsActive => _isActive;
+        public uint Generation => _generation;
+        public TSnapshot Baseline => _baseline;
+
+        public uint Acquire(in TSnapshot currentBaseline)
+        {
+            if (!_isActive)
+            {
+                _baseline = currentBaseline;
+                _isActive = true;
+            }
+            _generation = _generation == uint.MaxValue ? 1u : _generation + 1u;
+            return _generation;
+        }
+
+        public bool TryRelease(uint leaseGeneration, out TSnapshot baselineToRestore)
+        {
+            if (!_isActive || leaseGeneration != _generation)
+            {
+                baselineToRestore = default;
+                return false;
+            }
+            baselineToRestore = _baseline;
+            _baseline = default;
+            _isActive = false;
+            return true;
+        }
+
+        public bool TryResetForPoolReuse(out TSnapshot baselineToRestore)
+        {
+            _generation = _generation == uint.MaxValue ? 1u : _generation + 1u;
+            if (!_isActive)
+            {
+                baselineToRestore = default;
+                return false;
+            }
+            baselineToRestore = _baseline;
+            _baseline = default;
+            _isActive = false;
+            return true;
+        }
+    }
 }

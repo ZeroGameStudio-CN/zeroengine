@@ -14,10 +14,6 @@ using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 #endif
 
-#if ODIN_INSPECTOR
-using Sirenix.OdinInspector;
-#endif
-
 namespace ZeroEngine.Pool
 {
     /// <summary>
@@ -44,14 +40,7 @@ namespace ZeroEngine.Pool
         [Serializable]
         private class SmartPool
         {
-#if ODIN_INSPECTOR
-            [ShowInInspector, ReadOnly]
-#endif
             private readonly Queue<GameObject> _queue = new();
-
-#if ODIN_INSPECTOR
-            [ShowInInspector, ReadOnly]
-#endif
             private readonly HashSet<GameObject> _activeObjects = new();
 
             private readonly GameObject _prefab;

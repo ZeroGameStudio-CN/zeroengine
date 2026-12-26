@@ -11,7 +11,16 @@ namespace ZeroEngine.Multiplayer.Session
         PrepareTimeout = 2,
         CheckpointFailed = 3,
         AllPlayersDisconnected = 4,
-        InvalidState = 5
+        InvalidState = 5,
+        NegativeAck = 6,
+        ContentFingerprintMismatch = 7,
+        UncommittedCheckpointRolledBack = 8
+    }
+
+    public enum PrepareTimeoutPolicy : byte
+    {
+        AbortTransition = 0,
+        MarkUnresponsiveGuestsDormant = 1
     }
 
     public sealed class RoomTransitionProposal
@@ -21,7 +30,8 @@ namespace ZeroEngine.Multiplayer.Session
             string targetRoomId,
             ulong deterministicSeed = 0ul,
             int choiceIndex = -1,
-            byte[] metadataPayload = null)
+            byte[] metadataPayload = null,
+            ulong contentFingerprint = 0ul)
         {
             if (!identity.IsValid)
                 throw new ArgumentException("Room transition identity is invalid.", nameof(identity));
@@ -35,6 +45,7 @@ namespace ZeroEngine.Multiplayer.Session
             MetadataPayload = metadataPayload == null || metadataPayload.Length == 0
                 ? Array.Empty<byte>()
                 : (byte[])metadataPayload.Clone();
+            ContentFingerprint = contentFingerprint;
         }
 
         public RoomTransitionIdentity Identity { get; }
@@ -42,6 +53,7 @@ namespace ZeroEngine.Multiplayer.Session
         public ulong DeterministicSeed { get; }
         public int ChoiceIndex { get; }
         public byte[] MetadataPayload { get; }
+        public ulong ContentFingerprint { get; }
     }
 
     /// <summary>
@@ -72,6 +84,9 @@ namespace ZeroEngine.Multiplayer.Session
         public int ActiveCount => _gate.ActiveCount;
         public int ReadyCount => _gate.ReadyCount;
         public int DormantCount => _gate.DormantCount;
+        public uint LastCommittedEpoch => _gate.LastCommittedEpoch;
+        public ulong LastCommittedSequence => _gate.LastCommittedSequence;
+        public string LastNegativeAckReason => _gate.LastNegativeAckReason;
         public bool CanWriteCheckpoint => _gate.CanWriteCheckpoint;
         public uint ChoiceRevision => _choiceGate.Revision;
 
@@ -123,6 +138,61 @@ namespace ZeroEngine.Multiplayer.Session
         public bool TryAcknowledgePrepare(uint stateEpoch, string transitionId, string playerId, out RoomTransitionError error) =>
             _gate.TryMarkReady(stateEpoch, transitionId, playerId, out error);
 
+        public bool TryAcknowledgePrepare(
+            uint stateEpoch,
+            string transitionId,
+            string playerId,
+            ulong reportedContentFingerprint,
+            out RoomTransitionError error)
+        {
+            var proposal = _gate.Current;
+            if (proposal != null
+                && proposal.ContentFingerprint != 0ul
+                && reportedContentFingerprint != proposal.ContentFingerprint
+                && _gate.Phase == RoomTransitionPhase.Preparing)
+            {
+                if (_gate.TryRecordNegativeAck(stateEpoch, transitionId, playerId, "ContentFingerprintMismatch", out var nackErr))
+                {
+                    LastAbortReason = RoomTransitionAbortReason.ContentFingerprintMismatch;
+                    _prepareDeadlineSeconds = double.PositiveInfinity;
+                    error = RoomTransitionError.ContentFingerprintMismatch;
+                    return false;
+                }
+                error = nackErr;
+                return false;
+            }
+
+            return _gate.TryMarkReady(stateEpoch, transitionId, playerId, out error);
+        }
+
+        public bool TryRejectPrepare(
+            uint stateEpoch,
+            string transitionId,
+            string playerId,
+            string reason,
+            out RoomTransitionError error)
+        {
+            if (!_gate.TryRecordNegativeAck(stateEpoch, transitionId, playerId, reason, out error))
+                return false;
+
+            LastAbortReason = RoomTransitionAbortReason.NegativeAck;
+            _prepareDeadlineSeconds = double.PositiveInfinity;
+            return true;
+        }
+
+        public bool TryRollbackUncommittedCheckpoint(
+            uint stateEpoch,
+            string transitionId,
+            out RoomTransitionError error)
+        {
+            if (!_gate.TryRollbackUncommittedCheckpoint(stateEpoch, transitionId, out error))
+                return false;
+
+            LastAbortReason = RoomTransitionAbortReason.UncommittedCheckpointRolledBack;
+            _prepareDeadlineSeconds = double.PositiveInfinity;
+            return true;
+        }
+
         public bool TryHandlePlayerDisconnected(
             uint stateEpoch,
             string transitionId,
@@ -148,14 +218,37 @@ namespace ZeroEngine.Multiplayer.Session
             return true;
         }
 
-        public bool Tick(double nowSeconds, out RoomTransitionAbortReason timedOutReason)
+        public bool Tick(double nowSeconds, out RoomTransitionAbortReason timedOutReason) =>
+            Tick(nowSeconds, PrepareTimeoutPolicy.AbortTransition, hostPlayerId: null, dormantMarked: null, out timedOutReason);
+
+        public bool Tick(
+            double nowSeconds,
+            PrepareTimeoutPolicy timeoutPolicy,
+            string hostPlayerId,
+            List<string> dormantMarked,
+            out RoomTransitionAbortReason timedOutReason)
         {
             timedOutReason = RoomTransitionAbortReason.None;
+            dormantMarked?.Clear();
             if (_gate.Phase != RoomTransitionPhase.Preparing)
                 return false;
 
             if (nowSeconds < _prepareDeadlineSeconds)
                 return false;
+
+            if (timeoutPolicy == PrepareTimeoutPolicy.MarkUnresponsiveGuestsDormant
+                && !string.IsNullOrWhiteSpace(hostPlayerId)
+                && _gate.Current != null
+                && _gate.TryMarkPendingGuestsDormant(
+                    _gate.Current.Identity.StateEpoch,
+                    _gate.Current.Identity.TransitionId,
+                    hostPlayerId,
+                    dormantMarked,
+                    out _))
+            {
+                _prepareDeadlineSeconds = double.PositiveInfinity;
+                return true;
+            }
 
             TryAbort(RoomTransitionAbortReason.PrepareTimeout);
             timedOutReason = RoomTransitionAbortReason.PrepareTimeout;

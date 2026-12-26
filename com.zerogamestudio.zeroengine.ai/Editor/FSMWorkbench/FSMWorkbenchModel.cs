@@ -79,6 +79,25 @@ namespace ZeroEngine.AI.Editor
 
         public string SimulatedStateId { get; private set; } = string.Empty;
         public float SimulatedElapsedSeconds { get; private set; }
+        public int LastCommittedFingerprint { get; private set; }
+        public bool HasCommittedFingerprint { get; private set; }
+        public bool HasUnsavedChanges => !HasCommittedFingerprint || ComputeFingerprint() != LastCommittedFingerprint;
+
+        public void MarkCommitted()
+        {
+            LastCommittedFingerprint = ComputeFingerprint();
+            HasCommittedFingerprint = true;
+        }
+
+        public bool TryCommitIfChanged(out int currentFingerprint)
+        {
+            currentFingerprint = ComputeFingerprint();
+            if (HasCommittedFingerprint && currentFingerprint == LastCommittedFingerprint)
+                return false;
+            LastCommittedFingerprint = currentFingerprint;
+            HasCommittedFingerprint = true;
+            return true;
+        }
 
         public void Clear()
         {
@@ -86,6 +105,8 @@ namespace ZeroEngine.AI.Editor
             Edges.Clear();
             SimulatedStateId = string.Empty;
             SimulatedElapsedSeconds = 0f;
+            LastCommittedFingerprint = 0;
+            HasCommittedFingerprint = false;
         }
 
         public StateTransitionGuardProfile<string> BuildGuardProfile()

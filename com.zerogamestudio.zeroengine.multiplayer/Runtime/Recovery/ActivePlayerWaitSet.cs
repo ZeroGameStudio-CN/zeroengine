@@ -44,6 +44,25 @@ namespace ZeroEngine.Multiplayer.Recovery
 
         public bool Contains(TPlayer player) => _required.Contains(player);
 
+        public bool IsCompleted(TPlayer player) => _completed.Contains(player);
+
+        public int CopyPending(List<TPlayer> destination)
+        {
+            if (destination == null)
+                throw new ArgumentNullException(nameof(destination));
+            destination.Clear();
+            int added = 0;
+            foreach (TPlayer player in _required)
+            {
+                if (!_completed.Contains(player))
+                {
+                    destination.Add(player);
+                    added++;
+                }
+            }
+            return added;
+        }
+
         public bool TryMarkCompleted(TPlayer player) => _required.Contains(player) && _completed.Add(player);
 
         public bool MarkDormant(TPlayer player)

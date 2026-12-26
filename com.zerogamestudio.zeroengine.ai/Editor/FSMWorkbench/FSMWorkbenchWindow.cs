@@ -39,6 +39,46 @@ namespace ZeroEngine.AI.Editor
 
         public FSMWorkbenchModel Model => model;
 
+        public static bool ApplyAuthoringMutation(
+            FSMWorkbenchModel targetModel,
+            UnityEngine.Object targetAsset,
+            string undoLabel,
+            Action mutate)
+        {
+            if (targetModel == null) throw new ArgumentNullException(nameof(targetModel));
+            if (mutate == null) throw new ArgumentNullException(nameof(mutate));
+
+            int beforeFingerprint = targetModel.ComputeFingerprint();
+            if (targetAsset != null)
+                Undo.RecordObject(targetAsset, string.IsNullOrWhiteSpace(undoLabel) ? "Edit FSM Workbench" : undoLabel);
+
+            mutate();
+
+            int afterFingerprint = targetModel.ComputeFingerprint();
+            if (afterFingerprint == beforeFingerprint)
+                return false;
+
+            if (targetAsset != null)
+                EditorUtility.SetDirty(targetAsset);
+            return true;
+        }
+
+        private void OnEnable()
+        {
+            Undo.undoRedoPerformed += HandleUndoRedoPerformed;
+        }
+
+        private void OnDisable()
+        {
+            Undo.undoRedoPerformed -= HandleUndoRedoPerformed;
+        }
+
+        private void HandleUndoRedoPerformed()
+        {
+            if (rootVisualElement != null && rootVisualElement.childCount > 0)
+                RebuildUI();
+        }
+
         public void BindModel(FSMWorkbenchModel source, object targetAsset = null)
         {
             boundTargetAsset = targetAsset;
@@ -50,6 +90,7 @@ namespace ZeroEngine.AI.Editor
                 model.Nodes.AddRange(source.Nodes);
                 model.Edges.AddRange(source.Edges);
             }
+            model.MarkCommitted();
             model.ResetSimulation();
             selectedNodeId = model.Nodes.Count > 0 ? model.Nodes[0].Id : string.Empty;
             RebuildUI();
@@ -230,17 +271,30 @@ namespace ZeroEngine.AI.Editor
             }
 
             // Built-in zero-Odin native UIElements inspector
+            var unityTarget = boundTargetAsset as UnityEngine.Object;
             detailContainer.Add(new Label($"State Detail ({model.Mode})") { style = { unityFontStyleAndWeight = FontStyle.Bold } });
             var nameField = new TextField("Name") { value = node.DisplayName };
-            nameField.RegisterValueChangedCallback(evt => { node.DisplayName = evt.newValue; RefreshStateList(); });
+            nameField.RegisterValueChangedCallback(evt =>
+            {
+                ApplyAuthoringMutation(model, unityTarget, "Rename FSM State", () => node.DisplayName = evt.newValue);
+                RefreshStateList();
+            });
             detailContainer.Add(nameField);
 
             var enabledToggle = new Toggle("Enabled") { value = node.Enabled };
-            enabledToggle.RegisterValueChangedCallback(evt => { node.Enabled = evt.newValue; RefreshDiagnostics(); });
+            enabledToggle.RegisterValueChangedCallback(evt =>
+            {
+                ApplyAuthoringMutation(model, unityTarget, "Toggle FSM State", () => node.Enabled = evt.newValue);
+                RefreshDiagnostics();
+            });
             detailContainer.Add(enabledToggle);
 
             var minDurField = new FloatField("Min Duration (s)") { value = node.MinDuration };
-            minDurField.RegisterValueChangedCallback(evt => { node.MinDuration = Mathf.Max(0f, evt.newValue); RefreshDiagnostics(); });
+            minDurField.RegisterValueChangedCallback(evt =>
+            {
+                ApplyAuthoringMutation(model, unityTarget, "Edit FSM State Min Duration", () => node.MinDuration = Mathf.Max(0f, evt.newValue));
+                RefreshDiagnostics();
+            });
             detailContainer.Add(minDurField);
         }
 

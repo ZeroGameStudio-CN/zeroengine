@@ -23,7 +23,10 @@ namespace ZeroEngine.Multiplayer.Recovery
         PlayerNotActive = 5,
         ActivePlayersNotReady = 6,
         CheckpointNotWritten = 7,
-        InvalidPhase = 8
+        InvalidPhase = 8,
+        ContentFingerprintMismatch = 9,
+        NegativeAckRejected = 10,
+        HostNotReady = 11
     }
 
     public readonly struct RoomTransitionIdentity
@@ -65,6 +68,9 @@ namespace ZeroEngine.Multiplayer.Recovery
         public int ActiveCount => activePlayers.RequiredCount;
         public int ReadyCount => activePlayers.CompletedCount;
         public int DormantCount => dormantPlayers.Count;
+        public uint LastCommittedEpoch => lastCommittedEpoch;
+        public ulong LastCommittedSequence => lastCommittedSequence;
+        public string LastNegativeAckReason { get; private set; } = string.Empty;
         public bool CanWriteCheckpoint => Phase == RoomTransitionPhase.Preparing &&
                                           ActiveCount > 0 && activePlayers.IsSatisfied;
 
@@ -94,6 +100,7 @@ namespace ZeroEngine.Multiplayer.Recovery
                 return Reject(RoomTransitionError.InvalidDescriptor, out error);
 
             dormantPlayers.Clear();
+            LastNegativeAckReason = string.Empty;
             Current = descriptor;
             currentIdentity = next;
             Phase = RoomTransitionPhase.Preparing;
@@ -180,6 +187,73 @@ namespace ZeroEngine.Multiplayer.Recovery
                 return Reject(RoomTransitionError.ActivePlayersNotReady, out error);
 
             CompleteCommit();
+            return Accept(out error);
+        }
+
+        public bool TryMarkPendingGuestsDormant(
+            uint stateEpoch,
+            string transitionId,
+            TPlayer hostPlayer,
+            List<TPlayer> markedDormant,
+            out RoomTransitionError error)
+        {
+            markedDormant?.Clear();
+            if (!MatchesCurrent(stateEpoch, transitionId, out error))
+                return false;
+            if (Phase != RoomTransitionPhase.Preparing)
+                return Reject(RoomTransitionError.InvalidPhase, out error);
+            if (!activePlayers.Contains(hostPlayer) || !activePlayers.IsCompleted(hostPlayer))
+                return Reject(RoomTransitionError.HostNotReady, out error);
+
+            var pending = new List<TPlayer>();
+            activePlayers.CopyPending(pending);
+            var comparer = EqualityComparer<TPlayer>.Default;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                TPlayer guest = pending[i];
+                if (comparer.Equals(guest, hostPlayer))
+                    continue;
+                if (activePlayers.MarkDormant(guest))
+                {
+                    dormantPlayers.Add(guest);
+                    markedDormant?.Add(guest);
+                }
+            }
+
+            return Accept(out error);
+        }
+
+        public bool TryRecordNegativeAck(
+            uint stateEpoch,
+            string transitionId,
+            TPlayer player,
+            string reason,
+            out RoomTransitionError error)
+        {
+            if (!MatchesCurrent(stateEpoch, transitionId, out error))
+                return false;
+            if (Phase != RoomTransitionPhase.Preparing)
+                return Reject(RoomTransitionError.InvalidPhase, out error);
+            if (!activePlayers.Contains(player) && !dormantPlayers.Contains(player))
+                return Reject(RoomTransitionError.PlayerNotActive, out error);
+
+            LastNegativeAckReason = string.IsNullOrWhiteSpace(reason) ? "NegativeAck" : reason.Trim();
+            Phase = RoomTransitionPhase.Failed;
+            return Accept(out error);
+        }
+
+        public bool TryRollbackUncommittedCheckpoint(
+            uint stateEpoch,
+            string transitionId,
+            out RoomTransitionError error)
+        {
+            if (!MatchesCurrent(stateEpoch, transitionId, out error))
+                return false;
+            if (Phase != RoomTransitionPhase.WritingCheckpoint && Phase != RoomTransitionPhase.Committing)
+                return Reject(RoomTransitionError.InvalidPhase, out error);
+
+            // Preserve lastCommittedEpoch/lastCommittedSequence untouched so uncommitted checkpoints never advance authority.
+            Phase = RoomTransitionPhase.Failed;
             return Accept(out error);
         }
 

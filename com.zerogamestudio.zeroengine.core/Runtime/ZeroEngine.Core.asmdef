@@ -6,8 +6,7 @@
         "Unity.Addressables",
         "Unity.ResourceManager",
         "Unity.InputSystem",
-        "UniTask",
-        "Sirenix.OdinInspector.Attributes"
+        "UniTask"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
@@ -31,11 +30,6 @@
             "name": "com.unity.inputsystem",
             "expression": "",
             "define": "ENABLE_INPUT_SYSTEM"
-        },
-        {
-            "name": "com.sirenix.odin.inspector",
-            "expression": "",
-            "define": "ODIN_INSPECTOR"
         }
     ],
     "noEngineReferences": false

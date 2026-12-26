@@ -93,27 +93,39 @@ namespace ZeroEngine.Multiplayer.Motion
         /// </summary>
         public int CopyAfter(uint afterSequence, List<TInput> destination)
         {
+            TryCopyAfter(afterSequence, destination, out _);
+            return destination.Count;
+        }
+
+        /// <summary>
+        /// Copies all stored inputs with sequence strictly newer than <paramref name="afterSequence"/> in ascending sequence order.
+        /// Returns false with <paramref name="overflowRequiresHardReset"/> = true when unacknowledged span exceeds ring capacity,
+        /// signaling callers to perform a deterministic hard reset rather than replaying a truncated history window.
+        /// </summary>
+        public bool TryCopyAfter(uint afterSequence, List<TInput> destination, out bool overflowRequiresHardReset)
+        {
             if (destination == null) throw new ArgumentNullException(nameof(destination));
             destination.Clear();
-            if (count == 0 || !hasLatest || !IsNewer(latestSequence, afterSequence)) return 0;
+            overflowRequiresHardReset = false;
+            if (count == 0 || !hasLatest || !IsNewer(latestSequence, afterSequence)) return true;
 
             uint span = unchecked(latestSequence - afterSequence);
             uint window = (uint)slots.Length;
-            uint steps = span < window ? span : window;
-            uint start = unchecked(latestSequence - steps + 1u);
+            if (span > window)
+            {
+                overflowRequiresHardReset = true;
+                return false;
+            }
 
-            int copied = 0;
-            for (uint offset = 0u; offset < steps; offset++)
+            uint start = unchecked(latestSequence - span + 1u);
+            for (uint offset = 0u; offset < span; offset++)
             {
                 uint seq = unchecked(start + offset);
                 if (seq == 0u) continue;
                 if (TryGet(seq, out var payload))
-                {
                     destination.Add(payload);
-                    copied++;
-                }
             }
-            return copied;
+            return true;
         }
     }
 
