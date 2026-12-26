@@ -10486,17 +10486,40 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "9748690c0ee01abfb98656ef50c69d70cc193bad22b4c77a8cc86cbead803f98",
           "excludedFileCount": 17,
-          "excludedFilesSha256": "a11c5a2fc5abe797c2f7c453d961cdc52a8aa9137711d3ea60cad90d18015fd2"
+          "excludedFilesSha256": "a11c5a2fc5abe797c2f7c453d961cdc52a8aa9137711d3ea60cad90d18015fd2",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/"
+        },
+        "1.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.game-modes-1.2.0.tgz",
+          "bytes": 51968,
+          "sha256": "eed804892e7ef82da3b36b471c8cb7e532e1180a8a537b275554ef55460b0836",
+          "sha512": "sha512-CzFEFkuecjNlu8uSm4II8stiBc3u30xYfB4hIrV6ri38unWx9JUK08KDAUGRwFkJ3j7pXxbd0slSOozn6/O3zg==",
+          "sourceCommit": "0673917a9c5250290baa607a5ab7291d6a04d755",
+          "sourceTree": "ab64c35bd4e4c171d7be0ecee186e5757dd25b27",
+          "matchedSourceFiles": 95,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.nuget.newtonsoft-json": "3.2.1"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "0a7ec85c37bab5471e1c8f3811678939d431ddb2029cee66d2a41123d2ac4cdd",
+          "excludedFileCount": 35,
+          "excludedFilesSha256": "7d2e1ff6127da66d478fd49957f48034a1c2459535d018d477f961bcfa1cff6c"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-0673917a-21fde40865d4/",
       "metadataAsset": "com.zerogamestudio.zeroengine.game-modes-registry.json",
       "tags": {
-        "latest": "1.0.0"
+        "latest": "1.2.0"
       },
       "summary": {
         "displayName": "ZeroEngine Game Modes",
-        "description": "Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, and DLC entitlements.",
+        "description": "Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, DLC entitlements, and CrossLink inter-game protocol.",
         "unity": "6000.6"
       }
     },
@@ -10750,5 +10773,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-26T15:08:52Z"
+  "updatedAt": "2026-12-26T15:19:45Z"
 };
