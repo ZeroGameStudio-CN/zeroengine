@@ -1,6 +1,7 @@
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using UnityEditor.PackageManager;
 
 namespace ZeroEngine.Formula.Tests.Editor
 {
@@ -8,11 +9,14 @@ namespace ZeroEngine.Formula.Tests.Editor
     [Category("ZeroEngine.Formula.SourceCheck")]
     public sealed class FormulaBoundarySourceTests
     {
+        private static string RulesPackageRoot =>
+            PackageInfo.FindForAssembly(typeof(FormulaBoundarySourceTests).Assembly).resolvedPath;
+
         [Test]
         public void RuntimeSources_DoNotReferencePobOdinOrUnityEditor()
         {
             var files = Directory.GetFiles(
-                "Packages/com.zerogamestudio.zeroengine.rules/Runtime/Formula",
+                Path.Combine(RulesPackageRoot, "Runtime", "Formula"),
                 "*.cs",
                 SearchOption.AllDirectories);
 
@@ -28,7 +32,7 @@ namespace ZeroEngine.Formula.Tests.Editor
         [Test]
         public void RuntimeAsmdef_HasNoProjectSpecificReferences()
         {
-            var json = File.ReadAllText("Packages/com.zerogamestudio.zeroengine.rules/Runtime/Formula/ZeroEngine.Formula.asmdef");
+            var json = File.ReadAllText(Path.Combine(RulesPackageRoot, "Runtime", "Formula", "ZeroEngine.Formula.asmdef"));
 
             StringAssert.DoesNotContain("POB", json);
             StringAssert.DoesNotContain("Sirenix", json);

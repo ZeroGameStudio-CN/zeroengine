@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
@@ -459,6 +460,112 @@ namespace ZeroEngine.Dashboard.Tests.Editor
                 repository + "?path=com.zerogamestudio.zeroengine.audio#" + commit,
                 repository + "?path=com.zerogamestudio.zeroengine.persistence#" + commit
             }));
+        }
+
+        [TestCase(
+            "com.zerogamestudio.zeroengine.character",
+            new[]
+            {
+                "com.zerogamestudio.zeroengine.character",
+                "com.zerogamestudio.zeroengine.core",
+                "com.zerogamestudio.zeroengine.data",
+                "com.zerogamestudio.zeroengine.persistence",
+                "com.zerogamestudio.zeroengine.progression",
+                "com.zerogamestudio.zeroengine.rules"
+            })]
+        [TestCase(
+            "com.zerogamestudio.zeroengine.narrative",
+            new[]
+            {
+                "com.zerogamestudio.zeroengine.core",
+                "com.zerogamestudio.zeroengine.data",
+                "com.zerogamestudio.zeroengine.gameplay",
+                "com.zerogamestudio.zeroengine.narrative",
+                "com.zerogamestudio.zeroengine.persistence",
+                "com.zerogamestudio.zeroengine.progression",
+                "com.zerogamestudio.zeroengine.rules"
+            })]
+        [TestCase(
+            "com.zerogamestudio.zeroengine.settings",
+            new[]
+            {
+                "com.zerogamestudio.zeroengine.audio",
+                "com.zerogamestudio.zeroengine.core",
+                "com.zerogamestudio.zeroengine.display",
+                "com.zerogamestudio.zeroengine.input",
+                "com.zerogamestudio.zeroengine.localization",
+                "com.zerogamestudio.zeroengine.persistence",
+                "com.zerogamestudio.zeroengine.settings",
+                "com.zerogamestudio.zeroengine.ui"
+            })]
+        public void PackageCatalog_InstallPlan_IncludesCompleteTransitiveClosureForConsolidatedTargets(
+            string targetPackageName,
+            string[] expectedPackages)
+        {
+            const string commit = "0123456789abcdef0123456789abcdef01234567";
+            const string repository = "https://github.com/ZeroGameStudio-CN/zeroengine.git";
+            string dashboardPackageId = repository + "?path=com.zerogamestudio.zeroengine.authoring#" + commit;
+            var installed = new[]
+            {
+                new DashboardInstalledPackage(
+                    "com.zerogamestudio.zeroengine.authoring",
+                    "1.0.1",
+                    "Packages/authoring",
+                    packageId: dashboardPackageId,
+                    isDirectDependency: true),
+                new DashboardInstalledPackage(
+                    "com.zerogamestudio.zeroengine.editor-ui",
+                    "2.0.0-preview.6",
+                    "Packages/editor-ui",
+                    packageId: repository + "?path=com.zerogamestudio.zeroengine.editor-ui#" + commit,
+                    isDirectDependency: true)
+            };
+
+            Assert.That(
+                DashboardPackageCatalog.TryCreateInstallPlan(
+                    dashboardPackageId,
+                    targetPackageName,
+                    installed,
+                    out DashboardPackageInstallPlan plan,
+                    out string reason),
+                Is.True,
+                reason);
+
+            string[] expectedUrls = expectedPackages
+                .Select(name => repository + "?path=" + name + "#" + commit)
+                .ToArray();
+            Assert.That(plan.PackageUrls, Is.EquivalentTo(expectedUrls));
+        }
+
+        [Test]
+        public void PackageCatalog_DirectDependencies_MatchRegisteredPackageManifests()
+        {
+            var registeredByName = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages()
+                .ToDictionary(package => package.name, StringComparer.Ordinal);
+
+            int checkedCount = 0;
+            foreach (DashboardKnownPackage known in DashboardPackageCatalog.KnownPackages)
+            {
+                if (!registeredByName.TryGetValue(known.Name, out UnityEditor.PackageManager.PackageInfo package))
+                    continue;
+
+                checkedCount++;
+                string[] manifestZeDependencies = (package.dependencies ?? Array.Empty<UnityEditor.PackageManager.DependencyInfo>())
+                    .Select(dep => dep.name)
+                    .Where(name => name.StartsWith("com.zerogamestudio.", StringComparison.Ordinal))
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToArray();
+                string[] catalogDependencies = known.Dependencies
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToArray();
+
+                Assert.That(
+                    catalogDependencies,
+                    Is.EqualTo(manifestZeDependencies),
+                    "DashboardPackageCatalog dependencies drifted from package.json for " + known.Name);
+            }
+
+            Assert.That(checkedCount, Is.GreaterThan(0));
         }
 
         [Test]

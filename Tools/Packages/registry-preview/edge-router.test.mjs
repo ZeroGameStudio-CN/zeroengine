@@ -15,6 +15,9 @@ function metadata(name = core) {
         sourceCommit: item.sourceCommit,
         ...(item.sourceTree ? {sourceTree: item.sourceTree} : {}),
         ...(item.deliveryProfile ? {deliveryProfile: item.deliveryProfile} : {}),
+        ...(item.deliveryPolicyVersion !== undefined ? {deliveryPolicyVersion: item.deliveryPolicyVersion} : {}),
+        ...(item.fullSourceSha256 ? {fullSourceSha256: item.fullSourceSha256} : {}),
+        ...(item.excludedFileCount !== undefined ? {excludedFileCount: item.excludedFileCount} : {}),
         ...(item.excludedFilesSha256 ? {excludedFilesSha256: item.excludedFilesSha256} : {}),
       },
       dependencies: item.dependencies,
@@ -108,6 +111,35 @@ test('a frontend with mismatched dependency metadata is never served', async () 
   Object.values(bad.versions)[0].dependencies = {[core]: 'wrong-version'};
   const result = await handle(req(`/${name}`), env, async () => response(bad));
   assert.equal(result.status, 503);
+});
+
+test('all v3 delivery provenance fields are validated and exposed in /-/all', async () => {
+  const pkg = 'com.zerogamestudio.zeroengine.render.urp';
+  const v3Version = Object.keys(release.packages[pkg].versions).find(v => release.packages[pkg].versions[v].deliveryProfile);
+  assert.ok(v3Version, 'expected a v3 catalog version for render.urp');
+  const expected = release.packages[pkg].versions[v3Version];
+
+  const allResp = await handle(req('/-/all'), env, () => assert.fail('must not fetch'));
+  const allJson = await allResp.json();
+  const indexedPilot = allJson[pkg].versions[v3Version].zgsPilot;
+  assert.equal(indexedPilot.deliveryProfile, expected.deliveryProfile);
+  assert.equal(indexedPilot.deliveryPolicyVersion, expected.deliveryPolicyVersion);
+  assert.equal(indexedPilot.fullSourceSha256, expected.fullSourceSha256);
+  assert.equal(indexedPilot.excludedFileCount, expected.excludedFileCount);
+  assert.equal(indexedPilot.excludedFilesSha256, expected.excludedFilesSha256);
+
+  for (const [field, badValue] of [
+    ['deliveryProfile', 'consumer-v1'],
+    ['deliveryPolicyVersion', 99],
+    ['fullSourceSha256', '0'.repeat(64)],
+    ['excludedFileCount', 7],
+    ['excludedFilesSha256', 'f'.repeat(64)],
+  ]) {
+    const tampered = metadata(pkg);
+    tampered.versions[v3Version].zgsPilot[field] = badValue;
+    const res = await handle(req(`/${pkg}`), env, async () => response(tampered));
+    assert.equal(res.status, 503, `expected 503 when ${field} is tampered`);
+  }
 });
 
 test('Cloudflare entry ignores ExecutionContext as a fetch implementation', async () => {

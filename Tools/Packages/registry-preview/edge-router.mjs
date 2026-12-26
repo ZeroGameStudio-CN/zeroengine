@@ -45,6 +45,12 @@ function validateMetadata(value, name, {versions, tags}) {
       throw new Error('metadata-tree-mismatch');
     if (expected.deliveryProfile && actual.zgsPilot?.deliveryProfile !== expected.deliveryProfile)
       throw new Error('metadata-delivery-profile-mismatch');
+    if (expected.deliveryPolicyVersion !== undefined && actual.zgsPilot?.deliveryPolicyVersion !== expected.deliveryPolicyVersion)
+      throw new Error('metadata-delivery-policy-version-mismatch');
+    if (expected.fullSourceSha256 && actual.zgsPilot?.fullSourceSha256 !== expected.fullSourceSha256)
+      throw new Error('metadata-full-source-mismatch');
+    if (expected.excludedFileCount !== undefined && actual.zgsPilot?.excludedFileCount !== expected.excludedFileCount)
+      throw new Error('metadata-excluded-count-mismatch');
     if (expected.excludedFilesSha256 && actual.zgsPilot?.excludedFilesSha256 !== expected.excludedFilesSha256)
       throw new Error('metadata-excluded-files-mismatch');
     if (expected.dependencies) {
@@ -118,6 +124,9 @@ function buildIndex(kind) {
           sourceCommit: item.sourceCommit,
           ...(item.sourceTree ? {sourceTree: item.sourceTree} : {}),
           ...(item.deliveryProfile ? {deliveryProfile: item.deliveryProfile} : {}),
+          ...(item.deliveryPolicyVersion !== undefined ? {deliveryPolicyVersion: item.deliveryPolicyVersion} : {}),
+          ...(item.fullSourceSha256 ? {fullSourceSha256: item.fullSourceSha256} : {}),
+          ...(item.excludedFileCount !== undefined ? {excludedFileCount: item.excludedFileCount} : {}),
           ...(item.excludedFilesSha256 ? {excludedFilesSha256: item.excludedFilesSha256} : {}),
         },
         dist: {integrity: item.sha512, tarball: `${release.publicBase}/${name}/-/${item.asset}`}

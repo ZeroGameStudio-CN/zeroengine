@@ -12,7 +12,7 @@ import tempfile
 import uuid
 
 PACKAGE = "com.zerogamestudio.zeroengine.ai-support"
-TOOL_VERSION = "0.2.6"
+TOOL_VERSION = "0.2.7"
 SCHEMA = 1
 RECEIPT = ".zeroengine-sync.json"
 MAX_BYTES = 8 * 1024 * 1024
@@ -272,6 +272,7 @@ def prepare(project: Path, snapshot_path: Path, *, allow_version_split=False,
         if not matches_checkout_digest(path.name, data, receipt.get(field)):
             receipt[field] = snapshot[field]
     receipt.update({"schemaVersion": SCHEMA, "toolVersion": TOOL_VERSION, "toolGitHash": tool["gitHash"],
+                    "packageCount": len(indexed),
                     "versionSplit": version_split, "files": {name: digest(data) for name, data in sorted(desired.items())}})
     desired[RECEIPT] = encode(receipt)
     touched = sorted(set(desired) | owned)

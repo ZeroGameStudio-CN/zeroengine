@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using UnityEditor.PackageManager;
 using ZeroEngine.TCE.Editor;
 
 namespace ZeroEngine.TCE.Tests.Editor
@@ -9,8 +10,9 @@ namespace ZeroEngine.TCE.Tests.Editor
     [TestFixture]
     public sealed class TceComponentCatalogTests
     {
-        private const string CatalogPath = "Packages/com.zerogamestudio.zeroengine.rules/Documentation~/component-catalog.md";
-        private const string CatalogWriterPath = "Packages/com.zerogamestudio.zeroengine.rules/Editor/Tce/Documentation/TceComponentCatalogWriter.cs";
+        private static string PackageRoot => PackageInfo.FindForAssembly(typeof(TceComponentCatalogWriter).Assembly).resolvedPath;
+        private static string CatalogPath => TceComponentCatalogWriter.ResolveCatalogPath();
+        private static string CatalogWriterPath => Path.Combine(PackageRoot, "Editor", "Tce", "Documentation", "TceComponentCatalogWriter.cs");
 
         [Test]
         public void ComponentCatalog_IncludesEveryConcreteComponentDataType()
@@ -131,7 +133,7 @@ namespace ZeroEngine.TCE.Tests.Editor
         public void GraphSchema_CommittedJsonMatchesGeneratedOutput()
         {
             string expected = TceComponentCatalogWriter.WriteGraphJsonSchema(TceComponentCatalogBuilder.Build());
-            string actual = File.ReadAllText(TceComponentCatalogWriter.GraphSchemaPath).Replace("\r\n", "\n");
+            string actual = File.ReadAllText(TceComponentCatalogWriter.ResolveGraphSchemaPath()).Replace("\r\n", "\n");
 
             Assert.AreEqual(expected, actual);
         }

@@ -294,6 +294,47 @@ class DeliveryProfileV3Contract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'zero excluded files'):
             validate_plan(plan)
 
+    def test_release_audit_delivery_fails_closed_on_testable_violation(self):
+        import release
+        import subprocess
+        from sign_release import prepare_selected
+
+        fake_repo = self.root / 'fake-repo'
+        pkg_dir = fake_repo / self.core
+        (pkg_dir / 'Runtime').mkdir(parents=True)
+        (pkg_dir / 'Tests' / 'Editor').mkdir(parents=True)
+        (pkg_dir / 'package.json').write_bytes(json.dumps({
+            'name': self.core, 'version': '2.14.1',
+            'author': {'name': 'ZeroGameStudio'}, 'displayName': 'ZeroEngine Core',
+        }).encode('utf-8'))
+        (pkg_dir / 'Runtime' / 'Core.cs').write_bytes(b'public class Core {}\n')
+        (pkg_dir / 'Runtime' / 'Core.cs.meta').write_bytes(b'guid: 11111111111111111111111111111111\n')
+        (pkg_dir / 'Tests.meta').write_bytes(b'guid: 22222222222222222222222222222222\nfolderAsset: yes\n')
+        (pkg_dir / 'Tests' / 'Editor' / 'CoreTests.cs').write_bytes(b'public class CoreTests {}\n')
+
+        for args in (
+            ['git', 'init', '-q'],
+            ['git', 'config', 'core.autocrlf', 'false'],
+            ['git', 'config', 'user.email', 'test@example.invalid'],
+            ['git', 'config', 'user.name', 'Test'],
+            ['git', 'add', '.'],
+            ['git', 'commit', '-q', '-m', 'init'],
+            ['git', 'update-ref', 'refs/remotes/origin/main', 'HEAD'],
+        ):
+            subprocess.run(args, cwd=fake_repo, check=True)
+        real_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=fake_repo, text=True).strip()
+
+        prepared = self.root / 'prepared-real-git'
+        prepare_selected(fake_repo, real_commit, {self.core: None}, '123', prepared, {}, delivery_profile='consumer-v1')
+
+        out_clean = self.root / 'audit-clean.json'
+        rep = release.audit_delivery(prepared, signed=None, testables=(), catalog_packages={}, output_file=out_clean, repository=fake_repo)
+        self.assertEqual([], rep['findings'])
+        self.assertTrue(out_clean.is_file())
+
+        with self.assertRaisesRegex(ValueError, 'delivery.testable-missing'):
+            release.audit_delivery(prepared, signed=None, testables=(self.core,), catalog_packages={}, repository=fake_repo)
+
 
 if __name__ == '__main__':
     unittest.main()

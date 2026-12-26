@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace ZGS.Analytics.Tests.Editor
 {
@@ -148,6 +149,33 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.IsTrue(AnalyticsService.IsInitialized);
             Assert.IsFalse(AnalyticsConfig.IsConfigured);
             Assert.IsFalse(AnalyticsConfig.IsUploadConfigured);
+        }
+
+        [Test]
+        public void UnconfiguredAutoInitialize_HasZeroLogNetworkAndGameObjectSideEffects()
+        {
+            if (Resources.Load<ZGSAnalyticsConfig>("ZGSAnalyticsConfig") != null)
+                Assert.Ignore("Host project provides Resources/ZGSAnalyticsConfig; unconfigured startup path is inactive.");
+
+            bool previousDebugMode = AnalyticsConfig.DebugMode;
+            try
+            {
+                AnalyticsConfig.DebugMode = true;
+                InvokeStartup("ResetStartup");
+                Assert.IsFalse(AnalyticsBootstrap.IsAutomationIsolated);
+
+                InvokeStartup("AutoInitialize");
+
+                LogAssert.NoUnexpectedReceived();
+                Assert.IsFalse(AnalyticsService.IsInitialized);
+                Assert.IsFalse(AnalyticsConfig.IsConfigured);
+                Assert.IsFalse(AnalyticsConfig.IsUploadConfigured);
+                Assert.IsNull(UnityEngine.Object.FindAnyObjectByType<CoroutineRunner>());
+            }
+            finally
+            {
+                AnalyticsConfig.DebugMode = previousDebugMode;
+            }
         }
 
         [Test]

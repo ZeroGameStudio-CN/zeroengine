@@ -268,7 +268,11 @@ def _repack_consumer_v1_metrics(tgz_path: Path, keep_tests: bool) -> dict:
                         g = gm.group(1).lower()
                         if low.endswith(".asmdef.meta"):
                             asmdef_guids.add(g)
-                        if "fonts/" in low and (low.endswith("sdf.asset.meta") or low.endswith(".ttf.meta") or low.endswith(".otf.meta")):
+                        if (
+                            "runtime/presets/" in low
+                            or "samples~/presetstyles/" in low
+                            or ("fonts/" in low and (low.endswith("sdf.asset.meta") or low.endswith(".ttf.meta") or low.endswith(".otf.meta")))
+                        ):
                             font_guids[g] = sub[:-5]
                 if is_root_test and not keep_tests:
                     excluded_files += 1
@@ -531,7 +535,7 @@ def simulate_merge(repo_report: dict, merge_map: dict, consumers: dict[str, dict
     return {
         "schemaVersion": 1,
         "mapName": merge_map.get("name", ""),
-        "valid": not errors,
+        "valid": not errors and not sdk_leaks,
         "errors": errors,
         "summary": {
             "beforePackages": len(repo_pkgs),

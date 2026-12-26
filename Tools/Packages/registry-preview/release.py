@@ -10,6 +10,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -45,6 +46,35 @@ def check_consumer(project):
     project = project.resolve()
     return skill.check_archive_delivery(project, skill.load(project / 'Packages/manifest.json'),
                                         skill.load(project / 'Packages/packages-lock.json'))
+
+
+def audit_delivery(prepared, signed=None, testables=(), catalog_packages=None, output_file=None, repository=None):
+    """Run all 7 delivery audit gates (including cross-package & reused-testable checks) and fail closed on errors."""
+    repo = Path(repository).resolve() if repository is not None else REPOSITORY
+    tools_packages_dir = str(SOURCE.parent)
+    if tools_packages_dir not in sys.path:
+        sys.path.insert(0, tools_packages_dir)
+    audit_path = SOURCE.parent / 'audit_packages.py'
+    spec = importlib.util.spec_from_file_location('ze_delivery_audit', audit_path)
+    audit_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit_mod)
+    report = audit_mod.inspect_delivery(
+        prepared,
+        repo,
+        signed_root=signed,
+        testables=tuple(testables or ()),
+        use_git_commit=True,
+        catalog_packages=catalog_packages,
+    )
+    if output_file is not None:
+        out_path = Path(output_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    errors = [item for item in report.get('findings', []) if item.get('severity') == 'error']
+    if errors:
+        summary = ', '.join(sorted({f"{e.get('package') or '<cohort>'}:{e['code']}" for e in errors}))
+        raise ValueError(f'Delivery audit failed ({len(errors)} error(s)): {summary}')
+    return report
 
 
 @contextmanager
@@ -162,9 +192,10 @@ def release(args, selection, output):
     start = time.monotonic()
     delivery_profile = getattr(args, 'delivery_profile', None)
     full_packages = sorted(set(getattr(args, 'full_package', ()) or ()))
+    testable_packages = sorted(set(full_packages) | set(getattr(args, 'testable', ()) or ()))
     source_identity = {'commit': args.commit, 'selection': selection}
-    if delivery_profile is not None or full_packages:
-        source_identity['delivery'] = {'profile': delivery_profile, 'fullPackages': full_packages}
+    if delivery_profile is not None or full_packages or testable_packages:
+        source_identity['delivery'] = {'profile': delivery_profile, 'fullPackages': full_packages, 'testables': testable_packages}
     intent_file = output / 'release-intent.json'
     completed_file = output / 'release-receipt.json'
     before, prepared, signed = (output / name for name in ('catalog-before.mjs', 'prepared', 'signed'))
@@ -203,6 +234,9 @@ def release(args, selection, output):
                 catalog = catalog_json(before)
                 prepare_selected(REPOSITORY, args.commit, selection, ORGANIZATION, prepared, catalog['packages'],
                                  delivery_profile=delivery_profile, full_profile_packages=full_packages)
+                audit_delivery(prepared, signed=None, testables=testable_packages,
+                               catalog_packages=catalog['packages'],
+                               output_file=output / 'delivery-audit-prepared.json')
                 version = active_version(args.node, args.wrangler, control)
                 check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog)
                 plan_sha = sha(prepared / 'release-input.json')
@@ -223,6 +257,11 @@ def release(args, selection, output):
             signature = timed(output, 'sign', lambda: sign(intent, prepared, signed))
         else:
             signature = signed_receipt(prepared, signed)
+        timed(output, 'delivery_audit', lambda: audit_delivery(
+            prepared, signed=signed, testables=testable_packages,
+            catalog_packages=catalog_json(before)['packages'],
+            output_file=output / 'delivery-audit-signed.json',
+        ))
         if not local_proof.exists():
             if local_proof.parent.exists():
                 raise RuntimeError('Resolve the original isolated Unity attempt before retrying')
@@ -289,6 +328,8 @@ def main():
                         help='Optional v3 delivery profile (full-v1 or consumer-v1)')
     parser.add_argument('--full-package', action='append', default=[], metavar='NAME',
                         help='Force full-v1 delivery (keep Tests/) for specific packages such as consumer testables')
+    parser.add_argument('--testable', action='append', default=[], metavar='NAME',
+                        help='Consumer testable package verified to retain complete Tests/ across prepared and reused packages')
     parser.add_argument('--output', type=Path, help='External release evidence directory')
     parser.add_argument('--project', type=Path, help='Check a consumer project using signed ZE archives')
     parser.add_argument('--editor', default=os.environ.get('ZE_RELEASE_EDITOR'))
@@ -310,9 +351,9 @@ def main():
         parser.error('--full-package requires --delivery-profile')
     if (args.delivery_profile or args.full_package) and not selection:
         parser.error('--delivery-profile and --full-package require --package')
-    for full_pkg in args.full_package:
+    for full_pkg in (*args.full_package, *args.testable):
         if not PACKAGE.fullmatch(full_pkg):
-            parser.error('Invalid full-profile package name: ' + full_pkg)
+            parser.error('Invalid package name: ' + full_pkg)
     if args.commit or selection or not args.check:
         if not GIT_ID.fullmatch(args.commit or '') or not selection:
             parser.error('Provide both a full Git commit and at least one package')

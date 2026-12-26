@@ -1,13 +1,14 @@
 using System.IO;
 using NUnit.Framework;
+using UnityEditor.PackageManager;
 
 namespace ZeroEngine.TCE.Tests.Editor
 {
     [TestFixture]
     public sealed class TceGraphCanvasEvaluationTests
     {
-        private const string PackagePath = "Packages/com.zerogamestudio.zeroengine.rules";
-        private const string EvaluationPath = PackagePath + "/Documentation~/graph-canvas-evaluation.md";
+        private static string PackagePath => PackageInfo.FindForAssembly(typeof(TceGraphCanvasEvaluationTests).Assembly).resolvedPath;
+        private static string EvaluationPath => Path.Combine(PackagePath, "Documentation~", "graph-canvas-evaluation.md");
 
         [Test]
         public void GraphCanvasEvaluation_DocumentExistsAndRecordsDecision()

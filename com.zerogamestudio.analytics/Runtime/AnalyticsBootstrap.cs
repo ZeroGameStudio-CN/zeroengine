@@ -132,7 +132,8 @@ namespace ZGS.Analytics
             var config = Resources.Load<ZGSAnalyticsConfig>("ZGSAnalyticsConfig");
             if (config == null)
             {
-                AnalyticsLog.LogWarning("[ZGS.Analytics] Config not found in Resources/ZGSAnalyticsConfig. Analytics disabled.");
+                // Keep unconfigured startup completely silent (zero log/disk/network/GameObject side effects)
+                // for consumers installing this package solely for Leaderboards or PlayerRouting.
                 return;
             }
 

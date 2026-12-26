@@ -423,6 +423,20 @@ class SynchronizationTests(unittest.TestCase):
         with self.assertRaisesRegex(SYNC.Conflict, "relative path"):
             self.prepare()
 
+    def test_stale_package_count_in_previous_receipt_is_updated(self):
+        target = self.installed()
+        receipt = SYNC.load(target / SYNC.RECEIPT)
+        self.assertEqual(len(self.packages), receipt["packageCount"])
+        receipt["packageCount"] = 61
+        (target / SYNC.RECEIPT).write_bytes(SYNC.encode(receipt))
+
+        plan = self.prepare()
+        self.assertEqual([SYNC.RECEIPT], plan["changed"])
+        SYNC.apply(plan)
+        refreshed = SYNC.load(target / SYNC.RECEIPT)
+        self.assertEqual(len(self.packages), refreshed["packageCount"])
+        self.assertEqual([], self.prepare()["changed"])
+
     def test_relative_package_path_and_changed_tool_are_refused(self):
         snapshot = SYNC.load(self.snapshot)
         snapshot["packages"][0]["resolvedPath"] = "relative"

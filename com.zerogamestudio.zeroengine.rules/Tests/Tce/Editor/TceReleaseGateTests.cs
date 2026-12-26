@@ -1,15 +1,29 @@
 using System.IO;
 using NUnit.Framework;
+using UnityEditor.PackageManager;
 
 namespace ZeroEngine.TCE.Tests.Editor
 {
     [TestFixture]
     public sealed class TceReleaseGateTests
     {
-        private const string TcePackagePath = "Packages/com.zerogamestudio.zeroengine.rules";
-        private const string BridgePackagePath = "Packages/com.zerogamestudio.zeroengine.tce.modsystem";
-        private const string ContractsAsmdefPath = "Packages/com.zerogamestudio.zeroengine/Runtime/ModSystem/Contracts/ZeroEngine.ModSystem.Contracts.asmdef";
-        private const string ReleaseGatePath = TcePackagePath + "/Documentation~/release-gates.md";
+        private static string TcePackagePath => PackageInfo.FindForAssembly(typeof(TceReleaseGateTests).Assembly).resolvedPath;
+        private static string BridgePackagePath => ResolveOptionalPackagePath("com.zerogamestudio.zeroengine.tce.modsystem");
+        private static string ContractsAsmdefPath => Path.Combine(
+            ResolveOptionalPackagePath("com.zerogamestudio.zeroengine"),
+            "Runtime", "ModSystem", "Contracts", "ZeroEngine.ModSystem.Contracts.asmdef");
+        private static string ReleaseGatePath => Path.Combine(TcePackagePath, "Documentation~", "release-gates.md");
+
+        private static string ResolveOptionalPackagePath(string packageName)
+        {
+            foreach (PackageInfo info in PackageInfo.GetAllRegisteredPackages())
+            {
+                if (info.name == packageName && !string.IsNullOrWhiteSpace(info.resolvedPath))
+                    return info.resolvedPath;
+            }
+
+            return Path.Combine("Packages", packageName);
+        }
 
         [Test]
         public void ReleaseGateRunbook_ListsRequiredBuildsTestsAndStaticChecks()

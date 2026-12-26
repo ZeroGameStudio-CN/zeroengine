@@ -58,6 +58,9 @@ def check_version(name, version, item, record):
             or pilot.get('sourceCommit') != record['sourceCommit']
             or ('sourceTree' in record and pilot.get('sourceTree') != record['sourceTree'])
             or ('deliveryProfile' in record and pilot.get('deliveryProfile') != record['deliveryProfile'])
+            or ('deliveryPolicyVersion' in record and pilot.get('deliveryPolicyVersion') != record['deliveryPolicyVersion'])
+            or ('fullSourceSha256' in record and pilot.get('fullSourceSha256') != record['fullSourceSha256'])
+            or ('excludedFileCount' in record and pilot.get('excludedFileCount') != record['excludedFileCount'])
             or ('excludedFilesSha256' in record and pilot.get('excludedFilesSha256') != record['excludedFilesSha256'])
             or item.get('dist', {}).get('integrity') != record['sha512']
             or item.get('dist', {}).get('tarball') != expected_url

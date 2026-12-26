@@ -283,6 +283,96 @@ class PackageAuditTests(unittest.TestCase):
         self.assertIn("delivery.orphan-meta", codes)
         self.assertIn("delivery.provenance", codes)
 
+    def test_delivery_audit_catches_cross_package_refs_to_excluded_tests(self):
+        pkg_b = "com.zerogamestudio.zeroengine.base"
+        pkg_a = "com.zerogamestudio.zeroengine.consumer"
+        src_b = self.root / pkg_b
+        (src_b / "Runtime").mkdir(parents=True)
+        (src_b / "Tests" / "Editor").mkdir(parents=True)
+        (src_b / "package.json").write_text(json.dumps({"name": pkg_b, "version": "1.0.0"}), encoding="utf-8")
+        (src_b / "Runtime" / "Base.cs").write_text("public class Base {}\n", encoding="utf-8")
+        (src_b / "Tests.meta").write_text("guid: 11111111111111111111111111111111\nfolderAsset: yes\n", encoding="utf-8")
+        (src_b / "Tests" / "Editor" / "Base.Tests.asmdef").write_text(
+            json.dumps({"name": "ZeroEngine.Base.Tests", "includePlatforms": ["Editor"]}), encoding="utf-8"
+        )
+        (src_b / "Tests" / "Editor" / "Base.Tests.asmdef.meta").write_text(
+            "guid: 22222222222222222222222222222222\n", encoding="utf-8"
+        )
+        (src_b / "Tests" / "Editor" / "SharedFixture.asset").write_text("fixture\n", encoding="utf-8")
+        (src_b / "Tests" / "Editor" / "SharedFixture.asset.meta").write_text(
+            "guid: 33333333333333333333333333333333\n", encoding="utf-8"
+        )
+
+        src_a = self.root / pkg_a
+        (src_a / "Runtime").mkdir(parents=True)
+        (src_a / "Samples~" / "Demo").mkdir(parents=True)
+        (src_a / "package.json").write_text(
+            json.dumps({"name": pkg_a, "version": "1.0.0", "dependencies": {pkg_b: "1.0.0"}}),
+            encoding="utf-8",
+        )
+        (src_a / "Runtime" / "Consumer.asmdef").write_text(
+            json.dumps({"name": "ZeroEngine.Consumer", "references": ["ZeroEngine.Base.Tests"]}),
+            encoding="utf-8",
+        )
+        (src_a / "Samples~" / "Demo" / "Demo.prefab").write_text(
+            "m_Ref: {fileID: 11400000, guid: 33333333333333333333333333333333, type: 2}\n",
+            encoding="utf-8",
+        )
+
+        kept_map = {}
+        excl_map = {}
+        plan_pkgs = {}
+        for name, src_dir in ((pkg_b, src_b), (pkg_a, src_a)):
+            raw = {p.relative_to(src_dir).as_posix(): p.read_bytes() for p in sorted(src_dir.rglob("*")) if p.is_file()}
+            kept, full_sha, excluded, excl_sha = sign_release.apply_delivery_profile(raw, "consumer-v1")
+            meta = json.loads(kept["package.json"].decode("utf-8"))
+            meta["zgsPilot"] = {
+                "sourceCommit": "1" * 40, "sourceTree": "2" * 40, "purpose": "signed-registry-release",
+                "deliveryProfile": "consumer-v1", "deliveryPolicyVersion": 1,
+                "fullSourceSha256": full_sha, "excludedFileCount": len(excluded), "excludedFilesSha256": excl_sha,
+            }
+            kept["package.json"] = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+            kept_map[name] = kept
+            excl_map[name] = excluded
+            plan_pkgs[name] = {
+                "sourceTree": "2" * 40, "version": "1.0.0",
+                "dependencies": {pkg_b: "1.0.0"} if name == pkg_a else {},
+                "deliveryProfile": "consumer-v1", "deliveryPolicyVersion": 1,
+                "fullSourceSha256": full_sha, "excludedFileCount": len(excluded),
+                "excludedFilesSha256": excl_sha, "sourceSha256": sign_release.tree_digest(kept),
+            }
+
+        plan = {
+            "schemaVersion": 3, "commit": "1" * 40, "organizationKey": "123",
+            "resolved": {pkg_b: "1.0.0", pkg_a: "1.0.0"},
+            "packages": plan_pkgs,
+        }
+        prepared = self.root / "prepared-cross"
+        sign_release.write_prepared(prepared, kept_map, plan, excluded_inventories=excl_map)
+        report = inspect_delivery(prepared, self.root, catalog_packages={})
+        codes = {(f["package"], f["code"]) for f in report["findings"]}
+        self.assertIn((pkg_a, "delivery.production-reference"), codes)
+        self.assertIn((pkg_a, "delivery.sample-reference"), codes)
+
+    def test_delivery_audit_checks_reused_resolved_only_testables(self):
+        name, prepared = self._prepare_delivery_fixture(profile="consumer-v1")
+        reused_pkg = "com.zerogamestudio.zeroengine.reused"
+        plan_path = prepared / "release-input.json"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        plan["resolved"][reused_pkg] = "1.0.0"
+        plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+
+        consumer_catalog = {reused_pkg: {"versions": {"1.0.0": {"deliveryProfile": "consumer-v1", "excludedFileCount": 4}}}}
+        bad = inspect_delivery(prepared, self.root, testables=[reused_pkg], catalog_packages=consumer_catalog)
+        self.assertEqual([(reused_pkg, "delivery.testable-missing")], [(f["package"], f["code"]) for f in bad["findings"]])
+
+        missing_cat = inspect_delivery(prepared, self.root, testables=[reused_pkg], catalog_packages={})
+        self.assertEqual([(reused_pkg, "delivery.testable-missing")], [(f["package"], f["code"]) for f in missing_cat["findings"]])
+
+        full_catalog = {reused_pkg: {"versions": {"1.0.0": {"deliveryProfile": "full-v1", "excludedFileCount": 0}}}}
+        good = inspect_delivery(prepared, self.root, testables=[reused_pkg], catalog_packages=full_catalog)
+        self.assertEqual([], good["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

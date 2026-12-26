@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using UnityEditor;
+using UnityEditor.PackageManager;
 
 namespace ZeroEngine.TCE.Editor
 {
@@ -219,19 +220,54 @@ namespace ZeroEngine.TCE.Editor
             return builder.ToString();
         }
 
+        public static string ResolveCatalogPath()
+        {
+            return ResolvePackageFile("Documentation~", "component-catalog.md", CatalogPath);
+        }
+
+        public static string ResolveGraphSchemaPath()
+        {
+            return ResolvePackageFile("Documentation~", "graph.schema.json", GraphSchemaPath);
+        }
+
         public static void RegenerateComponentCatalog()
         {
+            UnityEditor.PackageManager.PackageInfo packageInfo =
+                UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(TceComponentCatalogWriter).Assembly);
+            if (packageInfo == null ||
+                (packageInfo.source != PackageSource.Embedded && packageInfo.source != PackageSource.Local))
+            {
+                throw new InvalidOperationException(
+                    "RegenerateComponentCatalog requires a writable Local or Embedded ZeroEngine rules source package. " +
+                    "Pass an explicit source package directory via RegenerateComponentCatalog(string packageRootDirectory).");
+            }
+
+            RegenerateComponentCatalog(packageInfo.resolvedPath);
+        }
+
+        public static void RegenerateComponentCatalog(string packageRootDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(packageRootDirectory) || !Directory.Exists(packageRootDirectory))
+                throw new ArgumentException("A valid existing rules package root directory is required.", nameof(packageRootDirectory));
+
             IReadOnlyList<TceComponentCatalogEntry> entries = TceComponentCatalogBuilder.Build();
             string markdown = WriteMarkdown(entries);
             string schema = WriteGraphJsonSchema(entries);
-            string directory = Path.GetDirectoryName(CatalogPath);
+            string docsDirectory = Path.Combine(packageRootDirectory, "Documentation~");
 
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            File.WriteAllText(CatalogPath, markdown, Encoding.UTF8);
-            File.WriteAllText(GraphSchemaPath, schema, Encoding.UTF8);
+            Directory.CreateDirectory(docsDirectory);
+            File.WriteAllText(Path.Combine(docsDirectory, "component-catalog.md"), markdown, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(docsDirectory, "graph.schema.json"), schema, Encoding.UTF8);
             AssetDatabase.Refresh();
+        }
+
+        private static string ResolvePackageFile(string folder, string fileName, string fallbackVirtualPath)
+        {
+            UnityEditor.PackageManager.PackageInfo packageInfo =
+                UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(TceComponentCatalogWriter).Assembly);
+            return packageInfo != null && !string.IsNullOrWhiteSpace(packageInfo.resolvedPath)
+                ? Path.Combine(packageInfo.resolvedPath, folder, fileName)
+                : fallbackVirtualPath;
         }
     }
 }

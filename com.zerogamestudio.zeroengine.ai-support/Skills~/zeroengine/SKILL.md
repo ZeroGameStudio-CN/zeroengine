@@ -59,27 +59,11 @@ Observe the original asynchronous request; do not launch a competing Editor.
 
 ## Local ZE development and cross-project debugging
 
-- **Do not create a new Unity project or launch cold `-batchmode -runTests` on `ZE_DevHost` for routine ZE verification.**
-- Develop ZE packages in the single canonical ZeroEngine repository and run
-  routine compilation, EditMode/PlayMode tests, and Editor UI/URP checks through
-  `unity-workspace-router` (`editor-job --project D:/unity/projects/ZE_DevHost`)
-  against the **one persistent warm GUI `ZE_DevHost`** (`6000.7.0f1` +
-  `com.unity.pipeline 1.1.0`, warm `Library/`, direct `file:` links, kept open
-  after runs; use a separate lightweight `--host` + `--package <pkg-id>` for
-  parallel worktrees instead of rebinding or shrinking the live host):
-  - `python -B Tools/Packages/dev_host.py sync` (or `--host <ZE_DevHost_topic> --package <pkg-id>`)
+- **Do not create a new Unity project, ad-hoc `ZE_DevHost_<topic>` copies, or cold `-batchmode -runTests` runs for routine ZE verification.**
+- Develop ZE packages in the canonical ZeroEngine repository (or isolated Git worktrees) and route routine compilation, EditMode/PlayMode tests, and Unity checks through the shared **Verify/Submit Router** (`verify_router.py git verify --branch zeroengine:/main` on the managed `ZE_Host_01` pool, plus `portable_dotnet.py` for zero-slot pure-.NET checks); use `unity-workspace-router` against the persistent warm GUI `ZE_DevHost` only when interactive GUI/Shader/URP inspection is required:
   - `python -B Tools/Packages/dev_host.py status`
-- When an unreleased ZE change must be verified inside this consumer project,
-  run `dev_host.py` from the intended ZE checkout while Editor/UPM is idle,
-  temporarily link the touched package(s) and any required unreleased siblings,
-  and restore exact original manifest, lock and generated guidance before
-  handoff (never commit temporary source-directory `file:` overrides or clone
-  the consumer project; signed `file:ZEArchives/...` pins remain required for
-  signed-archive projects):
-  - `python -B Tools/Packages/dev_host.py override --project <this-project> --package <pkg-id>`
-  - `python -B Tools/Packages/dev_host.py restore --project <this-project>`
-- Reserve disposable cold projects (`create_test_project.py`, `verify_release.py`)
-  for CI, `package.json`/dependency-boundary checks, and formal release signing.
+- When an unreleased ZE change must be verified inside a consumer project, run `verify_router.py` / `ze_adopt_cohort.py` precheck or an isolated task workspace; never commit temporary source-directory `file:` overrides or clone the consumer project (signed `file:ZEArchives/...` pins remain required for signed-archive projects).
+- Reserve disposable cold projects (`create_test_project.py`, `verify_release.py`) for CI, standalone `package.json`/dependency-boundary checks, and formal release signing.
 
 ## Publish a ZE version
 

@@ -1,5 +1,6 @@
 using System.IO;
 using NUnit.Framework;
+using UnityEditor.PackageManager;
 using ZeroEngine.TCE.Editor;
 
 namespace ZeroEngine.TCE.Tests.Editor
@@ -7,7 +8,7 @@ namespace ZeroEngine.TCE.Tests.Editor
     [TestFixture]
     public sealed class TceVisualEditorBoundaryTests
     {
-        private const string PackagePath = "Packages/com.zerogamestudio.zeroengine.rules";
+        private static string PackagePath => PackageInfo.FindForAssembly(typeof(TceVisualEditorBoundaryTests).Assembly).resolvedPath;
 
         [Test]
         public void RuntimeAsmdef_HasNoEditorOrProjectReferences()

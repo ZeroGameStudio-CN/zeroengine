@@ -1,12 +1,13 @@
 using System.IO;
 using NUnit.Framework;
+using UnityEditor.PackageManager;
 
 namespace ZeroEngine.TCE.Tests.Editor
 {
     [TestFixture]
     public sealed class TcePackageBoundaryTests
     {
-        private const string PackagePath = "Packages/com.zerogamestudio.zeroengine.rules";
+        private static string PackagePath => PackageInfo.FindForAssembly(typeof(TcePackageBoundaryTests).Assembly).resolvedPath;
 
         [Test]
         public void RuntimeAsmdef_HasNoProjectOrHeavyThirdPartyReferences()

@@ -68,7 +68,7 @@ class SlimAuditTests(unittest.TestCase):
 
         leak_map = {"name": "leak", "targets": {p_core: {"sources": [p_core, p_ui]}}}
         sim_leak = simulate_merge(report, leak_map)
-        self.assertTrue(sim_leak["valid"])
+        self.assertFalse(sim_leak["valid"])
         self.assertEqual(len(sim_leak["sdkLeaks"]), 1)
         self.assertEqual(sim_leak["sdkLeaks"][0]["addedExternalDeps"], ["com.unity.ugui"])
 
@@ -141,6 +141,37 @@ class SlimAuditTests(unittest.TestCase):
         self.assertEqual(rep["packages"]["com.zerogamestudio.zeroengine.alpha"]["consumerV1Asmdefs"], 1)
         self.assertEqual(rep["packages"]["com.zerogamestudio.zeroengine.beta"]["consumerV1Asmdefs"], 2)
         self.assertLess(rep["deliverySimulation"]["consumerV1UncBytes"], rep["deliverySimulation"]["origUncBytes"])
+
+    def test_consumer_audit_detects_non_font_preset_scriptableobject_guid_references(self):
+        proj = self.root / "preset-consumer"
+        arch = proj / "Packages" / "ZEArchives"
+        arch.mkdir(parents=True)
+        (proj / "Assets").mkdir()
+
+        preset_guid = "abcdef0123456789abcdef0123456789"
+        tgz_path = arch / "com.zerogamestudio.zeroengine.input-hints-0.4.0.tgz"
+        files = {
+            "package/package.json": json.dumps({"name": "com.zerogamestudio.zeroengine.input-hints", "version": "0.4.0"}).encode(),
+            "package/Runtime/Presets/ZE Pixel Input Hints.asset": b"%YAML 1.1\n",
+            "package/Runtime/Presets/ZE Pixel Input Hints.asset.meta": f"guid: {preset_guid}\n".encode(),
+        }
+        with tarfile.open(tgz_path, "w:gz") as tf:
+            for k, data in files.items():
+                info = tarfile.TarInfo(k)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+
+        (proj / "Packages" / "manifest.json").write_text(
+            json.dumps({"dependencies": {"com.zerogamestudio.zeroengine.input-hints": "file:ZEArchives/com.zerogamestudio.zeroengine.input-hints-0.4.0.tgz"}}),
+            encoding="utf-8",
+        )
+        (proj / "Assets" / "Hud.prefab").write_text(
+            f"style: {{fileID: 11400000, guid: {preset_guid}, type: 2}}\n",
+            encoding="utf-8",
+        )
+        rep = inspect_consumer("preset-demo", proj)
+        self.assertEqual(len(rep["presetFontGuidHits"]), 1)
+        self.assertEqual(rep["presetFontGuidHits"][0]["guid"], preset_guid)
 
 
 if __name__ == "__main__":

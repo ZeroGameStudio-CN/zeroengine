@@ -496,7 +496,14 @@ def _collect_meta_guids(files):
     return guids
 
 
-def inspect_delivery(prepared_root, source_root, signed_root=None, testables=(), use_git_commit=False):
+def inspect_delivery(
+    prepared_root,
+    source_root,
+    signed_root=None,
+    testables=(),
+    use_git_commit=False,
+    catalog_packages=None,
+):
     """Audit a prepared (and optionally signed) ZE delivery cohort against frozen source and consumer testables."""
     prepared_root = Path(prepared_root).resolve()
     source_root = Path(source_root).resolve()
@@ -522,9 +529,44 @@ def inspect_delivery(prepared_root, source_root, signed_root=None, testables=(),
         finding("delivery.provenance", None, plan_path.name, f"Unsupported delivery schemaVersion: {schema_version}")
         return dict(schemaVersion=1, mode="delivery", packages={}, findings=findings)
 
+    if catalog_packages is None:
+        default_catalog = source_root / "Tools" / "Packages" / "registry-preview" / "release-manifest.mjs"
+        if default_catalog.is_file():
+            try:
+                catalog_packages = _sign_release.catalog_json(default_catalog).get("packages", {})
+            except Exception:
+                catalog_packages = {}
+        else:
+            catalog_packages = {}
+
     testable_set = set(testables or ())
     package_summaries = {}
     pkg_edges = {}
+
+    # Phase 1: Validate each prepared package and build a COHORT-WIDE excluded index
+    # (covering both newly prepared packages and reused consumer-v1 siblings) so cross-package
+    # references into another package's stripped Tests/ are caught reliably.
+    prepared_records = {}
+    cohort_excluded_guids = {}       # guid -> (owner_pkg, rel_path)
+    cohort_excluded_asm_names = {}   # asm_name -> owner_pkg
+    cohort_excluded_asm_guids = {}   # asm_guid -> owner_pkg
+
+    def index_excluded_files(owner_pkg, omitted_files):
+        for g, rel_path in _collect_meta_guids(omitted_files).items():
+            cohort_excluded_guids.setdefault(g, (owner_pkg, rel_path))
+        for rel, data in omitted_files.items():
+            if rel.endswith(".asmdef"):
+                try:
+                    ad = json.loads(data.decode("utf-8-sig"))
+                    if ad.get("name"):
+                        cohort_excluded_asm_names.setdefault(ad["name"], owner_pkg)
+                except Exception:
+                    pass
+                meta_key = rel + ".meta"
+                if meta_key in omitted_files:
+                    m = _META_GUID_RE.search(omitted_files[meta_key].decode("utf-8-sig", errors="ignore"))
+                    if m:
+                        cohort_excluded_asm_guids.setdefault(m.group(1).lower(), owner_pkg)
 
     for name, info in sorted(plan["packages"].items()):
         profile = info.get("deliveryProfile", "full-v1") if schema_version == 3 else "full-v1"
@@ -596,25 +638,67 @@ def inspect_delivery(prepared_root, source_root, signed_root=None, testables=(),
             elif not target.exists():
                 finding("delivery.orphan-meta", name, rel, "Metadata has no retained source file")
 
-        # 4. Production & sample reference checks against excluded assemblies / GUIDs
-        omitted_files = {rel: raw_files[rel] for rel in omitted}
-        excluded_guids = _collect_meta_guids(omitted_files)
-        excluded_asm_names = set()
-        excluded_asm_guids = set()
-        for rel, data in omitted_files.items():
-            if rel.endswith(".asmdef"):
-                try:
-                    ad = json.loads(data.decode("utf-8-sig"))
-                    if ad.get("name"):
-                        excluded_asm_names.add(ad["name"])
-                except Exception:
-                    pass
-                meta_key = rel + ".meta"
-                if meta_key in omitted_files:
-                    m = _META_GUID_RE.search(omitted_files[meta_key].decode("utf-8-sig", errors="ignore"))
-                    if m:
-                        excluded_asm_guids.add(m.group(1).lower())
+        # 4. Sample manifest directory integrity
+        for sample in prep_manifest.get("samples", []):
+            sample_rel = sample.get("path", "")
+            target = (prep_dir / sample_rel).resolve()
+            if not target.is_relative_to(prep_dir.resolve()) or not target.is_dir():
+                finding("delivery.sample-reference", name, "package.json", f"Missing sample path: {sample_rel}")
 
+        omitted_files = {rel: raw_files[rel] for rel in omitted}
+        index_excluded_files(name, omitted_files)
+        prepared_records[name] = prep_files
+        package_summaries[name] = dict(
+            version=info["version"],
+            deliveryProfile=profile,
+            retainedFiles=len(prep_files),
+            excludedFiles=len(omitted),
+        )
+
+    # Phase 1B: Audit reused (resolved-only) packages for testable compliance and index any
+    # excluded Tests/ from reused consumer-v1 siblings for cross-package reference checks.
+    for name, resolved_ver in sorted((plan.get("resolved") or {}).items()):
+        if name in plan["packages"]:
+            continue
+        admitted = (catalog_packages or {}).get(name, {}).get("versions", {}).get(resolved_ver)
+        if name in testable_set:
+            if admitted is None:
+                finding(
+                    "delivery.testable-missing",
+                    name,
+                    None,
+                    f"Reused testable package {name}@{resolved_ver} has no admitted catalog record to prove complete Tests/",
+                )
+            else:
+                admitted_profile = admitted.get("deliveryProfile")
+                admitted_excluded = admitted.get("excludedFileCount", 0) or 0
+                if admitted_profile == "consumer-v1" or admitted_excluded > 0:
+                    finding(
+                        "delivery.testable-missing",
+                        name,
+                        None,
+                        f"Reused testable package {name}@{resolved_ver} must deliver complete Tests/ "
+                        f"(admitted profile={admitted_profile}, excludedFileCount={admitted_excluded})",
+                    )
+        if admitted is not None and admitted.get("deliveryProfile") == "consumer-v1":
+            reused_raw = None
+            if use_git_commit and admitted.get("sourceCommit"):
+                try:
+                    reused_raw = _sign_release.committed_files(source_root, admitted["sourceCommit"], name)
+                except Exception:
+                    reused_raw = None
+            elif (source_root / name).is_dir():
+                reused_raw = _read_dir_files(source_root / name)
+            if reused_raw:
+                reused_omitted = {
+                    rel: data
+                    for rel, data in reused_raw.items()
+                    if _sign_release.is_excluded_for_profile(rel, "consumer-v1")
+                }
+                index_excluded_files(name, reused_omitted)
+
+    # Phase 2: Cohort-wide production & sample reference checks against all excluded assemblies / GUIDs
+    for name, prep_files in sorted(prepared_records.items()):
         for rel, data in sorted(prep_files.items()):
             low = "/" + rel.lower()
             is_sample = "/samples~/" in low or "/samples/" in low
@@ -628,34 +712,30 @@ def inspect_delivery(prepared_root, source_root, signed_root=None, testables=(),
                 if isinstance(ad.get("reference"), str):
                     refs.append(ad["reference"])
                 for ref in refs:
-                    hit = False
+                    owner = None
                     if isinstance(ref, str) and ref.startswith("GUID:"):
-                        hit = ref[5:].lower() in excluded_asm_guids
-                    elif ref in excluded_asm_names:
-                        hit = True
-                    if hit:
+                        owner = cohort_excluded_asm_guids.get(ref[5:].lower())
+                    elif ref in cohort_excluded_asm_names:
+                        owner = cohort_excluded_asm_names[ref]
+                    if owner is not None:
                         code = "delivery.sample-reference" if is_sample else "delivery.production-reference"
-                        finding(code, name, rel, f"Retained assembly references excluded test assembly: {ref}")
-            if ext in DELIVERY_ASSET_REF_EXTS and excluded_guids:
+                        finding(
+                            code,
+                            name,
+                            rel,
+                            f"Retained assembly references excluded test assembly {ref} (from {owner})",
+                        )
+            if ext in DELIVERY_ASSET_REF_EXTS and cohort_excluded_guids:
                 txt = data.decode("utf-8-sig", errors="ignore")
-                bad_guids = sorted({g.lower() for g in _INLINE_GUID_RE.findall(txt)} & set(excluded_guids))
+                bad_guids = sorted({g.lower() for g in _INLINE_GUID_RE.findall(txt)} & set(cohort_excluded_guids))
                 if bad_guids:
                     code = "delivery.sample-reference" if is_sample else "delivery.asset-reference"
-                    finding(code, name, rel, dict(excludedGuids={g: excluded_guids[g] for g in bad_guids}))
-
-        # 5. Sample manifest directory integrity
-        for sample in prep_manifest.get("samples", []):
-            sample_rel = sample.get("path", "")
-            target = (prep_dir / sample_rel).resolve()
-            if not target.is_relative_to(prep_dir.resolve()) or not target.is_dir():
-                finding("delivery.sample-reference", name, "package.json", f"Missing sample path: {sample_rel}")
-
-        package_summaries[name] = dict(
-            version=info["version"],
-            deliveryProfile=profile,
-            retainedFiles=len(prep_files),
-            excludedFiles=len(omitted),
-        )
+                    finding(
+                        code,
+                        name,
+                        rel,
+                        dict(excludedGuids={g: f"{cohort_excluded_guids[g][0]}/{cohort_excluded_guids[g][1]}" for g in bad_guids}),
+                    )
 
     # 6. Package-level cycle check on delivered cohort
     pkg_cycles = set()

@@ -16,11 +16,17 @@ namespace ZeroEngine.TCE.Presentation.Tests.Editor
             PackageInfo packageInfo = PackageInfo.FindForAssembly(typeof(TceVisualPrefab).Assembly);
 
             Assert.IsNotNull(packageInfo);
-            Assert.AreEqual("1.0.1", packageInfo.version);
-            Assert.AreEqual(3, packageInfo.dependencies.Length);
-            Assert.That(System.Linq.Enumerable.Any(packageInfo.dependencies, d => d.name == "com.zerogamestudio.zeroengine.rules"), Is.True);
-            Assert.That(System.Linq.Enumerable.Any(packageInfo.dependencies, d => d.name == "com.unity.timeline"), Is.True);
-            Assert.That(System.Linq.Enumerable.Any(packageInfo.dependencies, d => d.name == "com.unity.modules.director"), Is.True);
+            Assert.AreEqual("1.0.2", packageInfo.version);
+            string[] expectedDependencies =
+            {
+                "com.unity.modules.director",
+                "com.unity.modules.physics2d",
+                "com.unity.timeline",
+                "com.zerogamestudio.zeroengine.rules"
+            };
+            CollectionAssert.AreEquivalent(
+                expectedDependencies,
+                System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(packageInfo.dependencies, d => d.name)));
             StringAssert.DoesNotContain("POB", manifest);
             StringAssert.DoesNotContain("DOTween", manifest);
             StringAssert.DoesNotContain("Sirenix", manifest);
