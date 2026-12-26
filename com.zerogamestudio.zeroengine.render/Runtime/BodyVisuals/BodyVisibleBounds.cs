@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace ZeroEngine.Render
 {
@@ -40,8 +41,35 @@ namespace ZeroEngine.Render
             }
         }
 
-        private static RenderTextureFormat LayoutFormat => SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
-            ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32;
+        private static bool layoutFormatCached;
+        private static GraphicsDeviceType cachedGraphicsDeviceType;
+        private static RenderTextureFormat cachedLayoutFormat;
+        internal static int LayoutFormatQueryCountForTest;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticCache()
+        {
+            layoutFormatCached = false;
+            LayoutFormatQueryCountForTest = 0;
+        }
+
+        internal static void ResetStaticCacheForTest() => ResetStaticCache();
+
+        internal static RenderTextureFormat ResolveLayoutFormat()
+        {
+            var deviceType = SystemInfo.graphicsDeviceType;
+            if (!layoutFormatCached || cachedGraphicsDeviceType != deviceType)
+            {
+                cachedGraphicsDeviceType = deviceType;
+                LayoutFormatQueryCountForTest++;
+                cachedLayoutFormat = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
+                    ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32;
+                layoutFormatCached = true;
+            }
+            return cachedLayoutFormat;
+        }
+
+        private static RenderTextureFormat LayoutFormat => ResolveLayoutFormat();
 
         public BodyVisibleBounds(Transform origin, Shader reducerShader)
         {

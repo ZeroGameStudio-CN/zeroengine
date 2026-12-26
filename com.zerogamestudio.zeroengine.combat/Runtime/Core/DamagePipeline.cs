@@ -141,9 +141,62 @@ namespace ZeroEngine.Combat.Core
 
         private readonly CombatReceiptSequenceGenerator sequenceGenerator;
         private readonly Dictionary<IDamageVitalSink, Stack<FrameNode>> sinkStacks = new(new ReferenceComparer());
+        private readonly Stack<Stack<FrameNode>> sinkStackPool = new(4);
+        private readonly Stack<FrameNode> frameNodePool = new(4);
         private readonly Queue<CombatHitReceipt> pendingReceipts = new();
+        private readonly object hitResolvedSync = new();
+        private Action<CombatHitReceipt> hitResolved;
+        private Delegate[] cachedHitResolvedList;
         private int totalApplicationDepth;
         private bool isDispatchingReceipts;
+
+        internal int SinkStackAllocationsForTest { get; private set; }
+        internal int FrameNodeAllocationsForTest { get; private set; }
+        internal int HitResolvedSnapshotBuildsForTest { get; private set; }
+
+        private Stack<FrameNode> RentSinkStack()
+        {
+            if (sinkStackPool.Count > 0) return sinkStackPool.Pop();
+            SinkStackAllocationsForTest++;
+            return new Stack<FrameNode>(2);
+        }
+
+        private void ReturnSinkStack(Stack<FrameNode> stack)
+        {
+            if (stack == null) return;
+            stack.Clear();
+            if (sinkStackPool.Count < 16)
+                sinkStackPool.Push(stack);
+        }
+
+        private FrameNode RentFrameNode(bool useDecimal)
+        {
+            FrameNode node;
+            if (frameNodePool.Count > 0)
+            {
+                node = frameNodePool.Pop();
+            }
+            else
+            {
+                FrameNodeAllocationsForTest++;
+                node = new FrameNode();
+            }
+            node.InApplyWindow = false;
+            node.UseDecimal = useDecimal;
+            node.ChildHealthDeltaDec = 0m;
+            node.ChildShieldDeltaDec = 0m;
+            node.ChildHealthDeltaDbl = 0d;
+            node.ChildShieldDeltaDbl = 0d;
+            node.LastChildCausedHealthZero = false;
+            node.LastChildCausedShieldZero = false;
+            return node;
+        }
+
+        private void ReturnFrameNode(FrameNode node)
+        {
+            if (node != null && frameNodePool.Count < 16)
+                frameNodePool.Push(node);
+        }
 
         public DamagePipeline(
             CombatActorId targetActorId = default,
@@ -163,7 +216,39 @@ namespace ZeroEngine.Combat.Core
         public DamageImmunityLedger Immunity { get; }
         public int ApplicationDepth => totalApplicationDepth;
         public CombatHitReceipt LastReceipt { get; private set; }
-        public event Action<CombatHitReceipt> HitResolved;
+        public event Action<CombatHitReceipt> HitResolved
+        {
+            add
+            {
+                lock (hitResolvedSync)
+                {
+                    hitResolved += value;
+                    cachedHitResolvedList = null;
+                }
+            }
+            remove
+            {
+                lock (hitResolvedSync)
+                {
+                    hitResolved -= value;
+                    cachedHitResolvedList = null;
+                }
+            }
+        }
+
+        private Delegate[] GetHitResolvedSnapshot()
+        {
+            lock (hitResolvedSync)
+            {
+                if (hitResolved == null) return null;
+                if (cachedHitResolvedList == null)
+                {
+                    HitResolvedSnapshotBuildsForTest++;
+                    cachedHitResolvedList = hitResolved.GetInvocationList();
+                }
+                return cachedHitResolvedList;
+            }
+        }
 
         public void ResetLifecycle(uint nextEpoch)
         {
@@ -186,12 +271,6 @@ namespace ZeroEngine.Combat.Core
         {
             if (sink == null) throw new ArgumentNullException(nameof(sink));
 
-            if (!sinkStacks.TryGetValue(sink, out var stack))
-            {
-                stack = new Stack<FrameNode>(2);
-                sinkStacks[sink] = stack;
-            }
-
             float entryHealthF = sink.CurrentHealth;
             float entryShieldF = sink.CurrentShield;
             decimal entryHealthDec = 0m;
@@ -199,7 +278,13 @@ namespace ZeroEngine.Combat.Core
             bool entryDecSafe = TryFloatToExactDecimal(entryHealthF, out entryHealthDec)
                              && TryFloatToExactDecimal(entryShieldF, out entryShieldDec);
 
-            var node = new FrameNode { UseDecimal = entryDecSafe };
+            if (!sinkStacks.TryGetValue(sink, out var stack))
+            {
+                stack = RentSinkStack();
+                sinkStacks[sink] = stack;
+            }
+
+            var node = RentFrameNode(entryDecSafe);
             stack.Push(node);
             totalApplicationDepth++;
 
@@ -289,7 +374,10 @@ namespace ZeroEngine.Combat.Core
                 else
                 {
                     sinkStacks.Remove(sink);
+                    ReturnSinkStack(stack);
                 }
+
+                ReturnFrameNode(node);
 
                 if (dispatchException != null)
                     ExceptionDispatchInfo.Capture(dispatchException).Throw();
@@ -515,11 +603,11 @@ namespace ZeroEngine.Combat.Core
                 while (pendingReceipts.Count > 0)
                 {
                     var next = pendingReceipts.Dequeue();
-                    var handlers = HitResolved;
-                    if (handlers == null) continue;
-                    foreach (Action<CombatHitReceipt> handler in handlers.GetInvocationList())
+                    var list = GetHitResolvedSnapshot();
+                    if (list == null) continue;
+                    for (int i = 0; i < list.Length; i++)
                     {
-                        try { handler(next); }
+                        try { ((Action<CombatHitReceipt>)list[i])(next); }
                         catch (Exception ex) { (exceptions ??= new List<Exception>()).Add(ex); }
                     }
                 }

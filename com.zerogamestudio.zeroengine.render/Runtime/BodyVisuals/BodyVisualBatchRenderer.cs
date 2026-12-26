@@ -315,9 +315,7 @@ namespace ZeroEngine.Render
 
             if (BoundsPasses.Count > 0)
             {
-                var format = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
-                    ? RenderTextureFormat.ARGBHalf
-                    : RenderTextureFormat.ARGB32;
+                var format = BodyVisibleBounds.ResolveLayoutFormat();
                 for (int i = 0; i < BoundsPasses.Count; i++)
                 {
                     var bp = BoundsPasses[i];

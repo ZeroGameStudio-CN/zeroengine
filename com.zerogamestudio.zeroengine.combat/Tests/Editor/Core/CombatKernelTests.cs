@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using UnityEngine.TestTools.Constraints;
 using ZeroEngine.Combat.Core;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 
 namespace ZeroEngine.Combat.Tests
 {
@@ -1165,6 +1168,72 @@ namespace ZeroEngine.Combat.Tests
             expHb.SetSuspended(false);
             Assert.That(expHb.IsEffectivelyActive, Is.False);
             Assert.That(expHb.TryAdmitTarget(new CombatActorId(99)), Is.False);
+        }
+
+        [Test]
+        public void DamagePipeline_SteadyStateMultiSubscriberApply_AllocatesZeroBytesAndPreservesExceptionIsolation()
+        {
+            var sinkA = new FakeVitalSink { CurrentHealth = 100000f, MaxHealth = 100000f };
+            var sinkB = new FakeVitalSink { CurrentHealth = 100000f, MaxHealth = 100000f };
+            var pipeline = new DamagePipeline(new CombatActorId(7));
+            int countA = 0, countB = 0;
+            Action<CombatHitReceipt> handlerA = _ => countA++;
+            Action<CombatHitReceipt> handlerB = _ => countB++;
+            pipeline.HitResolved += handlerA;
+            pipeline.HitResolved += handlerB;
+
+            var req = DamageApplicationRequest.CreateDefault(10f, new CombatActorId(1));
+            req.CanReceiveDamage = true;
+            // Warm up dictionary/stackPool/frameNodePool/invocation cache across both sinks
+            pipeline.Apply(in req, sinkA);
+            pipeline.Apply(in req, sinkB);
+            Assert.That(countA, Is.EqualTo(2));
+            Assert.That(countB, Is.EqualTo(2));
+
+            // Verify steady-state zero internal pool/snapshot allocations AND strict 0 B GC allocation via Unity's native GC constraint.
+            const System.Reflection.BindingFlags Priv = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            int ReadCounter(string propName) => (int)typeof(DamagePipeline).GetProperty(propName, Priv).GetValue(pipeline);
+
+            int stacksBefore = ReadCounter("SinkStackAllocationsForTest");
+            int nodesBefore = ReadCounter("FrameNodeAllocationsForTest");
+            int snapsBefore = ReadCounter("HitResolvedSnapshotBuildsForTest");
+
+            Assert.That(() =>
+            {
+                var probe = new byte[128];
+                GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(),
+                "Unity GC allocation constraint must actively detect known managed allocations.");
+
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 64; i++)
+                    pipeline.Apply(in req, (i & 1) == 0 ? sinkA : sinkB);
+            }, AllocIs.Not.AllocatingGCMemory(),
+                "Steady-state DamagePipeline.Apply across pooled stacks/nodes/cached HitResolved must allocate 0 managed bytes.");
+
+            Assert.That(ReadCounter("SinkStackAllocationsForTest"), Is.EqualTo(stacksBefore),
+                "Steady-state DamagePipeline.Apply must reuse pooled Stack<FrameNode> instances across alternating sinks.");
+            Assert.That(ReadCounter("FrameNodeAllocationsForTest"), Is.EqualTo(nodesBefore),
+                "Steady-state DamagePipeline.Apply must reuse pooled FrameNode instances.");
+            Assert.That(ReadCounter("HitResolvedSnapshotBuildsForTest"), Is.EqualTo(snapsBefore),
+                "Steady-state DamagePipeline.Apply must reuse cached HitResolved invocation list.");
+            Assert.That(countA, Is.EqualTo(66));
+            Assert.That(countB, Is.EqualTo(66));
+
+            // Verify standalone remove immediately invalidates cache (without a subsequent add!)
+            pipeline.HitResolved -= handlerB;
+            pipeline.Apply(in req, sinkA);
+            Assert.That(countA, Is.EqualTo(67));
+            Assert.That(countB, Is.EqualTo(66), "Unsubscribed handlerB must not fire after standalone remove.");
+            Assert.That(ReadCounter("HitResolvedSnapshotBuildsForTest"), Is.EqualTo(snapsBefore + 1));
+
+            // Verify exception isolation after re-subscribing
+            pipeline.HitResolved += _ => throw new InvalidOperationException("boom");
+            pipeline.HitResolved += handlerB;
+            Assert.Throws<InvalidOperationException>(() => pipeline.Apply(in req, sinkA));
+            Assert.That(countA, Is.EqualTo(68));
+            Assert.That(countB, Is.EqualTo(67));
         }
     }
 }

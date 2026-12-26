@@ -1,4 +1,9 @@
 using NUnit.Framework;
+#if UNITY_5_3_OR_NEWER
+using UnityEngine.TestTools.Constraints;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
+#endif
 using ZeroEngine.Combat.Core;
 
 namespace ZeroEngine.Combat.Tests.Core
@@ -145,6 +150,67 @@ namespace ZeroEngine.Combat.Tests.Core
             var aRefilled = genA.CreateAttack();
             Assert.AreNotEqual(bFirst.AttackId, aRefilled.AttackId, "Exhausted block must refill a fresh disjoint block instead of overflowing into adjacent block.");
             Assert.Greater(aRefilled.AttackId, bFirst.AttackId);
+        }
+
+        [Test]
+        public void DamagePipeline_SteadyStateApply_AllocatesZeroManagedBytesAndReusesPools()
+        {
+            var sinkA = new MockSink();
+            var sinkB = new MockSink();
+            var pipeline = new DamagePipeline(new CombatActorId(42ul));
+            int countA = 0, countB = 0;
+            System.Action<CombatHitReceipt> handlerA = _ => countA++;
+            System.Action<CombatHitReceipt> handlerB = _ => countB++;
+            pipeline.HitResolved += handlerA;
+            pipeline.HitResolved += handlerB;
+
+            var req = DamageApplicationRequest.CreateDefault(0.01f, new CombatActorId(1ul));
+            req.CanReceiveDamage = true;
+
+            // Warm up dictionary/stackPool/frameNodePool/cachedHitResolvedList across both sinks
+            pipeline.Apply(in req, sinkA);
+            pipeline.Apply(in req, sinkB);
+
+            const System.Reflection.BindingFlags Priv = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            int ReadCounter(string propName) => (int)typeof(DamagePipeline).GetProperty(propName, Priv).GetValue(pipeline);
+
+            int stacksBefore = ReadCounter("SinkStackAllocationsForTest");
+            int nodesBefore = ReadCounter("FrameNodeAllocationsForTest");
+            int snapsBefore = ReadCounter("HitResolvedSnapshotBuildsForTest");
+
+#if UNITY_5_3_OR_NEWER
+            Assert.That(() =>
+            {
+                var probe = new byte[128];
+                System.GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(),
+                "Unity GC allocation constraint must actively detect known managed allocations.");
+
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 64; i++)
+                    pipeline.Apply(in req, (i & 1) == 0 ? sinkA : sinkB);
+            }, AllocIs.Not.AllocatingGCMemory(),
+                "Steady-state DamagePipeline.Apply must allocate 0 managed bytes.");
+#else
+            long probeBefore = System.GC.GetAllocatedBytesForCurrentThread();
+            var probeObj = new byte[128];
+            System.GC.KeepAlive(probeObj);
+            long probeDelta = System.GC.GetAllocatedBytesForCurrentThread() - probeBefore;
+            Assert.Greater(probeDelta, 0L, ".NET runtime must actively measure per-thread managed allocations.");
+
+            long allocBefore = System.GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 64; i++)
+                pipeline.Apply(in req, (i & 1) == 0 ? sinkA : sinkB);
+            long allocDelta = System.GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            Assert.AreEqual(0L, allocDelta, "Steady-state DamagePipeline.Apply must allocate 0 managed bytes.");
+#endif
+
+            Assert.AreEqual(stacksBefore, ReadCounter("SinkStackAllocationsForTest"));
+            Assert.AreEqual(nodesBefore, ReadCounter("FrameNodeAllocationsForTest"));
+            Assert.AreEqual(snapsBefore, ReadCounter("HitResolvedSnapshotBuildsForTest"));
+            Assert.AreEqual(66, countA);
+            Assert.AreEqual(66, countB);
         }
     }
 }
