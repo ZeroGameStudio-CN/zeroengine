@@ -8223,13 +8223,39 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "78665d4bd3e44347cfb020f76a17b569cd726fffbc563301bf2d1fe2f9d41c07",
           "excludedFileCount": 16,
-          "excludedFilesSha256": "0894f91de6ed70a81461b7180c8a07c6726d259a1d4a0732003ab4d0d29de0c3"
+          "excludedFilesSha256": "0894f91de6ed70a81461b7180c8a07c6726d259a1d4a0732003ab4d0d29de0c3",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-dd37134c-f6d94302671c/"
+        },
+        "2.4.0": {
+          "asset": "com.zerogamestudio.zeroengine.localization-2.4.0.tgz",
+          "bytes": 85105,
+          "sha256": "f67ab7e39c65f0b5f9a6c3d8bfd53b049c9620064689fa8d028a4e421c7278c3",
+          "sha512": "sha512-mLDEbPJOuQuJQ6xizGWNFr/uqU2fI69suPTrZ2HVvoJy95MyDQv90A4eN8HMTxoHX26Ij20Itgh9QJe78yvB5g==",
+          "sourceCommit": "d7bf5a958b1e85e04189a8f6230754b2d29233c8",
+          "sourceTree": "80467643b0a77fef8713bf8f3a9f8b8fd7a46578",
+          "matchedSourceFiles": 87,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.17.1",
+            "com.unity.localization": "1.4.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "2b5ce26bcae7f596397e2bb907544b6759215d78659199822ab494c3c65b63f8",
+          "excludedFileCount": 16,
+          "excludedFilesSha256": "344a5d9704d21328759f36a64c4d525fc44474184a10aa299b53d324a462a5a7"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-dd37134c-f6d94302671c/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d7bf5a95-6dbfbd746607/",
       "metadataAsset": "com.zerogamestudio.zeroengine.localization-registry.json",
       "tags": {
-        "latest": "2.3.0",
+        "latest": "2.4.0",
         "preview": "2.1.1-ze-core.240.1"
       },
       "summary": {
@@ -10544,5 +10570,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-26T07:55:56Z"
+  "updatedAt": "2026-12-26T09:02:40Z"
 };
