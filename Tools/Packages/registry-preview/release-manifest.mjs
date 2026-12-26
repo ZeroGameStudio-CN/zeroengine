@@ -9730,13 +9730,36 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "94cd0fe10c2b8922826612744111f6f7791a2fadfb1b28c260669d02ea12c8b0",
           "excludedFileCount": 48,
-          "excludedFilesSha256": "09a1c6690946c684dd9c3f0d26c20dde0ce930add568319567e466b63f186e06"
+          "excludedFilesSha256": "09a1c6690946c684dd9c3f0d26c20dde0ce930add568319567e466b63f186e06",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/"
+        },
+        "1.1.0": {
+          "asset": "com.zerogamestudio.zeroengine.spatial-1.1.0.tgz",
+          "bytes": 443000,
+          "sha256": "c9f427aa25dee4acbde49fe0590e812c06fb8712b88d78ed8381e59be4211866",
+          "sha512": "sha512-7rz4f2onfZx2y7GeslG6N6Tx9PyB5YJYmqJjRXrIk3Dd6KyoeZF/9kFKMBcwG1D7jcCbQF01T2Vz1QXF4v9Y9Q==",
+          "sourceCommit": "7045c0d0ba52757c5086b405a1c4ff57b7618021",
+          "sourceTree": "76bf9229c99a66be7cb49cf706bce7d9870a2889",
+          "matchedSourceFiles": 291,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.physics2d": "1.0.0",
+            "com.unity.modules.tilemap": "1.0.0",
+            "com.unity.modules.ui": "1.0.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.5"
+          }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-7045c0d0-781a9ab64cdc/",
       "metadataAsset": "com.zerogamestudio.zeroengine.spatial-registry.json",
       "tags": {
-        "latest": "1.0.0"
+        "latest": "1.1.0"
       },
       "summary": {
         "displayName": "ZeroEngine Spatial",
@@ -9745,5 +9768,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-25T16:56:10Z"
+  "updatedAt": "2026-12-26T02:57:58Z"
 };
