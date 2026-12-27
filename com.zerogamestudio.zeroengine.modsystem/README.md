@@ -19,6 +19,16 @@ startup discovery.
 - `ZeroEngine.ModSystem`: neutral contracts for mod manifests, source discovery, safe path resolution, management projection/activation, and core loader orchestration with project-provided importers.
 - `ZeroEngine.ModSystem.Steam`: optional, explicitly composed Steam Workshop client/source. It requires a project publish policy, a caller-supplied source ID and manifest filename, and never auto-registers itself.
 
+- `ZeroEngine.ModSystem.UI`: optional runtime uGUI 2.x and TextMeshPro menu for add-ons and mods. The UI assembly is compiled only with uGUI installed.
+
+## In-game content menu
+
+Create a `ContentMenuView` under an owned modal `RectTransform`. Pass a `ContentMenuTheme` with the project font, palette and optional wash/hairline textures. Set `Embedded` to fit a 1280 x 636 content surface inside a host-driven device or use the standalone backdrop. The template supplies the tabs, scrolling rows, details, action controls, keyboard navigation and focus. The host can pass existing footer buttons and should forward Cancel to its own modal close route.
+
+Call `Bind(snapshot, labels, focus: true)` on open and bind a new snapshot on availability or preference changes. Items carry stable IDs scoped by page. Use `ModManagementService.BuildSnapshot()` for mods. The host supplies DLC display state through its own entitlement provider and owns all textures, localization, catalog navigation and persistence. Only expose pages permitted by host policy. Keep activation distinct from DLC ownership and recheck permissions and IDs when processing each command. A failed preference write should refresh from the last confirmed state. Never reload content while viewing the menu.
+
+Close by hiding the modal. Dispose the view when its host is retired. This optional assembly has no Steam SDK or gameplay assembly dependency.
+
 ## Legacy compatibility
 
 The neutral package has no Editor UI or gameplay sibling dependency. Install the

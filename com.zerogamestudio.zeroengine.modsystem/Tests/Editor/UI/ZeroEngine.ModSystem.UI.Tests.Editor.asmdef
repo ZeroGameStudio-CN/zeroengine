@@ -1,0 +1,32 @@
+{
+  "name": "ZeroEngine.ModSystem.UI.Tests.Editor",
+  "rootNamespace": "ZeroEngine.ModSystem.UI.Tests",
+  "references": [
+    "ZeroEngine.ModSystem",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
+    "ZeroEngine.ModSystem.UI"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "ZE_CONTENT_UGUI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "ZE_CONTENT_UGUI"
+    }
+  ],
+  "noEngineReferences": false,
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ]
+}

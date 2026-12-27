@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.modsystem",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "displayName": "ZeroEngine Mod System",
   "description": "Project-neutral mod discovery, management, source, Steam Workshop, and import orchestration foundation for ZeroEngine projects.",
   "unity": "6000.6",

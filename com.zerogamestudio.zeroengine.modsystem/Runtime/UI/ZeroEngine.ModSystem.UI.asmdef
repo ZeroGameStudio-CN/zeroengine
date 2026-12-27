@@ -1,0 +1,26 @@
+{
+  "name": "ZeroEngine.ModSystem.UI",
+  "rootNamespace": "ZeroEngine.ModSystem.UI",
+  "references": [
+    "ZeroEngine.ModSystem",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_CONTENT_UGUI"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "2.0.0",
+      "define": "ZE_CONTENT_UGUI"
+    }
+  ],
+  "noEngineReferences": false
+}
