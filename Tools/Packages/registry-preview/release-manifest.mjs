@@ -2,7 +2,7 @@ export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
   "packages": {
     "com.zerogamestudio.zeroengine.console": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-00ecfc34-1d6d8cbf49a5/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-719b04ac-4ed4b73ff5aa/",
       "metadataAsset": "com.zerogamestudio.zeroengine.console-registry.json",
       "versions": {
         "0.1.0-ze-pilot.1": {
@@ -108,16 +108,40 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "638d4dc4ca3ff28f56555d4768c62f5b1e79032d1b0ce48387b50db606e15421",
           "excludedFileCount": 49,
-          "excludedFilesSha256": "8cca348f8847dac81429835315d86242c31ff5296bd428fe48842e9bb9e8e0d1"
+          "excludedFilesSha256": "8cca348f8847dac81429835315d86242c31ff5296bd428fe48842e9bb9e8e0d1",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-00ecfc34-1d6d8cbf49a5/"
+        },
+        "1.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.console-1.2.0.tgz",
+          "bytes": 128953,
+          "sha256": "a37e59210e5978497c392dc2c02ab0b9b6251d94354eb05bbfc26633153a8f76",
+          "sha512": "sha512-Wj24ZA7lcgxqVcHLNKFIbEmAFi299htEGTuTJJDmh4u0g1Pslxd/C16MzX/SXZCj5ihfQZrnB0JWAvvJdsFB4Q==",
+          "sourceCommit": "719b04ac7e95c03baae25e32ffe2be5162985ab5",
+          "sourceTree": "b2de5b548ec8449d7e262e7da4e768684ea84155",
+          "matchedSourceFiles": 139,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "71f445715102f6a8346c5c0e41b90ff0a9d68178ce5a76e1b2c059d622bc976e",
+          "excludedFileCount": 53,
+          "excludedFilesSha256": "4a044c807e486fcd4ac4c21d36d28a7a8f56909ac90a50f2389245859fec9de1"
         }
       },
       "tags": {
         "preview": "0.1.0-ze-pob.d194ba36.4",
-        "latest": "1.1.0"
+        "latest": "1.2.0"
       },
       "summary": {
         "displayName": "ZeroEngine Console",
-        "description": "Consolidated developer console suite: core parser/registry, uGUI console view, and Quantum Console adapter.",
+        "description": "Consolidated developer console suite: core parser/registry, uGUI console view, Quantum Console adapter, test session helpers, and optional Unity Pipeline CLI bridge.",
         "unity": "6000.6"
       }
     },
@@ -11430,5 +11454,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-27T11:48:18Z"
+  "updatedAt": "2026-12-27T20:01:36Z"
 };
