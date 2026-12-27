@@ -2667,13 +2667,38 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "d67bb80e61766a40381899da5532f2ea557b85630eab4255bd9cf5cf20b0e616",
           "excludedFileCount": 32,
-          "excludedFilesSha256": "13928288a34bfdb592023b605f365eb0a8f9268650829a153c3826c4ad0d3156"
+          "excludedFilesSha256": "13928288a34bfdb592023b605f365eb0a8f9268650829a153c3826c4ad0d3156",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-25e4ea2a-50bb8cb66795/"
+        },
+        "2.7.0": {
+          "asset": "com.zerogamestudio.zeroengine.config-pipeline-2.7.0.tgz",
+          "bytes": 2403473,
+          "sha256": "e879b937b188d050283ec854ccc011a7554f72443b6cde80f2bfbe6b9346e3e3",
+          "sha512": "sha512-SP96q1NpFMwT4W6oFwPXZDaflCMuV33KHfkGNFoiouBryTQ1WnuuSxHy3ELWFwEYOenZGB8n+QtA9hKE6rtm8g==",
+          "sourceCommit": "93cdd10bd3af1beb06f1541b6debf92d95d50cd6",
+          "sourceTree": "f83b516f7ec5de1bb1e47e23fc45b5056591c1aa",
+          "matchedSourceFiles": 192,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.8",
+            "com.unity.nuget.newtonsoft-json": "3.2.1",
+            "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "91c82fbb3f1113576e9cdff5845a0752c1978bb88f233e2ce91024c3c8900a82",
+          "excludedFileCount": 32,
+          "excludedFilesSha256": "af6bfb3ffd416f52f82ab9de96f5eb846cf90718bf961000d9c1cc49157bae48"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-25e4ea2a-50bb8cb66795/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-93cdd10b-1c500bd2cb17/",
       "metadataAsset": "com.zerogamestudio.zeroengine.config-pipeline-registry.json",
       "tags": {
-        "latest": "2.6.0",
+        "latest": "2.7.0",
         "preview": "2.4.1-ze-core.240.1"
       },
       "summary": {
@@ -11354,5 +11379,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-27T09:38:47Z"
+  "updatedAt": "2026-12-27T09:52:09Z"
 };
