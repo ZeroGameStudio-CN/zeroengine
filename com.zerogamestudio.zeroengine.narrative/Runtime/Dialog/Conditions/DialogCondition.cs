@@ -57,7 +57,7 @@ namespace ZeroEngine.Dialog
             return Negate ? !result : result;
         }
 
-        private static object ParseValue(string valueStr, object referenceValue)
+        internal static object ParseValue(string valueStr, object referenceValue)
         {
             if (string.IsNullOrEmpty(valueStr)) return null;
 
@@ -286,36 +286,8 @@ namespace ZeroEngine.Dialog
         private static bool EvaluateComparison(string varName, ComparisonOperator op, string valueStr, DialogVariables variables)
         {
             var leftValue = variables.Get(varName);
-            var rightValue = ParseValueDirect(valueStr, leftValue);
+            var rightValue = DialogConditionExpression.ParseValue(valueStr, leftValue);
             return CompareDirect(leftValue, rightValue, op);
-        }
-
-        private static object ParseValueDirect(string valueStr, object referenceValue)
-        {
-            if (string.IsNullOrEmpty(valueStr)) return null;
-
-            // Try to parse based on reference type
-            if (referenceValue is bool)
-            {
-                if (bool.TryParse(valueStr, out bool b)) return b;
-                if (valueStr == "1" || string.Equals(valueStr, "true", StringComparison.OrdinalIgnoreCase)) return true;
-                if (valueStr == "0" || string.Equals(valueStr, "false", StringComparison.OrdinalIgnoreCase)) return false;
-            }
-            else if (referenceValue is int)
-            {
-                if (int.TryParse(valueStr, out int i)) return i;
-            }
-            else if (referenceValue is float)
-            {
-                if (float.TryParse(valueStr, out float f)) return f;
-            }
-
-            // Default parsing order: int -> float -> bool -> string
-            if (int.TryParse(valueStr, out int intVal)) return intVal;
-            if (float.TryParse(valueStr, out float floatVal)) return floatVal;
-            if (bool.TryParse(valueStr, out bool boolVal)) return boolVal;
-
-            return valueStr;
         }
 
         private static bool CompareDirect(object left, object right, ComparisonOperator op)

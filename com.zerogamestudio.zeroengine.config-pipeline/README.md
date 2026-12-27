@@ -12,6 +12,10 @@ server feeds must supply the fifth argument explicitly before upgrading.
 Use the target selected by the application, never the value read from the
 incoming manifest. See [project integration](Documentation~/PROJECT_INTEGRATION.md).
 
+Workbook creation, source-preserving updates and preset resets share one
+conversion from one-based column numbers to Excel letters, including Z to AA
+and ZZ to AAA. Each entry point retains its own coordinate validation.
+
 ## Minimal authoring views
 
 

@@ -4,7 +4,7 @@ Narrative systems for story-driven games.
 
 ## Modules
 
-- **Dialog** - Node-based dialogue system with branching and conditions
+- **Dialog** - Node-based dialogue system with branching and conditions. Authored conditions and text expressions use the same variable-aware literal parser. Each entry point retains its comparison behavior.
 - **Quest** - Quest management with objectives and rewards
 - **Achievement compatibility** - Legacy rewards, slot-save adapter and type forwarding to the standalone achievement package
 

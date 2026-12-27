@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -13,106 +12,27 @@ namespace ZeroEngine.Render
     /// </summary>
     public static class DynamicRibbonBatch
     {
-        private const int MaxVerticesPerUInt16Mesh = 65000;
-        private const int MaxChunksPerKey = 256;
         internal const int MaxIdleFramesBeforePrune = 300;
         private const MeshUpdateFlags FastMeshFlags =
             MeshUpdateFlags.DontRecalculateBounds |
             MeshUpdateFlags.DontValidateIndices |
             MeshUpdateFlags.DontNotifyMeshUsers;
 
-        private readonly struct BatchKey : IEquatable<BatchKey>
+        private sealed class BatchBucket : DynamicBatchBucket
         {
-            public readonly Material Material;
-            public readonly int SortingLayerId;
-            public readonly int SortingOrder;
-            public readonly int Layer;
-            public readonly int ChunkIndex;
-            private readonly int hash;
-
-            public BatchKey(Material material, int sortingLayerId, int sortingOrder, int layer, int chunkIndex)
-            {
-                Material = material;
-                SortingLayerId = sortingLayerId;
-                SortingOrder = sortingOrder;
-                Layer = layer;
-                ChunkIndex = chunkIndex;
-                unchecked
-                {
-                    int h = material is null ? 0 : RuntimeHelpers.GetHashCode(material);
-                    h = (h * 397) ^ sortingLayerId;
-                    h = (h * 397) ^ sortingOrder;
-                    h = (h * 397) ^ layer;
-                    h = (h * 397) ^ chunkIndex;
-                    hash = h;
-                }
-            }
-
-            public bool Equals(BatchKey other) =>
-                ReferenceEquals(Material, other.Material) &&
-                SortingLayerId == other.SortingLayerId &&
-                SortingOrder == other.SortingOrder &&
-                Layer == other.Layer &&
-                ChunkIndex == other.ChunkIndex;
-
-            public override bool Equals(object obj) => obj is BatchKey other && Equals(other);
-            public override int GetHashCode() => hash;
-        }
-
-        private sealed class BatchBucket : IDisposable
-        {
-            public readonly BatchKey Key;
-            public readonly GameObject Object;
-            public readonly MeshFilter Filter;
-            public readonly MeshRenderer Renderer;
-            public readonly Mesh Mesh;
-
             public Vector3[] Vertices = new Vector3[512];
             public Vector2[] Uv0 = new Vector2[512];
             public Vector4[] Uv1 = new Vector4[512];
             public Color32[] Colors = new Color32[512];
             public int[] Indices = new int[1536];
-            public int VertexCount;
             public int IndexCount;
             public bool HasUv1;
             public bool HasBounds;
             public Vector3 BoundsMin;
             public Vector3 BoundsMax;
-            public bool UploadedNonEmpty;
-            public int IdleFrames;
             public bool Uses32BitIndices;
 
-            public BatchBucket(Transform parent, BatchKey key)
-            {
-                Key = key;
-                Object = new GameObject($"DynamicRibbonBatch_{key.Material.name}_{key.SortingOrder}_{key.ChunkIndex}")
-                {
-                    hideFlags = Application.isPlaying
-                        ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
-                        : HideFlags.HideAndDontSave,
-                    layer = key.Layer
-                };
-                Object.transform.SetParent(parent, false);
-                Filter = Object.AddComponent<MeshFilter>();
-                Renderer = Object.AddComponent<MeshRenderer>();
-                Renderer.sharedMaterial = key.Material;
-                Renderer.sortingLayerID = key.SortingLayerId;
-                Renderer.sortingOrder = key.SortingOrder;
-                Renderer.shadowCastingMode = ShadowCastingMode.Off;
-                Renderer.receiveShadows = false;
-                Renderer.lightProbeUsage = LightProbeUsage.Off;
-                Renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
-                Renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
-                Renderer.enabled = false;
-
-                Mesh = new Mesh
-                {
-                    name = "ZeroEngine_DynamicRibbonBatch",
-                    hideFlags = HideFlags.HideAndDontSave
-                };
-                Mesh.MarkDynamic();
-                Filter.sharedMesh = Mesh;
-            }
+            public BatchBucket(Transform parent, DynamicBatchKey key) : base(parent, key, nameof(DynamicRibbonBatch)) { }
 
             public void EnsureCapacity(int addVertices, int addIndices)
             {
@@ -134,9 +54,7 @@ namespace ZeroEngine.Render
                 }
             }
 
-            public bool IsHandleValid => Key.Material && Object && Filter && Renderer && Mesh;
-
-            public void Flush()
+            public override void Flush()
             {
                 if (VertexCount == 0 || IndexCount == 0)
                 {
@@ -194,21 +112,6 @@ namespace ZeroEngine.Render
                 HasUv1 = false;
                 HasBounds = false;
             }
-
-            public void Dispose()
-            {
-                if (Filter) Filter.sharedMesh = null;
-                if (Mesh)
-                {
-                    if (Application.isPlaying) UnityEngine.Object.Destroy(Mesh);
-                    else UnityEngine.Object.DestroyImmediate(Mesh);
-                }
-                if (Object)
-                {
-                    if (Application.isPlaying) UnityEngine.Object.Destroy(Object);
-                    else UnityEngine.Object.DestroyImmediate(Object);
-                }
-            }
         }
 
         [DefaultExecutionOrder(31850)]
@@ -226,8 +129,7 @@ namespace ZeroEngine.Render
             }
         }
 
-        private static readonly Dictionary<BatchKey, BatchBucket> Buckets = new(16);
-        private static readonly List<BatchBucket> BucketList = new(16);
+        private static readonly DynamicBatchPool<BatchBucket> Buckets = new((parent, key) => new BatchBucket(parent, key));
         private static readonly List<Action> FrameSubmitters = new(32);
         private static BatchDriver driver;
         private static bool sceneUnloadHookRegistered;
@@ -235,7 +137,7 @@ namespace ZeroEngine.Render
         private static float[] segDirXScratch = new float[64];
         private static float[] segDirYScratch = new float[64];
 
-        public static int ActiveBucketCount => BucketList.Count;
+        public static int ActiveBucketCount => Buckets.Count;
         internal static GameObject DriverObject => driver ? driver.gameObject : null;
 
         private static void EnsureScratchCapacity(int pointCount)
@@ -293,19 +195,7 @@ namespace ZeroEngine.Render
             PruneIdleBuckets(0);
         }
 
-        public static void PruneIdleBuckets(int minIdleFrames = 0)
-        {
-            for (int i = BucketList.Count - 1; i >= 0; i--)
-            {
-                var bucket = BucketList[i];
-                if (!bucket.IsHandleValid || (!bucket.UploadedNonEmpty && bucket.VertexCount == 0 && bucket.IdleFrames >= minIdleFrames))
-                {
-                    Buckets.Remove(bucket.Key);
-                    bucket.Dispose();
-                    BucketList.RemoveAt(i);
-                }
-            }
-        }
+        public static void PruneIdleBuckets(int minIdleFrames = 0) => Buckets.Prune(minIdleFrames);
 
         /// <summary>Registers a callback invoked right before ribbon meshes are built each LateUpdate.</summary>
         public static void RegisterSubmitter(Action callback)
@@ -659,31 +549,11 @@ namespace ZeroEngine.Render
             for (int i = 0; i < FrameSubmitters.Count; i++)
                 FrameSubmitters[i]?.Invoke();
 
-            for (int i = BucketList.Count - 1; i >= 0; i--)
-            {
-                var bucket = BucketList[i];
-                if (!bucket.IsHandleValid)
-                {
-                    Buckets.Remove(bucket.Key);
-                    bucket.Dispose();
-                    BucketList.RemoveAt(i);
-                    continue;
-                }
-                bucket.Flush();
-                if (!bucket.UploadedNonEmpty && bucket.IdleFrames >= MaxIdleFramesBeforePrune)
-                {
-                    Buckets.Remove(bucket.Key);
-                    bucket.Dispose();
-                    BucketList.RemoveAt(i);
-                }
-            }
+            Buckets.Flush(MaxIdleFramesBeforePrune);
         }
 
         public static void DisposeAll()
         {
-            for (int i = 0; i < BucketList.Count; i++)
-                BucketList[i].Dispose();
-            BucketList.Clear();
             Buckets.Clear();
             if (driver)
             {
@@ -696,40 +566,13 @@ namespace ZeroEngine.Render
 
         private static BatchBucket GetOrCreateBucket(Material material, int sortingLayerId, int sortingOrder, int layer, int requiredVertices)
         {
-            if (requiredVertices <= 0) return null;
-            bool requires32Bit = requiredVertices > 65535;
-            if (requires32Bit && !SystemInfo.supports32bitsIndexBuffer)
-                return null;
-
-            EnsureDriver();
-            if (!driver) return null;
-
-            for (int chunk = 0; chunk < MaxChunksPerKey; chunk++)
+            if (!DynamicBatchPool<BatchBucket>.Supports(requiredVertices)) return null;
+            if (!driver)
             {
-                var key = new BatchKey(material, sortingLayerId, sortingOrder, layer, chunk);
-                if (!Buckets.TryGetValue(key, out var bucket))
-                {
-                    bucket = new BatchBucket(driver.transform, key);
-                    Buckets.Add(key, bucket);
-                    BucketList.Add(bucket);
-                    return bucket;
-                }
-                if (!bucket.IsHandleValid)
-                {
-                    Buckets.Remove(key);
-                    BucketList.Remove(bucket);
-                    bucket.Dispose();
-                    bucket = new BatchBucket(driver.transform, key);
-                    Buckets.Add(key, bucket);
-                    BucketList.Add(bucket);
-                    return bucket;
-                }
-                if (bucket.VertexCount == 0 || (!requires32Bit && bucket.VertexCount + requiredVertices <= MaxVerticesPerUInt16Mesh))
-                {
-                    return bucket;
-                }
+                EnsureDriver();
+                if (!driver) return null;
             }
-            return null;
+            return Buckets.GetOrCreate(driver, material, sortingLayerId, sortingOrder, layer, requiredVertices);
         }
 
         private static void EnsureDriver()

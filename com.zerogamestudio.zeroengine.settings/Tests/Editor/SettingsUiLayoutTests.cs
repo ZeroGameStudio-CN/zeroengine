@@ -132,5 +132,40 @@ namespace ZeroEngine.PlayerSettings.Tests
             rect.GetWorldCorners(corners);
             return Rect.MinMaxRect(corners[0].x, corners[0].y, corners[2].x, corners[2].y);
         }
+
+        [TestCase(false, 10f)]
+        [TestCase(true, 8f)]
+        public void FooterLabel_PreservesPageInsetsAndInputBehavior(bool rebind, float inset)
+        {
+            var host = CreateHost(560f, 600f);
+            try
+            {
+                const string caption = "保存 / Save <b>gamepad</b>";
+                Button button;
+                if (rebind)
+                {
+                    var builder = new SettingsRebindUiLayoutBuilder(host);
+                    button = builder.CreateFooterButton(builder.BuildShell("Rebind", ""), "Save", caption, true);
+                }
+                else
+                {
+                    var builder = new SettingsUiLayoutBuilder(host);
+                    button = builder.CreateFooterButton(builder.BuildShell("Settings", ""), "Save", caption, true);
+                }
+
+                var label = button.transform.Find("Label").GetComponent<Text>();
+                Assert.That(label.text, Is.EqualTo(caption));
+                Assert.That(label.rectTransform.offsetMin, Is.EqualTo(new Vector2(inset, 4f)));
+                Assert.That(label.rectTransform.offsetMax, Is.EqualTo(new Vector2(-inset, -4f)));
+                Assert.That(label.supportRichText, Is.False);
+                Assert.That(label.raycastTarget, Is.False);
+                Assert.That(label.fontStyle, Is.EqualTo(FontStyle.Bold));
+                Assert.That(button.targetGraphic.raycastTarget, Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host.gameObject);
+            }
+        }
     }
 }

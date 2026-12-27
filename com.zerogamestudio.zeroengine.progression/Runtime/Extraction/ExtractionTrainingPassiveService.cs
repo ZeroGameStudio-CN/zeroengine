@@ -21,33 +21,13 @@ namespace POB.Extraction
             {
                 if (definition == null || !definition.IsValid) continue;
                 if (trainingLevel < definition.RequiredTrainingLevel) continue;
-                if (!MeetsMetaRequirements(definition, metaProgress)) continue;
+                if (!ExtractionMetaRequirements.AreMet(metaProgress, definition.RequiredSharedUnlockId,
+                        in definition.RequiredSharedUnlockLevel, in definition.RequiredSharedTalentId)) continue;
 
                 results.Add(definition);
             }
 
             return results.Count > 0;
-        }
-
-        private static bool MeetsMetaRequirements(
-            ExtractionTrainingPassiveDefinition definition,
-            IExtractionMetaProgressProvider metaProgress)
-        {
-            metaProgress ??= new ExtractionNoOpMetaProgressProvider();
-
-            if (!string.IsNullOrEmpty(definition.RequiredSharedUnlockId))
-            {
-                if (definition.RequiredSharedUnlockLevel <= 0) return false;
-                if (metaProgress.GetSharedUnlockLevel(definition.RequiredSharedUnlockId) < definition.RequiredSharedUnlockLevel)
-                    return false;
-            }
-
-            if (!string.IsNullOrEmpty(definition.RequiredSharedTalentId))
-            {
-                if (!metaProgress.HasSharedTalent(definition.RequiredSharedTalentId)) return false;
-            }
-
-            return true;
         }
     }
 }

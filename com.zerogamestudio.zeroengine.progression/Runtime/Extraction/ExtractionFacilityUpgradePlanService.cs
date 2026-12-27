@@ -39,7 +39,8 @@ namespace POB.Extraction
             int currentLevel = profile.Facilities.GetLevel(facilityType);
             int targetLevel = currentLevel + 1;
             if (!TryGetTargetDefinition(definitions, facilityType, targetLevel, out var definition)) return false;
-            if (!MeetsMetaRequirements(definition, metaProgress)) return false;
+            if (!ExtractionMetaRequirements.AreMet(metaProgress, definition.RequiredSharedUnlockId,
+                    in definition.RequiredSharedUnlockLevel, in definition.RequiredSharedTalentId)) return false;
             if (!TryCopyCosts(definition.UpgradeCosts, out var costs)) return false;
 
             plan = new ExtractionFacilityUpgradePlan(
@@ -69,27 +70,6 @@ namespace POB.Extraction
             }
 
             return false;
-        }
-
-        private static bool MeetsMetaRequirements(
-            ExtractionFacilityDefinition definition,
-            IExtractionMetaProgressProvider metaProgress)
-        {
-            metaProgress ??= new ExtractionNoOpMetaProgressProvider();
-
-            if (!string.IsNullOrEmpty(definition.RequiredSharedUnlockId))
-            {
-                if (definition.RequiredSharedUnlockLevel <= 0) return false;
-                if (metaProgress.GetSharedUnlockLevel(definition.RequiredSharedUnlockId) < definition.RequiredSharedUnlockLevel)
-                    return false;
-            }
-
-            if (!string.IsNullOrEmpty(definition.RequiredSharedTalentId))
-            {
-                if (!metaProgress.HasSharedTalent(definition.RequiredSharedTalentId)) return false;
-            }
-
-            return true;
         }
 
         private static bool TryCopyCosts(

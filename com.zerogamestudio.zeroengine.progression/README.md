@@ -196,13 +196,13 @@ Existing consumers pinned to an older commit are not automatically upgraded.
 `ExtractionItemInstance.TrySetInventoryState` 接受 ZE Economy 的 `InventoryInstanceData`。单件物品可携带与自身 ID 一致的版本化载荷。注册、容器转移及 Profile 快照保留该状态，消费者通过 `CaptureInventoryState` 读取并按自己的玩法解释。无载荷时返回 `null`，既有耐久和强化字段继续由 Extraction 管理。Profile schema v7 可读取旧档，支持到 v6 的客户端按已有未来版本保护规则处理新档。
 - 现有 `POB.Extraction.Core` assembly 名在迁移阶段保留，避免无关的引用破坏；若后续改名，必须单独提供兼容迁移。
 
+## 共享解锁条件
+
+配方、设施升级、情报、医疗、商店和训练先检查共享解锁等级，再检查天赋。未指定 ID 时该项不限。指定解锁 ID 时，要求的等级必须大于零。未提供进度时，等级视为零、天赋视为未拥有。
+
 ## 安装
 
-消费者使用经过测试的 Git commit pin，不使用本机 `file:` 路径：
-
-```json
-"com.zerogamestudio.zeroengine.extraction": "https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.extraction#<tested-commit>"
-```
+Extraction 随 `com.zerogamestudio.zeroengine.progression` 交付。沿用项目的 Registry、签名归档或固定 Git 提交方式，保留 `POB.Extraction.Core` 程序集引用。
 
 ## 验证
 

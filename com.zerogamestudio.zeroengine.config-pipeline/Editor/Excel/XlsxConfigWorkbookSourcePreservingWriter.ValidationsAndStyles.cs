@@ -137,9 +137,9 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                      column--)
                 {
                     mapped = mapped.Replace(
-                        ColumnName(column) + GeneratedDataFirstRow.ToString(
+                        XlsxConfigWorkbookWriter.ColumnName(column) + GeneratedDataFirstRow.ToString(
                             System.Globalization.CultureInfo.InvariantCulture),
-                        ColumnName(column + columnOffset) + SourceDataFirstRow.ToString(
+                        XlsxConfigWorkbookWriter.ColumnName(column + columnOffset) + SourceDataFirstRow.ToString(
                             System.Globalization.CultureInfo.InvariantCulture));
                 }
 

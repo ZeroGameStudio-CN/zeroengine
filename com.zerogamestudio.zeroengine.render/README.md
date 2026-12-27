@@ -276,6 +276,10 @@ For a resolved hit that already has an authored contact anchor, add `RetainedPro
 - `DynamicRibbonBatch`: merges camera-facing dynamic polylines (`SubmitPolyline`, `SubmitLinearPolyline`) with consistent UV orientation, cumulative 3D arc-length interpolation, per-segment sorting keys, and zero-allocation scratch buffers.
 - `BodyVisualBatchRenderer`: batches `BodyVisualHost` / `BodyStatusSpecks` overlays sharing a material and sorting state while preserving native per-host visuals and bounds.
 
+Mesh and ribbon submissions use separate pools with shared chunk selection and
+cleanup rules. Submissions reuse the first eligible chunk, including after a
+rollback or a frame flush. Disposing one batcher leaves the other intact.
+
 Focused verification: `ZeroEngine.Render.Tests.Editor.DynamicBatchingTests`.
 
 ## Shared one-shot particle burst pooling in 0.14.0–0.14.5

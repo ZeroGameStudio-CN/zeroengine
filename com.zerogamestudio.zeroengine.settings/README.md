@@ -2,6 +2,10 @@
 
 Transactional, versioned player settings suite for full-ZeroEngine games (Unity 6000.6+).
 
+The standard settings page and the rebinding page share control styling. Footer
+button labels retain their horizontal insets of 10 and 8 UI units respectively.
+Both pages leave pointer handling to the button and render label text literally.
+
 ## Rebinding in 1.2
 
 The UI assembly uses ZeroEngine UI 2.8 and ZeroEngine Input 2.2 from the same tested release.

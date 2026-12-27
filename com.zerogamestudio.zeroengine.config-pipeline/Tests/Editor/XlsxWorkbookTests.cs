@@ -58,6 +58,21 @@ namespace ZeroGameStudio.ConfigPipeline.Tests
             "\"canonicalId\":{\"type\":\"string\"}" +
             "}}}}}";
 
+        [TestCase(1, "A")]
+        [TestCase(26, "Z")]
+        [TestCase(27, "AA")]
+        [TestCase(702, "ZZ")]
+        [TestCase(703, "AAA")]
+        [TestCase(16384, "XFD")]
+        [TestCase(int.MaxValue, "FXSHRXW")]
+        public void ColumnName_UsesOneBasedLetters(int index, string expected) =>
+            Assert.That(XlsxConfigWorkbookWriter.ColumnName(index), Is.EqualTo(expected));
+
+        [TestCase(0)]
+        [TestCase(-1)]
+        public void ColumnName_RejectsNonPositiveIndex(int index) =>
+            Assert.Throws<ArgumentOutOfRangeException>(() => XlsxConfigWorkbookWriter.ColumnName(index));
+
         [Test]
         public void Writer_SameInput_ProducesByteIdenticalPackage()
         {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
+using static ZeroEngine.PlayerSettings.UI.SettingsUiElements;
 
 namespace ZeroEngine.PlayerSettings.UI
 {
@@ -57,6 +58,7 @@ namespace ZeroEngine.PlayerSettings.UI
     public sealed class SettingsRebindUiLayoutBuilder
     {
         private const float RowHeight = 56f;
+        private const float LabelInset = 8f;
         private readonly RectTransform _host;
         private readonly SettingsUiStyle _style;
 
@@ -92,6 +94,7 @@ namespace ZeroEngine.PlayerSettings.UI
             ApplyImage(panel, _style.PanelSprite, _style.PanelColor, false);
 
             CreateText(
+                _style.Font,
                 "Rebind Title",
                 root,
                 title,
@@ -104,6 +107,7 @@ namespace ZeroEngine.PlayerSettings.UI
                 new Vector2(-12f, -12f),
                 FontStyle.Bold);
             Text statusText = CreateText(
+                _style.Font,
                 "Rebind Status",
                 root,
                 status,
@@ -200,7 +204,7 @@ namespace ZeroEngine.PlayerSettings.UI
                 throw new ArgumentNullException(nameof(shell));
             }
 
-            Button button = CreateButton(name, shell.DeviceTabs, label, false);
+            Button button = CreateButton(_style, LabelInset, name, shell.DeviceTabs, label, false);
             LayoutElement layout = button.gameObject.AddComponent<LayoutElement>();
             layout.minWidth = 96f;
             layout.flexibleWidth = 1f;
@@ -244,6 +248,7 @@ namespace ZeroEngine.PlayerSettings.UI
             rowLayout.childForceExpandHeight = true;
 
             Text action = CreateText(
+                _style.Font,
                 $"{name} Action Label",
                 row,
                 actionLabel,
@@ -259,6 +264,7 @@ namespace ZeroEngine.PlayerSettings.UI
             actionLayout.flexibleWidth = 1.2f;
 
             Button bindingButton = CreateButton(
+                _style, LabelInset,
                 $"{name} Binding",
                 row,
                 string.Empty,
@@ -269,6 +275,7 @@ namespace ZeroEngine.PlayerSettings.UI
             bindingLayout.flexibleWidth = 1f;
 
             Button resetButton = CreateButton(
+                _style, LabelInset,
                 $"{name} Reset Binding",
                 row,
                 resetLabel,
@@ -297,7 +304,7 @@ namespace ZeroEngine.PlayerSettings.UI
                 throw new ArgumentNullException(nameof(shell));
             }
 
-            Button button = CreateButton(name, shell.Footer, label, primary);
+            Button button = CreateButton(_style, LabelInset, name, shell.Footer, label, primary);
             LayoutElement layout = button.gameObject.AddComponent<LayoutElement>();
             layout.minWidth = 120f;
             layout.flexibleWidth = 1f;
@@ -330,176 +337,6 @@ namespace ZeroEngine.PlayerSettings.UI
             LayoutRebuilder.ForceRebuildLayoutImmediate(shell.Footer);
             LayoutRebuilder.ForceRebuildLayoutImmediate(shell.Root);
             Canvas.ForceUpdateCanvases();
-        }
-
-        private Button CreateButton(
-            string name,
-            Transform parent,
-            string label,
-            bool primary)
-        {
-            RectTransform root = CreateAnchoredRect(
-                name,
-                parent,
-                new Vector2(0.5f, 0.5f),
-                new Vector2(0.5f, 0.5f),
-                new Vector2(0.5f, 0.5f),
-                Vector2.zero,
-                new Vector2(160f, 44f));
-            Image image = root.gameObject.AddComponent<Image>();
-            ApplyImage(
-                image,
-                _style.ButtonSprite,
-                primary ? _style.PrimaryButtonColor : _style.ButtonColor,
-                true);
-            Button button = root.gameObject.AddComponent<Button>();
-            button.targetGraphic = image;
-            button.colors = CreateSelectableColors();
-            CreateText(
-                "Label",
-                root,
-                label,
-                16,
-                _style.TextColor,
-                TextAnchor.MiddleCenter,
-                Vector2.zero,
-                Vector2.one,
-                new Vector2(8f, 4f),
-                new Vector2(-8f, -4f),
-                FontStyle.Bold);
-            return button;
-        }
-
-        private Text CreateText(
-            string name,
-            Transform parent,
-            string value,
-            int fontSize,
-            Color color,
-            TextAnchor alignment,
-            Vector2 anchorMin,
-            Vector2 anchorMax,
-            Vector2 offsetMin,
-            Vector2 offsetMax,
-            FontStyle fontStyle = FontStyle.Normal)
-        {
-            RectTransform rect = CreateStretchRect(
-                name,
-                parent,
-                anchorMin,
-                anchorMax,
-                offsetMin,
-                offsetMax);
-            Text text = rect.gameObject.AddComponent<Text>();
-            text.text = value ?? string.Empty;
-            text.font = _style.Font;
-            text.fontSize = fontSize;
-            text.fontStyle = fontStyle;
-            text.color = color;
-            text.alignment = alignment;
-            text.raycastTarget = false;
-            text.supportRichText = false;
-            text.resizeTextForBestFit = true;
-            text.resizeTextMinSize = Mathf.Max(10, fontSize - 6);
-            text.resizeTextMaxSize = fontSize;
-            text.horizontalOverflow = HorizontalWrapMode.Wrap;
-            text.verticalOverflow = VerticalWrapMode.Truncate;
-            return text;
-        }
-
-        private static void ConfigureHorizontalLayout(
-            HorizontalLayoutGroup layout,
-            float spacing)
-        {
-            layout.padding = new RectOffset(0, 0, 0, 0);
-            layout.spacing = spacing;
-            layout.childAlignment = TextAnchor.MiddleCenter;
-            layout.childControlWidth = true;
-            layout.childControlHeight = true;
-            layout.childForceExpandWidth = true;
-            layout.childForceExpandHeight = true;
-        }
-
-        private static ColorBlock CreateSelectableColors()
-        {
-            ColorBlock colors = ColorBlock.defaultColorBlock;
-            colors.normalColor = Color.white;
-            colors.highlightedColor = new Color(1.12f, 1.06f, 0.90f, 1f);
-            colors.selectedColor = colors.highlightedColor;
-            colors.pressedColor = new Color(0.78f, 0.70f, 0.58f, 1f);
-            colors.disabledColor = new Color(0.38f, 0.35f, 0.32f, 0.62f);
-            colors.colorMultiplier = 1f;
-            return colors;
-        }
-
-        private static void ApplyImage(
-            Image image,
-            Sprite sprite,
-            Color color,
-            bool raycastTarget)
-        {
-            image.sprite = sprite;
-            image.type = sprite != null && sprite.border.sqrMagnitude > 0f
-                ? Image.Type.Sliced
-                : Image.Type.Simple;
-            image.color = color;
-            image.raycastTarget = raycastTarget;
-        }
-
-        private static RectTransform CreateAnchoredRect(
-            string name,
-            Transform parent,
-            Vector2 anchorMin,
-            Vector2 anchorMax,
-            Vector2 pivot,
-            Vector2 anchoredPosition,
-            Vector2 sizeDelta)
-        {
-            GameObject gameObject = new(name, typeof(RectTransform));
-            RectTransform rect = gameObject.GetComponent<RectTransform>();
-            rect.SetParent(parent, false);
-            rect.anchorMin = anchorMin;
-            rect.anchorMax = anchorMax;
-            rect.pivot = pivot;
-            rect.anchoredPosition = anchoredPosition;
-            rect.sizeDelta = sizeDelta;
-            return rect;
-        }
-
-        private static RectTransform CreateStretchRect(
-            string name,
-            Transform parent,
-            Vector2 offsetMin,
-            Vector2 offsetMax)
-        {
-            return CreateStretchRect(
-                name,
-                parent,
-                Vector2.zero,
-                Vector2.one,
-                offsetMin,
-                offsetMax);
-        }
-
-        private static RectTransform CreateStretchRect(
-            string name,
-            Transform parent,
-            Vector2 anchorMin,
-            Vector2 anchorMax,
-            Vector2 offsetMin,
-            Vector2 offsetMax)
-        {
-            RectTransform rect = CreateAnchoredRect(
-                name,
-                parent,
-                anchorMin,
-                anchorMax,
-                new Vector2(0.5f, 0.5f),
-                Vector2.zero,
-                Vector2.zero);
-            rect.offsetMin = offsetMin;
-            rect.offsetMax = offsetMax;
-            return rect;
         }
     }
 }

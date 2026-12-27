@@ -195,7 +195,7 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                     }
 
                     var worksheetPart = (WorksheetPart)workbookPart.GetPartById(sheet.Id.Value);
-                    string reference = ColumnName(column) + row;
+                    string reference = XlsxConfigWorkbookWriter.ColumnName(column) + row;
                     Cell cell = worksheetPart.Worksheet
                         .GetFirstChild<SheetData>()?
                         .Elements<Row>()
@@ -224,19 +224,6 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                 XlsxConfigWorkbookWriter.WriteDeterministicPackage(editedPackage, deterministic);
                 return deterministic.ToArray();
             }
-        }
-
-        private static string ColumnName(int column)
-        {
-            string name = string.Empty;
-            while (column > 0)
-            {
-                column--;
-                name = (char)('A' + column % 26) + name;
-                column /= 26;
-            }
-
-            return name;
         }
     }
 }

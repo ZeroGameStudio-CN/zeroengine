@@ -23,7 +23,8 @@ namespace POB.Extraction
                 if (recipe == null || !recipe.IsValid) continue;
                 if (craftingLevel < recipe.RequiredCraftingLevel) continue;
                 if (!HasCatalogItems(recipe, itemCatalog)) continue;
-                if (!MeetsMetaRequirements(recipe, metaProgress)) continue;
+                if (!ExtractionMetaRequirements.AreMet(metaProgress, recipe.RequiredSharedUnlockId,
+                        in recipe.RequiredSharedUnlockLevel, in recipe.RequiredSharedTalentId)) continue;
                 if (!HasRequiredBlueprint(profile, recipe)) continue;
 
                 results.Add(recipe);
@@ -41,27 +42,6 @@ namespace POB.Extraction
             foreach (var ingredient in recipe.Ingredients)
             {
                 if (!itemCatalog.TryGetItemDefinition(ingredient.ItemDefinitionId, out _)) return false;
-            }
-
-            return true;
-        }
-
-        private static bool MeetsMetaRequirements(
-            ExtractionCraftingRecipeDefinition recipe,
-            IExtractionMetaProgressProvider metaProgress)
-        {
-            metaProgress ??= new ExtractionNoOpMetaProgressProvider();
-
-            if (!string.IsNullOrEmpty(recipe.RequiredSharedUnlockId))
-            {
-                if (recipe.RequiredSharedUnlockLevel <= 0) return false;
-                if (metaProgress.GetSharedUnlockLevel(recipe.RequiredSharedUnlockId) < recipe.RequiredSharedUnlockLevel)
-                    return false;
-            }
-
-            if (!string.IsNullOrEmpty(recipe.RequiredSharedTalentId))
-            {
-                if (!metaProgress.HasSharedTalent(recipe.RequiredSharedTalentId)) return false;
             }
 
             return true;

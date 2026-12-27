@@ -26,34 +26,14 @@ namespace POB.Extraction
                 if (definition.ConditionId != conditionId) continue;
                 if (medicalLevel < definition.RequiredMedicalLevel) continue;
                 if (!itemCatalog.TryGetItemDefinition(definition.CostItemDefinitionId, out _)) continue;
-                if (!MeetsMetaRequirements(definition, metaProgress)) continue;
+                if (!ExtractionMetaRequirements.AreMet(metaProgress, definition.RequiredSharedUnlockId,
+                        in definition.RequiredSharedUnlockLevel, in definition.RequiredSharedTalentId)) continue;
                 if (profile.MedicalTreatments.HasTreatedCondition(definition.ConditionId)) continue;
 
                 results.Add(definition);
             }
 
             return results.Count > 0;
-        }
-
-        private static bool MeetsMetaRequirements(
-            ExtractionMedicalTreatmentDefinition definition,
-            IExtractionMetaProgressProvider metaProgress)
-        {
-            metaProgress ??= new ExtractionNoOpMetaProgressProvider();
-
-            if (!string.IsNullOrEmpty(definition.RequiredSharedUnlockId))
-            {
-                if (definition.RequiredSharedUnlockLevel <= 0) return false;
-                if (metaProgress.GetSharedUnlockLevel(definition.RequiredSharedUnlockId) < definition.RequiredSharedUnlockLevel)
-                    return false;
-            }
-
-            if (!string.IsNullOrEmpty(definition.RequiredSharedTalentId))
-            {
-                if (!metaProgress.HasSharedTalent(definition.RequiredSharedTalentId)) return false;
-            }
-
-            return true;
         }
     }
 }

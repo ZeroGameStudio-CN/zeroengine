@@ -4,48 +4,34 @@ namespace ZeroEngine.World.Presentation
 {
     public readonly struct WorldCameraPresentationSnapshot : IEquatable<WorldCameraPresentationSnapshot>
     {
-        private readonly string _profileId;
-        private readonly string _followTargetId;
-        private readonly string _lookTargetId;
-        private readonly string _blendInProfileId;
-        private readonly string _blendOutProfileId;
-        private readonly string _scopeId;
-        private readonly string _sourceId;
-        private readonly string _reason;
+        // Requests are immutable. Copies of a snapshot only need the request and its token.
+        private readonly WorldCameraPresentationRequest _request;
 
         internal WorldCameraPresentationSnapshot(
             long tokenId,
             WorldCameraPresentationRequest request)
         {
-            IsActive = true;
             TokenId = tokenId;
-            _profileId = request.ProfileId;
-            _followTargetId = request.FollowTargetId;
-            _lookTargetId = request.LookTargetId;
-            _blendInProfileId = request.BlendInProfileId;
-            _blendOutProfileId = request.BlendOutProfileId;
-            _scopeId = request.ScopeId;
-            _sourceId = request.SourceId;
-            _reason = request.Reason;
-            Priority = request.Priority;
+            _request = request;
         }
 
-        public bool IsActive { get; }
+        public bool IsActive => _request != null;
         public long TokenId { get; }
-        public string ProfileId => _profileId ?? string.Empty;
-        public string FollowTargetId => _followTargetId ?? string.Empty;
-        public string LookTargetId => _lookTargetId ?? string.Empty;
-        public string BlendInProfileId => _blendInProfileId ?? string.Empty;
-        public string BlendOutProfileId => _blendOutProfileId ?? string.Empty;
-        public string ScopeId => _scopeId ?? string.Empty;
-        public string SourceId => _sourceId ?? string.Empty;
-        public string Reason => _reason ?? string.Empty;
-        public int Priority { get; }
+        public string ProfileId => _request?.ProfileId ?? string.Empty;
+        public string FollowTargetId => _request?.FollowTargetId ?? string.Empty;
+        public string LookTargetId => _request?.LookTargetId ?? string.Empty;
+        public string BlendInProfileId => _request?.BlendInProfileId ?? string.Empty;
+        public string BlendOutProfileId => _request?.BlendOutProfileId ?? string.Empty;
+        public string ScopeId => _request?.ScopeId ?? string.Empty;
+        public string SourceId => _request?.SourceId ?? string.Empty;
+        public string Reason => _request?.Reason ?? string.Empty;
+        public int Priority => _request?.Priority ?? 0;
 
         public bool Equals(WorldCameraPresentationSnapshot other)
         {
+            if (TokenId != other.TokenId) return false;
+            if (ReferenceEquals(_request, other._request)) return true;
             return IsActive == other.IsActive
-                   && TokenId == other.TokenId
                    && string.Equals(ProfileId, other.ProfileId, StringComparison.Ordinal)
                    && string.Equals(FollowTargetId, other.FollowTargetId, StringComparison.Ordinal)
                    && string.Equals(LookTargetId, other.LookTargetId, StringComparison.Ordinal)

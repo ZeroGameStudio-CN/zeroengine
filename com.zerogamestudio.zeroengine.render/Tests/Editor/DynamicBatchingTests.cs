@@ -247,5 +247,55 @@ namespace ZeroEngine.Render.Tests.Editor
                 DynamicRibbonBatch.UnregisterSubmitter(cb);
             }
         }
+
+        [TestCase(65535)]
+        [TestCase(65536)]
+        public void Mesh_OverflowThenSmallSubmissionReusesFirstChunk(int count)
+        {
+            if (count > 65535 && !SystemInfo.supports32bitsIndexBuffer)
+                Assert.Ignore("Device does not support 32-bit index buffers.");
+
+            var positions = new Vector3[count];
+            var uv = new Vector4[count];
+            var colors = new Color32[count];
+            var indices = new[] { 0, 1, 2 };
+            bool Submit(int size) => DynamicMeshBatch.Submit(matA, 0, 10, 0, Matrix4x4.identity,
+                positions, uv, null, null, colors, size, indices, 3, 1f);
+
+            Assert.That(DynamicMeshBatch.CanSubmit(matA, 0, 10, 0, count), Is.True);
+            Assert.That(Submit(count), Is.True);
+            var first = DynamicMeshBatch.DriverObject.GetComponentInChildren<MeshFilter>(true);
+            Assert.That(Submit(3), Is.True);
+            DynamicMeshBatch.FlushAll();
+            Assert.That(DynamicMeshBatch.ActiveBucketCount, Is.EqualTo(2));
+            Assert.That(first.sharedMesh.indexFormat, Is.EqualTo(count > 65535
+                ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16));
+
+            Assert.That(Submit(3), Is.True);
+            DynamicMeshBatch.FlushAll();
+            Assert.That(first.sharedMesh.vertexCount, Is.EqualTo(3));
+            DynamicMeshBatch.PruneIdleBuckets();
+            Assert.That(DynamicMeshBatch.ActiveBucketCount, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Ribbon_SameMaterialPreservesSortAndLayerAndReplacesDestroyedRenderer()
+        {
+            var points = new[] { Vector3.zero, Vector3.right };
+            bool Submit(int order, int layer) => DynamicRibbonBatch.SubmitLinearPolyline(
+                matA, 0, order, layer, points, 2, 0.2f, 0.2f, Color.white, Color.white);
+
+            Assert.That(Submit(1, 0) && Submit(2, 0) && Submit(2, 1), Is.True);
+            Assert.That(DynamicRibbonBatch.ActiveBucketCount, Is.EqualTo(3));
+            var driver = DynamicRibbonBatch.DriverObject;
+            var renderers = driver.GetComponentsInChildren<MeshRenderer>(true);
+            var stale = System.Array.Find(renderers, x => x.sortingOrder == 2 && x.gameObject.layer == 1);
+            Assert.That(stale, Is.Not.Null);
+            Object.DestroyImmediate(stale);
+            Assert.That(Submit(2, 1), Is.True);
+            DynamicRibbonBatch.FlushAll();
+            Assert.That(DynamicRibbonBatch.ActiveBucketCount, Is.EqualTo(3));
+            Assert.That(driver.GetComponentsInChildren<MeshRenderer>(true).Length, Is.EqualTo(3));
+        }
     }
 }

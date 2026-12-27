@@ -310,23 +310,22 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                 raw.Select(character => char.IsLetterOrDigit(character) ? character : '_').ToArray());
         }
 
-        private static string ColumnName(int column)
+        internal static string ColumnName(int column)
         {
             if (column <= 0)
-            {
                 throw new ArgumentOutOfRangeException(nameof(column));
-            }
 
-            string result = string.Empty;
-            int current = column;
-            while (current > 0)
+            // Even int.MaxValue fits in seven Excel letters (FXSHRXW).
+            Span<char> letters = stackalloc char[7];
+            int start = letters.Length;
+            while (column > 0)
             {
-                current--;
-                result = (char)('A' + current % 26) + result;
-                current /= 26;
+                column--;
+                letters[--start] = (char)('A' + column % 26);
+                column /= 26;
             }
 
-            return result;
+            return new string(letters.Slice(start));
         }
 
         private sealed class TableDefinition

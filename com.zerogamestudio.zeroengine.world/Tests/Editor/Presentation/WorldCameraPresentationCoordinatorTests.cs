@@ -169,6 +169,11 @@ namespace ZeroEngine.World.Tests.Editor.Presentation
             Assert.That(results[0].BlendInProfileId, Is.EqualTo("blend-in"));
             Assert.That(results[0].BlendOutProfileId, Is.EqualTo("blend-out"));
             Assert.That(results[0].GetHashCode(), Is.EqualTo(first.Snapshot.GetHashCode()));
+
+            using var equivalent = new WorldCameraPresentationCoordinator().Acquire(Request("first", 30));
+            first.Dispose();
+            Assert.That(results[0], Is.EqualTo(equivalent.Snapshot));
+            Assert.That(results[0].GetHashCode(), Is.EqualTo(equivalent.Snapshot.GetHashCode()));
         }
 
         [Test]
@@ -185,6 +190,25 @@ namespace ZeroEngine.World.Tests.Editor.Presentation
 
             Assert.That(coordinator.ActiveRequestCount, Is.EqualTo(1));
             Assert.That(coordinator.EffectiveSnapshot, Is.EqualTo(baseline.Snapshot));
+        }
+
+        [Test]
+        public void Release_SubscriberThrows_KeepsRemovalAndPromotesQueuedRequest()
+        {
+            var coordinator = new WorldCameraPresentationCoordinator();
+            using var baseline = coordinator.Acquire(Request("baseline", 10));
+            var winner = coordinator.Acquire(Request("winner", 30));
+            using var queued = coordinator.Acquire(Request("queued", 20));
+            void Fail(WorldCameraPresentationSnapshot oldValue, WorldCameraPresentationSnapshot newValue)
+                => throw new InvalidOperationException();
+            coordinator.EffectiveSnapshotChanged += Fail;
+
+            Assert.Throws<InvalidOperationException>(winner.Dispose);
+            coordinator.EffectiveSnapshotChanged -= Fail;
+            Assert.That(coordinator.ContainsToken(winner.TokenId), Is.False);
+            Assert.That(coordinator.EffectiveSnapshot, Is.EqualTo(queued.Snapshot));
+            winner.Dispose();
+            Assert.That(winner.IsReleased, Is.True);
         }
 
         [Test]
@@ -207,6 +231,26 @@ namespace ZeroEngine.World.Tests.Editor.Presentation
 
             baseline.Dispose();
             higher.Dispose();
+        }
+
+        [Test]
+        public void FifoHandoff_SkipsCancelledAndLowerPriorityNeighbours()
+        {
+            var camera = new WorldCameraPresentationCoordinator();
+            using var baseline = camera.Acquire(Request("baseline", int.MinValue));
+            var first = camera.Acquire(Request("first", int.MaxValue));
+            var second = camera.Acquire(Request("second", int.MaxValue));
+            using var lower = camera.Acquire(Request("lower", 0));
+            var third = camera.Acquire(Request("third", int.MaxValue));
+            camera.Acquire(Request("cancelled", int.MaxValue)).Dispose();
+            using var last = camera.Acquire(Request("last", int.MaxValue));
+
+            first.Dispose();
+            Assert.That(camera.EffectiveSnapshot.TokenId, Is.EqualTo(second.TokenId));
+            second.Dispose();
+            Assert.That(camera.EffectiveSnapshot.TokenId, Is.EqualTo(third.TokenId));
+            third.Dispose();
+            Assert.That(camera.EffectiveSnapshot.TokenId, Is.EqualTo(last.TokenId));
         }
 
         private static WorldCameraPresentationRequest Request(string profileId, int priority)

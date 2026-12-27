@@ -248,7 +248,7 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                         if (column >= firstColumn && column <= lastColumn)
                         {
                             Cell mappedCell = (Cell)generatedCell.CloneNode(true);
-                            mappedCell.CellReference = ColumnName(column) +
+                            mappedCell.CellReference = XlsxConfigWorkbookWriter.ColumnName(column) +
                                                        rowIndex.ToString(
                                                            System.Globalization.CultureInfo.InvariantCulture);
                             sourceRow.Append(mappedCell);
@@ -361,30 +361,11 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
             int lastColumn,
             uint lastRow)
         {
-            return ColumnName(firstColumn) + firstRow.ToString(
+            return XlsxConfigWorkbookWriter.ColumnName(firstColumn) + firstRow.ToString(
                        System.Globalization.CultureInfo.InvariantCulture) +
                    ":" +
-                   ColumnName(lastColumn) + lastRow.ToString(
+                   XlsxConfigWorkbookWriter.ColumnName(lastColumn) + lastRow.ToString(
                        System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        private static string ColumnName(int column)
-        {
-            if (column <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(column));
-            }
-
-            string result = string.Empty;
-            int current = column;
-            while (current > 0)
-            {
-                current--;
-                result = (char)('A' + current % 26) + result;
-                current /= 26;
-            }
-
-            return result;
         }
 
         private static int ColumnOf(string reference)

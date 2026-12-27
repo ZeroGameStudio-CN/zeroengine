@@ -5,11 +5,10 @@ namespace ZeroEngine.World.Presentation
 {
     public sealed class WorldEnvironmentPresentationCoordinator
     {
-        private readonly Dictionary<long, WorldEnvironmentPresentationRequest> _requests = new();
+        private readonly PresentationRequests<WorldEnvironmentPresentationRequest, WorldEnvironmentPresentationSnapshot> _requests =
+            new("Environment", static request => request.Priority, static (id, request) => new WorldEnvironmentPresentationSnapshot(id, request));
         private readonly int _ownerThreadId = Environment.CurrentManagedThreadId;
-        private WorldEnvironmentPresentationSnapshot _effectiveSnapshot;
         private long _nextTokenId;
-        private bool _isDispatchingChange;
 
         public event Action<WorldEnvironmentPresentationSnapshot, WorldEnvironmentPresentationSnapshot>
             EffectiveSnapshotChanged;
@@ -19,7 +18,7 @@ namespace ZeroEngine.World.Presentation
             get
             {
                 ThrowIfNotOwnerThread();
-                return _effectiveSnapshot;
+                return _requests.Effective;
             }
         }
 
@@ -36,65 +35,22 @@ namespace ZeroEngine.World.Presentation
             WorldEnvironmentPresentationRequest request)
         {
             ThrowIfNotOwnerThread();
-            ThrowIfDispatchingChange();
-            if (request == null)
-            {
-                throw new ArgumentNullException(nameof(request));
-            }
-
+            _requests.ValidateAcquire(request);
             var tokenId = NextTokenId();
-            _requests.Add(tokenId, request);
-            try
-            {
-                RecalculateEffectiveSnapshot(true);
-            }
-            catch
-            {
-                _requests.Remove(tokenId);
-                RecalculateEffectiveSnapshot(false);
-                throw;
-            }
-
+            _requests.Add(tokenId, request, EffectiveSnapshotChanged);
             return new WorldEnvironmentPresentationLease(this, tokenId, request);
         }
 
         public void CopyActiveSnapshots(List<WorldEnvironmentPresentationSnapshot> results)
         {
             ThrowIfNotOwnerThread();
-            if (results == null)
-            {
-                throw new ArgumentNullException(nameof(results));
-            }
-
-            results.Clear();
-            foreach (var pair in _requests)
-            {
-                results.Add(new WorldEnvironmentPresentationSnapshot(pair.Key, pair.Value));
-            }
-
-            results.Sort(static (left, right) => left.TokenId.CompareTo(right.TokenId));
+            _requests.CopyTo(results, static (left, right) => left.TokenId.CompareTo(right.TokenId));
         }
 
         internal void Release(long tokenId)
         {
             ThrowIfNotOwnerThread();
-            ThrowIfDispatchingChange();
-            if (!_requests.TryGetValue(tokenId, out var request)
-                || !_requests.Remove(tokenId))
-            {
-                return;
-            }
-
-            try
-            {
-                RecalculateEffectiveSnapshot(true);
-            }
-            catch
-            {
-                _requests.Add(tokenId, request);
-                RecalculateEffectiveSnapshot(false);
-                throw;
-            }
+            _requests.Release(tokenId, EffectiveSnapshotChanged, rollbackOnError: true);
         }
 
         private long NextTokenId()
@@ -108,70 +64,12 @@ namespace ZeroEngine.World.Presentation
             return ++_nextTokenId;
         }
 
-        private void RecalculateEffectiveSnapshot(bool notifyChange)
-        {
-            var winningTokenId = 0L;
-            WorldEnvironmentPresentationRequest winningRequest = null;
-            foreach (var pair in _requests)
-            {
-                if (winningRequest != null
-                    && (pair.Value.Priority < winningRequest.Priority
-                        || (pair.Value.Priority == winningRequest.Priority
-                            && pair.Key > winningTokenId)))
-                {
-                    continue;
-                }
-
-                winningTokenId = pair.Key;
-                winningRequest = pair.Value;
-            }
-
-            var nextSnapshot = winningRequest == null
-                ? default
-                : new WorldEnvironmentPresentationSnapshot(winningTokenId, winningRequest);
-            if (_effectiveSnapshot == nextSnapshot)
-            {
-                return;
-            }
-
-            var previousSnapshot = _effectiveSnapshot;
-            _effectiveSnapshot = nextSnapshot;
-            if (notifyChange)
-            {
-                DispatchChange(previousSnapshot, nextSnapshot);
-            }
-        }
-
-        private void DispatchChange(
-            WorldEnvironmentPresentationSnapshot previousSnapshot,
-            WorldEnvironmentPresentationSnapshot nextSnapshot)
-        {
-            _isDispatchingChange = true;
-            try
-            {
-                EffectiveSnapshotChanged?.Invoke(previousSnapshot, nextSnapshot);
-            }
-            finally
-            {
-                _isDispatchingChange = false;
-            }
-        }
-
         private void ThrowIfNotOwnerThread()
         {
             if (Environment.CurrentManagedThreadId != _ownerThreadId)
             {
                 throw new InvalidOperationException(
                     "Environment presentation coordination must stay on its owning thread.");
-            }
-        }
-
-        private void ThrowIfDispatchingChange()
-        {
-            if (_isDispatchingChange)
-            {
-                throw new InvalidOperationException(
-                    "Environment presentation requests cannot be mutated during change dispatch.");
             }
         }
     }

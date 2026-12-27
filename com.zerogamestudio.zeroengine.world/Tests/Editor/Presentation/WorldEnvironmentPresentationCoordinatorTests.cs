@@ -148,6 +148,11 @@ namespace ZeroEngine.World.Tests.Editor.Presentation
             Assert.That(results[1], Is.EqualTo(second.Snapshot));
             Assert.That(results[2], Is.EqualTo(third.Snapshot));
             Assert.That(results[0].GetHashCode(), Is.EqualTo(first.Snapshot.GetHashCode()));
+
+            using var equivalent = new WorldEnvironmentPresentationCoordinator().Acquire(Request("first", 30));
+            first.Dispose();
+            Assert.That(results[0], Is.EqualTo(equivalent.Snapshot));
+            Assert.That(results[0].GetHashCode(), Is.EqualTo(equivalent.Snapshot.GetHashCode()));
         }
 
         [Test]

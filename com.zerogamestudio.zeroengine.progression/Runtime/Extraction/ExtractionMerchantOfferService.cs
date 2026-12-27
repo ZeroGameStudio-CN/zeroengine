@@ -23,7 +23,8 @@ namespace POB.Extraction
                 if (offer == null || !offer.IsValid) continue;
                 if (merchantLevel < offer.RequiredMerchantLevel) continue;
                 if (!HasCatalogItems(offer, itemCatalog)) continue;
-                if (!MeetsMetaRequirements(offer, metaProgress)) continue;
+                if (!ExtractionMetaRequirements.AreMet(metaProgress, offer.RequiredSharedUnlockId,
+                        in offer.RequiredSharedUnlockLevel, in offer.RequiredSharedTalentId)) continue;
 
                 results.Add(offer);
             }
@@ -38,27 +39,6 @@ namespace POB.Extraction
             if (!itemCatalog.TryGetItemDefinition(offer.ItemDefinitionId, out _)) return false;
             return offer.UsesSharedBloodSample
                    || itemCatalog.TryGetItemDefinition(offer.PriceItemDefinitionId, out _);
-        }
-
-        private static bool MeetsMetaRequirements(
-            ExtractionMerchantOfferDefinition offer,
-            IExtractionMetaProgressProvider metaProgress)
-        {
-            metaProgress ??= new ExtractionNoOpMetaProgressProvider();
-
-            if (!string.IsNullOrEmpty(offer.RequiredSharedUnlockId))
-            {
-                if (offer.RequiredSharedUnlockLevel <= 0) return false;
-                if (metaProgress.GetSharedUnlockLevel(offer.RequiredSharedUnlockId) < offer.RequiredSharedUnlockLevel)
-                    return false;
-            }
-
-            if (!string.IsNullOrEmpty(offer.RequiredSharedTalentId))
-            {
-                if (!metaProgress.HasSharedTalent(offer.RequiredSharedTalentId)) return false;
-            }
-
-            return true;
         }
     }
 }

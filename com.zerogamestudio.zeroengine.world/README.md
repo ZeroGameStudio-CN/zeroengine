@@ -11,6 +11,8 @@ World and environment systems.
 
 ## Presentation Contracts
 
+Camera and environment each own an independent request set. They share priority and FIFO selection. Releasing a winning lease can restore the displaced winner or promote its immediate equal-priority successor directly. A gap or a priority change can require a scan. Snapshots reference immutable request data and stay valid after the lease ends.
+
 - Camera requests carry stable composition, follow/look target, blend profile, scope, source, and priority identifiers. `SourceId` identifies the stable owner; the lease is the unique request lifetime. A P5 lifecycle bridge owns and releases the lease for its scope, while the adapter/profile resolver maps blend identifiers to engine-specific behavior.
 - Environment requests arbitrate profile and blend intent by priority with a stable FIFO tie-break. Their coordinator is bound to its construction thread so project adapters fail closed instead of mutating presentation state from a worker thread.
 - Interior occupancy requests arbitrate independently per subject and restore the previous winning interior when a lease ends.

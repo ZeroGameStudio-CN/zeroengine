@@ -1,6 +1,6 @@
 # ZeroEngine 框架文档
 
-[![Version](https://img.shields.io/badge/version-3.0.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.2-blue.svg)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/unity-6000.6+-lightgrey.svg)](https://unity.com)
 
 ## 编辑器入口
@@ -8,6 +8,8 @@
 Mod 创建与验证窗口使用共享 Editor UI 标题样式，保留原有菜单、输出位置和校验流程。
 
 ## 概述
+
+成就、合成配方和 NPC 好感度编辑器共用资产浏览、创建与统计流程。窗口入口、资产类型和保存格式保持不变。
 
 ZeroEngine 是一个模块化的 Unity 游戏开发框架，提供常用游戏系统的标准化实现。
 
