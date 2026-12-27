@@ -135,6 +135,8 @@ Run **Window > ZeroEngine > Multiplayer > Validate Setup** before testing. For a
 
 ## LocalDirect sample and launcher
 
+The local launcher uses Editor UI section titles. Its Dashboard route remains `multiplayer-local-launcher`.
+
 Import **LocalDirect Room UI** from Package Manager, follow its README to create a blank FishNet scene, and build a player. Then open **Window > ZeroEngine > Multiplayer > Local Launcher**, select the executable, and launch Host, Client, or both. Each process receives an explicit room/session/compatibility descriptor and a unique log path. A successful blank synchronization emits `ZEROENGINE_M2_READY` in both logs.
 
 Real Steam remains a manual two-account test: compile/setup validation and LocalDirect dual-process testing do not prove overlay, friend invitation, relay connectivity, or account entitlement.

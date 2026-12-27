@@ -1,6 +1,6 @@
 {
   "name": "com.zerogamestudio.zeroengine.display",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "displayName": "ZeroEngine Display",
   "description": "Display policy, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
   "unity": "6000.6",

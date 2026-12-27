@@ -161,11 +161,9 @@ namespace ZeroEngine.EditorUI
                     isDropdown ? 21f : EditorGUIUtility.singleLineHeight);
 
                 if (i == selectedIndex)
-                    EditorGUI.DrawRect(rect, new Color(0.24f, 0.48f, 0.90f));
+                    EditorGUI.DrawRect(rect, EditorUiPalette.PickerSelection);
                 else if (isDropdown && rect.Contains(Event.current.mousePosition))
-                    EditorGUI.DrawRect(rect, EditorGUIUtility.isProSkin
-                        ? new Color(1f, 1f, 1f, 0.07f)
-                        : new Color(0f, 0f, 0f, 0.07f));
+                    EditorGUI.DrawRect(rect, EditorUiPalette.PickerHover);
 
                 DrawOptionWithHighlight(rect, option.Label, searchText);
 

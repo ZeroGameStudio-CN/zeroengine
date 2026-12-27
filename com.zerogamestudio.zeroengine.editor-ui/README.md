@@ -1,6 +1,8 @@
 # ZeroEngine Editor UI
 
-Editor-only visual primitives and unified UI Toolkit Design System shared by ZeroEngine authoring tools. The package has no runtime, Odin, asset-loading, file, network, or package-discovery dependency.
+Editor-only visual primitives and unified UI Toolkit Design System shared by ZeroEngine authoring tools. The package has no runtime, Odin, networking or package-discovery dependency. Only ZeTheme resolves bundled style sheets through the Editor asset database.
+
+The retained `Editor/EditorUiWindowCoverage.json` documents 33 descriptor routes, the mounted Data Toolkit and the Dashboard shell. The test fixture must match it byte for byte. The Dashboard and Data Toolkit use UI Toolkit hosts, and the two Formula actions share one window type.
 
 ## Version 2.0 — UI Toolkit Design System (`ZeroEngine.EditorUI.Toolkit`)
 

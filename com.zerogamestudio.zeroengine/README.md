@@ -1,7 +1,11 @@
 # ZeroEngine 框架文档
 
-[![Version](https://img.shields.io/badge/version-3.0.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.1-blue.svg)](CHANGELOG.md)
 [![Unity](https://img.shields.io/badge/unity-6000.6+-lightgrey.svg)](https://unity.com)
+
+## 编辑器入口
+
+Mod 创建与验证窗口使用共享 Editor UI 标题样式，保留原有菜单、输出位置和校验流程。
 
 ## 概述
 

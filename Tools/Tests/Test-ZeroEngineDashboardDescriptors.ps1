@@ -31,19 +31,27 @@ function Find-PackageRoot {
     return $null
 }
 
-$descriptorPaths = @(Get-ChildItem -LiteralPath $RootPath -Recurse -File -Filter 'ZeroEngineDashboardModule.json' |
-    Where-Object { $_.FullName -notmatch '[\\/](Library|Temp|Logs|TestProject)[\\/]' } |
-    Where-Object { $_.FullName -notmatch '[\\/]Tools[\\/]Tests[\\/]Fixtures[\\/]' } |
-    Sort-Object FullName |
-    Select-Object -ExpandProperty FullName)
+# Limit discovery to package roots. The checkout itself can be below Temp or Tests.
+$RootPath = (Get-Item -LiteralPath $RootPath).FullName
+$packages = @(Get-ChildItem -LiteralPath $RootPath -Directory -Filter 'com.zerogamestudio.*')
+$descriptorPaths = @($packages |
+    ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Filter 'ZeroEngineDashboardModule.json' } |
+    Sort-Object FullName | Select-Object -ExpandProperty FullName)
 
 Assert-Condition ($descriptorPaths.Count -gt 0) 'No Dashboard descriptors were found.'
 
-$dataToolkitDescriptorPath = Join-Path $RootPath 'com.zerogamestudio.zeroengine.data-toolkit\Editor\ZeroEngineDashboardModule.json'
+$contract = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'EditorUiContract.json') -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+$authoring = 'com.zerogamestudio.zeroengine.authoring'
+$dashboardRoot = Join-Path $RootPath $authoring
+$dashboardEditor = Join-Path $dashboardRoot 'Editor/Dashboard'
+$dataToolkitDescriptorPath = Join-Path $dashboardRoot 'Editor/ZeroEngineDashboardModule.json'
 Assert-Condition (Test-Path -LiteralPath $dataToolkitDescriptorPath) 'Data Toolkit Dashboard host descriptor is required.'
 $dataToolkitDescriptor = Get-Content -LiteralPath $dataToolkitDescriptorPath -Raw -Encoding UTF8 | ConvertFrom-Json
 Assert-Condition (@($dataToolkitDescriptor.entries).Count -eq 0) 'Data Toolkit Dashboard host descriptor must not invent generic entries.'
 
+Assert-Condition ($dataToolkitDescriptor.moduleId -ceq $authoring) 'Data Toolkit must be hosted in the authoring package.'
+Assert-Condition (Test-Path -LiteralPath (Join-Path $dashboardRoot 'Editor/DataToolkit/Windows/DataToolkitWorkspacePanel.cs')) 'Missing Data Toolkit workspace panel.'
+$seenPanels = @{}
 $allowedCategories = @('authoring', 'data-localization', 'assets-build', 'diagnostics', 'test-release', 'system-setup')
 $allowedKinds = @('window', 'command')
 $allowedSafety = @('navigation', 'read-only', 'project-write', 'destructive')
@@ -68,7 +76,7 @@ foreach ($descriptorPath in $descriptorPaths) {
 
     Assert-Condition ($descriptor.schemaVersion -eq 2) "First-party descriptor schemaVersion must be 2: $descriptorPath"
     Assert-Condition ($descriptor.moduleId -match $stableModuleIdPattern) "Invalid moduleId '$($descriptor.moduleId)' in $descriptorPath"
-    Assert-Condition ($descriptor.moduleId -eq $package.name) "moduleId must equal package name in $descriptorPath"
+    Assert-Condition ($descriptor.moduleId -ceq $package.name) "moduleId must equal package name in $descriptorPath"
     Assert-Condition ($allowedScopes -contains $descriptor.scope) "Invalid scope '$($descriptor.scope)' in $descriptorPath"
     if ($descriptor.scope -eq 'project') {
         Assert-Condition ($descriptor.projectId -match $stableModuleIdPattern) "Project scope needs a stable projectId: $descriptorPath"
@@ -82,7 +90,7 @@ foreach ($descriptorPath in $descriptorPaths) {
     Assert-Condition ($null -ne $descriptor.entries) "entries is required: $descriptorPath"
 
     $ids = @{}
-    $sourceText = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Filter '*.cs' |
+    $sourceText = @(Get-ChildItem -LiteralPath (Join-Path $packageRoot 'Editor') -Recurse -File -Filter '*.cs' |
         ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 }) -join "`n"
 
     foreach ($entry in @($descriptor.entries)) {
@@ -135,12 +143,15 @@ foreach ($descriptorPath in $descriptorPaths) {
         }
     }
 
-    $panels = if ($null -eq $descriptor.panels) { @() } else { @($descriptor.panels) }
+    $panels = @($descriptor.panels | Where-Object { $null -ne $_ })
     $panelIds = @{}
     foreach ($panel in $panels) {
         Assert-Condition ($panel.id -match $stableActionIdPattern) "Invalid panel id '$($panel.id)' in $descriptorPath"
         Assert-Condition (-not $panelIds.ContainsKey($panel.id)) "Duplicate panel id '$($panel.id)' in $descriptorPath"
         $panelIds[$panel.id] = $true
+        $panelKey = "$($descriptor.moduleId)/$($panel.id)"
+        Assert-Condition (-not $seenPanels.ContainsKey($panelKey)) "Duplicate workspace panel $panelKey"
+        $seenPanels[$panelKey] = $panel.providerId
         Assert-Condition ($panel.displayName -match $hanPattern) "Chinese panel displayName is required for '$($panel.id)' in $descriptorPath"
         Assert-Condition ($panel.description -match $hanPattern) "Chinese panel description is required for '$($panel.id)' in $descriptorPath"
         Assert-Condition ($panel.providerId -match $stableModuleIdPattern) "Invalid panel providerId for '$($panel.id)' in $descriptorPath"
@@ -150,28 +161,34 @@ foreach ($descriptorPath in $descriptorPaths) {
         Assert-Condition ($sourceText.Contains('"' + $panel.id + '"')) "No panel '$($panel.providerId)/$($panel.id)' in $($package.name)"
     }
 
-    if ($package.name -ne 'com.zerogamestudio.zeroengine.dashboard') {
-        $dependencyNames = @($package.dependencies.psobject.Properties.Name)
-        Assert-Condition ($dependencyNames -notcontains 'com.zerogamestudio.zeroengine.dashboard') "$($package.name) must not depend on Dashboard"
-        if (@($descriptor.entries).Count -gt 0 -or $panels.Count -gt 0) {
-            Assert-Condition ($dependencyNames -contains 'com.zerogamestudio.zeroengine.editor-ui') "$($package.name) provider package must depend on editor-ui"
-        }
+    $dependencyNames = @($package.dependencies.psobject.Properties.Name)
+    Assert-Condition ($dependencyNames -notcontains 'com.zerogamestudio.zeroengine.dashboard') "$($package.name) must not depend on Dashboard"
+    if (@($descriptor.entries).Count -gt 0 -or $panels.Count -gt 0) {
+        Assert-Condition ($dependencyNames -contains 'com.zerogamestudio.zeroengine.editor-ui') "$($package.name) provider package must depend on editor-ui"
     }
 }
 
-$dashboardRoot = Join-Path $RootPath 'com.zerogamestudio.zeroengine.dashboard'
+foreach ($name in $contract.consumers.Keys) {
+    $panels = $contract.consumers[$name].panels
+    if (!$panels) { continue }
+    foreach ($id in $panels.Keys) {
+        Assert-Condition ($seenPanels["$name/$id"] -ceq $panels[$id]) "Missing or mismatched workspace panel $name/$id"
+    }
+}
 $dashboardPackage = Get-Content -LiteralPath (Join-Path $dashboardRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$dashboardAsmdef = Get-Content -LiteralPath (Join-Path $dashboardRoot 'Editor\ZeroEngine.Dashboard.Editor.asmdef') -Raw -Encoding UTF8 | ConvertFrom-Json
+$dashboardAsmdef = Get-Content -LiteralPath (Join-Path $dashboardEditor 'ZeroEngine.Dashboard.Editor.asmdef') -Raw -Encoding UTF8 | ConvertFrom-Json
 Assert-Condition ($dashboardPackage.version -match '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') 'Dashboard package must declare a semantic version.'
-$dashboardDependencies = @($dashboardPackage.dependencies.psobject.Properties)
-Assert-Condition ($dashboardDependencies.Count -eq 2) 'Dashboard dependencies must be editor-ui and the JSON Serialize built-in module.'
-Assert-Condition ($dashboardPackage.dependencies.'com.zerogamestudio.zeroengine.editor-ui' -eq '1.5.0') 'Dashboard editor-ui dependency must be 1.5.0.'
+$dashboardDependencies = @($dashboardPackage.dependencies.psobject.Properties.Name)
+$expectedDependencies = @('com.zerogamestudio.zeroengine.editor-ui', 'com.unity.modules.jsonserialize',
+    'com.unity.modules.audio', 'com.unity.modules.imgui', 'com.unity.modules.uielements')
+Assert-Condition (-not (Compare-Object $expectedDependencies $dashboardDependencies -CaseSensitive)) 'Unexpected authoring package dependencies.'
+Assert-Condition ($dashboardPackage.dependencies.'com.zerogamestudio.zeroengine.editor-ui' -ceq $contract.consumers[$authoring].editorUi) 'Unexpected Dashboard editor-ui dependency.'
 Assert-Condition ($dashboardPackage.dependencies.'com.unity.modules.jsonserialize' -eq '1.0.0') 'Dashboard must declare its directly used JSON Serialize module.'
 $dashboardReferences = @($dashboardAsmdef.references)
 Assert-Condition ($dashboardReferences.Count -eq 1 -and $dashboardReferences[0] -eq 'ZeroEngine.EditorUI.Editor') 'Dashboard production asmdef must reference only editor-ui.'
 Assert-Condition (@($dashboardAsmdef.includePlatforms).Count -eq 1 -and $dashboardAsmdef.includePlatforms[0] -eq 'Editor') 'Dashboard production asmdef must be Editor-only.'
 
-$dashboardProductionText = @(Get-ChildItem -LiteralPath (Join-Path $dashboardRoot 'Editor') -Recurse -File -Filter '*.cs' |
+$dashboardProductionText = @(Get-ChildItem -LiteralPath $dashboardEditor -Recurse -File -Filter '*.cs' |
     ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 }) -join "`n"
 $forbiddenDashboardTokens = @(
     'UnityWebRequest',
@@ -190,13 +207,21 @@ foreach ($token in $forbiddenDashboardTokens) {
 Assert-Condition (-not $dashboardProductionText.Contains('未声明工具')) 'Installed package rows must not describe installed packages as undeclared.'
 Assert-Condition ($dashboardProductionText.Contains('已安装 · 基础能力（无工作台面板）')) 'Installed package rows must separate installation from workspace integration.'
 
-$menuPaths = @(Get-ChildItem -LiteralPath $RootPath -Directory -Filter 'com.zerogamestudio*' |
+$menuPaths = @($packages |
     ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Filter '*.cs' } |
-    Where-Object { $_.FullName -notmatch '[\\/]Tests[\\/]' } |
+    Where-Object { [IO.Path]::GetRelativePath($RootPath, $_.FullName) -notmatch '[\\/]Tests[\\/]' } |
     ForEach-Object { [regex]::Matches((Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8), '\[MenuItem\("([^"]+)"') } |
     ForEach-Object { $_.Groups[1].Value })
 $allowedMenuPaths = @(
     'ZGS/工作台',
+    'ZGS/常用收藏',
+    'ZGS/快捷收藏浮窗 _#&f',
+    'Window/ZeroEngine/Favorites',
+    'Assets/ZE 常用收藏/加入收藏',
+    'Assets/ZE 常用收藏/加入指定分组…',
+    'Tools/ZeroEngine/Localization/Compile All Manifest Tables',
+    'Tools/ZeroEngine/Localization/Open Workbench',
+    'Tools/ZeroEngine/Localization/Run Full Quality Audit',
     'Assets/Export to Mod JSON',
     'GameObject/Light/角色边缘点光',
     'GameObject/Light/角色边缘聚光',
@@ -217,7 +242,8 @@ Assert-Condition (@($menuPaths | Where-Object { $_ -eq 'ZGS/工作台' }).Count 
 
 $editorUiPackage = Get-Content -LiteralPath (Join-Path $RootPath 'com.zerogamestudio.zeroengine.editor-ui\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # The Dashboard dependency above is its published minimum, independent of the source package.
-Assert-Condition ($editorUiPackage.version -eq '2.0.0-preview.3') 'editor-ui package version must be 2.0.0-preview.3.'
+Assert-Condition ([semver]$editorUiPackage.version -ge [semver]$contract.editorUiMinimum -and
+    ([semver]$editorUiPackage.version).Major -eq ([semver]$contract.editorUiMinimum).Major) 'Unsupported editor-ui source version.'
 
 if (-not [string]::IsNullOrWhiteSpace($ProjectManifest)) {
     $manifest = Get-Content -LiteralPath $ProjectManifest -Raw -Encoding UTF8 | ConvertFrom-Json

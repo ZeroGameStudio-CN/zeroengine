@@ -5,12 +5,14 @@ using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEngine;
+using ZeroEngine.EditorUI;
 
 namespace ZeroEngine.ModSystem.Editor
 {
     /// <summary>
     /// Mod验证工具窗口
     /// </summary>
+    [EditorUiSurface]
     public class ModValidatorWindow : EditorWindow
     {
         private string _modsFolder = "";
@@ -33,7 +35,8 @@ namespace ZeroEngine.ModSystem.Editor
         
         private void OnGUI()
         {
-            EditorGUILayout.LabelField("Mod Validator", EditorStyles.boldLabel);
+            EditorUiStyles.EnsureCurrent();
+            EditorGUILayout.LabelField("Mod Validator", EditorUiStyles.SectionTitle);
             EditorGUILayout.Space(10);
 
             // Mods文件夹选择

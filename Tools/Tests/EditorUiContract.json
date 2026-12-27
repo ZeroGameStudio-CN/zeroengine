@@ -1,0 +1,147 @@
+{
+  "editorUiMinimum": "2.0.0-preview.8",
+  "windowRoutes": 33,
+  "hostTargets": [
+    "dashboard-shell",
+    "pob-mounted/data-toolkit"
+  ],
+  "sharedWindowRoutes": [
+    "com.zerogamestudio.zeroengine.rules/formula-catalog"
+  ],
+  "consumers": {
+    "com.zerogamestudio.analytics": {
+      "minimum": "4.0.1",
+      "editorUi": "1.5.0",
+      "assemblies": [
+        "ZGS.Analytics.Editor"
+      ]
+    },
+    "com.zerogamestudio.zeroengine": {
+      "minimum": "3.0.1",
+      "editorUi": "1.3.0",
+      "assemblies": [
+        "ZeroEngine.Editor",
+        "ZeroEngine.ModSystem.Editor"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.ai": {
+      "minimum": "2.6.0",
+      "editorUi": "1.5.0",
+      "assemblies": [
+        "ZeroEngine.AI.Editor"
+      ],
+      "panels": {
+        "fsm-workbench": "zeroengine.ai"
+      }
+    },
+    "com.zerogamestudio.zeroengine.authoring": {
+      "minimum": "1.0.1",
+      "editorUi": "2.0.0-preview.4",
+      "assemblies": [
+        "ZGS.DataToolkit.Editor",
+        "ZeroEngine.AssetBudget.Editor",
+        "ZeroEngine.Dashboard.Editor",
+        "ZeroEngine.Favorites.DataToolkit.Integration",
+        "ZeroEngine.Favorites.Editor",
+        "ZeroEngine.Inspector.Editor",
+        "ZeroEngine.Preview.Editor"
+      ],
+      "panels": {
+        "favorites": "zeroengine.favorites",
+        "asset-budget": "zeroengine.asset-budget"
+      }
+    },
+    "com.zerogamestudio.zeroengine.combat": {
+      "minimum": "4.1.0",
+      "editorUi": "1.5.0",
+      "assemblies": [
+        "ZeroEngine.Combat.Editor"
+      ],
+      "panels": {
+        "physics2d-prefab-audit": "zeroengine.combat"
+      }
+    },
+    "com.zerogamestudio.zeroengine.config-pipeline": {
+      "minimum": "2.4.2",
+      "editorUi": "1.3.0",
+      "assemblies": [
+        "ZGS.ConfigPipeline.Editor"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.display": {
+      "minimum": "2.1.1",
+      "editorUi": "1.6.0",
+      "assemblies": [
+        "ZeroEngine.Display.Editor",
+        "ZeroEngine.PortraitSpeech.Editor"
+      ],
+      "panels": {
+        "validate-display-policy": "zeroengine.display"
+      }
+    },
+    "com.zerogamestudio.zeroengine.editortools": {
+      "minimum": "1.2.1",
+      "editorUi": "1.4.0",
+      "assemblies": [
+        "ZeroEngine.EditorTools.Editor"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.feedback": {
+      "minimum": "2.2.2",
+      "editorUi": "1.3.0",
+      "assemblies": [
+        "ZeroEngine.Feedback.Editor"
+      ],
+      "panels": {
+        "failure-codes": "zeroengine.feedback.help"
+      }
+    },
+    "com.zerogamestudio.zeroengine.multiplayer": {
+      "minimum": "0.16.1",
+      "editorUi": "1.5.0",
+      "assemblies": [
+        "ZeroEngine.Multiplayer.Editor"
+      ]
+    },
+    "com.zerogamestudio.zeroengine.project-tools": {
+      "minimum": "1.3.0",
+      "editorUi": "1.5.0",
+      "assemblies": [
+        "ZeroEngine.DevelopmentContent.Editor",
+        "ZeroEngine.ProjectAtlas.Editor"
+      ],
+      "panels": {
+        "project-atlas": "zeroengine.project-atlas"
+      }
+    },
+    "com.zerogamestudio.zeroengine.rules": {
+      "minimum": "1.2.2",
+      "editorUi": "1.6.0",
+      "assemblies": [
+        "ZeroEngine.Festival.Editor",
+        "ZeroEngine.Formula.Editor",
+        "ZeroEngine.TCE.Editor"
+      ],
+      "panels": {
+        "festival-studio": "zeroengine.festival"
+      }
+    },
+    "com.zerogamestudio.zeroengine.spatial": {
+      "minimum": "1.2.1",
+      "editorUi": "1.6.0",
+      "assemblies": [
+        "ZeroEngine.HubDecoration.Editor"
+      ],
+      "panels": {
+        "hub-decoration-studio": "zeroengine.hub-decoration"
+      }
+    },
+    "com.zerogamestudio.zeroengine.ui": {
+      "minimum": "2.13.1",
+      "editorUi": "1.3.0",
+      "assemblies": [
+        "ZeroEngine.UI.Editor"
+      ]
+    }
+  }
+}

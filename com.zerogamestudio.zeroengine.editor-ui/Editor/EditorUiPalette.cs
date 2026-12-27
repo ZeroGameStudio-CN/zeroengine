@@ -40,6 +40,12 @@ namespace ZeroEngine.EditorUI
         public Color Error { get; }
         public Color Selection { get; }
 
+        internal static Color PickerSelection => new Color(0.24f, 0.48f, 0.90f);
+        internal static Color PickerHover => EditorGUIUtility.isProSkin
+            ? new Color(1f, 1f, 1f, 0.07f)
+            : new Color(0f, 0f, 0f, 0.07f);
+        internal static Color IconFallback => Color.white;
+
         public static EditorUiPalette Current => ResolveForSkin(EditorGUIUtility.isProSkin);
 
         internal static EditorUiPalette ResolveForSkin(bool isProSkin)

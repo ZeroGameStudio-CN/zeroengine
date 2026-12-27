@@ -343,14 +343,36 @@
       "exceptions": []
     },
     {
+      "targetId": "com.zerogamestudio.zeroengine.display/portrait-speech-authoring",
+      "descriptorFullId": "com.zerogamestudio.zeroengine.display/portrait-speech-authoring",
+      "countsTowardModuleTotal": true,
+      "sourcePath": "com.zerogamestudio.zeroengine.display/Editor/PortraitSpeech/DialoguePortraitAuthoringWindow.cs",
+      "typeName": "ZeroEngine.PortraitSpeech.Editor.DialoguePortraitAuthoringWindow",
+      "technology": "imgui",
+      "migrationStatus": "migrated",
+      "integrationMethod": "OnGUI",
+      "exceptions": []
+    },
+    {
+      "targetId": "com.zerogamestudio.zeroengine.multiplayer/multiplayer-local-launcher",
+      "descriptorFullId": "com.zerogamestudio.zeroengine.multiplayer/multiplayer-local-launcher",
+      "countsTowardModuleTotal": true,
+      "sourcePath": "com.zerogamestudio.zeroengine.multiplayer/Editor/LocalMultiplayerLauncher.cs",
+      "typeName": "ZeroEngine.Multiplayer.Editor.LocalMultiplayerLauncher",
+      "technology": "imgui",
+      "migrationStatus": "migrated",
+      "integrationMethod": "OnGUI",
+      "exceptions": []
+    },
+    {
       "targetId": "pob-mounted/data-toolkit",
       "descriptorFullId": null,
       "countsTowardModuleTotal": true,
       "sourcePath": "com.zerogamestudio.zeroengine.authoring/Editor/DataToolkit/Windows/DataToolkitWindow.cs",
       "typeName": "ZGS.DataToolkit.Editor.DataToolkitWindow",
-      "technology": "imgui",
+      "technology": "ui-toolkit",
       "migrationStatus": "migrated",
-      "integrationMethod": "OnGUI",
+      "integrationMethod": "CreateGUI / MountStandaloneWorkspaceView",
       "exceptions": []
     },
     {
@@ -359,9 +381,9 @@
       "countsTowardModuleTotal": false,
       "sourcePath": "com.zerogamestudio.zeroengine.authoring/Editor/Dashboard/ZeroEngineDashboard.cs",
       "typeName": "ZeroEngine.Editor.ZeroEngineDashboard",
-      "technology": "imgui",
+      "technology": "ui-toolkit",
       "migrationStatus": "migrated",
-      "integrationMethod": "OnGUI",
+      "integrationMethod": "CreateGUI / BuildDashboardHostView / OnTopChromeGUI",
       "exceptions": []
     }
   ]

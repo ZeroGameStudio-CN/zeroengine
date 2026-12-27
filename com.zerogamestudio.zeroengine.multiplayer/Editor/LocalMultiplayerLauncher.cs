@@ -33,7 +33,8 @@ namespace ZeroEngine.Multiplayer.Editor
 
         private void OnGUI()
         {
-            EditorGUILayout.LabelField("Built Player", EditorStyles.boldLabel);
+            EditorUiStyles.EnsureCurrent();
+            EditorGUILayout.LabelField("Built Player", EditorUiStyles.SectionTitle);
             EditorGUILayout.BeginHorizontal();
             _playerExecutable = EditorGUILayout.TextField("Executable", _playerExecutable);
             if (GUILayout.Button("Browse", GUILayout.Width(70f)))
@@ -47,7 +48,7 @@ namespace ZeroEngine.Multiplayer.Editor
             EditorGUILayout.EndHorizontal();
 
             EditorGUILayout.Space();
-            EditorGUILayout.LabelField("LocalDirect", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("LocalDirect", EditorUiStyles.SectionTitle);
             _address = EditorGUILayout.TextField("Address", _address);
             _port = EditorGUILayout.IntField("Port", _port);
             _roomId = EditorGUILayout.TextField("Room ID", _roomId);
@@ -56,7 +57,7 @@ namespace ZeroEngine.Multiplayer.Editor
             _exitOnReady = EditorGUILayout.Toggle("Exit On Ready", _exitOnReady);
 
             EditorGUILayout.Space();
-            EditorGUILayout.LabelField("Compatibility", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("Compatibility", EditorUiStyles.SectionTitle);
             _productId = EditorGUILayout.TextField("Product", _productId);
             _protocolVersion = EditorGUILayout.TextField("Protocol", _protocolVersion);
             _gameProtocolVersion = EditorGUILayout.TextField("Game Protocol", _gameProtocolVersion);

@@ -3,12 +3,14 @@ using System;
 using System.IO;
 using UnityEditor;
 using UnityEngine;
+using ZeroEngine.EditorUI;
 
 namespace ZeroEngine.ModSystem.Editor
 {
     /// <summary>
     /// Mod创建向导窗口
     /// </summary>
+    [EditorUiSurface]
     public class ModCreatorWindow : EditorWindow
     {
         private string _modId = "mycompany.mymod";
@@ -41,7 +43,8 @@ namespace ZeroEngine.ModSystem.Editor
         {
             _scrollPos = EditorGUILayout.BeginScrollView(_scrollPos);
             
-            EditorGUILayout.LabelField("Create New Mod", EditorStyles.boldLabel);
+            EditorUiStyles.EnsureCurrent();
+            EditorGUILayout.LabelField("Create New Mod", EditorUiStyles.SectionTitle);
             EditorGUILayout.Space(10);
 
             // 基本信息

@@ -2,6 +2,8 @@
 
 Consolidated presentation suite: Display (`ZeroEngine.Display`), Wallpaper (`ZeroEngine.Wallpaper`), Description (`ZeroEngine.Description`), and Portrait Speech (`ZeroEngine.PortraitSpeech`).
 
+The `portrait-speech-authoring` Dashboard entry uses the shared primary button for generating the local draft. Draft generation and export remain separate actions.
+
 ---
 
 <!-- Consolidated module: Display -->

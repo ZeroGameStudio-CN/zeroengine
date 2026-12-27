@@ -148,7 +148,7 @@ namespace ZeroEngine.PortraitSpeech.Editor
             {
                 using(new EditorGUILayout.HorizontalScope())
                 {
-                    if(GUILayout.Button("一键生成草稿")){var eyes=draft.blink;draft=DialoguePortraitAuthoringUtility.Propose(style,actorId,portrait,canvas,out status);draft.blink=eyes;}
+                    if(EditorUiGUILayout.PrimaryButton("一键生成草稿")){var eyes=draft.blink;draft=DialoguePortraitAuthoringUtility.Propose(style,actorId,portrait,canvas,out status);draft.blink=eyes;}
                     if(GUILayout.Button("复制到同尺寸差分草稿"))CopyVariants();
                 }
                 using(new EditorGUILayout.HorizontalScope())

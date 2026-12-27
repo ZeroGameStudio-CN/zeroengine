@@ -46,6 +46,13 @@ jobs:
       - name: Validate descriptors and package shape
         shell: pwsh
         run: ./Tools/Tests/Test-ZeroEngineDashboardDescriptors.ps1 -RootPath $PWD
+      - name: Validate Editor UI consumers and coverage
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./Tools/Tests/Test-ZeroEngineEditorUiContract.ps1 -RepoRoot $PWD
+      - name: Exercise Editor contract failure cases
+        if: ${{ !cancelled() }}
+        run: python3 -B Tools/Tests/test_editor_contracts.py -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:

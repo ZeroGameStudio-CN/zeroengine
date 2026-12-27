@@ -76,7 +76,7 @@ namespace ZeroEngine.EditorUI.Toolkit
 
             var p = ctx.painter2D;
             Color ink = resolvedStyle.color;
-            if (ink.a <= 0.001f) ink = Color.white;
+            if (ink.a <= 0.001f) ink = EditorUiPalette.IconFallback;
 
             float ox = rect.x + (rect.width - size) * 0.5f;
             float oy = rect.y + (rect.height - size) * 0.5f;

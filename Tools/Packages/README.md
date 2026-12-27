@@ -20,6 +20,9 @@ Run the static package audit and its small synthetic regression suite:
 
 ```text
 python -B -m unittest discover -s Tools/Packages -p "test_*.py"
+pwsh -NoProfile -File Tools/Tests/Test-ZeroEngineDashboardDescriptors.ps1
+pwsh -NoProfile -File Tools/Tests/Test-ZeroEngineEditorUiContract.ps1
+python -B Tools/Tests/test_editor_contracts.py -v
 python -B Tools/Packages/audit_packages.py --root . --output <external-report.json> --check
 ```
 
@@ -30,6 +33,13 @@ metadata. It also checks direct JSON Serialize calls and production Test Runner
 assembly references against their package declarations.
 It does not prove SDK installation, Unity compilation, runtime behavior or
 consumer adoption.
+
+The two PowerShell 7 checks share the [Editor contract](../Tests/EditorUiContract.json).
+It tracks compatible package version floors, reviewed editor-ui dependency pins,
+Editor-only assemblies and required workspace panels. The Dashboard and Data
+Toolkit live in authoring. The coverage check compares production and fixture
+bytes and matches window IDs against actual descriptors. The Python regression
+tests exercise the shipped scripts against temporary source copies.
 
 ## Delivery slimming & consolidation baseline (P0 / P1)
 
