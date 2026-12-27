@@ -264,6 +264,13 @@ class PackageAuditTests(unittest.TestCase):
         missing_testable = inspect_delivery(prepared, self.root, testables=[name])
         self.assertEqual(["delivery.testable-missing"], [f["code"] for f in missing_testable["findings"]])
 
+    def test_unknown_testable_is_reported_once_without_flagging_the_pending_package(self):
+        name, prepared = self._prepare_delivery_fixture(profile="full-v1")
+        typo = name + "-typo"
+        report = inspect_delivery(prepared, self.root, testables=[name, typo, typo])
+        self.assertEqual([(typo, "warning", "delivery.testable-outside-plan")],
+                         [(f["package"], f["severity"], f["code"]) for f in report["findings"]])
+
     def test_delivery_audit_catches_production_and_asset_refs_to_excluded_tests(self):
         _, prepared = self._prepare_delivery_fixture(
             profile="consumer-v1",

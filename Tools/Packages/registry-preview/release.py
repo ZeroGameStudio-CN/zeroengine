@@ -72,6 +72,9 @@ def check_plan_testables(resolved, pending, testables, catalog_packages, deliver
     if errors:
         summary = ', '.join(sorted({f"{e.get('package') or '<cohort>'}:{e['code']}" for e in errors}))
         raise ValueError(f'Testable preflight failed ({len(errors)} error(s)): {summary}')
+    for item in findings:
+        if item.get('severity') == 'warning':
+            print(f"warning: {item['code']}: {item['detail']}", file=sys.stderr)
 
 
 def audit_delivery(prepared, signed=None, testables=(), catalog_packages=None, output_file=None, repository=None):

@@ -540,6 +540,11 @@ def check_plan_testables(resolved, pending_packages, testables, catalog_packages
                                f"(admitted profile={admitted_profile}, excludedFileCount={admitted_excluded})",
                         severity="error",
                     ))
+        else:
+            findings.append(dict(
+                code="delivery.testable-outside-plan", package=name, path=None, severity="warning",
+                detail=f"{name} is outside the release plan. Check the package name or include it in the selection.",
+            ))
     return findings
 
 
@@ -751,14 +756,11 @@ def inspect_delivery(
     # Phase 1B: Audit reused (resolved-only) packages fail-closed for testable compliance AND
     # load both their excluded Tests/ AND retained files into the bidirectional Phase 2 scan.
     reused_names = [n for n in sorted((plan.get("resolved") or {})) if n not in plan["packages"]]
-    if reused_names:
-        findings.extend(check_plan_testables(
-            {n: plan["resolved"][n] for n in reused_names},
-            {},
-            testable_set,
-            catalog_packages=catalog_packages,
-            schema_version=schema_version,
-        ))
+    # Pending packages already received the stricter file-level checks above.
+    findings.extend(check_plan_testables(
+        plan.get("resolved"), {}, testable_set.difference(plan["packages"]),
+        catalog_packages=catalog_packages, schema_version=schema_version,
+    ))
     for name in reused_names:
         resolved_ver = plan["resolved"][name]
         admitted = (catalog_packages or {}).get(name, {}).get("versions", {}).get(resolved_ver)

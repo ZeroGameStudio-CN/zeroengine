@@ -335,6 +335,14 @@ class DeliveryProfileV3Contract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'delivery.testable-missing'):
             release.audit_delivery(prepared, signed=None, testables=(self.core,), catalog_packages={}, repository=fake_repo)
 
+        from contextlib import redirect_stderr
+        output = io.StringIO()
+        with redirect_stderr(output):
+            release.check_plan_testables({self.core: '1.0.0'}, {self.core: {'deliveryProfile': 'full-v1'}},
+                                         (self.core, self.core + '-typo'), {}, delivery_profile='consumer-v1')
+        self.assertIn('delivery.testable-outside-plan', output.getvalue())
+        self.assertIn(self.core + '-typo', output.getvalue())
+
         # Shared plan-level testable preflight (--check) must also fail closed on reused consumer-v1 testables.
         reused_cat = {'com.zerogamestudio.zeroengine.editor-ui': {'versions': {'2.0.0-preview.6': {
             'deliveryProfile': 'consumer-v1', 'excludedFileCount': 19,
