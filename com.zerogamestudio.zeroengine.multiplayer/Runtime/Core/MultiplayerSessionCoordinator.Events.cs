@@ -391,6 +391,11 @@ namespace ZeroEngine.Multiplayer
                 return;
             }
 
+            if (connectionEvent.Type == ConnectionEventType.PeerRejected)
+            {
+                return;
+            }
+
             if (connectionEvent.Type == ConnectionEventType.PeerConnected && _driver.IsServer)
             {
                 MultiplayerPeer connectedPeer;

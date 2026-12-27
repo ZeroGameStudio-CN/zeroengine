@@ -68,6 +68,68 @@ namespace ZeroEngine.Multiplayer.Steam
 
         public event Action<PlatformRoomEvent> RoomEvent;
         public event Action<JoinRequest> JoinRequested;
+        public event Action<RoomId> LobbyMetadataUpdated;
+
+        public bool RequestLobbyMetadata(RoomId roomId)
+        {
+            if (_disposed || !IsAvailable || !TryParseLobby(roomId, out CSteamID lobby))
+            {
+                return false;
+            }
+
+            try
+            {
+                return _lobbyApi.RequestLobbyData(lobby);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        public OperationResult<RoomSnapshot> SyncCurrentRoomMembers()
+        {
+            ThrowIfDisposed();
+            OperationResult available = EnsureAvailable();
+            if (!available.Succeeded)
+            {
+                return OperationResult<RoomSnapshot>.FromFailure(available);
+            }
+
+            if (!_currentLobby.IsValid() || _currentRoom == null)
+            {
+                return OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.InvalidState,
+                    "multiplayer.steam.no_active_room");
+            }
+
+            OperationResult<RoomSnapshot> snapshot;
+            try
+            {
+                snapshot = BuildSnapshot(_currentLobby);
+            }
+            catch (Exception exception)
+            {
+                return OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.RoomNotFound,
+                    "multiplayer.steam.refresh_failed",
+                    exception.GetType().Name);
+            }
+
+            if (!snapshot.Succeeded)
+            {
+                return snapshot;
+            }
+
+            bool seatsChanged = !HasSameSeats(_currentRoom.Members, snapshot.Value.Members);
+            _currentRoom = snapshot.Value;
+            if (seatsChanged)
+            {
+                Raise(RoomEventType.RoomUpdated, _currentRoom, default);
+            }
+
+            return snapshot;
+        }
 
         public async Task<OperationResult<RoomSnapshot>> CreateAsync(
             RoomCreateOptions options,

@@ -228,6 +228,12 @@ namespace ZeroEngine.Multiplayer.Steam
 
         private void OnLobbyDataUpdated(LobbyDataUpdate_t callback)
         {
+            if (callback.m_bSuccess != 0 && callback.m_ulSteamIDLobby != 0 &&
+                callback.m_ulSteamIDMember == callback.m_ulSteamIDLobby)
+            {
+                LobbyMetadataUpdated?.Invoke(new RoomId(callback.m_ulSteamIDLobby.ToString(CultureInfo.InvariantCulture)));
+            }
+
             if (!_currentLobby.IsValid() || callback.m_ulSteamIDLobby != _currentLobby.m_SteamID)
             {
                 return;
@@ -362,16 +368,69 @@ namespace ZeroEngine.Multiplayer.Steam
                 return frozen;
             }
 
-            var ordered = new List<ulong>(live.Keys);
-            ordered.Sort();
-            if (ordered.Remove(hostId))
+            var seats = new List<RoomMember>(live.Count);
+            var usedSeats = new HashSet<int>();
+            var assignedUsers = new HashSet<ulong>();
+
+            if (live.TryGetValue(hostId, out PlatformUser hostUser))
             {
-                ordered.Insert(0, hostId);
+                MemberConnectionPhase hostPhase = MemberConnectionPhase.LobbyOnly;
+                if (previous != null)
+                {
+                    foreach (RoomMember member in previous.Members)
+                    {
+                        if (member.User.Id == hostUser.Id)
+                        {
+                            hostPhase = member.ConnectionPhase;
+                            break;
+                        }
+                    }
+                }
+
+                seats.Add(new RoomMember(hostUser, hostPhase, true, 0));
+                usedSeats.Add(0);
+                assignedUsers.Add(hostId);
             }
 
-            var seats = new List<RoomMember>(ordered.Count);
-            foreach (ulong id in ordered)
+            // Preserve stable SeatIndex for every non-host member already seated in this lobby
+            // so late joiners with smaller SteamIDs or mid-seat departures never reshuffle seated peers.
+            if (previous != null)
             {
+                foreach (RoomMember member in previous.Members)
+                {
+                    ulong id = ParseUserId(member.User.Id);
+                    if (id == 0 || id == hostId || assignedUsers.Contains(id) ||
+                        !live.TryGetValue(id, out PlatformUser present))
+                    {
+                        continue;
+                    }
+
+                    if (member.SeatIndex > 0 && usedSeats.Add(member.SeatIndex))
+                    {
+                        seats.Add(new RoomMember(present, member.ConnectionPhase, false, member.SeatIndex));
+                        assignedUsers.Add(id);
+                    }
+                }
+            }
+
+            var newcomers = new List<ulong>(live.Count);
+            foreach (ulong id in live.Keys)
+            {
+                if (!assignedUsers.Contains(id))
+                {
+                    newcomers.Add(id);
+                }
+            }
+
+            newcomers.Sort();
+            int nextSeat = 1;
+            foreach (ulong id in newcomers)
+            {
+                while (usedSeats.Contains(nextSeat))
+                {
+                    nextSeat++;
+                }
+
                 PlatformUser user = live[id];
                 MemberConnectionPhase phase = MemberConnectionPhase.LobbyOnly;
                 if (previous != null)
@@ -386,9 +445,13 @@ namespace ZeroEngine.Multiplayer.Steam
                     }
                 }
 
-                seats.Add(new RoomMember(user, phase, id == hostId, seats.Count));
+                seats.Add(new RoomMember(user, phase, false, nextSeat));
+                usedSeats.Add(nextSeat);
+                assignedUsers.Add(id);
+                nextSeat++;
             }
 
+            seats.Sort((left, right) => left.SeatIndex.CompareTo(right.SeatIndex));
             return seats;
         }
 

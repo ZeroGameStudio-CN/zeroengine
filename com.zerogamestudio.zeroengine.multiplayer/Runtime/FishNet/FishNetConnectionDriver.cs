@@ -422,7 +422,7 @@ namespace ZeroEngine.Multiplayer.FishNet
             if (!identity.Succeeded)
             {
                 Raise(
-                    ConnectionEventType.Failed,
+                    ConnectionEventType.PeerRejected,
                     default(PlatformUserId),
                     identity.ErrorCode,
                     identity.MessageKey);
@@ -446,7 +446,7 @@ namespace ZeroEngine.Multiplayer.FishNet
             if (!authorization.Succeeded)
             {
                 Raise(
-                    ConnectionEventType.Failed,
+                    ConnectionEventType.PeerRejected,
                     identity.Value,
                     authorization.ErrorCode,
                     authorization.MessageKey);
@@ -489,8 +489,24 @@ namespace ZeroEngine.Multiplayer.FishNet
             if (_remoteUsers.TryGetValue(state.ConnectionId, out userId))
             {
                 _remoteUsers.Remove(state.ConnectionId);
-                Raise(ConnectionEventType.PeerDisconnected, userId);
+                if (!HasActiveConnectionForUser(userId))
+                {
+                    Raise(ConnectionEventType.PeerDisconnected, userId);
+                }
             }
+        }
+
+        private bool HasActiveConnectionForUser(PlatformUserId userId)
+        {
+            foreach (PlatformUserId activeUser in _remoteUsers.Values)
+            {
+                if (activeUser == userId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void OnClientConnectionState(ClientConnectionStateArgs state)

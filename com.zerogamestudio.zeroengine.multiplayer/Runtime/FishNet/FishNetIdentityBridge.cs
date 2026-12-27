@@ -13,15 +13,30 @@ namespace ZeroEngine.Multiplayer.FishNet
         [SerializeField] private bool logUntrustedLocalIdentity = true;
 
         private bool _loggedUntrustedIdentity;
+        private Func<NetworkConnection, string> _localDevelopmentUserIdResolver;
 
         public TransportMode TransportMode => transportMode;
         public bool IsPlatformAuthenticated => transportMode == TransportMode.SteamP2P;
 
         public void Configure(TransportMode mode, string localRemoteUserId)
         {
+            Configure(mode, localRemoteUserId, null);
+        }
+
+        public void Configure(
+            TransportMode mode,
+            string localRemoteUserId,
+            Func<NetworkConnection, string> localRemoteUserIdResolver)
+        {
             transportMode = mode;
             localDevelopmentRemoteUserId = localRemoteUserId ?? string.Empty;
+            _localDevelopmentUserIdResolver = localRemoteUserIdResolver;
             _loggedUntrustedIdentity = false;
+        }
+
+        public void SetLocalDevelopmentUserIdResolver(Func<NetworkConnection, string> resolver)
+        {
+            _localDevelopmentUserIdResolver = resolver;
         }
 
         public OperationResult<PlatformUserId> ResolveRemoteUser(
@@ -63,9 +78,27 @@ namespace ZeroEngine.Multiplayer.FishNet
                     new PlatformUserId(steamId.ToString()));
             }
 
-            string localIdentity = string.IsNullOrWhiteSpace(localDevelopmentRemoteUserId)
-                ? "local:" + (connectionAddress ?? string.Empty)
-                : localDevelopmentRemoteUserId.Trim();
+            string resolvedCustomIdentity = null;
+            if (_localDevelopmentUserIdResolver != null)
+            {
+                try
+                {
+                    resolvedCustomIdentity = _localDevelopmentUserIdResolver(connection);
+                }
+                catch (Exception exception)
+                {
+                    return OperationResult<PlatformUserId>.Failure(
+                        MultiplayerErrorCode.IdentityRejected,
+                        "multiplayer.fishnet.local_identity_resolver_failed",
+                        exception.GetType().Name);
+                }
+            }
+
+            string localIdentity = !string.IsNullOrWhiteSpace(resolvedCustomIdentity)
+                ? resolvedCustomIdentity.Trim()
+                : string.IsNullOrWhiteSpace(localDevelopmentRemoteUserId)
+                    ? "local:" + (connectionAddress ?? string.Empty)
+                    : localDevelopmentRemoteUserId.Trim();
             if (string.IsNullOrWhiteSpace(localIdentity) || string.Equals(localIdentity, "local:", StringComparison.Ordinal))
             {
                 return OperationResult<PlatformUserId>.Failure(

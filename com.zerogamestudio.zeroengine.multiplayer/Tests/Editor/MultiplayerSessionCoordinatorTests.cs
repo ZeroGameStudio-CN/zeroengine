@@ -551,6 +551,21 @@ namespace ZeroEngine.Multiplayer.Tests
         }
 
         [Test]
+        public void HostPeerRejected_DoesNotTearDownInGameSession()
+        {
+            ReachInGameHost();
+
+            _driver.Emit(new ConnectionEvent(
+                ConnectionEventType.PeerRejected,
+                TestData.Guest.Id,
+                MultiplayerErrorCode.RoomStarted,
+                "multiplayer.steam.room_not_joinable"));
+
+            Assert.AreEqual(SessionPhase.InGame, _coordinator.Phase);
+            Assert.IsNotNull(_coordinator.CurrentRoom);
+        }
+
+        [Test]
         public void ClientAcceptsHostStartGenerationAdvance()
         {
             ReachReadyGuest();

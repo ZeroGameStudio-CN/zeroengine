@@ -85,11 +85,28 @@ namespace ZeroEngine.Multiplayer.RenderUrp
         public void BindRenderers(IReadOnlyList<Renderer> bodyRenderers, IReadOnlyList<Renderer> weaponRenderers = null)
         {
             if (_disposed) return;
-            ClearManagedRenderers();
-            CopyValid(bodyRenderers, _bodyRenderers);
-            CopyValid(weaponRenderers, _weaponRenderers);
+            bool bodySame = MatchesValid(bodyRenderers, _bodyRenderers);
+            bool weaponSame = MatchesValid(weaponRenderers, _weaponRenderers);
+            if (bodySame && weaponSame)
+                return;
+
+            if (!bodySame)
+                ClearRemoved(_bodyRenderers, bodyRenderers);
+            if (!weaponSame)
+                ClearRemoved(_weaponRenderers, weaponRenderers);
+
+            if (!bodySame)
+                CopyValid(bodyRenderers, _bodyRenderers);
+            if (!weaponSame)
+                CopyValid(weaponRenderers, _weaponRenderers);
+
             if (!_appliedState.IsEmpty)
-                ApplyRenderers(_appliedState);
+            {
+                if (!bodySame)
+                    ApplyList(_bodyRenderers, _appliedState.BodyStyleId);
+                if (!weaponSame)
+                    ApplyList(_weaponRenderers, _appliedState.WeaponStyleId);
+            }
         }
 
         public void ApplyState(ReplicatedOutlineState state)
@@ -142,6 +159,46 @@ namespace ZeroEngine.Multiplayer.RenderUrp
                 if (_bodyRenderers[i]) _applier.Clear(_bodyRenderers[i]);
             for (int i = 0; i < _weaponRenderers.Count; i++)
                 if (_weaponRenderers[i]) _applier.Clear(_weaponRenderers[i]);
+        }
+
+        private static bool MatchesValid(IReadOnlyList<Renderer> incoming, List<Renderer> current)
+        {
+            int matched = 0;
+            if (incoming != null)
+            {
+                for (int i = 0; i < incoming.Count; i++)
+                {
+                    Renderer r = incoming[i];
+                    if (!r) continue;
+                    if (matched >= current.Count || !ReferenceEquals(current[matched], r))
+                        return false;
+                    matched++;
+                }
+            }
+
+            return matched == current.Count;
+        }
+
+        private void ClearRemoved(List<Renderer> existing, IReadOnlyList<Renderer> incoming)
+        {
+            for (int i = 0; i < existing.Count; i++)
+            {
+                Renderer r = existing[i];
+                if (!r) continue;
+                if (!ContainsRenderer(incoming, r))
+                    _applier.Clear(r);
+            }
+        }
+
+        private static bool ContainsRenderer(IReadOnlyList<Renderer> list, Renderer target)
+        {
+            if (list == null) return false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (ReferenceEquals(list[i], target))
+                    return true;
+            }
+            return false;
         }
 
         private static void CopyValid(IReadOnlyList<Renderer> src, List<Renderer> dst)

@@ -464,6 +464,69 @@ namespace ZeroEngine.Multiplayer.Tests.Steam
         }
 
         [Test]
+        public async Task OpenRoster_PreservesExistingSeatsWhenSmallerSteamIdJoinsOrEarlierGuestLeaves()
+        {
+            using var api = new FakeLobbyApi();
+            await using var service = new SteamRoomService(new FakeRuntime(), "pob", api);
+            api.AddEmptyLobby(FirstLobbyId);
+            var create = service.CreateAsync(Options("coop"), CancellationToken.None);
+            api.CompleteCreate(FirstLobbyId);
+            Assert.That((await create).Succeeded, Is.True);
+
+            ulong highGuest = HostId + 500;
+            ulong lowGuest = HostId + 10;
+            ulong thirdGuest = HostId + 20;
+
+            // High SteamID joins first -> Seat 1
+            api.AddMember(FirstLobbyId, highGuest);
+            Assert.That(service.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(FindSeat(service.CurrentRoom, highGuest), Is.EqualTo(1));
+
+            // Smaller SteamID joins next -> highGuest MUST keep Seat 1, lowGuest gets Seat 2
+            api.AddMember(FirstLobbyId, lowGuest);
+            Assert.That(service.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(FindSeat(service.CurrentRoom, highGuest), Is.EqualTo(1));
+            Assert.That(FindSeat(service.CurrentRoom, lowGuest), Is.EqualTo(2));
+
+            // Seat 1 leaves -> lowGuest MUST keep Seat 2 (no reshuffle)
+            api.RemoveMember(FirstLobbyId, highGuest);
+            Assert.That(service.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(FindSeat(service.CurrentRoom, lowGuest), Is.EqualTo(2));
+
+            // Newcomer fills smallest free positive seat (Seat 1) while lowGuest keeps Seat 2
+            api.AddMember(FirstLobbyId, thirdGuest);
+            Assert.That(service.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(FindSeat(service.CurrentRoom, thirdGuest), Is.EqualTo(1));
+            Assert.That(FindSeat(service.CurrentRoom, lowGuest), Is.EqualTo(2));
+        }
+
+        [Test]
+        public async Task RequestLobbyMetadata_NotifiesOnExternalLobbyDataUpdate()
+        {
+            using var api = new FakeLobbyApi();
+            await using var service = new SteamRoomService(new FakeRuntime(), "pob", api);
+            RoomId observed = default;
+            service.LobbyMetadataUpdated += id => observed = id;
+
+            ulong invitedLobby = FirstLobbyId + 77;
+            Assert.That(service.RequestLobbyMetadata(LobbyId(invitedLobby)), Is.True);
+            api.RaiseDataUpdate(invitedLobby, invitedLobby);
+            Assert.That(observed, Is.EqualTo(LobbyId(invitedLobby)));
+        }
+
+        private static int FindSeat(RoomSnapshot room, ulong steamId)
+        {
+            string expected = steamId.ToString(CultureInfo.InvariantCulture);
+            foreach (RoomMember member in room.Members)
+            {
+                if (member.User.Id.Value == expected)
+                    return member.SeatIndex;
+            }
+
+            return -1;
+        }
+
+        [Test]
         public async Task RefreshAsync_MemberDataEventUpdatesReadyWithoutCompletingLobbyRefresh()
         {
             using var api = new FakeLobbyApi();

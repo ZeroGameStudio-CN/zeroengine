@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.2] - 2026-12-27
+### Fixed
+- **ZeroEngine.Multiplayer.RenderUrp**: Short-circuit `ReplicatedSilhouetteOutlineDriver.BindRenderers` when the bound body/weapon renderer lists are unchanged and diff-clear only removed renderers, eliminating per-frame `SpriteRimSilhouette` `RenderTexture` destruction/reallocation and `MaterialPropertyBlock` churn on outlined remote actors.
+- **ZeroEngine.Multiplayer.Steam**: Keep `SeatIndex` stable in `SteamRoomService.ProjectSeats` for already-seated open-lobby members (assigning newcomers to the smallest free positive seat) so 3–4 player Steam lobbies never reshuffle seats when smaller SteamIDs join or earlier guests leave; add `SyncCurrentRoomMembers()`, `RequestLobbyMetadata(RoomId)`, and `LobbyMetadataUpdated`.
+- **ZeroEngine.Multiplayer.Core / FishNet**: Emit `ConnectionEventType.PeerRejected` instead of `ConnectionEventType.Failed` when rejecting an individual remote peer in `FishNetConnectionDriver.ProcessAuthenticatedConnection` (preventing a single unauthorized/half-open peer from tearing down an active host session), avoid firing false `PeerDisconnected` while another active connection maps to the same `PlatformUserId`, and add optional `Func<NetworkConnection, string>` local-development user-ID resolver support on `FishNetIdentityBridge` for 3–4 player `LocalDirect` testing.
+
 ## [0.16.0] - 2026-12-26
 ### Added
 - **ZeroEngine.Multiplayer.Replication** (engine-free):

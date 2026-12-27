@@ -137,7 +137,8 @@ namespace ZeroEngine.Multiplayer
         PeerDisconnected,
         LocalDisconnected,
         Stopped,
-        Failed
+        Failed,
+        PeerRejected
     }
 
     public enum DisconnectIntent
