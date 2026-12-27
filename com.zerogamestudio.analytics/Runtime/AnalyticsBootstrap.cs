@@ -10,12 +10,19 @@ namespace ZGS.Analytics
         public static AnalyticsBuildPurpose RuntimeBuildPurpose { get; private set; }
         public static bool IsEventDeliveryEnabled => AnalyticsConfig.IsConfigured;
         private static bool started;
+        private static bool defaultEventDeliveryActive;
         private static Func<string, IReadOnlyDictionary<string, object>> eventPropertyProvider;
         private static string eventCredential;
+        private static bool explicitEventDeliveryConfigured;
         private static bool forceDevelopment;
         private static string uploadCredential;
         private static string canaryUploadCredential;
         private static string configuredStoreChannel;
+        private static string configuredCodeRevision;
+        private static ExceptionReportingOptions pendingExceptionReportingOptions;
+        private static bool enableExceptionReportingRequested;
+
+        public static string ConfiguredCodeRevision => configuredCodeRevision ?? string.Empty;
 
         /// <summary>
         /// Supply the app's v2 credential before BeforeSceneLoad. Pass null or empty to opt out.
@@ -26,6 +33,7 @@ namespace ZGS.Analytics
             if (started)
                 throw new InvalidOperationException("Event delivery must be configured before initialization.");
             eventCredential = credential ?? string.Empty;
+            explicitEventDeliveryConfigured = true;
             forceDevelopment = development;
         }
 
@@ -79,7 +87,62 @@ namespace ZGS.Analytics
             AnalyticsConfig.StoreChannel = normalized;
         }
 
-        internal static void AddEventProperties(string eventName, Dictionary<string, object> properties)
+        /// <summary>
+        /// Supplies the build's code revision (e.g. Plastic changeset "20818"/"cs:20818" or Git revision)
+        /// so app_exception telemetry and X-ZGS-Client-Revision headers carry exact build provenance.
+        /// Invalid or "unknown" values are safely ignored.
+        /// </summary>
+        public static void ConfigureCodeRevision(string rawRevision)
+        {
+            string normalized = ExceptionVersionNormalizer.NormalizeCodeRevision(rawRevision);
+            configuredCodeRevision = normalized;
+            AnalyticsConfig.CodeRevision = normalized;
+            ExceptionReporter.ConfigureCodeRevision(normalized);
+        }
+
+        /// <summary>
+        /// Opts in to the shared managed <see cref="ExceptionReporter"/> pipeline (sanitization, dedup,
+        /// recurring escalation, worker fatal disk spool/replay, and server-driven mute enforcement).
+        /// </summary>
+        public static void EnableExceptionReporting(ExceptionReportingOptions options = null)
+        {
+            pendingExceptionReportingOptions = options;
+            enableExceptionReportingRequested = true;
+            if (started && !IsAutomationIsolated && ShouldEnableExceptionReporter(options))
+            {
+                ExceptionReporter.Enable(options);
+                ExceptionReporter.ScheduleStartupReplayOnMainThread();
+            }
+        }
+
+        internal static bool IsDefaultEventDeliveryActive =>
+            defaultEventDeliveryActive &&
+            !forceDevelopment &&
+            !IsAutomationIsolated &&
+            AnalyticsConfig.IsConfigured &&
+            AnalyticsBuildDelivery.AllowsNormalEventDelivery(RuntimeBuildPurpose);
+
+        internal static bool IsDefaultDurableEventStoreActiveForApp(string appId) =>
+            IsDefaultEventDeliveryActive &&
+            !AnalyticsConfig.UseMemoryOnlyEventStore &&
+            AnalyticsService.HasDurableEventStoreForApp(appId);
+
+        internal static void InvalidateDefaultEventDelivery() =>
+            defaultEventDeliveryActive = false;
+
+        private static bool ShouldEnableExceptionReporter(ExceptionReportingOptions options)
+        {
+            // Explicit custom EventSink callers own their delivery boundary; default SDK reporting
+            // strictly honors active normal event delivery (never spools/replays for Off/AdvisoryOnly/dev builds).
+            if (options?.EventSink != null)
+                return true;
+            return IsDefaultEventDeliveryActive;
+        }
+
+        internal static void AddEventProperties(
+            string eventName,
+            Dictionary<string, object> properties,
+            bool skipReservedIdentityKeys = false)
         {
             try
             {
@@ -87,8 +150,13 @@ namespace ZGS.Analytics
                 if (additional == null) return;
                 foreach (var entry in additional)
                 {
-                    if (!string.IsNullOrEmpty(entry.Key) && entry.Key != "event_id" && entry.Value != null)
-                        properties.TryAdd(entry.Key, entry.Value);
+                    if (string.IsNullOrEmpty(entry.Key) || entry.Value == null)
+                        continue;
+                    if (IsAlwaysForbiddenGlobalPropertyKey(entry.Key))
+                        continue;
+                    if (skipReservedIdentityKeys && IsReservedIdentityKey(entry.Key))
+                        continue;
+                    properties.TryAdd(entry.Key, entry.Value);
                 }
             }
             catch (Exception exception)
@@ -96,6 +164,23 @@ namespace ZGS.Analytics
                 AnalyticsLog.LogWarning("[ZGS.Analytics] Optional event properties unavailable: " + exception.GetType().Name);
             }
         }
+
+        private static bool IsAlwaysForbiddenGlobalPropertyKey(string key) =>
+            string.Equals(key, "event_id", StringComparison.Ordinal) ||
+            string.Equals(key, "_ingest_meta", StringComparison.Ordinal) ||
+            string.Equals(key, "secret", StringComparison.Ordinal) ||
+            string.Equals(key, "worker_thread_replay", StringComparison.Ordinal) ||
+            string.Equals(key, "worker_thread_replay_incomplete_identity", StringComparison.Ordinal);
+
+        private static bool IsReservedIdentityKey(string key) =>
+            string.Equals(key, "app_id", StringComparison.Ordinal) ||
+            string.Equals(key, "app_version", StringComparison.Ordinal) ||
+            string.Equals(key, "platform", StringComparison.Ordinal) ||
+            string.Equals(key, "platform_family", StringComparison.Ordinal) ||
+            string.Equals(key, "store_channel", StringComparison.Ordinal) ||
+            string.Equals(key, "is_editor", StringComparison.Ordinal) ||
+            string.Equals(key, "build_id", StringComparison.Ordinal) ||
+            string.Equals(key, "code_revision", StringComparison.Ordinal);
 
         // Configure from AfterAssembliesLoaded, before any SDK service is used.
         public static void DisableForAutomation()
@@ -111,17 +196,24 @@ namespace ZGS.Analytics
             IsAutomationIsolated = false;
             RuntimeBuildPurpose = AnalyticsBuildPurpose.Off;
             started = false;
+            defaultEventDeliveryActive = false;
             eventPropertyProvider = null;
             eventCredential = null;
+            explicitEventDeliveryConfigured = false;
             forceDevelopment = false;
             uploadCredential = null;
             canaryUploadCredential = null;
             configuredStoreChannel = null;
+            configuredCodeRevision = null;
+            pendingExceptionReportingOptions = null;
+            enableExceptionReportingRequested = false;
             AnalyticsConfig.StoreChannel = null;
+            AnalyticsConfig.CodeRevision = null;
             AnalyticsConfig.RouteSelector = null;
             AnalyticsConfig.Secret = null;
             AnalyticsConfig.UploadSecret = null;
             AnalyticsConfig.CanaryUploadSecret = null;
+            ExceptionPolicyStore.Reset();
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -199,7 +291,10 @@ namespace ZGS.Analytics
             }
         }
 
-        internal static void Initialize(ZGSAnalyticsConfig config, bool editor)
+        internal static void Initialize(ZGSAnalyticsConfig config, bool editor) =>
+            Initialize(config, editor, Debug.isDebugBuild);
+
+        internal static void Initialize(ZGSAnalyticsConfig config, bool editor, bool isDebugBuild)
         {
             if (IsAutomationIsolated || !config.EnableAnalytics) return;
             AnalyticsConfig.DebugMode = config.debugMode;
@@ -213,14 +308,23 @@ namespace ZGS.Analytics
             AnalyticsConfig.UseMemoryOnlyEventStore = config.useMemoryOnlyEventStore;
 
             ConfigureServer(config, editor);
+            defaultEventDeliveryActive = false;
             if (AnalyticsConfig.IsConfigured)
             {
                 ZGSServerProvider provider = null;
                 try
                 {
                     provider = new ZGSServerProvider(config.zgsServerUrl, AnalyticsConfig.Secret, config.appId);
-                    AnalyticsService.AddProvider(provider);
-                    SessionManager.Instance.StartSession(provider);
+                    if (AnalyticsService.TryAddProvider(provider))
+                    {
+                        SessionManager.Instance.StartSession(provider);
+                        defaultEventDeliveryActive = true;
+                    }
+                    else
+                    {
+                        provider.Dispose();
+                        defaultEventDeliveryActive = AnalyticsService.HasRegisteredServerProviderForApp(config.appId);
+                    }
                 }
                 catch (Exception error)
                 {
@@ -229,6 +333,16 @@ namespace ZGS.Analytics
                     provider?.Dispose();
                     Debug.LogWarning("[ZGS.Analytics] Event delivery unavailable: " + error.GetType().Name);
                 }
+            }
+
+            if (explicitEventDeliveryConfigured &&
+                defaultEventDeliveryActive &&
+                !editor &&
+                !isDebugBuild &&
+                !forceDevelopment &&
+                RuntimeBuildPurpose == AnalyticsBuildPurpose.Off)
+            {
+                RuntimeBuildPurpose = AnalyticsBuildPurpose.Release;
             }
 
             if (editor && config.debugMode)
@@ -248,6 +362,12 @@ namespace ZGS.Analytics
 
             // 加载反馈队列会发出过期记录的状态事件，先初始化 Provider 和会话身份。
             AnalyticsService.Initialize();
+
+            if (enableExceptionReportingRequested && ShouldEnableExceptionReporter(pendingExceptionReportingOptions))
+            {
+                ExceptionReporter.Enable(pendingExceptionReportingOptions);
+                ExceptionReporter.ScheduleStartupReplayOnMainThread();
+            }
 
             if (uploadConfigured)
             {

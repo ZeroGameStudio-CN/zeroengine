@@ -14,6 +14,7 @@ namespace ZGS.Analytics
         public int HttpStatus { get; }
         public double RetryAfterSeconds { get; }
         public string Reason { get; }
+        public long PolicyGeneration { get; }
 
         public BatchItemOutcome(
             int index,
@@ -21,7 +22,8 @@ namespace ZGS.Analytics
             string status,
             int httpStatus,
             double retryAfterSeconds,
-            string reason)
+            string reason,
+            long policyGeneration = 0)
         {
             Index = index;
             EventId = eventId;
@@ -29,6 +31,7 @@ namespace ZGS.Analytics
             HttpStatus = httpStatus;
             RetryAfterSeconds = retryAfterSeconds;
             Reason = reason;
+            PolicyGeneration = policyGeneration;
         }
     }
 
@@ -328,7 +331,14 @@ namespace ZGS.Analytics
                         else return BatchResponseParseStatus.MalformedStructured;
                     }
 
-                    outcomes.Add(new BatchItemOutcome(index, eventId, status, httpStatus, Math.Max(0, retryAfter), reason));
+                    long policyGeneration = 0;
+                    if (item.TryGetValue("policy_generation", out object genObj) && genObj != null)
+                    {
+                        if (genObj is long gl && gl >= 0) policyGeneration = gl;
+                        else return BatchResponseParseStatus.MalformedStructured;
+                    }
+
+                    outcomes.Add(new BatchItemOutcome(index, eventId, status, httpStatus, Math.Max(0, retryAfter), reason, policyGeneration));
                 }
 
                 envelope = new BatchResponseEnvelope(schemaVersion, okBool, total, outcomes);
@@ -344,14 +354,65 @@ namespace ZGS.Analytics
         // Only used for authentication errors and recovery of pre-partitioned Editor records.
         internal static bool HasRootField(string json, string key, object expected)
         {
-            if (string.IsNullOrEmpty(json)) return false;
+            return TryParseJsonObject(json, out Dictionary<string, object> root)
+                && root.TryGetValue(key, out var value)
+                && Equals(value, expected);
+        }
+
+        internal static bool TryParseJsonObject(string json, out Dictionary<string, object> root)
+        {
+            root = null;
+            if (string.IsNullOrWhiteSpace(json))
+                return false;
             try
             {
                 var parser = new MiniJsonParser(json);
-                var root = parser.ParseValue() as Dictionary<string, object>;
+                var parsed = parser.ParseValue() as Dictionary<string, object>;
                 parser.SkipWhitespace();
-                return parser.IsAtEnd && root != null && root.TryGetValue(key, out var value)
-                    && Equals(value, expected);
+                if (!parser.IsAtEnd || parsed == null)
+                    return false;
+                root = parsed;
+                return true;
+            }
+            catch (FormatException) { return false; }
+            catch (OverflowException) { return false; }
+        }
+
+        /// <summary>
+        /// Scans ONLY the top-level JSON object for a string field while skipping nested values up to
+        /// Edge's 64-level depth limit without allocating nested dictionaries (prevents head-of-line
+        /// queue stalls when verifying deeply nested event records on 422 responses).
+        /// </summary>
+        internal static bool TryReadRootStringField(string json, string targetKey, out string value)
+        {
+            value = null;
+            if (string.IsNullOrWhiteSpace(json) || string.IsNullOrEmpty(targetKey))
+                return false;
+            try
+            {
+                var parser = new MiniJsonParser(json, maxDepth: 64);
+                return parser.TryReadRootStringField(targetKey, out value);
+            }
+            catch (FormatException) { return false; }
+            catch (OverflowException) { return false; }
+        }
+
+        /// <summary>
+        /// Extracts an event's build identity from its serialized v2 JSON without allocating nested dicts
+        /// (depth-64 safe), used to verify cross-node policy generation conflicts before terminal 422 ACK.
+        /// </summary>
+        internal static bool TryReadEventBuildIdentity(
+            string json,
+            string fallbackAppId,
+            out ExceptionBuildIdentity identity)
+        {
+            identity = default;
+            if (string.IsNullOrWhiteSpace(json))
+                return false;
+            try
+            {
+                var parser = new MiniJsonParser(json, maxDepth: 64);
+                return parser.TryReadEventBuildIdentity(fallbackAppId, out identity);
             }
             catch (FormatException) { return false; }
             catch (OverflowException) { return false; }
@@ -369,10 +430,15 @@ namespace ZGS.Analytics
         private sealed class MiniJsonParser
         {
             private readonly string _src;
+            private readonly int _maxDepth;
             private int _pos;
             private int _depth;
 
-            public MiniJsonParser(string src) => _src = src;
+            public MiniJsonParser(string src, int maxDepth = 16)
+            {
+                _src = src;
+                _maxDepth = maxDepth;
+            }
             public bool IsAtEnd => _pos >= _src.Length;
 
             public void SkipWhitespace()
@@ -383,11 +449,273 @@ namespace ZGS.Analytics
 
             private static bool IsJsonWhitespace(char c) => c == ' ' || c == '\t' || c == '\r' || c == '\n';
 
+            public bool TryReadRootStringField(string targetKey, out string foundValue)
+            {
+                foundValue = null;
+                SkipWhitespace();
+                if (_pos >= _src.Length || _src[_pos] != '{')
+                    return false;
+                _pos++; // '{'
+                SkipWhitespace();
+                if (_pos < _src.Length && _src[_pos] == '}')
+                {
+                    _pos++;
+                    SkipWhitespace();
+                    return false;
+                }
+
+                var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                bool found = false;
+                while (true)
+                {
+                    SkipWhitespace();
+                    if (_pos >= _src.Length || _src[_pos] != '"')
+                        throw new FormatException("Expected string key");
+                    string key = ParseString();
+                    if (!seenKeys.Add(key))
+                        throw new FormatException("Duplicate JSON object key");
+                    SkipWhitespace();
+                    if (_pos >= _src.Length || _src[_pos] != ':')
+                        throw new FormatException("Expected ':'");
+                    _pos++;
+                    SkipWhitespace();
+                    if (string.Equals(key, targetKey, StringComparison.Ordinal))
+                    {
+                        if (_pos < _src.Length && _src[_pos] == '"')
+                        {
+                            foundValue = ParseString();
+                            found = true;
+                        }
+                        else
+                        {
+                            SkipValue();
+                        }
+                    }
+                    else
+                    {
+                        SkipValue();
+                    }
+
+                    SkipWhitespace();
+                    if (_pos >= _src.Length) throw new FormatException("Unterminated object");
+                    if (_src[_pos] == '}') { _pos++; break; }
+                    if (_src[_pos] != ',') throw new FormatException("Expected ',' or '}'");
+                    _pos++;
+                }
+
+                SkipWhitespace();
+                return found && IsAtEnd;
+            }
+
+            public bool TryReadEventBuildIdentity(string fallbackAppId, out ExceptionBuildIdentity identity)
+            {
+                identity = default;
+                SkipWhitespace();
+                if (_pos >= _src.Length || _src[_pos] != '{')
+                    return false;
+                _pos++;
+                SkipWhitespace();
+                if (_pos < _src.Length && _src[_pos] == '}')
+                {
+                    _pos++;
+                    SkipWhitespace();
+                    return false;
+                }
+
+                string appId = fallbackAppId ?? string.Empty;
+                string appVersion = string.Empty;
+                string codeRevision = string.Empty;
+                string buildId = string.Empty;
+                string platform = string.Empty;
+                string platformFamily = string.Empty;
+                string storeChannel = string.Empty;
+                bool isEditor = false;
+                var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                while (true)
+                {
+                    SkipWhitespace();
+                    if (_pos >= _src.Length || _src[_pos] != '"')
+                        throw new FormatException("Expected string key");
+                    string key = ParseString();
+                    if (!seenKeys.Add(key))
+                        throw new FormatException("Duplicate JSON object key");
+                    SkipWhitespace();
+                    if (_pos >= _src.Length || _src[_pos] != ':')
+                        throw new FormatException("Expected ':'");
+                    _pos++;
+                    SkipWhitespace();
+
+                    if (string.Equals(key, "app_id", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '"')
+                        appId = ParseString();
+                    else if (string.Equals(key, "app_version", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '"')
+                        appVersion = ParseString();
+                    else if (string.Equals(key, "build_id", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '"')
+                        buildId = ParseString();
+                    else if (string.Equals(key, "platform", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '"')
+                        platform = ParseString();
+                    else if (string.Equals(key, "platform_family", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '"')
+                        platformFamily = ParseString();
+                    else if (string.Equals(key, "store_channel", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '"')
+                        storeChannel = ParseString();
+                    else if (string.Equals(key, "is_editor", StringComparison.Ordinal) && _pos < _src.Length && (_src[_pos] == 't' || _src[_pos] == 'f'))
+                        isEditor = ParseBoolLiteral();
+                    else if (string.Equals(key, "props", StringComparison.Ordinal) && _pos < _src.Length && _src[_pos] == '{')
+                        codeRevision = ReadCodeRevisionFromPropsObject();
+                    else
+                        SkipValue();
+
+                    SkipWhitespace();
+                    if (_pos >= _src.Length) throw new FormatException("Unterminated object");
+                    if (_src[_pos] == '}') { _pos++; break; }
+                    if (_src[_pos] != ',') throw new FormatException("Expected ',' or '}'");
+                    _pos++;
+                }
+
+                SkipWhitespace();
+                if (!IsAtEnd)
+                    return false;
+
+                identity = new ExceptionBuildIdentity(
+                    appId: appId,
+                    appVersion: appVersion,
+                    codeRevision: codeRevision,
+                    buildGuid: buildId,
+                    platform: platform,
+                    platformFamily: platformFamily,
+                    storeChannel: storeChannel,
+                    isEditor: isEditor);
+                return true;
+            }
+
+            private bool ParseBoolLiteral()
+            {
+                if (_src[_pos] == 't')
+                {
+                    ExpectLiteral("true");
+                    return true;
+                }
+                ExpectLiteral("false");
+                return false;
+            }
+
+            private string ReadCodeRevisionFromPropsObject()
+            {
+                _depth++;
+                if (_depth > _maxDepth) throw new FormatException("JSON nesting depth exceeded");
+                string found = string.Empty;
+                _pos++; // '{'
+                SkipWhitespace();
+                if (_pos < _src.Length && _src[_pos] == '}')
+                {
+                    _pos++;
+                    _depth--;
+                    return found;
+                }
+                var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                while (true)
+                {
+                    SkipWhitespace();
+                    if (_pos >= _src.Length || _src[_pos] != '"')
+                        throw new FormatException("Expected string key");
+                    string key = ParseString();
+                    if (!seenKeys.Add(key))
+                        throw new FormatException("Duplicate JSON object key");
+                    SkipWhitespace();
+                    if (_pos >= _src.Length || _src[_pos] != ':')
+                        throw new FormatException("Expected ':'");
+                    _pos++;
+                    SkipWhitespace();
+                    if (string.Equals(key, "code_revision", StringComparison.Ordinal) && _pos < _src.Length)
+                    {
+                        if (_src[_pos] == '"')
+                        {
+                            found = ParseString();
+                        }
+                        else if (_src[_pos] >= '0' && _src[_pos] <= '9')
+                        {
+                            object numVal = ParseNumber();
+                            if (numVal is long l && l > 0 && l <= int.MaxValue)
+                                found = l.ToString(CultureInfo.InvariantCulture);
+                        }
+                        else
+                        {
+                            SkipValue();
+                        }
+                    }
+                    else
+                    {
+                        SkipValue();
+                    }
+                    SkipWhitespace();
+                    if (_pos >= _src.Length) throw new FormatException("Unterminated object");
+                    if (_src[_pos] == '}') { _pos++; break; }
+                    if (_src[_pos] != ',') throw new FormatException("Expected ',' or '}'");
+                    _pos++;
+                }
+                _depth--;
+                return found;
+            }
+
+            private void SkipValue()
+            {
+                SkipWhitespace();
+                if (_pos >= _src.Length) throw new FormatException("Unexpected EOF");
+                if (++_depth > _maxDepth) throw new FormatException("Max depth exceeded");
+                try
+                {
+                    char c = _src[_pos];
+                    if (c == '{')
+                    {
+                        _pos++;
+                        SkipWhitespace();
+                        if (_pos < _src.Length && _src[_pos] == '}') { _pos++; return; }
+                        while (true)
+                        {
+                            SkipWhitespace();
+                            if (_pos >= _src.Length || _src[_pos] != '"') throw new FormatException("Expected string key");
+                            ParseString();
+                            SkipWhitespace();
+                            if (_pos >= _src.Length || _src[_pos] != ':') throw new FormatException("Expected ':'");
+                            _pos++;
+                            SkipValue();
+                            SkipWhitespace();
+                            if (_pos >= _src.Length) throw new FormatException("Unterminated object");
+                            if (_src[_pos] == '}') { _pos++; return; }
+                            if (_src[_pos] != ',') throw new FormatException("Expected ',' or '}'");
+                            _pos++;
+                        }
+                    }
+                    if (c == '[')
+                    {
+                        _pos++;
+                        SkipWhitespace();
+                        if (_pos < _src.Length && _src[_pos] == ']') { _pos++; return; }
+                        while (true)
+                        {
+                            SkipValue();
+                            SkipWhitespace();
+                            if (_pos >= _src.Length) throw new FormatException("Unterminated array");
+                            if (_src[_pos] == ']') { _pos++; return; }
+                            if (_src[_pos] != ',') throw new FormatException("Expected ',' or ']'");
+                            _pos++;
+                        }
+                    }
+                    if (c == '"') { ParseString(); return; }
+                    if (c == 't') { ExpectLiteral("true"); return; }
+                    if (c == 'f') { ExpectLiteral("false"); return; }
+                    if (c == 'n') { ExpectLiteral("null"); return; }
+                    if (c == '-' || (c >= '0' && c <= '9')) { ParseNumber(); return; }
+                    throw new FormatException("Unexpected token");
+                }
+                finally { _depth--; }
+            }
+
             public object ParseValue()
             {
                 SkipWhitespace();
                 if (_pos >= _src.Length) throw new FormatException("Unexpected EOF");
-                if (++_depth > 16) throw new FormatException("Max depth exceeded");
+                if (++_depth > _maxDepth) throw new FormatException("Max depth exceeded");
                 try
                 {
                     char c = _src[_pos];

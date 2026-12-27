@@ -21,19 +21,34 @@ namespace ZGS.Analytics
         public byte[] BodyBytes { get; }
         public bool IsGzipped { get; }
         public int UncompressedUtf8Bytes { get; }
+        public string ClientRevision { get; }
+        public string ClientVersion { get; }
+        public string ClientChannel { get; }
+        public string ClientPlatform { get; }
+        public string ClientPlatformFamily { get; }
 
         public BatchHttpRequest(
             string logicalUrl,
             string secret,
             byte[] bodyBytes,
             bool isGzipped,
-            int uncompressedUtf8Bytes)
+            int uncompressedUtf8Bytes,
+            string clientRevision = null,
+            string clientVersion = null,
+            string clientChannel = null,
+            string clientPlatform = null,
+            string clientPlatformFamily = null)
         {
             LogicalUrl = logicalUrl;
             Secret = secret;
             BodyBytes = bodyBytes;
             IsGzipped = isGzipped;
             UncompressedUtf8Bytes = uncompressedUtf8Bytes;
+            ClientRevision = clientRevision ?? string.Empty;
+            ClientVersion = clientVersion ?? string.Empty;
+            ClientChannel = clientChannel ?? string.Empty;
+            ClientPlatform = clientPlatform ?? string.Empty;
+            ClientPlatformFamily = clientPlatformFamily ?? string.Empty;
         }
     }
 
@@ -44,19 +59,22 @@ namespace ZGS.Analytics
         public string BodyText { get; }
         public string RetryAfterHeader { get; }
         public bool IsHtml { get; }
+        public string ExceptionPolicyHeader { get; }
 
         public BatchHttpResult(
             bool isNetworkError,
             long httpStatusCode,
             string bodyText,
             string retryAfterHeader,
-            bool isHtml)
+            bool isHtml,
+            string exceptionPolicyHeader = null)
         {
             IsNetworkError = isNetworkError;
             HttpStatusCode = httpStatusCode;
             BodyText = bodyText;
             RetryAfterHeader = retryAfterHeader;
             IsHtml = isHtml;
+            ExceptionPolicyHeader = exceptionPolicyHeader;
         }
     }
 
@@ -103,7 +121,7 @@ namespace ZGS.Analytics
                 TotalBudget = TimeSpan.FromSeconds(15),
                 MinAttemptTimeoutSeconds = 2,
                 MaxAttemptTimeoutSeconds = 10,
-                CaptureResponseHeaders = new[] { "Retry-After" },
+                CaptureResponseHeaders = new[] { "Retry-After", ExceptionPolicyStore.PolicyResponseHeaderName },
                 OutcomeClassifier = ClassifyBatchAttempt,
                 RequestFactory = ctx =>
                 {
@@ -112,6 +130,19 @@ namespace ZGS.Analytics
                     req.downloadHandler = new DownloadHandlerBuffer();
                     req.SetRequestHeader("Content-Type", "application/json");
                     req.SetRequestHeader("X-Analytics-Secret", request.Secret);
+                    req.SetRequestHeader(
+                        ExceptionPolicyStore.CapabilityRequestHeaderName,
+                        ExceptionPolicyStore.SupportedCapabilityVersion.ToString(CultureInfo.InvariantCulture));
+                    if (!string.IsNullOrEmpty(request.ClientRevision))
+                        req.SetRequestHeader(ExceptionPolicyStore.ClientRevisionRequestHeaderName, request.ClientRevision);
+                    if (!string.IsNullOrEmpty(request.ClientVersion))
+                        req.SetRequestHeader(ExceptionPolicyStore.ClientVersionRequestHeaderName, request.ClientVersion);
+                    if (!string.IsNullOrEmpty(request.ClientChannel))
+                        req.SetRequestHeader(ExceptionPolicyStore.ClientChannelRequestHeaderName, request.ClientChannel);
+                    if (!string.IsNullOrEmpty(request.ClientPlatform))
+                        req.SetRequestHeader(ExceptionPolicyStore.ClientPlatformRequestHeaderName, request.ClientPlatform);
+                    if (!string.IsNullOrEmpty(request.ClientPlatformFamily))
+                        req.SetRequestHeader(ExceptionPolicyStore.ClientPlatformFamilyRequestHeaderName, request.ClientPlatformFamily);
                     if (request.IsGzipped)
                         req.SetRequestHeader("Content-Encoding", "gzip");
                     req.timeout = ctx.AttemptTimeoutSeconds;
@@ -132,7 +163,8 @@ namespace ZGS.Analytics
             bool isHtml = AnalyticsRouteAdapter.IsInterceptionPage(
                 response.GetHeader("Content-Type"), response.BodyText, response.GetHeader("cf-mitigated"));
             string retryAfter = response.GetHeader("Retry-After");
-            return new BatchHttpResult(isNetworkError, statusCode, response.BodyText, retryAfter, isHtml);
+            string exceptionPolicy = response.GetHeader(ExceptionPolicyStore.PolicyResponseHeaderName);
+            return new BatchHttpResult(isNetworkError, statusCode, response.BodyText, retryAfter, isHtml, exceptionPolicy);
         }
     }
 
@@ -162,6 +194,12 @@ namespace ZGS.Analytics
         private readonly Func<double> _nowSeconds;
         private readonly Func<DateTimeOffset> _utcNow;
         private readonly Func<double> _nextRandomUnit;
+        private readonly Action<string> _onExceptionPolicyHeader;
+        private readonly Func<string> _clientRevisionProvider;
+        private readonly Func<string> _clientVersionProvider;
+        private readonly Func<string> _clientChannelProvider;
+        private readonly Func<string> _clientPlatformProvider;
+        private readonly Func<string> _clientPlatformFamilyProvider;
         private readonly int _maxBatchItems;
         private readonly int _maxBatchUtf8Bytes;
         private readonly object _stateLock = new();
@@ -174,11 +212,13 @@ namespace ZGS.Analytics
         private int _effectiveBatchCap;
         private bool _authPaused;
         private bool _previousUnauthorized;
+        private long _obsoleteExceptionDroppedCount;
 
         public bool IsAuthPaused { get { lock (_stateLock) return _authPaused; } }
         public double NotBeforeSeconds { get { lock (_stateLock) return _notBefore; } }
         public int ConsecutiveFailures { get { lock (_stateLock) return _failures; } }
         public int EffectiveBatchCap { get { lock (_stateLock) return _effectiveBatchCap; } }
+        public long ObsoleteExceptionDroppedCount => Interlocked.Read(ref _obsoleteExceptionDroppedCount);
 
         public BatchEventTransport(
             string serverBaseUrl,
@@ -190,7 +230,13 @@ namespace ZGS.Analytics
             int maxBatchUtf8Bytes = DefaultMaxBatchUtf8Bytes,
             Func<double> nowSeconds = null,
             Func<DateTimeOffset> utcNow = null,
-            Func<double> nextRandomUnit = null)
+            Func<double> nextRandomUnit = null,
+            Action<string> onExceptionPolicyHeader = null,
+            Func<string> clientRevisionProvider = null,
+            Func<string> clientVersionProvider = null,
+            Func<string> clientChannelProvider = null,
+            Func<string> clientPlatformProvider = null,
+            Func<string> clientPlatformFamilyProvider = null)
         {
             if (string.IsNullOrWhiteSpace(serverBaseUrl))
                 throw new ArgumentException("serverBaseUrl is required", nameof(serverBaseUrl));
@@ -206,6 +252,12 @@ namespace ZGS.Analytics
             _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
             var rng = new System.Random();
             _nextRandomUnit = nextRandomUnit ?? (() => { lock (rng) return rng.NextDouble(); });
+            _onExceptionPolicyHeader = onExceptionPolicyHeader;
+            _clientRevisionProvider = clientRevisionProvider;
+            _clientVersionProvider = clientVersionProvider;
+            _clientChannelProvider = clientChannelProvider;
+            _clientPlatformProvider = clientPlatformProvider;
+            _clientPlatformFamilyProvider = clientPlatformFamilyProvider;
         }
 
         public void TriggerFlush()
@@ -325,17 +377,65 @@ namespace ZGS.Analytics
             try { _disposeCts.Dispose(); } catch { }
         }
 
+        private static string SanitizeAsciiHeaderValue(string raw, int maxLength = 64, bool rejectUnknown = false)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            string trimmed = raw.Trim();
+            if (trimmed.Length == 0 || trimmed.Length > maxLength)
+                return null;
+            if (rejectUnknown && string.Equals(trimmed, "unknown", StringComparison.OrdinalIgnoreCase))
+                return null;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char ch = trimmed[i];
+                if (ch < 32 || ch > 126)
+                    return null;
+            }
+            return trimmed;
+        }
+
         private BatchHttpRequest BuildBatchRequest(IReadOnlyList<EventQueueRecord> batch)
         {
             string json = AnalyticsJsonWriter.BuildV2BatchPayload(_canonicalAppId, batch);
             byte[] rawUtf8 = Encoding.UTF8.GetBytes(json);
+            string clientRev = null;
+            if (_clientRevisionProvider != null)
+            {
+                try { clientRev = SanitizeAsciiHeaderValue(ExceptionVersionNormalizer.NormalizeCodeRevision(_clientRevisionProvider()), 48); }
+                catch { clientRev = null; }
+            }
+            string clientVer = null;
+            if (_clientVersionProvider != null)
+            {
+                try { clientVer = SanitizeAsciiHeaderValue(ExceptionVersionNormalizer.NormalizeAppVersion(_clientVersionProvider()), 64, rejectUnknown: true); }
+                catch { clientVer = null; }
+            }
+            string clientChan = null;
+            if (_clientChannelProvider != null)
+            {
+                try { clientChan = SanitizeAsciiHeaderValue((_clientChannelProvider() ?? string.Empty).Trim().ToLowerInvariant(), 64); }
+                catch { clientChan = null; }
+            }
+            string clientPlat = null;
+            if (_clientPlatformProvider != null)
+            {
+                try { clientPlat = SanitizeAsciiHeaderValue(_clientPlatformProvider(), 64); }
+                catch { clientPlat = null; }
+            }
+            string clientFam = null;
+            if (_clientPlatformFamilyProvider != null)
+            {
+                try { clientFam = SanitizeAsciiHeaderValue((_clientPlatformFamilyProvider() ?? string.Empty).Trim().ToLowerInvariant(), 64); }
+                catch { clientFam = null; }
+            }
             if (rawUtf8.Length >= GzipThresholdBytes)
             {
                 byte[] gzipped = CompressGzip(rawUtf8);
                 if (gzipped.Length < rawUtf8.Length)
-                    return new BatchHttpRequest(_batchUrl, _secret, gzipped, true, rawUtf8.Length);
+                    return new BatchHttpRequest(_batchUrl, _secret, gzipped, true, rawUtf8.Length, clientRev, clientVer, clientChan, clientPlat, clientFam);
             }
-            return new BatchHttpRequest(_batchUrl, _secret, rawUtf8, false, rawUtf8.Length);
+            return new BatchHttpRequest(_batchUrl, _secret, rawUtf8, false, rawUtf8.Length, clientRev, clientVer, clientChan, clientPlat, clientFam);
         }
 
         /// <summary>Returns true to continue draining immediately, false to stop and respect backoff.</summary>
@@ -414,8 +514,8 @@ namespace ZGS.Analytics
                 return false;
             }
 
-            // Parse structured v2 per-item response (200, 400, 409, 429, 503).
-            if (status == 200 || status == 400 || status == 409 || status == 429 || status == 503)
+            // Parse structured v2 per-item response (200, 400, 409, 422, 429, 503).
+            if (status == 200 || status == 400 || status == 409 || status == 422 || status == 429 || status == 503)
             {
                 BatchResponseParseStatus parseStatus =
                     AnalyticsJsonWriter.ParseV2BatchResponse(response.BodyText, out BatchResponseEnvelope envelope);
@@ -433,6 +533,16 @@ namespace ZGS.Analytics
                     }
 
                     lock (_stateLock) _authPaused = false;
+                    long responsePolicyGeneration = 0;
+                    if (!string.IsNullOrEmpty(response.ExceptionPolicyHeader))
+                    {
+                        ExceptionPolicyStore.TryPeekHeaderGeneration(response.ExceptionPolicyHeader, out responsePolicyGeneration);
+                        if (_onExceptionPolicyHeader != null)
+                        {
+                            try { _onExceptionPolicyHeader(response.ExceptionPolicyHeader); }
+                            catch { }
+                        }
+                    }
                     var ackedSeqs = new List<long>(batch.Count);
                     var quarantineReqs = new List<QuarantineRequest>();
                     bool anyRetryable = false;
@@ -448,6 +558,27 @@ namespace ZGS.Analytics
                              string.Equals(item.Status, "duplicate", StringComparison.Ordinal)))
                         {
                             ackedSeqs.Add(rec.SequenceId);
+                        }
+                        else if (item.HttpStatus == 422 &&
+                                 string.Equals(item.Status, "rejected", StringComparison.Ordinal) &&
+                                 string.Equals(item.Reason, ExceptionPolicyStore.ObsoleteExceptionRejectionReason, StringComparison.Ordinal))
+                        {
+                            // Explicit server policy terminal rejection for obsolete app_exception build:
+                            // first guard against cross-node stale Edge rollback conflicts where the client
+                            // already holds a newer/same-generation Allow for this exact event build.
+                            long effectiveGen = item.PolicyGeneration > 0 ? item.PolicyGeneration : responsePolicyGeneration;
+                            bool conflictWithNewerAllow =
+                                AnalyticsJsonWriter.TryReadEventBuildIdentity(rec.EventJson, _canonicalAppId, out ExceptionBuildIdentity eventBuild) &&
+                                ExceptionPolicyStore.HasNewerAllowConflict(eventBuild, effectiveGen);
+                            if (conflictWithNewerAllow)
+                            {
+                                anyRetryable = true;
+                            }
+                            else
+                            {
+                                ackedSeqs.Add(rec.SequenceId);
+                                Interlocked.Increment(ref _obsoleteExceptionDroppedCount);
+                            }
                         }
                         else if (IsPermanentItemFailure(item.HttpStatus))
                         {
@@ -535,13 +666,25 @@ namespace ZGS.Analytics
                 seen[item.Index] = true;
 
                 // Accepted/duplicate responses MUST echo the exact sent event_id;
-                // non-null event_id on any item MUST strictly match batch[index].EventId.
+                // obsolete_exception_build 422 terminal ACKs MUST also echo exact event_id,
+                // status="rejected", and correspond to an actual app_exception/error event!
                 bool isAck = item.HttpStatus == 200 &&
                     (string.Equals(item.Status, "accepted", StringComparison.Ordinal) ||
                      string.Equals(item.Status, "duplicate", StringComparison.Ordinal));
+                bool isObsoleteAck = item.HttpStatus == 422 &&
+                    string.Equals(item.Reason, ExceptionPolicyStore.ObsoleteExceptionRejectionReason, StringComparison.Ordinal);
                 if (isAck)
                 {
                     if (!string.Equals(item.EventId, batch[item.Index].EventId, StringComparison.Ordinal))
+                        return false;
+                }
+                else if (isObsoleteAck)
+                {
+                    if (!string.Equals(item.Status, "rejected", StringComparison.Ordinal))
+                        return false;
+                    if (!string.Equals(item.EventId, batch[item.Index].EventId, StringComparison.Ordinal))
+                        return false;
+                    if (!IsExceptionQueueRecord(batch[item.Index]))
                         return false;
                 }
                 else if (item.EventId != null &&
@@ -551,6 +694,16 @@ namespace ZGS.Analytics
                 }
             }
             return true;
+        }
+
+        private static bool IsExceptionQueueRecord(EventQueueRecord record)
+        {
+            if (string.IsNullOrEmpty(record.EventJson))
+                return false;
+            if (!AnalyticsJsonWriter.TryReadRootStringField(record.EventJson, "event", out string eventName))
+                return false;
+            return string.Equals(eventName, "app_exception", StringComparison.Ordinal) ||
+                   string.Equals(eventName, "error", StringComparison.Ordinal);
         }
 
         internal static bool IsPermanentItemFailure(int status) =>

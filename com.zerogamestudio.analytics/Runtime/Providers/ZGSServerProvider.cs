@@ -127,13 +127,27 @@ namespace ZGS.Analytics
                 DeviceInfo.CaptureMainThreadSnapshot();
             }
             resolvedStoreChannel = ResolveStoreChannel(storeChannel);
+            string capturedChannel = resolvedStoreChannel;
+            Action<string> policyHandler = header =>
+                ExceptionPolicyStore.ApplyHeader(header, CaptureBuildIdentity(canonicalAppId, capturedChannel));
+            Func<string> revProvider = () => AnalyticsConfig.CodeRevision;
+            Func<string> verProvider = () => DeviceInfo.GetCachedOrCaptureSnapshot().AppVersion;
+            Func<string> chanProvider = () => capturedChannel;
+            Func<string> platProvider = () => DeviceInfo.GetCachedOrCaptureSnapshot().Platform;
+            Func<string> famProvider = () => DeviceInfo.GetCachedOrCaptureSnapshot().PlatformFamily;
 
             eventTransport = new BatchEventTransport(
                 serverUrl,
                 secret,
                 canonicalAppId,
                 eventStore,
-                httpClient: httpClient);
+                httpClient: httpClient,
+                onExceptionPolicyHeader: policyHandler,
+                clientRevisionProvider: revProvider,
+                clientVersionProvider: verProvider,
+                clientChannelProvider: chanProvider,
+                clientPlatformProvider: platProvider,
+                clientPlatformFamilyProvider: famProvider);
             diagnosticTransport = ReferenceEquals(eventStore, diagnosticStore)
                 ? eventTransport
                 : new BatchEventTransport(
@@ -142,10 +156,31 @@ namespace ZGS.Analytics
                     canonicalAppId,
                     diagnosticStore,
                     httpClient: httpClient,
-                    maxBatchItems: 10);
+                    maxBatchItems: 10,
+                    onExceptionPolicyHeader: policyHandler,
+                    clientRevisionProvider: revProvider,
+                    clientVersionProvider: verProvider,
+                    clientChannelProvider: chanProvider,
+                    clientPlatformProvider: platProvider,
+                    clientPlatformFamilyProvider: famProvider);
+        }
+
+        internal static ExceptionBuildIdentity CaptureBuildIdentity(string canonicalAppId, string storeChannel)
+        {
+            DeviceInfo.DeviceStaticSnapshot snap = DeviceInfo.GetCachedOrCaptureSnapshot();
+            return new ExceptionBuildIdentity(
+                appId: canonicalAppId,
+                appVersion: snap.AppVersion,
+                codeRevision: AnalyticsConfig.CodeRevision,
+                buildGuid: snap.BuildGuid,
+                platform: snap.Platform,
+                platformFamily: snap.PlatformFamily,
+                storeChannel: storeChannel,
+                isEditor: snap.IsEditor);
         }
 
         internal string CanonicalAppId => _canonicalAppId;
+        internal bool HasDurableEventStore => !_disposed && !_eventStore.IsLossyMemoryOnly;
         internal BatchEventTransport EventTransport => _eventTransport;
         internal BatchEventTransport DiagnosticTransport => _diagnosticTransport;
 
@@ -222,19 +257,134 @@ namespace ZGS.Analytics
                 props["identities"] = IdentityManager.ToList();
             }
 
-            AnalyticsBootstrap.AddEventProperties(normalizedEvent, props);
+            bool isWorkerReplay =
+                props.TryGetValue("worker_thread_replay", out object replayFlagObj) &&
+                replayFlagObj is bool replayFlag &&
+                replayFlag;
+
+            bool isExceptionEvent =
+                string.Equals(normalizedEvent, "app_exception", StringComparison.Ordinal) ||
+                string.Equals(normalizedEvent, "error", StringComparison.Ordinal);
+
+            // Enforce strict app ownership ONLY on worker replays; leave ordinary business props untouched.
+            if (isWorkerReplay && props.TryGetValue("app_id", out object targetAppObj))
+            {
+                props.Remove("app_id");
+                if (targetAppObj is string targetAppRaw && !string.IsNullOrWhiteSpace(targetAppRaw))
+                {
+                    if (!string.Equals(targetAppRaw.Trim(), _canonicalAppId, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+
+            AnalyticsBootstrap.AddEventProperties(
+                normalizedEvent,
+                props,
+                skipReservedIdentityKeys: isWorkerReplay || isExceptionEvent);
+            if (isExceptionEvent)
+            {
+                props = ExceptionReporter.EnsureExceptionCodeRevision(
+                    normalizedEvent, props, AnalyticsConfig.CodeRevision);
+            }
 
             // Use immutable main-thread-captured snapshot so background callers never touch UnityEngine C++ getters.
             DeviceInfo.DeviceStaticSnapshot snap = DeviceInfo.GetCachedOrCaptureSnapshot();
-            string appVersion = ExtractOverrideString(props, "app_version", snap.AppVersion, "0.0.0", 64);
+            string appVersion = isWorkerReplay
+                ? ExtractOverrideString(props, "app_version", "unknown", "unknown", 64)
+                : ExtractOverrideString(props, "app_version", snap.AppVersion, "0.0.0", 64);
             string platform = ExtractOverrideString(props, "platform", snap.Platform, "Unknown", 64);
+            // Only worker replays may override canonical v2 platform_family, store_channel, and build_id
+            // (with strict v2 enum validation); ordinary business events preserve exact baseline envelope fields.
+            string platformFamily = snap.PlatformFamily;
+            string storeChannel = _storeChannel;
             string country = ExtractOverrideString(props, "country", snap.Country, string.Empty, 16);
             string deviceModel = ExtractOverrideString(props, "device_model", snap.DeviceModel, string.Empty, 128);
             string buildId = snap.BuildGuid ?? string.Empty;
-            if (buildId.Length > 128) buildId = buildId.Substring(0, 128);
             bool isEditor = snap.IsEditor;
             if (props.TryGetValue("is_editor", out object isEditorObj) && isEditorObj is bool customEditor)
                 isEditor = customEditor;
+
+            bool incompleteReplayIdentity = false;
+            if (isWorkerReplay)
+            {
+                bool hasValidReplayVersion =
+                    props.TryGetValue("app_version", out object rvObj) &&
+                    rvObj is string rvStr &&
+                    !string.IsNullOrWhiteSpace(rvStr) &&
+                    !string.Equals(rvStr.Trim(), "unknown", StringComparison.OrdinalIgnoreCase);
+                bool hasValidReplayPlatform =
+                    props.TryGetValue("platform", out object rpObj) &&
+                    rpObj is string rpStr &&
+                    !string.IsNullOrWhiteSpace(rpStr);
+                bool hasValidReplayChannel = false;
+
+                if (props.TryGetValue("platform_family", out object pfObj) &&
+                    pfObj is string pfStr &&
+                    TryNormalizeValidPlatformFamily(pfStr, out string validFamily))
+                {
+                    platformFamily = validFamily;
+                }
+                if (props.TryGetValue("store_channel", out object scObj) &&
+                    scObj is string scStr &&
+                    !string.IsNullOrWhiteSpace(scStr))
+                {
+                    string candChan = scStr.Trim().ToLowerInvariant();
+                    if (DeviceInfo.IsValidStoreChannel(candChan))
+                    {
+                        storeChannel = candChan;
+                        hasValidReplayChannel = true;
+                    }
+                }
+                if (props.TryGetValue("build_id", out object bidObj) &&
+                    bidObj is string bidStr &&
+                    !string.IsNullOrWhiteSpace(bidStr))
+                {
+                    buildId = bidStr.Trim();
+                }
+                bool upstreamIncomplete =
+                    props.TryGetValue("worker_thread_replay_incomplete_identity", out object incObj) &&
+                    incObj is bool incFlag &&
+                    incFlag;
+                incompleteReplayIdentity =
+                    upstreamIncomplete ||
+                    !hasValidReplayVersion ||
+                    !hasValidReplayPlatform ||
+                    !hasValidReplayChannel;
+                if (incompleteReplayIdentity)
+                    props["worker_thread_replay_incomplete_identity"] = true;
+
+                // Strip envelope-owned replay identity keys from props after extracting to top-level envelope.
+                props.Remove("app_version");
+                props.Remove("platform");
+                props.Remove("platform_family");
+                props.Remove("store_channel");
+                props.Remove("build_id");
+                props.Remove("is_editor");
+            }
+            if (buildId.Length > 128) buildId = buildId.Substring(0, 128);
+
+            if (isExceptionEvent && !incompleteReplayIdentity)
+            {
+                string eventCodeRevision = props.TryGetValue("code_revision", out object revObj) && revObj != null
+                    ? ExceptionVersionNormalizer.NormalizeCodeRevision(revObj.ToString())
+                    : string.Empty;
+                var eventIdentity = new ExceptionBuildIdentity(
+                    appId: _canonicalAppId,
+                    appVersion: appVersion,
+                    codeRevision: eventCodeRevision,
+                    buildGuid: buildId,
+                    platform: platform,
+                    platformFamily: platformFamily,
+                    storeChannel: storeChannel,
+                    isEditor: isEditor);
+                ExceptionBuildIdentity currentIdentity = CaptureBuildIdentity(_canonicalAppId, _storeChannel);
+                if (ExceptionPolicyStore.IsMutedForEvent(eventIdentity, currentIdentity, isWorkerReplay))
+                {
+                    ExceptionPolicyStore.RecordMutedException();
+                    // Clean terminal suppression: never fail-return false so callers do not retry-loop.
+                    return true;
+                }
+            }
 
             string json;
             try
@@ -249,8 +399,8 @@ namespace ZGS.Analytics
                     seq: frozen.SessionEventSequence,
                     appVersion: appVersion,
                     platform: platform,
-                    platformFamily: snap.PlatformFamily,
-                    storeChannel: _storeChannel,
+                    platformFamily: platformFamily,
+                    storeChannel: storeChannel,
                     isEditor: isEditor,
                     country: country,
                     deviceModel: deviceModel,
@@ -286,10 +436,27 @@ namespace ZGS.Analytics
 
         public void LogError(string error, string stackTrace)
         {
+            var identity = CaptureBuildIdentity(_canonicalAppId, _storeChannel);
+            if (ExceptionPolicyStore.IsMuted(identity))
+            {
+                ExceptionPolicyStore.RecordMutedException();
+                return;
+            }
+
+            string sanitizedMessage = ExceptionReporter.Sanitize(error ?? string.Empty);
+            if (sanitizedMessage.Length > 512)
+                sanitizedMessage = sanitizedMessage.Substring(0, 512);
+            string stackTop = ExceptionReporter.BuildStackTop(stackTrace ?? string.Empty);
             LogEvent("app_exception", new Dictionary<string, object>
             {
-                ["exception_message"] = error,
-                ["exception_stacktrace"] = stackTrace?.Length > 1000 ? stackTrace.Substring(0, 1000) : stackTrace
+                ["schema_version"] = 1,
+                ["fatal"] = false,
+                ["exception_type"] = ExceptionReporter.ExtractExceptionType(error),
+                ["message"] = sanitizedMessage,
+                ["stack_hash"] = ExceptionReporter.ComputeStackHash(stackTrace ?? string.Empty),
+                ["stack_top"] = stackTop,
+                ["exception_message"] = sanitizedMessage,
+                ["exception_stacktrace"] = stackTop
             });
         }
 
@@ -387,6 +554,29 @@ namespace ZGS.Analytics
             }
             normalized = lower;
             return true;
+        }
+
+        private static bool TryNormalizeValidPlatformFamily(string raw, out string normalized)
+        {
+            normalized = string.Empty;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+            string cand = raw.Trim().ToLowerInvariant();
+            switch (cand)
+            {
+                case "pc":
+                case "ios":
+                case "android":
+                case "switch":
+                case "ps":
+                case "xbox":
+                case "web":
+                case "other":
+                    normalized = cand;
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static string ExtractOverrideString(

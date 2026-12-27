@@ -80,6 +80,8 @@ namespace ZGS.Analytics
         // Internal deterministic fault-injection hook for unit tests only.
         internal Action<FileStream, byte[]> TestSegmentWriteHook { get; set; }
         internal int DurableWaitTimeoutMs { get; set; } = 5000;
+        [ThreadStatic]
+        internal static long ReplayDeadlineStopwatchTicks;
 
         public string RootDirectory => _rootDir;
         public bool IsLossyMemoryOnly => false;
@@ -277,7 +279,22 @@ namespace ZGS.Analytics
 
             if (barrier != null)
             {
-                barrier.Wait(Math.Max(50, DurableWaitTimeoutMs));
+                int waitMs;
+                if (ReplayDeadlineStopwatchTicks > 0)
+                {
+                    long remainingTicks = ReplayDeadlineStopwatchTicks - System.Diagnostics.Stopwatch.GetTimestamp();
+                    double remainingMsDouble = remainingTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    waitMs = remainingMsDouble <= 0.0
+                        ? 0
+                        : Math.Min(DurableWaitTimeoutMs, (int)Math.Floor(remainingMsDouble));
+                }
+                else
+                {
+                    waitMs = Math.Max(50, DurableWaitTimeoutMs);
+                }
+
+                if (waitMs > 0)
+                    barrier.Wait(waitMs);
                 bool persisted;
                 lock (_lock)
                 {

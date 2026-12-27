@@ -89,6 +89,9 @@ namespace ZGS.Analytics
         /// <summary>分发渠道（空值自动按平台推导）</summary>
         public static string StoreChannel { get; set; }
 
+        /// <summary>规范化代码修订号（如 Plastic changeset 或构建 revision），由项目启动期配置</summary>
+        public static string CodeRevision { get; set; }
+
         /// <summary>批量上报刷新周期（秒，默认 10s）</summary>
         public static double BatchFlushIntervalSeconds { get; set; } = 10.0;
 

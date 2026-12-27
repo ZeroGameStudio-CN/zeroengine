@@ -10,8 +10,10 @@ Consolidated online telemetry and player services suite: Analytics, Leaderboards
 
 ZeroGameStudio 游戏分析 SDK，支持自建 ClickHouse 数据平台。
 
-**版本**: 4.0.1
+**版本**: 4.1.0
 **Unity**: 6000.6+
+
+4.1.0 新增跨项目共享托管异常采集与服务端驱动旧版静默机制：`AnalyticsBootstrap.ConfigureCodeRevision` 与 `EnableExceptionReporting`、`ExceptionReporter`（统一堆栈脱敏/深层自有帧保留/指纹去重/复发升级/Worker 线程有界落盘及保留原始 `app_version`+`code_revision` 的跨版本重放）、`ExceptionPolicyStore` 与 `POST /events/v2/batch` 能力协商头 `X-ZGS-Exception-Policy-Capabilities: 1` / `X-ZGS-Client-Revision` 及响应策略头 `X-ZGS-Exception-Policy`（支持精准退役构建短 TTL 软静默、显式 `allow` 回滚恢复与逐项 `422 obsolete_exception_build` 终态清理），并统一 `ZGSServerProvider.LogError` 的规范 `app_exception` 字段。
 
 4.0.1 加固反馈上传与持久队列可靠性：修复 Windows 256 KiB 日志压缩更新顺序、epoch 写入保护、断尾换行修复与空身份校验；截图重编码改为内存字节并返回后恢复 `RenderTexture.active`；收严 V2 预签票据与回执宽限期有界计时、对齐 legacy fallback 回执校验、规范化队列路径冲突检查并线程安全地自动桥接 `UploadSucceeded` / `UploadFailed` 公开回调。
 
@@ -318,6 +320,12 @@ Streamlit Dashboard (可视化)
    - 格式：`- [模块] 修改内容描述`。
 
 ## 更新日志
+
+### v4.1.0
+- [ExceptionReporting] 新增 `ExceptionReporter`、`ExceptionReportingOptions`、`ExceptionVersionNormalizer` 与 `ExceptionPolicyStore`，提供全项目复用的托管异常采集、路径/用户名脱敏、深层自有帧保留、规范堆栈指纹去重、会话配额（瞬态失败自动回滚配额与去重）、复发升级与按 `<appId>/<buildPurpose>` 分区隔离的 Worker 线程崩溃有界落盘重放（写端 64 KiB 预算、完整保存并重放原始 `app_version` 与 `code_revision`、严格 `appId` 归属校验与可选旧目录迁移 `EnableLegacyUnpartitionedReplay`）。
+- [AnalyticsBootstrap] 新增 `ConfigureCodeRevision(string)` 与 `EnableExceptionReporting(ExceptionReportingOptions)`（默认显式 opt-in，且默认 SDK 上报严格遵守构建事件投递资格，防止 `Off`/`AdvisoryOnly`/开发包写入正式诊断目录）。
+- [Events/Transport] `POST /events/v2/batch` 声明能力头 `X-ZGS-Exception-Policy-Capabilities: 1` 与运行构建头 `X-ZGS-Client-Revision` / `X-ZGS-Client-Version` / `X-ZGS-Client-Channel` / `X-ZGS-Client-Platform` / `X-ZGS-Client-Platform-Family`，仅在严格响应信封校验通过后应用 `X-ZGS-Exception-Policy`（跨 TTL 保留单调高水位 `generation`、显式 `allow` 回滚恢复与严格环境/类型 fail-closed），并将校验通过的逐条 `422 obsolete_exception_build` 视为干净终态（支持 64 层深嵌套属性免阻塞、不写 `quarantine.jsonl`、不重试）。
+- [ZGSServerProvider] 统一 `LogError` 为规范 `app_exception` 结构；统一在 `app_exception` 与旧 `error` 入口补全实时 `code_revision` 并执行重放安全、保留原始渠道/平台与严格多 Provider `app_id` 归属校验的服务端静默策略；保护 `worker_thread_replay` 免受全局附加属性回调覆写原始构建身份。
 
 ### v4.0.1
 - [ArtifactQueueStore] 修复 Windows 256 KiB 日志压缩在内存列表更新前执行导致触发压缩的新增/更新记录丢失的问题，并在写通追加前自动补齐断尾换行符以防止崩溃残行污染后续 CRC32 日志与墓碑记录。

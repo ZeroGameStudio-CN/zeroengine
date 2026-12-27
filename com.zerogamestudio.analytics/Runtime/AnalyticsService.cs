@@ -15,6 +15,55 @@ namespace ZGS.Analytics
 
         internal static bool IsInitialized => _initialized;
 
+        internal static int RegisteredServerProviderCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (var provider in SnapshotProviders())
+                {
+                    if (provider is ZGSServerProvider)
+                        count++;
+                }
+                return count;
+            }
+        }
+
+        internal static bool HasRegisteredServerProviderForApp(string appId)
+        {
+            string norm = (appId ?? string.Empty).Trim();
+            if (norm.Length == 0)
+                return false;
+            foreach (var provider in SnapshotProviders())
+            {
+                if (provider is ZGSServerProvider zgs &&
+                    string.Equals(zgs.CanonicalAppId, norm, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static bool HasDurableEventStoreForApp(string appId)
+        {
+            string norm = (appId ?? string.Empty).Trim();
+            if (norm.Length == 0)
+                return false;
+            foreach (var provider in SnapshotProviders())
+            {
+                if (provider is ZGSServerProvider zgs &&
+                    string.Equals(zgs.CanonicalAppId, norm, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return zgs.HasDurableEventStore;
+                }
+            }
+            return false;
+        }
+
+        internal static bool HasDurableDefaultEventStore =>
+            HasDurableEventStoreForApp(AnalyticsConfig.AppId);
+
         private static IAnalyticsProvider[] SnapshotProviders()
         {
             lock (ProvidersLock)
@@ -34,11 +83,16 @@ namespace ZGS.Analytics
 
         public static void AddProvider(IAnalyticsProvider provider)
         {
-            if (AnalyticsBootstrap.IsAutomationIsolated || provider == null) return;
+            TryAddProvider(provider);
+        }
+
+        internal static bool TryAddProvider(IAnalyticsProvider provider)
+        {
+            if (AnalyticsBootstrap.IsAutomationIsolated || provider == null) return false;
             lock (ProvidersLock)
             {
                 if (_providers.Contains(provider))
-                    return;
+                    return false;
                 if (provider is ZGSServerProvider zgsNew)
                 {
                     for (int i = 0; i < _providers.Count; i++)
@@ -47,11 +101,12 @@ namespace ZGS.Analytics
                             string.Equals(existing.CanonicalAppId, zgsNew.CanonicalAppId, System.StringComparison.Ordinal))
                         {
                             AnalyticsLog.LogWarning($"[ZGS.Analytics] Duplicate ZGSServerProvider ignored for app_id '{zgsNew.CanonicalAppId}'.");
-                            return;
+                            return false;
                         }
                     }
                 }
                 _providers.Add(provider);
+                return true;
             }
         }
 
@@ -85,6 +140,8 @@ namespace ZGS.Analytics
         /// </summary>
         public static void Shutdown()
         {
+            AnalyticsBootstrap.InvalidateDefaultEventDelivery();
+            ExceptionReporter.OnDefaultDeliveryShutdown();
             IAnalyticsProvider[] providers;
             lock (ProvidersLock)
             {
@@ -138,15 +195,66 @@ namespace ZGS.Analytics
                 return false;
             }
 
+            bool isWorkerReplay =
+                parameters != null &&
+                parameters.TryGetValue("worker_thread_replay", out object replayFlagObj) &&
+                replayFlagObj is bool replayFlag &&
+                replayFlag;
+
+            string targetAppId = null;
+            int serverProviderCount = 0;
+            for (int i = 0; i < providers.Length; i++)
+            {
+                if (providers[i] is ZGSServerProvider)
+                    serverProviderCount++;
+            }
+            if (isWorkerReplay)
+            {
+                if (parameters.TryGetValue("app_id", out object appObj) &&
+                    appObj is string appStr &&
+                    !string.IsNullOrWhiteSpace(appStr))
+                {
+                    targetAppId = appStr.Trim();
+                }
+                else
+                {
+                    // Multi-provider worker replay without explicit app_id cannot prove ownership:
+                    // fail closed so neither foreign delivery nor premature source-file deletion occurs.
+                    if (serverProviderCount > 1)
+                    {
+                        AnalyticsLog.LogWarning(
+                            "[ZGS.Analytics] Rejected worker_thread_replay missing app_id with multiple ZGSServerProvider instances.");
+                        return false;
+                    }
+                }
+            }
+
             bool accepted = false;
+            bool hasTargetServerProvider = false;
+            bool targetServerAccepted = false;
             foreach (var provider in providers)
             {
+                if (isWorkerReplay && targetAppId != null && provider is ZGSServerProvider zgsProvider &&
+                    !string.Equals(zgsProvider.CanonicalAppId, targetAppId, System.StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 try
                 {
                     if (provider is IAnalyticsEnqueueProvider enqueueProvider)
-                        accepted |= enqueueProvider.TryLogEvent(eventName, parameters, frozenOptions);
+                    {
+                        bool providerAccepted = enqueueProvider.TryLogEvent(eventName, parameters, frozenOptions);
+                        accepted |= providerAccepted;
+                        if (isWorkerReplay && provider is ZGSServerProvider)
+                        {
+                            hasTargetServerProvider = true;
+                            targetServerAccepted |= providerAccepted;
+                        }
+                    }
                     else
+                    {
                         provider.LogEvent(eventName, parameters);
+                    }
                 }
                 catch (System.Exception exception)
                 {
@@ -154,6 +262,12 @@ namespace ZGS.Analytics
                         $"[ZGS.Analytics] Provider rejected event with exception: {exception.Message}");
                 }
             }
+
+            // For worker_thread_replay targeting a registered ZGSServerProvider, never let an auxiliary
+            // custom IAnalyticsEnqueueProvider (e.g. volatile memory sink) mask a durable target failure
+            // and trigger premature deletion of the spooled crash file.
+            if (isWorkerReplay && serverProviderCount > 0)
+                return hasTargetServerProvider && targetServerAccepted;
 
             return accepted;
         }
