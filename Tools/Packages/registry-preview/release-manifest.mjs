@@ -8403,18 +8403,44 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "2b5ce26bcae7f596397e2bb907544b6759215d78659199822ab494c3c65b63f8",
           "excludedFileCount": 16,
-          "excludedFilesSha256": "344a5d9704d21328759f36a64c4d525fc44474184a10aa299b53d324a462a5a7"
+          "excludedFilesSha256": "344a5d9704d21328759f36a64c4d525fc44474184a10aa299b53d324a462a5a7",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d7bf5a95-6dbfbd746607/"
+        },
+        "2.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.localization-2.5.0.tgz",
+          "bytes": 103330,
+          "sha256": "9026d12a9666f3da73f263517babe2fec5800dea8b97a33420a461f51acbc00f",
+          "sha512": "sha512-kJgkSZf9ReRV39MKp0RyZShrlcGde5ly3QfLsRqklj30WEh7rsfBem3LnGHEsJU9qvrA3/y8JRG5AfoRAsBfqw==",
+          "sourceCommit": "66d0c72450f191cb169c1ae156f68d22f71f5c8a",
+          "sourceTree": "541099d759c6fed1cabaeca0b2402c1a1b80200f",
+          "matchedSourceFiles": 92,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.18.0",
+            "com.unity.localization": "1.4.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "4b4dd4251243723e32ecbc6486c1d527821381d7a58e7ad1e903f8adfbdf065b",
+          "excludedFileCount": 16,
+          "excludedFilesSha256": "4c679622db610d508ddb43734963b18644de89043077d3fc6b255326147552d9"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-d7bf5a95-6dbfbd746607/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-66d0c724-a00033d2a4fe/",
       "metadataAsset": "com.zerogamestudio.zeroengine.localization-registry.json",
       "tags": {
-        "latest": "2.4.0",
+        "latest": "2.5.0",
         "preview": "2.1.1-ze-core.240.1"
       },
       "summary": {
         "displayName": "ZeroEngine Localization",
-        "description": "ZeroEngine Localization platform: pure-C# script-safe locale registry, catalog/CSV/JSON single-source pipeline, terminology glossary, linguistic linters (Korean batchim, French elision, CLDR plurals, inflection risks), 11-gate audit engine, unified runtime hub, optional TMP font routing/coverage, and provider-agnostic async localization.",
+        "description": "ZeroEngine Localization platform: pure-C# script-safe locale registry, catalog/CSV/JSON single-source pipeline, terminology glossary, declarative style/voice bible, context-rich AI prompt pack & two-pass de-AI review diff codecs, linguistic linters (Korean batchim, French elision, CLDR plurals, inflection risks), 12-gate audit engine (with Gate 12 style/de-AI hygiene), unified runtime hub, optional TMP font routing/coverage, and provider-agnostic async localization.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -10773,5 +10799,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-26T15:19:45Z"
+  "updatedAt": "2026-12-27T03:13:27Z"
 };
