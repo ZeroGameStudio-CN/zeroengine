@@ -788,13 +788,37 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "1ea3963b2df1c7b625002226caec934c839b37b6f4bb854117f3f9c266e9e771",
           "excludedFileCount": 21,
-          "excludedFilesSha256": "d4443a5b17d84f3961ae71d6b33e310f8c538bfa2e5d0899a08b9368b0f7419e"
+          "excludedFilesSha256": "d4443a5b17d84f3961ae71d6b33e310f8c538bfa2e5d0899a08b9368b0f7419e",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/"
+        },
+        "0.4.2": {
+          "asset": "com.zerogamestudio.zeroengine.modsystem-0.4.2.tgz",
+          "bytes": 38078,
+          "sha256": "2be0b7f60983bc74c9013d5d947c0984c8facb9b48738f2802823bb754d667f5",
+          "sha512": "sha512-fima3kDLICbZxEKCLrKWd002WhFXkq6vF+98twGtQj0rN06Wh6+zCb9ZwFSemVwmRzWzh+H/AGTfioe92EtcKw==",
+          "sourceCommit": "2ff6b49ed7b72ac69050885531865169bab7bfc3",
+          "sourceTree": "6bcced29bb3b6bacabe1a0df6cb5ebf52178f0a9",
+          "matchedSourceFiles": 71,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.nuget.newtonsoft-json": "3.2.1",
+            "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "a96daf077d0d2c23c6e42da8a748ff56a940aa8f3d2fde672484fe8d8932249c",
+          "excludedFileCount": 26,
+          "excludedFilesSha256": "ecbf0234a49f23a84a9064c866c69a9da409dda2a35a7be5658a15a5c5ff78d4"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-384fd552-34d001263f60/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-2ff6b49e-351f80951fe3/",
       "metadataAsset": "com.zerogamestudio.zeroengine.modsystem-registry.json",
       "tags": {
-        "latest": "0.4.1"
+        "latest": "0.4.2"
       },
       "summary": {
         "displayName": "ZeroEngine Mod System",
@@ -11406,5 +11430,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-27T11:00:57Z"
+  "updatedAt": "2026-12-27T11:48:18Z"
 };
