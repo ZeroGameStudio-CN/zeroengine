@@ -51,7 +51,9 @@ namespace ZeroEngine.Favorites.Editor
 
         internal void SimulateDisableForTest() => OnDisable();
 
+#if ZEROENGINE_FAVORITES_ZGS_MENU_ALIASES
         [MenuItem("ZGS/常用收藏", false, 240)]
+#endif
         [MenuItem("Window/ZeroEngine/Favorites", false, 240)]
         public static FavoritesWindow Open()
         {

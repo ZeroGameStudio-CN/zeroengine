@@ -20,6 +20,22 @@ namespace ZeroEngine.Favorites.Editor.Tests
         private string _storagePath;
         private string _historyPath;
 
+        [Test]
+        public void FavoritesEntrypoints_KeepWindowAndShortcutIndependentOfRootAliases()
+        {
+            var quick = typeof(FavoritesQuickPopup).GetMethod(nameof(FavoritesQuickPopup.Open));
+            var window = typeof(FavoritesWindow).GetMethod(nameof(FavoritesWindow.Open), Type.EmptyTypes);
+            Assert.That(quick.IsDefined(typeof(UnityEditor.ShortcutManagement.ShortcutAttribute), false), Is.True);
+            var paths = new[] { window, quick }.SelectMany(method => method.GetCustomAttributes(typeof(MenuItem), false))
+                .Cast<MenuItem>().Select(menu => menu.menuItem).ToArray();
+            Assert.That(paths, Does.Contain("Window/ZeroEngine/Favorites"));
+#if ZEROENGINE_FAVORITES_ZGS_MENU_ALIASES
+            Assert.That(paths.Count(path => path.StartsWith("ZGS/", StringComparison.Ordinal)), Is.EqualTo(2));
+#else
+            Assert.That(paths.Any(path => path.StartsWith("ZGS/", StringComparison.Ordinal)), Is.False);
+#endif
+        }
+
         [SetUp]
         public void SetUp()
         {

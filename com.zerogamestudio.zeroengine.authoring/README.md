@@ -42,18 +42,9 @@ ZeroEngine Dashboard 4.7.2 是一个可选、仅限 Unity Editor 的简体中文
 
 ## 安装
 
-在消费项目的 `Packages/manifest.json` 中添加 Git UPM 依赖，并与其他 ZeroEngine 包固定到同一个测试提交：
+从 ZE Registry 或签名归档安装 `com.zerogamestudio.zeroengine.authoring` 以及配套的 `com.zerogamestudio.zeroengine.editor-ui`。清单与锁文件一起提交。使用 Git UPM 的工程需将这两个包的独立目录固定到同一笔已验证提交。
 
-```json
-{
-  "dependencies": {
-    "com.zerogamestudio.zeroengine.dashboard": "https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.dashboard#<tested-commit>",
-    "com.zerogamestudio.zeroengine.editor-ui": "https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.editor-ui#<tested-commit>"
-  }
-}
-```
-
-Dashboard 依赖 editor-ui 1.5.0 及以上。使用 Git UPM 时，请将两者显式固定到同一测试提交。
+工作台、收藏、资源预算和数据工具箱都由本包交付。保留原程序集名称，升级时移除旧独立包的引用，避免重复加载。
 
 本地 `file:` 依赖只用于临时联调，不应进入共享分支。
 
@@ -252,14 +243,12 @@ Editor-only personal grouped asset & prefab favorites, quick-switcher popup, and
 - **Multi-group membership & aliases**: Pin the same Prefab, ScriptableObject, Scene, Material, or Folder into multiple task groups with Morandi color rails, custom display aliases, and notes without renaming original files.
 - **Zero-friction drag & drop**: Drag assets from Project into any group, reorder across groups, or drag favorite assets directly into Scene View, Hierarchy, or Inspector ObjectFields without stealing current `Selection`.
 - **Three access surfaces**:
-  - Dockable UI Toolkit window (`ZGS/常用收藏` or `Window/ZeroEngine/Favorites`)
-  - Instant hotkey quick-switcher popup (`Alt+Shift+F`, `ZGS/快捷收藏浮窗`)
+  - Dockable UI Toolkit window (`Window/ZeroEngine/Favorites`)
+  - Instant hotkey quick-switcher popup (`Alt+Shift+F`)
   - ZeroEngine Dashboard embedded panel (`ZGS > 工作台 > 常用收藏`)
-- **Optional Data Manager bridge**: When `com.zerogamestudio.zeroengine.data-toolkit` is present, `[ManageableData]` ScriptableObjects can jump directly into Data Manager without adding a hard package dependency.
+- **Data Manager bridge**: `[ManageableData]` assets can open in the bundled Data Manager.
 
-## Install
-
-Pin `com.zerogamestudio.zeroengine.favorites` and `com.zerogamestudio.zeroengine.editor-ui@2.0.0-preview.4` together in `Packages/manifest.json`.
+Since Authoring 1.1, Favorites uses the workbench, the Window menu and the existing shortcut. Projects that rely on the extra `ZGS/常用收藏` and `ZGS/快捷收藏浮窗` aliases can enable the `ZEROENGINE_FAVORITES_ZGS_MENU_ALIASES` scripting define. The window, personal groups, preferences and shortcut identity stay the same.
 
 ---
 
@@ -285,15 +274,9 @@ ZeroEngine Asset Budget 是跨项目的纯 **Editor-only** 资源包体与内存
   - 识别无 `TerrainData` 项目中仍开启的 `m_SupportsTerrainHoles` 以及未使用的 `m_ReflectionProbeBlending` / `m_ReflectionProbeBoxProjection`；
   - 识别 Windows Standalone 冗余 `Direct3D12` 图形 API 及非 `OptimizeSize` 的 IL2CPP 代码生成设置。
 
-## 安装与入口
+## 入口
 
-在消费项目中通过 ZE Registry 或固定测试 commit 的 Git UPM 依赖安装：
-
-```json
-"com.zerogamestudio.zeroengine.asset-budget": "https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.asset-budget#<tested-commit>"
-```
-
-同时确保与 `com.zerogamestudio.zeroengine.editor-ui` 及 `com.zerogamestudio.zeroengine.dashboard` 处于同一已验证版本队列。安装后从 `ZGS > 工作台` 的「质量与性能 → 资源与内存预算」打开面板，或右键 `Create > ZeroEngine > Asset Budget > Asset Budget Profile` 创建项目配置档。
+安装后从 `ZGS > 工作台` 的「质量与性能 → 资源与内存预算」打开面板，或右键 `Create > ZeroEngine > Asset Budget > Asset Budget Profile` 创建项目配置档。
 
 ## EditMode 回归门禁示例
 
@@ -320,9 +303,7 @@ Version 2.3.0 preserves the existing browser and imports
 P6's deterministic `ConfigValidationReport`, issue/severity contracts and Markdown
 writer. Projects supply their own validators and output paths.
 
-## Install
-
-Add the package through Unity Package Manager using the Git URL for this repository and the `com.zerogamestudio.zeroengine.data-toolkit` path. Production projects should pin a release tag or reviewed commit.
+The Data Toolkit editor assembly is under `Editor/DataToolkit` in the Authoring package.
 
 Version 2.3.1 requires Editor UI 1.5.0 for typed workspace routes. Git UPM consumers should pin the Editor UI package at the same tested commit.
 
@@ -548,9 +529,7 @@ Package tests use synthetic adapters and in-memory assets; they cover identity, 
 
 ## Installation
 
-Consumers should install via ZE Registry or signed ZE Archives (or pin `https://github.com/ZeroGameStudio-CN/zeroengine.git?path=com.zerogamestudio.zeroengine.preview#<tested-commit>` for legacy Git consumers), and declare its Editor UI dependency explicitly. A local `file:` dependency is for temporary validation only.
-
-To run package tests, include `com.zerogamestudio.zeroengine.preview` in the consumer manifest's `testables` array and run `ZeroEngine.Preview.Tests.PreviewContractTests` and `ZeroEngine.Preview.Tests.FeatureGateContractTests`. See [Unity package testing](https://docs.unity3d.com/cn/current/Manual/cus-tests.html).
+For package tests, select a full delivery that includes `Tests/`, include `com.zerogamestudio.zeroengine.authoring` in the consumer manifest's `testables` array and run `ZeroEngine.Preview.Tests.PreviewContractTests` and `ZeroEngine.Preview.Tests.FeatureGateContractTests`. See [Unity package testing](https://docs.unity3d.com/cn/current/Manual/cus-tests.html).
 
 ## Inspect a session / 只读预览清单
 

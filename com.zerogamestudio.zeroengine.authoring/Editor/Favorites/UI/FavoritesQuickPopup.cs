@@ -67,7 +67,9 @@ namespace ZeroEngine.Favorites.Editor
         internal Action CloseOverrideForTest { get; set; }
 
         [Shortcut("ZeroEngine/Favorites/Quick Switcher", KeyCode.F, ShortcutModifiers.Alt | ShortcutModifiers.Shift)]
+#if ZEROENGINE_FAVORITES_ZGS_MENU_ALIASES
         [MenuItem("ZGS/快捷收藏浮窗 _#&f", false, 241)]
+#endif
         public static void Open()
         {
             var existing = Resources.FindObjectsOfTypeAll<FavoritesQuickPopup>().FirstOrDefault();
