@@ -4318,18 +4318,43 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "d8fc6448451be4878d14f5362234a13b39113a8376b469a395674eb8e79c893a",
           "excludedFileCount": 104,
-          "excludedFilesSha256": "7bab9578161deece2f12dbfe497fd7e07b18eb8c54b25497f6a773893f52aa08"
+          "excludedFilesSha256": "7bab9578161deece2f12dbfe497fd7e07b18eb8c54b25497f6a773893f52aa08",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-25e4ea2a-50bb8cb66795/"
+        },
+        "2.14.0": {
+          "asset": "com.zerogamestudio.zeroengine.ui-2.14.0.tgz",
+          "bytes": 266764,
+          "sha256": "76b4f02f9d53d72e563e656aba8cc5e67c6e8963cc41ddde4673435fd5a5fdc7",
+          "sha512": "sha512-e8fiQoZ/4fxv0bUz1220gIDKf3bEZSlsURg1nCnNCCYJClwol34hAYHbLRBLuIy2XfL/XGM4U9OpvXQS1GVwiw==",
+          "sourceCommit": "6f2ff838cc28b38dc695bdc872fab2a0c42a3533",
+          "sourceTree": "bb4f199a89cdb19faf964a2a242977224ad5f622",
+          "matchedSourceFiles": 257,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.18.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.8",
+            "com.unity.textmeshpro": "3.0.6"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "c6da7f4b7c2b6d4412226080458cff72e0825cdcbdc3c4f42fb7d8d00898dd9d",
+          "excludedFileCount": 107,
+          "excludedFilesSha256": "f8b7891f892ba07774981369c1a5a82685aade29d29718a285293cc8e95690bf"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-25e4ea2a-50bb8cb66795/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-6f2ff838-135120fd4c55/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ui-registry.json",
       "tags": {
-        "latest": "2.13.2",
+        "latest": "2.14.0",
         "preview": "2.9.1-ze-core.251.1"
       },
       "summary": {
         "displayName": "ZeroEngine UI",
-        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), inline rich-text chrome (pills, dividers, scoped sprite sheets, overflow indicators), unified off-screen navigation and directional edge-glow threat alerts, NodeGraph UI, and optional MVVM framework.",
+        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), inline rich-text chrome (pills, dividers, scoped sprite sheets, overflow indicators), unified off-screen navigation and directional edge-glow threat alerts, decoupled editorial HUD toasts, live-radio comms banners, multi-stage emergency banners, NodeGraph UI, and optional MVVM framework.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -11302,5 +11327,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-27T09:27:32Z"
+  "updatedAt": "2026-12-27T09:35:03Z"
 };
