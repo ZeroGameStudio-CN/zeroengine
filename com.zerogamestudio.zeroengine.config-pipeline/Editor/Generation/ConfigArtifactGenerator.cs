@@ -56,6 +56,11 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                 throw new ArgumentNullException(nameof(document));
             }
 
+            if (context != null && context.TargetScope != options.TargetScope)
+            {
+                throw new ArgumentException("Write context and output target scopes differ.", nameof(context));
+            }
+
             byte[] json = CanonicalJsonWriter.WriteUtf8(document.Root);
             string sourceHash = ConfigHash.Sha256(json);
             string artifactHash = ConfigHash.Sha256(json);
@@ -137,9 +142,7 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
 
         private static void ValidateOptions(ConfigArtifactGenerationOptions options)
         {
-            if (options.TargetScope != "shared" &&
-                options.TargetScope != "client" &&
-                options.TargetScope != "server")
+            if (!ConfigScopes.ParseOrNull(options.TargetScope).HasValue)
             {
                 throw new ArgumentException("Target scope is invalid.", nameof(options));
             }

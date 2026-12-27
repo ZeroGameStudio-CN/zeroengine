@@ -56,6 +56,9 @@ namespace ZeroGameStudio.ConfigPipeline.Tests
             var options = Options();
             var generator = new ConfigArtifactGenerator(schema, options);
 
+            Assert.Throws<System.ArgumentException>(() =>
+                generator.Write(normalized.Document, new ConfigWriteContext("server", "Generated")));
+
             var first = generator.Write(
                 normalized.Document,
                 new ConfigWriteContext("client", "Generated"));

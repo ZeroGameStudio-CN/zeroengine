@@ -366,20 +366,10 @@ namespace ZeroGameStudio.ConfigPipeline
 
         private static ConfigFieldScope ParseScope(string value, string path)
         {
-            switch (value)
-            {
-                case "shared":
-                    return ConfigFieldScope.Shared;
-                case "client":
-                    return ConfigFieldScope.Client;
-                case "server":
-                    return ConfigFieldScope.Server;
-                default:
-                    throw new ConfigSchemaException(
-                        "SCHEMA_SCOPE_INVALID",
-                        path + "/x-zgs-scope",
-                        "Scope must be shared, client, or server.");
-            }
+            return ConfigScopes.ParseOrNull(value) ?? throw new ConfigSchemaException(
+                "SCHEMA_SCOPE_INVALID",
+                path + "/x-zgs-scope",
+                "Scope must be shared, client, or server.");
         }
 
         private static string RequireString(JObject source, string propertyName, string path)

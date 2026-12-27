@@ -241,7 +241,7 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                 {
                     ConfigObjectNode target = RequireObject(targetNode, id + ".targets[]", TargetKeys);
                     string scope = RequireString(target, "scope", id);
-                    if (scope != "shared" && scope != "client" && scope != "server")
+                    if (!ConfigScopes.ParseOrNull(scope).HasValue)
                     {
                         throw new InvalidDataException("Invalid target scope: " + scope);
                     }

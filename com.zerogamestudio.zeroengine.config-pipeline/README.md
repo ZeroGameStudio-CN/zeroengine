@@ -4,6 +4,14 @@ Schema-first configuration pipeline for Unity 6000.6+ projects. It keeps one
 authoring source, validates through a typed intermediate document, emits
 deterministic artifacts, and loads immutable runtime snapshots.
 
+## Reading manifests in 2.5
+
+The four-argument `ConfigArtifactContract` keeps the existing client call
+signature and now requires an exact `client` target. Callers of shared and
+server feeds must supply the fifth argument explicitly before upgrading.
+Use the target selected by the application, never the value read from the
+incoming manifest. See [project integration](Documentation~/PROJECT_INTEGRATION.md).
+
 ## Minimal authoring views
 
 

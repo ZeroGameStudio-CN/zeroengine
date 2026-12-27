@@ -21,6 +21,30 @@ namespace ZeroGameStudio.ConfigPipeline
         Server
     }
 
+    // Fields and manifests use the same wire names. Only fields inherit shared values.
+    public static class ConfigScopes
+    {
+        public const string Shared = "shared";
+        public const string Client = "client";
+        public const string Server = "server";
+
+        public static ConfigFieldScope? ParseOrNull(string value) => value switch
+        {
+            Shared => ConfigFieldScope.Shared,
+            Client => ConfigFieldScope.Client,
+            Server => ConfigFieldScope.Server,
+            _ => null
+        };
+
+        internal static string RequireTarget(string targetScope)
+        {
+            if (targetScope == null) throw new ArgumentNullException(nameof(targetScope));
+            if (!ParseOrNull(targetScope).HasValue)
+                throw new ArgumentException("Invalid target scope.", nameof(targetScope));
+            return targetScope;
+        }
+    }
+
     public enum ConfigIntegerType
     {
         Int32,

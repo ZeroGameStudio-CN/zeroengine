@@ -34,7 +34,12 @@ namespace ZeroGameStudio.ConfigPipeline
             SourceHash = RequireHash(sourceHash, nameof(sourceHash));
             ArtifactHash = RequireHash(artifactHash, nameof(artifactHash));
             ArtifactPath = RequireRelativePath(artifactPath, nameof(artifactPath));
-            TargetScope = RequireText(targetScope, nameof(targetScope));
+            if (!ConfigScopes.ParseOrNull(targetScope).HasValue)
+            {
+                throw new ConfigArtifactException("CONFIG_MANIFEST_SCOPE_INVALID", "Invalid manifest targetScope.");
+            }
+
+            TargetScope = targetScope;
         }
 
         public int FormatVersion { get; }

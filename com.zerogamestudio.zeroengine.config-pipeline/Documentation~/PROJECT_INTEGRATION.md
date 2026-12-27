@@ -68,6 +68,34 @@ Project Editor code registers business validators and an asset resolver with
 `ConfigMaintenanceRegistry`; JSON never names arbitrary code types. Runtime code
 uses `ConfigArtifactReader` with a compiled `ConfigArtifactContract`, then maps the
 immutable `ConfigDocument` to the project's domain model/catalog.
+
+### Target scope when upgrading to 2.5
+
+Pass the scope selected by your own target profile. For example, a consumer
+loading a shared catalog uses the following contract.
+
+```csharp
+var expected = new ConfigArtifactContract(
+    configSetId, schemaId, schemaVersion, schemaHash, ConfigScopes.Shared);
+var document = new ConfigArtifactReader().Read(artifactBytes, manifestBytes, expected);
+```
+
+Use `ConfigScopes.Client`, `ConfigScopes.Server` or `ConfigScopes.Shared`.
+The original four-argument constructor is client-only. A shared **field** can
+be present in a client projection. A shared **artifact** needs its own
+explicit target, even if it has the same JSON and schema as the client version.
+Never derive the expected scope from an untrusted manifest or retry a rejected
+read without its manifest.
+
+A valid but different target raises `CONFIG_TARGET_SCOPE_MISMATCH` before
+payload decoding. An unknown scope string in a manifest raises
+`CONFIG_MANIFEST_SCOPE_INVALID`. Keep the last valid snapshot on failure.
+Editor JSON candidate export checks the selected profile against an existing
+manifest before writing. Its separate, explicitly unbased authoring path for
+input without a manifest is unchanged. Manifest formatVersion remains 1.
+
+### Catalog updates
+
 Apply catalog changes through `ConfigCatalogMaintenanceService`; new artifacts
 under `Assets/` and their new directories receive deterministic paired `.meta`
 artifacts transactionally.

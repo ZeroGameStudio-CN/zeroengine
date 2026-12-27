@@ -52,7 +52,7 @@ namespace ZeroGameStudio.ConfigPipeline
     {
         public ConfigWriteContext(string targetScope, string outputRoot)
         {
-            TargetScope = targetScope ?? throw new ArgumentNullException(nameof(targetScope));
+            TargetScope = ConfigScopes.RequireTarget(targetScope);
             OutputRoot = outputRoot ?? throw new ArgumentNullException(nameof(outputRoot));
         }
 
@@ -65,7 +65,7 @@ namespace ZeroGameStudio.ConfigPipeline
     {
         public ConfigValidationContext(string targetScope)
         {
-            TargetScope = targetScope ?? throw new ArgumentNullException(nameof(targetScope));
+            TargetScope = ConfigScopes.RequireTarget(targetScope);
         }
 
         public string TargetScope { get; }

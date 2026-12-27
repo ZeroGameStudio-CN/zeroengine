@@ -24,7 +24,7 @@ namespace ZeroGameStudio.ConfigPipeline
             }
 
             var diagnostics = new List<ConfigDiagnostic>();
-            ConfigFieldScope? targetScope = TryParseTargetScope(context?.TargetScope);
+            ConfigFieldScope? targetScope = ConfigScopes.ParseOrNull(context?.TargetScope);
             var primaryKeys = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             var compositePrimaryKeys = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             var references = new List<ReferenceValue>();
@@ -300,21 +300,6 @@ namespace ZeroGameStudio.ConfigPipeline
                     document,
                     dataPath,
                     "Duplicate composite primary key (" + identity + ")."));
-            }
-        }
-
-        private static ConfigFieldScope? TryParseTargetScope(string scope)
-        {
-            switch (scope)
-            {
-                case "shared":
-                    return ConfigFieldScope.Shared;
-                case "client":
-                    return ConfigFieldScope.Client;
-                case "server":
-                    return ConfigFieldScope.Server;
-                default:
-                    return null;
             }
         }
 

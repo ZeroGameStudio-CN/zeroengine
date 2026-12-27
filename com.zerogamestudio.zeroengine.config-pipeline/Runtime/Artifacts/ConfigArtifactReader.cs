@@ -1,15 +1,24 @@
 using System;
-using System.Text;
 
 namespace ZeroGameStudio.ConfigPipeline
 {
     public sealed class ConfigArtifactReader
     {
+        /// <summary>Checks identity, target and integrity before returning the document.</summary>
         public ConfigDocument Read(
             byte[] artifactJson,
             byte[] manifestJson,
             ConfigArtifactContract expectedContract)
+            => Read(artifactJson, manifestJson, expectedContract, out _);
+
+        /// <summary>Returns the same validated manifest for callers that also need source metadata.</summary>
+        public ConfigDocument Read(
+            byte[] artifactJson,
+            byte[] manifestJson,
+            ConfigArtifactContract expectedContract,
+            out ConfigManifest validatedManifest)
         {
+            validatedManifest = null;
             if (artifactJson == null)
             {
                 throw new ArgumentNullException(nameof(artifactJson));
@@ -37,6 +46,13 @@ namespace ZeroGameStudio.ConfigPipeline
             }
 
             RequireEqual("schemaHash", expectedContract.SchemaHash, manifest.SchemaHash);
+            if (!string.Equals(expectedContract.TargetScope, manifest.TargetScope, StringComparison.Ordinal))
+            {
+                throw new ConfigArtifactException(
+                    "CONFIG_TARGET_SCOPE_MISMATCH",
+                    $"Expected targetScope '{expectedContract.TargetScope}', got '{manifest.TargetScope}'.");
+            }
+
             string actualArtifactHash = ConfigHash.Sha256(artifactJson);
             RequireEqual("artifactHash", manifest.ArtifactHash, actualArtifactHash);
 
@@ -56,11 +72,13 @@ namespace ZeroGameStudio.ConfigPipeline
                     "Config artifact is valid JSON but is not canonical.");
             }
 
-            return new ConfigDocument(
+            var document = new ConfigDocument(
                 manifest.ConfigSetId,
                 manifest.SchemaId,
                 manifest.SchemaVersion,
                 root);
+            validatedManifest = manifest;
+            return document;
         }
 
         private static void RequireEqual(string field, string expected, string actual)

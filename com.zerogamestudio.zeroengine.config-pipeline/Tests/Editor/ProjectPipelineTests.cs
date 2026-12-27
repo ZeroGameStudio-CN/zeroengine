@@ -672,9 +672,13 @@ namespace ZeroGameStudio.ConfigPipeline.Tests.Editor
             Assert.That(File.Exists(Path.Combine(root, "Generated", "sample.json")), Is.False);
         }
 
-        [Test]
-        public void ExportJsonCandidate_NeverOverwritesOfficialWorkbooks()
+        [TestCase("client")]
+        [TestCase("shared")]
+        [TestCase("server")]
+        public void ExportJsonCandidate_NeverOverwritesOfficialWorkbooks(string scope)
         {
+            File.WriteAllBytes(Path.Combine(root, "Config", "config-project.json"),
+                Utf8(ProfileJson().Replace("\"scope\":\"client\"", "\"scope\":\"" + scope + "\"")));
             var service = new ConfigPipelineService();
             service.Apply(root, "Config/config-project.json", "sample", "package@1");
             string officialHash = ConfigPipelinePlanBuilder.HashFile(Path.Combine(root, "Config", "items.xlsx"));
@@ -684,7 +688,7 @@ namespace ZeroGameStudio.ConfigPipeline.Tests.Editor
                 root,
                 "Config/config-project.json",
                 "sample",
-                "client",
+                scope,
                 candidates);
 
             Assert.That(result.Decision, Is.EqualTo(ConfigImportDecision.CandidateCurrentEqual));
@@ -693,6 +697,28 @@ namespace ZeroGameStudio.ConfigPipeline.Tests.Editor
             Assert.That(
                 ConfigPipelinePlanBuilder.HashFile(Path.Combine(root, "Config", "items.xlsx")),
                 Is.EqualTo(officialHash));
+        }
+
+        [Test]
+        public void ExportJsonCandidate_RejectsWrongManifestBeforePublishingAnyWorkbook()
+        {
+            var service = new ConfigPipelineService();
+            service.Apply(root, "Config/config-project.json", "sample", "package@1");
+            string candidates = Path.Combine(root, "Candidates");
+            string manifest = Path.Combine(root, "Generated", "sample.manifest.json");
+            var swapped = JObject.Parse(File.ReadAllText(manifest));
+            swapped["targetScope"] = "server";
+            File.WriteAllBytes(manifest, Utf8(swapped.ToString()));
+            string[] inputs = { manifest, Path.Combine(root, "Generated", "sample.json"),
+                Path.Combine(root, "Config", "items.xlsx"), Path.Combine(root, "Config", "groups.xlsx") };
+            var original = inputs.Select(ConfigPipelinePlanBuilder.HashFile).ToArray();
+
+            var error = Assert.Throws<ConfigArtifactException>(() =>
+                service.ExportJsonCandidate(root, "Config/config-project.json", "sample", "client", candidates));
+
+            Assert.That(error.Code, Is.EqualTo("CONFIG_TARGET_SCOPE_MISMATCH"));
+            Assert.That(Directory.Exists(candidates), Is.False);
+            CollectionAssert.AreEqual(original, inputs.Select(ConfigPipelinePlanBuilder.HashFile).ToArray());
         }
 
         [Test]

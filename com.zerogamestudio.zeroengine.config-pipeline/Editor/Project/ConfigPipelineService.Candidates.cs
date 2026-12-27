@@ -50,7 +50,6 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
             if (File.Exists(manifestAbsolute))
             {
                 byte[] manifestBytes = File.ReadAllBytes(manifestAbsolute);
-                ConfigManifest manifest = ConfigManifest.Parse(manifestBytes);
                 jsonDocument = new ConfigArtifactReader().Read(
                     json,
                     manifestBytes,
@@ -58,7 +57,9 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                         configSetId,
                         schema.SchemaId,
                         schema.SchemaVersion,
-                        schema.SchemaHash));
+                        schema.SchemaHash,
+                        target.Scope),
+                    out ConfigManifest manifest);
                 baseSourceHash = manifest.BaseSourceHash;
                 jsonSourceHash = manifest.SourceHash;
             }
@@ -586,9 +587,9 @@ namespace ZeroGameStudio.ConfigPipeline.Editor
                 case ConfigFieldScope.Shared:
                     return true;
                 case ConfigFieldScope.Client:
-                    return targetScope == "client";
+                    return targetScope == ConfigScopes.Client;
                 case ConfigFieldScope.Server:
-                    return targetScope == "server";
+                    return targetScope == ConfigScopes.Server;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(scope));
             }

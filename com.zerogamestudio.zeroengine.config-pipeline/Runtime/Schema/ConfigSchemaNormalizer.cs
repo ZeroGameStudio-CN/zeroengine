@@ -24,7 +24,8 @@ namespace ZeroGameStudio.ConfigPipeline
                 throw new ArgumentNullException(nameof(schema));
             }
 
-            ConfigFieldScope parsedTargetScope = ParseTargetScope(targetScope);
+            ConfigFieldScope parsedTargetScope = ConfigScopes.ParseOrNull(targetScope)
+                ?? throw new ArgumentException("Target scope must be shared, client, or server.", nameof(targetScope));
             var diagnostics = new List<ConfigDiagnostic>();
             if (!string.Equals(source.SchemaId, schema.SchemaId, StringComparison.Ordinal))
             {
@@ -523,23 +524,6 @@ namespace ZeroGameStudio.ConfigPipeline
                 path,
                 "Expected " + expectedType + ".");
             return null;
-        }
-
-        private static ConfigFieldScope ParseTargetScope(string scope)
-        {
-            switch (scope)
-            {
-                case "shared":
-                    return ConfigFieldScope.Shared;
-                case "client":
-                    return ConfigFieldScope.Client;
-                case "server":
-                    return ConfigFieldScope.Server;
-                default:
-                    throw new ArgumentException(
-                        "Target scope must be shared, client, or server.",
-                        nameof(scope));
-            }
         }
 
         private static bool IncludesScope(ConfigFieldScope fieldScope, ConfigFieldScope targetScope)
