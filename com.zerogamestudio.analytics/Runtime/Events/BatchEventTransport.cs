@@ -32,8 +32,24 @@ namespace ZGS.Analytics
             string secret,
             byte[] bodyBytes,
             bool isGzipped,
+            int uncompressedUtf8Bytes)
+            : this(
+                logicalUrl,
+                secret,
+                bodyBytes,
+                isGzipped,
+                uncompressedUtf8Bytes,
+                clientRevision: null)
+        {
+        }
+
+        public BatchHttpRequest(
+            string logicalUrl,
+            string secret,
+            byte[] bodyBytes,
+            bool isGzipped,
             int uncompressedUtf8Bytes,
-            string clientRevision = null,
+            string clientRevision,
             string clientVersion = null,
             string clientChannel = null,
             string clientPlatform = null,
@@ -66,8 +82,24 @@ namespace ZGS.Analytics
             long httpStatusCode,
             string bodyText,
             string retryAfterHeader,
+            bool isHtml)
+            : this(
+                isNetworkError,
+                httpStatusCode,
+                bodyText,
+                retryAfterHeader,
+                isHtml,
+                exceptionPolicyHeader: null)
+        {
+        }
+
+        public BatchHttpResult(
+            bool isNetworkError,
+            long httpStatusCode,
+            string bodyText,
+            string retryAfterHeader,
             bool isHtml,
-            string exceptionPolicyHeader = null)
+            string exceptionPolicyHeader)
         {
             IsNetworkError = isNetworkError;
             HttpStatusCode = httpStatusCode;

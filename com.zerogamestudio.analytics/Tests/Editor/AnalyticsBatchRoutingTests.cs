@@ -113,6 +113,67 @@ namespace ZGS.Analytics.Tests.Editor
             Assert.IsFalse(selector.TryFailover(first, outcome, TimeSpan.FromMilliseconds(10), out _));
         }
 
+        [Test]
+        public void ReflectionFiveArgConstructors_RemainCompatibleWithOptionalHeaderOverloads()
+        {
+            byte[] payload = Encoding.UTF8.GetBytes("{}");
+            object reqObj = Activator.CreateInstance(
+                typeof(BatchHttpRequest),
+                "https://analytics.example.test/events/v2/batch",
+                "secret-5arg",
+                payload,
+                false,
+                payload.Length);
+            Assert.IsInstanceOf<BatchHttpRequest>(reqObj);
+            var req = (BatchHttpRequest)reqObj;
+            Assert.AreEqual("https://analytics.example.test/events/v2/batch", req.LogicalUrl);
+            Assert.AreEqual("secret-5arg", req.Secret);
+            Assert.AreSame(payload, req.BodyBytes);
+            Assert.IsFalse(req.IsGzipped);
+            Assert.AreEqual(payload.Length, req.UncompressedUtf8Bytes);
+            Assert.AreEqual(string.Empty, req.ClientRevision);
+            Assert.AreEqual(string.Empty, req.ClientVersion);
+            Assert.AreEqual(string.Empty, req.ClientChannel);
+            Assert.AreEqual(string.Empty, req.ClientPlatform);
+            Assert.AreEqual(string.Empty, req.ClientPlatformFamily);
+
+            var fullReq = new BatchHttpRequest(
+                "https://analytics.example.test/events/v2/batch",
+                "secret-10arg",
+                payload,
+                true,
+                payload.Length,
+                "21039",
+                "0.8.2",
+                "steam",
+                "WindowsPlayer",
+                "pc");
+            Assert.AreEqual("21039", fullReq.ClientRevision);
+            Assert.AreEqual("0.8.2", fullReq.ClientVersion);
+            Assert.AreEqual("steam", fullReq.ClientChannel);
+            Assert.AreEqual("WindowsPlayer", fullReq.ClientPlatform);
+            Assert.AreEqual("pc", fullReq.ClientPlatformFamily);
+
+            object resObj = Activator.CreateInstance(
+                typeof(BatchHttpResult),
+                false,
+                200L,
+                "{}",
+                null,
+                false);
+            Assert.IsInstanceOf<BatchHttpResult>(resObj);
+            var res = (BatchHttpResult)resObj;
+            Assert.IsFalse(res.IsNetworkError);
+            Assert.AreEqual(200L, res.HttpStatusCode);
+            Assert.AreEqual("{}", res.BodyText);
+            Assert.IsNull(res.RetryAfterHeader);
+            Assert.IsFalse(res.IsHtml);
+            Assert.IsNull(res.ExceptionPolicyHeader);
+
+            var fullRes = new BatchHttpResult(false, 200L, "{}", "10", false, "action=allow");
+            Assert.AreEqual("action=allow", fullRes.ExceptionPolicyHeader);
+        }
+
         [UnityTest]
         public IEnumerator RealRequests_CaptureRetryAfterAlongsideDefaultHeaders()
         {
