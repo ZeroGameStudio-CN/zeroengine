@@ -94,7 +94,7 @@ namespace ZeroEngine.Localization.Editor
                 {
                     if (GUILayout.Button("Compile CSV -> Assets", GUILayout.Height(24)))
                     { var r = LocalizationTableCompiler.CompileAll(_manifest, createMissingAssets: true); ShowNotification(new GUIContent($"Compiled {r.CompiledTables} ({r.CreatedAssets} new)")); }
-                    if (GUILayout.Button("Run 11-Gate Audit", GUILayout.Height(24))) _lastReport = LocalizationAuditService.RunAudit(_manifest);
+                    if (GUILayout.Button("Run 12-Gate Audit", GUILayout.Height(24))) _lastReport = LocalizationAuditService.RunAudit(_manifest);
                     if (GUILayout.Button("Export Glossary CSV", GUILayout.Height(24))) ExportGlossary();
                     if (GUILayout.Button("Import Glossary CSV", GUILayout.Height(24))) ImportGlossary();
                 }
@@ -103,10 +103,11 @@ namespace ZeroEngine.Localization.Editor
                     _deltaLocale = EditorGUILayout.TextField("Translator Locale", _deltaLocale, GUILayout.Width(260));
                     if (GUILayout.Button("Export Missing Delta CSV")) ExportDelta();
                     if (GUILayout.Button("Merge Translated Delta CSV")) MergeDelta();
+                    if (GUILayout.Button("Export AI Prompt Pack")) ExportPromptPack();
                 }
             }
 
-            if (_lastReport == null) { EditorGUILayout.HelpBox("Select a Manifest and click 'Run 11-Gate Audit'.", MessageType.Info); return; }
+            if (_lastReport == null) { EditorGUILayout.HelpBox("Select a Manifest and click 'Run 12-Gate Audit'.", MessageType.Info); return; }
 
             using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
             {
@@ -158,6 +159,16 @@ namespace ZeroEngine.Localization.Editor
             if (string.IsNullOrEmpty(p) || !File.Exists(p)) return;
             var res = LocalizationTableCompiler.MergeDeltaCsvIntoSources(_manifest, _deltaLocale, File.ReadAllText(p, Encoding.UTF8));
             ShowNotification(new GUIContent($"Merged {_deltaLocale}: {res.UpdatedCells} updated, {res.Warnings.Count} warnings"));
+        }
+
+        private void ExportPromptPack()
+        {
+            string p = EditorUtility.SaveFilePanel("Export AI Prompt Pack (JSONL)", Application.dataPath, $"prompt_pack_{_deltaLocale}.jsonl", "jsonl");
+            if (!string.IsNullOrEmpty(p))
+            {
+                LocalizationAuditService.ExportTablePromptPackForLocale(_manifest, _deltaLocale, p, onlyFlaggedOrEmpty: true);
+                ShowNotification(new GUIContent($"Exported {_deltaLocale} AI prompt pack."));
+            }
         }
     }
 }

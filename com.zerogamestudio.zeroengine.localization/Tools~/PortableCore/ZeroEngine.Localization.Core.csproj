@@ -11,5 +11,7 @@
     <Compile Include="../../Runtime/Core/LocalizationAuditEngine.cs" />
     <Compile Include="../../Runtime/Core/LocalizationCatalog.cs" />
     <Compile Include="../../Runtime/Core/LocalizationGlossary.cs" />
+    <Compile Include="../../Runtime/Core/LocalizationStyleGuide.cs" />
+    <Compile Include="../../Runtime/Core/LocalizationAiPipeline.cs" />
   </ItemGroup>
 </Project>

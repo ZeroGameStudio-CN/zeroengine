@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.localization",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "displayName": "ZeroEngine Localization",
-  "description": "ZeroEngine Localization platform: pure-C# script-safe locale registry, catalog/CSV/JSON single-source pipeline, terminology glossary, linguistic linters (Korean batchim, French elision, CLDR plurals, inflection risks), 11-gate audit engine, unified runtime hub, optional TMP font routing/coverage, and provider-agnostic async localization.",
+  "description": "ZeroEngine Localization platform: pure-C# script-safe locale registry, catalog/CSV/JSON single-source pipeline, terminology glossary, declarative style/voice bible, context-rich AI prompt pack & two-pass de-AI review diff codecs, linguistic linters (Korean batchim, French elision, CLDR plurals, inflection risks), 12-gate audit engine (with Gate 12 style/de-AI hygiene), unified runtime hub, optional TMP font routing/coverage, and provider-agnostic async localization.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {

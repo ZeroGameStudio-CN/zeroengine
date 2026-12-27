@@ -323,5 +323,58 @@ namespace ZeroEngine.Localization.Tests
             Assert.That(blocked.MissingTargets, Is.GreaterThanOrEqualTo(1));
             Assert.That(File.ReadAllText(foreignFile), Does.Contain("Pixel Crushers TextTable sentinel"));
         }
+
+        [Test]
+        public void StyleGuidePromptPackAndReviewDiff_250_EndToEndInEditorService()
+        {
+            string csvPath = Path.Combine(_tempDir, "UI_Style.csv");
+            string stylePath = Path.Combine(_tempDir, "style-guide.json");
+            string voicePath = Path.Combine(_tempDir, "voice-sheet.csv");
+            string packPath = Path.Combine(_tempDir, "prompt_en.jsonl");
+
+            File.WriteAllText(csvPath, "Field,Default,en-US,zh-TW\nSkill1,发动冲刺,Utilize dash,菜單\n", new UTF8Encoding(false));
+            File.WriteAllText(stylePath, LocalizationStyleGuideCodec.ToJson(new LocalizationStyleGuide("TestGame", "Crisp action RPG", includeDefaultDeAiRules: true)), new UTF8Encoding(false));
+            File.WriteAllText(voicePath, LocalizationVoiceSheetCodec.ToCsv(new LocalizationVoiceSheet(new[] { new LocalizationCharacterVoice("1", "Hero", "Lead", "Crisp") })), new UTF8Encoding(false));
+
+            var tableAsset = Own(ScriptableObject.CreateInstance<LocalizationTableAsset>());
+            var manifest = Own(ScriptableObject.CreateInstance<LocalizationProjectManifestAsset>());
+            manifest.Configure(
+                "zh-CN", new[] { "zh-CN", "en-US", "zh-TW" }, catalogAsset: null, glossaryAsset: null,
+                tables: new[] { new TableManifestBinding { TableId = "UI_Style", Role = LocalizationTableRole.UiLabel, SourceCsvPath = csvPath, TargetAsset = tableAsset } },
+                styleGuidePath: stylePath, voiceSheetPath: voicePath);
+            Assert.That(LocalizationTableCompiler.CompileAll(manifest, _tempDir).Succeeded, Is.True);
+
+            var loadedGuide = LocalizationAuditService.LoadStyleGuide(manifest, _tempDir);
+            var loadedVoice = LocalizationAuditService.LoadVoiceSheet(manifest, _tempDir);
+            Assert.That(loadedGuide.ProjectName, Is.EqualTo("TestGame"));
+            Assert.That(loadedVoice.Count, Is.EqualTo(1));
+
+            var before = LocalizationAuditService.RunAudit(manifest, _tempDir);
+            Assert.That(before.ErrorCount, Is.EqualTo(0), "Gate 12 default rules must stay non-blocking Warnings.");
+            Assert.That(before.Findings.Any(f => f.GateId == LocalizationAuditGateId.StyleAndDeAi && f.RuleCode == "deai-en-buzzwords"), Is.True);
+            Assert.That(before.Findings.Any(f => f.GateId == LocalizationAuditGateId.StyleAndDeAi && f.RuleCode == "deai-tw-mainland-terms"), Is.True);
+
+            string jsonl = LocalizationAuditService.ExportTablePromptPackForLocale(manifest, "en-US", packPath, onlyFlaggedOrEmpty: true, projectRootPath: _tempDir);
+            var items = LocalizationPromptPackCodec.FromJsonLines(jsonl);
+            Assert.That(items.Count, Is.EqualTo(1));
+            Assert.That(items[0].StyleFlags.Any(f => f.Contains("deai-en-buzzwords")), Is.True);
+
+            string diffCsv = LocalizationReviewDiffCodec.ToCsv(new[]
+            {
+                new LocalizationReviewDiffEntry
+                {
+                    ItemId = "UI_Style/Skill1", TableOrConversation = "UI_Style", EntryKey = "Skill1", Locale = "en-US",
+                    ReferenceText = "发动冲刺", SourceHash = items[0].SourceHash,
+                    OldText = "Utilize dash", NewText = "Dash", ChangeTag = "de-ai", Rationale = "Concise UI verb", Approved = true
+                }
+            });
+            var apply = LocalizationAuditService.ApplyReviewedDiffToSources(manifest, "en-US", diffCsv, requireApproved: true, projectRootPath: _tempDir);
+            Assert.That(apply.AppliedCount, Is.EqualTo(1));
+            Assert.That(File.ReadAllText(csvPath, Encoding.UTF8), Does.StartWith("Field,Default,en-US,zh-TW\n"));
+            Assert.That(LocalizationTableCompiler.CompileAll(manifest, _tempDir).Succeeded, Is.True);
+
+            var after = LocalizationAuditService.RunAudit(manifest, _tempDir);
+            Assert.That(after.Findings.Any(f => f.GateId == LocalizationAuditGateId.StyleAndDeAi && f.Locale == "en-US"), Is.False);
+        }
     }
 }

@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace ZeroEngine.Localization
 {
     public enum LocalizationAuditSeverity { Info = 0, Warning = 1, Error = 2 }
-    public enum LocalizationTableRole { General = 0, UiLabel = 1, GameplayDescription = 2, Dialogue = 3, GlossarySource = 4 }
+    public enum LocalizationTableRole { General = 0, UiLabel = 1, GameplayDescription = 2, Dialogue = 3, GlossarySource = 4, NarrativeLore = 5, SystemMessage = 6 }
 
     public static class LocalizationAuditGateId
     {
@@ -23,6 +23,7 @@ namespace ZeroEngine.Localization
         public const string DialogueMenuFallback = "gate.dialogue-menu-fallback";
         public const string FontCoverage = "gate.font-coverage";
         public const string SourceGovernance = "gate.source-governance";
+        public const string StyleAndDeAi = "gate.style-deai";
     }
 
     public sealed class LocalizationAuditAllowlistEntry
@@ -152,6 +153,7 @@ namespace ZeroEngine.Localization
         public IReadOnlyList<SourceGovernanceFile> SourceFiles { get; set; }
         public IReadOnlyList<string> UntrackedSourceTables { get; set; }
         public IReadOnlyList<string> UntrackedRuntimeTables { get; set; }
+        public LocalizationStyleGuide StyleGuide { get; set; }
         public IReadOnlyList<ILocalizationAuditRule> ExtraRules { get; set; }
     }
 
@@ -203,6 +205,7 @@ namespace ZeroEngine.Localization
             if (active != null) RunContent(ctx);
             if (manifest.IsGateEnabled(LocalizationAuditGateId.GlossaryConsistency) && input.Glossary != null) input.Glossary.Validate(ctx);
             RunDialogues(ctx);
+            LocalizationStyleAuditEvaluator.Evaluate(ctx);
             RunFonts(ctx);
             RunSourceGov(ctx);
             if (input.ExtraRules != null) foreach (var r in input.ExtraRules) if (r != null && manifest.IsGateEnabled(r.GateId)) r.Evaluate(ctx);

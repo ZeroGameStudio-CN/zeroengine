@@ -23,6 +23,8 @@ namespace ZeroEngine.Localization.Editor
         [SerializeField] private LocalizationCatalogAsset _catalogAsset;
         [SerializeField] private LocalizationGlossaryAsset _glossaryAsset;
         [SerializeField] private string _glossaryCsvPath = string.Empty;
+        [SerializeField] private string _styleGuidePath = string.Empty;
+        [SerializeField] private string _voiceSheetPath = string.Empty;
         [SerializeField] private TableManifestBinding[] _tables = Array.Empty<TableManifestBinding>();
         [SerializeField] private TableDiscoveryFolder[] _discoveryFolders = Array.Empty<TableDiscoveryFolder>();
         [SerializeField] private string[] _auditScanSourceDirectories = Array.Empty<string>();
@@ -40,6 +42,8 @@ namespace ZeroEngine.Localization.Editor
         public LocalizationCatalogAsset CatalogAsset => _catalogAsset;
         public LocalizationGlossaryAsset GlossaryAsset => _glossaryAsset;
         public string GlossaryCsvPath => _glossaryCsvPath ?? "";
+        public string StyleGuidePath => _styleGuidePath ?? "";
+        public string VoiceSheetPath => _voiceSheetPath ?? "";
         public IReadOnlyList<TableManifestBinding> Tables => _tables ?? Array.Empty<TableManifestBinding>();
         public IReadOnlyList<TableDiscoveryFolder> DiscoveryFolders => _discoveryFolders ?? Array.Empty<TableDiscoveryFolder>();
         public IReadOnlyList<string> AuditScanSourceDirectories => _auditScanSourceDirectories ?? Array.Empty<string>();
@@ -51,11 +55,13 @@ namespace ZeroEngine.Localization.Editor
             string referenceLocale, string[] releaseLocales, LocalizationCatalogAsset catalogAsset, LocalizationGlossaryAsset glossaryAsset,
             TableManifestBinding[] tables, string[] requiredKeys = null, string[] sourceGovernanceRoots = null, AllowlistEntryData[] allowlist = null,
             bool blockBuildOnError = false, TableDiscoveryFolder[] discoveryFolders = null, string[] auditScanSourceDirectories = null,
-            string[] auditScanAssetDirectories = null, string glossaryCsvPath = null)
+            string[] auditScanAssetDirectories = null, string glossaryCsvPath = null, string styleGuidePath = null, string voiceSheetPath = null)
         {
             _referenceLocale = LocaleId.Normalize(referenceLocale);
             _releaseLocales = releaseLocales ?? Array.Empty<string>();
             _catalogAsset = catalogAsset; _glossaryAsset = glossaryAsset; _glossaryCsvPath = glossaryCsvPath ?? "";
+            if (styleGuidePath != null) _styleGuidePath = styleGuidePath;
+            if (voiceSheetPath != null) _voiceSheetPath = voiceSheetPath;
             _tables = tables ?? Array.Empty<TableManifestBinding>();
             _discoveryFolders = discoveryFolders ?? Array.Empty<TableDiscoveryFolder>();
             _auditScanSourceDirectories = auditScanSourceDirectories ?? Array.Empty<string>();

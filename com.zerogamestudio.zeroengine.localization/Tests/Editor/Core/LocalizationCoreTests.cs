@@ -571,6 +571,154 @@ namespace ZeroEngine.Localization.Tests
             Assert.That(report.Findings.Any(f => f.RuleCode == "dialogue-menu-fallback-to-default" && f.EntryKey == "Sifu_Base:51"), Is.False);
         }
 
+        [Test]
+        public void StyleGuideAndVoiceSheet_RoundtripLosslessly_AndGate12FlagsDeAiAndRegionalCalques()
+        {
+            var guide = new LocalizationStyleGuide(
+                projectName: "POB",
+                projectTone: "Gritty dark cyberpunk roguelite with sharp character banter.",
+                includeDefaultDeAiRules: true,
+                categoryRules: new[]
+                {
+                    new LocalizationCategoryStyleRule(LocalizationTableRole.UiLabel, "Ultra-concise action verb", new[] { "No trailing period" }, new[] { "Full sentences" }, maxCharsHint: 18),
+                    new LocalizationCategoryStyleRule(LocalizationTableRole.Dialogue, "Natural spoken subtext", new[] { "Match VoiceSheet register" })
+                },
+                localeRules: new[]
+                {
+                    new LocalizationLocaleStyleRule(
+                        "ja-JP",
+                        register: "Per-character spoken register",
+                        guidelines: new[] { "Avoid textbook あなた" },
+                        preferredReplacements: new Dictionary<string, string> { ["飲料"] = "ドリンク" },
+                        antiPatternExamples: new[] { new LocalizationAntiPatternExample("それはあなたのものです", "ほら、お前にやるよ", "Natural spoken tone") })
+                },
+                customRules: new[]
+                {
+                    new LocalizationStyleRule("custom-corp-slang", "en-US", @"\bsynergy-driven\b", LocalizationAuditSeverity.Error, "de-ai", "Use plain combat English.")
+                },
+                disabledDefaultRuleIds: new[] { "deai-excessive-emdash" });
+
+            var rtGuide = LocalizationStyleGuideCodec.FromJson(LocalizationStyleGuideCodec.ToJson(guide));
+            Assert.That(rtGuide.ProjectName, Is.EqualTo("POB"));
+            Assert.That(rtGuide.TryGetCategoryRule(LocalizationTableRole.UiLabel, out var catRule) && catRule.MaxCharsHint == 18, Is.True);
+            Assert.That(rtGuide.TryGetLocaleRule("ja-JP", out var locRule) && locRule.AntiPatternExamples.Count == 1, Is.True);
+            Assert.That(rtGuide.DisabledDefaultRuleIds.Contains("deai-excessive-emdash"), Is.True);
+
+            var voices = new LocalizationVoiceSheet(new[]
+            {
+                new LocalizationCharacterVoice("1", "Yue", "Dry deadpan protagonist", "Terse, grounded", "タメ口", "私", "あんた/名前", "반말", "", "Drops honorifics with Robo", new[] { "あなた", "Hehe" }, new[] { "别废话了->Cut the chatter." }),
+                new LocalizationCharacterVoice("10", "Robo", "Cheery AI drone", "Snappy, upbeat", "軽い丁寧語", "ボク", "キミ", "해요체", "", "Calls Yue by name")
+            });
+            var rtVoices = LocalizationVoiceSheetCodec.FromCsv(LocalizationVoiceSheetCodec.ToCsv(voices));
+            Assert.That(rtVoices.Count, Is.EqualTo(2));
+            Assert.That(rtVoices.TryGetByIdOrName("1", null, out var yue) && yue.RegisterJa == "タメ口" && yue.ForbiddenWords.Contains("あなた"), Is.True);
+
+            var tbl = new InMemoryLocalizationTable("UI_Content", new[] { "zh-CN", "zh-TW", "en-US", "ja-JP" }, new[]
+            {
+                new LocalizationEntryRecord("Pause", new Dictionary<string, string> { ["zh-CN"] = "菜单", ["zh-TW"] = "菜單", ["en-US"] = "Utilize menu", ["ja-JP"] = "アイドルモード" }),
+                new LocalizationEntryRecord("Clean", new Dictionary<string, string> { ["zh-CN"] = "确认", ["zh-TW"] = "確認", ["en-US"] = "Confirm", ["ja-JP"] = "確認" })
+            });
+            var dlg = new FakeDialogueSource(new[]
+            {
+                new DialogueAuditNode("W/W_Home", "41", false, "", "嘿嘿，感觉也不错",
+                    new Dictionary<string, string>(),
+                    new Dictionary<string, string>
+                    {
+                        ["en-US"] = "Hehe, it seems that you like it.",
+                        ["ja-JP"] = "あなたは大丈夫ですか。この飲料をどうぞ。",
+                        ["zh-TW"] = "嘿嘿，感覺也不錯",
+                        ["ko-KR"] = "당신은 괜찮아요?"
+                    })
+            });
+
+            // Default StyleGuide must keep all Gate 12 findings non-blocking (Warning only, 0 Errors)!
+            var defaultReport = LocalizationAuditRunner.Run(
+                new LocalizationAuditManifest { ReferenceLocale = "zh-CN", ReleaseLocales = new List<string> { "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR" } },
+                new LocalizationAuditInput
+                {
+                    RuntimeCatalog = new InMemoryLocalizationCatalog(new[] { tbl }, new[] { "zh-CN", "zh-TW", "en-US", "ja-JP" }, "zh-CN"),
+                    DialogueSources = new IDialogueAuditSource[] { dlg },
+                    StyleGuide = LocalizationStyleGuide.Default
+                });
+
+            var gate12 = defaultReport.Findings.Where(f => f.GateId == LocalizationAuditGateId.StyleAndDeAi).ToList();
+            Assert.That(gate12.All(f => f.Severity == LocalizationAuditSeverity.Warning), Is.True, "Built-in Gate 12 rules must default to Warning.");
+            Assert.That(gate12.Any(f => f.RuleCode == "deai-tw-mainland-terms" && f.EntryKey == "Pause"), Is.True);
+            Assert.That(gate12.Any(f => f.RuleCode == "deai-en-buzzwords" && f.EntryKey == "Pause"), Is.True);
+            Assert.That(gate12.Any(f => f.RuleCode == "deai-ja-cn-calque" && f.EntryKey == "Pause"), Is.True);
+            Assert.That(gate12.Any(f => f.RuleCode == "deai-en-cn-interjection" && f.EntryKey == "W/W_Home:41"), Is.True);
+            Assert.That(gate12.Any(f => f.RuleCode == "deai-ja-anata-overuse" && f.EntryKey == "W/W_Home:41"), Is.True);
+            Assert.That(gate12.Any(f => f.RuleCode == "deai-ko-mt-pronoun" && f.EntryKey == "W/W_Home:41"), Is.True);
+
+            var density = LocalizationStyleDensityReport.Build(defaultReport);
+            Assert.That(density.TotalFindings, Is.EqualTo(gate12.Count));
+            Assert.That(density.TopHotspots.Count, Is.GreaterThanOrEqualTo(2));
+            Assert.That(density.ToMarkdown(), Does.Contain("Style & De-AI Density Report"));
+        }
+
+        [Test]
+        public void PromptPackAndReviewDiff_PreserveContextGlossaryTokens_AndRejectStaleOrBrokenEdits()
+        {
+            var glossary = new LocalizationGlossary(new[]
+            {
+                new GlossaryTermEntry("stat.haste", "inrun.stat", new Dictionary<string, string> { ["zh-CN"] = "急速", ["en-US"] = "Haste" }),
+                new GlossaryTermEntry("dialogue.network", "dialogue.worldview", new Dictionary<string, string> { ["zh-CN"] = "网络", ["ko-KR"] = "네트워크" }, forbiddenTermsByLocale: new Dictionary<string, IReadOnlyList<string>> { ["ko-KR"] = new[] { "인터넷" } })
+            });
+            var voices = new LocalizationVoiceSheet(new[]
+            {
+                new LocalizationCharacterVoice("1", "Yue", "Deadpan lead", "Sharp, brief", "タメ口", "私", "あんた", "반말")
+            });
+
+            var dlgNodes = new[]
+            {
+                new DialoguePromptNode("Robo/Robo_Home", "1", "DialogueText", "10", "Robo", false, "欢迎回来！", "Welcome back!"),
+                new DialoguePromptNode("Robo/Robo_Home", "2", "DialogueText", "1", "Yue", true, "网络又断了？", "Is the internet down again?", "10", "Robo"),
+                new DialoguePromptNode("Robo/Robo_Home", "3", "DialogueText", "10", "Robo", false, "正在重连中...", "Reconnecting...")
+            };
+            var pack = LocalizationPromptPackCodec.BuildDialoguePromptPack(dlgNodes, "ko-KR", LocalizationStyleGuide.Default, voices, glossary, contextWindow: 1);
+            Assert.That(pack.Count, Is.EqualTo(3));
+            Assert.That(pack[1].ContextBefore.Count, Is.EqualTo(1));
+            Assert.That(pack[1].ContextAfter.Count, Is.EqualTo(1));
+            Assert.That(pack[1].SpeakerSummary, Does.Contain("반말"));
+            Assert.That(pack[1].MatchedGlossary.Count, Is.EqualTo(1));
+            Assert.That(pack[1].MatchedGlossary[0].ConceptId, Is.EqualTo("dialogue.network"));
+
+            var rtPack = LocalizationPromptPackCodec.FromJsonLines(LocalizationPromptPackCodec.ToJsonLines(pack));
+            Assert.That(rtPack.Count, Is.EqualTo(3));
+            Assert.That(rtPack[1].SourceHash, Is.EqualTo(pack[1].SourceHash));
+            Assert.That(rtPack[1].MatchedGlossary[0].Forbidden, Contains.Item("인터넷"));
+
+            // Table review diff guards: approved passes, unapproved skipped, stale SourceHash rejected, broken placeholder rejected
+            var baseTbl = new InMemoryLocalizationTable("Buff_Des", new[] { "zh-CN", "en-US" }, new[]
+            {
+                new LocalizationEntryRecord("B1", new Dictionary<string, string> { ["zh-CN"] = "急速提高{0}%", ["en-US"] = "Utilize +{0}% Haste" }),
+                new LocalizationEntryRecord("B2", new Dictionary<string, string> { ["zh-CN"] = "造成{0}伤害", ["en-US"] = "Deal {0} dmg" }),
+                new LocalizationEntryRecord("B3", new Dictionary<string, string> { ["zh-CN"] = "护盾+{0}", ["en-US"] = "Shield +{0}" }),
+                new LocalizationEntryRecord("B4", new Dictionary<string, string> { ["zh-CN"] = "生命+{0}", ["en-US"] = "HP +{0}" })
+            });
+
+            var diffs = new List<LocalizationReviewDiffEntry>
+            {
+                new LocalizationReviewDiffEntry { ItemId = "Buff_Des/B1", TableOrConversation = "Buff_Des", EntryKey = "B1", Locale = "en-US", ReferenceText = "急速提高{0}%", SourceHash = LocalizationSyncCodec.ComputeSourceHash("急速提高{0}%"), OldText = "Utilize +{0}% Haste", NewText = "Grants +{0}% Haste", ChangeTag = "de-ai", Rationale = "Drop AI verb utilize", Approved = true },
+                new LocalizationReviewDiffEntry { ItemId = "Buff_Des/B2", TableOrConversation = "Buff_Des", EntryKey = "B2", Locale = "en-US", ReferenceText = "造成{0}伤害", SourceHash = LocalizationSyncCodec.ComputeSourceHash("造成{0}伤害"), OldText = "Deal {0} dmg", NewText = "Deals {0} damage", ChangeTag = "idiom", Rationale = "Pending review", Approved = false },
+                new LocalizationReviewDiffEntry { ItemId = "Buff_Des/B3", TableOrConversation = "Buff_Des", EntryKey = "B3", Locale = "en-US", ReferenceText = "旧源文", SourceHash = LocalizationSyncCodec.ComputeSourceHash("旧源文"), OldText = "Shield +{0}", NewText = "+{0} Shield", ChangeTag = "concise", Rationale = "Stale hash", Approved = true },
+                new LocalizationReviewDiffEntry { ItemId = "Buff_Des/B4", TableOrConversation = "Buff_Des", EntryKey = "B4", Locale = "en-US", ReferenceText = "生命+{0}", SourceHash = LocalizationSyncCodec.ComputeSourceHash("生命+{0}"), OldText = "HP +{0}", NewText = "HP boost (dropped placeholder!)", ChangeTag = "de-ai", Rationale = "Broken token", Approved = true }
+            };
+
+            var rtDiffs = LocalizationReviewDiffCodec.FromCsv(LocalizationReviewDiffCodec.ToCsv(diffs));
+            Assert.That(rtDiffs.Count, Is.EqualTo(4));
+            Assert.That(LocalizationReviewDiffCodec.ToMarkdownReviewTable(rtDiffs), Does.Contain("Grants +{0}% Haste"));
+
+            var updated = LocalizationReviewDiffCodec.ApplyApprovedDiffToTable(baseTbl, rtDiffs, "en-US", out var applyRes);
+            Assert.That(applyRes.AppliedCount, Is.EqualTo(1));
+            Assert.That(applyRes.SkippedUnapproved, Is.EqualTo(1));
+            Assert.That(applyRes.RejectedStaleHash, Is.EqualTo(1));
+            Assert.That(applyRes.RejectedBrokenTokens, Is.EqualTo(1));
+            Assert.That(updated.TryGetExact("B1", "en-US", out string b1) && b1 == "Grants +{0}% Haste", Is.True);
+            Assert.That(updated.TryGetExact("B2", "en-US", out string b2) && b2 == "Deal {0} dmg", Is.True);
+            Assert.That(updated.TryGetExact("B4", "en-US", out string b4) && b4 == "HP +{0}", Is.True);
+        }
+
         private sealed class FakeCustomRule : ILocalizationAuditRule
         {
             public string GateId => "gate.custom-test";
