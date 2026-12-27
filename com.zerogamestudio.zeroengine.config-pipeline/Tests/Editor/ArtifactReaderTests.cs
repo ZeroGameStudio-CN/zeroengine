@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using NUnit.Framework;
 
@@ -17,6 +18,107 @@ namespace ZeroGameStudio.ConfigPipeline.Tests
             var manifest = new ConfigManifest(
                 "sample", "zgs.sample", 1, "1.0.0", SchemaHash, hash, hash, hash, "sample.json", scope);
             return CanonicalJsonWriter.WriteUtf8(manifest.ToNode());
+        }
+
+        private static Dictionary<string, byte[]> Release(int generation, string scope = "client", int? dataGeneration = null)
+        {
+            var data = ConfigJsonParser.Parse(Artifact);
+            byte[] payload = CanonicalJsonWriter.WriteUtf8(new ConfigObjectNode(new[]
+            {
+                new ConfigProperty("generation", new ConfigIntegerNode(dataGeneration ?? generation)),
+                new ConfigProperty("data", data)
+            }));
+            var header = new ConfigObjectNode(new[]
+            {
+                new ConfigProperty("formatVersion", new ConfigIntegerNode(2)),
+                new ConfigProperty("generation", new ConfigIntegerNode(generation)),
+                new ConfigProperty("configSetId", new ConfigStringNode("sample")),
+                new ConfigProperty("schemaId", new ConfigStringNode("zgs.sample")),
+                new ConfigProperty("schemaVersion", new ConfigIntegerNode(1)),
+                new ConfigProperty("schemaHash", new ConfigStringNode(SchemaHash)),
+                new ConfigProperty("targetScope", new ConfigStringNode(scope)),
+                new ConfigProperty("sourceHash", new ConfigStringNode(ConfigHash.Sha256(Artifact))),
+                new ConfigProperty("artifactPath", new ConfigStringNode(ConfigReleaseV2.DataName)),
+                new ConfigProperty("artifactHash", new ConfigStringNode(ConfigHash.Sha256(payload)))
+            });
+            return new Dictionary<string, byte[]>
+            {
+                [ConfigReleaseV2.ManifestName] = CanonicalJsonWriter.WriteUtf8(header),
+                [ConfigReleaseV2.DataName] = payload
+            };
+        }
+
+        private static string Pin(Dictionary<string, byte[]> candidate) =>
+            ConfigHash.Sha256(candidate[ConfigReleaseV2.ManifestName]);
+
+        private static ConfigReleaseV2 Stream(Func<ConfigDocument, bool> validate, int cap = 4096) =>
+            new("sample", "zgs.sample", 1, SchemaHash, "client", validate, cap);
+
+        [Test]
+        public void ReleaseV2_RequiresTrustedPinAndExactMembers_WithNoLegacyFallback()
+        {
+            var stream = Stream(_ => true);
+            var files = Release(1);
+            var manifest = files[ConfigReleaseV2.ManifestName];
+            Assert.Throws<FormatException>(() => ConfigManifest.Parse(manifest));
+            Assert.Throws<ConfigArtifactException>(() => stream.Install(files, 1, SchemaHash));
+            Assert.Throws<ConfigArtifactException>(() => Stream(_ => true, manifest.Length +
+                files[ConfigReleaseV2.DataName].Length - 1).Install(files, 1, Pin(files)));
+            files["extra.json"] = Artifact;
+            Assert.Throws<ConfigArtifactException>(() => stream.Install(files, 1, Pin(files)));
+            Assert.That(stream.Current, Is.Null);
+        }
+
+        [Test]
+        public void ReleaseV2_RejectsWrongScopeMixedGenerationsAndStaleUpdates()
+        {
+            var stream = Stream(doc => doc.Root.Properties.Count == 1);
+            var first = Release(1);
+            var original = stream.Install(first, 1, Pin(first));
+            foreach (var candidate in new[] { Release(2, "shared"), Release(2, "server"), Release(2, dataGeneration: 1) })
+            {
+                Assert.Throws<ConfigArtifactException>(() => stream.Install(candidate, 2, Pin(candidate)));
+                Assert.That(stream.Current, Is.SameAs(original));
+            }
+            var second = Release(2);
+            var current = stream.Install(second, 2, Pin(second));
+            Assert.Throws<ConfigArtifactException>(() => stream.Install(first, 1, Pin(first)));
+            Assert.That(stream.Current, Is.SameAs(current));
+            Assert.That(CanonicalJsonWriter.WriteUtf8(original.Root), Is.EqualTo(Artifact));
+        }
+
+        [Test]
+        public void ReleaseV2_RechecksGenerationAfterConcurrentValidation()
+        {
+            ConfigReleaseV2 stream = null;
+            var newer = Release(2);
+            bool racing = true;
+            stream = Stream(_ =>
+            {
+                if (!racing) return true;
+                racing = false;
+                stream.Install(newer, 2, Pin(newer));
+                return true;
+            });
+            var older = Release(1);
+            var error = Assert.Throws<ConfigArtifactException>(() => stream.Install(older, 1, Pin(older)));
+            Assert.That(error.Code, Is.EqualTo("CONFIG_RELEASE_STALE"));
+            Assert.That(stream.Current, Is.Not.Null);
+        }
+
+        [Test]
+        public void ReleaseV2_FailedOrCancelledValidationPreservesOriginal()
+        {
+            bool cancel = false, accept = true;
+            var stream = Stream(_ => cancel ? throw new OperationCanceledException() : accept);
+            var first = Release(1);
+            var loaded = stream.Install(first, 1, Pin(first));
+            var next = Release(2);
+            accept = false;
+            Assert.Throws<ConfigArtifactException>(() => stream.Install(next, 2, Pin(next)));
+            cancel = true;
+            Assert.Throws<OperationCanceledException>(() => stream.Install(next, 2, Pin(next)));
+            Assert.That(stream.Current, Is.SameAs(loaded));
         }
 
         [Test]

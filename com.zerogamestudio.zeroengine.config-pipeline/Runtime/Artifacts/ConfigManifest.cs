@@ -168,7 +168,7 @@ namespace ZeroGameStudio.ConfigPipeline
             return value;
         }
 
-        private static string RequireHash(string value, string parameterName)
+        internal static string RequireHash(string value, string parameterName)
         {
             if (value == null || value.Length != 64)
             {

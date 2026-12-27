@@ -9,6 +9,7 @@
     <Compile Include="../../Runtime/Artifacts/ConfigArtifactContract.cs" />
     <Compile Include="../../Runtime/Artifacts/ConfigArtifactReader.cs" />
     <Compile Include="../../Runtime/Artifacts/ConfigManifest.cs" />
+    <Compile Include="../../Runtime/Artifacts/ConfigReleaseV2.cs" />
     <Compile Include="../../Runtime/Contracts/ConfigPipelineInterfaces.cs" />
     <Compile Include="../../Runtime/Diagnostics/ConfigDiagnostic.cs" />
     <Compile Include="../../Runtime/Hashing/ConfigHash.cs" />

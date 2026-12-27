@@ -4,7 +4,27 @@ Schema-first configuration pipeline for Unity 6000.6+ projects. It keeps one
 authoring source, validates through a typed intermediate document, emits
 deterministic artifacts, and loads immutable runtime snapshots.
 
-## Reading manifests in 2.5
+## Isolated release format 2
+
+Existing JSON and Manifest v1 projects keep their current import path. Use
+`ConfigReleaseV2` for a separate publication stream. Create one stream for
+each set, schema and target. Pass the expected target, an application validator
+and a positive byte budget. The validator must reject unknown fields, invalid
+keys, references, ordering and out-of-range values for that target.
+
+The portable `zero-config export-v2` command emits a new directory containing
+`manifest.ze2` and `data.ze2`. Select the target directory in your deployment
+configuration. Deliver only that directory and pass its complete file inventory
+to `Install`. Take the positive generation and lowercase manifest SHA-256 from
+an independently trusted deployment record. A digest alone cannot authenticate
+an untrusted publisher.
+
+Capture `Current` once for each operation. Failed validation leaves the last
+accepted document available. A late generation cannot replace a newer one.
+To roll back, publish the last known good data with a fresh generation and pin.
+Never retry a rejected release through the v1 reader or a plain JSON loader.
+
+## Reading v1 manifests since 2.5
 
 The four-argument `ConfigArtifactContract` keeps the existing client call
 signature and now requires an exact `client` target. Callers of shared and
