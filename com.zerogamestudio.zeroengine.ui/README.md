@@ -211,6 +211,14 @@ The toast system is project-neutral. Games should create a local adapter for loc
 
 2.7.0 新增通用的锚点占坑仲裁与安全区布局钩子：对白、过场、加载或临时横幅等上层界面可通过 `Toast.HoldAnchor(anchor, options)` 获取可释放句柄，按 `MaxSuppressedPriority` / `MaxSuppressedSeverity` 延后（保留最新或全量入队）或丢弃普通提示，并在释放时重播未过期条目，同时允许高优先级或 `Error`/`Critical` 提示携带 `PiercingOffset` 与 `PiercingSortingOrderOverride` 穿透显示。`ToastRootPresenter` 支持按需启用 `SetSafeAreaInsetsEnabled` 或注入 `IToastAnchorLayoutProvider` 对齐各锚点的安全区与 HUD 避让带。
 
+### UI.Hud 编辑部提示、实时通讯条与紧急警示横幅（2.14.0）
+
+`ZeroEngine.UI.Hud` 提供完全脱离第三方对话框架、项目无关的 HUD 提示与横幅三件套，共用统一 `ZeroEngine/UI/EditorialHud` Shader 与 `ZeroEngine.UI.Toast` 占坑仲裁：
+
+- `EditorialToastPresenter` + `EditorialHudTheme` + `EditorialHudCoord`：实现 `IToastPresenter` 与 `IToastAnchorLayoutProvider`，按 3 槽（顶部主里程碑/严重告警、次级反馈、右上角遥测状态）排布并自动协调顶部通讯条的 16px 穿透避让与移动端顶部安全带；支持通过 `SetEditorialMode(bool)` 热切换回旧 Presenter。
+- `CommsBannerHost` + `CommsBannerPlate`：独立零依赖顶部实时通讯条，固定宽卡（PC `864` / Mobile `884`）与固定立绘菱形槽位（短/长句 0px 漂移）、统一像素画布比例（保留非透明图 Mode 2 菱形裁切兜底）、非缩放时间打字机、自动 `Toast.HoldAnchor(ToastAnchor.TopCenter)` 仲裁与可选 `ICommsPortraitDriver` 口型/眨眼钩子。
+- `EmergencyBannerView` + `EmergencyBannerOptions`：多段 NERV/EVA 风格全宽紧急警示横幅（水平激光劈开、对冲警示条、蜂巢扩散、锁框与标题冲击切片、交替闪烁徽标、反向夹合与 CRT 闪光收束），支持 `Advance(float progress)` 确定性推进与 `EmergencyBannerView.Play(...)` 一键播放。
+
 ### UI.Transition
 - `ScreenTransitionPresenter` - 全屏过场 MonoBehaviour 与唯一服务 owner
 - `IScreenTransitionService` - Task-based blackout/action/reveal contract

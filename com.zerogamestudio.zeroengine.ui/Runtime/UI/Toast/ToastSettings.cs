@@ -59,6 +59,27 @@ namespace ZeroEngine.UI.Toast
             EnsureDefaultStyles();
         }
 
+        public void ConfigureRuntime(
+            int maxVisibleCount,
+            int maxQueuedCount,
+            float intervalSeconds,
+            float itemSpacing,
+            ToastOverflowPolicy overflow,
+            ToastDuplicatePolicy duplicate,
+            ToastAnchor anchor,
+            ToastAnimationTimings timings)
+        {
+            maxVisible = Mathf.Max(1, maxVisibleCount);
+            maxQueued = Mathf.Max(0, maxQueuedCount);
+            showInterval = Mathf.Max(0f, intervalSeconds);
+            spacing = Mathf.Max(1f, itemSpacing);
+            overflowPolicy = overflow;
+            duplicatePolicy = duplicate;
+            defaultAnchor = anchor;
+            animationTimings = timings;
+            EnsureDefaultStyles();
+        }
+
         public static string ResolveText(ToastRequest request, IToastTextResolver resolver)
         {
             if (request == null) return string.Empty;
