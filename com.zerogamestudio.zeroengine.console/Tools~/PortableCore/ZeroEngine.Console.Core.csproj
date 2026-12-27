@@ -13,6 +13,7 @@
     <Compile Include="../../Runtime/Core/ConsoleCompletion.cs" />
     <Compile Include="../../Runtime/Core/ConsoleContracts.cs" />
     <Compile Include="../../Runtime/Core/ConsoleInteraction.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleLeases.cs" />
     <Compile Include="../../Runtime/Core/ConsoleLexer.cs" />
     <Compile Include="../../Runtime/Core/ConsoleMacros.cs" />
     <Compile Include="../../Runtime/Core/ConsoleMethodBinding.cs" />

@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.console",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "displayName": "ZeroEngine Console",
-  "description": "Consolidated developer console suite: core parser/registry, uGUI console view, and Quantum Console adapter.",
+  "description": "Consolidated developer console suite: core parser/registry, uGUI console view, Quantum Console adapter, test session helpers, and optional Unity Pipeline CLI bridge.",
   "unity": "6000.6",
   "author": {
     "name": "ZeroGameStudio",

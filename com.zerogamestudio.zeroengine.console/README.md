@@ -1,6 +1,13 @@
 # ZeroEngine Console
 
-Consolidated developer console suite: core parser/registry, uGUI console view, and Quantum Console adapter.
+Consolidated developer console suite: core parser/registry, uGUI console view, Quantum Console adapter, test session helpers, and optional Unity Pipeline CLI bridge.
+
+## Test helpers & Unity Pipeline CLI bridge (1.2.0+)
+
+- **`ConsoleLeases.Combine(...)`** (`ZeroEngine.Console.Core`): combines multiple module or converter `IDisposable` handles into one idempotent handle that disposes in reverse order and preserves all failures.
+- **`ConsoleHost.Active` / `TryGetActive` / `GetActiveHosts`** (`ZeroEngine.Console.Unity`): tracks currently enabled `ConsoleHost` instances in-memory (preferring initialized hosts, zero scene scanning).
+- **`ConsoleTestSession.Create(...)`** (`ZeroEngine.Console.Unity`): creates a self-contained headless `ConsoleSession` with `UnityConsoleValues`, `UnityConsoleValueFormatter`, and optional `ConsoleCommonCommands` for EditMode/PlayMode and automated tests.
+- **Optional Unity Pipeline CLI bridge** (`ZeroEngine.Console.Pipeline.Editor`, compiled only when `com.unity.pipeline` `[1.0.1,2.0.0)` is installed): exposes `ze.console status`, `ze.console list`, `ze.console exec --line "<cmd>"`, `ze.console output`, and `ze.console clear` so CLI tools and AI agents can invoke registered console commands directly on the active `ConsoleHost` and receive structured JSON results without script compilation or domain reloads.
 
 ---
 

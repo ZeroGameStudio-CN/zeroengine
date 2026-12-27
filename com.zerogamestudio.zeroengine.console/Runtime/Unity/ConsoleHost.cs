@@ -12,6 +12,9 @@ namespace ZeroEngine.Console.Unity
     [DisallowMultipleComponent]
     public sealed class ConsoleHost : MonoBehaviour
     {
+        private static readonly object ActiveHostsSync = new object();
+        private static readonly List<ConsoleHost> ActiveHosts = new List<ConsoleHost>();
+
         [SerializeField] private ConsoleStartupMode startupMode;
         [SerializeField, HideInInspector] private bool allowInRelease;
         [SerializeField] private bool captureUnityLogs;
@@ -30,6 +33,56 @@ namespace ZeroEngine.Console.Unity
         public IConsoleAccessGate AccessGate => boundAccessGate ?? ConsoleAccess.Current;
         public event Action<ConsoleHost> Started;
         public event Action<ConsoleHost> Stopping;
+
+        /// <summary>
+        /// The most recently enabled active host (preferring one with an initialized session),
+        /// or null when no ConsoleHost is active. Never performs a scene scan.
+        /// </summary>
+        public static ConsoleHost Active => TryGetActive(out var host) ? host : null;
+
+        public static bool TryGetActive(out ConsoleHost host)
+        {
+            lock (ActiveHostsSync)
+            {
+                host = null;
+                ConsoleHost fallback = null;
+                for (int i = ActiveHosts.Count - 1; i >= 0; i--)
+                {
+                    var candidate = ActiveHosts[i];
+                    if (candidate == null)
+                    {
+                        ActiveHosts.RemoveAt(i);
+                        continue;
+                    }
+                    if (!candidate.isActiveAndEnabled) continue;
+                    if (candidate.Session != null)
+                    {
+                        host = candidate;
+                        return true;
+                    }
+                    if (fallback == null) fallback = candidate;
+                }
+                host = fallback;
+                return host != null;
+            }
+        }
+
+        public static ConsoleHost[] GetActiveHosts()
+        {
+            lock (ActiveHostsSync)
+            {
+                var results = new List<ConsoleHost>(ActiveHosts.Count);
+                for (int i = ActiveHosts.Count - 1; i >= 0; i--)
+                {
+                    if (ActiveHosts[i] == null) ActiveHosts.RemoveAt(i);
+                }
+                for (int i = 0; i < ActiveHosts.Count; i++)
+                {
+                    if (ActiveHosts[i].isActiveAndEnabled) results.Add(ActiveHosts[i]);
+                }
+                return results.ToArray();
+            }
+        }
         public bool CaptureUnityLogs
         {
             get => captureUnityLogs;
@@ -57,6 +110,7 @@ namespace ZeroEngine.Console.Unity
         private void OnEnable()
         {
             enabledThread = Thread.CurrentThread.ManagedThreadId;
+            RegisterActiveHost(this);
             ConsoleAccess.CurrentChanged -= HandleGlobalAccessSessionChanged;
             ConsoleAccess.CurrentChanged += HandleGlobalAccessSessionChanged;
             SyncAccessGateSubscription(recreateIfChanged: false);
@@ -270,6 +324,7 @@ namespace ZeroEngine.Console.Unity
 
         private void OnDisable()
         {
+            UnregisterActiveHost(this);
             ConsoleAccess.CurrentChanged -= HandleGlobalAccessSessionChanged;
             if (subscribedAccessGate != null)
             {
@@ -277,6 +332,28 @@ namespace ZeroEngine.Console.Unity
                 subscribedAccessGate = null;
             }
             Shutdown();
+        }
+
+        private void OnDestroy()
+        {
+            UnregisterActiveHost(this);
+        }
+
+        private static void RegisterActiveHost(ConsoleHost host)
+        {
+            lock (ActiveHostsSync)
+            {
+                ActiveHosts.Remove(host);
+                ActiveHosts.Add(host);
+            }
+        }
+
+        private static void UnregisterActiveHost(ConsoleHost host)
+        {
+            lock (ActiveHostsSync)
+            {
+                ActiveHosts.Remove(host);
+            }
         }
 
         private void Shutdown()
