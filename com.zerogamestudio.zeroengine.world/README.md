@@ -9,6 +9,25 @@ World and environment systems.
 - **Minimap** - Minimap rendering and markers
 - **Presentation** - Engine-agnostic camera, occupancy, visibility, and cell stability contracts
 
+## Minimap presentation (2.3)
+
+`ZeroEngine.World.Map.MinimapPresentation` shares one viewport and marker pipeline across a
+square live orthographic camera and a world-space chart. Register session providers with
+`WorldMapState.MarkerRegistry`. Pass the actual graph id, or leave it empty for graph-agnostic
+inputs. Bind an authored material and a borrowed texture. Supply XZ bounds only for a static
+chart. `MinimapChart` rasterizes a rectangular layout once. A HUD implementing `IMinimapSurface`
+can swap its input without adding a second renderer or a UI dependency.
+
+Update `SetPose` (XZ heading, clockwise yaw in degrees), `Scroll` and `Viewport.SelectMarker`
+before `ApplyCamera` and `Draw`. Bind the presentation's private material to the view.
+The shader receives `_MapRegion` (UV center, radii), `_MapPose` (heading, chart cosine/sine),
+`_MapOpacity`, `_MapPinCount` and `float4 _MapPins[32]` (signed XY, category, 0 ordinary,
+1 selected, 2 edge pointer). Filtered markers never generate pointers. Larger priorities
+draw last, with ordinal IDs breaking ties and selection reserved. Check `Overflow` and
+`LastError` for truncation and invalid frames. Only explicit snapshots retain a copy.
+Disable the feed with `Visible = false` and `ApplyCamera`, detach the material, then dispose.
+The caller retains its texture and camera. No second scene camera is needed for chart input.
+
 ## Presentation Contracts
 
 Camera and environment each own an independent request set. They share priority and FIFO selection. Releasing a winning lease can restore the displaced winner or promote its immediate equal-priority successor directly. A gap or a priority change can require a scan. Snapshots reference immutable request data and stay valid after the lease ends.

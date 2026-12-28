@@ -1,5 +1,5 @@
+using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace ZeroEngine.World.Map
 {
@@ -7,6 +7,13 @@ namespace ZeroEngine.World.Map
     {
         private readonly List<IWorldMapMarkerProvider> _providers = new List<IWorldMapMarkerProvider>();
         private readonly List<WorldMapMarkerDefinition> _scratch = new List<WorldMapMarkerDefinition>();
+        private readonly HashSet<string> _knownIds = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly IComparer<WorldMapMarkerDefinition> Order =
+            Comparer<WorldMapMarkerDefinition>.Create((a, b) =>
+            {
+                int difference = a.Priority.CompareTo(b.Priority);
+                return difference != 0 ? difference : StringComparer.Ordinal.Compare(a.MarkerId, b.MarkerId);
+            });
         private string _lastError;
 
         public IReadOnlyList<IWorldMapMarkerProvider> Providers => _providers;
@@ -54,8 +61,9 @@ namespace ZeroEngine.World.Map
                 _providers[i]?.CollectMarkers(_scratch);
             }
 
-            var knownIds = new HashSet<string>();
-            foreach (var marker in _scratch.OrderBy(marker => marker.Priority).ThenBy(marker => marker.MarkerId))
+            _knownIds.Clear();
+            _scratch.Sort(Order);
+            foreach (var marker in _scratch)
             {
                 if (!WorldMapStableId.IsStableId(marker.MarkerId))
                 {
@@ -65,7 +73,7 @@ namespace ZeroEngine.World.Map
                     return false;
                 }
 
-                if (!knownIds.Add(marker.MarkerId))
+                if (!_knownIds.Add(marker.MarkerId))
                 {
                     error = $"Duplicate world map marker id '{marker.MarkerId}'.";
                     _lastError = error;

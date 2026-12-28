@@ -75,13 +75,20 @@ namespace ZeroEngine.World.Map
         public bool TryWorldToNormalized(Vector3 worldPosition, out Vector2 normalized, float aspectRatio = 1f)
         {
             return new WorldMapCoordinateMapper(CreateWorldBounds(aspectRatio))
-                .TryWorldToNormalized(worldPosition, out normalized);
+                .TryWorldToNormalized(ToViewPlane(worldPosition), out normalized);
         }
 
         public Vector2 WorldToNormalizedClamped(Vector3 worldPosition, float aspectRatio = 1f)
         {
             return new WorldMapCoordinateMapper(CreateWorldBounds(aspectRatio))
-                .WorldToNormalizedClamped(worldPosition);
+                .WorldToNormalizedClamped(ToViewPlane(worldPosition));
+        }
+
+        private Vector3 ToViewPlane(Vector3 point)
+        {
+            if (RotationDegrees == 0f) return point;
+            return CenterWorldPosition + Quaternion.AngleAxis(-RotationDegrees, Vector3.up) *
+                (point - CenterWorldPosition);
         }
 
         private static float NormalizeDegrees(float value)
