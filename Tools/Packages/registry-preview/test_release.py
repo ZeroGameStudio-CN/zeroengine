@@ -10,7 +10,7 @@ import unittest
 
 from activate_release import check_public_index
 from publish_release import PUBLIC
-from release import signed_receipt
+from release import detect_default_storage, signed_receipt
 from verify_release import DEFAULT_EDITOR_VERSION, detect_editor_version
 from worker_release import require_trust, unpack_bundle
 
@@ -130,6 +130,20 @@ class ReleaseBoundaries(unittest.TestCase):
             detect_editor_version(Path('D:/custom/Unity.exe')),
             '6000.7.0f1',
         )
+
+    def test_detect_default_storage_matches_live_wrangler_binding(self):
+        self.assertEqual(detect_default_storage(), 'kv')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            toml_emb = root / 'emb.toml'
+            toml_emb.write_text('name = "x"\n', encoding='utf-8')
+            self.assertEqual(detect_default_storage(toml_emb), 'embedded')
+            toml_r2 = root / 'r2.toml'
+            toml_r2.write_text('[[r2_buckets]]\nbinding = "ZE_CATALOG_R2"\n', encoding='utf-8')
+            self.assertEqual(detect_default_storage(toml_r2), 'r2')
+            toml_kv = root / 'kv.toml'
+            toml_kv.write_text('[[kv_namespaces]]\nbinding = "ZE_CATALOG_KV"\nid = "0"\n', encoding='utf-8')
+            self.assertEqual(detect_default_storage(toml_kv), 'kv')
 
 
 if __name__ == '__main__':

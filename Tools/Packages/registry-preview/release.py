@@ -281,6 +281,35 @@ def finish_catalog(before, candidate):
     return digest
 
 
+def detect_default_storage(wrangler_toml: Path = SOURCE / 'wrangler.toml') -> str:
+    """Detect active edge catalog binding from wrangler.toml so ordinary `release.py` calls stay aligned."""
+    if not wrangler_toml.is_file():
+        return 'embedded'
+    text = wrangler_toml.read_text(encoding='utf-8')
+    if re.search(r'binding\s*=\s*"ZE_CATALOG_R2"', text):
+        return 'r2'
+    if re.search(r'binding\s*=\s*"ZE_CATALOG_KV"', text):
+        return 'kv'
+    return 'embedded'
+
+
+def _strip_cas_metadata(snapshot: dict) -> dict:
+    """Project a Catalog v4 snapshot back to clean v3 release-manifest.mjs schema for offline checks & backup."""
+    out = {
+        'publicBase': snapshot['publicBase'],
+        'updatedAt': snapshot.get('updatedAt', ''),
+        'packages': {},
+    }
+    for name, pkg in snapshot.get('packages', {}).items():
+        clean_pkg = {k: v for k, v in pkg.items() if k not in ('metaKey', 'metaSha256', 'versions')}
+        clean_pkg['versions'] = {
+            ver: {k: v for k, v in rec.items() if k not in ('blobKey', 'recordKey', 'recordSha256')}
+            for ver, rec in pkg.get('versions', {}).items()
+        }
+        out['packages'][name] = clean_pkg
+    return out
+
+
 def _open_cas_backend(args, storage_mode: str):
     local_root = getattr(args, 'r2_local_root', None)
     if local_root is not None:
@@ -314,11 +343,16 @@ def release(args, selection, output):
         cli_full_packages=getattr(args, 'full_package', ()) or (),
         cli_testables=getattr(args, 'testable', ()) or (),
     )
-    storage_mode = getattr(args, 'storage', 'embedded')
+    storage_mode = getattr(args, 'storage', None) or detect_default_storage()
     async_queue = getattr(args, 'async_github_backup', None)
     warm_slot = getattr(args, 'warm_slot', None)
     force_cold = bool(getattr(args, 'force_cold', False))
 
+    if storage_mode == 'embedded' and detect_default_storage() != 'embedded':
+        raise ValueError(
+            f'wrangler.toml binds {detect_default_storage().upper()} Catalog v4; omit --storage or pass '
+            f'--storage {detect_default_storage()} so release activation updates the live edge catalog'
+        )
     if async_queue is not None:
         if storage_mode != 'r2':
             raise ValueError('--async-github-backup requires --storage r2 (Worker01 + R2 dual durability)')
@@ -331,7 +365,9 @@ def release(args, selection, output):
         source_identity['storage'] = storage_mode
     intent_file = output / 'release-intent.json'
     completed_file = output / 'release-receipt.json'
-    before, prepared, signed = (output / name for name in ('catalog-before.mjs', 'prepared', 'signed'))
+    before, manifest_before, prepared, signed = (
+        output / name for name in ('catalog-before.mjs', 'manifest-before.mjs', 'prepared', 'signed')
+    )
     local_proof = output / 'unity' / 'unity-trust-receipt.json'
     export, promotion, control = (output / name for name in ('origin', 'promotion', 'control'))
     candidate = promotion / 'release-manifest.mjs'
@@ -366,14 +402,15 @@ def release(args, selection, output):
                 worker_tools = {name: tool_digest(git(REPOSITORY, 'show', f'{WORKER_TOOLS_COMMIT}:{relative}/{name}'))
                                 for name in TOOLS}
                 shutil.copyfile(CATALOG, before)
+                shutil.copyfile(CATALOG, manifest_before)
                 control.mkdir()
                 shutil.copyfile(SOURCE / 'wrangler.toml', control / 'wrangler.toml')
                 if storage_mode in ('r2', 'kv') and cas_backend is not None:
                     cas_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
                     if cas_ptr is not None:
                         catalog = read_snapshot(cas_backend, cas_ptr)
-                        # Persist exact pre-commit CAS snapshot as baseline catalog & pre-commit package metadata for offline backup!
-                        before.write_text('export default ' + json.dumps(catalog, indent=2) + ';\n', encoding='utf-8')
+                        # Persist exact pre-commit CAS snapshot (stripped to v3 schema) as baseline catalog & pre-commit package metadata!
+                        before.write_text('export default ' + json.dumps(_strip_cas_metadata(catalog), indent=2) + ';\n', encoding='utf-8')
                         prev_meta_map = {}
                         for pkg_name, pkg_info in catalog.get('packages', {}).items():
                             mkey = pkg_info.get('metaKey')
@@ -497,6 +534,12 @@ def release(args, selection, output):
                             previous_metadata=prev_meta_obj,
                         ))
                     backup_report = read(promoted)
+            digest = None
+            if storage_mode == 'kv' and candidate.is_file() and manifest_before.is_file():
+                try:
+                    digest = finish_catalog(manifest_before, candidate)
+                except ValueError:
+                    digest = None
             report = {
                 'commit': args.commit,
                 'packages': signature['versions'],
@@ -505,6 +548,8 @@ def release(args, selection, output):
                 'githubBackup': backup_report,
                 'unityProof': str(local_proof),
             }
+            if digest is not None:
+                report['catalogSha256'] = digest
         else:
             promoted = promotion / 'promotion-receipt.json'
             if not promoted.exists():
@@ -565,8 +610,8 @@ def main():
                         help='Force full-v1 delivery (keep Tests/) for specific packages such as consumer testables')
     parser.add_argument('--testable', action='append', default=[], metavar='NAME',
                         help='Consumer testable package verified to retain complete Tests/ across prepared and reused packages')
-    parser.add_argument('--storage', choices=('embedded', 'r2', 'kv'), default='embedded',
-                        help='Catalog activation storage mode: embedded Worker manifest, R2 CAS v4, or Workers KV CAS v4 (metadata in KV + tarballs on Worker01/GitHub)')
+    parser.add_argument('--storage', choices=('embedded', 'r2', 'kv'), default=None,
+                        help='Catalog activation storage mode (auto-detects kv/r2/embedded from wrangler.toml when omitted)')
     parser.add_argument('--kv-namespace-id',
                         help='Cloudflare Workers KV namespace ID for --storage kv (auto-detected from wrangler.toml when omitted)')
     parser.add_argument('--hmac-key-file', type=Path,
@@ -590,6 +635,7 @@ def main():
     mode.add_argument('--check', action='store_true', help='Check local inputs without signing or publishing')
     mode.add_argument('--resume', action='store_true', help='Resume the original known release inputs and receipts')
     args = parser.parse_args()
+    args.storage = args.storage or detect_default_storage()
     selection = {}
     for value in args.package:
         name, separator, version = value.partition('=')
