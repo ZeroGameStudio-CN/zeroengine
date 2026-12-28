@@ -268,6 +268,97 @@ namespace ZeroEngine.Console.Unity
                 : DispatchExecutionAsync(target, () => session.ExecuteAsync(idOrName, arguments, CreateCaller(), cancellation, timeout), cancellation);
         }
 
+        public async Task<ConsoleCompletions> CompleteAsync(string line, int? caret = null, CancellationToken cancellation = default, int limit = 32)
+        {
+            string source = line ?? string.Empty;
+            int position = caret.HasValue ? Math.Max(0, Math.Min(caret.Value, source.Length)) : source.Length;
+            if (!IsReleaseAccessAuthorized) return ConsoleCompletions.Empty(source, position);
+            if (!cancellation.IsCancellationRequested) InitializeOnOwnerThread();
+            var session = Session;
+            if (session == null) return ConsoleCompletions.Empty(source, position);
+            return await session.CompleteAsync(source, position, CreateCaller(), cancellation, limit);
+        }
+
+        public async Task<ConsoleBatchResult> ExecuteBatchAsync(
+            IReadOnlyList<string> lines,
+            bool stopOnError = true,
+            CancellationToken cancellation = default,
+            TimeSpan? perStepTimeout = null)
+        {
+            if (lines == null || lines.Count == 0)
+            {
+                return new ConsoleBatchResult(true, 0, 0, Array.Empty<ConsoleBatchStepResult>());
+            }
+
+            if (!IsReleaseAccessAuthorized)
+            {
+                var denied = new[]
+                {
+                    new ConsoleBatchStepResult(0, lines[0] ?? string.Empty,
+                        ConsoleResult.Failure("access-denied", "Console access is locked in Release."),
+                        Array.Empty<ConsoleOutput>())
+                };
+                return new ConsoleBatchResult(false, 1, lines.Count, denied);
+            }
+
+            if (!cancellation.IsCancellationRequested) InitializeOnOwnerThread();
+            var session = Session;
+            var target = dispatcher;
+            if (session == null || target == null)
+            {
+                var unavailable = new[]
+                {
+                    new ConsoleBatchStepResult(0, lines[0] ?? string.Empty,
+                        ConsoleResult.Failure("host-disabled", "Unity Console host is disabled."),
+                        Array.Empty<ConsoleOutput>())
+                };
+                return new ConsoleBatchResult(false, 1, lines.Count, unavailable);
+            }
+
+            var steps = new List<ConsoleBatchStepResult>(lines.Count);
+            bool allSucceeded = true;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string line = lines[i] ?? string.Empty;
+                if (cancellation.IsCancellationRequested)
+                {
+                    allSucceeded = false;
+                    steps.Add(new ConsoleBatchStepResult(i, line, ConsoleResult.Cancelled(), Array.Empty<ConsoleOutput>()));
+                    break;
+                }
+
+                var activeSession = Session;
+                var activeDispatcher = dispatcher;
+                if (activeSession == null || activeDispatcher == null)
+                {
+                    allSucceeded = false;
+                    steps.Add(new ConsoleBatchStepResult(i, line,
+                        ConsoleResult.Failure("host-disabled", "Unity Console host is disabled."),
+                        Array.Empty<ConsoleOutput>()));
+                    break;
+                }
+
+                var prior = activeSession.GetOutputSnapshot();
+                var result = await DispatchExecutionAsync(
+                    activeDispatcher,
+                    () => activeSession.ExecuteLineAsync(line, CreateCaller(), cancellation, perStepTimeout),
+                    cancellation);
+                var postSession = Session;
+                var emitted = postSession != null
+                    ? ConsoleBatch.SliceDeltaOutputs(prior, postSession.GetOutputSnapshot())
+                    : Array.Empty<ConsoleOutput>();
+                steps.Add(new ConsoleBatchStepResult(i, line, result, emitted));
+
+                if (!result.IsSuccess)
+                {
+                    allSucceeded = false;
+                    if (stopOnError) break;
+                }
+            }
+
+            return new ConsoleBatchResult(allSucceeded, steps.Count, lines.Count, steps.AsReadOnly());
+        }
+
         private void HandleAccessChanged(ConsoleAccessSnapshot snapshot)
         {
             if (IsEditorOrDevelopmentEnvironment()) return;

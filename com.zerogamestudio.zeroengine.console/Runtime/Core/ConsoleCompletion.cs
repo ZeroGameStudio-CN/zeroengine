@@ -46,6 +46,13 @@ namespace ZeroEngine.Console
         internal ConsoleCompletions(int start, int length, IReadOnlyList<ConsoleCompletionItem> items, string source, ConsoleCommandHint hint)
         { Start = start; Length = length; Items = items; this.source = source; Hint = hint; }
 
+        public static ConsoleCompletions Empty(string source = "", int caret = 0)
+        {
+            string text = source ?? string.Empty;
+            int position = Math.Max(0, Math.Min(caret, text.Length));
+            return new ConsoleCompletions(position, 0, Array.Empty<ConsoleCompletionItem>(), text);
+        }
+
         public string Apply(string line, int index)
             => Apply(line, index, out _);
 

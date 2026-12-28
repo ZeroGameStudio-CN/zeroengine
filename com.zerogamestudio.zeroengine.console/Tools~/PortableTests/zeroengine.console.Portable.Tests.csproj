@@ -11,6 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../Tests/Editor/ConsoleArithmeticTests.cs" />
+    <Compile Include="../../Tests/Editor/ConsoleBatchTests.cs" />
     <Compile Include="../../Tests/Editor/ConsoleCollectionTests.cs" />
     <Compile Include="../../Tests/Editor/ConsoleInteractionTests.cs" />
     <Compile Include="../../Tests/Editor/ConsoleLeasesTests.cs" />

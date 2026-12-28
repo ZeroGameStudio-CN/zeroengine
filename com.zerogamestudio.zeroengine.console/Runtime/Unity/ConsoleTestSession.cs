@@ -111,12 +111,29 @@ namespace ZeroEngine.Console.Unity
             string line,
             int? caret = null,
             ConsoleCaller caller = null,
-            CancellationToken cancellation = default)
+            CancellationToken cancellation = default,
+            int limit = 32)
         {
             string source = line ?? string.Empty;
             int position = caret ?? source.Length;
-            return Session.CompleteAsync(source, position, caller ?? DefaultCaller, cancellation);
+            return Session.CompleteAsync(source, position, caller ?? DefaultCaller, cancellation, limit);
         }
+
+        public Task<ConsoleBatchResult> ExecuteBatchAsync(
+            IReadOnlyList<string> lines,
+            bool stopOnError = true,
+            ConsoleCaller caller = null,
+            CancellationToken cancellation = default,
+            TimeSpan? perStepTimeout = null)
+            => ConsoleBatch.ExecuteAsync(Session, lines, caller ?? DefaultCaller, stopOnError, cancellation, perStepTimeout);
+
+        public Task<ConsoleBatchResult> ExecuteScriptAsync(
+            string script,
+            bool stopOnError = true,
+            ConsoleCaller caller = null,
+            CancellationToken cancellation = default,
+            TimeSpan? perStepTimeout = null)
+            => ExecuteBatchAsync(ConsoleBatch.ParseScript(script), stopOnError, caller, cancellation, perStepTimeout);
 
         public void Dispose()
         {

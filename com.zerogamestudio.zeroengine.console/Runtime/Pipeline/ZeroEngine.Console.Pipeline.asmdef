@@ -1,17 +1,17 @@
 {
-  "name": "ZeroEngine.Console.Pipeline.Editor",
-  "rootNamespace": "ZeroEngine.Console.Editor",
+  "name": "ZeroEngine.Console.Pipeline",
+  "rootNamespace": "ZeroEngine.Console.Pipeline",
   "references": [
     "ZeroEngine.Console.Core",
     "ZeroEngine.Console.Unity",
     "Unity.Pipeline.Attributes"
   ],
-  "includePlatforms": [
-    "Editor"
-  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
   "autoReferenced": false,
   "defineConstraints": [
-    "ZE_PIPELINE_COMMANDS"
+    "ZE_PIPELINE_COMMANDS",
+    "UNITY_EDITOR || DEVELOPMENT_BUILD"
   ],
   "versionDefines": [
     {

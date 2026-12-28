@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Runtime/Core/ConsoleArithmetic.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleBatch.cs" />
     <Compile Include="../../Runtime/Core/ConsoleCollections.cs" />
     <Compile Include="../../Runtime/Core/ConsoleCommandHint.cs" />
     <Compile Include="../../Runtime/Core/ConsoleCommonCommands.cs" />
