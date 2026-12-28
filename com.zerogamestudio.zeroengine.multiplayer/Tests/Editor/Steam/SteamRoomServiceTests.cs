@@ -501,6 +501,122 @@ namespace ZeroEngine.Multiplayer.Tests.Steam
         }
 
         [Test]
+        public async Task MultiInstanceOpenRoster_HostAndLateJoinersConvergeOnIdenticalSeatsAcrossSmallerSteamIdAndDepartures()
+        {
+            using var api = new FakeLobbyApi { MemberLimit = 4 };
+            ulong guestA = HostId + 500;
+            ulong guestB = HostId + 10;
+            ulong guestC = HostId + 20;
+
+            await using var host = new SteamRoomService(new FakeRuntime(HostId), "pob", api);
+            await using var clientA = new SteamRoomService(new FakeRuntime(guestA), "pob", api);
+            await using var clientB = new SteamRoomService(new FakeRuntime(guestB), "pob", api);
+            await using var clientC = new SteamRoomService(new FakeRuntime(guestC), "pob", api);
+
+            api.AddEmptyLobby(FirstLobbyId);
+            var create = host.CreateAsync(Options("coop"), CancellationToken.None);
+            api.CompleteCreate(FirstLobbyId);
+            Assert.That((await create).Succeeded, Is.True);
+
+            // Guest A (500) joins -> Host and Guest A agree on A=1, Host publishes pob_seats.
+            api.AddMember(FirstLobbyId, guestA);
+            var joinA = clientA.JoinAsync(LobbyId(FirstLobbyId), CancellationToken.None);
+            api.CompleteJoin(0, EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess);
+            Assert.That((await joinA).Succeeded, Is.True);
+            Assert.That(host.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(FindSeat(host.CurrentRoom, guestA), Is.EqualTo(1));
+            Assert.That(FindSeat(clientA.CurrentRoom, guestA), Is.EqualTo(1));
+
+            // Guest B (10 < 500) joins -> Guest B starts with previous == null, reads host pob_seats,
+            // and MUST assign A=1, B=2 matching Host and Guest A (zero split-brain!).
+            api.AddMember(FirstLobbyId, guestB);
+            var joinB = clientB.JoinAsync(LobbyId(FirstLobbyId), CancellationToken.None);
+            api.CompleteJoin(1, EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess);
+            Assert.That((await joinB).Succeeded, Is.True);
+            Assert.That(host.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(clientA.SyncCurrentRoomMembers().Succeeded, Is.True);
+
+            Assert.That(FindSeat(host.CurrentRoom, guestA), Is.EqualTo(1));
+            Assert.That(FindSeat(host.CurrentRoom, guestB), Is.EqualTo(2));
+            Assert.That(FindSeat(clientA.CurrentRoom, guestA), Is.EqualTo(1));
+            Assert.That(FindSeat(clientA.CurrentRoom, guestB), Is.EqualTo(2));
+            Assert.That(FindSeat(clientB.CurrentRoom, guestA), Is.EqualTo(1));
+            Assert.That(FindSeat(clientB.CurrentRoom, guestB), Is.EqualTo(2));
+
+            // Guest A (Seat 1) leaves -> Host keeps B=2 and updates pob_seats.
+            // Guest C (20 > 10) joins -> Host, B, and newly joining C MUST all agree on C=1, B=2!
+            api.RemoveMember(FirstLobbyId, guestA);
+            Assert.That(host.SyncCurrentRoomMembers().Succeeded, Is.True);
+            api.AddMember(FirstLobbyId, guestC);
+            var joinC = clientC.JoinAsync(LobbyId(FirstLobbyId), CancellationToken.None);
+            api.CompleteJoin(2, EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess);
+            Assert.That((await joinC).Succeeded, Is.True);
+            Assert.That(host.SyncCurrentRoomMembers().Succeeded, Is.True);
+            Assert.That(clientB.SyncCurrentRoomMembers().Succeeded, Is.True);
+
+            Assert.That(FindSeat(host.CurrentRoom, guestC), Is.EqualTo(1));
+            Assert.That(FindSeat(host.CurrentRoom, guestB), Is.EqualTo(2));
+            Assert.That(FindSeat(clientB.CurrentRoom, guestC), Is.EqualTo(1));
+            Assert.That(FindSeat(clientB.CurrentRoom, guestB), Is.EqualTo(2));
+            Assert.That(FindSeat(clientC.CurrentRoom, guestC), Is.EqualTo(1));
+            Assert.That(FindSeat(clientC.CurrentRoom, guestB), Is.EqualTo(2));
+        }
+
+        [Test]
+        public async Task JoinAsync_UncachedColdInviteDefersCustomMetadataValidationUntilPostEnter()
+        {
+            using var api = new FakeLobbyApi();
+            await using var service = new ModeValidatingSteamRoomService(new FakeRuntime(GuestId), "pob", api);
+            api.AddEmptyLobby(FirstLobbyId);
+
+            // Metadata is initially empty (uncached cold invite); JoinAsync MUST still invoke JoinLobby.
+            var joining = service.JoinAsync(LobbyId(FirstLobbyId), CancellationToken.None);
+            Assert.That(joining.IsCompleted, Is.False);
+
+            // Steam populates lobby metadata on enter -> BuildSnapshot validates and succeeds.
+            api.PopulatePublishedMetadata(FirstLobbyId, Options("coop"));
+            api.AddMember(FirstLobbyId, GuestId);
+            api.CompleteJoin(0, EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess);
+            var joined = await joining;
+            Assert.That(joined.Succeeded, Is.True, joined.MessageKey);
+        }
+
+        [Test]
+        public async Task OnLobbyDataUpdated_SilentHostOwnershipMigrationRaisesHostLeft()
+        {
+            using var api = new FakeLobbyApi();
+            await using var guest = new SteamRoomService(new FakeRuntime(GuestId), "pob", api);
+            api.AddPublishedLobby(FirstLobbyId, Options("coop"));
+            api.AddMember(FirstLobbyId, GuestId);
+
+            var join = guest.JoinAsync(LobbyId(FirstLobbyId), CancellationToken.None);
+            api.CompleteJoin(0, EChatRoomEnterResponse.k_EChatRoomEnterResponseSuccess);
+            Assert.That((await join).Succeeded, Is.True);
+
+            RoomEventType? received = null;
+            guest.RoomEvent += evt => received = evt.Type;
+
+            // Steam silently migrates lobby owner to Guest without emitting LobbyChatUpdate_t.
+            api.LobbyOwnerOverride = GuestId;
+            api.RaiseDataUpdate(FirstLobbyId, FirstLobbyId);
+            Assert.That(received, Is.EqualTo(RoomEventType.HostLeft));
+        }
+
+        private sealed class ModeValidatingSteamRoomService : SteamRoomService
+        {
+            public ModeValidatingSteamRoomService(ISteamRuntime runtime, string prefix, ISteamLobbyApi api)
+                : base(runtime, prefix, api) { }
+
+            protected override OperationResult ValidateLobbyMetadata(Func<string, string> readValue)
+            {
+                string mode = readValue("pob_mode");
+                return string.Equals(mode, "coop", StringComparison.Ordinal)
+                    ? OperationResult.Success()
+                    : OperationResult.Failure(MultiplayerErrorCode.JoinFailed, "multiplayer.steam.metadata_mode_invalid");
+            }
+        }
+
+        [Test]
         public async Task RequestLobbyMetadata_NotifiesOnExternalLobbyDataUpdate()
         {
             using var api = new FakeLobbyApi();
@@ -669,6 +785,8 @@ namespace ZeroEngine.Multiplayer.Tests.Steam
             public bool ThrowMembershipReads { get; set; }
             public void ClearMemberReadyValues(ulong lobby) => _lobbies[lobby].MemberData.Clear();
             public string RejectCloseStage { get; set; }
+            public int MemberLimit { get; set; } = 2;
+            public ulong? LobbyOwnerOverride { get; set; }
             public List<ulong> LeftLobbies { get; } = new List<ulong>();
 
             public event Action<LobbyChatUpdate_t> LobbyChatUpdated { add { } remove { } }
@@ -683,12 +801,17 @@ namespace ZeroEngine.Multiplayer.Tests.Steam
             public void AddPublishedLobby(ulong id, RoomCreateOptions options)
             {
                 AddEmptyLobby(id);
+                PopulatePublishedMetadata(id, options);
+            }
+
+            public void PopulatePublishedMetadata(ulong id, RoomCreateOptions options)
+            {
                 IReadOnlyDictionary<string, string> metadata = SteamRoomMetadata.Create(
                     "pob", options, new SessionId("session"), 1,
                     new PlatformUserId(HostId.ToString(CultureInfo.InvariantCulture)));
                 foreach (KeyValuePair<string, string> pair in metadata)
                 {
-                    _lobbies[id].Data.Add(pair.Key, pair.Value);
+                    _lobbies[id].Data[pair.Key] = pair.Value;
                 }
             }
 
@@ -773,11 +896,11 @@ namespace ZeroEngine.Multiplayer.Tests.Steam
             }
 
             public void LeaveLobby(CSteamID lobby) => LeftLobbies.Add(lobby.m_SteamID);
-            public CSteamID GetLobbyOwner(CSteamID lobby) => new CSteamID(HostId);
+            public CSteamID GetLobbyOwner(CSteamID lobby) => new CSteamID(LobbyOwnerOverride ?? HostId);
             public CSteamID GetLobbyByIndex(int index) => new CSteamID(_searchOrder[index]);
             public int GetNumLobbyMembers(CSteamID lobby) =>
                 ThrowMembershipReads ? throw new InvalidOperationException("Steam member list unavailable.") : _lobbies[lobby.m_SteamID].Members.Count;
-            public int GetLobbyMemberLimit(CSteamID lobby) => 2;
+            public int GetLobbyMemberLimit(CSteamID lobby) => MemberLimit;
             public CSteamID GetLobbyMemberByIndex(CSteamID lobby, int index) =>
                 new CSteamID(_lobbies[lobby.m_SteamID].Members[index]);
             public string GetLobbyData(CSteamID lobby, string key) =>

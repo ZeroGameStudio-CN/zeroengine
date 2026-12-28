@@ -461,6 +461,26 @@ namespace ZeroEngine.Multiplayer.Tests
         }
 
         [Test]
+        public void HostLeftRoomEvent_WithLaggingGeneration_StillEntersRecovery()
+        {
+            ReachInGameGuest();
+            RoomSnapshot activeRoom = _coordinator.CurrentRoom;
+            Assert.That(activeRoom, Is.Not.Null);
+            long laggingGen = activeRoom.SessionGeneration > 1 ? activeRoom.SessionGeneration - 1 : 0;
+            RoomSnapshot laggingSnapshot = activeRoom.WithSession(laggingGen, SessionPhase.InRoom, false, true);
+
+            _platform.EmitRoomEvent(new PlatformRoomEvent(
+                RoomEventType.HostLeft,
+                activeRoom.Id,
+                laggingGen,
+                laggingSnapshot,
+                activeRoom.HostId));
+
+            Assert.AreEqual(SessionPhase.Recovery, _coordinator.Phase);
+            Assert.AreEqual(MultiplayerErrorCode.HostLeft, _coordinator.GetSnapshot().LastResult.ErrorCode);
+        }
+
+        [Test]
         public void ClientReconnect_RestoresSameSessionAndReturnsToInGame()
         {
             ReachInGameGuest();

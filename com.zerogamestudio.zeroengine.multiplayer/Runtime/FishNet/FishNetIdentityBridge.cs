@@ -94,11 +94,24 @@ namespace ZeroEngine.Multiplayer.FishNet
                 }
             }
 
-            string localIdentity = !string.IsNullOrWhiteSpace(resolvedCustomIdentity)
-                ? resolvedCustomIdentity.Trim()
-                : string.IsNullOrWhiteSpace(localDevelopmentRemoteUserId)
+            string localIdentity;
+            if (_localDevelopmentUserIdResolver != null)
+            {
+                if (string.IsNullOrWhiteSpace(resolvedCustomIdentity))
+                {
+                    return OperationResult<PlatformUserId>.Failure(
+                        MultiplayerErrorCode.IdentityRejected,
+                        "multiplayer.fishnet.local_identity_missing");
+                }
+
+                localIdentity = resolvedCustomIdentity.Trim();
+            }
+            else
+            {
+                localIdentity = string.IsNullOrWhiteSpace(localDevelopmentRemoteUserId)
                     ? "local:" + (connectionAddress ?? string.Empty)
                     : localDevelopmentRemoteUserId.Trim();
+            }
             if (string.IsNullOrWhiteSpace(localIdentity) || string.Equals(localIdentity, "local:", StringComparison.Ordinal))
             {
                 return OperationResult<PlatformUserId>.Failure(

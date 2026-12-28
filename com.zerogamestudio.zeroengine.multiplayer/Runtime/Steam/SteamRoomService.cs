@@ -118,12 +118,18 @@ namespace ZeroEngine.Multiplayer.Steam
 
             if (!snapshot.Succeeded)
             {
+                if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && _currentRoom != null)
+                {
+                    Raise(RoomEventType.HostLeft, _currentRoom, _currentRoom.HostId);
+                }
+
                 return snapshot;
             }
 
-            bool seatsChanged = !HasSameSeats(_currentRoom.Members, snapshot.Value.Members);
+            PublishHostSeatsIfChanged(_currentLobby, snapshot.Value);
+            bool membersChanged = !HasSameSeatsAndPhases(_currentRoom.Members, snapshot.Value.Members);
             _currentRoom = snapshot.Value;
-            if (seatsChanged)
+            if (membersChanged)
             {
                 Raise(RoomEventType.RoomUpdated, _currentRoom, default);
             }
@@ -217,10 +223,16 @@ namespace ZeroEngine.Multiplayer.Steam
                     MultiplayerErrorCode.InvalidArgument, "multiplayer.steam.room_id_invalid", roomId.Value);
             }
 
-            OperationResult policy = ValidateLobbyMetadata(key => _lobbyApi.GetLobbyData(lobby, key));
-            if (!policy.Succeeded)
+            // Only pre-validate lobby metadata when Steam already has cached lobby data locally.
+            // Cold invites / uncached private lobbies populate metadata on JoinLobby -> OnLobbyEntered,
+            // where BuildSnapshot enforces full metadata & policy validation and leaves unadopted lobbies on failure.
+            if (HasCachedLobbyMetadata(lobby))
             {
-                return OperationResult<RoomSnapshot>.FromFailure(policy);
+                OperationResult policy = ValidateLobbyMetadata(key => _lobbyApi.GetLobbyData(lobby, key));
+                if (!policy.Succeeded)
+                {
+                    return OperationResult<RoomSnapshot>.FromFailure(policy);
+                }
             }
 
             var operation = new JoinOperation(lobby);
@@ -438,6 +450,7 @@ namespace ZeroEngine.Multiplayer.Steam
                 _currentLobby,
                 Key("joinable"),
                 room.IsJoinable ? "1" : "0");
+            PublishHostSeatsIfChanged(_currentLobby, room);
             bool lobbyUpdated = _lobbyApi.SetLobbyJoinable(_currentLobby, room.IsJoinable);
             if (!generationWritten || !stateWritten || !joinableWritten || !lobbyUpdated)
             {
@@ -518,6 +531,7 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.room_not_joinable");
             }
 
+            PublishHostSeatsIfChanged(_currentLobby, snapshot);
             _currentRoom = snapshot;
             Raise(
                 wasKnown ? RoomEventType.RoomUpdated : RoomEventType.MemberJoined,

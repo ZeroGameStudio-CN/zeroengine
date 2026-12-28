@@ -119,6 +119,22 @@ namespace ZeroEngine.Multiplayer.Combat
             CurrentEpoch = nextEpoch;
         }
 
+        /// <summary>
+        /// Clears all active beams at or before <paramref name="clearSequence"/> while preserving and advancing
+        /// the monotonic <see cref="lastBaselineSequence"/> watermark so delayed unreliable packets older than
+        /// <paramref name="clearSequence"/> can never resurrect ghost beams.
+        /// </summary>
+        public void ClearAtSequence(uint epoch, uint clearSequence, List<ReplicatedBeamReconcileEntry> outChanges = null)
+        {
+            if (epoch == 0u || clearSequence == 0u)
+            {
+                outChanges?.Clear();
+                return;
+            }
+
+            ApplyBaseline(epoch, clearSequence, Array.Empty<BeamStateSnapshot>(), outChanges);
+        }
+
         public ReplicatedBeamApplyKind ApplySnapshot(in BeamStateSnapshot incoming) =>
             ApplySnapshotInternal(incoming, fromVerifiedBaseline: false);
 

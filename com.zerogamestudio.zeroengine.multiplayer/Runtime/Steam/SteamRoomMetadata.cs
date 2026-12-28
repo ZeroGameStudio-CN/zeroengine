@@ -42,6 +42,27 @@ namespace ZeroEngine.Multiplayer.Steam
             bool isJoinable,
             bool hasStarted,
             RoomPasswordAccess passwordAccess)
+            : this(productId, protocolVersion, gameProtocolVersion, contentRevision, buildVersion, gameRoomId,
+                sessionId, sessionGeneration, phase, hostId, visibility, isJoinable, hasStarted, passwordAccess, null)
+        {
+        }
+
+        public SteamRoomDescriptor(
+            string productId,
+            string protocolVersion,
+            string gameProtocolVersion,
+            string contentRevision,
+            string buildVersion,
+            string gameRoomId,
+            SessionId sessionId,
+            long sessionGeneration,
+            SessionPhase phase,
+            PlatformUserId hostId,
+            RoomVisibility visibility,
+            bool isJoinable,
+            bool hasStarted,
+            RoomPasswordAccess passwordAccess,
+            IReadOnlyDictionary<ulong, int> publishedSeats)
         {
             ProductId = productId;
             ProtocolVersion = protocolVersion;
@@ -57,6 +78,7 @@ namespace ZeroEngine.Multiplayer.Steam
             IsJoinable = isJoinable;
             HasStarted = hasStarted;
             PasswordAccess = passwordAccess;
+            PublishedSeats = publishedSeats;
         }
 
         public string ProductId { get; }
@@ -73,6 +95,7 @@ namespace ZeroEngine.Multiplayer.Steam
         public bool IsJoinable { get; }
         public bool HasStarted { get; }
         public RoomPasswordAccess PasswordAccess { get; }
+        public IReadOnlyDictionary<ulong, int> PublishedSeats { get; }
     }
 
     public static class SteamRoomMetadata
@@ -82,10 +105,68 @@ namespace ZeroEngine.Multiplayer.Steam
         private const string AccessSalt = "access_salt";
         private const string AccessVerifier = "access_verifier";
         private const string AccessIterations = "access_kdf_iterations";
+        internal const string SeatsKeySuffix = "seats";
         private static readonly string[] ReservedSuffixes =
         {
-            "session", "generation", "state", "host", Locked, AccessSalt, AccessVerifier, AccessIterations
+            "session", "generation", "state", "host", SeatsKeySuffix, Locked, AccessSalt, AccessVerifier, AccessIterations
         };
+
+        public static string FormatSeats(IReadOnlyList<RoomMember> members)
+        {
+            if (members == null || members.Count == 0)
+                return string.Empty;
+
+            var sb = new StringBuilder(64);
+            for (int i = 0; i < members.Count; i++)
+            {
+                RoomMember member = members[i];
+                if (member.IsHost || member.SeatIndex <= 0)
+                    continue;
+                if (!ulong.TryParse(member.User.Id.Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong steamId) || steamId == 0)
+                    continue;
+                string token = steamId.ToString(CultureInfo.InvariantCulture) + ":" +
+                               member.SeatIndex.ToString(CultureInfo.InvariantCulture);
+                int needed = sb.Length > 0 ? token.Length + 1 : token.Length;
+                if (sb.Length + needed > MaximumValueLength)
+                    break;
+                if (sb.Length > 0)
+                    sb.Append(',');
+                sb.Append(token);
+            }
+
+            return sb.ToString();
+        }
+
+        public static bool TryParseSeats(string value, out IReadOnlyDictionary<ulong, int> seats)
+        {
+            seats = null;
+            if (string.IsNullOrWhiteSpace(value))
+                return false;
+
+            var map = new Dictionary<ulong, int>();
+            var usedSeats = new HashSet<int>();
+            string[] entries = value.Split(',');
+            for (int i = 0; i < entries.Length; i++)
+            {
+                string entry = entries[i].Trim();
+                if (entry.Length == 0)
+                    continue;
+                int sep = entry.IndexOf(':');
+                if (sep <= 0 || sep >= entry.Length - 1)
+                    continue;
+                if (!ulong.TryParse(entry.Substring(0, sep), NumberStyles.None, CultureInfo.InvariantCulture, out ulong steamId) || steamId == 0)
+                    continue;
+                if (!int.TryParse(entry.Substring(sep + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int seatIndex) || seatIndex <= 0)
+                    continue;
+                if (!map.ContainsKey(steamId) && usedSeats.Add(seatIndex))
+                    map.Add(steamId, seatIndex);
+            }
+
+            if (map.Count == 0)
+                return false;
+            seats = map;
+            return true;
+        }
 
         public static IReadOnlyDictionary<string, string> Create(
             string prefix,
@@ -284,6 +365,7 @@ namespace ZeroEngine.Multiplayer.Steam
             }
 
             bool explicitJoinable = joinableValue == "1";
+            TryParseSeats(ReadRequired(normalizedPrefix, SeatsKeySuffix, readValue), out IReadOnlyDictionary<ulong, int> publishedSeats);
             SteamRoomDescriptor descriptor = new SteamRoomDescriptor(
                 product,
                 protocol,
@@ -298,7 +380,8 @@ namespace ZeroEngine.Multiplayer.Steam
                 roomVisibility,
                 stateJoinable && explicitJoinable,
                 started,
-                access);
+                access,
+                publishedSeats);
             return OperationResult<SteamRoomDescriptor>.Success(descriptor);
         }
 

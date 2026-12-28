@@ -209,6 +209,36 @@ namespace ZeroEngine.Multiplayer.Combat.Tests
             Assert.AreEqual(1, mirror.ActiveCount, "Gen 1 death must NOT remove recycled Gen 2 beam.");
             snapB.AuthoritativeSequence = 16u;
             Assert.AreEqual(ReplicatedBeamApplyKind.Ignored, mirror.ApplySnapshot(snapB), "Stale Gen 1 beam cannot resurrect after Gen 1 died.");
+
+            // 5. ClearAtSequence preserves/advances baseline watermark so delayed unreliable baselines/snapshots
+            //    older than the reliable clear RPC can NEVER resurrect permanent ghost beams.
+            var clearMirror = new ReplicatedBeamMirror();
+            var beam100 = snapA;
+            beam100.AuthoritativeSequence = 100u;
+            beam100.Revision = 10u;
+            clearMirror.ApplyBaseline(1u, baselineSequence: 100u, new[] { beam100 }, changes);
+            Assert.AreEqual(1, clearMirror.ActiveCount);
+
+            // Reliable clear at sequence 102 clears active beams and advances watermark to 102.
+            clearMirror.ClearAtSequence(1u, clearSequence: 102u, changes);
+            Assert.AreEqual(0, clearMirror.ActiveCount);
+
+            // Delayed unreliable baseline (seq=100) and snapshot (seq=101) MUST be ignored.
+            clearMirror.ApplyBaseline(1u, baselineSequence: 100u, new[] { beam100 }, changes);
+            Assert.AreEqual(0, clearMirror.ActiveCount);
+            var delayedSnap = beam100;
+            delayedSnap.AuthoritativeSequence = 101u;
+            delayedSnap.Revision = 11u;
+            Assert.AreEqual(ReplicatedBeamApplyKind.Ignored, clearMirror.ApplySnapshot(delayedSnap));
+            Assert.AreEqual(0, clearMirror.ActiveCount);
+
+            // Strictly newer cast at seq=103 still succeeds cleanly.
+            var nextBeam = beam100;
+            nextBeam.CastId = 2u;
+            nextBeam.AuthoritativeSequence = 103u;
+            nextBeam.Revision = 1u;
+            clearMirror.ApplyBaseline(1u, baselineSequence: 103u, new[] { nextBeam }, changes);
+            Assert.AreEqual(1, clearMirror.ActiveCount);
         }
 
         [Test]

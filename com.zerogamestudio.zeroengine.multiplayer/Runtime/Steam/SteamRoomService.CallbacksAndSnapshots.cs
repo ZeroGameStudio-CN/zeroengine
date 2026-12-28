@@ -72,7 +72,13 @@ namespace ZeroEngine.Multiplayer.Steam
                     MultiplayerErrorCode.CreateFailed, "multiplayer.steam.joinable_update_failed");
             }
 
-            return BuildSnapshot(lobby);
+            OperationResult<RoomSnapshot> snapshot = BuildSnapshot(lobby);
+            if (snapshot.Succeeded)
+            {
+                PublishHostSeatsIfChanged(lobby, snapshot.Value);
+            }
+
+            return snapshot;
         }
 
         private void OnLobbyEntered(JoinOperation operation, LobbyEnter_t callback, bool ioFailure)
@@ -216,9 +222,15 @@ namespace ZeroEngine.Multiplayer.Steam
             OperationResult<RoomSnapshot> snapshot = BuildSnapshot(_currentLobby);
             if (!snapshot.Succeeded)
             {
+                if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && previous != null)
+                {
+                    Raise(RoomEventType.HostLeft, previous, previous.HostId);
+                }
+
                 return;
             }
 
+            PublishHostSeatsIfChanged(_currentLobby, snapshot.Value);
             _currentRoom = snapshot.Value;
             Raise(
                 entered ? RoomEventType.MemberJoined : left ? RoomEventType.MemberLeft : RoomEventType.RoomUpdated,
@@ -276,6 +288,7 @@ namespace ZeroEngine.Multiplayer.Steam
 
             if (snapshot.Succeeded)
             {
+                PublishHostSeatsIfChanged(_currentLobby, snapshot.Value);
                 _currentRoom = snapshot.Value;
             }
 
@@ -283,6 +296,10 @@ namespace ZeroEngine.Multiplayer.Steam
             if (snapshot.Succeeded)
             {
                 Raise(RoomEventType.DataChanged, snapshot.Value, default);
+            }
+            else if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && _currentRoom != null)
+            {
+                Raise(RoomEventType.HostLeft, _currentRoom, _currentRoom.HostId);
             }
         }
 
@@ -327,7 +344,14 @@ namespace ZeroEngine.Multiplayer.Steam
                 live.Add(member.m_SteamID, new PlatformUser(id, _lobbyApi.GetPersonaName(member)));
             }
 
-            List<RoomMember> members = ProjectSeats(live, lobbyOwner.m_SteamID, previous, descriptor.IsJoinable);
+            bool isLocalHost = lobbyOwner.m_SteamID == ParseUserId(LocalUser.Id);
+            List<RoomMember> members = ProjectSeats(
+                live,
+                lobbyOwner.m_SteamID,
+                previous,
+                descriptor.IsJoinable,
+                descriptor.PublishedSeats,
+                isLocalHost);
             RoomSnapshot snapshot = new RoomSnapshot(
                 new RoomId(lobby.m_SteamID.ToString(CultureInfo.InvariantCulture)),
                 descriptor.HostId,
@@ -351,7 +375,12 @@ namespace ZeroEngine.Multiplayer.Steam
         }
 
         private static List<RoomMember> ProjectSeats(
-            Dictionary<ulong, PlatformUser> live, ulong hostId, RoomSnapshot previous, bool joinable)
+            Dictionary<ulong, PlatformUser> live,
+            ulong hostId,
+            RoomSnapshot previous,
+            bool joinable,
+            IReadOnlyDictionary<ulong, int> publishedSeats = null,
+            bool isLocalHost = false)
         {
             if (!joinable && previous != null)
             {
@@ -372,29 +401,85 @@ namespace ZeroEngine.Multiplayer.Steam
             var usedSeats = new HashSet<int>();
             var assignedUsers = new HashSet<ulong>();
 
-            if (live.TryGetValue(hostId, out PlatformUser hostUser))
+            MemberConnectionPhase ResolvePriorPhase(PlatformUserId userId)
             {
-                MemberConnectionPhase hostPhase = MemberConnectionPhase.LobbyOnly;
                 if (previous != null)
                 {
                     foreach (RoomMember member in previous.Members)
                     {
-                        if (member.User.Id == hostUser.Id)
-                        {
-                            hostPhase = member.ConnectionPhase;
-                            break;
-                        }
+                        if (member.User.Id == userId)
+                            return member.ConnectionPhase;
                     }
                 }
 
-                seats.Add(new RoomMember(hostUser, hostPhase, true, 0));
+                return MemberConnectionPhase.LobbyOnly;
+            }
+
+            if (live.TryGetValue(hostId, out PlatformUser hostUser))
+            {
+                seats.Add(new RoomMember(hostUser, ResolvePriorPhase(hostUser.Id), true, 0));
                 usedSeats.Add(0);
                 assignedUsers.Add(hostId);
             }
 
-            // Preserve stable SeatIndex for every non-host member already seated in this lobby
-            // so late joiners with smaller SteamIDs or mid-seat departures never reshuffle seated peers.
-            if (previous != null)
+            // Host-authoritative seat assignments replicated via Steam lobby metadata guarantee
+            // that Host, existing guests, and late-joining guests (with previous == null) converge
+            // on the exact same SeatIndex even when smaller SteamIDs join or earlier seats leave.
+            // On the Host itself, preserve its own already-seated previous members first so a
+            // not-yet-flushed metadata write never regresses locally admitted seats.
+            if (isLocalHost && previous != null)
+            {
+                foreach (RoomMember member in previous.Members)
+                {
+                    ulong id = ParseUserId(member.User.Id);
+                    if (id == 0 || id == hostId || assignedUsers.Contains(id) ||
+                        !live.TryGetValue(id, out PlatformUser present))
+                    {
+                        continue;
+                    }
+
+                    if (member.SeatIndex > 0 && usedSeats.Add(member.SeatIndex))
+                    {
+                        seats.Add(new RoomMember(present, member.ConnectionPhase, false, member.SeatIndex));
+                        assignedUsers.Add(id);
+                    }
+                }
+            }
+
+            if (publishedSeats != null && publishedSeats.Count > 0)
+            {
+                var orderedPublished = new List<KeyValuePair<ulong, int>>(publishedSeats.Count);
+                foreach (KeyValuePair<ulong, int> pair in publishedSeats)
+                {
+                    orderedPublished.Add(pair);
+                }
+
+                orderedPublished.Sort((left, right) =>
+                {
+                    int seatCmp = left.Value.CompareTo(right.Value);
+                    return seatCmp != 0 ? seatCmp : left.Key.CompareTo(right.Key);
+                });
+
+                for (int i = 0; i < orderedPublished.Count; i++)
+                {
+                    ulong id = orderedPublished[i].Key;
+                    int seatIndex = orderedPublished[i].Value;
+                    if (id == 0 || id == hostId || seatIndex <= 0 || assignedUsers.Contains(id) ||
+                        !live.TryGetValue(id, out PlatformUser present))
+                    {
+                        continue;
+                    }
+
+                    if (usedSeats.Add(seatIndex))
+                    {
+                        seats.Add(new RoomMember(present, ResolvePriorPhase(present.Id), false, seatIndex));
+                        assignedUsers.Add(id);
+                    }
+                }
+            }
+
+            // Preserve any locally seated non-host members not yet covered by host metadata.
+            if (!isLocalHost && previous != null)
             {
                 foreach (RoomMember member in previous.Members)
                 {
@@ -432,20 +517,7 @@ namespace ZeroEngine.Multiplayer.Steam
                 }
 
                 PlatformUser user = live[id];
-                MemberConnectionPhase phase = MemberConnectionPhase.LobbyOnly;
-                if (previous != null)
-                {
-                    foreach (RoomMember member in previous.Members)
-                    {
-                        if (member.User.Id == user.Id)
-                        {
-                            phase = member.ConnectionPhase;
-                            break;
-                        }
-                    }
-                }
-
-                seats.Add(new RoomMember(user, phase, false, nextSeat));
+                seats.Add(new RoomMember(user, ResolvePriorPhase(user.Id), false, nextSeat));
                 usedSeats.Add(nextSeat);
                 assignedUsers.Add(id);
                 nextSeat++;
@@ -453,6 +525,49 @@ namespace ZeroEngine.Multiplayer.Steam
 
             seats.Sort((left, right) => left.SeatIndex.CompareTo(right.SeatIndex));
             return seats;
+        }
+
+        private bool HasCachedLobbyMetadata(CSteamID lobby)
+        {
+            return !string.IsNullOrEmpty(_lobbyApi.GetLobbyData(lobby, Key("session"))) ||
+                   !string.IsNullOrEmpty(_lobbyApi.GetLobbyData(lobby, Key("product")));
+        }
+
+        private void PublishHostSeatsIfChanged(CSteamID lobby, RoomSnapshot snapshot)
+        {
+            if (snapshot == null || !lobby.IsValid() || !snapshot.IsHost(LocalUser.Id))
+                return;
+            if (_lobbyApi.GetLobbyOwner(lobby).m_SteamID != ParseUserId(LocalUser.Id))
+                return;
+
+            string seatsKey = Key(SteamRoomMetadata.SeatsKeySuffix);
+            string encoded = SteamRoomMetadata.FormatSeats(snapshot.Members);
+            string existing = _lobbyApi.GetLobbyData(lobby, seatsKey) ?? string.Empty;
+            if (!string.Equals(existing, encoded, StringComparison.Ordinal))
+            {
+                try
+                {
+                    _lobbyApi.SetLobbyData(lobby, seatsKey, encoded);
+                }
+                catch (Exception)
+                {
+                    // Best-effort replication; next room sync/publish retries cleanly.
+                }
+            }
+        }
+
+        private static bool HasSameSeatsAndPhases(IReadOnlyList<RoomMember> admitted, IReadOnlyList<RoomMember> proposed)
+        {
+            if (!HasSameSeats(admitted, proposed))
+                return false;
+
+            for (int i = 0; i < admitted.Count; i++)
+            {
+                if (admitted[i].ConnectionPhase != proposed[i].ConnectionPhase)
+                    return false;
+            }
+
+            return true;
         }
 
         private static bool HasSameSeats(IReadOnlyList<RoomMember> admitted, IReadOnlyList<RoomMember> proposed)

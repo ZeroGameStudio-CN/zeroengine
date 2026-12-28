@@ -82,6 +82,23 @@ namespace ZeroEngine.Multiplayer.RenderUrp
 
         public ReplicatedOutlineState AppliedState => _appliedState;
 
+        public bool HasActiveOutline(Renderer renderer)
+        {
+            if (_disposed || !renderer || _appliedState.IsEmpty)
+                return false;
+            if (_appliedState.BodyStyleId != 0 && ContainsRenderer(_bodyRenderers, renderer))
+                return _resolveStyle(_appliedState.BodyStyleId).IsVisible;
+            if (_appliedState.WeaponStyleId != 0 && ContainsRenderer(_weaponRenderers, renderer))
+                return _resolveStyle(_appliedState.WeaponStyleId).IsVisible;
+            return false;
+        }
+
+        public void Reapply()
+        {
+            if (_disposed) return;
+            ApplyRenderers(_appliedState);
+        }
+
         public void BindRenderers(IReadOnlyList<Renderer> bodyRenderers, IReadOnlyList<Renderer> weaponRenderers = null)
         {
             if (_disposed) return;

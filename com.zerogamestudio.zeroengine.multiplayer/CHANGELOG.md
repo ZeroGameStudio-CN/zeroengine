@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.3] - 2026-12-28
+### Fixed
+- **ZeroEngine.Multiplayer.Steam**: Publish host-authoritative seat assignments (`<prefix>seats`) in Steam lobby metadata so 3–4 player Steam lobbies converge on identical `SeatIndex` across Host, existing guests, and late-joining guests (fixing split-brain `InvalidSessionIdentity` handshake rejection when smaller SteamIDs join or earlier seats depart); allow cold/uncached lobbies to complete `JoinLobby` before metadata validation (`OnLobbyEntered` -> `BuildSnapshot` still rejects and leaves invalid lobbies); surface `RoomEventType.HostLeft` on silent lobby owner migration; detect `ConnectionPhase` changes in `SyncCurrentRoomMembers`.
+- **ZeroEngine.Multiplayer.Core**: Handle `RoomEventType.HostLeft` for the active room even when guest `SessionGeneration` leads cached Steam metadata.
+- **ZeroEngine.Multiplayer.FishNet**: Fail closed in `FishNetIdentityBridge.ResolveRemoteUser` when a custom `LocalDirect` resolver returns empty instead of misattributing to the fallback user ID.
+- **ZeroEngine.Multiplayer.Combat**: Add `ReplicatedBeamMirror.ClearAtSequence(epoch, clearSequence)` so reliable clear paths prune active beams while advancing the sequence watermark (preventing delayed unreliable packets from resurrecting ghost beams).
+- **ZeroEngine.Multiplayer.RenderUrp**: Add `ReplicatedSilhouetteOutlineDriver.HasActiveOutline(Renderer)` and `Reapply()` so per-layer weapon material blocks can coordinate cleanly with active silhouette outlines.
+
 ## [0.16.2] - 2026-12-27
 ### Fixed
 - **ZeroEngine.Multiplayer.RenderUrp**: Short-circuit `ReplicatedSilhouetteOutlineDriver.BindRenderers` when the bound body/weapon renderer lists are unchanged and diff-clear only removed renderers, eliminating per-frame `SpriteRimSilhouette` `RenderTexture` destruction/reallocation and `MaterialPropertyBlock` churn on outlined remote actors.

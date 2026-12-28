@@ -76,6 +76,13 @@ namespace ZeroEngine.Multiplayer.Tests.RenderUrp
                 driver.BindRenderers(new Renderer[] { bodyB });
                 Assert.That(applier.ClearCount, Is.EqualTo(clearAfterInit + 1));
                 Assert.That(applier.LastCleared, Is.SameAs(bodyA));
+
+                // HasActiveOutline & Reapply coordinate external MPB writers without stale suppression.
+                Assert.That(driver.HasActiveOutline(bodyB), Is.True);
+                Assert.That(driver.HasActiveOutline(bodyA), Is.False);
+                int beforeReapply = applier.ApplyCount;
+                driver.Reapply();
+                Assert.That(applier.ApplyCount, Is.EqualTo(beforeReapply + 1));
             }
             finally
             {

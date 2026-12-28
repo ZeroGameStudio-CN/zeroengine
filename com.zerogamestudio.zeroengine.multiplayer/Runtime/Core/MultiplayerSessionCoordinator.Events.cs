@@ -192,16 +192,21 @@ namespace ZeroEngine.Multiplayer
                 return;
             }
 
-            if (roomEvent.SessionGeneration != _room.SessionGeneration &&
-                !IsValidRemoteGenerationAdvance(roomEvent.Snapshot))
+            if (roomEvent.Type == RoomEventType.HostLeft)
             {
+                if (roomEvent.Snapshot != null && roomEvent.Snapshot.SessionId != _room.SessionId)
+                {
+                    return;
+                }
+
+                EnterHostLeftRecovery();
+                NotifyChanged();
                 return;
             }
 
-            if (roomEvent.Type == RoomEventType.HostLeft)
+            if (roomEvent.SessionGeneration != _room.SessionGeneration &&
+                !IsValidRemoteGenerationAdvance(roomEvent.Snapshot))
             {
-                EnterHostLeftRecovery();
-                NotifyChanged();
                 return;
             }
 
