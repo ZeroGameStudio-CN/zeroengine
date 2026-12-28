@@ -13,9 +13,16 @@ namespace ZeroEngine.TCE
         }
     }
 
-    public sealed class DebugLogEffect : TceEffect<DebugLogEffectData>
+    public sealed class DebugLogEffect : TceEffect<DebugLogEffectData>, ITceSyncEffect
     {
         public override void Execute(ITceActor target, object source)
+        {
+            TceLog.Log(Data.Message);
+        }
+
+        public bool CanExecuteSync(in TceEventView view) => true;
+
+        public void ExecuteSync(in TceExecutionScope scope)
         {
             TceLog.Log(Data.Message);
         }

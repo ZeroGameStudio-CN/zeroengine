@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace ZeroEngine.TCE
 {
-    public sealed class CooldownCondition : TceCondition<CooldownConditionData>, ITceExecutionAcceptedObserver
+    public sealed class CooldownCondition : TceCondition<CooldownConditionData>, ITceViewCondition, ITceViewExecutionAcceptedObserver
     {
         private float nextAllowedTime = float.NegativeInfinity;
 
@@ -13,7 +13,17 @@ namespace ZeroEngine.TCE
             return Context.Clock.Now >= nextAllowedTime;
         }
 
+        public TceCheckResult CheckView(in TceEventView view)
+        {
+            return Context.Clock.Now >= nextAllowedTime ? TceCheckResult.Pass : TceCheckResult.Reject;
+        }
+
         public void OnExecutionAccepted(ITceActor target, object source)
+        {
+            nextAllowedTime = Context.Clock.Now + Mathf.Max(0f, Data.Duration);
+        }
+
+        public void OnExecutionAcceptedView(in TceEventView view)
         {
             nextAllowedTime = Context.Clock.Now + Mathf.Max(0f, Data.Duration);
         }

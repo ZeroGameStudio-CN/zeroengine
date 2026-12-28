@@ -3,9 +3,13 @@
 ZeroEngine 框架的核心基础设施包。
 
 ## 版本
-- **当前版本**: 2.21.0
+- **当前版本**: 2.22.0
 - **最小 Unity**: 6000.6+
 - **基础依赖**: `com.unity.modules.jsonserialize`、uGUI 和 UI 引擎模块；`BuildDistribution` 使用 `JsonUtility`，`UIUtils` 与 `ZeroTween` 的 Canvas／Graphic／EventSystem 合同直接使用 uGUI／UI 类型。Core 单独安装同样声明它们。
+
+### 2.22.0 · 零 GC 分配断言工具与零闭包定时调度
+- 新增 `ZeroEngine.Testing.Allocations`（`defineConstraints: ["UNITY_INCLUDE_TESTS"]`，Player 构建零体积）：提供基于 `ProfilerRecorder("GC Allocated In Frame")` 且带 `N`/`2N` 正负对照自校准的 `AllocationProbe`、`AllocationAssert.Zero/AtMost` 与 `AllocationReport`。
+- `ManagedTimerScheduler` 新增 `EnsureCapacity(int)` 容量预热与零闭包泛型重载 `Start<TState>(..., TState state, Action<TState> onNotify, ...)`（`where TState : class`），在稳态启动/到期/取消路径下消除闭包分配并在结算后清空状态引用。
 
 ## 包含模块
 

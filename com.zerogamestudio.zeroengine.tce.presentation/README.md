@@ -2,6 +2,12 @@
 
 Consolidated visual presentation and cinematics suite: TCE Presentation and Cinematic.
 
+## 1.1.0 · Presentation hot-path allocation cleanup
+
+- `TcePresentationRunner` and `TcePresentationPlayer` cache the active runner instance and add `PlayDetached(...)` for fire-and-forget presentation effects without allocating unused handles or dispose closures; `TcePresentationEffect<TData>` caches its player instance and captures GameObject/Component snapshots without temporary wrapper objects.
+- `TceRendererSnapshotSource.CopyMesh` reuses static `List<T>` scratch buffers (`GetVertices`/`GetTriangles`/`GetUVs`/`GetNormals`/`GetTangents`/`GetColors`) to eliminate duplicate native-to-managed mesh array copies.
+- `TceVisualClock`, `TceVisualLight`, and `TceVisualProperty` implement `IEquatable<T>`, eliminating struct boxing in `TceVisualFrame.ControlsEqual`.
+
 ---
 
 <!-- Consolidated module: com.zerogamestudio.zeroengine.tce.presentation -->

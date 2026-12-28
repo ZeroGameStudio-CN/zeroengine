@@ -63,6 +63,16 @@ namespace ZeroEngine.FloatingText
         public FloatingTextRenderer Renderer => EnsureRuntime().renderer;
         public long Requests => pipeline?.Requests ?? 0;
         public long MergedRequests => pipeline?.MergedRequests ?? 0;
+        public long GeometryBuilds => renderer?.GeometryBuilds ?? 0;
+        public long GeometryHashSkips => renderer?.GeometryHashSkips ?? 0;
+        public long CapacityGrowths => renderer?.CapacityGrowths ?? 0;
+
+        /// <summary>Prewarms internal renderer buffers and geometry wrappers up to <paramref name="capacity"/>.</summary>
+        public void Prewarm(int capacity)
+        {
+            EnsureRuntime();
+            renderer.EnsureCapacity(capacity, prewarmGeometry: true);
+        }
 
         /// <summary>Binds a <see cref="FloatingTextProfile"/> and immediately copies its layout and safe margin.</summary>
         public void ApplyProfile(FloatingTextProfile source)

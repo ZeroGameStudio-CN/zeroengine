@@ -21,10 +21,20 @@ namespace ZeroEngine.TCE
         {
             if (closed) return;
             closed = true;
-            var snapshot = new List<TValue>(entries.Count);
+            int count = entries.Count;
+            if (count == 0) return;
+            if (count == 1)
+            {
+                TValue single = default;
+                foreach (var entry in entries.Values) single = entry.Value;
+                entries.Clear();
+                apply(single);
+                return;
+            }
+            var snapshot = new List<TValue>(count);
             foreach (var entry in entries.Values) snapshot.Add(entry.Value);
             entries.Clear();
-            foreach (var value in snapshot) apply(value);
+            for (int i = 0; i < snapshot.Count; i++) apply(snapshot[i]);
         }
         public void Cancel() { closed = true; entries.Clear(); }
     }

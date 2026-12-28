@@ -15,7 +15,7 @@ namespace ZeroEngine.TCE
         Source = 2
     }
 
-    public sealed class FlagCondition : TceCondition<FlagConditionData>
+    public sealed class FlagCondition : TceCondition<FlagConditionData>, ITceViewCondition
     {
         public override bool Check(ITceActor target, object source)
         {
@@ -28,6 +28,11 @@ namespace ZeroEngine.TCE
 
             bool hasFlag = flagSource.HasFlag(Data.FlagId);
             return Data.Invert ? !hasFlag : hasFlag;
+        }
+
+        public TceCheckResult CheckView(in TceEventView view)
+        {
+            return Check(view.TargetActor, view.Source) ? TceCheckResult.Pass : TceCheckResult.Reject;
         }
 
         private ITceFlagSource ResolveFlagSource(ITceActor target, object source)

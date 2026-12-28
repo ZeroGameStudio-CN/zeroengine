@@ -4,24 +4,51 @@ using UnityEngine;
 
 namespace ZeroEngine.TCE.Presentation
 {
-    public struct TceVisualClock
+    public struct TceVisualClock : IEquatable<TceVisualClock>
     {
         public int Slot, Clip;
         public float Time, Speed;
         public bool Playing, Loop;
+
+        public bool Equals(TceVisualClock other) =>
+            Slot == other.Slot && Clip == other.Clip && Time.Equals(other.Time) && Speed.Equals(other.Speed) &&
+            Playing == other.Playing && Loop == other.Loop;
+
+        public override bool Equals(object obj) => obj is TceVisualClock other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(Slot, Clip, Time, Speed, Playing, Loop);
     }
-    public struct TceVisualLight
+
+    public struct TceVisualLight : IEquatable<TceVisualLight>
     {
         public bool Enabled;
         public float Intensity, Range;
         public Color Color;
+
+        public bool Equals(TceVisualLight other) =>
+            Enabled == other.Enabled && Intensity.Equals(other.Intensity) && Range.Equals(other.Range) &&
+            Color.Equals(other.Color);
+
+        public override bool Equals(object obj) => obj is TceVisualLight other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(Enabled, Intensity, Range, Color);
     }
-    public struct TceVisualProperty
+
+    public struct TceVisualProperty : IEquatable<TceVisualProperty>
     {
         public int Renderer;
         public string Name;
         public byte Kind;
         public Vector4 Value;
+
+        public bool Equals(TceVisualProperty other) =>
+            Renderer == other.Renderer && Kind == other.Kind &&
+            string.Equals(Name, other.Name, StringComparison.Ordinal) &&
+            Value.Equals(other.Value);
+
+        public override bool Equals(object obj) => obj is TceVisualProperty other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(Renderer, Name, Kind, Value);
     }
 
     /// <summary>Resolved visual controls; no network identity or gameplay state.</summary>

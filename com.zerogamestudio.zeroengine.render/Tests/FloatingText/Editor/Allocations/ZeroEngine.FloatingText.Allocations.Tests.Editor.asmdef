@@ -1,0 +1,41 @@
+{
+  "name": "ZeroEngine.FloatingText.Allocations.Tests.Editor",
+  "rootNamespace": "ZeroEngine.FloatingText.Tests",
+  "references": [
+    "ZeroEngine.FloatingText",
+    "ZeroEngine.GameFeel",
+    "ZeroEngine.Testing.Allocations",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_HAS_UGUI",
+    "ZE_HAS_ALLOCATION_TESTING"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.ugui",
+      "expression": "",
+      "define": "ZE_HAS_UGUI"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.core",
+      "expression": "2.22.0",
+      "define": "ZE_HAS_ALLOCATION_TESTING"
+    }
+  ],
+  "noEngineReferences": false
+}

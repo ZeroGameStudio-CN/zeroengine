@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace ZeroEngine.Render.Urp.Weather
@@ -5,6 +7,28 @@ namespace ZeroEngine.Render.Urp.Weather
     /// <summary>One project-level weather adaptation profile; no per-instance receiver authoring.</summary>
     public sealed class SurfaceWeatherSceneProfileSO : ScriptableObject
     {
+        private sealed class ShaderReferenceComparer : IEqualityComparer<Shader>
+        {
+            public static readonly ShaderReferenceComparer Instance = new();
+            public bool Equals(Shader x, Shader y) => ReferenceEquals(x, y);
+            public int GetHashCode(Shader obj) => RuntimeHelpers.GetHashCode(obj);
+        }
+
+        private static readonly int ReceiverPropertyId = Shader.PropertyToID("_ZeroSceneWeatherReceiver");
+        private static readonly Dictionary<Shader, bool> UrpLitShaderCache = new(ShaderReferenceComparer.Instance);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetShaderCache() => UrpLitShaderCache.Clear();
+
+        private static bool IsUrpLitShader(Shader shader)
+        {
+            if (shader == null) return false;
+            if (UrpLitShaderCache.TryGetValue(shader, out bool isLit)) return isLit;
+            if (UrpLitShaderCache.Count >= 1024) UrpLitShaderCache.Clear();
+            isLit = shader.name == "Universal Render Pipeline/Lit";
+            UrpLitShaderCache[shader] = isLit;
+            return isLit;
+        }
         [SerializeField] private Shader _litShader;
         [SerializeField] private Shader _terrainShader;
         [SerializeField] private Shader _exposureShader;
@@ -42,8 +66,8 @@ namespace ZeroEngine.Render.Urp.Weather
             if (material == null || IsNonReceiver(material)
                 || System.Array.IndexOf(_nonOccludingMaterials, material) >= 0) return false;
             // Optical transparency does not make a glass roof permeable to rain.
-            return material.renderQueue <= 2500 || material.shader.name == "Universal Render Pipeline/Lit"
-                || material.HasProperty("_ZeroSceneWeatherReceiver");
+            return material.renderQueue <= 2500 || IsUrpLitShader(material.shader)
+                || material.HasProperty(ReceiverPropertyId);
         }
 
         public void Configure(Shader lit, Shader terrain, Shader exposure, int layers = ~0, Vector3? rainSkyDirection = null,

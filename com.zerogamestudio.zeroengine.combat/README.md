@@ -11,10 +11,14 @@ Consolidated combat suite: Combat and Turn-Based RPG.
 战斗系统框架包。
 
 ## 版本
-- **当前版本** 4.1.1
+- **当前版本** 4.1.2
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Physics2D、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
+
+## 4.1.2 · 所有权账本事件发布零分配
+
+- `DodgeOwnershipLedger`、`DamageImmunityLedger` 与 `SuperArmorLedger<TLevel>` 缓存按订阅变更失效的调用快照数组，消除稳态事件发布时的 `GetInvocationList()` 分配，同时保持既有的 FIFO、重入快照、周期代次抑制与异常聚合语义。
 
 ## 4.1.1 · 命中、目标与动作
 

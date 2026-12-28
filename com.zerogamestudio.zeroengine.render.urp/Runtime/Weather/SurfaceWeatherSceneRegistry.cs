@@ -37,7 +37,7 @@ namespace ZeroEngine.Render.Urp.Weather
         public int Count => _entries.Count;
         public int Pending => _pending.Count;
         public string Failure { get; private set; }
-        public IEnumerable<Entry> Entries => _entries.Values;
+        public Dictionary<UnityEngine.Object, Entry>.ValueCollection Entries => _entries.Values;
 
         public SurfaceWeatherSceneRegistry(SurfaceWeatherSceneProfileSO profile, SurfaceWeatherMaterialCache cache)
         {

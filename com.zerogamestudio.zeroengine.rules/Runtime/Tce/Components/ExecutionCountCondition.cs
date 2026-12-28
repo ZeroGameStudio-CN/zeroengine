@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace ZeroEngine.TCE
 {
-    public sealed class ExecutionCountCondition : TceCondition<ExecutionCountConditionData>, ITceExecutionAcceptedObserver
+    public sealed class ExecutionCountCondition : TceCondition<ExecutionCountConditionData>, ITceViewCondition, ITceViewExecutionAcceptedObserver
     {
         private int acceptedExecutions;
         private ITceStateStore state;
@@ -19,10 +19,20 @@ namespace ZeroEngine.TCE
             return (state == null ? acceptedExecutions : state.ReadNumber(Data.StateKey)) < Data.MaxAcceptedExecutions;
         }
 
+        public TceCheckResult CheckView(in TceEventView view)
+        {
+            return Check(view.TargetActor, view.Source) ? TceCheckResult.Pass : TceCheckResult.Reject;
+        }
+
         public void OnExecutionAccepted(ITceActor target, object source)
         {
             if (state == null) acceptedExecutions++;
             else state.WriteNumber(Data.StateKey, Math.Min(Data.MaxAcceptedExecutions, state.ReadNumber(Data.StateKey) + 1));
+        }
+
+        public void OnExecutionAcceptedView(in TceEventView view)
+        {
+            OnExecutionAccepted(view.TargetActor, view.Source);
         }
     }
 

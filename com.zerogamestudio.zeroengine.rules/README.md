@@ -2,6 +2,12 @@
 
 Consolidated rules and simulation suite: Formula, TCE, Clock, Festival, and Director.
 
+## 1.3.0 · Native synchronous zero-allocation TCE protocol
+
+- Additive, 100% backward-compatible with `1.2.x` sealed contexts, public constructors, `ITceTrigger`/`ITceCondition`/`ITceEffect`, and `SerializeReference` identities.
+- Adds stack-only `readonly ref struct` views and scopes (`TceEventView`, `TceEventView<TFacts>`, `TceExecutionScope`, `TceExecutionScope<TFacts>`), `TceCheckResult`, optional sync interfaces (`ITceViewTrigger`, `ITceViewCondition`, `ITceViewCondition<TFacts>`, `ITceSyncEffect`, `ITceSyncEffect<TFacts>`, `ITceViewExecutionAcceptedObserver`, `ITceViewExecutionObserver`), install-time `TceDispatchPlan`, and single-shot lazy `Materialize()` preserving exact `Id`/`RootId`/`CauseId`/`ParentExecutionId` without re-evaluating earlier conditions.
+- Upgrades built-in TCE conditions (`CooldownCondition`, `ChanceCondition`, `ExecutionCountCondition`, `FlagCondition`, `NumericSourceCondition`) and `DebugLogEffect` to the zero-allocation view/sync path, removes LINQ from `TceRuntime.Install` via stable stack-indexed sorting, caches `TceExecutionContext` commit deferral delegates, and avoids temporary list allocation for 0/1-entry `TceContributionBatch.Complete`.
+
 ---
 
 <!-- Consolidated module: com.zerogamestudio.zeroengine.formula -->

@@ -52,6 +52,35 @@ namespace ZeroEngine.FloatingText
         public int Capacity => instances.Length;
         /// <summary>Geometry rebuilds since creation (content changes and style edits).</summary>
         public long GeometryBuilds { get; private set; }
+        /// <summary>Geometry rebuilds skipped because the formatted text and colour hash were unchanged.</summary>
+        public long GeometryHashSkips => builder.HashSkips;
+        /// <summary>Number of internal capacity growth events since creation.</summary>
+        public long CapacityGrowths { get; private set; }
+
+        /// <summary>
+        /// Pre-allocates slot buffers up to <paramref name="targetCapacity"/> (clamped to max capacity) and
+        /// optionally pre-creates <see cref="FloatingTextGeometry"/> holders so burst spawns avoid initial wrapper churn.
+        /// </summary>
+        public void EnsureCapacity(int targetCapacity, bool prewarmGeometry = true)
+        {
+            int clamped = Mathf.Clamp(targetCapacity, instances.Length, maxCapacity);
+            if (clamped > instances.Length)
+            {
+                int oldSize = instances.Length;
+                Array.Resize(ref instances, clamped);
+                Array.Resize(ref geometry, clamped);
+                Array.Resize(ref free, clamped);
+                Array.Resize(ref drawOrder, clamped);
+                for (int i = clamped - 1; i >= oldSize; i--) free[freeCount++] = i;
+            }
+
+            if (prewarmGeometry)
+            {
+                int prewarmLimit = Mathf.Min(clamped, Math.Max(0, targetCapacity));
+                for (int i = 0; i < prewarmLimit; i++)
+                    geometry[i] ??= new FloatingTextGeometry();
+            }
+        }
 
         public FloatingTextRenderer(int initialCapacity = 128, int maxCapacity = 1024)
         {
@@ -141,6 +170,7 @@ namespace ZeroEngine.FloatingText
             Array.Resize(ref free, next);
             Array.Resize(ref drawOrder, next);
             for (int i = next - 1; i >= size; i--) free[freeCount++] = i;
+            CapacityGrowths++;
             return true;
         }
 

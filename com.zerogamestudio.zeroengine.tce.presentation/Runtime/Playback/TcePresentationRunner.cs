@@ -6,7 +6,35 @@ namespace ZeroEngine.TCE.Presentation
 {
     public sealed class TcePresentationRunner : MonoBehaviour
     {
+        private static TcePresentationRunner cachedInstance;
         private readonly List<Entry> entries = new();
+
+        internal static TcePresentationRunner CachedInstance => cachedInstance;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState() => cachedInstance = null;
+
+        private void Awake()
+        {
+            if (!cachedInstance)
+                cachedInstance = this;
+        }
+
+        private void OnEnable()
+        {
+            if (!cachedInstance)
+                cachedInstance = this;
+        }
+
+        private void OnDestroy()
+        {
+            if (ReferenceEquals(cachedInstance, this))
+                cachedInstance = null;
+
+            for (int i = entries.Count - 1; i >= 0; i--)
+                entries[i].Dispose();
+            entries.Clear();
+        }
 
         public TcePresentationHandle Play(TceVisualSnapshot snapshot, TcePresentationPlaybackSettings settings, ITceClock clock)
         {
@@ -25,6 +53,19 @@ namespace ZeroEngine.TCE.Presentation
                 entries.Remove(entry);
                 entry.Dispose();
             });
+        }
+
+        /// <summary>
+        /// Plays a visual snapshot without allocating a cancellation handle or closure when the caller
+        /// does not intend to cancel playback early.
+        /// </summary>
+        public void PlayDetached(TceVisualSnapshot snapshot, TcePresentationPlaybackSettings settings, ITceClock clock)
+        {
+            if (snapshot == null)
+                return;
+
+            settings ??= new TcePresentationPlaybackSettings();
+            entries.Add(new Entry(snapshot, settings, clock));
         }
 
         private void LateUpdate()

@@ -62,22 +62,29 @@ namespace ZeroEngine.Render.Weather
             _depths = depths;
         }
 
-        public float Sample(Vector3 position)
+        public float Sample(Vector3 position) => Sample(Projection, _depths, position);
+
+        /// <summary>Samples CPU exposure visibility using a projection and depth array without allocating a wrapper frame.</summary>
+        public static float Sample(in SurfaceWeatherProjection projection, float[] depths, Vector3 position)
         {
-            Vector2 uv = Projection.UV(position);
+            if (depths == null) return 1f;
+            int size = projection.Resolution;
+            if (size <= 0 || depths.Length < size * size) return 1f;
+            Vector2 uv = projection.UV(position);
             if (uv.x < 0f || uv.y < 0f || uv.x > 1f || uv.y > 1f) return 1f;
-            float x = uv.x * Projection.Resolution - .5f, y = uv.y * Projection.Resolution - .5f;
+            float x = uv.x * size - .5f, y = uv.y * size - .5f;
             int ix = Mathf.FloorToInt(x), iy = Mathf.FloorToInt(y);
             float fx = x - ix, fy = y - iy;
-            float depth = Vector3.Dot(position, Projection.Axis) + Projection.Bias;
-            return Mathf.Lerp(Mathf.Lerp(Visible(ix, iy, depth), Visible(ix + 1, iy, depth), fx),
-                Mathf.Lerp(Visible(ix, iy + 1, depth), Visible(ix + 1, iy + 1, depth), fx), fy);
+            float depth = Vector3.Dot(position, projection.Axis) + projection.Bias;
+            return Mathf.Lerp(
+                Mathf.Lerp(Visible(depths, size, ix, iy, depth), Visible(depths, size, ix + 1, iy, depth), fx),
+                Mathf.Lerp(Visible(depths, size, ix, iy + 1, depth), Visible(depths, size, ix + 1, iy + 1, depth), fx),
+                fy);
         }
 
-        private float Visible(int x, int y, float depth)
+        private static float Visible(float[] depths, int size, int x, int y, float depth)
         {
-            int size = Projection.Resolution;
-            return depth >= _depths[Mathf.Clamp(y, 0, size - 1) * size + Mathf.Clamp(x, 0, size - 1)] ? 1f : 0f;
+            return depth >= depths[Mathf.Clamp(y, 0, size - 1) * size + Mathf.Clamp(x, 0, size - 1)] ? 1f : 0f;
         }
     }
 }

@@ -11,10 +11,24 @@ namespace ZeroEngine.Combat.Core
         private readonly Dictionary<object, bool> tokens;
         private int positiveCount;
         private bool notifying;
+        private Action<bool> changed;
+        private Delegate[] cachedChangedList;
         public bool Value { get; private set; }
         public bool Any => positiveCount != 0;
         public int Count => tokens.Count;
-        public event Action<bool> Changed;
+        public event Action<bool> Changed
+        {
+            add
+            {
+                changed += value;
+                cachedChangedList = null;
+            }
+            remove
+            {
+                changed -= value;
+                cachedChangedList = null;
+            }
+        }
 
         public CombatSourceFlags(bool initial)
         {
@@ -57,11 +71,17 @@ namespace ZeroEngine.Combat.Core
                 do
                 {
                     next = Value;
-                    var handlers = Changed;
-                    if (handlers == null) break;
-                    foreach (Action<bool> handler in handlers.GetInvocationList())
+                    var snapshot = cachedChangedList;
+                    if (snapshot == null)
                     {
-                        try { handler(next); }
+                        var handlers = changed;
+                        if (handlers == null) break;
+                        snapshot = handlers.GetInvocationList();
+                        cachedChangedList = snapshot;
+                    }
+                    for (int i = 0; i < snapshot.Length; i++)
+                    {
+                        try { ((Action<bool>)snapshot[i])(next); }
                         catch (Exception ex) { (exceptions ??= new List<Exception>()).Add(ex); }
                     }
                 }
@@ -216,11 +236,40 @@ namespace ZeroEngine.Combat.Core
             lastNotifiedLevel = baseline;
         }
 
+        private Action<TLevel> effectiveLevelChanged;
+        private Delegate[] cachedEffectiveLevelChangedList;
+        private Action<object> attachedSourceInvalidated;
+        private Delegate[] cachedAttachedSourceInvalidatedList;
+
         public TLevel Baseline => baseline;
         public TLevel EffectiveLevel { get; private set; }
         public int CurrentCycle { get; private set; }
-        public event Action<TLevel> EffectiveLevelChanged;
-        public event Action<object> AttachedSourceInvalidated;
+        public event Action<TLevel> EffectiveLevelChanged
+        {
+            add
+            {
+                effectiveLevelChanged += value;
+                cachedEffectiveLevelChangedList = null;
+            }
+            remove
+            {
+                effectiveLevelChanged -= value;
+                cachedEffectiveLevelChangedList = null;
+            }
+        }
+        public event Action<object> AttachedSourceInvalidated
+        {
+            add
+            {
+                attachedSourceInvalidated += value;
+                cachedAttachedSourceInvalidatedList = null;
+            }
+            remove
+            {
+                attachedSourceInvalidated -= value;
+                cachedAttachedSourceInvalidatedList = null;
+            }
+        }
 
         public void SetBaseline(TLevel value)
         {
@@ -330,11 +379,17 @@ namespace ZeroEngine.Combat.Core
                         if (latestTokenGeneration.TryGetValue(item.Token, out int latestGen) && latestGen > item.Generation)
                             continue;
 
-                        var invHandlers = AttachedSourceInvalidated;
-                        if (invHandlers == null) continue;
-                        foreach (Action<object> handler in invHandlers.GetInvocationList())
+                        var invSnapshot = cachedAttachedSourceInvalidatedList;
+                        if (invSnapshot == null)
                         {
-                            try { handler(item.Token); }
+                            var invHandlers = attachedSourceInvalidated;
+                            if (invHandlers == null) continue;
+                            invSnapshot = invHandlers.GetInvocationList();
+                            cachedAttachedSourceInvalidatedList = invSnapshot;
+                        }
+                        for (int i = 0; i < invSnapshot.Length; i++)
+                        {
+                            try { ((Action<object>)invSnapshot[i])(item.Token); }
                             catch (Exception ex) { (exceptions ??= new List<Exception>()).Add(ex); }
                         }
                     }
@@ -343,11 +398,17 @@ namespace ZeroEngine.Combat.Core
                     {
                         var publish = EffectiveLevel;
                         lastNotifiedLevel = publish;
-                        var lvlHandlers = EffectiveLevelChanged;
-                        if (lvlHandlers == null) continue;
-                        foreach (Action<TLevel> handler in lvlHandlers.GetInvocationList())
+                        var lvlSnapshot = cachedEffectiveLevelChangedList;
+                        if (lvlSnapshot == null)
                         {
-                            try { handler(publish); }
+                            var lvlHandlers = effectiveLevelChanged;
+                            if (lvlHandlers == null) continue;
+                            lvlSnapshot = lvlHandlers.GetInvocationList();
+                            cachedEffectiveLevelChangedList = lvlSnapshot;
+                        }
+                        for (int i = 0; i < lvlSnapshot.Length; i++)
+                        {
+                            try { ((Action<TLevel>)lvlSnapshot[i])(publish); }
                             catch (Exception ex) { (exceptions ??= new List<Exception>()).Add(ex); }
                         }
                     }

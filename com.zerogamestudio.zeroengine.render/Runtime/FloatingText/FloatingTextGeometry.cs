@@ -73,6 +73,9 @@ namespace ZeroEngine.FloatingText
         private char[] buffer = new char[64];
         private readonly List<Renderer> renderers = new(4);
 
+        /// <summary>Number of build calls skipped because the formatted text and resolved colour hash were unchanged.</summary>
+        public long HashSkips { get; private set; }
+
         private TextMeshPro Text
         {
             get
@@ -231,7 +234,10 @@ namespace ZeroEngine.FloatingText
             ulong hash = ComputeBufferHash(length) ^ ((ulong)(uint)colorKey.r << 32) ^
                          ((ulong)(uint)colorKey.g << 40) ^ ((ulong)(uint)colorKey.b << 48) ^ ((ulong)(uint)colorKey.a << 56);
             if (skipIfUnchanged && geometry.SubMeshCount > 0 && geometry.ContentHash == hash)
+            {
+                HashSkips++;
                 return true;
+            }
 
             geometry.Clear();
             var font = request.FontOverride ? request.FontOverride : style.Font;

@@ -27,11 +27,19 @@ namespace ZeroEngine.TCE
         public float Value { get; }
     }
 
-    public sealed class NumericSourceCondition : TceCondition<NumericSourceConditionData>
+    public sealed class NumericSourceCondition : TceCondition<NumericSourceConditionData>, ITceViewCondition
     {
         public override bool Check(ITceActor target, object source)
         {
             return source is ITceNumericValueSource valueSource && Compare(valueSource.Value, Data.RequiredValue, Data.Comparison);
+        }
+
+        public TceCheckResult CheckView(in TceEventView view)
+        {
+            if (view.HasNumericValue)
+                return Compare(view.NumericValue, Data.RequiredValue, Data.Comparison) ? TceCheckResult.Pass : TceCheckResult.Reject;
+
+            return Check(view.TargetActor, view.Source) ? TceCheckResult.Pass : TceCheckResult.Reject;
         }
 
         private static bool Compare(float actual, float required, TceComparison comparison)

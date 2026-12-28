@@ -1,0 +1,33 @@
+{
+  "name": "ZeroEngine.TCE.Presentation.Allocations.Tests.Editor",
+  "rootNamespace": "ZeroEngine.TCE.Presentation.Tests.Editor",
+  "references": [
+    "ZeroEngine.TCE",
+    "ZeroEngine.TCE.Presentation",
+    "ZeroEngine.Testing.Allocations",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_HAS_ALLOCATION_TESTING"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.core",
+      "expression": "2.22.0",
+      "define": "ZE_HAS_ALLOCATION_TESTING"
+    }
+  ],
+  "noEngineReferences": false
+}

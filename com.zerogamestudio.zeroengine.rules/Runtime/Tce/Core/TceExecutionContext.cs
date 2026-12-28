@@ -92,6 +92,9 @@ namespace ZeroEngine.TCE
     {
         private static long nextId;
 
+        /// <summary>Allocates a unique monotonic event identity suitable for stack-only views prior to materialization.</summary>
+        public static long AllocateId() => Interlocked.Increment(ref nextId);
+
         public TceEventContext(TceObjectRef subject, TceObjectRef target, TceObjectRef instigator,
             TceObjectRef emitter, object payload = null, Vector3? position = null, Vector2? direction = null,
             TceEventContext cause = null)
@@ -99,6 +102,22 @@ namespace ZeroEngine.TCE
             Id = Interlocked.Increment(ref nextId);
             RootId = cause?.RootId ?? Id;
             CauseId = cause?.Id ?? 0;
+            Subject = subject;
+            Target = target;
+            Instigator = instigator;
+            Emitter = emitter;
+            Payload = payload;
+            Position = position;
+            Direction = direction;
+        }
+
+        internal TceEventContext(long id, long rootId, long causeId,
+            TceObjectRef subject, TceObjectRef target, TceObjectRef instigator, TceObjectRef emitter,
+            object payload, Vector3? position, Vector2? direction)
+        {
+            Id = id != 0 ? id : Interlocked.Increment(ref nextId);
+            RootId = rootId != 0 ? rootId : Id;
+            CauseId = causeId;
             Subject = subject;
             Target = target;
             Instigator = instigator;
@@ -130,9 +149,14 @@ namespace ZeroEngine.TCE
     public sealed class TceExecutionContext
     {
         private static long nextId;
+
+        /// <summary>Allocates a unique monotonic execution identity suitable for stack-only scopes prior to materialization.</summary>
+        public static long AllocateId() => Interlocked.Increment(ref nextId);
+
         private readonly Func<bool> isCurrent;
         private Dictionary<Type, object> values;
         private List<Action> commitNotifications;
+        private Action<Action> cachedDeferCommitNotification;
         private Dictionary<(TceObjectRef Owner, string Key), ResourceCost> resourceCosts;
         private bool committing;
         private bool completed;
@@ -147,12 +171,18 @@ namespace ZeroEngine.TCE
 
         public TceExecutionContext(TceInstallationContext installation, TceEventContext eventContext,
             Func<bool> isCurrent = null, long parentExecutionId = 0)
+            : this(0, installation, eventContext, isCurrent, parentExecutionId)
+        {
+        }
+
+        internal TceExecutionContext(long id, TceInstallationContext installation, TceEventContext eventContext,
+            Func<bool> isCurrent = null, long parentExecutionId = 0)
         {
             Installation = installation ?? throw new ArgumentNullException(nameof(installation));
             Event = eventContext ?? throw new ArgumentNullException(nameof(eventContext));
             this.isCurrent = isCurrent;
             ParentExecutionId = parentExecutionId;
-            Id = Interlocked.Increment(ref nextId);
+            Id = id != 0 ? id : Interlocked.Increment(ref nextId);
         }
 
         public long Id { get; }
@@ -210,8 +240,9 @@ namespace ZeroEngine.TCE
                 {
                     foreach (var cost in resourceCosts.Values)
                         if (!cost.Owner.IsCurrent || cost.Available() < cost.Amount) return false;
+                    var defer = cachedDeferCommitNotification ??= DeferCommitNotification;
                     foreach (var cost in resourceCosts.Values)
-                        cost.Consume(cost.Amount, DeferCommitNotification);
+                        cost.Consume(cost.Amount, defer);
                 }
                 commitState?.Invoke();
                 IsCommitted = true;

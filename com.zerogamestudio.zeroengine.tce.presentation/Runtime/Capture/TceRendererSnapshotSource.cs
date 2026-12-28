@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ZeroEngine.TCE.Presentation
@@ -5,6 +6,12 @@ namespace ZeroEngine.TCE.Presentation
     public sealed class TceRendererSnapshotSource : ITcePresentationSource
     {
         private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+        private static readonly List<Vector3> ScratchVertices = new();
+        private static readonly List<int> ScratchTriangles = new();
+        private static readonly List<Vector2> ScratchUvs = new();
+        private static readonly List<Vector3> ScratchNormals = new();
+        private static readonly List<Vector4> ScratchTangents = new();
+        private static readonly List<Color32> ScratchColors32 = new();
         private readonly GameObject target;
 
         public TceRendererSnapshotSource(GameObject target)
@@ -12,7 +19,10 @@ namespace ZeroEngine.TCE.Presentation
             this.target = target;
         }
 
-        public bool TryCaptureSnapshot(TceVisualSnapshotRequest request, out TceVisualSnapshot snapshot)
+        public bool TryCaptureSnapshot(TceVisualSnapshotRequest request, out TceVisualSnapshot snapshot) =>
+            TryCaptureFromGameObject(target, request, out snapshot);
+
+        internal static bool TryCaptureFromGameObject(GameObject target, TceVisualSnapshotRequest request, out TceVisualSnapshot snapshot)
         {
             snapshot = null;
             if (!target)
@@ -106,20 +116,55 @@ namespace ZeroEngine.TCE.Presentation
 
         private static void CopyMesh(Mesh source, Mesh target)
         {
-            target.Clear();
-            target.indexFormat = source.indexFormat;
-            target.vertices = source.vertices;
-            target.subMeshCount = source.subMeshCount;
-            for (int i = 0; i < source.subMeshCount; i++)
-                target.SetTriangles(source.GetTriangles(i), i);
+            try
+            {
+                target.Clear();
+                target.indexFormat = source.indexFormat;
 
-            if (source.uv is { Length: > 0 }) target.uv = source.uv;
-            if (source.normals is { Length: > 0 }) target.normals = source.normals;
-            if (source.tangents is { Length: > 0 }) target.tangents = source.tangents;
-            if (source.colors is { Length: > 0 }) target.colors = source.colors;
-            if (source.colors32 is { Length: > 0 }) target.colors32 = source.colors32;
+                ScratchVertices.Clear();
+                source.GetVertices(ScratchVertices);
+                target.SetVertices(ScratchVertices);
 
-            target.RecalculateBounds();
+                int subMeshCount = source.subMeshCount;
+                target.subMeshCount = subMeshCount;
+                for (int i = 0; i < subMeshCount; i++)
+                {
+                    ScratchTriangles.Clear();
+                    source.GetTriangles(ScratchTriangles, i);
+                    target.SetTriangles(ScratchTriangles, i, calculateBounds: false);
+                }
+
+                ScratchUvs.Clear();
+                source.GetUVs(0, ScratchUvs);
+                if (ScratchUvs.Count > 0)
+                    target.SetUVs(0, ScratchUvs);
+
+                ScratchNormals.Clear();
+                source.GetNormals(ScratchNormals);
+                if (ScratchNormals.Count > 0)
+                    target.SetNormals(ScratchNormals);
+
+                ScratchTangents.Clear();
+                source.GetTangents(ScratchTangents);
+                if (ScratchTangents.Count > 0)
+                    target.SetTangents(ScratchTangents);
+
+                ScratchColors32.Clear();
+                source.GetColors(ScratchColors32);
+                if (ScratchColors32.Count > 0)
+                    target.SetColors(ScratchColors32);
+
+                target.RecalculateBounds();
+            }
+            finally
+            {
+                ScratchVertices.Clear();
+                ScratchTriangles.Clear();
+                ScratchUvs.Clear();
+                ScratchNormals.Clear();
+                ScratchTangents.Clear();
+                ScratchColors32.Clear();
+            }
         }
     }
 }

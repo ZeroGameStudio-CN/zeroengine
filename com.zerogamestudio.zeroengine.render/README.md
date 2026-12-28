@@ -2,6 +2,11 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
+## 1.3.0 · Exposure sampling and FloatingText prewarm telemetry
+
+- `SurfaceWeatherExposureFrame.Sample(in SurfaceWeatherProjection, float[], Vector3)` exposes allocation-free CPU depth exposure sampling shared by `SurfaceWeatherExposureFrame` and the URP capture backend.
+- `FloatingTextRenderer` adds `EnsureCapacity(int, bool)` prewarming plus `GeometryHashSkips` and `CapacityGrowths` counters; `FloatingTextSystem` exposes `Prewarm(int)` and matching telemetry properties.
+
 ## 1.2.2 · Dynamic meshes and ribbons
 
 Mesh and ribbon batches share buffer growth, upload, driver lifetime and idle pruning.

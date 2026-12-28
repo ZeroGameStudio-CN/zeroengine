@@ -12,54 +12,72 @@ namespace ZeroEngine.TCE.Presentation
     public abstract class TcePresentationEffect<TData> : TceEffect<TData>
         where TData : TceEffectData, ITcePresentationEffectSettings
     {
+        private static readonly TcePresentationPlaybackSettings DefaultSettings = new();
+        private TcePresentationPlayer cachedPlayer;
+
         public override void Execute(ITceActor target, object source)
         {
             ITceActor resolved = ResolveTarget(target, source);
-            ITcePresentationSource snapshotSource = ResolvePresentationSource(resolved, source);
-            if (snapshotSource == null)
-                return;
-
-            TcePresentationPlaybackSettings settings = Data.Settings ?? new TcePresentationPlaybackSettings();
+            TcePresentationPlaybackSettings settings = Data.Settings ?? DefaultSettings;
             var request = new TceVisualSnapshotRequest(settings.Offset, settings.Direction, settings.CopyMainTexture);
-            if (!snapshotSource.TryCaptureSnapshot(request, out TceVisualSnapshot snapshot))
+            if (!TryCaptureSnapshot(resolved, source, request, out TceVisualSnapshot snapshot))
                 return;
 
-            new TcePresentationPlayer().Play(snapshot, settings, Context.Clock);
+            TcePresentationPlayer player = cachedPlayer;
+            if (player == null || !player.IsAlive)
+                cachedPlayer = player = new TcePresentationPlayer();
+
+            player.PlayDetached(snapshot, settings, Context.Clock);
         }
 
-        private static ITcePresentationSource ResolvePresentationSource(ITceActor resolved, object source)
+        private static bool TryCaptureSnapshot(
+            ITceActor resolved,
+            object source,
+            TceVisualSnapshotRequest request,
+            out TceVisualSnapshot snapshot)
         {
-            if (TryResolvePresentationSource(resolved, out ITcePresentationSource snapshotSource))
-                return snapshotSource;
+            if (TryResolveAndCapture(resolved, request, out snapshot))
+                return snapshot != null;
 
-            if (TryResolvePresentationSource(resolved?.NativeObject, out snapshotSource))
-                return snapshotSource;
+            object resolvedNative = resolved?.NativeObject;
+            if (!ReferenceEquals(resolvedNative, resolved) && TryResolveAndCapture(resolvedNative, request, out snapshot))
+                return snapshot != null;
 
-            if (TryResolvePresentationSource(source, out snapshotSource))
-                return snapshotSource;
+            if (TryResolveAndCapture(source, request, out snapshot))
+                return snapshot != null;
 
-            if (source is ITceActor sourceActor && TryResolvePresentationSource(sourceActor.NativeObject, out snapshotSource))
-                return snapshotSource;
+            if (source is ITceActor sourceActor)
+            {
+                object sourceNative = sourceActor.NativeObject;
+                if (!ReferenceEquals(sourceNative, source) && TryResolveAndCapture(sourceNative, request, out snapshot))
+                    return snapshot != null;
+            }
 
-            return null;
+            snapshot = null;
+            return false;
         }
 
-        private static bool TryResolvePresentationSource(object candidate, out ITcePresentationSource snapshotSource)
+        private static bool TryResolveAndCapture(
+            object candidate,
+            TceVisualSnapshotRequest request,
+            out TceVisualSnapshot snapshot)
         {
-            snapshotSource = null;
-
             switch (candidate)
             {
-                case ITcePresentationSource source:
-                    snapshotSource = source;
+                case ITcePresentationSource customSource:
+                    if (!customSource.TryCaptureSnapshot(request, out snapshot))
+                        snapshot = null;
                     return true;
                 case GameObject gameObject when gameObject:
-                    snapshotSource = new TceRendererSnapshotSource(gameObject);
+                    if (!TceRendererSnapshotSource.TryCaptureFromGameObject(gameObject, request, out snapshot))
+                        snapshot = null;
                     return true;
                 case Component component when component:
-                    snapshotSource = new TceRendererSnapshotSource(component.gameObject);
+                    if (!TceRendererSnapshotSource.TryCaptureFromGameObject(component.gameObject, request, out snapshot))
+                        snapshot = null;
                     return true;
                 default:
+                    snapshot = null;
                     return false;
             }
         }

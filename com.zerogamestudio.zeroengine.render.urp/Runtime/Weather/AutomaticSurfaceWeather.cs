@@ -11,6 +11,13 @@ namespace ZeroEngine.Render.Urp.Weather
     [DisallowMultipleComponent]
     public sealed class AutomaticSurfaceWeather : MonoBehaviour, ISurfaceWeatherExposure
     {
+        private static readonly int SnowColorId = Shader.PropertyToID("_ZeroWeatherSnowColor");
+        private static readonly int RegionCountId = Shader.PropertyToID("_ZeroWeatherRegionCount");
+        private static readonly int RegionBoundsId = Shader.PropertyToID("_ZeroWeatherRegionBounds");
+        private static readonly int RegionStatesId = Shader.PropertyToID("_ZeroWeatherRegionStates");
+        private static readonly int DefaultId = Shader.PropertyToID("_ZeroWeatherDefault");
+        private static readonly int SceneWeatherEnabledId = Shader.PropertyToID("_ZeroSceneWeatherEnabled");
+
         [SerializeField] private SurfaceWeatherSceneProfileSO _profile;
         private SurfaceWeatherMaterialCache _materials;
         private SurfaceWeatherSceneRegistry _registry;
@@ -44,7 +51,7 @@ namespace ZeroEngine.Render.Urp.Weather
                 _materials = new SurfaceWeatherMaterialCache(_profile);
                 _registry = new SurfaceWeatherSceneRegistry(_profile, _materials);
                 _exposure = new SurfaceWeatherExposureCapture(_profile);
-                Shader.SetGlobalColor("_ZeroWeatherSnowColor", _profile.SnowColor);
+                Shader.SetGlobalColor(SnowColorId, _profile.SnowColor);
             }
             catch { Shutdown(); throw; }
         }
@@ -76,19 +83,19 @@ namespace ZeroEngine.Render.Urp.Weather
                 _bounds[i] = new Vector4(min.x, min.z, max.x, max.z);
                 _states[i] = new Vector4(r.Value.Wetness, r.Value.Snow, r.Feather, r.Priority);
             }
-            Shader.SetGlobalInt("_ZeroWeatherRegionCount", regions.Count);
-            Shader.SetGlobalVectorArray("_ZeroWeatherRegionBounds", _bounds);
-            Shader.SetGlobalVectorArray("_ZeroWeatherRegionStates", _states);
-            Shader.SetGlobalVector("_ZeroWeatherDefault", new Vector4(Field.DefaultValue.Wetness, Field.DefaultValue.Snow, 0, 0));
-            Shader.SetGlobalFloat("_ZeroSceneWeatherEnabled", _presentationActive && _exposure.Ready && LastFailure == null ? 1f : 0f);
+            Shader.SetGlobalInt(RegionCountId, regions.Count);
+            Shader.SetGlobalVectorArray(RegionBoundsId, _bounds);
+            Shader.SetGlobalVectorArray(RegionStatesId, _states);
+            Shader.SetGlobalVector(DefaultId, new Vector4(Field.DefaultValue.Wetness, Field.DefaultValue.Snow, 0, 0));
+            Shader.SetGlobalFloat(SceneWeatherEnabledId, _presentationActive && _exposure.Ready && LastFailure == null ? 1f : 0f);
         }
 
         private void OnDisable() => Shutdown();
         private void Shutdown()
         {
             if (!ReferenceEquals(SurfaceWeatherExposure.Current, this) && _registry == null) return;
-            Shader.SetGlobalFloat("_ZeroSceneWeatherEnabled", 0f);
-            Shader.SetGlobalInt("_ZeroWeatherRegionCount", 0);
+            Shader.SetGlobalFloat(SceneWeatherEnabledId, 0f);
+            Shader.SetGlobalInt(RegionCountId, 0);
             _exposure?.Dispose(); _exposure = null;
             _registry?.Dispose(); _registry = null;
             _materials?.Dispose(); _materials = null;

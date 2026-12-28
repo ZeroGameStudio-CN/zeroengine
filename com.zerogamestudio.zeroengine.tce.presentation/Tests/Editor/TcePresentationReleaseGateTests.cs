@@ -16,7 +16,7 @@ namespace ZeroEngine.TCE.Presentation.Tests.Editor
             PackageInfo packageInfo = PackageInfo.FindForAssembly(typeof(TceVisualPrefab).Assembly);
 
             Assert.IsNotNull(packageInfo);
-            Assert.AreEqual("1.0.2", packageInfo.version);
+            Assert.AreEqual("1.1.0", packageInfo.version);
             string[] expectedDependencies =
             {
                 "com.unity.modules.director",

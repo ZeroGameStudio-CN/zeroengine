@@ -94,16 +94,45 @@ namespace ZeroEngine.TCE
         }
     }
 
-    public abstract class TceTrigger<TData> : TceComponent<TData>, ITceTrigger where TData : TceTriggerData
+    public abstract class TceTrigger<TData> : TceComponent<TData>, ITceViewTrigger where TData : TceTriggerData
     {
         public event Action<ITceActor, object> Triggered;
+        public event TceViewTriggeredHandler TriggeredView;
 
         protected void Trigger(ITceActor target, object source = null)
         {
             if (target == null || !target.IsAlive)
                 return;
 
+            var viewHandler = TriggeredView;
+            if (viewHandler != null)
+            {
+                var view = TceEventView.Create(target, source);
+                viewHandler(in view);
+            }
+
             Triggered?.Invoke(target, source);
+        }
+
+        protected void TriggerView(in TceEventView view)
+        {
+            if (view.TargetActor == null || !view.TargetActor.IsAlive)
+                return;
+
+            TriggeredView?.Invoke(in view);
+
+            var legacy = Triggered;
+            if (legacy != null)
+                legacy(view.TargetActor, view.ResolveLegacySource());
+        }
+
+        protected void TriggerNumeric(ITceActor target, float numericValue, object source = null)
+        {
+            if (target == null || !target.IsAlive)
+                return;
+
+            var view = TceEventView.CreateNumeric(target, numericValue, source);
+            TriggerView(in view);
         }
     }
 

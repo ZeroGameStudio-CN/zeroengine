@@ -2,6 +2,12 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.2.1 · Zero-allocation automatic surface weather hot path
+
+- Requires `com.zerogamestudio.zeroengine.render` `1.3.0`.
+- `SurfaceWeatherSceneProfileSO.CanOcclude` caches per-shader URP Lit classification and property IDs while preserving live `renderQueue` checks, eliminating per-frame `material.shader.name` string allocations.
+- `SurfaceWeatherExposureCapture` reuses its `CommandBuffer`, per-map async readback delegates, shader property IDs, and allocation-free `SurfaceWeatherExposureFrame.Sample`; `SurfaceWeatherSceneRegistry.Entries` exposes the concrete `Dictionary.ValueCollection` struct enumerator.
+
 ---
 
 <!-- Consolidated module: Render URP -->

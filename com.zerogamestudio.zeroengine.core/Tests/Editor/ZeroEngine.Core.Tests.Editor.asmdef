@@ -6,6 +6,7 @@
         "ZeroEngine.Actor.Core",
         "ZeroEngine.Core.Physics2D",
         "ZeroEngine.Core.Physics3D",
+        "ZeroEngine.Testing.Allocations",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

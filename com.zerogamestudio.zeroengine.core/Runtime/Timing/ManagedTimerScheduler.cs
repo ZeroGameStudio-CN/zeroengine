@@ -49,6 +49,32 @@ namespace ZeroEngine.Timing
         private const int DefaultCapacity = 64;
         private const int MaxLoopStepsPerTick = 64;
 
+        private static class TypedInvoker<TState> where TState : class
+        {
+            public static readonly Action<Delegate, object> Invoke = InvokeCore;
+
+            private static void InvokeCore(Delegate callback, object state)
+            {
+                ((Action<TState>)callback)((TState)state);
+            }
+        }
+
+        private readonly struct PendingStopCallback
+        {
+            public readonly Action Action;
+            public readonly Delegate StateStop;
+            public readonly object State;
+            public readonly Action<Delegate, object> StateInvoker;
+
+            public PendingStopCallback(Action action, Delegate stateStop, object state, Action<Delegate, object> stateInvoker)
+            {
+                Action = action;
+                StateStop = stateStop;
+                State = state;
+                StateInvoker = stateInvoker;
+            }
+        }
+
         private struct TimerSlot
         {
             public int Generation;
@@ -63,11 +89,16 @@ namespace ZeroEngine.Timing
             public int CreatedTickSequence;
             public Action OnNotify;
             public Action OnStop;
+            public object State;
+            public Delegate StateNotify;
+            public Delegate StateStop;
+            public Action<Delegate, object> StateInvoker;
         }
 
         private static TimerSlot[] slots = new TimerSlot[DefaultCapacity];
         private static int allocatedSlotCount;
-        private static readonly Stack<int> freeSlots = new Stack<int>(DefaultCapacity);
+        private static int[] freeSlots = new int[DefaultCapacity];
+        private static int freeSlotCount;
         private static readonly List<int> activeOrder = new List<int>(DefaultCapacity);
         private static int activeCount;
         private static int inactiveInOrderCount;
@@ -78,6 +109,26 @@ namespace ZeroEngine.Timing
 
         /// <summary>Number of currently active (playing or paused) timers.</summary>
         public static int ActiveCount => activeCount;
+
+        /// <summary>Current allocated slot capacity.</summary>
+        public static int Capacity => slots.Length;
+
+        /// <summary>
+        /// Ensures the scheduler's internal slot, free-list, and active-order buffers can hold at least
+        /// <paramref name="capacity"/> timers without resizing during steady-state play.
+        /// </summary>
+        public static void EnsureCapacity(int capacity)
+        {
+            if (capacity <= 0)
+                return;
+
+            if (slots.Length < capacity)
+                Array.Resize(ref slots, capacity);
+            if (freeSlots.Length < capacity)
+                Array.Resize(ref freeSlots, capacity);
+            if (activeOrder.Capacity < capacity)
+                activeOrder.Capacity = capacity;
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetOnSubsystemRegistration()
@@ -91,24 +142,28 @@ namespace ZeroEngine.Timing
         public static void ResetAll(bool destroyDriver = false)
         {
             resetVersion++;
-            List<Action> pendingStops = null;
+            List<PendingStopCallback> pendingStops = null;
             for (int i = 0; i < allocatedSlotCount; i++)
             {
-                if (slots[i].Active && slots[i].OnStop != null)
+                if (slots[i].Active && (slots[i].OnStop != null || (slots[i].StateStop != null && slots[i].StateInvoker != null)))
                 {
-                    pendingStops ??= new List<Action>(activeCount);
-                    pendingStops.Add(slots[i].OnStop);
+                    pendingStops ??= new List<PendingStopCallback>(activeCount);
+                    pendingStops.Add(new PendingStopCallback(slots[i].OnStop, slots[i].StateStop, slots[i].State, slots[i].StateInvoker));
                 }
                 slots[i].Active = false;
                 slots[i].Paused = false;
                 slots[i].InActiveOrder = false;
                 slots[i].OnNotify = null;
                 slots[i].OnStop = null;
+                slots[i].State = null;
+                slots[i].StateNotify = null;
+                slots[i].StateStop = null;
+                slots[i].StateInvoker = null;
                 slots[i].Generation = NextGeneration(slots[i].Generation);
             }
 
             allocatedSlotCount = 0;
-            freeSlots.Clear();
+            freeSlotCount = 0;
             activeOrder.Clear();
             activeCount = 0;
             inactiveInOrderCount = 0;
@@ -128,14 +183,8 @@ namespace ZeroEngine.Timing
             {
                 for (int i = 0; i < pendingStops.Count; i++)
                 {
-                    try
-                    {
-                        pendingStops[i]?.Invoke();
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogException(ex);
-                    }
+                    var stop = pendingStops[i];
+                    InvokeCallbackSafe(stop.Action, stop.StateStop, stop.State, stop.StateInvoker);
                 }
             }
         }
@@ -171,15 +220,57 @@ namespace ZeroEngine.Timing
             Action onStop = null,
             float timeScale = 1f)
         {
+            return StartCore(duration, onNotify, onStop, null, null, null, null, loop, unscaled, timeScale);
+        }
+
+        /// <summary>
+        /// Starts a new zero-closure timer carrying a reference-type <paramref name="state"/> passed to
+        /// <paramref name="onNotify"/> and optional <paramref name="onStop"/> without per-start closure allocations.
+        /// Timers started during a tick callback begin advancing on the following tick.
+        /// </summary>
+        public static ManagedTimerHandle Start<TState>(
+            float duration,
+            TState state,
+            Action<TState> onNotify,
+            bool loop = false,
+            bool unscaled = false,
+            Action<TState> onStop = null,
+            float timeScale = 1f) where TState : class
+        {
+            return StartCore(
+                duration,
+                null,
+                null,
+                state,
+                onNotify,
+                onStop,
+                (onNotify != null || onStop != null) ? TypedInvoker<TState>.Invoke : null,
+                loop,
+                unscaled,
+                timeScale);
+        }
+
+        private static ManagedTimerHandle StartCore(
+            float duration,
+            Action onNotify,
+            Action onStop,
+            object state,
+            Delegate stateNotify,
+            Delegate stateStop,
+            Action<Delegate, object> stateInvoker,
+            bool loop,
+            bool unscaled,
+            float timeScale)
+        {
             EnsureDriver();
 
-            if (freeSlots.Count == 0 && tickDepth == 0 && inactiveInOrderCount > 0)
+            if (freeSlotCount == 0 && tickDepth == 0 && inactiveInOrderCount > 0)
                 CompactActiveOrder();
 
             int slotIndex;
-            if (freeSlots.Count > 0)
+            if (freeSlotCount > 0)
             {
-                slotIndex = freeSlots.Pop();
+                slotIndex = freeSlots[--freeSlotCount];
             }
             else
             {
@@ -202,6 +293,10 @@ namespace ZeroEngine.Timing
             slot.CreatedTickSequence = tickSequence;
             slot.OnNotify = onNotify;
             slot.OnStop = onStop;
+            slot.State = state;
+            slot.StateNotify = stateNotify;
+            slot.StateStop = stateStop;
+            slot.StateInvoker = stateInvoker;
 
             activeOrder.Add(slotIndex);
             activeCount++;
@@ -299,17 +394,25 @@ namespace ZeroEngine.Timing
             // cannot double-fire and callbacks observe the timer as no longer active.
             Action onNotify = slot.OnNotify;
             Action onStop = slot.OnStop;
+            object state = slot.State;
+            Delegate stateNotify = slot.StateNotify;
+            Delegate stateStop = slot.StateStop;
+            Action<Delegate, object> stateInvoker = slot.StateInvoker;
             slot.Active = false;
             slot.Paused = false;
             slot.OnNotify = null;
             slot.OnStop = null;
+            slot.State = null;
+            slot.StateNotify = null;
+            slot.StateStop = null;
+            slot.StateInvoker = null;
             slot.Generation = NextGeneration(slot.Generation);
             activeCount = Math.Max(0, activeCount - 1);
             inactiveInOrderCount++;
 
-            InvokeNotifySafe(onNotify);
-            if (onStop != null)
-                InvokeNotifySafe(onStop);
+            InvokeCallbackSafe(onNotify, stateNotify, state, stateInvoker);
+            if (onStop != null || (stateStop != null && stateInvoker != null))
+                InvokeCallbackSafe(onStop, stateStop, state, stateInvoker);
 
             if (tickDepth == 0 && inactiveInOrderCount >= 32 && inactiveInOrderCount * 2 >= activeOrder.Count)
                 CompactActiveOrder();
@@ -331,25 +434,22 @@ namespace ZeroEngine.Timing
                 return false;
 
             Action onStop = slot.OnStop;
+            object state = slot.State;
+            Delegate stateStop = slot.StateStop;
+            Action<Delegate, object> stateInvoker = slot.StateInvoker;
             slot.Active = false;
             slot.Paused = false;
             slot.OnNotify = null;
             slot.OnStop = null;
+            slot.State = null;
+            slot.StateNotify = null;
+            slot.StateStop = null;
+            slot.StateInvoker = null;
             slot.Generation = NextGeneration(slot.Generation);
             activeCount = Math.Max(0, activeCount - 1);
             inactiveInOrderCount++;
 
-            if (onStop != null)
-            {
-                try
-                {
-                    onStop();
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogException(ex);
-                }
-            }
+            InvokeCallbackSafe(onStop, stateStop, state, stateInvoker);
 
             if (tickDepth == 0 && inactiveInOrderCount >= 32 && inactiveInOrderCount * 2 >= activeOrder.Count)
                 CompactActiveOrder();
@@ -397,6 +497,9 @@ namespace ZeroEngine.Timing
 
                     int generation = slot.Generation;
                     Action onNotify = slot.OnNotify;
+                    Delegate stateNotify = slot.StateNotify;
+                    object state = slot.State;
+                    Action<Delegate, object> stateInvoker = slot.StateInvoker;
 
                     if (slot.Duration <= 0f)
                     {
@@ -404,7 +507,7 @@ namespace ZeroEngine.Timing
                         {
                             // Keep slot active during onNotify so re-entrant Stop/Start observes the
                             // exact same OnComplete -> OnKill ordering as DOTween.
-                            InvokeNotifySafe(onNotify);
+                            InvokeCallbackSafe(onNotify, stateNotify, state, stateInvoker);
                             if (resetVersion != startResetVersion)
                                 return;
                             if (slotIndex < allocatedSlotCount && slots[slotIndex].Active && slots[slotIndex].Generation == generation)
@@ -412,7 +515,7 @@ namespace ZeroEngine.Timing
                         }
                         else
                         {
-                            InvokeNotifySafe(onNotify);
+                            InvokeCallbackSafe(onNotify, stateNotify, state, stateInvoker);
                             if (resetVersion != startResetVersion)
                                 return;
                         }
@@ -426,7 +529,7 @@ namespace ZeroEngine.Timing
                     if (!slot.Loop)
                     {
                         slot.Elapsed = slot.Duration;
-                        InvokeNotifySafe(onNotify);
+                        InvokeCallbackSafe(onNotify, stateNotify, state, stateInvoker);
                         if (resetVersion != startResetVersion)
                             return;
                         if (slotIndex < allocatedSlotCount && slots[slotIndex].Active && slots[slotIndex].Generation == generation)
@@ -447,7 +550,7 @@ namespace ZeroEngine.Timing
 
                     for (int s = 0; s < steps; s++)
                     {
-                        InvokeNotifySafe(onNotify);
+                        InvokeCallbackSafe(onNotify, stateNotify, state, stateInvoker);
                         if (resetVersion != startResetVersion)
                             return;
                         if (slotIndex >= allocatedSlotCount)
@@ -470,18 +573,31 @@ namespace ZeroEngine.Timing
             }
         }
 
-        private static void InvokeNotifySafe(Action onNotify)
+        private static void InvokeCallbackSafe(Action callback, Delegate stateCallback, object state, Action<Delegate, object> stateInvoker)
         {
-            if (onNotify == null)
+            if (callback != null)
+            {
+                try
+                {
+                    callback();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogException(ex);
+                }
                 return;
-
-            try
-            {
-                onNotify();
             }
-            catch (Exception ex)
+
+            if (stateCallback != null && stateInvoker != null)
             {
-                Debug.LogException(ex);
+                try
+                {
+                    stateInvoker(stateCallback, state);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogException(ex);
+                }
             }
         }
 
@@ -501,7 +617,9 @@ namespace ZeroEngine.Timing
                 else if (slotIndex >= 0 && slotIndex < allocatedSlotCount && slots[slotIndex].InActiveOrder)
                 {
                     slots[slotIndex].InActiveOrder = false;
-                    freeSlots.Push(slotIndex);
+                    if (freeSlotCount >= freeSlots.Length)
+                        Array.Resize(ref freeSlots, Math.Max(DefaultCapacity, freeSlots.Length * 2));
+                    freeSlots[freeSlotCount++] = slotIndex;
                 }
             }
 

@@ -16,7 +16,7 @@ namespace ZeroEngine.TCE
         TriggerSource = 3
     }
 
-    public sealed class ChanceCondition : TceCondition<ChanceConditionData>
+    public sealed class ChanceCondition : TceCondition<ChanceConditionData>, ITceViewCondition
     {
         public override bool Check(ITceActor target, object source)
         {
@@ -31,6 +31,11 @@ namespace ZeroEngine.TCE
                 return true;
 
             return randomSource.Next01() < Data.Chance;
+        }
+
+        public TceCheckResult CheckView(in TceEventView view)
+        {
+            return Check(view.TargetActor, view.Source) ? TceCheckResult.Pass : TceCheckResult.Reject;
         }
 
         private ITceRandomSource ResolveRandomSource(ITceActor target, object source)
