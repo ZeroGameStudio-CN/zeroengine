@@ -27,6 +27,7 @@ namespace ZeroEngine.Console.Pipeline
             var session = host != null ? host.Session : null;
             int commandCount = session != null ? session.GetCommands(host.CreateCaller()).Length : 0;
             int outputCount = session != null ? session.GetOutput().Length : 0;
+            string[] snapshotSections = session != null ? session.Snapshots.GetSections() : Array.Empty<string>();
 
             cmd.Result.Write(new
             {
@@ -40,7 +41,8 @@ namespace ZeroEngine.Console.Pipeline
                 initialized = session != null,
                 isRunning = session != null && session.IsRunning,
                 commandCount,
-                outputCount
+                outputCount,
+                snapshotSections
             });
             return ExitCode.Success;
         }
@@ -50,6 +52,7 @@ namespace ZeroEngine.Console.Pipeline
         internal static ExitCode List(CommandContext cmd,
             [CliArg("filter", "Case-insensitive substring filter over command name, alias, or description.")] string filter = "",
             [CliArg("module", "Exact module ID filter.")] string module = "",
+            [CliArg("read-only-only", "Return only commands explicitly marked ReadOnly (default false).")] bool readOnlyOnly = false,
             [CliArg("initialize", "Initialize an OnDemand ConsoleHost when no session exists yet (default true).")] bool initialize = true)
         {
             if (!TryResolveHost(initialize, out var host, out var code, out var message))
@@ -68,12 +71,12 @@ namespace ZeroEngine.Console.Pipeline
             string normalizedFilter = filter ?? string.Empty;
             string normalizedModule = module ?? string.Empty;
             var commands = host.Session.GetCommands(host.CreateCaller())
+                .Where(c => !readOnlyOnly || c.IsReadOnly)
                 .Where(c => string.IsNullOrEmpty(normalizedModule)
                     || string.Equals(c.Module, normalizedModule, StringComparison.OrdinalIgnoreCase))
                 .Where(c => string.IsNullOrEmpty(normalizedFilter)
-                    || c.Name.IndexOf(normalizedFilter, StringComparison.OrdinalIgnoreCase) >= 0
-                    || c.Description.IndexOf(normalizedFilter, StringComparison.OrdinalIgnoreCase) >= 0
-                    || c.Aliases.Any(a => a.IndexOf(normalizedFilter, StringComparison.OrdinalIgnoreCase) >= 0))
+                    || ConsoleFuzzyMatcher.ScoreCommand(normalizedFilter, c.Name, c.Description) != ConsoleFuzzyMatcher.NoMatch
+                    || c.Aliases.Any(a => ConsoleFuzzyMatcher.ScoreCommand(normalizedFilter, a, c.Description) != ConsoleFuzzyMatcher.NoMatch))
                 .Select(BuildCommandSchema)
                 .ToArray();
 
@@ -336,6 +339,66 @@ namespace ZeroEngine.Console.Pipeline
             return ExitCode.Success;
         }
 
+        [CliGroupCommand(Group, "Capture the unified read-only runtime state snapshot from all registered providers (or a single section).",
+            Tags = new[] { "runtime", "zeroengine/console" }, Effect = CommandEffect.ReadOnly)]
+        internal static ExitCode Snapshot(CommandContext cmd,
+            [CliArg("section", "Optional registered snapshot section name; omit to capture all sections.")] string section = "",
+            [CliArg("initialize", "Initialize an OnDemand ConsoleHost when no session exists yet (default true).")] bool initialize = true)
+        {
+            if (!TryResolveHost(initialize, out var host, out var code, out var message))
+            {
+                cmd.Result.Write(new
+                {
+                    succeeded = false,
+                    code,
+                    message,
+                    sections = Array.Empty<string>(),
+                    data = (object)null,
+                    errors = new Dictionary<string, string>()
+                });
+                return ExitCode.Failed;
+            }
+
+            var caller = host.CreateCaller();
+            string trimmed = (section ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                if (!host.Session.Snapshots.TryCaptureSection(trimmed, caller, out object sectionData, out string error))
+                {
+                    cmd.Result.Write(new
+                    {
+                        succeeded = false,
+                        code = "unknown-snapshot-section",
+                        message = error,
+                        sections = host.Session.Snapshots.GetSections(),
+                        data = (object)null,
+                        errors = new Dictionary<string, string> { [trimmed] = error }
+                    });
+                    return ExitCode.Failed;
+                }
+
+                cmd.Result.Write(new
+                {
+                    succeeded = true,
+                    section = trimmed,
+                    sections = host.Session.Snapshots.GetSections(),
+                    data = ConsoleDataProjection.ToSerializable(sectionData),
+                    errors = new Dictionary<string, string>()
+                });
+                return ExitCode.Success;
+            }
+
+            var captured = host.Session.Snapshots.CaptureAll(caller, out var errors);
+            cmd.Result.Write(new
+            {
+                succeeded = errors.Count == 0,
+                sections = host.Session.Snapshots.GetSections(),
+                data = ConsoleDataProjection.ToSerializable(captured),
+                errors
+            });
+            return ExitCode.Success;
+        }
+
         [CliGroupCommand(Group, "Clear output history on the active ConsoleHost session.",
             Tags = new[] { "runtime", "zeroengine/console" }, Effect = CommandEffect.Idempotent)]
         internal static ExitCode Clear(CommandContext cmd)
@@ -409,6 +472,8 @@ namespace ZeroEngine.Console.Pipeline
                 module = command.Module,
                 signature = command.Signature,
                 description = command.Description,
+                effect = command.Effect.ToString(),
+                readOnly = command.IsReadOnly,
                 environments = command.Environments.ToString(),
                 capabilities = command.Capabilities.ToArray(),
                 aliases = command.Aliases.ToArray(),

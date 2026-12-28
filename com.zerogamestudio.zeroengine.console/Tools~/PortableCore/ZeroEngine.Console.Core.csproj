@@ -13,6 +13,7 @@
     <Compile Include="../../Runtime/Core/ConsoleCommonCommands.cs" />
     <Compile Include="../../Runtime/Core/ConsoleCompletion.cs" />
     <Compile Include="../../Runtime/Core/ConsoleContracts.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleFuzzyMatcher.cs" />
     <Compile Include="../../Runtime/Core/ConsoleInteraction.cs" />
     <Compile Include="../../Runtime/Core/ConsoleLeases.cs" />
     <Compile Include="../../Runtime/Core/ConsoleLexer.cs" />
@@ -20,8 +21,10 @@
     <Compile Include="../../Runtime/Core/ConsoleMethodBinding.cs" />
     <Compile Include="../../Runtime/Core/ConsoleNamedValues.cs" />
     <Compile Include="../../Runtime/Core/ConsoleOverloads.cs" />
+    <Compile Include="../../Runtime/Core/ConsolePreferences.cs" />
     <Compile Include="../../Runtime/Core/ConsoleRegistry.cs" />
     <Compile Include="../../Runtime/Core/ConsoleSession.cs" />
+    <Compile Include="../../Runtime/Core/ConsoleSnapshots.cs" />
     <Compile Include="../../Runtime/Core/ConsoleValueFormatter.cs" />
     <Compile Include="../../Runtime/Core/ConsoleValues.cs" />
     <Compile Include="../../Runtime/Core/Security/Ed25519Verifier.cs" />

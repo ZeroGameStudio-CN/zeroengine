@@ -191,6 +191,20 @@ namespace ZeroEngine.Console.Unity
             Started?.Invoke(this);
         }
 
+        public IDisposable RegisterSnapshot(string section, Func<ConsoleCaller, object> capture, string description = "")
+        {
+            InitializeOnOwnerThread();
+            if (Session == null) throw new InvalidOperationException("Unity Console host is disabled.");
+            return Session.Snapshots.Register(section, capture, description);
+        }
+
+        public IDisposable RegisterSnapshot(IConsoleSnapshotProvider provider)
+        {
+            InitializeOnOwnerThread();
+            if (Session == null) throw new InvalidOperationException("Unity Console host is disabled.");
+            return Session.Snapshots.Register(provider);
+        }
+
         /// <summary>
         /// Compatibility entry point. In Release builds, cannot independently grant access;
         /// Release authorization is governed strictly by the bound IConsoleAccessGate.

@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace ZeroEngine.Console.UI
 {
-    internal enum ConsoleGlyph { Terminal, Clear, Copy, FontSmaller, FontLarger, Follow, FollowPaused, Run, Stop, Close, Up, Down, Ready, Running, Search }
+    internal enum ConsoleGlyph { Terminal, Clear, Copy, FontSmaller, FontLarger, Follow, FollowPaused, Run, Stop, Close, Up, Down, Ready, Running, Search, Pin, Pinned, Filter, Resize }
 
     [DisallowMultipleComponent, RequireComponent(typeof(CanvasRenderer))]
     internal sealed class ConsoleIcon : UnityEngine.UI.MaskableGraphic
@@ -61,6 +61,18 @@ namespace ZeroEngine.Console.UI
                     Ring(mesh, new Vector2(12, 12), 8); Line(mesh, 12, 12, 12, 17); Line(mesh, 12, 12, 16, 10); break;
                 case ConsoleGlyph.Search:
                     Ring(mesh, new Vector2(10, 14), 6); Line(mesh, 14, 10, 20, 4); break;
+                case ConsoleGlyph.Pin:
+                    Line(mesh, 9, 19, 15, 19); Line(mesh, 10, 19, 10, 13); Line(mesh, 14, 19, 14, 13);
+                    Line(mesh, 7, 13, 17, 13); Line(mesh, 12, 13, 12, 5); break;
+                case ConsoleGlyph.Pinned:
+                    Triangle(mesh, new Vector2(8, 19), new Vector2(16, 19), new Vector2(14, 13));
+                    Triangle(mesh, new Vector2(8, 19), new Vector2(14, 13), new Vector2(10, 13));
+                    Line(mesh, 7, 13, 17, 13); Line(mesh, 12, 13, 12, 5); Disc(mesh, new Vector2(12, 16), 2.5f); break;
+                case ConsoleGlyph.Filter:
+                    Line(mesh, 5, 18, 19, 18); Line(mesh, 5, 18, 10, 12); Line(mesh, 19, 18, 14, 12);
+                    Line(mesh, 10, 12, 10, 6); Line(mesh, 14, 12, 14, 8); Line(mesh, 10, 6, 14, 8); break;
+                case ConsoleGlyph.Resize:
+                    Line(mesh, 9, 5, 19, 15); Line(mesh, 14, 5, 19, 10); break;
             }
         }
 

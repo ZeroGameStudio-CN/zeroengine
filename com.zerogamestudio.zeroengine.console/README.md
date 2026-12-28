@@ -498,3 +498,15 @@ verified profile and Player evidence. The independent Native frontend supports
 the tested SDK-absent Mono/IL2CPP configurations; release builds keep the host
 disabled by default. Controlled composition input checks use the active
 EventSystem input override; OS input-method acceptance remains unverified.
+
+---
+
+## 1.4.0 AI-First Protocol & Native Console Graduation
+
+1.4.0 completes the full QFSW-free native console experience for both AI agents and human developers/QA:
+
+- **Command Side-Effect Metadata (`ConsoleCommandEffect`)**: Commands declare `Unspecified`, `ReadOnly`, `MutatesSession`, or `MutatesSave`. Built-in `ze-help`, `ze-session`, and `ze-snapshot` are `ReadOnly`; `ze.console list` exposes `effect` and `readOnly` plus `--read-only-only` filtering so AI agents can probe state safely.
+- **Unified Snapshot Protocol (`IConsoleSnapshotProvider` / `ConsoleSnapshotRegistry`)**: Register project read-only snapshot sections on `session.Snapshots` or `host.RegisterSnapshot(section, capture, description)`. Accessible everywhere via `ze-snapshot [section]` (with live section completion) and `ze.console snapshot [--section <name>]` (ReadOnly Pipeline CLI).
+- **Fuzzy & Chinese Description Completion (`ConsoleFuzzyMatcher`)**: Command completion ranks exact > prefix > substring > segment acronym > compact subsequence > description match (including Chinese), and `NativeConsole` displays `label — description` on candidate rows. Argument completion ranks prefix > substring > acronym > description match.
+- **Cross-Session Persistence & Pinned Quick Bar**: Call `native.EnablePersistence(profileKey, store)` (defaults to `UnityConsolePreferencesStore` backed by scoped `PlayerPrefs`, or inject `InMemoryConsolePreferencesStore` in tests) to persist command history (`ConsoleSession.SeedHistory`), pinned quick-command chips (`SetDefaultPinnedCommands` / `PinCommand` / `UnpinCommand`, supports `"标签|command"` display labels), font size, panel geometry, and log level filter.
+- **Interactive Native Window**: Header drag handle moves the panel within viewport bounds (double-click resets layout); bottom-right resize grip adjusts size; toolbar adds Pin (`收藏`) and log severity filter (`全部` / `警告+` / `错误`); clicking any output row copies it to clipboard, clicking a `> cmd` echo refills the input, and double-clicking reruns it. Optional `AlternateToggleKey` and `ThreeFingerTapEnabled` support friendly activation.

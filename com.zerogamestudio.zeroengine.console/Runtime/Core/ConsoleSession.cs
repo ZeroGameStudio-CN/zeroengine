@@ -36,6 +36,7 @@ namespace ZeroEngine.Console
         private long clearRevision;
         public ConsoleRegistry Registry { get; }
         public ConsoleValues Values { get; }
+        public ConsoleSnapshotRegistry Snapshots { get; }
         public IConsoleValueFormatter ResultFormatter { get; set; }
         public ConsoleMacros Macros { get; set; }
         public long OutputRevision { get { lock (sync) return outputRevision; } }
@@ -52,6 +53,7 @@ namespace ZeroEngine.Console
             this.outputCapacity = outputCapacity;
             this.historyCapacity = historyCapacity;
             this.messageLimit = messageLimit;
+            Snapshots = new ConsoleSnapshotRegistry();
             lifetimeToken = lifetime.Token;
         }
 
@@ -99,6 +101,38 @@ namespace ZeroEngine.Console
             }
         }
         public string[] GetHistory() { lock (sync) return history.ToArray(); }
+
+        /// <summary>
+        /// Seeds prior persisted history lines into this session without executing them.
+        /// Existing history entries are preserved after seeded entries when called late.
+        /// </summary>
+        public void SeedHistory(IEnumerable<string> entries)
+        {
+            if (entries == null) return;
+            lock (sync)
+            {
+                if (disposed) return;
+                var existing = history.ToArray();
+                history.Clear();
+                string previous = null;
+                foreach (string raw in entries)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string line = raw.Trim();
+                    if (line.Length > ConsoleLexer.MaximumLineLength) continue;
+                    if (string.Equals(previous, line, StringComparison.Ordinal)) continue;
+                    previous = line;
+                    while (history.Count >= historyCapacity) history.Dequeue();
+                    history.Enqueue(line);
+                }
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    while (history.Count >= historyCapacity) history.Dequeue();
+                    history.Enqueue(existing[i]);
+                }
+            }
+        }
+
         public void ClearOutput() { lock (sync) { output.Clear(); outputRevision++; clearRevision = outputRevision; } }
 
         public ConsoleCommand[] GetCommands(ConsoleCaller caller)
@@ -461,21 +495,36 @@ namespace ZeroEngine.Console
             }
             ConsoleCommandHint hint = resolved == null ? null : Hint(resolved.Binding.Command, tokenIndex, variants);
             var candidates = new List<ConsoleCompletionItem>();
+            var candidateScores = new List<int>();
             if (tokenIndex == 0)
             {
-                var offered = Registry.HasOverloads ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+                var offered = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 foreach (ConsoleEntry commandEntry in Registry.Snapshot())
                 {
                     bool visible = false;
                     foreach (ConsoleCompletionItem candidate in commandEntry.NameCompletions)
                     {
-                        if (candidate.Value.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        int score = ConsoleFuzzyMatcher.ScoreCommand(prefix, candidate.Value, candidate.Description);
+                        if (score == ConsoleFuzzyMatcher.NoMatch) continue;
                         if (!visible)
                         {
                             if (!commandEntry.IsActive || !policy.Check(commandEntry.Binding.Command, caller).IsSuccess) break;
                             visible = true;
                         }
-                        if (offered == null || offered.Add(candidate.Value)) candidates.Add(candidate);
+                        if (offered.TryGetValue(candidate.Value, out int existingIndex))
+                        {
+                            if (score < candidateScores[existingIndex])
+                            {
+                                candidates[existingIndex] = candidate;
+                                candidateScores[existingIndex] = score;
+                            }
+                        }
+                        else
+                        {
+                            offered.Add(candidate.Value, candidates.Count);
+                            candidates.Add(candidate);
+                            candidateScores.Add(score);
+                        }
                     }
                 }
             }
@@ -511,39 +560,44 @@ namespace ZeroEngine.Console
                         bool suppliedByProvider = supplied != null;
                         if (supplied == null) supplied = entry.DefaultCompletions[parameterIndex];
                         var suppliedIds = suppliedByProvider ? new HashSet<string>(StringComparer.Ordinal) : null;
+                        int scanCap = suppliedByProvider ? Math.Max(limit * 8, 512) : int.MaxValue;
                         int accepted = 0;
                         foreach (var candidate in supplied)
                         {
-                            if (candidate != null && (candidate.Value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                                candidate.Label.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) && (suppliedIds == null || suppliedIds.Add(candidate.Id)))
+                            if (candidate == null) continue;
+                            int score = ConsoleFuzzyMatcher.ScoreArgument(prefix, candidate.Value, candidate.Label, candidate.Description);
+                            if (score != ConsoleFuzzyMatcher.NoMatch && (suppliedIds == null || suppliedIds.Add(candidate.Id)))
                             {
                                 candidates.Add(candidate);
-                                if (suppliedByProvider && ++accepted == limit) break;
+                                candidateScores.Add(score);
+                                if (++accepted >= scanCap) break;
                             }
                         }
                     }
                     finally { entry.Release(); }
                 }
             }
-            candidates.Sort((a, b) =>
+            var order = new int[candidates.Count];
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            Array.Sort(order, (ia, ib) =>
             {
-                if (tokenIndex == 0)
-                {
-                    int priority = (!a.Value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).CompareTo(
-                        !b.Value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                    if (priority != 0) return priority;
-                }
+                int scoreOrder = candidateScores[ia].CompareTo(candidateScores[ib]);
+                if (scoreOrder != 0) return scoreOrder;
+                var a = candidates[ia];
+                var b = candidates[ib];
                 int value = StringComparer.Ordinal.Compare(a.Value, b.Value);
                 return value != 0 ? value : StringComparer.Ordinal.Compare(a.Id, b.Id);
             });
+            var orderedCandidates = new List<ConsoleCompletionItem>(order.Length);
+            for (int i = 0; i < order.Length; i++) orderedCandidates.Add(candidates[order[i]]);
             if (variants != null)
             {
                 if (variants.Any(entry => !entry.IsActive || !policy.Check(entry.Binding.Command, caller).IsSuccess)) return empty;
                 var offered = new HashSet<string>(StringComparer.Ordinal);
-                candidates.RemoveAll(candidate => !offered.Add(candidate.Value));
+                orderedCandidates.RemoveAll(candidate => !offered.Add(candidate.Value));
             }
-            if (candidates.Count > limit) candidates.RemoveRange(limit, candidates.Count - limit);
-            var items = candidates.ToArray();
+            if (orderedCandidates.Count > limit) orderedCandidates.RemoveRange(limit, orderedCandidates.Count - limit);
+            var items = orderedCandidates.ToArray();
             int end = caret;
             if (!newToken && caret < line.Length && ConsoleLexer.TryRead(line, out var completeTokens, out _, true))
                 foreach (var token in completeTokens)
@@ -565,6 +619,7 @@ namespace ZeroEngine.Console
                     finally
                     {
                         lifetime.Dispose();
+                        Snapshots.Dispose();
                         output.Clear(); history.Clear(); outputRevision++;
                     }
                 }

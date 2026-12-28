@@ -228,10 +228,10 @@ namespace ZeroEngine.Console.Tests.Runtime
                 Assert.That(pending.GetAwaiter().GetResult().Status, Is.EqualTo(ConsoleResultStatus.Cancelled));
                 Assert.That(host.Session, Is.Null);
                 root.SetActive(true);
-                Assert.That(host.Session.GetCommands(host.CreateCaller()), Has.Length.EqualTo(4));
+                Assert.That(host.Session.GetCommands(host.CreateCaller()), Has.Length.EqualTo(5));
                 root.SetActive(false);
                 root.SetActive(true);
-                Assert.That(host.Session.GetCommands(host.CreateCaller()), Has.Length.EqualTo(4));
+                Assert.That(host.Session.GetCommands(host.CreateCaller()), Has.Length.EqualTo(5));
             }
             finally { module?.Dispose(); if (root) Object.DestroyImmediate(root); }
         }
@@ -255,7 +255,7 @@ namespace ZeroEngine.Console.Tests.Runtime
                 Assert.That(result.GetAwaiter().GetResult().IsSuccess, Is.True);
                 Assert.That(first.Session.GetOutput(), Has.Length.EqualTo(1));
                 Assert.That(second.Session.GetOutput(), Is.Empty);
-                Assert.That(second.Session.GetCommands(second.CreateCaller()), Has.Length.EqualTo(3));
+                Assert.That(second.Session.GetCommands(second.CreateCaller()), Has.Length.EqualTo(4));
             }
             finally
             {

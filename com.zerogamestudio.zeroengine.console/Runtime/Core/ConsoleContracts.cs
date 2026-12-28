@@ -20,6 +20,18 @@ namespace ZeroEngine.Console
     public enum ConsoleResultStatus { Succeeded, Failed, Cancelled, TimedOut, Unconfirmed, Started }
     public enum ConsoleOutputLevel { Info, Warning, Error }
 
+    /// <summary>
+    /// Declared side-effect class for a console command, surfaced in AI/CLI schemas so
+    /// automated callers can distinguish safe read-only probes from state-mutating commands.
+    /// </summary>
+    public enum ConsoleCommandEffect
+    {
+        Unspecified = 0,
+        ReadOnly = 1,
+        MutatesSession = 2,
+        MutatesSave = 3
+    }
+
     public sealed class ConsoleResult
     {
         private static readonly ConsoleResult emptySuccess = new ConsoleResult(ConsoleResultStatus.Succeeded, "ok", "", null, null);
@@ -140,13 +152,16 @@ namespace ZeroEngine.Console
         public IReadOnlyList<string> Capabilities { get; }
         public IReadOnlyList<ConsoleParameter> Parameters { get; }
         public ConsoleEnvironment Environments { get; }
+        public ConsoleCommandEffect Effect { get; }
+        public bool IsReadOnly => Effect == ConsoleCommandEffect.ReadOnly;
         public string Signature { get; }
         internal string[] ParameterHints { get; }
 
         public ConsoleCommand(string id, string name, string module, string description,
             IEnumerable<ConsoleParameter> parameters = null, IEnumerable<string> aliases = null,
             ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null,
-            IEnumerable<string> examples = null, string version = "1")
+            IEnumerable<string> examples = null, string version = "1",
+            ConsoleCommandEffect effect = ConsoleCommandEffect.Unspecified)
         {
             RequireIdentifier(id, nameof(id));
             RequireIdentifier(name, nameof(name));
@@ -172,6 +187,7 @@ namespace ZeroEngine.Console
             Description = description ?? string.Empty;
             Version = version ?? string.Empty;
             Environments = environments;
+            Effect = effect;
             Aliases = new ReadOnlyCollection<string>(names);
             Parameters = new ReadOnlyCollection<ConsoleParameter>(args);
             Capabilities = new ReadOnlyCollection<string>((capabilities ?? Array.Empty<string>()).Distinct(StringComparer.Ordinal).ToArray());

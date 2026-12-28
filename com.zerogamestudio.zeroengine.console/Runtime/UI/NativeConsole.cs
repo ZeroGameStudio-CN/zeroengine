@@ -24,7 +24,9 @@ namespace ZeroEngine.Console.UI
         private UnityEngine.UI.InputField input;
         private UnityEngine.UI.ScrollRect scroll;
         private List<UnityEngine.UI.Text> outputRows;
+        private List<ConsoleOutputRowInteractable> outputRowInteractables;
         private ConsoleOutput[] visibleOutput = Array.Empty<ConsoleOutput>();
+        private int visibleOutputCount;
         private List<UnityEngine.UI.Button> completionRows;
         private RectTransform outputContent, completions;
         private CancellationTokenSource completionCancellation;
@@ -55,9 +57,25 @@ namespace ZeroEngine.Console.UI
         private BaseInputModule borrowedInputModule;
         private BaseInput previousInputOverride;
         private ConsoleInputOverride inputOverride;
+        private IConsolePreferencesStore preferencesStore;
+        private bool preferencesLoaded;
+        private bool historySeededForSession;
+        private ConsoleSession seededSession;
+        private bool userModifiedPins;
+        private readonly List<string> pinnedCommands = new List<string>();
+        private readonly List<string> defaultPinnedCommands = new List<string>();
+        private ConsoleOutputLevelFilter outputLevelFilter = ConsoleOutputLevelFilter.All;
+        private bool hasCustomPosition;
+        private Vector2 customPosition = new Vector2(16f, 16f);
+        private KeyCode alternateToggleKey = KeyCode.None;
+        private bool threeFingerTapEnabled = true;
+        private bool threeFingerLatch;
+        private float toastHideAt;
         public bool IsOpen { get; private set; }
         public string BackendId => "native";
         public bool KeyboardShortcutEnabled { get; set; } = true;
+        public KeyCode AlternateToggleKey { get => alternateToggleKey; set => alternateToggleKey = value; }
+        public bool ThreeFingerTapEnabled { get => threeFingerTapEnabled; set => threeFingerTapEnabled = value; }
         public ConsoleHost Host => host;
         public UnityEngine.UI.InputField InputField => input;
         public bool TouchLayoutPreview { get; set; }
@@ -67,6 +85,13 @@ namespace ZeroEngine.Console.UI
             get => preferredSize;
             set => preferredSize = ClampPreferredSize(value);
         }
+        public Vector2 PanelPosition => panel ? panel.anchoredPosition : (hasCustomPosition ? customPosition : new Vector2(16f, 16f));
+        public ConsoleOutputLevelFilter OutputLevelFilter
+        {
+            get => outputLevelFilter;
+            set => SetOutputLevelFilter(value);
+        }
+        public IReadOnlyList<string> PinnedCommands => pinnedCommands;
         public Func<IDisposable> AcquireInputIsolation { get; set; }
         public Func<Font> FontProvider { get; set; }
         public event Action<bool> OpenChanged;
@@ -102,15 +127,282 @@ namespace ZeroEngine.Console.UI
             return string.IsNullOrEmpty(reason);
         }
 
+        public void EnablePersistence(string profileKey = "default", IConsolePreferencesStore store = null)
+        {
+            preferencesStore = store ?? new UnityConsolePreferencesStore(profileKey);
+            preferencesLoaded = false;
+            historySeededForSession = false;
+            seededSession = null;
+            LoadPreferencesIfNeeded();
+            if (view)
+            {
+                ApplyFontSizeToView();
+                RefreshPinnedBar();
+                RefreshFilterButton();
+                UpdateViewLayout(true);
+                renderedRevision = -1;
+            }
+        }
+
+        public void SetDefaultPinnedCommands(IEnumerable<string> commands)
+        {
+            defaultPinnedCommands.Clear();
+            if (commands != null)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string raw in commands)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string trimmed = raw.Trim();
+                    if (trimmed.Length > ConsoleLexer.MaximumLineLength) continue;
+                    if (seen.Add(trimmed) && defaultPinnedCommands.Count < ConsolePreferencesData.MaxPinnedCommands)
+                        defaultPinnedCommands.Add(trimmed);
+                }
+            }
+            if (!userModifiedPins && pinnedCommands.Count == 0 && defaultPinnedCommands.Count > 0)
+            {
+                pinnedCommands.AddRange(defaultPinnedCommands);
+                if (view)
+                {
+                    RefreshPinnedBar();
+                    RefreshPinButton();
+                }
+            }
+        }
+
+        public bool PinCommand(string commandLine)
+        {
+            string normalized = NormalizePinEntry(commandLine);
+            if (string.IsNullOrEmpty(normalized)) return false;
+            if (FindPinnedIndex(normalized) >= 0) return false;
+            if (pinnedCommands.Count >= ConsolePreferencesData.MaxPinnedCommands)
+                pinnedCommands.RemoveAt(0);
+            pinnedCommands.Add(normalized);
+            userModifiedPins = true;
+            SavePreferences();
+            if (view)
+            {
+                RefreshPinnedBar();
+                RefreshPinButton();
+                ShowToast("已收藏快捷命令");
+            }
+            return true;
+        }
+
+        public bool UnpinCommand(string commandLine)
+        {
+            string normalized = NormalizePinEntry(commandLine);
+            if (string.IsNullOrEmpty(normalized)) return false;
+            int index = FindPinnedIndex(normalized);
+            if (index < 0) return false;
+            pinnedCommands.RemoveAt(index);
+            userModifiedPins = true;
+            SavePreferences();
+            if (view)
+            {
+                RefreshPinnedBar();
+                RefreshPinButton();
+                ShowToast("已取消收藏");
+            }
+            return true;
+        }
+
+        public bool TogglePinCommand(string commandLine)
+        {
+            string normalized = NormalizePinEntry(commandLine);
+            if (string.IsNullOrEmpty(normalized)) return false;
+            if (FindPinnedIndex(normalized) >= 0)
+            {
+                UnpinCommand(normalized);
+                return false;
+            }
+            return PinCommand(normalized);
+        }
+
+        public void SetOutputLevelFilter(ConsoleOutputLevelFilter filter)
+        {
+            if (outputLevelFilter == filter) return;
+            outputLevelFilter = filter;
+            SavePreferences();
+            if (view)
+            {
+                RefreshFilterButton();
+                UpdateCopyHintMessage();
+                renderedRevision = -1;
+            }
+        }
+
+        public void SetPanelPosition(Vector2 anchoredPosition)
+        {
+            if (float.IsNaN(anchoredPosition.x) || float.IsInfinity(anchoredPosition.x) ||
+                float.IsNaN(anchoredPosition.y) || float.IsInfinity(anchoredPosition.y))
+                return;
+            hasCustomPosition = true;
+            customPosition = anchoredPosition;
+            if (view) UpdateViewLayout(true);
+            SavePreferences();
+        }
+
+        public void ResizePanel(Vector2 newSize)
+        {
+            preferredSize = ClampPreferredSize(newSize);
+            if (view) UpdateViewLayout(true);
+            SavePreferences();
+        }
+
+        public void ResetPanelLayout()
+        {
+            hasCustomPosition = false;
+            customPosition = new Vector2(16f, 16f);
+            preferredSize = new Vector2(880f, 480f);
+            if (view)
+            {
+                UpdateViewLayout(true);
+                ShowToast("已重置窗口布局");
+            }
+            SavePreferences();
+        }
+
+        public void ClickOutputRow(int visibleIndex, bool doubleClick = false)
+        {
+            if (visibleIndex < 0 || visibleIndex >= visibleOutputCount || visibleIndex >= visibleOutput.Length)
+                return;
+            string message = visibleOutput[visibleIndex].Message ?? string.Empty;
+            if (message.StartsWith("> ", StringComparison.Ordinal))
+            {
+                string commandLine = message.Substring(2).Trim();
+                if (string.IsNullOrEmpty(commandLine)) return;
+                if (doubleClick)
+                {
+                    _ = SubmitAsync(commandLine);
+                    return;
+                }
+                if (input)
+                {
+                    input.text = commandLine;
+                    input.caretPosition = commandLine.Length;
+                    observedCaret = commandLine.Length;
+                    input.Select();
+                    input.ActivateInputField();
+                }
+                ShowToast("已回填命令 · 双击可直接重跑");
+                return;
+            }
+
+            GUIUtility.systemCopyBuffer = message;
+            ShowToast("已复制本行日志");
+        }
+
+        private static string NormalizePinEntry(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            string trimmed = raw.Trim();
+            return trimmed.Length <= ConsoleLexer.MaximumLineLength ? trimmed : string.Empty;
+        }
+
+        private static void SplitPinEntry(string entry, out string label, out string commandLine)
+        {
+            int sep = entry.IndexOf('|');
+            if (sep > 0 && sep < entry.Length - 1)
+            {
+                label = entry.Substring(0, sep).Trim();
+                commandLine = entry.Substring(sep + 1).Trim();
+                if (!string.IsNullOrEmpty(label) && !string.IsNullOrEmpty(commandLine)) return;
+            }
+            commandLine = entry.Trim();
+            label = commandLine.Length > 20 ? commandLine.Substring(0, 19) + "…" : commandLine;
+        }
+
+        private int FindPinnedIndex(string commandOrEntry)
+        {
+            SplitPinEntry(commandOrEntry, out _, out string targetCmd);
+            for (int i = 0; i < pinnedCommands.Count; i++)
+            {
+                if (string.Equals(pinnedCommands[i], commandOrEntry, StringComparison.Ordinal)) return i;
+                SplitPinEntry(pinnedCommands[i], out _, out string existingCmd);
+                if (string.Equals(existingCmd, targetCmd, StringComparison.Ordinal)) return i;
+            }
+            return -1;
+        }
+
+        private void LoadPreferencesIfNeeded()
+        {
+            if (preferencesStore == null) return;
+            if (!preferencesLoaded)
+            {
+                preferencesLoaded = true;
+                if (preferencesStore.TryLoad(out var data) && data != null)
+                {
+                    fontSize = Mathf.Clamp(data.FontSize, 12, 28);
+                    preferredSize = ClampPreferredSize(new Vector2(data.PanelWidth, data.PanelHeight));
+                    hasCustomPosition = data.HasCustomPosition;
+                    customPosition = new Vector2(data.PanelX, data.PanelY);
+                    outputLevelFilter = (ConsoleOutputLevelFilter)data.OutputLevelFilter;
+                    if (data.PinnedCommands != null && data.PinnedCommands.Count > 0)
+                    {
+                        pinnedCommands.Clear();
+                        pinnedCommands.AddRange(data.PinnedCommands);
+                        userModifiedPins = true;
+                    }
+                    if (data.History != null && data.History.Count > 0 && host && host.Session != null)
+                    {
+                        host.Session.SeedHistory(data.History);
+                        historySeededForSession = true;
+                        seededSession = host.Session;
+                    }
+                }
+                if (!userModifiedPins && pinnedCommands.Count == 0 && defaultPinnedCommands.Count > 0)
+                    pinnedCommands.AddRange(defaultPinnedCommands);
+                return;
+            }
+
+            if (host && host.Session != null && (!historySeededForSession || !ReferenceEquals(seededSession, host.Session)))
+            {
+                if (preferencesStore.TryLoad(out var data) && data?.History != null && data.History.Count > 0)
+                    host.Session.SeedHistory(data.History);
+                historySeededForSession = true;
+                seededSession = host.Session;
+            }
+        }
+
+        private void SavePreferences()
+        {
+            if (preferencesStore == null) return;
+            var data = new ConsolePreferencesData
+            {
+                FontSize = fontSize,
+                PanelWidth = preferredSize.x,
+                PanelHeight = preferredSize.y,
+                HasCustomPosition = hasCustomPosition,
+                PanelX = customPosition.x,
+                PanelY = customPosition.y,
+                OutputLevelFilter = (int)outputLevelFilter,
+                History = host && host.Session != null
+                    ? new List<string>(host.Session.GetHistory())
+                    : new List<string>(),
+                PinnedCommands = new List<string>(pinnedCommands)
+            };
+            preferencesStore.Save(data);
+        }
+
         private void OnEnable()
         {
             if (!host) host = GetComponent<ConsoleHost>();
             if (host)
             {
+                host.Started -= HandleHostStarted;
+                host.Started += HandleHostStarted;
                 host.Stopping -= HandleHostStopping;
                 host.Stopping += HandleHostStopping;
                 if (host.StartupMode == ConsoleStartupMode.OnEnable) host.Initialize();
             }
+        }
+
+        private void HandleHostStarted(ConsoleHost _)
+        {
+            historySeededForSession = false;
+            seededSession = null;
+            LoadPreferencesIfNeeded();
         }
 
         private void HandleHostStopping(ConsoleHost _)
@@ -123,6 +415,7 @@ namespace ZeroEngine.Console.UI
             if (IsOpen || !host) return;
             host.Initialize();
             if (host.Session == null) return;
+            LoadPreferencesIfNeeded();
             if (FontProvider != null)
             {
                 try { var supplied = FontProvider(); if (supplied) ConfigureFont(supplied); }
@@ -203,9 +496,28 @@ namespace ZeroEngine.Console.UI
         {
             if (!IsOpen && !KeyboardShortcutEnabled) return;
             bool composing = IsComposing;
-            if (KeyboardShortcutEnabled && !composing && ConsoleKeyboard.Pressed(KeyCode.BackQuote)) Toggle();
+            if (KeyboardShortcutEnabled && !composing)
+            {
+                bool toggled = ConsoleKeyboard.Pressed(KeyCode.BackQuote) ||
+                    (alternateToggleKey != KeyCode.None && ConsoleKeyboard.Pressed(alternateToggleKey));
+                if (!toggled && threeFingerTapEnabled && Application.isMobilePlatform)
+                {
+                    int touches = Input.touchCount;
+                    if (touches == 3 && !threeFingerLatch)
+                    {
+                        threeFingerLatch = true;
+                        toggled = true;
+                    }
+                    else if (touches < 3)
+                    {
+                        threeFingerLatch = false;
+                    }
+                }
+                if (toggled) Toggle();
+            }
             if (IsOpen && (!host || host.Session == null)) { Close(); return; }
             if (!IsOpen || host.Session == null) return;
+            UpdateToastVisibility();
             RefreshPrompt(interaction?.PendingPrompt);
             UpdateViewLayout();
             if (restoreCaret >= 0 && input.isFocused)
@@ -281,12 +593,14 @@ namespace ZeroEngine.Console.UI
             if (string.IsNullOrWhiteSpace(line)) return Task.FromResult(ConsoleResult.Success());
             host.Session.Write(new ConsoleOutput("", ConsoleOutputLevel.Info, "> " + line));
             pendingExecution = host.ExecuteAsync(line);
+            SavePreferences();
             historyIndex = -1;
             if (input)
             {
                 input.SetTextWithoutNotify(string.Empty); input.caretPosition = 0; observedCaret = 0;
                 if (IsOpen) { input.Select(); input.ActivateInputField(); }
             }
+            RefreshPinButton();
             CancelCompletion();
             return pendingExecution;
         }
@@ -307,6 +621,7 @@ namespace ZeroEngine.Console.UI
         private void InputChanged(string value)
         {
             restoreCaret = -1;
+            RefreshPinButton();
             if (shownPrompt != null) return;
             bool hasDraft = !string.IsNullOrWhiteSpace(value);
             CancelCompletion(!hasDraft);
@@ -351,7 +666,7 @@ namespace ZeroEngine.Console.UI
                 return;
             }
             int rowHeight = fontSize + 10;
-            int capacity = Mathf.Clamp(Mathf.FloorToInt((panel.rect.height - 208 - HintHeight) / rowHeight), 1, MaximumCompletionRows);
+            int capacity = Mathf.Clamp(Mathf.FloorToInt((panel.rect.height - 208 - PinnedBarOffset - HintHeight) / rowHeight), 1, MaximumCompletionRows);
             completionOffset = selectedCompletion / capacity * capacity;
             int visibleCount = Mathf.Min(capacity, choices.Count - completionOffset);
             EnsureCompletionRows(visibleCount);
@@ -361,8 +676,11 @@ namespace ZeroEngine.Console.UI
                 completionRows[i].gameObject.SetActive(visible);
                 if (!visible) continue;
                 int index = completionOffset + i;
-                completionRows[i].GetComponentInChildren<UnityEngine.UI.Text>(true).text =
-                    choosing ? (index + 1) + ". " + choices[index].Label : choices[index].Label;
+                var choice = choices[index];
+                string display = choosing
+                    ? (index + 1) + ". " + choice.Label
+                    : FormatCompletionRowText(choice);
+                completionRows[i].GetComponentInChildren<UnityEngine.UI.Text>(true).text = display;
                 completionRows[i].targetGraphic.color = index == selectedCompletion ? SelectedColor : SurfaceColor;
                 completionRows[i].GetComponent<UnityEngine.UI.LayoutElement>().preferredHeight = rowHeight;
             }
@@ -419,10 +737,20 @@ namespace ZeroEngine.Console.UI
             if (clearHint && commandHint != null) ShowCommandHint(null);
         }
 
+        private static string FormatCompletionRowText(ConsoleCompletionItem item)
+        {
+            if (item == null) return string.Empty;
+            if (string.IsNullOrWhiteSpace(item.Description)) return item.Label;
+            string desc = item.Description.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (desc.Length > 44) desc = desc.Substring(0, 43) + "…";
+            return item.Label + "  —  " + desc;
+        }
+
         private void RenderOutput()
         {
             int count = host.Session.CopyOutputTo(ref visibleOutput, out long revision);
-            if (!string.IsNullOrEmpty(outputQuery))
+            bool hasFilter = !string.IsNullOrEmpty(outputQuery) || outputLevelFilter != ConsoleOutputLevelFilter.All;
+            if (hasFilter)
             {
                 int matched = 0;
                 for (int i = 0; i < count; i++)
@@ -434,10 +762,11 @@ namespace ZeroEngine.Console.UI
                 Array.Copy(visibleOutput, count - 256, visibleOutput, 0, 256);
                 count = 256;
             }
+            visibleOutputCount = count;
             if (count < visibleOutput.Length) Array.Clear(visibleOutput, count, visibleOutput.Length - count);
             if (emptyOutput)
             {
-                emptyOutput.text = string.IsNullOrEmpty(outputQuery) ? "ze-help" : "没有匹配日志";
+                emptyOutput.text = !hasFilter ? "ze-help" : "没有匹配日志";
                 emptyOutput.gameObject.SetActive(count == 0);
             }
             if (count == 0 && outputRows.Count == 0 && outputContent.anchoredPosition == Vector2.zero)
@@ -445,7 +774,7 @@ namespace ZeroEngine.Console.UI
                 renderedRevision = revision;
                 return;
             }
-            while (outputRows.Count < count) outputRows.Add(Text("Line", outputContent, ""));
+            while (outputRows.Count < count) AddOutputRow();
             Vector2 readingPosition = outputContent.anchoredPosition;
             for (int i = 0; i < outputRows.Count; i++)
             {
@@ -454,8 +783,14 @@ namespace ZeroEngine.Console.UI
                 if (text.gameObject.activeSelf != visible) text.gameObject.SetActive(visible);
                 if (!visible) { text.text = string.Empty; continue; }
                 text.text = visibleOutput[i].Message;
-                text.color = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(1f, .48f, .48f)
-                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(1f, .8f, .4f) : new Color(.88f, .91f, .96f);
+                var rowColor = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(1f, .48f, .48f)
+                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(1f, .8f, .4f)
+                    : visibleOutput[i].Message.StartsWith("> ", StringComparison.Ordinal) ? AccentColor
+                    : new Color(.88f, .91f, .96f);
+                text.color = rowColor;
+                var interactable = outputRowInteractables[i];
+                interactable.RowIndex = i;
+                interactable.BaseColor = rowColor;
             }
             Canvas.ForceUpdateCanvases();
             if (followOutput) scroll.verticalNormalizedPosition = 0;
@@ -467,7 +802,11 @@ namespace ZeroEngine.Console.UI
         private void OnApplicationFocus(bool focus) { if (!focus && !TouchScreenKeyboard.visible) Close(); }
         private void OnDisable()
         {
-            if (host) host.Stopping -= HandleHostStopping;
+            if (host)
+            {
+                host.Started -= HandleHostStarted;
+                host.Stopping -= HandleHostStopping;
+            }
             Close();
         }
         private void OnDestroy()

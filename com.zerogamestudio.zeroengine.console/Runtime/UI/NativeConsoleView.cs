@@ -15,8 +15,12 @@ namespace ZeroEngine.Console.UI
         private RectTransform panel;
         private Text completionCaption, fontSizeLabel, emptyOutput, keyboardHint;
         private Button cancelButton, followButton;
-        private ConsoleIcon stateIcon, cancelIcon, followIcon;
-        private ConsoleActionHint stateHint, followHint;
+        private Button pinButton, filterButton;
+        private Text filterButtonLabel, statusToastLabel;
+        private RectTransform pinnedBar, statusToast;
+        private List<Button> pinnedChipButtons;
+        private ConsoleIcon stateIcon, cancelIcon, followIcon, pinIcon;
+        private ConsoleActionHint stateHint, followHint, pinHint, filterHint;
         private RectTransform actionHint, actionHintTarget;
         private Text actionHintLabel;
         private Vector3[] hintCorners;
@@ -38,6 +42,7 @@ namespace ZeroEngine.Console.UI
         private Text confirmationMessage;
         private Button confirmButton;
         private const float ConfirmationHeight = 46;
+        private float PinnedBarOffset => pinnedCommands.Count > 0 ? 36f : 0f;
         private float HintHeight => shownPrompt != null ? ConfirmationHeight + 6
             : commandHint != null && commandHint.IsVisible ? commandHint.Height + 6 : 0;
 
@@ -46,7 +51,9 @@ namespace ZeroEngine.Console.UI
             RefreshFont();
             if (view) return;
             outputRows = new List<Text>();
+            outputRowInteractables = new List<ConsoleOutputRowInteractable>();
             completionRows = new List<Button>();
+            pinnedChipButtons = new List<Button>();
             view = new GameObject("ZE Console", typeof(RectTransform));
             view.SetActive(false);
             view.transform.SetParent(transform, false);
@@ -58,17 +65,38 @@ namespace ZeroEngine.Console.UI
 
             panel = Rect("Panel", view.transform);
             panel.anchorMin = panel.anchorMax = panel.pivot = Vector2.zero;
-            panel.anchoredPosition = new Vector2(16, 16);
+            panel.anchoredPosition = hasCustomPosition ? customPosition : new Vector2(16, 16);
             Surface(panel, new Color(.30f, .33f, .39f, .24f), 10);
             var shadow = panel.gameObject.AddComponent<Shadow>(); shadow.effectColor = new Color(0, 0, 0, .18f); shadow.effectDistance = new Vector2(3, -3);
             var fill = Rect("Surface", panel); Stretch(fill, Vector2.zero, Vector2.one, Vector2.one, -Vector2.one);
             Surface(fill, new Color(.035f, .043f, .058f, .79f), 9).raycastTarget = false;
             var accent = Rect("Accent", panel); Stretch(accent, new Vector2(0, 1), Vector2.one, new Vector2(12, -2), new Vector2(-12, -1));
             accent.gameObject.AddComponent<Image>().color = new Color(.54f, .62f, .77f, .65f);
+
+            var headerDrag = Rect("HeaderDrag", panel);
+            Stretch(headerDrag, new Vector2(0, 1), Vector2.one, new Vector2(0, -40), new Vector2(-80, 0));
+            var headerDragHit = headerDrag.gameObject.AddComponent<Image>();
+            headerDragHit.color = new Color(0, 0, 0, 0);
+            var dragHandle = headerDrag.gameObject.AddComponent<ConsolePanelDragHandle>();
+            dragHandle.CanvasRect = (RectTransform)view.transform;
+            dragHandle.Dragged = OnPanelDragged;
+            dragHandle.DragEnded = SavePreferences;
+            dragHandle.DoubleClicked = ResetPanelLayout;
+            Hint(headerDrag.gameObject, "拖动移动窗口 · 双击重置布局");
+
             var terminal = Icon("Terminal", panel, ConsoleGlyph.Terminal);
             Stretch(terminal.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(14, -34), new Vector2(36, -12));
             var title = Chrome("Title", panel, "ZE Console", 14); title.fontStyle = FontStyle.Bold;
             Stretch(title.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(44, -38), new Vector2(184, -8));
+
+            statusToast = Rect("StatusToast", panel);
+            Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(160, -34), new Vector2(-86, -10));
+            statusToastLabel = Chrome("ToastText", statusToast, string.Empty, 12);
+            statusToastLabel.alignment = TextAnchor.MiddleRight;
+            statusToastLabel.color = new Color(.56f, .88f, .72f);
+            Stretch(statusToastLabel.rectTransform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            statusToast.gameObject.SetActive(false);
+
             stateIcon = Icon("Status", panel, ConsoleGlyph.Ready); stateIcon.raycastTarget = true;
             Stretch(stateIcon.rectTransform, Vector2.one, Vector2.one, new Vector2(-74, -35), new Vector2(-50, -11));
             stateHint = Hint(stateIcon.gameObject, "就绪");
@@ -82,10 +110,21 @@ namespace ZeroEngine.Console.UI
             fontSizeLabel.color = MutedColor;
             Stretch(fontSizeLabel.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(178, -74), new Vector2(210, -46));
             searchButton = MakeIconButton(panel, "搜索日志", ConsoleGlyph.Search, "搜索日志", new Vector2(0, 1), new Vector2(212, -76), new Vector2(244, -44), ToggleLogSearch);
+            pinButton = MakeIconButton(panel, "收藏", ConsoleGlyph.Pin, "收藏当前或最近命令", new Vector2(0, 1), new Vector2(250, -76), new Vector2(282, -44), TogglePinActiveCommand);
+            pinIcon = pinButton.GetComponentInChildren<ConsoleIcon>();
+            pinHint = pinButton.GetComponent<ConsoleActionHint>();
+            filterButton = MakeButton(panel, "日志级别", "全部", new Vector2(0, 1), new Vector2(288, -76), new Vector2(346, -44), CycleOutputLevelFilter, 12);
+            filterButtonLabel = filterButton.GetComponentInChildren<Text>(true);
+            filterHint = Hint(filterButton.gameObject, "日志级别：全部 · 点击切换");
+            RefreshFilterButton();
             followButton = MakeIconButton(panel, "跟随", ConsoleGlyph.Follow, "自动跟随新日志：开 · 点击暂停", new Vector2(1, 1), new Vector2(-44, -76), new Vector2(-12, -44), ToggleFollow);
             followIcon = followButton.GetComponentInChildren<ConsoleIcon>();
             followHint = followButton.GetComponent<ConsoleActionHint>();
             RefreshFollowButton();
+
+            pinnedBar = Rect("PinnedBar", panel);
+            Stretch(pinnedBar, new Vector2(0, 1), Vector2.one, new Vector2(12, -112), new Vector2(-12, -82));
+            pinnedBar.gameObject.SetActive(false);
 
             var scrollRoot = Rect("Output", panel); Stretch(scrollRoot, Vector2.zero, Vector2.one, new Vector2(12, 90), new Vector2(-12, -86));
             scroll = scrollRoot.gameObject.AddComponent<ScrollRect>(); scroll.horizontal = false; scroll.movementType = ScrollRect.MovementType.Clamped;
@@ -143,6 +182,23 @@ namespace ZeroEngine.Console.UI
             completionList = Rect("Choices", completions); Stretch(completionList, Vector2.zero, Vector2.one, new Vector2(6, 4), new Vector2(-6, -4));
             var completionLayout = completionList.gameObject.AddComponent<VerticalLayoutGroup>(); completionLayout.childControlHeight = completionLayout.childControlWidth = true; completionLayout.childForceExpandHeight = false;
             completions.gameObject.SetActive(false);
+
+            var resizeGrip = Rect("ResizeGrip", panel);
+            Stretch(resizeGrip, new Vector2(1, 0), new Vector2(1, 0), new Vector2(-20, 2), new Vector2(-2, 20));
+            var resizeHit = resizeGrip.gameObject.AddComponent<Image>();
+            resizeHit.color = new Color(0, 0, 0, 0);
+            var resizeIcon = Icon("ResizeIcon", resizeGrip, ConsoleGlyph.Resize);
+            resizeIcon.color = MutedColor;
+            Stretch(resizeIcon.rectTransform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            var resizeHandle = resizeGrip.gameObject.AddComponent<ConsolePanelResizeHandle>();
+            resizeHandle.CanvasRect = (RectTransform)view.transform;
+            resizeHandle.Resized = OnPanelResized;
+            resizeHandle.ResizeEnded = SavePreferences;
+            Hint(resizeGrip.gameObject, "拖动调整窗口大小");
+
+            RefreshPinnedBar();
+            RefreshPinButton();
+            UpdateCopyHintMessage();
         }
 
         private void EnsureCompletionNavigation()
@@ -181,19 +237,22 @@ namespace ZeroEngine.Console.UI
             viewFont = null;
             input = logSearch = null;
             scroll = null;
-            panel = outputContent = completions = completionList = searchRow = confirmationRow = actionHint = actionHintTarget = null;
-            completionCaption = fontSizeLabel = emptyOutput = keyboardHint = actionHintLabel = confirmationMessage = null;
-            cancelButton = followButton = searchButton = clearSearchButton = confirmButton = null;
-            stateIcon = cancelIcon = followIcon = null;
-            stateHint = followHint = copyHint = null;
+            panel = outputContent = completions = completionList = searchRow = confirmationRow = actionHint = actionHintTarget = pinnedBar = statusToast = null;
+            completionCaption = fontSizeLabel = emptyOutput = keyboardHint = actionHintLabel = confirmationMessage = filterButtonLabel = statusToastLabel = null;
+            cancelButton = followButton = searchButton = clearSearchButton = confirmButton = pinButton = filterButton = null;
+            stateIcon = cancelIcon = followIcon = pinIcon = null;
+            stateHint = followHint = copyHint = pinHint = filterHint = null;
             viewCanvas = null;
             viewScaler = null;
             commandHint = null;
             inputOverride = null;
             outputRows = null;
+            outputRowInteractables = null;
             completionRows = null;
+            pinnedChipButtons = null;
             hintCorners = null;
             visibleOutput = Array.Empty<ConsoleOutput>();
+            visibleOutputCount = 0;
         }
 
         private void UpdateViewLayout(bool force = false)
@@ -216,18 +275,66 @@ namespace ZeroEngine.Console.UI
             var localScale = new Vector3(scale, scale, 1);
             if (panel.localScale != localScale) panel.localScale = localScale;
             float keyboard = touch && TouchScreenKeyboard.visible ? TouchScreenKeyboard.area.height / viewCanvas.scaleFactor : 0;
-            var position = new Vector2(16, 16 + keyboard);
-            if (panel.anchoredPosition != position) panel.anchoredPosition = position;
             var size = new Vector2(Mathf.Min(preferredSize.x, Mathf.Max(0, area.x - 32) / scale),
                 Mathf.Min(preferredSize.y, Mathf.Max(0, area.y - keyboard - 32) / scale));
+            Vector2 position;
+            if (hasCustomPosition && !touch)
+            {
+                float maxX = Mathf.Max(16f, area.x - size.x * scale - 16f);
+                float maxY = Mathf.Max(16f + keyboard, area.y - size.y * scale - 16f);
+                position = new Vector2(
+                    Mathf.Clamp(customPosition.x, 16f, maxX),
+                    Mathf.Clamp(customPosition.y, 16f + keyboard, maxY));
+                customPosition = position;
+            }
+            else
+            {
+                position = new Vector2(16, 16 + keyboard);
+            }
+            if (panel.anchoredPosition != position) panel.anchoredPosition = position;
             if (panel.sizeDelta == size) return;
             panel.sizeDelta = size;
+            RefreshPinnedBar();
             RefreshCompletions();
+        }
+
+        private void OnPanelDragged(Vector2 delta)
+        {
+            if (!panel) return;
+            hasCustomPosition = true;
+            customPosition = panel.anchoredPosition + delta;
+            UpdateViewLayout();
+        }
+
+        private void OnPanelResized(Vector2 delta)
+        {
+            if (!panel || !view) return;
+            var area = ((RectTransform)view.transform).rect.size;
+            float scale = panel.localScale.x > 0.01f ? panel.localScale.x : 1f;
+            float maxWidth = Mathf.Max(320f, (area.x - 32f) / scale);
+            float maxHeight = Mathf.Max(240f, (area.y - 32f) / scale);
+            float prevHeight = panel.sizeDelta.y;
+            float nextWidth = Mathf.Clamp(panel.sizeDelta.x + delta.x / scale, 320f, maxWidth);
+            float nextHeight = Mathf.Clamp(panel.sizeDelta.y - delta.y / scale, 240f, maxHeight);
+            preferredSize = new Vector2(nextWidth, nextHeight);
+            if (hasCustomPosition)
+            {
+                float heightDelta = nextHeight - prevHeight;
+                customPosition = new Vector2(panel.anchoredPosition.x, panel.anchoredPosition.y - heightDelta * scale);
+            }
+            UpdateViewLayout(true);
         }
 
         private void ChangeFontSize(int delta)
         {
             fontSize = Mathf.Clamp(fontSize + delta, 12, 28);
+            ApplyFontSizeToView();
+            SavePreferences();
+        }
+
+        private void ApplyFontSizeToView()
+        {
+            if (!view) return;
             foreach (var row in outputRows) row.fontSize = fontSize;
             foreach (var row in completionRows) row.GetComponentInChildren<Text>(true).fontSize = fontSize;
             input.textComponent.fontSize = fontSize;
@@ -237,6 +344,175 @@ namespace ZeroEngine.Console.UI
             UpdateHintLayout();
             RefreshCompletions();
             renderedRevision = -1;
+        }
+
+        private void AddOutputRow()
+        {
+            var text = Text("Line", outputContent, "");
+            text.raycastTarget = true;
+            var interactable = text.gameObject.AddComponent<ConsoleOutputRowInteractable>();
+            interactable.Label = text;
+            interactable.BaseColor = text.color;
+            interactable.Clicked = ClickOutputRow;
+            interactable.HoverEnter = OnOutputRowHoverEnter;
+            interactable.HoverExit = HideActionHint;
+            outputRows.Add(text);
+            outputRowInteractables.Add(interactable);
+        }
+
+        private void OnOutputRowHoverEnter(RectTransform rowRect, int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= visibleOutputCount || rowIndex >= visibleOutput.Length) return;
+            string msg = visibleOutput[rowIndex].Message ?? string.Empty;
+            string hintText = msg.StartsWith("> ", StringComparison.Ordinal)
+                ? "点击回填命令 · 双击重跑"
+                : "点击复制本行日志";
+            ShowActionHint(rowRect, hintText);
+        }
+
+        private void ShowToast(string message)
+        {
+            if (!statusToast || !statusToastLabel) return;
+            statusToastLabel.text = message ?? string.Empty;
+            statusToast.gameObject.SetActive(!string.IsNullOrEmpty(message));
+            toastHideAt = Time.unscaledTime + 2.0f;
+        }
+
+        private void UpdateToastVisibility()
+        {
+            if (statusToast && statusToast.gameObject.activeSelf && Time.unscaledTime >= toastHideAt)
+                statusToast.gameObject.SetActive(false);
+        }
+
+        private void TogglePinActiveCommand()
+        {
+            string candidate = input ? input.text.Trim() : string.Empty;
+            if (string.IsNullOrEmpty(candidate) && host && host.Session != null)
+            {
+                var history = host.Session.GetHistory();
+                if (history.Length > 0) candidate = history[history.Length - 1];
+            }
+            if (string.IsNullOrEmpty(candidate))
+            {
+                ShowToast("先输入或执行一条命令再收藏");
+                return;
+            }
+            TogglePinCommand(candidate);
+        }
+
+        private void RefreshPinButton()
+        {
+            if (!pinButton || !pinIcon || !pinHint) return;
+            string candidate = input ? input.text.Trim() : string.Empty;
+            if (string.IsNullOrEmpty(candidate) && host && host.Session != null)
+            {
+                var history = host.Session.GetHistory();
+                if (history.Length > 0) candidate = history[history.Length - 1];
+            }
+            bool pinned = !string.IsNullOrEmpty(candidate) && FindPinnedIndex(candidate) >= 0;
+            pinIcon.Glyph = pinned ? ConsoleGlyph.Pinned : ConsoleGlyph.Pin;
+            pinIcon.color = pinned ? new Color(.98f, .82f, .42f) : new Color(.78f, .82f, .89f);
+            pinButton.targetGraphic.color = pinned ? SelectedColor : SurfaceColor;
+            pinHint.Message = pinned ? "取消收藏当前命令" : "收藏当前或最近命令";
+        }
+
+        private void RefreshPinnedBar()
+        {
+            if (!pinnedBar) return;
+            for (int i = 0; i < pinnedChipButtons.Count; i++)
+                if (pinnedChipButtons[i]) Destroy(pinnedChipButtons[i].gameObject);
+            pinnedChipButtons.Clear();
+
+            bool show = pinnedCommands.Count > 0;
+            pinnedBar.gameObject.SetActive(show);
+            if (show)
+            {
+                float maxWidth = panel ? Mathf.Max(120f, panel.rect.width - 24f) : 856f;
+                float cursorX = 0f;
+                const float chipHeight = 26f;
+                const float spacing = 6f;
+                for (int i = 0; i < pinnedCommands.Count; i++)
+                {
+                    string entry = pinnedCommands[i];
+                    SplitPinEntry(entry, out string chipLabel, out string chipCommand);
+                    string text = "★ " + chipLabel;
+                    float width = Mathf.Clamp(EstimateChipWidth(text), 62f, 184f);
+                    if (cursorX > 0f && cursorX + width > maxWidth) break;
+                    if (cursorX + width > maxWidth) width = maxWidth - cursorX;
+                    if (width < 48f) break;
+
+                    string capturedCmd = chipCommand;
+                    string capturedEntry = entry;
+                    var chip = MakeButton(pinnedBar, "PinnedChip_" + i, text, new Vector2(0, 0.5f),
+                        new Vector2(cursorX, -chipHeight * 0.5f), new Vector2(cursorX + width, chipHeight * 0.5f),
+                        () => _ = SubmitAsync(capturedCmd), 12);
+                    chip.targetGraphic.color = new Color(.14f, .18f, .25f, .92f);
+                    var chipText = chip.GetComponentInChildren<Text>(true);
+                    chipText.color = new Color(.84f, .91f, 1f);
+                    Hint(chip.gameObject, capturedCmd + " · 点击执行 · 右键取消收藏");
+                    var rightClick = chip.gameObject.AddComponent<ConsolePinChipRightClick>();
+                    rightClick.RightClicked = () => UnpinCommand(capturedEntry);
+                    pinnedChipButtons.Add(chip);
+                    cursorX += width + spacing;
+                }
+            }
+
+            UpdateTopScrollOffsets();
+        }
+
+        private static float EstimateChipWidth(string text)
+        {
+            float units = 0f;
+            for (int i = 0; i < text.Length; i++)
+                units += text[i] > 0x7F ? 13.5f : 7.8f;
+            return units + 18f;
+        }
+
+        private void CycleOutputLevelFilter()
+        {
+            var next = outputLevelFilter == ConsoleOutputLevelFilter.All
+                ? ConsoleOutputLevelFilter.WarningsAndErrors
+                : outputLevelFilter == ConsoleOutputLevelFilter.WarningsAndErrors
+                    ? ConsoleOutputLevelFilter.ErrorsOnly
+                    : ConsoleOutputLevelFilter.All;
+            SetOutputLevelFilter(next);
+        }
+
+        private void RefreshFilterButton()
+        {
+            if (!filterButton || !filterButtonLabel) return;
+            switch (outputLevelFilter)
+            {
+                case ConsoleOutputLevelFilter.WarningsAndErrors:
+                    filterButtonLabel.text = "警告+";
+                    filterButtonLabel.color = new Color(1f, .84f, .44f);
+                    filterButton.targetGraphic.color = SelectedColor;
+                    if (filterHint) filterHint.Message = "日志级别：警告与错误 · 点击切换";
+                    break;
+                case ConsoleOutputLevelFilter.ErrorsOnly:
+                    filterButtonLabel.text = "错误";
+                    filterButtonLabel.color = new Color(1f, .52f, .52f);
+                    filterButton.targetGraphic.color = new Color(.36f, .16f, .18f, .94f);
+                    if (filterHint) filterHint.Message = "日志级别：仅错误 · 点击切换";
+                    break;
+                default:
+                    filterButtonLabel.text = "全部";
+                    filterButtonLabel.color = TextColor;
+                    filterButton.targetGraphic.color = SurfaceColor;
+                    if (filterHint) filterHint.Message = "日志级别：全部 · 点击切换";
+                    break;
+            }
+            if (filterHint && actionHintTarget == filterHint.transform)
+                ShowActionHint((RectTransform)filterHint.transform, filterHint.Message);
+        }
+
+        private void UpdateTopScrollOffsets()
+        {
+            float pinOffset = PinnedBarOffset;
+            if (searchRow)
+                Stretch(searchRow, new Vector2(0, 1), Vector2.one, new Vector2(12, -118 - pinOffset), new Vector2(-12, -86 - pinOffset));
+            if (scroll)
+                scroll.GetComponent<RectTransform>().offsetMax = new Vector2(-12, (searchVisible ? -126f : -86f) - pinOffset);
         }
 
         private void UpdateHintLayout()
@@ -381,16 +657,30 @@ namespace ZeroEngine.Console.UI
             return string.Join("\n", lines);
         }
 
-        private bool MatchesOutput(ConsoleOutput value) => string.IsNullOrEmpty(outputQuery)
-            || value.Message.IndexOf(outputQuery, StringComparison.OrdinalIgnoreCase) >= 0;
+        private bool MatchesOutput(ConsoleOutput value)
+        {
+            if (outputLevelFilter == ConsoleOutputLevelFilter.WarningsAndErrors && value.Level == ConsoleOutputLevel.Info)
+                return false;
+            if (outputLevelFilter == ConsoleOutputLevelFilter.ErrorsOnly && value.Level != ConsoleOutputLevel.Error)
+                return false;
+            return string.IsNullOrEmpty(outputQuery)
+                || value.Message.IndexOf(outputQuery, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private void UpdateCopyHintMessage()
+        {
+            if (!copyHint) return;
+            bool filtered = outputQuery.Length > 0 || outputLevelFilter != ConsoleOutputLevelFilter.All;
+            copyHint.Message = !filtered ? "复制全部日志" : "复制筛选日志";
+            if (actionHintTarget == copyHint.transform) ShowActionHint((RectTransform)copyHint.transform, copyHint.Message);
+        }
 
         private void SetOutputQuery(string value)
         {
             outputQuery = value ?? string.Empty;
             renderedRevision = -1;
             clearSearchButton.interactable = outputQuery.Length > 0;
-            copyHint.Message = outputQuery.Length == 0 ? "复制全部日志" : "复制筛选日志";
-            if (actionHintTarget == copyHint.transform) ShowActionHint((RectTransform)copyHint.transform, copyHint.Message);
+            UpdateCopyHintMessage();
         }
 
         private void ToggleLogSearch()
@@ -425,7 +715,7 @@ namespace ZeroEngine.Console.UI
             }
             if (searchRow) searchRow.gameObject.SetActive(visible);
             searchButton.targetGraphic.color = visible ? SelectedColor : SurfaceColor;
-            scroll.GetComponent<RectTransform>().offsetMax = new Vector2(-12, visible ? -126 : -86);
+            UpdateTopScrollOffsets();
         }
 
         private void FocusInputAfterAction()
