@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.2.0] - 2026-12-28
+- Added cursor presentation under `ZeroEngine.Display`: independent cursor style & particle preset catalog (`CursorCatalogAsset`), `CursorService`, priority semantic state stack (`CursorStateStack`), generic unlock evaluation (`ICursorUnlockEvaluator`), settings persistence contract (`ICursorSettingsStore`), async asset lease provider (`ICursorAssetProvider`), desktop-gated hardware cursor backend (`UnityHardwareCursorBackend`), and inline localization (`CursorLocalizedText`).
+- Added `ZeroEngine.Display.UI` cursor presentation: zero-GC sprite-capable `CursorParticleOverlay` (with velocity-modulated emission, idle scaling, and radial click burst) and optional `CursorHostBehaviour`.
+- Added `ZeroEngine.Display.Editor.CursorCatalogValidator` and EditMode unit test coverage (`CursorServiceTests`, `CursorParticleOverlayTests`).
+
 ## Unreleased
 
 - Move display policy validation into the read-only Dashboard workspace panel. Editor scripts can still invoke the validator directly.
