@@ -19,17 +19,86 @@ from publish_release import PUBLIC, dump, get, verify_bytes
 from sign_release import ATTESTATION, catalog_json, run
 
 AGENT = 'com.zerogamestudio.zeroengine.ai-support'
-DEFAULT_EDITOR_VERSION = '6000.7.0f1'
+UNKNOWN_EDITOR_VERSION = 'unknown'
 EDITOR_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+[a-z]\d+(?:c\d+)?$')
 SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 STRUCTURAL_SUFFIXES = frozenset({'.asmdef', '.asmref', '.dll', '.so', '.dylib', '.a', '.bundle', '.rsp', '.def'})
 
 
 def detect_editor_version(editor):
-    for part in reversed(Path(editor).parts):
-        if EDITOR_VERSION_RE.fullmatch(part):
-            return part
-    return DEFAULT_EDITOR_VERSION
+    override = os.environ.get('ZE_RELEASE_EDITOR_VERSION', '').strip()
+    if override and EDITOR_VERSION_RE.fullmatch(override):
+        return override
+    editor_path = Path(editor)
+    candidates = [editor_path]
+    try:
+        resolved = editor_path.resolve()
+        if resolved != editor_path:
+            candidates.append(resolved)
+    except OSError:
+        pass
+    for candidate in candidates:
+        for part in reversed(candidate.parts):
+            if EDITOR_VERSION_RE.fullmatch(part):
+                return part
+    # Dynamic fallback for non-standard macOS Info.plist installs
+    info_plist = editor_path.parent.parent / 'Info.plist' if len(editor_path.parts) >= 3 else None
+    if info_plist is not None and info_plist.is_file():
+        try:
+            m = re.search(r'<key>CFBundleVersion</key>\s*<string>([^<]+)</string>', info_plist.read_text(encoding='utf-8', errors='ignore'))
+            if m and EDITOR_VERSION_RE.fullmatch(m.group(1).strip()):
+                return m.group(1).strip()
+        except OSError:
+            pass
+    return UNKNOWN_EDITOR_VERSION
+
+
+def _default_registry_cache_root() -> Path:
+    if os.name == 'nt':
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(32768)
+            if not ctypes.windll.shell32.SHGetFolderPathW(None, 0x1C, None, 0, buf) and buf.value:
+                return Path(buf.value) / 'ZgsZeRegistry'
+        except Exception:
+            pass
+        local_app = os.environ.get('LOCALAPPDATA', '').strip()
+        if local_app:
+            return Path(local_app) / 'ZgsZeRegistry'
+        return Path.home() / 'AppData' / 'Local' / 'ZgsZeRegistry'
+    xdg_cache = os.environ.get('XDG_CACHE_HOME', '').strip()
+    if xdg_cache:
+        return Path(xdg_cache) / 'zgs-ze-registry'
+    return Path.home() / '.cache' / 'zgs-ze-registry'
+
+
+def default_warm_slot_dir(editor: Path | str, *, cache_root: Path | None = None) -> Path | None:
+    """Derive a zero-hardcoding warm sign-verify slot keyed by the active Unity Editor version."""
+    ver = detect_editor_version(editor)
+    if not ver or ver == UNKNOWN_EDITOR_VERSION:
+        return None
+    base = Path(cache_root).resolve() if cache_root is not None else _default_registry_cache_root()
+    safe_ver = re.sub(r'[^A-Za-z0-9._-]+', '-', ver).strip('-')
+    if not safe_ver:
+        return None
+    return base / 'warm-slots' / f'unity-{safe_ver}'
+
+
+def resolve_warm_slot(
+    raw_spec: str | Path | None,
+    editor: Path | str,
+    *,
+    cache_root: Path | None = None,
+) -> Path | None:
+    """Resolve `--warm-slot` (`auto`, `none`, or an explicit path) without hardcoded versions or drives."""
+    if raw_spec is None:
+        return None
+    text = str(raw_spec).strip()
+    if not text or text.lower() in ('none', 'off', 'false', 'cold'):
+        return None
+    if text.lower() == 'auto':
+        return default_warm_slot_dir(editor, cache_root=cache_root)
+    return Path(text).expanduser().resolve()
 
 
 def delivered_tree_digest(archive_path: Path) -> str:
@@ -107,7 +176,7 @@ def classify_verification_mode(
     public: bool = False,
     force_cold: bool = False,
     catalog_packages: dict | None = None,
-    editor_version: str = DEFAULT_EDITOR_VERSION,
+    editor_version: str = UNKNOWN_EDITOR_VERSION,
 ) -> tuple[str, list[str], dict[str, str]]:
     """Decide warm vs cold Unity signature verification using a fail-closed high-risk matrix."""
     structural_hashes: dict[str, str] = {}
@@ -124,6 +193,8 @@ def classify_verification_mode(
         reasons.append('public-registry-cold-required')
     if warm_slot is None:
         reasons.append('no-warm-slot')
+    if not editor_version or editor_version == UNKNOWN_EDITOR_VERSION:
+        reasons.append('unknown-editor-version')
     if reasons:
         return 'cold', reasons, structural_hashes
 
@@ -233,7 +304,8 @@ def _warm_slot_lock(warm_slot: Path, timeout_seconds: float = 120.0):
 def _prepare_project_layout(project: Path, editor_version: str, manifest: dict, *, warm: bool):
     for folder in ('Assets/Editor', 'Packages', 'ProjectSettings'):
         (project / folder).mkdir(parents=True, exist_ok=True)
-    (project / 'ProjectSettings/ProjectVersion.txt').write_text(f'm_EditorVersion: {editor_version}\n', encoding='utf-8')
+    if editor_version and editor_version != UNKNOWN_EDITOR_VERSION:
+        (project / 'ProjectSettings/ProjectVersion.txt').write_text(f'm_EditorVersion: {editor_version}\n', encoding='utf-8')
     source = Path(__file__).with_name('VerifyReleaseSignatures.cs')
     editor_dir = project / 'Assets/Editor'
     if warm:
@@ -271,7 +343,7 @@ def validate_receipt(
         raise ValueError('Unity signature receipt releaseId mismatch')
     if receipt.get('verificationMode', '') != verification_mode:
         raise ValueError('Unity signature receipt verificationMode mismatch')
-    if receipt.get('editorVersion') and receipt['editorVersion'] != editor_version:
+    if editor_version and editor_version != UNKNOWN_EDITOR_VERSION and receipt.get('editorVersion') and receipt['editorVersion'] != editor_version:
         raise ValueError(f"Unity signature receipt editorVersion differs: {receipt['editorVersion']} != {editor_version}")
     graph_sha = str(receipt.get('resolvedGraphSha256') or '')
     if not SHA256_RE.fullmatch(graph_sha):
@@ -556,7 +628,8 @@ def main():
     parser.add_argument('--editor', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--public', action='store_true', help='Verify the public HTTPS registry instead of local tarballs')
-    parser.add_argument('--warm-slot', type=Path, help='Dedicated warm Unity 6000.7 sign-verify slot (falls back to cold on high-risk or error)')
+    parser.add_argument('--warm-slot',
+                        help='Warm sign-verify slot (`auto` for per-Editor-version cache dir, `none`, or explicit path; auto-falls back to cold on high-risk or error)')
     parser.add_argument('--force-cold', action='store_true', help='Force cold isolated Unity verification')
     parser.add_argument('--catalog', type=Path, help='Optional baseline catalog for high-risk cold-fallback classification')
     parser.add_argument('--release-id', help='Optional release identifier bound into the Unity trust receipt')
@@ -570,7 +643,7 @@ def main():
         args.editor.resolve(),
         args.public,
         args.seconds,
-        warm_slot=args.warm_slot.resolve() if args.warm_slot else None,
+        warm_slot=resolve_warm_slot(args.warm_slot, args.editor),
         force_cold=args.force_cold,
         catalog_packages=catalog_packages,
         release_id=args.release_id,

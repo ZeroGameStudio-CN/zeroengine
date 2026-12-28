@@ -9,20 +9,27 @@ installation, upgrade and rollback.
 ## Read path
 
 ```text
-Unity / npm -> one Cloudflare Worker hostname
-             -> Worker01 Tunnel -> read-only origin gate -> Verdaccio
-             -> immutable GitHub release backup when the origin is unavailable
+Unity / npm -> one Cloudflare Worker hostname (packages-preview.zerogamestudio.com)
+             -> Catalog v4 Workers KV (ZE_CATALOG_KV: HMAC-signed `current` pointer + SHA-256 immutable
+                metadata/indexes, 25 MiB per-package limit, zero Worker redeploy on release)
+             -> Tarballs (.tgz): Worker01 Tunnel -> read-only origin gate -> Verdaccio
+                                 -> immutable GitHub release backup when Worker01 is unavailable
 ```
 
 The public hostname stays the same during fallback and recovery. Metadata keeps
-tarball URLs on that hostname. The edge admits only versions in
-[`release-manifest.mjs`](release-manifest.mjs), verifies source commit, integrity,
-size and SHA-256, and labels package responses `X-ZE-Package-Source: worker01|github`.
-Discovery is generated from the admitted catalog without querying every
-package upstream. Discovery responses report `X-ZE-Package-Source: catalog`.
-Network errors, timeouts, unavailable responses and invalid artifacts select the
-backup; origin authorization failures stay closed. Both invalid sources return
-503. New versions become visible only after their backup and manifest are ready.
+tarball URLs on that hostname. In active Catalog v4 KV mode (`ZE_CATALOG_KV`
+bound in [`wrangler.toml`](wrangler.toml)), `/-/ping`, `/-/all`, `/-/v1/search`,
+`/<pkg>`, and `/<pkg>/<ver>` are served straight from Cloudflare Edge KV with
+fail-closed HMAC-SHA256 pointer verification and per-object SHA-256 checks
+(`X-ZE-Package-Source: kv-cas`, 1-year edge cache on immutable objects). Tarball
+downloads verify exact size and SHA-256 from Worker01 primary (`worker01`) and
+automatically fail over to immutable GitHub release backups (`github`) when
+Worker01 is offline. Optional R2 CAS (`ZE_CATALOG_R2`, `r2-cas`) and legacy
+embedded [`release-manifest.mjs`](release-manifest.mjs) fallback remain supported
+by the same dual-mode [`edge-router.mjs`](edge-router.mjs). Network errors,
+timeouts, unavailable responses and invalid artifacts select the backup; origin
+authorization failures stay closed. Both invalid sources return 503. New versions
+become visible only after their backup and catalog objects are ready.
 
 Anonymous GET/HEAD supports admitted packages, versioned tarballs, search and
 ping. Public writes, account routes and unrelated packages are rejected. The
@@ -63,16 +70,29 @@ valid.
 ## Publish a version
 
 Use the ZE main checkout and a tested full source commit. Set `ZE_RELEASE_EDITOR`
-to the validated Unity `6000.7.0f1` Editor executable (`verify_release.py` detects
-the Editor version from `--editor` and defaults to `6000.7.0f1`) and
+to the active validated Unity Editor executable (`verify_release.py` dynamically
+detects the Editor version from `--editor` and isolates warm sign-verify caches
+per Editor version — no hardcoded Unity version or drive path) and
 `ZE_RELEASE_WRANGLER` to the installed Wrangler JavaScript entry point. The
 controller also uses the existing `unity`, `node`, `ssh zgs-worker-linux-01`, `gh`
-and Wrangler operator sessions. The signing credentials stay with the installed
-Worker01 publisher.
+and Wrangler operator sessions, plus the local HMAC signing key
+(`ZE_CATALOG_HMAC_KEY` or `%LOCALAPPDATA%/ZgsZeRegistry/catalog-hmac.key`). The
+signing credentials stay with the installed Worker01 publisher.
 
 ```text
-python -B Tools/Packages/registry-preview/release.py --commit <tested-commit> --package <changed-package-id> --output <new-external-directory>
+python -B Tools/Packages/registry-preview/release.py --commit <tested-commit> --package <changed-package-id> --delivery-matrix Tools/Packages/registry-preview/delivery-matrix.json --output <new-external-directory>
 ```
+
+By default, `release.py` auto-detects `--storage` from `wrangler.toml` (`kv` when
+`ZE_CATALOG_KV` is bound, `r2` when `ZE_CATALOG_R2` is bound, else `embedded`)
+and defaults `--warm-slot` to `auto` (dynamic per-Editor-version cache under
+`ZgsZeRegistry/warm-slots/unity-<detected-version>/`, with automatic cold
+fallback on new packages, dependency/asmdef/plugin/Editor-version changes, Agent
+releases, or `--force-cold`). In `kv` mode, post-sign delivery audit and Unity
+verification run in parallel, Worker01 + GitHub Release backups publish before
+flipping the HMAC-signed KV `current` pointer (~3 seconds, zero Worker
+redeploy), and `release-manifest.mjs` is mirrored for offline `--check` and
+emergency rollback parity.
 
 Repeat `--package` for a related cohort. The command reuses admitted dependencies
 when their pins, source tree and signer agree. A changed package needs a new

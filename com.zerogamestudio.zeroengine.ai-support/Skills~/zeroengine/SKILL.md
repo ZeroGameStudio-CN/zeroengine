@@ -52,17 +52,28 @@ Observe the original asynchronous request; do not launch a competing Editor.
   - Retain pinned Git UPM URLs only for legacy/unadmitted modules (pin exact
     tested commits).
 - Upgrade the affected modules and required siblings as one compatible cohort,
-  and submit the matching manifest, lock and refreshed Skill together.
+  and submit the matching manifest, lock and refreshed Skill together. In ZGS
+  environments, prefer the unified consumer CLI `ze_pkg.py`
+  (`doctor`/`outdated`/`init --preset base|rpg|multiplayer`/`sync-skill`/`upgrade`/`export`/`restore`)
+  from `engineering-workflow` (backed by `ze_adopt_cohort.py`).
 - Before removal, check remaining package and project assembly references.
 - Verify actual PackageInfo, manifest/lock and relevant compilation, then refresh
-  guidance. Installed source alone does not prove Player support or release.
+  guidance (zero-Unity `Tools~/sync_skill.py --from-locked-artifacts` for locked
+  signed archives, or `--snapshot` when resolving from an Editor snapshot).
+  Installed source alone does not prove Player support or release.
 
 ## Local ZE development and cross-project debugging
 
 - **Do not create a new Unity project, ad-hoc `ZE_DevHost_<topic>` copies, or cold `-batchmode -runTests` runs for routine ZE verification.**
 - Develop ZE packages in the canonical ZeroEngine repository (or isolated Git worktrees) and route routine compilation, EditMode/PlayMode tests, and Unity checks through the shared **Verify/Submit Router** (`verify_router.py git verify --branch zeroengine:/main` on the managed `ZE_Host_01` pool, plus `portable_dotnet.py` for zero-slot pure-.NET checks); use `unity-workspace-router` against the persistent warm GUI `ZE_DevHost` only when interactive GUI/Shader/URP inspection is required:
   - `python -B Tools/Packages/dev_host.py status`
-- When an unreleased ZE change must be verified inside a consumer project, run `verify_router.py` / `ze_adopt_cohort.py` precheck or an isolated task workspace; never commit temporary source-directory `file:` overrides or clone the consumer project (signed `file:ZEArchives/...` pins remain required for signed-archive projects).
+- When an unreleased ZE change must be verified inside a consumer project, run
+  `verify_router.py work verify --task <task> --ze-overlay <ze-worktree> --ze-package <pkg> --verify-json <spec>`
+  (frozen content-addressed `verifyOnly` overlay; strictly blocked from `work land`
+  and always reclaimed cleanly on exit) or `ze_pkg.py` / `ze_adopt_cohort.py` in
+  an isolated task workspace; never commit temporary source-directory `file:`
+  overrides or clone the consumer project (signed `file:ZEArchives/...` pins
+  remain required for signed-archive projects).
 - Reserve disposable cold projects (`create_test_project.py`, `verify_release.py`) for CI, standalone `package.json`/dependency-boundary checks, and formal release signing.
 
 ## Publish a ZE version

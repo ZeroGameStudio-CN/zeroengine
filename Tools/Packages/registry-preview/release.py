@@ -27,7 +27,7 @@ from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
 from publish_release import PUBLIC, dump, get, prepare_backup, verify_bytes
 from sign_release import DELIVERY_PROFILES, GIT_ID, PACKAGE, VERSION, catalog_json, plan_selected, prepare_selected
-from verify_release import verify
+from verify_release import resolve_warm_slot, verify
 from worker_release import TOOLS, require_trust, tool_digest, unpack_bundle, write_bundle
 
 
@@ -346,8 +346,10 @@ def release(args, selection, output):
     )
     storage_mode = getattr(args, 'storage', None) or detect_default_storage()
     async_queue = getattr(args, 'async_github_backup', None)
-    warm_slot = getattr(args, 'warm_slot', None)
     force_cold = bool(getattr(args, 'force_cold', False))
+    warm_slot = None if force_cold else resolve_warm_slot(
+        getattr(args, 'warm_slot', None), getattr(args, 'editor', None) or '',
+    )
 
     if storage_mode == 'embedded' and detect_default_storage() != 'embedded':
         raise ValueError(
@@ -621,8 +623,8 @@ def main():
                         help='Local CAS directory backend for testing --storage r2|kv without network credentials')
     parser.add_argument('--async-github-backup', type=Path,
                         help='Durable async GitHub backup queue directory (requires --storage r2)')
-    parser.add_argument('--warm-slot', type=Path,
-                        help='Dedicated warm Unity 6000.7 sign-verify slot (auto-falls back to cold on high-risk or error)')
+    parser.add_argument('--warm-slot', default=os.environ.get('ZE_RELEASE_WARM_SLOT', 'auto'),
+                        help='Warm Unity sign-verify slot: "auto" (default, dynamically keyed by detected Editor version under local cache), "none" (cold), or an explicit path; auto-falls back to cold on high-risk or error')
     parser.add_argument('--force-cold', action='store_true',
                         help='Force cold isolated Unity verification even when --warm-slot is configured')
     parser.add_argument('--output', type=Path, help='External release evidence directory')

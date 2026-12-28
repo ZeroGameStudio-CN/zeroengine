@@ -11,7 +11,7 @@ import unittest
 from activate_release import check_public_index
 from publish_release import PUBLIC
 from release import detect_default_storage, signed_receipt
-from verify_release import DEFAULT_EDITOR_VERSION, detect_editor_version
+from verify_release import UNKNOWN_EDITOR_VERSION, detect_editor_version, resolve_warm_slot
 from worker_release import require_trust, unpack_bundle
 
 
@@ -116,20 +116,30 @@ class ReleaseBoundaries(unittest.TestCase):
                 unpack_bundle(payload, root / 'unpacked')
             self.assertFalse((root / 'outside').exists())
 
-    def test_verify_release_detects_editor_version_with_6000_7_default(self):
-        self.assertEqual(DEFAULT_EDITOR_VERSION, '6000.7.0f1')
+    def test_verify_release_detects_editor_version_without_hardcoded_default(self):
         self.assertEqual(
             detect_editor_version(Path('D:/unity/editors/6000.7.0f1/Editor/Unity.exe')),
             '6000.7.0f1',
         )
         self.assertEqual(
-            detect_editor_version(Path('/Applications/Unity/Hub/Editor/6000.7.1f1/Unity.app/Contents/MacOS/Unity')),
-            '6000.7.1f1',
+            detect_editor_version(Path('/Applications/Unity/Hub/Editor/6000.8.1f1/Unity.app/Contents/MacOS/Unity')),
+            '6000.8.1f1',
         )
         self.assertEqual(
             detect_editor_version(Path('D:/custom/Unity.exe')),
-            '6000.7.0f1',
+            UNKNOWN_EDITOR_VERSION,
         )
+        self.assertIsNone(resolve_warm_slot('auto', Path('D:/custom/Unity.exe')))
+        import os
+        prev = os.environ.get('ZE_RELEASE_EDITOR_VERSION')
+        try:
+            os.environ['ZE_RELEASE_EDITOR_VERSION'] = '6000.9.2f1'
+            self.assertEqual(detect_editor_version(Path('D:/custom/Unity.exe')), '6000.9.2f1')
+        finally:
+            if prev is None:
+                os.environ.pop('ZE_RELEASE_EDITOR_VERSION', None)
+            else:
+                os.environ['ZE_RELEASE_EDITOR_VERSION'] = prev
 
     def test_detect_default_storage_matches_live_wrangler_binding(self):
         self.assertEqual(detect_default_storage(), 'kv')
@@ -144,6 +154,17 @@ class ReleaseBoundaries(unittest.TestCase):
             toml_kv = root / 'kv.toml'
             toml_kv.write_text('[[kv_namespaces]]\nbinding = "ZE_CATALOG_KV"\nid = "0"\n', encoding='utf-8')
             self.assertEqual(detect_default_storage(toml_kv), 'kv')
+
+    def test_resolve_warm_slot_auto_keys_dynamically_by_editor_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            s1 = resolve_warm_slot('auto', Path('D:/Unity/6000.8.1f1/Editor/Unity.exe'), cache_root=cache)
+            s2 = resolve_warm_slot('auto', Path('/Applications/Unity/Hub/Editor/7000.0.0f1/Unity.app/Contents/MacOS/Unity'), cache_root=cache)
+            self.assertEqual(s1, cache.resolve() / 'warm-slots' / 'unity-6000.8.1f1')
+            self.assertEqual(s2, cache.resolve() / 'warm-slots' / 'unity-7000.0.0f1')
+            self.assertNotEqual(s1, s2)
+            self.assertIsNone(resolve_warm_slot('none', Path('D:/Unity/6000.8.1f1/Editor/Unity.exe'), cache_root=cache))
+            self.assertIsNone(resolve_warm_slot(None, Path('D:/Unity/6000.8.1f1/Editor/Unity.exe'), cache_root=cache))
 
 
 if __name__ == '__main__':
