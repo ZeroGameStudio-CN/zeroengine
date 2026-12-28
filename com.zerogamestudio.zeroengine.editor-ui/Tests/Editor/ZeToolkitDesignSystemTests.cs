@@ -41,6 +41,48 @@ namespace ZeroEngine.EditorUI.Tests.Editor
             AssertContrast(pal.Success, pal.SuccessSoft, 4.5f, "Success vs SuccessSoft");
             AssertContrast(pal.Warning, pal.WarningSoft, 4.5f, "Warning vs WarningSoft");
             AssertContrast(pal.Danger, pal.DangerSoft, 4.5f, "Danger vs DangerSoft");
+            AssertContrast(pal.TextMuted, pal.Active, 4.5f, "TextMuted vs Active");
+            AssertContrast(pal.Inset, pal.Danger, 4.5f, "Inset vs Danger");
+            AssertContrast(pal.AxisLine, pal.Active, 3.0f, "BorderStrong vs Active");
+            AssertContrast(pal.AxisLine, pal.Surface, 3.0f, "BorderStrong vs Surface");
+            AssertContrast(pal.AxisLine, pal.Chrome, 3.0f, "BorderStrong vs Chrome");
+            AssertContrast(pal.Track, pal.Inset, 3.0f, "Track vs Inset");
+            AssertContrast(pal.ThumbFill, pal.Track, 3.0f, "ThumbFill vs Track");
+            AssertContrast(pal.ThumbBorder, pal.Track, 3.0f, "ThumbBorder vs Track");
+            AssertTokensParity(isDark, pal);
+        }
+
+        private static void AssertTokensParity(bool isDark, ZeThemePalette p)
+        {
+            var pkg = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(ZeTheme.TokensSheetPath);
+            string baseDir = pkg != null ? pkg.resolvedPath : Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(ZeTheme.TokensSheetPath)))));
+            string uss = File.ReadAllText(Path.Combine(baseDir, "Editor/Toolkit/Styles/ZeTokens.uss"));
+            string ctrl = File.ReadAllText(Path.Combine(baseDir, "Editor/Toolkit/Styles/ZeControls.uss"));
+            Assert.That(ctrl, Does.Contain(".ze-btn--primary:hover:focus"));
+            Assert.That(ctrl, Does.Contain(".ze-table__row.unity-collection-view__item--selected"));
+            Assert.That(ctrl, Does.Contain(".ze-root.ze-light .ze-btn--primary, .ze-root.ze-light .ze-btn--primary:hover { border-color: var(--ze-accent); }"));
+            Assert.That(ctrl, Does.Contain(".unity-foldout__toggle .unity-toggle__input > .unity-toggle__checkmark"));
+            int segStart = ctrl.IndexOf(".ze-root .ze-segmented__item {", StringComparison.Ordinal);
+            int segEnd = ctrl.IndexOf("}", segStart, StringComparison.Ordinal);
+            Assert.That(ctrl.Substring(segStart, segEnd - segStart), Does.Not.Contain("transition-duration"), "Segmented tabs must switch instantaneously without color ghosting.");
+            int lightStart = uss.IndexOf(".ze-root.ze-light", StringComparison.Ordinal);
+            string block = isDark ? uss.Substring(0, lightStart) : uss.Substring(lightStart);
+            var pairs = new (string token, Color c)[]
+            {
+                ("bg-base", p.Base), ("bg-chrome", p.Chrome), ("bg-surface", p.Surface), ("bg-hover", p.Hover), ("bg-active", p.Active), ("bg-inset", p.Inset), ("bg-row-alt", p.RowAlt),
+                ("border-frame", p.BorderFrame), ("border-subtle", p.GridLine), ("border-strong", p.AxisLine),
+                ("text-primary", p.TextPrimary), ("text-secondary", p.TextSecondary), ("text-muted", p.TextMuted), ("text-on-accent", p.TextOnAccent),
+                ("accent", p.Accent), ("accent-hover", p.AccentHover), ("accent-pressed", p.AccentPressed), ("accent-soft", p.AccentSoft), ("accent-text", p.AccentText), ("focus-ring", p.FocusRing),
+                ("info", p.Info), ("info-soft", p.InfoSoft), ("success", p.Success), ("success-soft", p.SuccessSoft), ("warning", p.Warning), ("warning-soft", p.WarningSoft), ("danger", p.Danger), ("danger-soft", p.DangerSoft),
+                ("cat-general", p.CatGeneral), ("cat-timing", p.CatTiming), ("cat-motion", p.CatMotion), ("cat-media", p.CatMedia), ("cat-resource", p.CatResource), ("cat-combat", p.CatCombat),
+                ("track-bg", p.Track), ("thumb-bg", p.ThumbFill), ("thumb-border", p.ThumbBorder)
+            };
+            foreach (var (token, c) in pairs)
+            {
+                Color32 b = c;
+                string expected = $"--ze-{token}: rgb({b.r}, {b.g}, {b.b});";
+                Assert.That(block, Does.Contain(expected), $"Token mismatch ({(isDark ? "Dark" : "Light")}): {expected}");
+            }
         }
 
         [Test]

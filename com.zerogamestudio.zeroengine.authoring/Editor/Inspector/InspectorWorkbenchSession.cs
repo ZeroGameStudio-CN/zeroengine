@@ -43,6 +43,8 @@ namespace ZeroEngine.Inspector
                 throw new InvalidOperationException("对象已移除或暂时不可用，请重新选择。");
 
             var source = nextTargets[next];
+            if (source is ScriptableObject editable && InspectorDraftSession.IsOpen(editable))
+                throw new InvalidOperationException("此配置正在专用编辑器中编辑，请先关闭对应草稿。");
             // Construct the replacement before releasing a previous draft.
             var replacement = source is ScriptableObject asset ? ConfigFormValueDraft.Open(asset) : null;
             var preview = source is MonoBehaviour ? new SerializedObject(source) : null;

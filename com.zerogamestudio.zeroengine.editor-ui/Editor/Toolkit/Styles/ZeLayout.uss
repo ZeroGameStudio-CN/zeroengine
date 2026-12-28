@@ -257,7 +257,7 @@
 .ze-root .ze-section__title {
     flex-grow: 1;
     min-width: 0;
-    font-size: var(--ze-font-md);
+    font-size: var(--ze-font-lg);
     -unity-font-style: bold;
     color: var(--ze-text-primary);
     overflow: hidden;

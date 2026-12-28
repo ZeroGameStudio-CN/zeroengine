@@ -92,6 +92,8 @@ namespace ZeroEngine.Inspector
             if (entry == null) throw new InvalidOperationException("目标没有登记或登记已失效，请重新定位。");
             if (ConfigFormWriteGuard.Find(entry.Asset) != null)
                 throw new InvalidOperationException(ConfigFormWriteGuard.Heading + "。" + ConfigFormWriteGuard.Guidance);
+            if (InspectorDraftSession.IsOpen(entry.Asset))
+                throw new InvalidOperationException("此配置正在专用编辑器中编辑，请先关闭对应草稿。");
             var target = Describe(entry);
             if (target.fingerprint != fingerprint || target.current != expected)
                 throw new InvalidOperationException("来源或原值已变化，请重新定位。");
@@ -111,6 +113,7 @@ namespace ZeroEngine.Inspector
 
         public static bool HasRegisteredFields => Entries.Count > 0;
         public static bool HasPendingProposal => pending != null;
+        internal static bool HasPendingFor(ScriptableObject asset) => pending != null && pending.Owner.Asset == asset;
 
         internal static string PendingId => pending?.Id;
         internal static string PendingSignature => pending?.Changes.changes[0].signature;

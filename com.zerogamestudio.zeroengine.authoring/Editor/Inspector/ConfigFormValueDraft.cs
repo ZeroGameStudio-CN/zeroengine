@@ -26,6 +26,7 @@ namespace ZeroEngine.Inspector
 
         [SerializeField] private ScriptableObject target, original, working;
         [SerializeField] private string sourceFileStamp;
+        [SerializeField] private bool requireWorkbench = true;
         [SerializeField] private List<Field> fields = new();
         [NonSerialized] private SerializedObject baseline, values;
 
@@ -33,12 +34,12 @@ namespace ZeroEngine.Inspector
         internal SerializedObject Baseline => baseline ??= new SerializedObject(original);
         internal bool Available => target && original && working;
 
-        internal static ConfigFormValueDraft Open(ScriptableObject target)
+        internal static ConfigFormValueDraft Open(ScriptableObject target, bool requireWorkbench = true)
         {
             // A clean Editor object can still precede a file changed outside Unity before this window opened.
             string stamp = EditorUtility.IsDirty(target) ? ConfigFormAssetWrite.FileStamp(target)
                 : ConfigFormAssetWrite.SyncExternalFile(target, null);
-            var session = new ConfigFormValueDraft { target = target, sourceFileStamp = stamp };
+            var session = new ConfigFormValueDraft { target = target, sourceFileStamp = stamp, requireWorkbench = requireWorkbench };
             try
             {
                 session.original = Copy(target);
@@ -75,9 +76,11 @@ namespace ZeroEngine.Inspector
             return count;
         }
 
+        private bool TargetEditable => requireWorkbench ? InspectorTargets.CanEditAsset(target) : InspectorTargets.IsAsset(target);
+
         internal List<Change> Review(ConfigFormLayout layout)
         {
-            if (!Available || !InspectorTargets.CanEditAsset(target)) throw new InvalidOperationException("请重新打开配置资产。");
+            if (!Available || !TargetEditable) throw new InvalidOperationException("请重新打开配置资产。");
             if (Data.hasModifiedProperties) Data.ApplyModifiedProperties();
             var slots = new Dictionary<string, (string Label, string Group)>(StringComparer.Ordinal);
             if (layout)
@@ -132,7 +135,7 @@ namespace ZeroEngine.Inspector
 
         internal void AcceptSource(Change reviewed)
         {
-            if (!reviewed.Conflict || !InspectorTargets.CanEditAsset(target)) throw new InvalidOperationException("请重新核对源资产。");
+            if (!reviewed.Conflict || !TargetEditable) throw new InvalidOperationException("请重新核对源资产。");
             sourceFileStamp = ConfigFormAssetWrite.SyncExternalFile(target, sourceFileStamp);
             var field = fields.FirstOrDefault(item => item.path == reviewed.Path);
             using var source = new SerializedObject(target);
