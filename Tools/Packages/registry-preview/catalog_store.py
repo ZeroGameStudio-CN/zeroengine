@@ -281,7 +281,7 @@ class WranglerKvBackend:
         if safe != 'current' and safe in self._cache:
             data = self._cache[safe]
             return data, sha256_bytes(data)
-        res = self._run(['kv', 'key', 'get', safe, '--namespace-id', self.namespace_id, '--remote', '--text'])
+        res = self._run(['kv', 'key', 'get', safe, '--namespace-id', self.namespace_id, '--remote'])
         if res.returncode != 0:
             err = (res.stderr or b'').decode('utf-8', 'replace') + (res.stdout or b'').decode('utf-8', 'replace')
             if '404' in err or 'Not Found' in err or 'could not be found' in err or '10009' in err:
