@@ -2327,18 +2327,43 @@ export default {
           "dependencies": {
             "com.unity.ugui": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
-          }
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-05e0ab41-15215ea0fe8f/"
+        },
+        "2.21.0": {
+          "asset": "com.zerogamestudio.zeroengine.core-2.21.0.tgz",
+          "bytes": 144208,
+          "sha256": "392e8d1e62de860a1c158f9dba744369a125212c6278397151b7ff4211ed256a",
+          "sha512": "sha512-WlB+CDiGcTwAkQdug7ighen71OSPmEIhYaTw/8GSFYwXDTGNQh7XoCuenyEPlfK9YmBCZ02IhVW1PGOZYCYrWg==",
+          "sourceCommit": "45cca4d3ec7779ba68cb54b1c0aa7cd1cf1043f7",
+          "sourceTree": "bcd6b2f9917db29ff293fecc451f4e8e844079f1",
+          "matchedSourceFiles": 188,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.ugui": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "3dfe1d7861c2513afee3c05c2509839c7e084671518ac5e3ad7ce2ffb9258e67",
+          "excludedFileCount": 72,
+          "excludedFilesSha256": "5358fac6af11abd331c98b29719da251b0ec747535e227ad9ddbcdd495eef008"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-05e0ab41-15215ea0fe8f/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-45cca4d3-082c58b5666c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.core-registry.json",
       "tags": {
-        "latest": "2.20.0",
+        "latest": "2.21.0",
         "preview": "2.2.4-ze-pob.history-pad.1"
       },
       "summary": {
         "displayName": "ZeroEngine Core",
-        "description": "Core infrastructure for ZeroEngine framework. Includes Singleton patterns (Singleton, MonoSingleton, PersistentSingleton), EventManager, Object Pooling (PoolManager, IPoolable), Performance utilities (ZeroGC, ListPool, FormattedValueCache), Native Zero-GC Tweening (ZeroTween, ZeroTweenScheduler, ZeroEaseEvaluator), Content Governance (StableContentIdPolicy, ContentTierPolicy, ContentIdAliasCatalog/Resolver), Diagnostics (LoadingTelemetryRecorder), and common utilities (ZeroLog, DateUtils).",
+        "description": "Core infrastructure for ZeroEngine framework. Includes Singleton patterns (Singleton, MonoSingleton, PersistentSingleton), EventManager, Object Pooling (PoolManager, IPoolable), Performance utilities (ZeroGC, ListPool, FormattedValueCache), Native Zero-GC Tweening (ZeroTween, ZeroTweenScheduler, ZeroEaseEvaluator), Content Governance (StableContentIdPolicy, ContentTierPolicy, ContentIdAliasCatalog/Resolver), Build Distribution metadata (BuildDistribution), Diagnostics (LoadingTelemetryRecorder), and common utilities (ZeroLog, DateUtils).",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -8683,18 +8708,49 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "dcd0e902834b3c3c77a4e72be7feddfc7726ba6bee738e4c43e1f6897a4f6d61",
           "excludedFileCount": 46,
-          "excludedFilesSha256": "825a565c89beef7e7ec9f1b9256a1c89ec6993e4b2bdfcfd28e1c8edf9cce5b8"
+          "excludedFilesSha256": "825a565c89beef7e7ec9f1b9256a1c89ec6993e4b2bdfcfd28e1c8edf9cce5b8",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3646f634-30f55d7de584/"
+        },
+        "2.2.0": {
+          "asset": "com.zerogamestudio.zeroengine.display-2.2.0.tgz",
+          "bytes": 247786,
+          "sha256": "6fece5352134f1010fd991ec23c853a1ed3c246044ddd0c95e2f163c275d3800",
+          "sha512": "sha512-fqi5BhORaOQnH6xDkqvvyUM2ododKoMIRmUgXmnLE+vQmRD/5qx2m1PQbvoTw7fI2L5KuLvvnG9RHWxUHS46EQ==",
+          "sourceCommit": "45cca4d3ec7779ba68cb54b1c0aa7cd1cf1043f7",
+          "sourceTree": "eb0aafd84712bc9df8bb26ae76a989e2dbb36d3c",
+          "matchedSourceFiles": 236,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.androidjni": "1.0.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.ui": "1.0.0",
+            "com.unity.ugui": "2.0.0",
+            "com.zerogamestudio.zeroengine.core": "2.21.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.8"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "7db14271ee2eb3a1b851837e7f8a62199bd67b30ca9c6c1fc6e9d80fe8c659b3",
+          "excludedFileCount": 51,
+          "excludedFilesSha256": "b26652c57b905f0e0dcb0dccc53b8caba6f19d7e735748d4d6a2853dcbb88bda"
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3646f634-30f55d7de584/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-45cca4d3-082c58b5666c/",
       "metadataAsset": "com.zerogamestudio.zeroengine.display-registry.json",
       "tags": {
-        "latest": "2.1.1",
+        "latest": "2.2.0",
         "preview": "1.0.2-ze-core.2140.1"
       },
       "summary": {
         "displayName": "ZeroEngine Display",
-        "description": "Display policy, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
+        "description": "Display policy, cursor style/particle presentation, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       }
@@ -11820,5 +11876,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-28T10:17:38Z"
+  "updatedAt": "2026-12-28T11:17:06Z"
 };
