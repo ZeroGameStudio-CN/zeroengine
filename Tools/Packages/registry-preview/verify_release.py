@@ -378,6 +378,7 @@ def _run_unity_once(
     seconds: int,
     verification_mode: str,
     release_id: str,
+    catalog_packages: dict | None = None,
 ) -> tuple[dict, dict, dict]:
     t0 = time.monotonic()
     dependencies = dict(plan['resolved'])
@@ -397,6 +398,18 @@ def _run_unity_once(
             dependencies[name] = 'file:' + archive.as_posix()
             tree_sha = delivered_tree_digest(archive)
         expected.append((name, version, source, plan['organizationKey'], plan['commit'], record['sha256'], tree_sha))
+    if not public and catalog_packages:
+        for dep_name, dep_ver in list(dependencies.items()):
+            if dep_name in signed_release['packages']:
+                continue
+            dep_rec = ((catalog_packages.get(dep_name) or {}).get('versions') or {}).get(dep_ver)
+            if dep_rec and dep_rec.get('asset') and dep_rec.get('bytes') and dep_rec.get('sha256'):
+                raw_bytes = get(f'{PUBLIC}/{dep_name}/-/{dep_rec["asset"]}', dep_rec['bytes'])
+                verify_bytes(raw_bytes, dep_rec)
+                reused_archive = run_output / 'reused-archives' / dep_rec['asset']
+                reused_archive.parent.mkdir(parents=True, exist_ok=True)
+                reused_archive.write_bytes(raw_bytes)
+                dependencies[dep_name] = 'file:' + reused_archive.as_posix()
     manifest = {
         'dependencies': dependencies,
         'scopedRegistries': [{'name': 'ZE Registry', 'url': PUBLIC, 'scopes': list(dependencies)}],
@@ -542,6 +555,7 @@ def verify(
                     seconds=seconds,
                     verification_mode='warm',
                     release_id=eff_release_id,
+                    catalog_packages=catalog_packages,
                 )
                 state_path = warm_slot / 'warm-slot-state.json'
                 prev = json.loads(state_path.read_text(encoding='utf-8-sig')) if state_path.is_file() else {}
@@ -575,6 +589,7 @@ def verify(
                 seconds=seconds,
                 verification_mode='cold',
                 release_id=eff_release_id,
+                catalog_packages=catalog_packages,
             )
     else:
         receipt, skill_receipt, sub_timings = _run_unity_once(
@@ -591,6 +606,7 @@ def verify(
             seconds=seconds,
             verification_mode='cold',
             release_id=eff_release_id,
+            catalog_packages=catalog_packages,
         )
 
     if skill_receipt is not None:
