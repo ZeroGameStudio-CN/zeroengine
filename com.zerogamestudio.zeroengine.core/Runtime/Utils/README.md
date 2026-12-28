@@ -14,8 +14,7 @@ Utils/
 ├── UIUtils.cs         # UI 工具类
 ├── ZeroEase.cs        # 缓动曲线枚举
 ├── ZeroLog.cs         # 统一日志系统 (v1.2.0+)
-├── DebugUtils.cs      # 调试工具类
-└── DOTweenAdapter.cs  # DOTween 反射适配器（内部）
+└── DebugUtils.cs      # 调试工具类
 ```
 
 ---
@@ -138,21 +137,17 @@ public enum ZeroEase
 
 ---
 
-## DOTweenAdapter.cs
+## ZeroTween（`Runtime/Tween/`）
 
-**用途**: 内部适配器，通过反射调用 DOTween，使 ZeroEngine 可选依赖 DOTween
+**用途**: 零外部依赖、零 GC 原生缓动调度器（取代旧 `DOTweenAdapter` 反射适配），原生接入 `ZeroEase` 与 `TimeControlLocator` 时域倍速。
 
 ```csharp
-internal static class DOTweenAdapter
-{
-    static bool IsAvailable { get; }  // DOTween 是否可用
+using ZeroEngine.Tweening;
+using ZeroEngine.Utils;
 
-    static void DOKill(Component target);
-    static void FadeCanvasGroup(CanvasGroup cg, float endValue, float duration, ZeroEase ease);
-}
+canvasGroup.ZeroFade(1f, 0.25f).SetEase(ZeroEase.OutQuad).SetUpdate(true);
+transform.ZeroPunchScale(Vector3.one * 0.15f, 0.3f, 2, 0.5f);
 ```
-
-> **注意**: 此类为内部使用，通过 `UIUtils` 间接调用。如果项目未安装 DOTween，相关动画会自动降级为即时切换。
 
 ---
 
@@ -244,4 +239,3 @@ ZeroLog.MinLevel = ZeroLog.LogLevel.Warning;  // 只显示警告及以上
 | 宏定义 | 效果 |
 |--------|------|
 | `ENABLE_INPUT_SYSTEM` | 使用新 Input System 获取鼠标位置 |
-| `ZERO_DOTWEEN_SUPPORT` | 启用 DOTween 直接支持（非反射） |

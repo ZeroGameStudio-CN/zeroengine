@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using ZeroEngine.Tweening;
 
 #if DOTWEEN
 using DG.Tweening;
@@ -220,6 +221,16 @@ namespace ZeroEngine.UI
         protected void KillActiveAnimations()
         {
             _transitionCts.Cancel();
+            transform.ZeroKillTweens();
+            if (CanvasGroup != null)
+            {
+                CanvasGroup.ZeroKillTweens();
+            }
+
+            if (RectTransform != null)
+            {
+                RectTransform.ZeroKillTweens();
+            }
 #if DOTWEEN
             DOTween.Kill(transform);
             if (CanvasGroup != null)

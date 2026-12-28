@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using ZeroEngine.Tweening;
 
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
@@ -16,14 +17,14 @@ namespace ZeroEngine.Utils
         public static void ShowCanvasGroup(CanvasGroup canvasGroup, float duration = 0.3f, ZeroEase ease = ZeroEase.OutQuad, bool interactable = true)
         {
             if (canvasGroup == null) return;
+            canvasGroup.ZeroKillTweens();
             canvasGroup.gameObject.SetActive(true);
             canvasGroup.interactable = interactable;
             canvasGroup.blocksRaycasts = interactable;
 
-            if (DOTweenAdapter.IsAvailable)
+            if (duration > 0f)
             {
-                DOTweenAdapter.DOKill(canvasGroup);
-                DOTweenAdapter.FadeCanvasGroup(canvasGroup, 1f, duration, ease);
+                canvasGroup.ZeroFade(1f, duration).SetEase(ease).SetUpdate(true);
             }
             else
             {
@@ -34,30 +35,20 @@ namespace ZeroEngine.Utils
         public static void HideCanvasGroup(CanvasGroup canvasGroup, float duration = 0.3f, ZeroEase ease = ZeroEase.InQuad)
         {
             if (canvasGroup == null) return;
+            canvasGroup.ZeroKillTweens();
             canvasGroup.interactable = false;
             canvasGroup.blocksRaycasts = false;
 
-            if (DOTweenAdapter.IsAvailable)
+            if (duration > 0f)
             {
-                DOTweenAdapter.DOKill(canvasGroup);
-                // For OnComplete, Reflection is hard.
-                // We'll just fade out.
-                // Or we can use a Sequence or just wait.
-                // Standard DOFade doesn't return Sequence.
-                // Simple implementation: Just fade.
-                // If user wants OnComplete logic via reflection it's complex.
-                // For "Hide", we usually want to SetActive(false) at end.
-                // We can use a Coroutine helper if simple, but here it's static.
-                // Let's rely on Alpha=0 visually hiding it, or check if we can invoke OnComplete.
-                // Reflection OnComplete is generic OnComplete(TweenCallback).
-                // Let's Skip SetActive(false) for strictly visual fade if Reflection used, 
-                // OR just accept Alpha 0 is invisible enough.
-                
-                DOTweenAdapter.FadeCanvasGroup(canvasGroup, 0f, duration, ease);
-                
-                // Note: The original code did .OnComplete(() => SetActive(false)).
-                // Replicating generic OnComplete via reflection is verbose.
-                // For "Plug n Play" robustness, we skip the callback complication.
+                canvasGroup.ZeroFade(0f, duration)
+                    .SetEase(ease)
+                    .SetUpdate(true)
+                    .OnComplete(() =>
+                    {
+                        if (canvasGroup != null)
+                            canvasGroup.gameObject.SetActive(false);
+                    });
             }
             else
             {
@@ -69,6 +60,7 @@ namespace ZeroEngine.Utils
         public static void InitCanvasGroup(CanvasGroup canvasGroup)
         {
             if (canvasGroup == null) return;
+            canvasGroup.ZeroKillTweens();
             canvasGroup.alpha = 0f;
             canvasGroup.interactable = false;
             canvasGroup.blocksRaycasts = false;
@@ -83,21 +75,6 @@ namespace ZeroEngine.Utils
                 Object.Destroy(parent.GetChild(i).gameObject);
             }
         }
-
-#if ZERO_DOTWEEN_SUPPORT
-        private static Ease ToDotweenEase(ZeroEase ease)
-        {
-            // Simple mapping or casting if enums aligned. 
-            // Parsing string is slow but robust to int changes. 
-            // Direct cast is risky if our enum doesn't match DOTween's exactly.
-            // Let's use parsing for "Industrial Standard" robustness against updates, 
-            // or just switch case for performance.
-            // For now, Parse is easiest to maintain.
-            if (System.Enum.TryParse<Ease>(ease.ToString(), out var result))
-                return result;
-            return Ease.Linear;
-        }
-#endif
 
         #endregion
 

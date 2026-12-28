@@ -1,6 +1,6 @@
 namespace ZeroEngine.Utils
 {
-    // Decoupled Ease enum to avoid dependency on DG.Tweening in public API
+    // Native easing curve types evaluated by ZeroEngine.Tweening.ZeroEaseEvaluator.
     public enum ZeroEase
     {
         Linear,

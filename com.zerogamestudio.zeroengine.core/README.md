@@ -3,9 +3,9 @@
 ZeroEngine 框架的核心基础设施包。
 
 ## 版本
-- **整合候选版本**: 2.3.0（尚未发布）
+- **当前版本**: 2.20.0
 - **最小 Unity**: 6000.6+
-- **基础依赖**: uGUI 和 UI 引擎模块；现有 `UIUtils` 与 `DOTweenAdapter` 的 Canvas／EventSystem 合同直接使用这些类型。Core 单独安装同样声明它们。
+- **基础依赖**: uGUI 和 UI 引擎模块；`UIUtils` 与 `ZeroTween` 的 Canvas／Graphic／EventSystem 合同直接使用这些类型。Core 单独安装同样声明它们。
 
 ## 包含模块
 
@@ -40,9 +40,9 @@ ZeroEngine 框架的核心基础设施包。
 - `DebugUtils` - 条件编译调试工具
 - `DateUtils` - 时间戳/格式化工具
 - `CompactNumberFormatter` - 计数、伤害等大型数值的紧凑显示
-- `ZeroEase` - 缓动枚举 (DOTween 解耦)
-- `DOTweenAdapter` - DOTween 反射适配器
-- `UIUtils` - UI 工具 (淡入淡出等)
+- `ZeroEase` - 35 条标准缓动曲线枚举
+- `ZeroTween` / `ZeroTweenScheduler` / `ZeroEaseEvaluator` - 零外部依赖、零 GC 原生缓动调度器（内置 `CanvasGroup`/`Transform`/`RectTransform`/`Graphic` 零闭包扩展、`TimeControlLocator` 时域倍速联动、`UnityEngine.Object` 销毁安全与 EditMode 确定性步进）
+- `UIUtils` - UI 工具（基于原生 `ZeroTween` 淡入淡出）
 
 ### Performance (性能)
 - `ZeroGC` - 零 GC 统一入口 API

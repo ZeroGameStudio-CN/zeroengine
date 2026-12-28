@@ -22,7 +22,7 @@ namespace ZeroEngine.Tests.Editor
         }
 
         [Test]
-        public void ZeroEngineCoreRuntimeSources_HaveZeroOdinDirectivesOrAttributes()
+        public void ZeroEngineCoreRuntimeSources_HaveZeroOdinOrDotweenDirectivesOrAttributes()
         {
             var info = PackageInfo.FindForPackageName("com.zerogamestudio.zeroengine.core");
             Assert.That(info, Is.Not.Null, "Expected com.zerogamestudio.zeroengine.core package.");
@@ -36,6 +36,8 @@ namespace ZeroEngine.Tests.Editor
                 StringAssert.DoesNotContain("Sirenix", src, $"Sirenix reference leaked in {file}");
                 StringAssert.DoesNotContain("ShowInInspector", src, $"Odin ShowInInspector attribute leaked in {file}");
                 StringAssert.DoesNotContain("FoldoutGroup", src, $"Odin FoldoutGroup attribute leaked in {file}");
+                StringAssert.DoesNotContain("DG.Tweening", src, $"DOTween reference leaked in {file}");
+                StringAssert.DoesNotContain("ZERO_DOTWEEN_SUPPORT", src, $"DOTween directive leaked in {file}");
             }
         }
     }
