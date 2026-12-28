@@ -141,9 +141,28 @@ namespace ZeroEngine.Console.UI.Tests
                     yield return null;
                 }
                 Assert.That(suggestion, Is.Not.Null);
-                Assert.That(suggestion.GetComponentInChildren<UnityEngine.UI.Text>().text, Does.Contain("无敌测试回显命令"));
+                Assert.That(suggestion.GetComponent<UnityEngine.UI.RectMask2D>(), Is.Not.Null,
+                    "Completion rows must mask horizontally so long CJK descriptions stay single-line.");
+                var suggestionLabel = suggestion.GetComponentInChildren<UnityEngine.UI.Text>();
+                Assert.That(suggestionLabel.horizontalOverflow, Is.EqualTo(HorizontalWrapMode.Overflow),
+                    "Completion row label must use HorizontalWrapMode.Overflow so unbroken CJK descriptions never wrap onto a clipped line.");
+                Assert.That(suggestionLabel.text, Does.Contain("无敌测试回显命令"));
                 suggestion.onClick.Invoke();
                 Assert.That(view.InputField.text, Is.EqualTo("ux-ping"));
+
+                // 5) Reopening with retained text keeps caret at end without opening a caret=0 dropdown.
+                view.ReleaseViewOnClose = false;
+                view.Close();
+                view.Open();
+                yield return null;
+                yield return null;
+                Assert.That(view.InputField.text, Is.EqualTo("ux-ping"));
+                Assert.That(view.InputField.caretPosition, Is.EqualTo("ux-ping".Length));
+                var reopenCompletions = view.GetComponentsInChildren<UnityEngine.UI.Button>(false)
+                    .Where(b => b.name == "Completion")
+                    .ToArray();
+                Assert.That(reopenCompletions, Is.Empty,
+                    "Reopening the console with retained text must not trigger a spurious caret=0 completion menu.");
             }
             finally
             {

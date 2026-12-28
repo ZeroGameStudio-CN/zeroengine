@@ -48,6 +48,7 @@ namespace ZeroEngine.Console.UI
         private string retainedInput = string.Empty;
         private int retainedCaret = -1;
         private int restoreCaret = -1;
+        private int reopenCaret = -1;
         private Vector2 retainedOutputPosition;
         private IDisposable inputLease;
         private ConsoleEventSystemLease eventSystemLease;
@@ -445,8 +446,12 @@ namespace ZeroEngine.Console.UI
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             renderedRevision = -1;
+            int restoredEnd = input.text != null ? input.text.Length : 0;
+            reopenCaret = restoreCaret < 0 && restoredEnd > 0 ? restoredEnd : -1;
             input.ActivateInputField();
             input.Select();
+            input.caretPosition = restoredEnd;
+            observedCaret = restoredEnd;
             OpenChanged?.Invoke(true);
         }
 
@@ -454,6 +459,7 @@ namespace ZeroEngine.Console.UI
         {
             if (!IsOpen) return;
             IsOpen = false;
+            reopenCaret = -1;
             interaction?.Dispose();
             interaction = null;
             RefreshPrompt(null);
@@ -526,6 +532,15 @@ namespace ZeroEngine.Console.UI
                 observedCaret = restoreCaret;
                 restoreCaret = -1;
                 InputChanged(input.text);
+            }
+            if (reopenCaret >= 0 && input.isFocused)
+            {
+                int target = Mathf.Min(reopenCaret, input.text.Length);
+                input.caretPosition = target;
+                input.selectionAnchorPosition = target;
+                input.selectionFocusPosition = target;
+                observedCaret = target;
+                reopenCaret = -1;
             }
             if (completionRevision != host.Registry.Revision)
             {
@@ -621,6 +636,7 @@ namespace ZeroEngine.Console.UI
         private void InputChanged(string value)
         {
             restoreCaret = -1;
+            reopenCaret = -1;
             RefreshPinButton();
             if (shownPrompt != null) return;
             bool hasDraft = !string.IsNullOrWhiteSpace(value);
@@ -679,7 +695,7 @@ namespace ZeroEngine.Console.UI
                 var choice = choices[index];
                 string display = choosing
                     ? (index + 1) + ". " + choice.Label
-                    : FormatCompletionRowText(choice);
+                    : FormatCompletionRowText(choice, panel ? panel.rect.width - 60f : 820f, fontSize);
                 completionRows[i].GetComponentInChildren<UnityEngine.UI.Text>(true).text = display;
                 completionRows[i].targetGraphic.color = index == selectedCompletion ? SelectedColor : SurfaceColor;
                 completionRows[i].GetComponent<UnityEngine.UI.LayoutElement>().preferredHeight = rowHeight;
@@ -737,13 +753,37 @@ namespace ZeroEngine.Console.UI
             if (clearHint && commandHint != null) ShowCommandHint(null);
         }
 
-        private static string FormatCompletionRowText(ConsoleCompletionItem item)
+        private static string FormatCompletionRowText(ConsoleCompletionItem item, float availablePixels, int size)
         {
             if (item == null) return string.Empty;
             if (string.IsNullOrWhiteSpace(item.Description)) return item.Label;
             string desc = item.Description.Replace('\r', ' ').Replace('\n', ' ').Trim();
-            if (desc.Length > 44) desc = desc.Substring(0, 43) + "…";
-            return item.Label + "  —  " + desc;
+            string prefix = item.Label + "  —  ";
+            float budget = Mathf.Max(140f, availablePixels);
+            float used = EstimateTextPixels(prefix, size);
+            if (used + EstimateTextPixels(desc, size) <= budget)
+                return prefix + desc;
+            float remaining = budget - used - size * 0.9f;
+            if (remaining <= size * 2f) return item.Label;
+            int fit = 0;
+            float acc = 0f;
+            while (fit < desc.Length)
+            {
+                float chWidth = desc[fit] > 0x7F ? size * 1.02f : size * 0.56f;
+                if (acc + chWidth > remaining) break;
+                acc += chWidth;
+                fit++;
+            }
+            return fit > 0 ? prefix + desc.Substring(0, fit) + "…" : item.Label;
+        }
+
+        private static float EstimateTextPixels(string text, int size)
+        {
+            if (string.IsNullOrEmpty(text)) return 0f;
+            float total = 0f;
+            for (int i = 0; i < text.Length; i++)
+                total += text[i] > 0x7F ? size * 1.02f : size * 0.56f;
+            return total;
         }
 
         private void RenderOutput()

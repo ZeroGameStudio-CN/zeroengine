@@ -69,7 +69,7 @@ namespace ZeroEngine.Console.UI
             Surface(panel, new Color(.30f, .33f, .39f, .24f), 10);
             var shadow = panel.gameObject.AddComponent<Shadow>(); shadow.effectColor = new Color(0, 0, 0, .18f); shadow.effectDistance = new Vector2(3, -3);
             var fill = Rect("Surface", panel); Stretch(fill, Vector2.zero, Vector2.one, Vector2.one, -Vector2.one);
-            Surface(fill, new Color(.035f, .043f, .058f, .79f), 9).raycastTarget = false;
+            Surface(fill, new Color(.035f, .043f, .058f, .90f), 9).raycastTarget = false;
             var accent = Rect("Accent", panel); Stretch(accent, new Vector2(0, 1), Vector2.one, new Vector2(12, -2), new Vector2(-12, -1));
             accent.gameObject.AddComponent<Image>().color = new Color(.54f, .62f, .77f, .65f);
 
@@ -129,7 +129,7 @@ namespace ZeroEngine.Console.UI
             var scrollRoot = Rect("Output", panel); Stretch(scrollRoot, Vector2.zero, Vector2.one, new Vector2(12, 90), new Vector2(-12, -86));
             scroll = scrollRoot.gameObject.AddComponent<ScrollRect>(); scroll.horizontal = false; scroll.movementType = ScrollRect.MovementType.Clamped;
             var viewport = Rect("Viewport", scrollRoot); Stretch(viewport, Vector2.zero, Vector2.one, Vector2.zero, new Vector2(-12, 0));
-            viewport.gameObject.AddComponent<Image>().color = new Color(.018f, .023f, .032f, .48f);
+            viewport.gameObject.AddComponent<Image>().color = new Color(.018f, .023f, .032f, .62f);
             viewport.gameObject.AddComponent<RectMask2D>();
             emptyOutput = Chrome("EmptyOutput", viewport, "ze-help", 14);
             emptyOutput.alignment = TextAnchor.MiddleCenter; emptyOutput.color = MutedColor;
@@ -220,8 +220,10 @@ namespace ZeroEngine.Console.UI
                 int index = completionRows.Count;
                 var button = MakeButton(completionList, "Completion", "", Vector2.zero, Vector2.zero, Vector2.zero,
                     () => ApplyCompletion(completionOffset + index), fontSize);
+                button.gameObject.AddComponent<RectMask2D>();
                 var label = button.GetComponentInChildren<Text>(true);
                 label.alignment = TextAnchor.MiddleLeft;
+                label.horizontalOverflow = HorizontalWrapMode.Overflow;
                 Stretch(label.rectTransform, Vector2.zero, Vector2.one, new Vector2(10, 2), new Vector2(-10, -2));
                 button.gameObject.AddComponent<LayoutElement>();
                 completionRows.Add(button);
