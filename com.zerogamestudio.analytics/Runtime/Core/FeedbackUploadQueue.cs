@@ -93,6 +93,7 @@ namespace ZGS.Analytics
             public long activePutExpiresAtUtc;
             public string parentLinkToken;
             public long parentLinkExpiresAtUtc;
+            public string serverReceiptId;
 
             internal PendingUpload Copy() => (PendingUpload)MemberwiseClone();
         }
@@ -149,7 +150,7 @@ namespace ZGS.Analytics
         /// </summary>
         public static void StartBackgroundProcessing()
         {
-            if (_backgroundRunning || !AnalyticsConfig.IsUploadConfigured)
+            if (_backgroundRunning || !AnalyticsConfig.IsEffectiveUploadConfigured)
                 return;
 
             _backgroundRunning = true;
@@ -397,7 +398,7 @@ namespace ZGS.Analytics
 
                     if (attempt.Succeeded)
                     {
-                        CompleteReceived(pending, attempt.PartialAttachments);
+                        CompleteReceived(pending, attempt.PartialAttachments, attempt.ReceiptId);
                     }
                     else
                     {

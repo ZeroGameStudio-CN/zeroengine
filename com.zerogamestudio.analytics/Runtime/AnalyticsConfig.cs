@@ -128,5 +128,25 @@ namespace ZGS.Analytics
         public static bool IsUploadConfigured =>
             !AnalyticsBootstrap.IsAutomationIsolated &&
             !string.IsNullOrWhiteSpace(ServerUrl) && !string.IsNullOrWhiteSpace(UploadSecret);
+
+        /// <summary>是否已配置 Canary/Validation 隔离反馈上传通道</summary>
+        public static bool IsCanaryUploadConfigured =>
+            !AnalyticsBootstrap.IsAutomationIsolated &&
+            !string.IsNullOrWhiteSpace(ServerUrl) && !string.IsNullOrWhiteSpace(CanaryUploadSecret);
+
+        /// <summary>
+        /// 当前 TrafficClass 下实际生效的上传配置检查：
+        /// Validation 流量强制要求 CanaryUploadSecret 且有效 validation_run_id（fail-closed，绝不回落生产凭据）。
+        /// </summary>
+        public static bool IsEffectiveUploadConfigured
+        {
+            get
+            {
+                TrafficClassContext tc = TrafficClassRegistry.ResolveCurrent();
+                if (tc.TrafficClass == TrafficClass.Validation)
+                    return IsCanaryUploadConfigured && tc.IsValidForWire(out _);
+                return IsUploadConfigured;
+            }
+        }
     }
 }

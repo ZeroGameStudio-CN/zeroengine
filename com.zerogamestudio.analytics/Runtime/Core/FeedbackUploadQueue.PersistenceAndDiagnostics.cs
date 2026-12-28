@@ -141,7 +141,7 @@ namespace ZGS.Analytics
             }
         }
 
-        private static void NotifyQueuedSubmissionSucceeded(string submissionId)
+        private static void NotifyQueuedSubmissionSucceeded(string submissionId, string receiptId = null)
         {
             if (string.IsNullOrEmpty(submissionId))
                 return;
@@ -150,7 +150,7 @@ namespace ZGS.Analytics
             if (handlers == null)
                 return;
 
-            var completion = new FeedbackUploadCompletion(submissionId);
+            var completion = new FeedbackUploadCompletion(submissionId, receiptId);
             foreach (Action<FeedbackUploadCompletion> handler in handlers.GetInvocationList())
             {
                 try

@@ -135,6 +135,7 @@ namespace ZGS.Analytics
             Func<string> chanProvider = () => capturedChannel;
             Func<string> platProvider = () => DeviceInfo.GetCachedOrCaptureSnapshot().Platform;
             Func<string> famProvider = () => DeviceInfo.GetCachedOrCaptureSnapshot().PlatformFamily;
+            Func<TrafficClassContext> trafficClassProvider = TrafficClassRegistry.ResolveCurrent;
 
             eventTransport = new BatchEventTransport(
                 serverUrl,
@@ -147,7 +148,8 @@ namespace ZGS.Analytics
                 clientVersionProvider: verProvider,
                 clientChannelProvider: chanProvider,
                 clientPlatformProvider: platProvider,
-                clientPlatformFamilyProvider: famProvider);
+                clientPlatformFamilyProvider: famProvider,
+                trafficClassProvider: trafficClassProvider);
             diagnosticTransport = ReferenceEquals(eventStore, diagnosticStore)
                 ? eventTransport
                 : new BatchEventTransport(
@@ -162,7 +164,8 @@ namespace ZGS.Analytics
                     clientVersionProvider: verProvider,
                     clientChannelProvider: chanProvider,
                     clientPlatformProvider: platProvider,
-                    clientPlatformFamilyProvider: famProvider);
+                    clientPlatformFamilyProvider: famProvider,
+                    trafficClassProvider: trafficClassProvider);
         }
 
         internal static ExceptionBuildIdentity CaptureBuildIdentity(string canonicalAppId, string storeChannel)
@@ -181,6 +184,8 @@ namespace ZGS.Analytics
 
         internal string CanonicalAppId => _canonicalAppId;
         internal bool HasDurableEventStore => !_disposed && !_eventStore.IsLossyMemoryOnly;
+        internal int PendingEventCount => _disposed ? 0 : _eventStore.Count;
+        internal int PendingDiagnosticCount => _disposed || ReferenceEquals(_eventStore, _diagnosticStore) ? 0 : _diagnosticStore.Count;
         internal BatchEventTransport EventTransport => _eventTransport;
         internal BatchEventTransport DiagnosticTransport => _diagnosticTransport;
 
@@ -303,6 +308,50 @@ namespace ZGS.Analytics
             bool isEditor = snap.IsEditor;
             if (props.TryGetValue("is_editor", out object isEditorObj) && isEditorObj is bool customEditor)
                 isEditor = customEditor;
+
+            if (!isWorkerReplay)
+            {
+                TrafficClassContext tc = TrafficClassRegistry.ResolveCurrent();
+                if (tc.TrafficClass == TrafficClass.Validation && !tc.IsValidForWire(out string tcError))
+                {
+                    AnalyticsLog.LogWarning($"[ZGS.Analytics] Rejected validation event due to invalid TrafficClassContext ({tcError}).");
+                    return false;
+                }
+
+                bool writeDiagnosticProps = normalizedEvent != DiagnosticReporter.EventName ||
+                                            tc.TrafficClass == TrafficClass.Validation ||
+                                            TrafficClassRegistry.HasExplicitConfiguration;
+                if (writeDiagnosticProps)
+                {
+                    props["traffic_class"] = tc.WireValue;
+                    if (!string.IsNullOrEmpty(tc.SteamBranch) && !props.ContainsKey("steam_branch"))
+                        props["steam_branch"] = tc.SteamBranch;
+                }
+
+                if (tc.TrafficClass == TrafficClass.Validation)
+                {
+                    isEditor = true;
+                    props["is_debug_run"] = true;
+                    props["validation_run_id"] = tc.ValidationRunId;
+                }
+                else if (tc.TrafficClass == TrafficClass.Development)
+                {
+                    if (TrafficClassRegistry.HasExplicitConfiguration)
+                    {
+                        isEditor = true;
+                        props["is_debug_run"] = true;
+                    }
+                    else if (writeDiagnosticProps && !props.ContainsKey("is_debug_run"))
+                    {
+                        props["is_debug_run"] = true;
+                    }
+                }
+                else
+                {
+                    if (writeDiagnosticProps && !props.ContainsKey("is_debug_run"))
+                        props["is_debug_run"] = false;
+                }
+            }
 
             bool incompleteReplayIdentity = false;
             if (isWorkerReplay)

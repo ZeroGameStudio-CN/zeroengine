@@ -69,10 +69,17 @@ namespace ZGS.Analytics
     public readonly struct FeedbackUploadCompletion
     {
         public string SubmissionId { get; }
+        public string ReceiptId { get; }
 
         public FeedbackUploadCompletion(string submissionId)
+            : this(submissionId, null)
+        {
+        }
+
+        public FeedbackUploadCompletion(string submissionId, string receiptId)
         {
             SubmissionId = submissionId ?? string.Empty;
+            ReceiptId = receiptId ?? string.Empty;
         }
     }
 
@@ -128,6 +135,7 @@ namespace ZGS.Analytics
         public bool PartialAttachments { get; }
         public bool TerminalFailure { get; }
         public bool DeliveryUncertain { get; }
+        public string ReceiptId { get; }
 
         public FeedbackUploadAttempt(
             bool succeeded,
@@ -138,7 +146,8 @@ namespace ZGS.Analytics
             bool partialAttachments = false,
             bool? retryableOverride = null,
             bool terminalFailure = false,
-            bool deliveryUncertain = false)
+            bool deliveryUncertain = false,
+            string receiptId = null)
         {
             Succeeded = succeeded;
             FailureCode = FeedbackFailureCodes.Normalize(failureCode);
@@ -150,6 +159,7 @@ namespace ZGS.Analytics
             Retryable = !succeeded && !TerminalFailure &&
                 (retryableOverride ?? FeedbackFailureCodes.IsRetryable(FailureCode, httpStatusCode));
             PartialAttachments = partialAttachments;
+            ReceiptId = receiptId ?? string.Empty;
         }
     }
 

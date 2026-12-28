@@ -99,6 +99,26 @@ namespace ZeroEngine.Feedback
 
         internal static bool HasOpenDetails => _details != null && _details.gameObject.activeInHierarchy;
 
+        /// <summary>
+        /// Fired whenever a UI feedback form submission completes local packaging &amp; queueing
+        /// (or fails locally), exposing the exact submission ID without requiring reflection.
+        /// </summary>
+        public static event Action<FeedbackSubmissionResult> LocalSubmissionCompleted;
+
+        internal static void NotifyLocalSubmissionCompleted(FeedbackSubmissionResult result)
+        {
+            Action<FeedbackSubmissionResult> handlers = LocalSubmissionCompleted;
+            if (handlers == null) return;
+            foreach (Action<FeedbackSubmissionResult> handler in handlers.GetInvocationList())
+            {
+                try { handler(result); }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ZeroEngine.Feedback] LocalSubmissionCompleted threw {ex.GetType().Name}");
+                }
+            }
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetRuntimeState()
         {
@@ -123,6 +143,7 @@ namespace ZeroEngine.Feedback
             _openGeneration = 0;
             _pendingSnapshotGeneration = 0;
             _isQuitting = false;
+            LocalSubmissionCompleted = null;
         }
 
         private static void EnsureQuittingHook()

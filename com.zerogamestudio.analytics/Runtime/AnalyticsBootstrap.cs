@@ -23,6 +23,7 @@ namespace ZGS.Analytics
         private static bool enableExceptionReportingRequested;
 
         public static string ConfiguredCodeRevision => configuredCodeRevision ?? string.Empty;
+        internal static bool IsForceDevelopment => forceDevelopment;
 
         /// <summary>
         /// Supply the app's v2 credential before BeforeSceneLoad. Pass null or empty to opt out.
@@ -50,8 +51,16 @@ namespace ZGS.Analytics
             canaryUploadCredential = canaryUploadSecret ?? string.Empty;
         }
 
-        internal static string QueuePartition(bool editor, bool debugBuild) =>
-            editor ? "editor" : debugBuild || forceDevelopment ? "development" : string.Empty;
+        internal static string QueuePartition(bool editor, bool debugBuild)
+        {
+            if (TrafficClassRegistry.HasExplicitConfiguration)
+            {
+                TrafficClass tc = TrafficClassRegistry.ResolveCurrent().TrafficClass;
+                if (tc == TrafficClass.Validation) return "validation";
+                if (tc == TrafficClass.Development) return editor ? "editor" : "development";
+            }
+            return editor ? "editor" : debugBuild || forceDevelopment ? "development" : string.Empty;
+        }
 
         /// <summary>Registers optional event properties before SDK startup.</summary>
         public static void ConfigureEventProperties(Func<string, IReadOnlyDictionary<string, object>> provider)
@@ -213,6 +222,7 @@ namespace ZGS.Analytics
             AnalyticsConfig.Secret = null;
             AnalyticsConfig.UploadSecret = null;
             AnalyticsConfig.CanaryUploadSecret = null;
+            TrafficClassRegistry.Clear();
             ExceptionPolicyStore.Reset();
         }
 
@@ -354,7 +364,7 @@ namespace ZGS.Analytics
             CrashReporter.Initialize();
 
             // 配置附件上传
-            var uploadConfigured = AnalyticsConfig.IsUploadConfigured;
+            var uploadConfigured = AnalyticsConfig.IsEffectiveUploadConfigured;
             if (uploadConfigured)
             {
                 CrashReporter.RegisterAttachmentUploader(new ZipAttachmentUploader());

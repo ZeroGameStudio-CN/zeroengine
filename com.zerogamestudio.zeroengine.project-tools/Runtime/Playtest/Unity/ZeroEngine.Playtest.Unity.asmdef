@@ -1,0 +1,18 @@
+{
+  "name": "ZeroEngine.Playtest.Unity",
+  "rootNamespace": "ZeroEngine.Playtest.Unity",
+  "references": [
+    "ZeroEngine.Playtest",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

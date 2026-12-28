@@ -87,6 +87,8 @@ namespace ZeroEngine.Feedback
         private Rect _lastSafeArea;
         private Vector2 _lastParentSize;
         private FeedbackSubmissionResult? _lastLocalFailure;
+        private FeedbackSubmissionResult? _lastSubmissionResult;
+        private string _lastAcceptedSubmissionId;
         private FeedbackSubmissionHistoryView _ownedDetails;
         private bool _ownsTheme;
         private bool _isSubscribedStatus;
@@ -127,6 +129,38 @@ namespace ZeroEngine.Feedback
         internal int AcceptedSubmitDraftRevision => _acceptedSubmitDraftRevision;
 
         internal bool HasPendingAttachmentEncodes => _pendingEncodes.Count > 0;
+
+        public bool IsCapturing => _isCapturing || _isAutoCaptureInFlight;
+
+        public bool IsReadyToSubmit =>
+            !IsBusy &&
+            !_isPicking &&
+            !_waitingForPendingSnapshot &&
+            _pendingEncodes.Count == 0 &&
+            _descriptionInput != null &&
+            !string.IsNullOrWhiteSpace(_descriptionInput.text);
+
+        public Button SendButton => _sendButton;
+
+        public Button CancelButton => _cancelButton;
+
+        public Button AttachmentButton => _attachmentButton;
+
+        public Button CloseIconButton => _closeIconButton;
+
+        public FeedbackSubmissionResult? LastSubmissionResult => _lastSubmissionResult;
+
+        public string LastAcceptedSubmissionId => _lastAcceptedSubmissionId;
+
+        public IReadOnlyList<string> GetAttachmentPathsSnapshot() => _attachments.ToArray();
+
+        public bool TryTriggerSend()
+        {
+            if (IsBusy || _isPicking || _descriptionInput == null || string.IsNullOrWhiteSpace(_descriptionInput.text))
+                return false;
+            Submit();
+            return true;
+        }
 
         public TMP_InputField DescriptionInput => _descriptionInput;
 
@@ -1278,9 +1312,14 @@ namespace ZeroEngine.Feedback
                 bool viewAlive = this != null && gameObject != null;
                 if (viewAlive)
                 {
+                    _lastSubmissionResult = result;
+                    if (result.AcceptedLocally && !string.IsNullOrEmpty(result.SubmissionId))
+                        _lastAcceptedSubmissionId = result.SubmissionId;
                     for (int i = 0; i < ownedFilesSnapshot.Length; i++)
                         _inFlightSubmissionOwnedFiles.Remove(ownedFilesSnapshot[i]);
                 }
+
+                FeedbackPanel.NotifyLocalSubmissionCompleted(result);
 
                 if (result.AcceptedLocally)
                 {

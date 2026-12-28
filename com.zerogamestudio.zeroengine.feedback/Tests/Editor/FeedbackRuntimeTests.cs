@@ -867,8 +867,12 @@ namespace ZeroEngine.Feedback.Tests.Editor
         [Test]
         public void DefaultView_AppliesBackdropModesAndSwapsTintWhenBlurredTextureArrives()
         {
-            var root = new GameObject("FeedbackBackdropTestRoot", typeof(RectTransform));
+            var activeScene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
+            bool wasDirty = activeScene.isDirty;
+            var root = UnityEditor.EditorUtility.CreateGameObjectWithHideFlags(
+                "FeedbackBackdropTestRoot", HideFlags.HideAndDontSave, typeof(RectTransform));
             var theme = FeedbackUiTheme.CreatePreset(FeedbackThemePreset.CrimsonInk);
+            Texture2D sample = null;
             try
             {
                 var parent = (RectTransform)root.transform;
@@ -904,7 +908,7 @@ namespace ZeroEngine.Feedback.Tests.Editor
                 Assert.That(blurTint.color, Is.EqualTo(theme.OverlayColor), "Falls back to Dim tint until a blurred frame is supplied.");
                 Assert.That(blurView.HasBlurredBackdrop, Is.False);
 
-                var sample = new Texture2D(16, 9, TextureFormat.RGBA32, false);
+                sample = new Texture2D(16, 9, TextureFormat.RGBA32, false);
                 blurView.ApplyBackdropTexture(sample);
                 Assert.That(blurView.HasBlurredBackdrop, Is.True);
                 Assert.That(blurTint.color, Is.EqualTo(theme.BlurredOverlayColor));
@@ -914,8 +918,15 @@ namespace ZeroEngine.Feedback.Tests.Editor
             }
             finally
             {
+                if (sample != null) UnityEngine.Object.DestroyImmediate(sample);
                 UnityEngine.Object.DestroyImmediate(theme);
                 UnityEngine.Object.DestroyImmediate(root);
+                if (!wasDirty && activeScene.IsValid() && activeScene.isDirty && string.IsNullOrEmpty(activeScene.path))
+                {
+                    UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+                        UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,
+                        UnityEditor.SceneManagement.NewSceneMode.Single);
+                }
             }
         }
 
@@ -1227,7 +1238,10 @@ namespace ZeroEngine.Feedback.Tests.Editor
         [Test]
         public void RestoreDraft_WithFontlessOrNullTextComponent_DoesNotThrowAndPreservesText()
         {
-            var go = new GameObject("FontlessInputTest");
+            var activeScene = UnityEditor.SceneManagement.EditorSceneManager.GetActiveScene();
+            bool wasDirty = activeScene.isDirty;
+            var go = UnityEditor.EditorUtility.CreateGameObjectWithHideFlags(
+                "FontlessInputTest", HideFlags.HideAndDontSave);
             try
             {
                 var input = go.AddComponent<TMPro.TMP_InputField>();
@@ -1242,6 +1256,12 @@ namespace ZeroEngine.Feedback.Tests.Editor
             finally
             {
                 UnityEngine.Object.DestroyImmediate(go);
+                if (!wasDirty && activeScene.IsValid() && activeScene.isDirty && string.IsNullOrEmpty(activeScene.path))
+                {
+                    UnityEditor.SceneManagement.EditorSceneManager.NewScene(
+                        UnityEditor.SceneManagement.NewSceneSetup.EmptyScene,
+                        UnityEditor.SceneManagement.NewSceneMode.Single);
+                }
             }
         }
     }

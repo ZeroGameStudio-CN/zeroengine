@@ -45,6 +45,30 @@ namespace ZeroEngine.Playtest
             this.errorJournal = errorJournal;
         }
 
+        public Task<PlayerEvidence> ExecuteAsync(
+            PlaytestPlanManifest plan,
+            string planRawJson,
+            string runId,
+            string outputRoot,
+            EngineIdentity engine,
+            BuildIdentity build,
+            string participantId = PlaytestProtocolConstants.DefaultParticipantId,
+            int attempt = 1,
+            CancellationToken cancellationToken = default)
+        {
+            return ExecuteAsync(
+                plan,
+                planRawJson,
+                runId,
+                outputRoot,
+                engine,
+                build,
+                options: null,
+                participantId: participantId,
+                attempt: attempt,
+                cancellationToken: cancellationToken);
+        }
+
         public async Task<PlayerEvidence> ExecuteAsync(
             PlaytestPlanManifest plan,
             string planRawJson,
@@ -52,6 +76,7 @@ namespace ZeroEngine.Playtest
             string outputRoot,
             EngineIdentity engine,
             BuildIdentity build,
+            PlaytestSessionOptions options,
             string participantId = PlaytestProtocolConstants.DefaultParticipantId,
             int attempt = 1,
             CancellationToken cancellationToken = default)
@@ -74,15 +99,71 @@ namespace ZeroEngine.Playtest
 
             errorJournal?.SetActiveContext("bootstrap", "bootstrap", 0);
 
+            PlaytestPhaseSpec activePhase = null;
+            int resolvedPhaseIndex = -1;
+            IReadOnlyList<PlaytestStepSpec> stepsToExecute = Array.Empty<PlaytestStepSpec>();
+            string phaseResolutionError = null;
+            try
+            {
+                stepsToExecute = plan.ResolvePhaseSteps(options?.PhaseId, out activePhase, out resolvedPhaseIndex);
+            }
+            catch (Exception ex)
+            {
+                phaseResolutionError = ex.Message;
+            }
+
+            string effectivePhaseId = activePhase?.PhaseId ?? options?.PhaseId;
+            int? effectivePhaseIndex = options?.PhaseIndex ?? (resolvedPhaseIndex >= 0 ? resolvedPhaseIndex : (int?)null);
+            string effectiveProtocolVersion = !string.IsNullOrWhiteSpace(plan.ProtocolVersion)
+                ? plan.ProtocolVersion
+                : (plan.HasMultiPhase || options != null && (!string.IsNullOrWhiteSpace(options.PhaseId) || !string.IsNullOrWhiteSpace(options.HandoffInPath) || !string.IsNullOrWhiteSpace(options.HandoffOutPath))
+                    ? PlaytestProtocolConstants.ProtocolVersionV11
+                    : PlaytestProtocolConstants.ProtocolVersionV1);
+            string effectiveTrafficClass = !string.IsNullOrWhiteSpace(options?.TrafficClass)
+                ? options.TrafficClass
+                : plan.TrafficClass;
+
             IsolationProof isolation = isolationProvider.EstablishAndVerify(plan.IsolationPolicy, outputRoot);
+            isolation ??= new IsolationProof { FailureReason = "IsolationProvider returned null." };
+
+            PhaseHandoff inboundHandoff = null;
+            if (!string.IsNullOrEmpty(phaseResolutionError) && string.IsNullOrEmpty(isolation.FailureReason))
+            {
+                isolation.FailureReason = "phase_resolution_failed:" + phaseResolutionError;
+            }
+            else if (!string.IsNullOrWhiteSpace(options?.HandoffInPath))
+            {
+                if (!PlaytestWitnessEvaluator.ReadAndVerifyPhaseHandoff(
+                        options.HandoffInPath,
+                        options.HandoffInExpectedSha256,
+                        out inboundHandoff,
+                        out string handoffError))
+                {
+                    if (string.IsNullOrEmpty(isolation.FailureReason))
+                        isolation.FailureReason = "phase_handoff_invalid:" + handoffError;
+                }
+                else if (activePhase != null && activePhase.RequireCleanPriorExit &&
+                         (!inboundHandoff.ProcessExitVerifiedByHost ||
+                          (inboundHandoff.PreviousExitCode.HasValue && inboundHandoff.PreviousExitCode.Value != 0)))
+                {
+                    if (string.IsNullOrEmpty(isolation.FailureReason))
+                        isolation.FailureReason =
+                            $"phase_handoff_unverified_prior_exit:verified={inboundHandoff.ProcessExitVerifiedByHost},exit={inboundHandoff.PreviousExitCode?.ToString(CultureInfo.InvariantCulture) ?? "null"}";
+                }
+            }
+
             string canonicalPlanDigest = PlaytestJson.ComputeCanonicalSha256Hex(planRawJson ?? PlaytestJson.Serialize(plan));
             var evidence = new PlayerEvidence
             {
+                ProtocolVersion = effectiveProtocolVersion,
                 RunId = runId,
                 Project = string.IsNullOrWhiteSpace(plan.Project) ? "unknown" : plan.Project,
                 ParticipantId = normalizedParticipant,
                 Attempt = Math.Max(1, attempt),
                 EvidenceSeq = ++evidenceSeq,
+                PhaseId = effectivePhaseId,
+                PhaseIndex = effectivePhaseIndex,
+                TrafficClass = effectiveTrafficClass,
                 Engine = engine ?? new EngineIdentity(),
                 Build = build ?? new BuildIdentity(),
                 Plan = new PlanIdentity
@@ -93,7 +174,7 @@ namespace ZeroEngine.Playtest
                     Suite = string.IsNullOrWhiteSpace(plan.Suite) ? PlaytestSuiteKinds.CombatSoak : plan.Suite,
                     Fidelity = string.IsNullOrWhiteSpace(plan.Fidelity) ? ExecutionFidelities.Real : plan.Fidelity
                 },
-                Isolation = isolation ?? new IsolationProof { FailureReason = "IsolationProvider returned null." },
+                Isolation = isolation,
                 StartedAtUtc = startedAtUtc,
                 UpdatedAtUtc = startedAtUtc,
                 Completed = false,
@@ -105,6 +186,10 @@ namespace ZeroEngine.Playtest
 
             if (!string.IsNullOrWhiteSpace(plan.SaveFixture))
                 evidence.Extensions["saveFixture"] = plan.SaveFixture;
+            if (!string.IsNullOrWhiteSpace(plan.SaveCorpusManifest))
+                evidence.Extensions["saveCorpusManifest"] = plan.SaveCorpusManifest;
+            if (!string.IsNullOrWhiteSpace(options?.ValidationRunId))
+                evidence.Extensions["validationRunId"] = options.ValidationRunId;
 
             WriteEvidenceAtomic(outputRoot, evidence);
 
@@ -152,7 +237,7 @@ namespace ZeroEngine.Playtest
                 CollectSteadyState("session_start", 0, telemetry);
 
                 int stepOrdinal = 0;
-                foreach (var stepSpec in plan.Steps ?? new List<PlaytestStepSpec>())
+                foreach (var stepSpec in stepsToExecute ?? Array.Empty<PlaytestStepSpec>())
                 {
                     stepOrdinal++;
                     int repeatRuns = Math.Max(1, stepSpec.RepeatRuns);
@@ -220,7 +305,14 @@ namespace ZeroEngine.Playtest
                                         if (!string.IsNullOrWhiteSpace(id))
                                             record.ArtifactIds.Add(id);
                                     },
-                                    errorJournal);
+                                    errorJournal,
+                                    phaseId: effectivePhaseId,
+                                    phaseIndex: effectivePhaseIndex,
+                                    inboundHandoff: inboundHandoff,
+                                    isolatedSaveRoot: options?.IsolatedSaveRoot,
+                                    trafficClass: effectiveTrafficClass,
+                                    validationRunId: options?.ValidationRunId,
+                                    witnessProviders: options?.WitnessProviders);
 
                                 PlaytestScenarioOutcome outcome = await scenario.ExecuteAsync(context, cancellationToken);
                                 record.Status = outcome?.Status ?? PlaytestStepStatuses.Failed;
@@ -273,7 +365,9 @@ namespace ZeroEngine.Playtest
                 }
 
                 errorJournal?.SetActiveContext("session_end", "session_end", 0);
-                CollectSteadyState("session_end", Math.Max(0, (plan.Steps?.Sum(s => Math.Max(1, s.RepeatRuns)) ?? 1) - 1), telemetry);
+                CollectSteadyState("session_end", Math.Max(0, (stepsToExecute?.Sum(s => Math.Max(1, s.RepeatRuns)) ?? 1) - 1), telemetry);
+
+                CaptureAndEvaluateStateWitnesses(activePhase, effectivePhaseId, effectivePhaseIndex, runId, inboundHandoff, options, evidence, RegisterArtifact);
             }
             catch (OperationCanceledException)
             {
@@ -330,6 +424,106 @@ namespace ZeroEngine.Playtest
             }
 
             return evidence;
+        }
+
+        private static void CaptureAndEvaluateStateWitnesses(
+            PlaytestPhaseSpec activePhase,
+            string effectivePhaseId,
+            int? effectivePhaseIndex,
+            string runId,
+            PhaseHandoff inboundHandoff,
+            PlaytestSessionOptions options,
+            PlayerEvidence evidence,
+            Action<string, string, string> registerArtifact)
+        {
+            var requestedFacets = new HashSet<string>(StringComparer.Ordinal);
+            if (activePhase?.CaptureWitnessFacets != null)
+            {
+                foreach (string f in activePhase.CaptureWitnessFacets)
+                {
+                    if (!string.IsNullOrWhiteSpace(f))
+                        requestedFacets.Add(f.Trim());
+                }
+            }
+            if (activePhase?.WitnessExpectations != null)
+            {
+                foreach (var exp in activePhase.WitnessExpectations)
+                {
+                    if (exp != null && !string.IsNullOrWhiteSpace(exp.FacetId))
+                        requestedFacets.Add(exp.FacetId.Trim());
+                }
+            }
+
+            List<StateWitnessFacet> capturedFacets = null;
+            if (requestedFacets.Count > 0)
+            {
+                capturedFacets = new List<StateWitnessFacet>();
+                var providers = options?.WitnessProviders ?? Array.Empty<IStateWitnessProvider>();
+                for (int i = 0; i < providers.Count; i++)
+                {
+                    var provider = providers[i];
+                    if (provider == null) continue;
+                    provider.CaptureFacets(requestedFacets, capturedFacets);
+                }
+                evidence.WitnessFacets = capturedFacets;
+            }
+
+            if (activePhase?.WitnessExpectations != null && activePhase.WitnessExpectations.Count > 0)
+            {
+                if (inboundHandoff == null)
+                {
+                    evidence.WitnessComparisons = activePhase.WitnessExpectations
+                        .Select(exp => new StateWitnessComparisonResult
+                        {
+                            FacetId = exp?.FacetId ?? "unknown",
+                            CompareMode = exp?.CompareMode ?? WitnessCompareModes.Exact,
+                            Passed = false,
+                            Detail = "Missing inbound PhaseHandoff required for witness comparison."
+                        })
+                        .ToList();
+                }
+                else if (!string.IsNullOrWhiteSpace(activePhase.CompareWitnessAgainstPhase) &&
+                         !string.Equals(inboundHandoff.PhaseId, activePhase.CompareWitnessAgainstPhase, StringComparison.Ordinal))
+                {
+                    evidence.WitnessComparisons = activePhase.WitnessExpectations
+                        .Select(exp => new StateWitnessComparisonResult
+                        {
+                            FacetId = exp?.FacetId ?? "unknown",
+                            CompareMode = exp?.CompareMode ?? WitnessCompareModes.Exact,
+                            Passed = false,
+                            Detail = $"Inbound handoff phase '{inboundHandoff.PhaseId}' does not match expected '{activePhase.CompareWitnessAgainstPhase}'."
+                        })
+                        .ToList();
+                }
+                else
+                {
+                    evidence.WitnessComparisons = PlaytestWitnessEvaluator.Compare(
+                        inboundHandoff.WitnessFacets,
+                        capturedFacets ?? new List<StateWitnessFacet>(),
+                        activePhase.WitnessExpectations);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(options?.HandoffOutPath))
+            {
+                var handoff = new PhaseHandoff
+                {
+                    DocumentKind = PlaytestProtocolConstants.PhaseHandoffKind,
+                    SchemaVersion = PlaytestProtocolConstants.SchemaVersion,
+                    ProtocolVersion = PlaytestProtocolConstants.ProtocolVersionV11,
+                    RunId = runId,
+                    PhaseId = string.IsNullOrWhiteSpace(effectivePhaseId) ? "phase-0" : effectivePhaseId,
+                    PhaseIndex = effectivePhaseIndex ?? 0,
+                    WrittenAtUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    ProcessExitVerifiedByHost = false,
+                    PreviousExitCode = null,
+                    SaveFiles = PlaytestWitnessEvaluator.CaptureSaveDirectoryDigests(options.IsolatedSaveRoot),
+                    WitnessFacets = capturedFacets ?? new List<StateWitnessFacet>()
+                };
+                string digest = PlaytestWitnessEvaluator.WritePhaseHandoffAtomic(options.HandoffOutPath, handoff);
+                evidence.HandoffDigest = digest;
+                registerArtifact?.Invoke($"handoff-{handoff.PhaseId}", "phase-handoff", options.HandoffOutPath);
+            }
         }
 
         private void CollectSteadyState(string phaseTag, int runIndex, PlaytestTelemetryRecorder telemetry)

@@ -140,7 +140,7 @@ namespace ZGS.Analytics
                             false,
                             FeedbackSubmissionFailure.InvalidRequest));
                 }
-                else if (!AnalyticsConfig.IsUploadConfigured)
+                else if (!AnalyticsConfig.IsEffectiveUploadConfigured)
                 {
                     Complete(
                         completed,

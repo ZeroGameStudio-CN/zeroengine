@@ -27,6 +27,7 @@ namespace ZGS.Analytics
         public bool PartialAttachments { get; }
         public bool SuccessNotified { get; }
         public bool AutomaticRetryScheduled { get; }
+        public string ReceiptId { get; }
 
         internal FeedbackSubmissionStatus(FeedbackUploadQueue.PendingUpload item)
         {
@@ -40,7 +41,8 @@ namespace ZGS.Analytics
             Attempts = Math.Max(item.retryCount, item.attemptCount);
             PartialAttachments = item.partialAttachments;
             SuccessNotified = item.successNotified;
-            AutomaticRetryScheduled = AnalyticsConfig.IsUploadConfigured && (State == FeedbackDeliveryState.Queued ||
+            ReceiptId = item.serverReceiptId ?? string.Empty;
+            AutomaticRetryScheduled = AnalyticsConfig.IsEffectiveUploadConfigured && (State == FeedbackDeliveryState.Queued ||
                 State == FeedbackDeliveryState.Uploading || State == FeedbackDeliveryState.Retrying ||
                 (State == FeedbackDeliveryState.NeedsAction && NextAttemptAt > 0));
         }
@@ -183,11 +185,13 @@ namespace ZGS.Analytics
             while (_recentSubmissions.Count > MaxPendingCount) _recentSubmissions.RemoveAt(0);
         }
 
-        private static void CompleteReceived(PendingUpload pending, bool partial = false)
+        private static void CompleteReceived(PendingUpload pending, bool partial = false, string receiptId = null)
         {
             bool firstConfirmation = !pending.hasServerReceipt;
             pending.hasServerReceipt = true;
             pending.partialAttachments |= partial;
+            if (!string.IsNullOrEmpty(receiptId))
+                pending.serverReceiptId = receiptId;
             pending.nextAttemptAt = 0;
             SetDeliveryState(pending, FeedbackDeliveryState.Received);
             RememberResult(pending);
@@ -201,7 +205,7 @@ namespace ZGS.Analytics
             if (firstConfirmation)
             {
                 NotifyQueuedUploadSucceeded(pending.zipPath);
-                NotifyQueuedSubmissionSucceeded(pending.submissionId);
+                NotifyQueuedSubmissionSucceeded(pending.submissionId, pending.serverReceiptId);
             }
         }
 
@@ -277,7 +281,7 @@ namespace ZGS.Analytics
         {
             bool useV2 = ShouldUseDirectUploadV2(pending);
             if ((!useV2 && !AnalyticsConfig.RequireFeedbackReceipt) ||
-                !AnalyticsConfig.IsUploadConfigured ||
+                !AnalyticsConfig.IsEffectiveUploadConfigured ||
                 string.IsNullOrEmpty(pending.submissionId) ||
                 string.IsNullOrEmpty(pending.fileSha256) ||
                 string.IsNullOrEmpty(ProjectIdentity(pending)))
@@ -286,12 +290,16 @@ namespace ZGS.Analytics
                 yield break;
             }
 
+            TrafficClassContext tc = TrafficClassRegistry.ResolveCurrent();
+            if (!ArtifactUploadService.TryResolveUploadRouting(tc, out string domain, out string envOverride, out string routePrefix, out _))
+            {
+                completed(false, false);
+                yield break;
+            }
+
             if (useV2)
             {
-                string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
-                    ? "canary"
-                    : "prod";
-                string receiptUrl = AnalyticsConfig.ServerUrl.TrimEnd('/') + (domain == "canary" ? "/canary" : string.Empty) + "/upload/v2/receipt";
+                string receiptUrl = AnalyticsConfig.ServerUrl.TrimEnd('/') + routePrefix + "/upload/v2/receipt";
                 var probe = new ArtifactUploadItem
                 {
                     project = ProjectIdentity(pending),
@@ -303,17 +311,20 @@ namespace ZGS.Analytics
                 };
                 ReceiptLookupResult lookup = default;
                 yield return ArtifactUploadService.QueryReceiptV2(receiptUrl, probe, r => lookup = r);
+                if (lookup.State == ReceiptLookupState.Confirmed && !string.IsNullOrEmpty(lookup.ReceiptId))
+                    pending.serverReceiptId = lookup.ReceiptId;
                 completed(lookup.State == ReceiptLookupState.Confirmed, lookup.PartialAttachments);
                 yield break;
             }
 
-            string legacyReceiptUrl = AnalyticsConfig.ServerUrl.TrimEnd('/') + "/upload/receipt";
+            string legacyReceiptUrl = AnalyticsConfig.ServerUrl.TrimEnd('/') + routePrefix + "/upload/receipt";
             string project = ProjectIdentity(pending);
             var spec = new PlayerRouteHttpRequestSpec
             {
                 Mode = PlayerRouteMode.Routed,
                 Service = AnalyticsRouteAdapter.UploadControlServiceName,
                 Operation = "upload_receipt_legacy",
+                EnvironmentOverride = envOverride,
                 LogicalUrl = legacyReceiptUrl,
                 ReplayPolicy = PlayerRouteReplayPolicy.ReadOnlyIdempotent,
                 TotalBudget = TimeSpan.FromSeconds(10),
@@ -323,7 +334,11 @@ namespace ZGS.Analytics
                 {
                     var req = UnityWebRequest.Get(ctx.ResolvedUrl);
                     req.redirectLimit = 0;
-                    req.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
+                    if (string.Equals(domain, "canary", StringComparison.OrdinalIgnoreCase))
+                        req.SetRequestHeader("X-Canary-Upload-Secret", AnalyticsConfig.CanaryUploadSecret ?? string.Empty);
+                    else
+                        req.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
+                    ArtifactUploadService.ApplyTrafficClassHeaders(req, tc);
                     req.SetRequestHeader(SubmissionIdHeaderName, pending.submissionId);
                     req.SetRequestHeader("X-Feedback-Project", project);
                     req.SetRequestHeader("X-Feedback-Content-Sha256", pending.fileSha256);

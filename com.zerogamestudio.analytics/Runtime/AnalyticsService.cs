@@ -64,6 +64,37 @@ namespace ZGS.Analytics
         internal static bool HasDurableDefaultEventStore =>
             HasDurableEventStoreForApp(AnalyticsConfig.AppId);
 
+        internal static bool TryGetServerQueueCounts(out int pendingEvents, out int pendingDiagnostics)
+        {
+            pendingEvents = 0;
+            pendingDiagnostics = 0;
+            bool found = false;
+            foreach (var provider in SnapshotProviders())
+            {
+                if (provider is ZGSServerProvider zgs)
+                {
+                    found = true;
+                    pendingEvents += zgs.PendingEventCount;
+                    pendingDiagnostics += zgs.PendingDiagnosticCount;
+                }
+            }
+            return found;
+        }
+
+        internal static bool TryFlushServerPersistence(int timeoutMs = 500)
+        {
+            bool found = false;
+            foreach (var provider in SnapshotProviders())
+            {
+                if (provider is ZGSServerProvider zgs)
+                {
+                    found = true;
+                    zgs.FlushPersistence(timeoutMs);
+                }
+            }
+            return found;
+        }
+
         private static IAnalyticsProvider[] SnapshotProviders()
         {
             lock (ProvidersLock)

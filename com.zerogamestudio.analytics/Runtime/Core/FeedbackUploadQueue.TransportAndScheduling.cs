@@ -26,7 +26,7 @@ namespace ZGS.Analytics
             string fileSha256 = null,
             string project = null)
         {
-            if (!AnalyticsConfig.IsUploadConfigured)
+            if (!AnalyticsConfig.IsEffectiveUploadConfigured)
             {
                 const string code = FeedbackFailureCodes.NotConfigured;
                 ReportUploadFailure(submissionId, code, "not_configured", attempt: attempt);
@@ -34,8 +34,17 @@ namespace ZGS.Analytics
                 yield break;
             }
 
+            TrafficClassContext trafficClass = TrafficClassRegistry.ResolveCurrent();
+            if (!ArtifactUploadService.TryResolveUploadRouting(trafficClass, out string domain, out string envOverride, out string routePrefix, out string routingFailure))
+            {
+                const string code = FeedbackFailureCodes.NotConfigured;
+                ReportUploadFailure(submissionId, code, routingFailure, attempt: attempt);
+                onComplete?.Invoke(new FeedbackUploadAttempt(false, code, reason: routingFailure));
+                yield break;
+            }
+
             string baseUrl = AnalyticsConfig.ServerUrl.TrimEnd('/');
-            string uploadUrl = baseUrl + "/upload";
+            string uploadUrl = baseUrl + routePrefix + "/upload";
             string fileName = Path.GetFileName(zipPath);
             string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
 
@@ -82,6 +91,7 @@ namespace ZGS.Analytics
                     Mode = PlayerRouteMode.Routed,
                     Service = AnalyticsRouteAdapter.UploadLegacyServiceName,
                     Operation = "feedback_upload",
+                    EnvironmentOverride = envOverride,
                     LogicalUrl = uploadUrl,
                     ReplayPolicy = replayPolicy,
                     TotalBudget = totalBudget,
@@ -95,7 +105,9 @@ namespace ZGS.Analytics
                             prepared,
                             submissionId,
                             idempotencyKey,
-                            ctx.AttemptTimeoutSeconds);
+                            ctx.AttemptTimeoutSeconds,
+                            domain,
+                            trafficClass);
                         return req;
                     }
                 };
@@ -170,7 +182,9 @@ namespace ZGS.Analytics
             MultipartUploadFileBuilder.PreparedMultipartFile prepared,
             string submissionId,
             string idempotencyKey,
-            int timeoutSeconds)
+            int timeoutSeconds,
+            string domain = "prod",
+            TrafficClassContext? trafficClass = null)
         {
             var request = new UnityWebRequest(uploadUrl, UnityWebRequest.kHttpVerbPOST);
             var uploadHandler = new UploadHandlerFile(prepared.TempFilePath);
@@ -179,7 +193,7 @@ namespace ZGS.Analytics
             request.redirectLimit = 0;
             request.timeout = Math.Max(5, timeoutSeconds);
             request.SetRequestHeader("Content-Type", prepared.ContentTypeHeader);
-            ApplyLegacyUploadHeaders(request, submissionId, idempotencyKey);
+            ApplyLegacyUploadHeaders(request, submissionId, idempotencyKey, domain, trafficClass);
             return request;
         }
 
@@ -211,9 +225,16 @@ namespace ZGS.Analytics
         private static void ApplyLegacyUploadHeaders(
             UnityWebRequest request,
             string submissionId,
-            string idempotencyKey)
+            string idempotencyKey,
+            string domain = "prod",
+            TrafficClassContext? trafficClass = null)
         {
-            request.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
+            if (string.Equals(domain, "canary", StringComparison.OrdinalIgnoreCase))
+                request.SetRequestHeader("X-Canary-Upload-Secret", AnalyticsConfig.CanaryUploadSecret ?? string.Empty);
+            else
+                request.SetRequestHeader(UploadSecretHeaderName, AnalyticsConfig.UploadSecret);
+            if (trafficClass.HasValue)
+                ArtifactUploadService.ApplyTrafficClassHeaders(request, trafficClass.Value);
             if (!string.IsNullOrEmpty(idempotencyKey))
             {
                 request.SetRequestHeader(IdempotencyHeaderName, idempotencyKey);
@@ -236,7 +257,7 @@ namespace ZGS.Analytics
             long? recoveryUpdatedAtAnchor = null)
         {
             int attempt = pending.retryCount + 1;
-            if (!AnalyticsConfig.IsUploadConfigured)
+            if (!AnalyticsConfig.IsEffectiveUploadConfigured)
             {
                 const string code = FeedbackFailureCodes.NotConfigured;
                 ReportUploadFailure(pending.submissionId, code, "not_configured", attempt: attempt);
@@ -378,7 +399,8 @@ namespace ZGS.Analytics
                     true,
                     httpStatusCode: outcome.HttpStatusCode,
                     requestId: okRequestId,
-                    partialAttachments: outcome.PartialAttachments));
+                    partialAttachments: outcome.PartialAttachments,
+                    receiptId: outcome.ReceiptId));
                 yield break;
             }
 
@@ -466,7 +488,7 @@ namespace ZGS.Analytics
             {
                 // Let the caller register its local acceptance before a synchronous read/config failure.
                 yield return null;
-                while (AnalyticsConfig.IsUploadConfigured)
+                while (AnalyticsConfig.IsEffectiveUploadConfigured)
                 {
                     if (_pendingUploads == null)
                         LoadQueue();

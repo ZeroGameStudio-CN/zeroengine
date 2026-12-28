@@ -80,6 +80,19 @@ namespace ZeroEngine.Playtest
             new(PlaytestStepStatuses.Inconclusive, detail, false);
     }
 
+    public sealed class PlaytestSessionOptions
+    {
+        public string PhaseId { get; set; }
+        public int? PhaseIndex { get; set; }
+        public string HandoffInPath { get; set; }
+        public string HandoffInExpectedSha256 { get; set; }
+        public string HandoffOutPath { get; set; }
+        public string IsolatedSaveRoot { get; set; }
+        public string TrafficClass { get; set; }
+        public string ValidationRunId { get; set; }
+        public IReadOnlyList<IStateWitnessProvider> WitnessProviders { get; set; }
+    }
+
     public sealed class PlaytestExecutionContext
     {
         public PlaytestPlanManifest Plan { get; }
@@ -90,6 +103,14 @@ namespace ZeroEngine.Playtest
         public int Attempt { get; }
         public string Seed { get; }
         public string SaveFixture => Plan?.SaveFixture;
+        public string SaveCorpusManifest => Plan?.SaveCorpusManifest;
+        public string PhaseId { get; }
+        public int? PhaseIndex { get; }
+        public PhaseHandoff InboundHandoff { get; }
+        public string IsolatedSaveRoot { get; }
+        public string TrafficClass { get; }
+        public string ValidationRunId { get; }
+        public IReadOnlyList<IStateWitnessProvider> WitnessProviders { get; }
         public PlaytestTelemetryRecorder Telemetry { get; }
         public PlaytestWatchdog Watchdog { get; }
         public PlaytestRuntimeErrorJournal ErrorJournal { get; }
@@ -106,7 +127,14 @@ namespace ZeroEngine.Playtest
             PlaytestTelemetryRecorder telemetry,
             PlaytestWatchdog watchdog,
             Action<string, string, string> registerArtifactFile,
-            PlaytestRuntimeErrorJournal errorJournal = null)
+            PlaytestRuntimeErrorJournal errorJournal = null,
+            string phaseId = null,
+            int? phaseIndex = null,
+            PhaseHandoff inboundHandoff = null,
+            string isolatedSaveRoot = null,
+            string trafficClass = null,
+            string validationRunId = null,
+            IReadOnlyList<IStateWitnessProvider> witnessProviders = null)
         {
             Plan = plan ?? throw new ArgumentNullException(nameof(plan));
             StepSpec = stepSpec ?? throw new ArgumentNullException(nameof(stepSpec));
@@ -119,6 +147,13 @@ namespace ZeroEngine.Playtest
             Watchdog = watchdog ?? throw new ArgumentNullException(nameof(watchdog));
             RegisterArtifactFile = registerArtifactFile;
             ErrorJournal = errorJournal;
+            PhaseId = phaseId;
+            PhaseIndex = phaseIndex;
+            InboundHandoff = inboundHandoff;
+            IsolatedSaveRoot = isolatedSaveRoot;
+            TrafficClass = trafficClass;
+            ValidationRunId = validationRunId;
+            WitnessProviders = witnessProviders ?? Array.Empty<IStateWitnessProvider>();
         }
 
         public T GetParameter<T>(string key, T defaultValue)

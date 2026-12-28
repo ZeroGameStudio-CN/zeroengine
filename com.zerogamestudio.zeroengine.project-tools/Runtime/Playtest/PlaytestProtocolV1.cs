@@ -11,11 +11,15 @@ namespace ZeroEngine.Playtest
     public static class PlaytestProtocolConstants
     {
         public const int SchemaVersion = 1;
+        public const string ProtocolVersionV1 = "1.0";
+        public const string ProtocolVersionV11 = "1.1";
         public const string PlayerEvidenceKind = "PlayerEvidence";
+        public const string PhaseHandoffKind = "PhaseHandoff";
         public const string RunReportKind = "RunReport";
         public const string DefaultParticipantId = "player-1";
         public const string DefaultParticipantRole = "player";
         public const string RuntimeErrorsFileName = "runtime-errors.jsonl";
+        public const string HandoffFileName = "phase-handoff.json";
     }
 
     public static class PlaytestSuiteKinds
@@ -26,6 +30,22 @@ namespace ZeroEngine.Playtest
         public const string ModeCoverage = "mode-coverage";
         public const string Performance = "performance";
         public const string Endurance = "endurance";
+        public const string OnlineValidation = "online-validation";
+        public const string Leaderboards = "leaderboards";
+    }
+
+    public static class PlaytestTrafficClasses
+    {
+        public const string Production = "production";
+        public const string Validation = "validation";
+        public const string Development = "development";
+    }
+
+    public static class WitnessCompareModes
+    {
+        public const string Exact = "exact";
+        public const string Ignore = "ignore";
+        public const string Tolerance = "tolerance";
     }
 
     public static class ExecutionFidelities
@@ -288,15 +308,84 @@ namespace ZeroEngine.Playtest
     }
 
     [Serializable]
+    public sealed class WitnessFacetExpectation
+    {
+        [JsonProperty("facetId")] public string FacetId;
+        [JsonProperty("compareMode")] public string CompareMode = WitnessCompareModes.Exact;
+        [JsonProperty("tolerance", NullValueHandling = NullValueHandling.Ignore)] public double? Tolerance;
+        [JsonProperty("requiredFields", NullValueHandling = NullValueHandling.Ignore)] public List<string> RequiredFields;
+    }
+
+    [Serializable]
+    public sealed class PlaytestPhaseSpec
+    {
+        [JsonProperty("phaseId")] public string PhaseId;
+        [JsonProperty("description", NullValueHandling = NullValueHandling.Ignore)] public string Description;
+        [JsonProperty("requireCleanPriorExit")] public bool RequireCleanPriorExit = true;
+        [JsonProperty("preserveIsolatedSave")] public bool PreserveIsolatedSave = true;
+        [JsonProperty("budgetSeconds", NullValueHandling = NullValueHandling.Ignore)] public double? BudgetSeconds;
+        [JsonProperty("steps")] public List<PlaytestStepSpec> Steps = new();
+        [JsonProperty("captureWitnessFacets", NullValueHandling = NullValueHandling.Ignore)] public List<string> CaptureWitnessFacets;
+        [JsonProperty("compareWitnessAgainstPhase", NullValueHandling = NullValueHandling.Ignore)] public string CompareWitnessAgainstPhase;
+        [JsonProperty("witnessExpectations", NullValueHandling = NullValueHandling.Ignore)] public List<WitnessFacetExpectation> WitnessExpectations;
+    }
+
+    [Serializable]
+    public sealed class SaveFileDigest
+    {
+        [JsonProperty("relativePath")] public string RelativePath;
+        [JsonProperty("bytes")] public long Bytes;
+        [JsonProperty("sha256")] public string Sha256;
+    }
+
+    [Serializable]
+    public sealed class StateWitnessFacet
+    {
+        [JsonProperty("facetId")] public string FacetId;
+        [JsonProperty("capturedAtUtc")] public string CapturedAtUtc;
+        [JsonProperty("fields")] public Dictionary<string, object> Fields = new();
+    }
+
+    [Serializable]
+    public sealed class StateWitnessComparisonResult
+    {
+        [JsonProperty("facetId")] public string FacetId;
+        [JsonProperty("compareMode")] public string CompareMode = WitnessCompareModes.Exact;
+        [JsonProperty("passed")] public bool Passed;
+        [JsonProperty("detail")] public string Detail;
+    }
+
+    [Serializable]
+    public sealed class PhaseHandoff
+    {
+        [JsonProperty("documentKind")] public string DocumentKind = PlaytestProtocolConstants.PhaseHandoffKind;
+        [JsonProperty("schemaVersion")] public int SchemaVersion = PlaytestProtocolConstants.SchemaVersion;
+        [JsonProperty("protocolVersion")] public string ProtocolVersion = PlaytestProtocolConstants.ProtocolVersionV11;
+        [JsonProperty("runId")] public string RunId;
+        [JsonProperty("phaseId")] public string PhaseId;
+        [JsonProperty("phaseIndex")] public int PhaseIndex;
+        [JsonProperty("writtenAtUtc")] public string WrittenAtUtc;
+        [JsonProperty("processExitVerifiedByHost")] public bool ProcessExitVerifiedByHost;
+        [JsonProperty("previousExitCode")] public int? PreviousExitCode;
+        [JsonProperty("saveFiles")] public List<SaveFileDigest> SaveFiles = new();
+        [JsonProperty("witnessFacets")] public List<StateWitnessFacet> WitnessFacets = new();
+    }
+
+    [Serializable]
     public sealed class PlayerEvidence
     {
         [JsonProperty("documentKind")] public string DocumentKind = PlaytestProtocolConstants.PlayerEvidenceKind;
         [JsonProperty("schemaVersion")] public int SchemaVersion = PlaytestProtocolConstants.SchemaVersion;
+        [JsonProperty("protocolVersion")] public string ProtocolVersion = PlaytestProtocolConstants.ProtocolVersionV1;
         [JsonProperty("runId")] public string RunId;
         [JsonProperty("project")] public string Project;
         [JsonProperty("participantId")] public string ParticipantId = PlaytestProtocolConstants.DefaultParticipantId;
         [JsonProperty("attempt")] public int Attempt = 1;
         [JsonProperty("evidenceSeq")] public int EvidenceSeq = 1;
+        [JsonProperty("phaseId", NullValueHandling = NullValueHandling.Ignore)] public string PhaseId;
+        [JsonProperty("phaseIndex", NullValueHandling = NullValueHandling.Ignore)] public int? PhaseIndex;
+        [JsonProperty("handoffDigest", NullValueHandling = NullValueHandling.Ignore)] public string HandoffDigest;
+        [JsonProperty("trafficClass", NullValueHandling = NullValueHandling.Ignore)] public string TrafficClass;
         [JsonProperty("engine")] public EngineIdentity Engine = new();
         [JsonProperty("build")] public BuildIdentity Build = new();
         [JsonProperty("plan")] public PlanIdentity Plan = new();
@@ -312,6 +401,8 @@ namespace ZeroEngine.Playtest
         [JsonProperty("steps")] public List<StepExecutionRecord> Steps = new();
         [JsonProperty("coverage")] public CoverageSummary Coverage = new();
         [JsonProperty("witnesses")] public List<PositiveWitness> Witnesses = new();
+        [JsonProperty("witnessFacets", NullValueHandling = NullValueHandling.Ignore)] public List<StateWitnessFacet> WitnessFacets;
+        [JsonProperty("witnessComparisons", NullValueHandling = NullValueHandling.Ignore)] public List<StateWitnessComparisonResult> WitnessComparisons;
         [JsonProperty("shortcuts")] public List<ShortcutEvent> Shortcuts = new();
         [JsonProperty("metrics")] public List<MetricSample> Metrics = new();
         [JsonProperty("eventWindows")] public List<EventHitchWindow> EventWindows = new();
@@ -344,19 +435,64 @@ namespace ZeroEngine.Playtest
     public sealed class PlaytestPlanManifest
     {
         [JsonProperty("schemaVersion")] public int SchemaVersion = PlaytestProtocolConstants.SchemaVersion;
+        [JsonProperty("protocolVersion")] public string ProtocolVersion = PlaytestProtocolConstants.ProtocolVersionV1;
         [JsonProperty("id")] public string Id;
         [JsonProperty("revision")] public int Revision = 1;
         [JsonProperty("project")] public string Project;
         [JsonProperty("suite")] public string Suite = PlaytestSuiteKinds.CombatSoak;
         [JsonProperty("fidelity")] public string Fidelity = ExecutionFidelities.Real;
         [JsonProperty("isolationPolicy")] public string IsolationPolicy = IsolationPolicies.Offline;
+        [JsonProperty("trafficClass", NullValueHandling = NullValueHandling.Ignore)] public string TrafficClass;
         [JsonProperty("saveFixture")] public string SaveFixture;
+        [JsonProperty("saveCorpusManifest", NullValueHandling = NullValueHandling.Ignore)] public string SaveCorpusManifest;
         [JsonProperty("requireFullCapabilityCoverage")] public bool RequireFullCapabilityCoverage;
         [JsonProperty("budgetSeconds")] public double BudgetSeconds = 2400d;
         [JsonProperty("watchdog")] public PlaytestWatchdogPolicy Watchdog = new();
         [JsonProperty("sessionPlan")] public SessionPlan SessionPlan = SessionPlan.SinglePlayer();
         [JsonProperty("requiredWitnessIds")] public List<string> RequiredWitnessIds = new();
         [JsonProperty("steps")] public List<PlaytestStepSpec> Steps = new();
+        [JsonProperty("phases", NullValueHandling = NullValueHandling.Ignore)] public List<PlaytestPhaseSpec> Phases;
+
+        [JsonIgnore]
+        public bool HasMultiPhase => Phases != null && Phases.Count > 0;
+
+        public IReadOnlyList<PlaytestStepSpec> ResolvePhaseSteps(
+            string requestedPhaseId,
+            out PlaytestPhaseSpec activePhase,
+            out int resolvedPhaseIndex)
+        {
+            activePhase = null;
+            resolvedPhaseIndex = -1;
+
+            if (!HasMultiPhase)
+            {
+                if (!string.IsNullOrWhiteSpace(requestedPhaseId))
+                    throw new InvalidOperationException(
+                        $"Manifest '{Id}' does not declare phases[] but phase '{requestedPhaseId}' was requested.");
+                return Steps ?? new List<PlaytestStepSpec>();
+            }
+
+            if (string.IsNullOrWhiteSpace(requestedPhaseId))
+            {
+                activePhase = Phases[0];
+                resolvedPhaseIndex = 0;
+                return activePhase.Steps ?? new List<PlaytestStepSpec>();
+            }
+
+            for (int i = 0; i < Phases.Count; i++)
+            {
+                var candidate = Phases[i];
+                if (candidate != null && string.Equals(candidate.PhaseId, requestedPhaseId, StringComparison.Ordinal))
+                {
+                    activePhase = candidate;
+                    resolvedPhaseIndex = i;
+                    return candidate.Steps ?? new List<PlaytestStepSpec>();
+                }
+            }
+
+            throw new InvalidOperationException(
+                $"Phase '{requestedPhaseId}' not found in manifest '{Id}'.");
+        }
     }
 
     public static class PlaytestJson
@@ -403,6 +539,29 @@ namespace ZeroEngine.Playtest
             for (int i = 0; i < hash.Length; i++)
                 sb.Append(hash[i].ToString("x2"));
             return sb.ToString();
+        }
+
+        public static string ComputeFileSha256Hex(string filePath)
+        {
+            using var stream = System.IO.File.OpenRead(filePath);
+            using var sha = SHA256.Create();
+            byte[] hash = sha.ComputeHash(stream);
+            var sb = new StringBuilder(hash.Length * 2);
+            for (int i = 0; i < hash.Length; i++)
+                sb.Append(hash[i].ToString("x2"));
+            return sb.ToString();
+        }
+
+        public static void WriteAtomicUtf8(string filePath, string content)
+        {
+            string dir = System.IO.Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir))
+                System.IO.Directory.CreateDirectory(dir);
+            string tmp = filePath + ".tmp";
+            System.IO.File.WriteAllText(tmp, content ?? string.Empty, new UTF8Encoding(false));
+            if (System.IO.File.Exists(filePath))
+                System.IO.File.Delete(filePath);
+            System.IO.File.Move(tmp, filePath);
         }
     }
 }

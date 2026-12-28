@@ -12,7 +12,8 @@ namespace ZeroEngine.Playtest
         StepInconclusive = 4,
         WitnessUnsatisfied = 5,
         CoverageInvalidated = 6,
-        RuntimeErrorsExceeded = 7
+        RuntimeErrorsExceeded = 7,
+        WitnessComparisonFailed = 8
     }
 
     public sealed class PlaytestVerdictPolicy
@@ -111,6 +112,22 @@ namespace ZeroEngine.Playtest
                     var w = evidence.Witnesses[i];
                     if (w != null && w.Required && !w.Satisfied)
                         Record(PlaytestSessionVerdict.WitnessUnsatisfied, $"witness_unsatisfied:{w.Id}");
+                }
+            }
+
+            // 4b. State witness facet comparisons (Protocol v1.1 multi-phase verification).
+            if (evidence.WitnessComparisons != null)
+            {
+                for (int i = 0; i < evidence.WitnessComparisons.Count; i++)
+                {
+                    var cmp = evidence.WitnessComparisons[i];
+                    if (cmp != null && !cmp.Passed)
+                    {
+                        string detail = string.IsNullOrWhiteSpace(cmp.Detail)
+                            ? cmp.FacetId
+                            : $"{cmp.FacetId}:{cmp.Detail}";
+                        Record(PlaytestSessionVerdict.WitnessComparisonFailed, $"witness_comparison_failed:{detail}");
+                    }
                 }
             }
 

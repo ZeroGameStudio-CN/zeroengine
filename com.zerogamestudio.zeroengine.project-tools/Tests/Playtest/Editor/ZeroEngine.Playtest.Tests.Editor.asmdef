@@ -3,7 +3,10 @@
   "rootNamespace": "ZeroEngine.Playtest.Tests.Editor",
   "references": [
     "ZeroEngine.Playtest",
+    "ZeroEngine.Playtest.Unity",
     "ZeroEngine.Playtest.Numerics",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

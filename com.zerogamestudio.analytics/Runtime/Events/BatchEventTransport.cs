@@ -26,6 +26,8 @@ namespace ZGS.Analytics
         public string ClientChannel { get; }
         public string ClientPlatform { get; }
         public string ClientPlatformFamily { get; }
+        public string TrafficClassHeader { get; }
+        public string ValidationRunIdHeader { get; }
 
         public BatchHttpRequest(
             string logicalUrl,
@@ -53,7 +55,9 @@ namespace ZGS.Analytics
             string clientVersion = null,
             string clientChannel = null,
             string clientPlatform = null,
-            string clientPlatformFamily = null)
+            string clientPlatformFamily = null,
+            string trafficClassHeader = null,
+            string validationRunIdHeader = null)
         {
             LogicalUrl = logicalUrl;
             Secret = secret;
@@ -65,6 +69,8 @@ namespace ZGS.Analytics
             ClientChannel = clientChannel ?? string.Empty;
             ClientPlatform = clientPlatform ?? string.Empty;
             ClientPlatformFamily = clientPlatformFamily ?? string.Empty;
+            TrafficClassHeader = trafficClassHeader ?? string.Empty;
+            ValidationRunIdHeader = validationRunIdHeader ?? string.Empty;
         }
     }
 
@@ -175,6 +181,10 @@ namespace ZGS.Analytics
                         req.SetRequestHeader(ExceptionPolicyStore.ClientPlatformRequestHeaderName, request.ClientPlatform);
                     if (!string.IsNullOrEmpty(request.ClientPlatformFamily))
                         req.SetRequestHeader(ExceptionPolicyStore.ClientPlatformFamilyRequestHeaderName, request.ClientPlatformFamily);
+                    if (!string.IsNullOrEmpty(request.TrafficClassHeader))
+                        req.SetRequestHeader(TrafficClassWire.HeaderName, request.TrafficClassHeader);
+                    if (!string.IsNullOrEmpty(request.ValidationRunIdHeader))
+                        req.SetRequestHeader(TrafficClassWire.ValidationRunIdHeaderName, request.ValidationRunIdHeader);
                     if (request.IsGzipped)
                         req.SetRequestHeader("Content-Encoding", "gzip");
                     req.timeout = ctx.AttemptTimeoutSeconds;
@@ -232,6 +242,7 @@ namespace ZGS.Analytics
         private readonly Func<string> _clientChannelProvider;
         private readonly Func<string> _clientPlatformProvider;
         private readonly Func<string> _clientPlatformFamilyProvider;
+        private readonly Func<TrafficClassContext> _trafficClassProvider;
         private readonly int _maxBatchItems;
         private readonly int _maxBatchUtf8Bytes;
         private readonly object _stateLock = new();
@@ -268,7 +279,8 @@ namespace ZGS.Analytics
             Func<string> clientVersionProvider = null,
             Func<string> clientChannelProvider = null,
             Func<string> clientPlatformProvider = null,
-            Func<string> clientPlatformFamilyProvider = null)
+            Func<string> clientPlatformFamilyProvider = null,
+            Func<TrafficClassContext> trafficClassProvider = null)
         {
             if (string.IsNullOrWhiteSpace(serverBaseUrl))
                 throw new ArgumentException("serverBaseUrl is required", nameof(serverBaseUrl));
@@ -290,6 +302,7 @@ namespace ZGS.Analytics
             _clientChannelProvider = clientChannelProvider;
             _clientPlatformProvider = clientPlatformProvider;
             _clientPlatformFamilyProvider = clientPlatformFamilyProvider;
+            _trafficClassProvider = trafficClassProvider ?? TrafficClassRegistry.ResolveCurrent;
         }
 
         public void TriggerFlush()
@@ -461,13 +474,30 @@ namespace ZGS.Analytics
                 try { clientFam = SanitizeAsciiHeaderValue((_clientPlatformFamilyProvider() ?? string.Empty).Trim().ToLowerInvariant(), 64); }
                 catch { clientFam = null; }
             }
+            string trafficClassHeader = null;
+            string validationRunIdHeader = null;
+            if (_trafficClassProvider != null)
+            {
+                try
+                {
+                    TrafficClassContext tc = _trafficClassProvider();
+                    trafficClassHeader = SanitizeAsciiHeaderValue(tc.WireValue, 32);
+                    if (tc.TrafficClass == TrafficClass.Validation && TrafficClassWire.IsValidValidationRunId(tc.ValidationRunId))
+                        validationRunIdHeader = SanitizeAsciiHeaderValue(tc.ValidationRunId, 64);
+                }
+                catch
+                {
+                    trafficClassHeader = null;
+                    validationRunIdHeader = null;
+                }
+            }
             if (rawUtf8.Length >= GzipThresholdBytes)
             {
                 byte[] gzipped = CompressGzip(rawUtf8);
                 if (gzipped.Length < rawUtf8.Length)
-                    return new BatchHttpRequest(_batchUrl, _secret, gzipped, true, rawUtf8.Length, clientRev, clientVer, clientChan, clientPlat, clientFam);
+                    return new BatchHttpRequest(_batchUrl, _secret, gzipped, true, rawUtf8.Length, clientRev, clientVer, clientChan, clientPlat, clientFam, trafficClassHeader, validationRunIdHeader);
             }
-            return new BatchHttpRequest(_batchUrl, _secret, rawUtf8, false, rawUtf8.Length, clientRev, clientVer, clientChan, clientPlat, clientFam);
+            return new BatchHttpRequest(_batchUrl, _secret, rawUtf8, false, rawUtf8.Length, clientRev, clientVer, clientChan, clientPlat, clientFam, trafficClassHeader, validationRunIdHeader);
         }
 
         /// <summary>Returns true to continue draining immediately, false to stop and respect backoff.</summary>

@@ -80,6 +80,7 @@ namespace ZGS.Analytics
             public bool PartialAttachments { get; }
             public string ParentLinkToken { get; }
             public long ParentLinkExpiresAtUtc { get; }
+            public string ReceiptId { get; }
 
             public AttemptOutcome(
                 bool succeeded,
@@ -92,7 +93,8 @@ namespace ZGS.Analytics
                 string parentLinkToken = null,
                 long parentLinkExpiresAtUtc = 0,
                 string requestId = null,
-                bool deliveryUncertain = false)
+                bool deliveryUncertain = false,
+                string receiptId = null)
             {
                 Succeeded = succeeded;
                 TerminalFailure = terminalFailure;
@@ -105,6 +107,7 @@ namespace ZGS.Analytics
                 PartialAttachments = partialAttachments;
                 ParentLinkToken = parentLinkToken ?? string.Empty;
                 ParentLinkExpiresAtUtc = parentLinkExpiresAtUtc;
+                ReceiptId = receiptId ?? string.Empty;
             }
         }
 
@@ -120,6 +123,8 @@ namespace ZGS.Analytics
             public string content_type;
             public string parent_submission_id;
             public string parent_link_token;
+            public string traffic_class;
+            public string validation_run_id;
         }
 
         [Serializable]
@@ -127,6 +132,54 @@ namespace ZGS.Analytics
         {
             public string commit_token;
             public string version;
+            public string traffic_class;
+            public string validation_run_id;
+        }
+
+        internal static bool TryResolveUploadRouting(
+            TrafficClassContext tc,
+            out string domain,
+            out string envOverride,
+            out string routePrefix,
+            out string failureReason)
+        {
+            domain = "prod";
+            envOverride = null;
+            routePrefix = string.Empty;
+            failureReason = null;
+
+            if (tc.TrafficClass == TrafficClass.Validation)
+            {
+                if (!tc.IsValidForWire(out string wireErr))
+                {
+                    failureReason = wireErr ?? "validation_run_id_invalid";
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(AnalyticsConfig.CanaryUploadSecret))
+                {
+                    failureReason = "validation_canary_secret_missing";
+                    return false;
+                }
+                domain = "canary";
+                envOverride = "canary";
+                routePrefix = "/canary";
+                return true;
+            }
+
+            domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
+                ? "canary"
+                : "prod";
+            envOverride = domain == "canary" ? "canary" : null;
+            routePrefix = domain == "canary" ? "/canary" : string.Empty;
+            return true;
+        }
+
+        internal static void ApplyTrafficClassHeaders(UnityWebRequest req, TrafficClassContext tc)
+        {
+            if (req == null) return;
+            req.SetRequestHeader(TrafficClassWire.HeaderName, tc.WireValue);
+            if (tc.TrafficClass == TrafficClass.Validation && TrafficClassWire.IsValidValidationRunId(tc.ValidationRunId))
+                req.SetRequestHeader(TrafficClassWire.ValidationRunIdHeaderName, tc.ValidationRunId);
         }
 
         public static IEnumerator ExecuteUploadAttempt(
@@ -147,9 +200,16 @@ namespace ZGS.Analytics
             Action<AttemptOutcome> onComplete,
             Func<string> validatePayloadBeforePresign = null)
         {
-            if (item == null || !AnalyticsConfig.IsUploadConfigured)
+            if (item == null || !AnalyticsConfig.IsEffectiveUploadConfigured)
             {
                 onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.NotConfigured, reason: "not_configured"));
+                yield break;
+            }
+
+            TrafficClassContext trafficClass = TrafficClassRegistry.ResolveCurrent();
+            if (!TryResolveUploadRouting(trafficClass, out string domain, out string envOverride, out string routePrefix, out string routingFailure))
+            {
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.NotConfigured, reason: routingFailure));
                 yield break;
             }
 
@@ -179,11 +239,6 @@ namespace ZGS.Analytics
                 yield break;
             }
 
-            string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
-                ? "canary"
-                : "prod";
-            string envOverride = domain == "canary" ? "canary" : null;
-            string routePrefix = domain == "canary" ? "/canary" : string.Empty;
             string baseUrl = AnalyticsConfig.ServerUrl.TrimEnd('/');
 
             // Active ticket recovery (both same-process and cross-restart) runs BEFORE local file checks:
@@ -205,7 +260,8 @@ namespace ZGS.Analytics
                         true,
                         partialAttachments: lookup.PartialAttachments,
                         parentLinkToken: lookup.ParentLinkToken,
-                        parentLinkExpiresAtUtc: lookup.ParentLinkExpiresAtUtc));
+                        parentLinkExpiresAtUtc: lookup.ParentLinkExpiresAtUtc,
+                        receiptId: lookup.ReceiptId));
                     yield break;
                 }
                 if (lookup.State == ReceiptLookupState.Conflict)
@@ -286,7 +342,9 @@ namespace ZGS.Analytics
                 original_sha256 = item.fileSha256,
                 content_type = string.IsNullOrEmpty(item.contentType) ? "application/octet-stream" : item.contentType,
                 parent_submission_id = item.parentSubmissionId ?? string.Empty,
-                parent_link_token = item.parentLinkToken ?? string.Empty
+                parent_link_token = item.parentLinkToken ?? string.Empty,
+                traffic_class = trafficClass.WireValue,
+                validation_run_id = trafficClass.TrafficClass == TrafficClass.Validation ? (trafficClass.ValidationRunId ?? string.Empty) : string.Empty
             });
 
             string logicalPresignUrl = baseUrl + routePrefix + "/upload/v2/presign";
@@ -301,7 +359,7 @@ namespace ZGS.Analytics
                 TotalBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.PresignTimeoutSeconds),
                 MinAttemptTimeoutSeconds = 2,
                 MaxAttemptTimeoutSeconds = ArtifactTransportPolicy.PresignTimeoutSeconds,
-                RequestFactory = ctx => CreateAuthenticatedJsonPost(ctx.ResolvedUrl, presignJson, domain, ctx.AttemptTimeoutSeconds)
+                RequestFactory = ctx => CreateAuthenticatedJsonPost(ctx.ResolvedUrl, presignJson, domain, trafficClass, ctx.AttemptTimeoutSeconds)
             };
 
             var presignTask = AnalyticsRouteAdapter.StartHttpTask(presignSpec);
@@ -372,7 +430,7 @@ namespace ZGS.Analytics
                              string.Equals(presign.original_sha256, item.fileSha256, StringComparison.OrdinalIgnoreCase) &&
                              !string.IsNullOrEmpty(presign.receipt_id);
                 onComplete?.Invoke(valid
-                    ? new AttemptOutcome(true, partialAttachments: presign.partial, parentLinkToken: presign.parent_link_token, parentLinkExpiresAtUtc: presign.parent_link_expires_at)
+                    ? new AttemptOutcome(true, partialAttachments: presign.partial, parentLinkToken: presign.parent_link_token, parentLinkExpiresAtUtc: presign.parent_link_expires_at, receiptId: presign.receipt_id)
                     : new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "unverified_already_committed"));
                 yield break;
             }
@@ -520,14 +578,18 @@ namespace ZGS.Analytics
             ArtifactUploadItem item,
             Action<AttemptOutcome> onComplete)
         {
-            string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
-                ? "canary"
-                : "prod";
-            string envOverride = domain == "canary" ? "canary" : null;
+            TrafficClassContext trafficClass = TrafficClassRegistry.ResolveCurrent();
+            if (!TryResolveUploadRouting(trafficClass, out string domain, out string envOverride, out _, out string routingFailure))
+            {
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.NotConfigured, reason: routingFailure));
+                yield break;
+            }
             string json = JsonUtility.ToJson(new CommitRequestBody
             {
                 commit_token = item.activeCommitToken,
-                version = string.IsNullOrEmpty(item.version) ? "unknown" : item.version
+                version = string.IsNullOrEmpty(item.version) ? "unknown" : item.version,
+                traffic_class = trafficClass.WireValue,
+                validation_run_id = trafficClass.TrafficClass == TrafficClass.Validation ? (trafficClass.ValidationRunId ?? string.Empty) : string.Empty
             });
 
             var commitSpec = new PlayerRouteHttpRequestSpec
@@ -541,7 +603,7 @@ namespace ZGS.Analytics
                 TotalBudget = TimeSpan.FromSeconds(ArtifactTransportPolicy.CommitTimeoutSeconds),
                 MinAttemptTimeoutSeconds = 2,
                 MaxAttemptTimeoutSeconds = ArtifactTransportPolicy.CommitTimeoutSeconds,
-                RequestFactory = ctx => CreateAuthenticatedJsonPost(ctx.ResolvedUrl, json, domain, ctx.AttemptTimeoutSeconds)
+                RequestFactory = ctx => CreateAuthenticatedJsonPost(ctx.ResolvedUrl, json, domain, trafficClass, ctx.AttemptTimeoutSeconds)
             };
 
             var commitTask = AnalyticsRouteAdapter.StartHttpTask(commitSpec);
@@ -575,7 +637,8 @@ namespace ZGS.Analytics
                         partialAttachments: parsed.partial,
                         parentLinkToken: parsed.parent_link_token,
                         parentLinkExpiresAtUtc: parsed.parent_link_expires_at,
-                        requestId: reqId));
+                        requestId: reqId,
+                        receiptId: parsed.receipt_id));
                     yield break;
                 }
                 onComplete?.Invoke(new AttemptOutcome(false, failureCode: FeedbackFailureCodes.ResponseProcessing, reason: "commit_receipt_unverified", httpStatusCode: statusCode, requestId: reqId));
@@ -613,10 +676,12 @@ namespace ZGS.Analytics
             ArtifactUploadItem item,
             Action<ReceiptLookupResult> onComplete)
         {
-            string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
-                ? "canary"
-                : "prod";
-            string envOverride = domain == "canary" ? "canary" : null;
+            TrafficClassContext trafficClass = TrafficClassRegistry.ResolveCurrent();
+            if (!TryResolveUploadRouting(trafficClass, out string domain, out string envOverride, out _, out string routingFailure))
+            {
+                onComplete?.Invoke(new ReceiptLookupResult(ReceiptLookupState.Indeterminate, reason: routingFailure));
+                yield break;
+            }
 
             var receiptSpec = new PlayerRouteHttpRequestSpec
             {
@@ -635,6 +700,7 @@ namespace ZGS.Analytics
                     req.redirectLimit = 0;
                     req.timeout = ctx.AttemptTimeoutSeconds;
                     SetDomainSecretHeader(req, domain);
+                    ApplyTrafficClassHeaders(req, trafficClass);
                     req.SetRequestHeader("X-Feedback-Project", item.project ?? string.Empty);
                     req.SetRequestHeader("X-Artifact-Category", item.category ?? ArtifactCategories.Feedback);
                     req.SetRequestHeader("X-Feedback-Submission-Id", item.submissionId ?? string.Empty);
@@ -691,11 +757,13 @@ namespace ZGS.Analytics
         {
             int budgetSeconds = ArtifactTransportPolicy.ComputeLegacyPostTimeoutSeconds(item.fileSize);
             string baseUrl = AnalyticsConfig.ServerUrl.TrimEnd('/');
-            string domain = string.Equals(AnalyticsConfig.ArtifactUploadDomain, "canary", StringComparison.OrdinalIgnoreCase)
-                ? "canary"
-                : "prod";
-            string envOverride = domain == "canary" ? "canary" : null;
-            string uploadUrl = baseUrl + (domain == "canary" ? "/canary/upload" : "/upload");
+            TrafficClassContext trafficClass = TrafficClassRegistry.ResolveCurrent();
+            if (!TryResolveUploadRouting(trafficClass, out string domain, out string envOverride, out string routePrefix, out string routingFailure))
+            {
+                onComplete?.Invoke(new AttemptOutcome(false, terminalFailure: false, failureCode: FeedbackFailureCodes.NotConfigured, reason: routingFailure));
+                yield break;
+            }
+            string uploadUrl = baseUrl + routePrefix + "/upload";
 
             string version = string.IsNullOrEmpty(item.version) ? "unknown" : item.version;
             string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
@@ -754,6 +822,7 @@ namespace ZGS.Analytics
                         req.timeout = ctx.AttemptTimeoutSeconds;
                         req.SetRequestHeader("Content-Type", prepared.ContentTypeHeader);
                         SetDomainSecretHeader(req, domain);
+                        ApplyTrafficClassHeaders(req, trafficClass);
                         if (!string.IsNullOrEmpty(item.idempotencyKey))
                             req.SetRequestHeader("Idempotency-Key", item.idempotencyKey);
                         if (!string.IsNullOrEmpty(item.submissionId))
@@ -783,7 +852,7 @@ namespace ZGS.Analytics
                 bool validAck = IsValidLegacyFallbackAck(ack, item);
                 if (validAck)
                 {
-                    onComplete?.Invoke(new AttemptOutcome(true, httpStatusCode: response.HttpStatusCode, partialAttachments: ack.partial, requestId: reqId));
+                    onComplete?.Invoke(new AttemptOutcome(true, httpStatusCode: response.HttpStatusCode, partialAttachments: ack.partial, requestId: reqId, receiptId: ack.receipt_id));
                     yield break;
                 }
                 if (item.isLegacyNoId)
@@ -877,7 +946,7 @@ namespace ZGS.Analytics
             return false;
         }
 
-        private static UnityWebRequest CreateAuthenticatedJsonPost(string url, string jsonBody, string domain, int timeoutSeconds)
+        private static UnityWebRequest CreateAuthenticatedJsonPost(string url, string jsonBody, string domain, TrafficClassContext trafficClass, int timeoutSeconds)
         {
             byte[] raw = Encoding.UTF8.GetBytes(jsonBody);
             var req = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST);
@@ -886,6 +955,7 @@ namespace ZGS.Analytics
             req.timeout = timeoutSeconds;
             req.SetRequestHeader("Content-Type", "application/json");
             SetDomainSecretHeader(req, domain);
+            ApplyTrafficClassHeaders(req, trafficClass);
             return req;
         }
 
