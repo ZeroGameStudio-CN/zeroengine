@@ -9,6 +9,30 @@ namespace ZeroEngine.Render.Tests.Editor
 {
     public sealed class BodyVisualSamplerTests
     {
+        [Test]
+        public void FragmentProbes_ShareSurfaceSelectionAndRespectDistinctWallCutoffs()
+        {
+            var box = new GameObject("Fragment probe surface") { layer = 30, hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                box.transform.position = new Vector3(100, 1, 2);
+                box.AddComponent<BoxCollider>();
+                Physics.SyncTransforms();
+                const int mask = 1 << 30;
+                var origin = box.transform.position + Vector3.up;
+                Assert.IsTrue(IceShellFragments.CreatePhysics3DFloorProbe(mask)(origin, out var ice));
+                Assert.IsTrue(BleedWorldDrops.CreatePhysics3DFloorProbe(mask)(origin, out var drop));
+                Assert.AreEqual(ice.Point, drop.Point);
+                Assert.AreEqual(1.5f, ice.Point.y, .0001f);
+                origin = box.transform.position - Vector3.right * .504f;
+                Assert.IsTrue(BleedWorldDrops.CreatePhysics3DWallProbe(mask)(origin, Vector3.right, .008f, out _));
+                var wall = IceShellFragments.CreatePhysics3DWallProbe(mask);
+                Assert.IsFalse(wall(origin, Vector3.right, .008f, out _));
+                Assert.IsTrue(wall(origin, Vector3.right, .02f, out _));
+            }
+            finally { Object.DestroyImmediate(box); }
+        }
+
         [TestCase(19)]
         [TestCase(43)]
         public void TiltedSharedEdgesAndRotatedUvsMatchTheOrderedPointTest(int seed)

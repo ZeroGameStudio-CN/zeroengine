@@ -55,15 +55,7 @@ namespace ZeroEngine.Pathfinding2D
                     return false;
                 }
 
-                var cost = CalculateRouteCost(pathResult.Path);
-                result = new PlatformRouteQueryResult(
-                    true,
-                    pathResult.CompletionKind,
-                    pathResult.FailureReason,
-                    cost,
-                    pathResult.ResolvedTarget,
-                    pathResult.Path,
-                    BuildRouteDebugSummary(pathResult, cost));
+                result = ToRouteResult(pathResult);
                 return true;
             }
         }
@@ -137,48 +129,14 @@ namespace ZeroEngine.Pathfinding2D
                         1.5f)
                     : query.TargetPosition;
 
-                if (Vector2.Distance(query.StartPosition, resolvedTarget) <= config.ArriveDistance)
+                bool arrived = Vector2.Distance(query.StartPosition, resolvedTarget) <= config.ArriveDistance;
+                var direct = arrived ? Platform2DPath.Arrived(query.StartPosition, resolvedTarget)
+                    : TryCreateSamePlatformPath(query.StartPosition, resolvedTarget);
+                if (direct != null)
                 {
-                    Platform2DPath arrived = Platform2DPath.Arrived(query.StartPosition, resolvedTarget);
-                    ApplyRouteDiagnostics(arrived, commandsValidated: true);
-                    PlatformPathResult arrivedPathResult = PlatformPathResult.Succeeded(
-                        query.StartPosition,
-                        query.TargetPosition,
-                        resolvedTarget,
-                        arrived,
-                        null);
-                    PlatformRouteCost arrivedCost = CalculateRouteCost(arrived);
-                    routeResults[queryIndex] = new PlatformRouteQueryResult(
-                        true,
-                        arrived.CompletionKind,
-                        PlatformPathFailureReason.None,
-                        arrivedCost,
-                        resolvedTarget,
-                        arrived,
-                        BuildRouteDebugSummary(arrivedPathResult, arrivedCost));
-                    resultAssigned[queryIndex] = true;
-                    continue;
-                }
-
-                Platform2DPath samePlatformPath = TryCreateSamePlatformPath(query.StartPosition, resolvedTarget);
-                if (samePlatformPath != null)
-                {
-                    ApplyRouteDiagnostics(samePlatformPath, commandsValidated: true);
-                    PlatformPathResult samePathResult = PlatformPathResult.Succeeded(
-                        query.StartPosition,
-                        query.TargetPosition,
-                        resolvedTarget,
-                        samePlatformPath,
-                        samePlatformPath.GetCurrentCommand());
-                    PlatformRouteCost sameCost = CalculateRouteCost(samePlatformPath);
-                    routeResults[queryIndex] = new PlatformRouteQueryResult(
-                        true,
-                        samePlatformPath.CompletionKind,
-                        PlatformPathFailureReason.None,
-                        sameCost,
-                        resolvedTarget,
-                        samePlatformPath,
-                        BuildRouteDebugSummary(samePathResult, sameCost));
+                    ApplyRouteDiagnostics(direct, commandsValidated: true);
+                    routeResults[queryIndex] = ToRouteResult(PlatformPathResult.Succeeded(query.StartPosition,
+                        query.TargetPosition, resolvedTarget, direct, arrived ? null : direct.GetCurrentCommand()));
                     resultAssigned[queryIndex] = true;
                     continue;
                 }

@@ -50,6 +50,29 @@ namespace ZeroEngine.Combat.Tests
         }
 
         [Test]
+        public void ImmunitySources_ReplaceRatherThanStack_AndDrainReentrantFailures()
+        {
+            var ledger = new DamageImmunityLedger();
+            var token = new object();
+            var seen = new List<bool>();
+            ledger.SetSource(token, false);
+            ledger.VisibleImmunityChanged += value =>
+            {
+                if (!value) return;
+                ledger.ClearAllSources();
+                ledger.SetSource(token, false);
+                throw new InvalidOperationException();
+            };
+            ledger.VisibleImmunityChanged += seen.Add;
+            Assert.Throws<InvalidOperationException>(() => ledger.SetSource(token));
+            CollectionAssert.AreEqual(new[] { true, false }, seen);
+            Assert.That(ledger.ActiveTokenCount, Is.EqualTo(1));
+            Assert.That(ledger.IsImmune && !ledger.HasVisibleImmunity, Is.True);
+            ledger.ClearSource(token);
+            Assert.That(ledger.IsImmune, Is.False);
+        }
+
+        [Test]
         public void CombatCoreAssembly_HasZeroUnityNetworkOrOdinReferences()
         {
             var referenced = typeof(DamagePipeline).Assembly.GetReferencedAssemblies()

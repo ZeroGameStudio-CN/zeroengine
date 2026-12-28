@@ -646,8 +646,19 @@ namespace ZeroEngine.UI.Tests.Editor.Toast
         {
             var source = System.IO.File.ReadAllText("Packages/com.zerogamestudio.zeroengine.ui/Editor/Toast/ToastInstaller.cs");
 
-            StringAssert.Contains("typeof(Button)", source);
-            StringAssert.Contains("serialized.FindProperty(\"button\").objectReferenceValue = button", source);
+            StringAssert.Contains("ToastRuntimeBootstrap.CreateItemPrefab(null, prefabLayout: true)", source);
+            var item = ToastRuntimeBootstrap.CreateItemPrefab(null, prefabLayout: true);
+            try
+            {
+                var button = item.GetComponent<UnityEngine.UI.Button>();
+                Assert.NotNull(button);
+                var serialized = new SerializedObject(item);
+                Assert.AreEqual(button, serialized.FindProperty("button").objectReferenceValue);
+                Assert.AreEqual(button.targetGraphic, serialized.FindProperty("background").objectReferenceValue);
+                Assert.AreEqual("Accent", serialized.FindProperty("accent").objectReferenceValue.name);
+                Assert.AreEqual("Message", serialized.FindProperty("messageText").objectReferenceValue.name);
+            }
+            finally { Object.DestroyImmediate(item.gameObject); }
         }
 
         [Test]
@@ -660,9 +671,21 @@ namespace ZeroEngine.UI.Tests.Editor.Toast
             StringAssert.Contains("new Vector2(-174f, -74f)", runtimeSource);
             StringAssert.DoesNotContain("new Vector2(0f, -200f)", runtimeSource);
 
-            StringAssert.Contains("new Vector2(0f, -96f)", installerSource);
-            StringAssert.Contains("new Vector2(-174f, -74f)", installerSource);
+            StringAssert.Contains("ToastRuntimeBootstrap.CreateContainers(rect, itemPrefab, prefabLayout: true)", installerSource);
             StringAssert.DoesNotContain("new Vector2(0f, -200f)", installerSource);
+            foreach (bool prefab in new[] { true, false })
+            {
+                var root = new GameObject("Toast defaults", typeof(RectTransform));
+                try
+                {
+                    var anchors = ToastRuntimeBootstrap.CreateContainers(root.transform, null, prefab);
+                    Assert.AreEqual(3, anchors.Length);
+                    Assert.AreEqual(new Vector2(0f, -96f), anchors[0].ItemRoot.anchoredPosition);
+                    Assert.AreEqual(new Vector2(-174f, -74f), anchors[1].ItemRoot.anchoredPosition);
+                    Assert.AreEqual(new Vector2(0f, 96f), anchors[2].ItemRoot.anchoredPosition);
+                }
+                finally { Object.DestroyImmediate(root); }
+            }
         }
 
         private sealed class TestResolver : IToastTextResolver

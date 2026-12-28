@@ -1,6 +1,17 @@
 # ZeroEngine Render
 
-Consolidated rendering and feedback suite: Render, GameFeel, Haptics, and FloatingText.
+The package includes Render, GameFeel, Haptics and FloatingText.
+
+## 1.2.2 · Dynamic meshes and ribbons
+
+Mesh and ribbon batches share buffer growth, upload, driver lifetime and idle pruning.
+Each batch keeps its own submitters, execution order and UV layout. Optional channels
+are allocated on first use. Introducing a channel partway through a batch fills earlier
+vertices with their defaults, including when the UV input format changes.
+Mesh groups retain their existing rollback boundary.
+
+Ice fragments and bleed drops use the same nearest-surface query with independent
+buffers. The two effects retain their original wall distance cutoffs and custom probes.
 
 ---
 

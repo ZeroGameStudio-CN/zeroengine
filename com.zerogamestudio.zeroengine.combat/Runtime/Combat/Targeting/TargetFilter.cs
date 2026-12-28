@@ -55,57 +55,34 @@ namespace ZeroEngine.Combat
         /// 过滤敌对目标
         /// </summary>
         public static IEnumerable<T> FilterHostile<T>(IEnumerable<T> targets, int sourceTeamId) where T : ITargetable
-        {
-            var relationManager = CombatManager.Instance?.RelationManager;
-            if (relationManager == null)
-            {
-                // 如果没有关系管理器，认为不同队伍就是敌对
-                foreach (var target in targets)
-                {
-                    if (target != null && target.TeamId != sourceTeamId)
-                    {
-                        yield return target;
-                    }
-                }
-            }
-            else
-            {
-                foreach (var target in targets)
-                {
-                    if (target != null && relationManager.IsHostile(sourceTeamId, target.TeamId))
-                    {
-                        yield return target;
-                    }
-                }
-            }
-        }
+            => Query(targets, TargetRelationType.Hostile, sourceTeamId);
 
-        /// <summary>
-        /// 过滤友方目标
-        /// </summary>
+        /// <summary>筛选友方目标，保留未注册阵营管理器时的同队规则。</summary>
         public static IEnumerable<T> FilterFriendly<T>(IEnumerable<T> targets, int sourceTeamId) where T : ITargetable
+            => Query(targets, TargetRelationType.Friendly, sourceTeamId);
+
+        // Evaluate in the same order as the composable filters. In particular, avoid a
+        // physics query for a dead, unavailable, unrelated or out-of-range candidate.
+        internal static IEnumerable<T> Query<T>(IEnumerable<T> targets, TargetRelationType relation, int team,
+            bool alive = false, bool selectable = false, Vector3 origin = default, float? rangeSquared = null,
+            LayerMask? obstacleMask = null, HashSet<T> excluded = null) where T : ITargetable
         {
-            var relationManager = CombatManager.Instance?.RelationManager;
-            if (relationManager == null)
+            var relations = relation is TargetRelationType.Friendly or TargetRelationType.Hostile
+                ? CombatManager.Instance?.RelationManager : null;
+            foreach (var target in targets)
             {
-                // 如果没有关系管理器，认为同队伍就是友方
-                foreach (var target in targets)
+                if (target == null || (alive && !target.IsAlive) || (selectable && !target.IsTargetable)) continue;
+                bool matches = relation switch
                 {
-                    if (target != null && target.TeamId == sourceTeamId)
-                    {
-                        yield return target;
-                    }
-                }
-            }
-            else
-            {
-                foreach (var target in targets)
-                {
-                    if (target != null && relationManager.IsFriendly(sourceTeamId, target.TeamId))
-                    {
-                        yield return target;
-                    }
-                }
+                    TargetRelationType.Hostile => relations?.IsHostile(team, target.TeamId) ?? target.TeamId != team,
+                    TargetRelationType.Friendly => relations?.IsFriendly(team, target.TeamId) ?? target.TeamId == team,
+                    TargetRelationType.Self => target.TeamId == team,
+                    _ => true
+                };
+                if (!matches) continue;
+                if (rangeSquared.HasValue && !((target.Position - origin).sqrMagnitude <= rangeSquared.Value)) continue;
+                if (obstacleMask.HasValue && !RangeChecker.HasLineOfSight(origin, target.GetTargetCenter(), obstacleMask.Value)) continue;
+                if (excluded == null || !excluded.Contains(target)) yield return target;
             }
         }
 
@@ -242,14 +219,8 @@ namespace ZeroEngine.Combat
             {
                 if (target == null) continue;
 
-                Vector3 targetCenter = target.GetTargetCenter();
-                Vector3 direction = targetCenter - origin;
-                float distance = direction.magnitude;
-
-                if (!Physics.Raycast(origin, direction.normalized, distance, obstacleMask))
-                {
+                if (RangeChecker.HasLineOfSight(origin, target.GetTargetCenter(), obstacleMask))
                     yield return target;
-                }
             }
         }
     }

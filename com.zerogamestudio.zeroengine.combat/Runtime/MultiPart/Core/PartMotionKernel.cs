@@ -195,13 +195,12 @@ namespace ZeroEngine.Combat.MultiPart
     {
         private sealed class SlotTrack
         {
-            public bool HasMove;
+            // Motion IDs never use zero. Keep instantaneous segments until the endpoint
+            // is consumed, even though Is*Active already returns false for them.
             public PartMotionSegment Move;
-            public bool MoveCompleted;
-
-            public bool HasRotate;
             public PartMotionSegment Rotate;
-            public bool RotateCompleted;
+            public bool HasMove => Move.MotionId != 0;
+            public bool HasRotate => Rotate.MotionId != 0;
         }
 
         private readonly Dictionary<string, SlotTrack> tracks = new(StringComparer.Ordinal);
@@ -225,6 +224,22 @@ namespace ZeroEngine.Combat.MultiPart
             revisionCounter++;
         }
 
+        private PartMotionSegment CreateSegment(double startTimeSeconds, float durationSeconds,
+            PartCoordinateSpace space, PartMotionEasing easing, uint startTick, uint durationTicks,
+            string anchorBinding) => new()
+        {
+            MotionId = AllocateMotionId(),
+            StartTick = startTick,
+            DurationTicks = durationTicks,
+            StartTimeSeconds = CombatVector3.IsFiniteScalar(startTimeSeconds) ? startTimeSeconds : 0d,
+            DurationSeconds = CombatVector3.IsFiniteScalar(durationSeconds) && durationSeconds > 0f ? durationSeconds : 0f,
+            Easing = easing,
+            CoordinateSpace = space,
+            AnchorBinding = anchorBinding ?? string.Empty,
+            Generation = EncounterGeneration,
+            Revision = ++revisionCounter
+        };
+
         public uint StartMove(
             string slotId,
             in CombatVector3 startPosition,
@@ -239,28 +254,13 @@ namespace ZeroEngine.Combat.MultiPart
         {
             if (string.IsNullOrEmpty(slotId)) return 0u;
             var track = GetOrCreateTrack(slotId);
-            float safeDuration = CombatVector3.IsFiniteScalar(durationSeconds) && durationSeconds > 0f ? durationSeconds : 0f;
-            uint motionId = AllocateMotionId();
-            track.HasMove = true;
-            track.MoveCompleted = safeDuration <= 0f && durationTicks == 0u;
-            track.Move = new PartMotionSegment
-            {
-                MotionId = motionId,
-                StartTick = startTick,
-                DurationTicks = durationTicks,
-                StartTimeSeconds = CombatVector3.IsFiniteScalar(startTimeSeconds) ? startTimeSeconds : 0d,
-                DurationSeconds = safeDuration,
-                Easing = easing,
-                StartPose = PartPose.Create2D(startPosition.IsFinite ? startPosition : CombatVector3.Zero, 0f),
-                TargetPose = PartPose.Create2D(targetPosition.IsFinite ? targetPosition : CombatVector3.Zero, 0f),
-                CoordinateSpace = space,
-                PositionMode = string.IsNullOrEmpty(anchorBinding) ? PartPositionMode.MoveToPose : PartPositionMode.FollowAnchor,
-                RotationMode = PartRotationMode.Hold,
-                AnchorBinding = anchorBinding ?? string.Empty,
-                Generation = EncounterGeneration,
-                Revision = ++revisionCounter
-            };
-            return motionId;
+            ref var segment = ref track.Move;
+            segment = CreateSegment(startTimeSeconds, durationSeconds, space, easing, startTick, durationTicks, anchorBinding);
+            segment.StartPose = PartPose.Create2D(startPosition.IsFinite ? startPosition : CombatVector3.Zero, 0f);
+            segment.TargetPose = PartPose.Create2D(targetPosition.IsFinite ? targetPosition : CombatVector3.Zero, 0f);
+            segment.PositionMode = string.IsNullOrEmpty(anchorBinding) ? PartPositionMode.MoveToPose : PartPositionMode.FollowAnchor;
+            segment.RotationMode = PartRotationMode.Hold;
+            return segment.MotionId;
         }
 
         public uint StartRotate2D(
@@ -283,29 +283,14 @@ namespace ZeroEngine.Combat.MultiPart
             float resolvedEnd = additive
                 ? safeStart + safeArg
                 : safeStart + DeltaAngleDegrees(safeStart, safeArg);
-            float safeDuration = CombatVector3.IsFiniteScalar(durationSeconds) && durationSeconds > 0f ? durationSeconds : 0f;
-            uint motionId = AllocateMotionId();
-            track.HasRotate = true;
-            track.RotateCompleted = safeDuration <= 0f && durationTicks == 0u;
-            track.Rotate = new PartMotionSegment
-            {
-                MotionId = motionId,
-                StartTick = startTick,
-                DurationTicks = durationTicks,
-                StartTimeSeconds = CombatVector3.IsFiniteScalar(startTimeSeconds) ? startTimeSeconds : 0d,
-                DurationSeconds = safeDuration,
-                Easing = easing,
-                StartPose = PartPose.Create2D(CombatVector3.Zero, safeStart),
-                TargetPose = PartPose.Create2D(CombatVector3.Zero, resolvedEnd),
-                CoordinateSpace = space,
-                PositionMode = PartPositionMode.Hold,
-                RotationMode = additive ? PartRotationMode.AdditiveDelta : PartRotationMode.ShortestAngle,
-                AnchorBinding = anchorBinding ?? string.Empty,
-                AdditiveDeltaDegrees = additive ? safeArg : 0f,
-                Generation = EncounterGeneration,
-                Revision = ++revisionCounter
-            };
-            return motionId;
+            ref var segment = ref track.Rotate;
+            segment = CreateSegment(startTimeSeconds, durationSeconds, space, easing, startTick, durationTicks, anchorBinding);
+            segment.StartPose = PartPose.Create2D(CombatVector3.Zero, safeStart);
+            segment.TargetPose = PartPose.Create2D(CombatVector3.Zero, resolvedEnd);
+            segment.PositionMode = PartPositionMode.Hold;
+            segment.RotationMode = additive ? PartRotationMode.AdditiveDelta : PartRotationMode.ShortestAngle;
+            segment.AdditiveDeltaDegrees = additive ? safeArg : 0f;
+            return segment.MotionId;
         }
 
         public uint StartRotate3D(
@@ -322,37 +307,20 @@ namespace ZeroEngine.Combat.MultiPart
         {
             if (string.IsNullOrEmpty(slotId)) return 0u;
             var track = GetOrCreateTrack(slotId);
-            float safeDuration = CombatVector3.IsFiniteScalar(durationSeconds) && durationSeconds > 0f ? durationSeconds : 0f;
-            uint motionId = AllocateMotionId();
-            track.HasRotate = true;
-            track.RotateCompleted = safeDuration <= 0f && durationTicks == 0u;
-            track.Rotate = new PartMotionSegment
-            {
-                MotionId = motionId,
-                StartTick = startTick,
-                DurationTicks = durationTicks,
-                StartTimeSeconds = CombatVector3.IsFiniteScalar(startTimeSeconds) ? startTimeSeconds : 0d,
-                DurationSeconds = safeDuration,
-                Easing = easing,
-                StartPose = PartPose.Create3D(CombatVector3.Zero, startRotation),
-                TargetPose = PartPose.Create3D(CombatVector3.Zero, targetRotation),
-                CoordinateSpace = space,
-                PositionMode = PartPositionMode.Hold,
-                RotationMode = PartRotationMode.ShortestAngle,
-                AnchorBinding = anchorBinding ?? string.Empty,
-                Generation = EncounterGeneration,
-                Revision = ++revisionCounter
-            };
-            return motionId;
+            ref var segment = ref track.Rotate;
+            segment = CreateSegment(startTimeSeconds, durationSeconds, space, easing, startTick, durationTicks, anchorBinding);
+            segment.StartPose = PartPose.Create3D(CombatVector3.Zero, startRotation);
+            segment.TargetPose = PartPose.Create3D(CombatVector3.Zero, targetRotation);
+            segment.PositionMode = PartPositionMode.Hold;
+            segment.RotationMode = PartRotationMode.ShortestAngle;
+            return segment.MotionId;
         }
 
         public void CancelMove(string slotId, uint onlyIfMotionId = 0u)
         {
             if (string.IsNullOrEmpty(slotId) || !tracks.TryGetValue(slotId, out var track)) return;
             if (onlyIfMotionId != 0u && (!track.HasMove || track.Move.MotionId != onlyIfMotionId)) return;
-            track.HasMove = false;
             track.Move = default;
-            track.MoveCompleted = true;
             PruneTrackIfIdle(slotId, track);
         }
 
@@ -360,9 +328,7 @@ namespace ZeroEngine.Combat.MultiPart
         {
             if (string.IsNullOrEmpty(slotId) || !tracks.TryGetValue(slotId, out var track)) return;
             if (onlyIfMotionId != 0u && (!track.HasRotate || track.Rotate.MotionId != onlyIfMotionId)) return;
-            track.HasRotate = false;
             track.Rotate = default;
-            track.RotateCompleted = true;
             PruneTrackIfIdle(slotId, track);
         }
 
@@ -372,44 +338,31 @@ namespace ZeroEngine.Combat.MultiPart
             tracks.Remove(slotId);
         }
 
-        public bool IsMoveActive(string slotId, uint motionId = 0u)
-        {
-            if (string.IsNullOrEmpty(slotId) || !tracks.TryGetValue(slotId, out var track) || !track.HasMove)
-                return false;
-            if (motionId != 0u && track.Move.MotionId != motionId)
-                return false;
-            return !track.MoveCompleted;
-        }
+        private SlotTrack FindTrack(string slotId) =>
+            !string.IsNullOrEmpty(slotId) && tracks.TryGetValue(slotId, out var track) ? track : null;
 
-        public bool IsRotateActive(string slotId, uint motionId = 0u)
-        {
-            if (string.IsNullOrEmpty(slotId) || !tracks.TryGetValue(slotId, out var track) || !track.HasRotate)
-                return false;
-            if (motionId != 0u && track.Rotate.MotionId != motionId)
-                return false;
-            return !track.RotateCompleted;
-        }
+        private static bool IsActive(in PartMotionSegment segment, uint id) =>
+            segment.MotionId != 0 && (id == 0 || segment.MotionId == id) &&
+            (segment.DurationTicks > 0 || segment.DurationSeconds > 0f);
+
+        public bool IsMoveActive(string slotId, uint motionId = 0u) =>
+            FindTrack(slotId) is SlotTrack track && IsActive(track.Move, motionId);
+
+        public bool IsRotateActive(string slotId, uint motionId = 0u) =>
+            FindTrack(slotId) is SlotTrack track && IsActive(track.Rotate, motionId);
 
         public bool TryGetActiveMove(string slotId, out PartMotionSegment segment)
         {
-            if (!string.IsNullOrEmpty(slotId) && tracks.TryGetValue(slotId, out var track) && track.HasMove)
-            {
-                segment = track.Move;
-                return true;
-            }
-            segment = default;
-            return false;
+            var track = FindTrack(slotId);
+            segment = track == null ? default : track.Move;
+            return segment.MotionId != 0;
         }
 
         public bool TryGetActiveRotate(string slotId, out PartMotionSegment segment)
         {
-            if (!string.IsNullOrEmpty(slotId) && tracks.TryGetValue(slotId, out var track) && track.HasRotate)
-            {
-                segment = track.Rotate;
-                return true;
-            }
-            segment = default;
-            return false;
+            var track = FindTrack(slotId);
+            segment = track == null ? default : track.Rotate;
+            return segment.MotionId != 0;
         }
 
         /// <summary>
@@ -438,6 +391,24 @@ namespace ZeroEngine.Combat.MultiPart
             return EvaluateSlotInternal(slotId, track, useTicks: true, currentTick: currentTick, nowSeconds: fallbackNow, consumeCompleted: consumeCompleted);
         }
 
+        private static float SampleProgress(in PartMotionSegment segment, bool useTicks,
+            uint tick, double now, out bool complete)
+        {
+            // Completion must use the original clock. A rounded float can reach one early.
+            float progress;
+            if (useTicks && segment.DurationTicks > 0)
+            {
+                complete = IsTickMotionCompleted(segment.StartTick, segment.DurationTicks, tick);
+                progress = complete ? 1f : ComputeNormalizedTickProgress(segment.StartTick, segment.DurationTicks, tick);
+            }
+            else
+            {
+                complete = IsTimeMotionCompleted(segment.StartTimeSeconds, segment.DurationSeconds, now);
+                progress = complete ? 1f : ComputeNormalizedProgress(segment.StartTimeSeconds, segment.DurationSeconds, now);
+            }
+            return EvaluateEasing(segment.Easing, progress);
+        }
+
         private PartMotionSampleResult EvaluateSlotInternal(
             string slotId,
             SlotTrack track,
@@ -455,32 +426,9 @@ namespace ZeroEngine.Combat.MultiPart
             {
                 hasMove = true;
                 moveSpace = track.Move.CoordinateSpace;
-                float rawT;
-                if (useTicks && track.Move.DurationTicks > 0u)
-                {
-                    moveCompleted = IsTickMotionCompleted(track.Move.StartTick, track.Move.DurationTicks, currentTick);
-                    rawT = moveCompleted
-                        ? 1f
-                        : ComputeNormalizedTickProgress(track.Move.StartTick, track.Move.DurationTicks, currentTick);
-                }
-                else
-                {
-                    moveCompleted = IsTimeMotionCompleted(track.Move.StartTimeSeconds, track.Move.DurationSeconds, nowSeconds);
-                    rawT = moveCompleted
-                        ? 1f
-                        : ComputeNormalizedProgress(track.Move.StartTimeSeconds, track.Move.DurationSeconds, nowSeconds);
-                }
-                float eased = EvaluateEasing(track.Move.Easing, rawT);
+                float eased = SampleProgress(track.Move, useTicks, currentTick, nowSeconds, out moveCompleted);
                 pos = CombatVector3.LerpUnclamped(track.Move.StartPose.Position, track.Move.TargetPose.Position, eased);
-                if (consumeCompleted)
-                {
-                    track.MoveCompleted = moveCompleted;
-                    if (moveCompleted)
-                    {
-                        track.HasMove = false;
-                        track.Move = default;
-                    }
-                }
+                if (consumeCompleted && moveCompleted) track.Move = default;
             }
 
             bool hasRotate = false;
@@ -495,22 +443,7 @@ namespace ZeroEngine.Combat.MultiPart
                 hasRotate = true;
                 rotateSpace = track.Rotate.CoordinateSpace;
                 use3D = track.Rotate.StartPose.Use3DRotation || track.Rotate.TargetPose.Use3DRotation;
-                float rawT;
-                if (useTicks && track.Rotate.DurationTicks > 0u)
-                {
-                    rotateCompleted = IsTickMotionCompleted(track.Rotate.StartTick, track.Rotate.DurationTicks, currentTick);
-                    rawT = rotateCompleted
-                        ? 1f
-                        : ComputeNormalizedTickProgress(track.Rotate.StartTick, track.Rotate.DurationTicks, currentTick);
-                }
-                else
-                {
-                    rotateCompleted = IsTimeMotionCompleted(track.Rotate.StartTimeSeconds, track.Rotate.DurationSeconds, nowSeconds);
-                    rawT = rotateCompleted
-                        ? 1f
-                        : ComputeNormalizedProgress(track.Rotate.StartTimeSeconds, track.Rotate.DurationSeconds, nowSeconds);
-                }
-                float eased = EvaluateEasing(track.Rotate.Easing, rawT);
+                float eased = SampleProgress(track.Rotate, useTicks, currentTick, nowSeconds, out rotateCompleted);
                 if (use3D)
                 {
                     rot3D = CombatQuaternion.Slerp(track.Rotate.StartPose.EffectiveRotation, track.Rotate.TargetPose.EffectiveRotation, eased);
@@ -520,15 +453,7 @@ namespace ZeroEngine.Combat.MultiPart
                     rotZ = track.Rotate.StartPose.RotationZ + (track.Rotate.TargetPose.RotationZ - track.Rotate.StartPose.RotationZ) * eased;
                     rot3D = CombatQuaternion.FromEulerZ(rotZ);
                 }
-                if (consumeCompleted)
-                {
-                    track.RotateCompleted = rotateCompleted;
-                    if (rotateCompleted)
-                    {
-                        track.HasRotate = false;
-                        track.Rotate = default;
-                    }
-                }
+                if (consumeCompleted && rotateCompleted) track.Rotate = default;
             }
 
             if (consumeCompleted)
@@ -642,8 +567,7 @@ namespace ZeroEngine.Combat.MultiPart
             {
                 string slotId = slots[i]?.SlotId ?? string.Empty;
                 var state = sampleSlotState != null ? sampleSlotState(slotId) : default;
-                TryGetActiveMove(slotId, out var moveSeg);
-                TryGetActiveRotate(slotId, out var rotSeg);
+                var track = FindTrack(slotId);
                 partSnapshots[i] = new MultiPartSlotSnapshot
                 {
                     SlotId = slotId,
@@ -651,8 +575,8 @@ namespace ZeroEngine.Combat.MultiPart
                     Active = state.Active,
                     Alive = state.Alive,
                     WorldPose = state.WorldPose,
-                    MoveSegment = moveSeg,
-                    RotateSegment = rotSeg
+                    MoveSegment = track == null ? default : track.Move,
+                    RotateSegment = track == null ? default : track.Rotate
                 };
             }
 

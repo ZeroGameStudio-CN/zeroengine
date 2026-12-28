@@ -223,13 +223,7 @@ namespace ZeroEngine.Combat
             Vector3 size,
             Quaternion rotation) where T : ITargetable
         {
-            foreach (var target in candidates)
-            {
-                if (target != null && IsInRect(center, size, rotation, target.Position))
-                {
-                    yield return target;
-                }
-            }
+            return TargetFilter.FilterInRect(candidates, center, size, rotation);
         }
 
         /// <summary>
@@ -240,14 +234,7 @@ namespace ZeroEngine.Combat
             Vector3 center,
             float radius) where T : ITargetable
         {
-            float sqrRadius = radius * radius;
-            foreach (var target in candidates)
-            {
-                if (target != null && (target.Position - center).sqrMagnitude <= sqrRadius)
-                {
-                    yield return target;
-                }
-            }
+            return TargetFilter.FilterInRange(candidates, center, radius);
         }
     }
 

@@ -9,6 +9,7 @@
     <ProjectReference Include="ZeroEngine.Combat.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/Projectiles/BeamClipping.cs" />
     <Compile Include="../../Runtime/Projectiles/BeamKernel.cs" />
     <Compile Include="../../Runtime/Projectiles/BeamTypes.cs" />
     <Compile Include="../../Runtime/Projectiles/ProjectileKernel.cs" />

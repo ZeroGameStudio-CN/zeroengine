@@ -22,8 +22,7 @@ namespace ZeroEngine.Combat.Physics3D
     /// </summary>
     public sealed class BeamSolver3D : IBeamQuery, IQueryTruncationStatus
     {
-        private const int MaxBufferSize = 256;
-        private const int MaxSurfaceBisectDepth = 4;
+        private const int MaxBufferSize = BeamClipping.MaxBufferSize;
         private const float MinEffectiveLength = 1e-4f;
 
         private RaycastHit[] rayBuffer;
@@ -58,29 +57,20 @@ namespace ZeroEngine.Combat.Physics3D
 
         public static bool TryResolveExplicitSurfaceBlocker(Collider col, out bool blocksBeams)
         {
-            if (!col)
+            blocksBeams = false;
+            // One native hierarchy lookup on unmarked terrain. An opt-out on an
+            // ancestor does not mask an outer blocker that does apply to children.
+            Component scope = col;
+            while (scope && scope.GetComponentInParent<IBeamSurfaceBlocker>(true) is { } blocker)
             {
-                blocksBeams = false;
-                return false;
-            }
-            if (col.TryGetComponent<IBeamSurfaceBlocker>(out var direct))
-            {
-                blocksBeams = direct.BlocksBeams;
-                return true;
-            }
-
-            Transform parent = col.transform.parent;
-            while (parent)
-            {
-                if (parent.TryGetComponent<IBeamSurfaceBlocker>(out var inherited) && inherited.ApplyToChildren)
+                var owner = (Component)blocker;
+                if (owner.gameObject == col.gameObject || blocker.ApplyToChildren)
                 {
-                    blocksBeams = inherited.BlocksBeams;
+                    blocksBeams = blocker.BlocksBeams;
                     return true;
                 }
-                parent = parent.parent;
+                scope = owner.transform.parent;
             }
-
-            blocksBeams = false;
             return false;
         }
 
@@ -89,45 +79,23 @@ namespace ZeroEngine.Combat.Physics3D
 
         private bool ShouldBlockSurfaceForActiveRequest(Collider col)
         {
-            if (!col) return false;
-            if (SurfaceFilter != null && !SurfaceFilter(col))
-                return false;
-
-            bool hasExplicitComponent = TryResolveExplicitSurfaceBlocker(col, out bool explicitBlocks);
-            bool isOwner;
-            bool isEntity;
-            bool isCorpse;
-            bool hasExplicitBlocker;
-
+            if (SurfaceFilter != null && !SurfaceFilter(col)) return false;
+            bool? component = TryResolveExplicitSurfaceBlocker(col, out bool blocks) ? blocks : (bool?)null;
+            if (!component.HasValue && SurfaceMetadataResolver == null && TargetResolver == null)
+                return true; // Unmarked terrain blocks under every clipping policy.
+            BeamSurfaceColliderInfo info = default;
             if (SurfaceMetadataResolver != null)
+                info = SurfaceMetadataResolver(col);
+            else if (TargetResolver != null)
             {
-                BeamSurfaceColliderInfo info = SurfaceMetadataResolver(col);
-                isOwner = activeClipRequest.OwnerLifetime.IsValid
-                    && info.OwnerLifetime.IsValid
-                    && info.OwnerLifetime == activeClipRequest.OwnerLifetime;
-                isEntity = info.IsEntityAttached || isOwner || hasExplicitComponent || info.ExplicitBlockerOverride.HasValue;
-                isCorpse = info.IsNonSolidCorpse;
-                hasExplicitBlocker = info.ExplicitBlockerOverride ?? (hasExplicitComponent && explicitBlocks);
+                var target = TargetResolver(col);
+                if (target.IsValid)
+                {
+                    info.IsEntityAttached = true;
+                    info.OwnerLifetime = target.Target == activeClipRequest.OwnerLifetime ? target.Target : target.TargetOwner;
+                }
             }
-            else
-            {
-                BeamColliderInfo3D targetInfo = TargetResolver != null ? TargetResolver(col) : default;
-                isOwner = targetInfo.IsValid
-                    && activeClipRequest.OwnerLifetime.IsValid
-                    && (targetInfo.Target == activeClipRequest.OwnerLifetime
-                        || targetInfo.TargetOwner == activeClipRequest.OwnerLifetime);
-                isEntity = targetInfo.IsValid || hasExplicitComponent;
-                isCorpse = false;
-                hasExplicitBlocker = hasExplicitComponent && explicitBlocks;
-            }
-
-            return BeamSurfacePolicyEvaluator.ShouldBlockSurface(
-                activeClipRequest.SurfaceClipPolicy,
-                activeClipRequest.IgnoreOwnerSurfaces,
-                isOwner,
-                isEntity,
-                hasExplicitBlocker,
-                isCorpse);
+            return BeamSurfacePolicyEvaluator.Blocks(activeClipRequest, info, component);
         }
 
         public BeamClipResult Clip(in BeamCastRequest request)
@@ -145,123 +113,16 @@ namespace ZeroEngine.Combat.Physics3D
             activeClipRequest = request;
             try
             {
-                return ClipInternal(request, origin, dir, fullLen);
+                InspectOriginOcclusion3D(origin, dir, out bool neg, out bool pos, out bool truncated);
+                var result = BeamClipping.Clip(new SurfaceRay(this), ref rayBuffer, request.Origin,
+                    dir.ToSpatialCombatVector3(), fullLen, request.RadiateFromCenter, neg, pos, truncated);
+                LastClipTruncated = result.WasTruncated;
+                return result;
             }
             finally
             {
                 activeClipRequest = default;
             }
-        }
-
-        private BeamClipResult ClipInternal(in BeamCastRequest request, Vector3 origin, Vector3 dir, float fullLen)
-        {
-
-            if (request.RadiateFromCenter)
-            {
-                float half = fullLen * 0.5f;
-                InspectOriginOcclusion3D(origin, dir, out bool negOccluded, out bool posOccluded, out bool insideTruncated);
-                if (negOccluded && posOccluded)
-                {
-                    LastClipTruncated = insideTruncated;
-                    return new BeamClipResult
-                    {
-                        SegmentStart = origin.ToSpatialCombatVector3(),
-                        SegmentEnd = origin.ToSpatialCombatVector3(),
-                        OriginRatio = 0.5f,
-                        ClippedLength = 0f,
-                        StartHit = true,
-                        StartHitNormal = dir.ToSpatialCombatVector3(),
-                        EndHit = true,
-                        EndHitNormal = (-dir).ToSpatialCombatVector3(),
-                        WasTruncated = insideTruncated
-                    };
-                }
-
-                Vector3 negEnd = negOccluded ? origin : origin - dir * half;
-                Vector3 posEnd = posOccluded ? origin : origin + dir * half;
-                bool startHit = negOccluded;
-                bool endHit = posOccluded;
-                Vector3 startNormal = dir;
-                Vector3 endNormal = -dir;
-                float negDist = negOccluded ? 0f : half;
-                float posDist = posOccluded ? 0f : half;
-                bool negTruncated = false;
-                bool posTruncated = false;
-
-                if (!negOccluded && TryFindNearestSurfaceHit(origin, -dir, half, 0, out var negHit, out negTruncated))
-                {
-                    negEnd = negHit.point;
-                    startHit = true;
-                    startNormal = negHit.normal.sqrMagnitude > 1e-6f ? negHit.normal : dir;
-                    negDist = negHit.distance;
-                }
-
-                if (!posOccluded && TryFindNearestSurfaceHit(origin, dir, half, 0, out var posHit, out posTruncated))
-                {
-                    posEnd = posHit.point;
-                    endHit = true;
-                    endNormal = posHit.normal.sqrMagnitude > 1e-6f ? posHit.normal : -dir;
-                    posDist = posHit.distance;
-                }
-
-                float total = negDist + posDist;
-                float originRatio = total > 1e-5f ? Mathf.Clamp01(negDist / total) : 0.5f;
-                bool truncated = insideTruncated || negTruncated || posTruncated;
-                LastClipTruncated = truncated;
-                return new BeamClipResult
-                {
-                    SegmentStart = negEnd.ToSpatialCombatVector3(),
-                    SegmentEnd = posEnd.ToSpatialCombatVector3(),
-                    OriginRatio = originRatio,
-                    ClippedLength = Vector3.Distance(negEnd, posEnd),
-                    StartHit = startHit,
-                    StartHitNormal = startNormal.ToSpatialCombatVector3(),
-                    EndHit = endHit,
-                    EndHitNormal = endNormal.ToSpatialCombatVector3(),
-                    WasTruncated = truncated
-                };
-            }
-
-            InspectOriginOcclusion3D(origin, dir, out _, out bool uniPosOccluded, out bool uniInsideTruncated);
-            if (uniPosOccluded)
-            {
-                LastClipTruncated = uniInsideTruncated;
-                return new BeamClipResult
-                {
-                    SegmentStart = origin.ToSpatialCombatVector3(),
-                    SegmentEnd = origin.ToSpatialCombatVector3(),
-                    OriginRatio = 0f,
-                    ClippedLength = 0f,
-                    StartHit = false,
-                    EndHit = true,
-                    EndHitNormal = (-dir).ToSpatialCombatVector3(),
-                    WasTruncated = uniInsideTruncated
-                };
-            }
-
-            Vector3 end = origin + dir * fullLen;
-            bool hitAny = false;
-            Vector3 hitNormal = -dir;
-            if (TryFindNearestSurfaceHit(origin, dir, fullLen, 0, out var hit, out bool uniTruncated))
-            {
-                end = hit.point;
-                hitAny = true;
-                hitNormal = hit.normal.sqrMagnitude > 1e-6f ? hit.normal : -dir;
-            }
-
-            bool finalTruncated = uniInsideTruncated || uniTruncated;
-            LastClipTruncated = finalTruncated;
-            return new BeamClipResult
-            {
-                SegmentStart = origin.ToSpatialCombatVector3(),
-                SegmentEnd = end.ToSpatialCombatVector3(),
-                OriginRatio = 0f,
-                ClippedLength = Vector3.Distance(origin, end),
-                StartHit = false,
-                EndHit = hitAny,
-                EndHitNormal = hitNormal.ToSpatialCombatVector3(),
-                WasTruncated = finalTruncated
-            };
         }
 
         public void QueryTargets(in BeamGeometry geometry, CombatSpaceMode spaceMode, List<BeamTargetCandidate> results)
@@ -446,66 +307,28 @@ namespace ZeroEngine.Combat.Physics3D
         private static bool IsPointOnOrInsideConvex3D(Collider col, Vector3 point) =>
             (col.ClosestPoint(point) - point).sqrMagnitude <= 1e-10f;
 
-        private bool TryFindNearestSurfaceHit(
-            Vector3 origin,
-            Vector3 dir,
-            float maxDistance,
-            int depth,
-            out RaycastHit nearest,
-            out bool truncated)
+        private readonly struct SurfaceRay : IBeamRay<RaycastHit>
         {
-            nearest = default;
-            truncated = false;
-            if (maxDistance <= 1e-5f) return false;
+            private readonly BeamSolver3D solver;
+            public SurfaceRay(BeamSolver3D solver) => this.solver = solver;
 
-            int count = UnityEngine.Physics.RaycastNonAlloc(
-                origin, dir, rayBuffer, maxDistance, SurfaceLayerMask, QueryTriggerInteraction.Ignore);
-            while (count >= rayBuffer.Length && rayBuffer.Length < MaxBufferSize)
+            public int Cast(CombatVector3 origin, CombatVector3 direction, float distance, RaycastHit[] buffer) =>
+                Physics.RaycastNonAlloc(origin.ToVector3(), direction.ToVector3(), buffer, distance,
+                    solver.SurfaceLayerMask, QueryTriggerInteraction.Ignore);
+
+            public float Distance(CombatVector3 from, CombatVector3 to) =>
+                Vector3.Distance(from.ToVector3(), to.ToVector3());
+
+            public bool Read(RaycastHit hit, out BeamContact contact)
             {
-                rayBuffer = new RaycastHit[Mathf.Min(MaxBufferSize, rayBuffer.Length * 2)];
-                count = UnityEngine.Physics.RaycastNonAlloc(
-                    origin, dir, rayBuffer, maxDistance, SurfaceLayerMask, QueryTriggerInteraction.Ignore);
+                var col = hit.collider;
+                contact = default;
+                if (!col || !solver.ShouldBlockSurfaceForActiveRequest(col)) return false;
+                contact.Point = hit.point.ToSpatialCombatVector3();
+                contact.Normal = hit.normal.ToSpatialCombatVector3();
+                contact.Distance = hit.distance;
+                return true;
             }
-
-            if (count >= rayBuffer.Length && rayBuffer.Length >= MaxBufferSize)
-            {
-                if (depth < MaxSurfaceBisectDepth && maxDistance > 0.05f)
-                {
-                    float mid = maxDistance * 0.5f;
-                    if (TryFindNearestSurfaceHit(origin, dir, mid, depth + 1, out nearest, out bool firstTrunc))
-                    {
-                        truncated = firstTrunc;
-                        return true;
-                    }
-                    bool foundSecond = TryFindNearestSurfaceHit(origin + dir * mid, dir, maxDistance - mid, depth + 1, out var secondHit, out bool secondTrunc);
-                    truncated = firstTrunc || secondTrunc;
-                    if (foundSecond)
-                    {
-                        secondHit.distance += mid;
-                        nearest = secondHit;
-                        return true;
-                    }
-                    return false;
-                }
-                truncated = true;
-            }
-
-            float bestDist = float.PositiveInfinity;
-            bool found = false;
-            for (int i = 0; i < count; i++)
-            {
-                var hit = rayBuffer[i];
-                if (!hit.collider) continue;
-                if (!ShouldBlockSurfaceForActiveRequest(hit.collider)) continue;
-                if (hit.distance < bestDist)
-                {
-                    bestDist = hit.distance;
-                    nearest = hit;
-                    found = true;
-                }
-            }
-
-            return found;
         }
     }
 }

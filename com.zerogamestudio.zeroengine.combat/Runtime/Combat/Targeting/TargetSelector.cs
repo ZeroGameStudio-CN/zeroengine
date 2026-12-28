@@ -100,52 +100,16 @@ namespace ZeroEngine.Combat
         /// </summary>
         private IEnumerable<ITargetable> ApplyFilters(IEnumerable<ITargetable> candidates, Vector3 origin)
         {
-            IEnumerable<ITargetable> result = candidates;
+            var config = Config;
+            bool byTeam = config.RelationType is TargetRelationType.Friendly or TargetRelationType.Hostile or TargetRelationType.Self;
+            if (!config.RequireAlive && !config.RequireTargetable && !byTeam && !(config.MaxRange > 0f) &&
+                !config.RequireLineOfSight && _excludeSet.Count == 0) return candidates;
 
-            // 基础过滤
-            if (Config.RequireAlive)
-            {
-                result = TargetFilter.FilterAlive(result);
-            }
-
-            if (Config.RequireTargetable)
-            {
-                result = TargetFilter.FilterTargetable(result);
-            }
-
-            // 关系过滤
-            switch (Config.RelationType)
-            {
-                case TargetRelationType.Hostile:
-                    result = TargetFilter.FilterHostile(result, SourceTeamId);
-                    break;
-                case TargetRelationType.Friendly:
-                    result = TargetFilter.FilterFriendly(result, SourceTeamId);
-                    break;
-                case TargetRelationType.Self:
-                    result = TargetFilter.FilterByTeam(result, SourceTeamId);
-                    break;
-            }
-
-            // 范围过滤
-            if (Config.MaxRange > 0)
-            {
-                result = TargetFilter.FilterInRange(result, origin, Config.MaxRange);
-            }
-
-            // 视线过滤
-            if (Config.RequireLineOfSight)
-            {
-                result = TargetFilter.FilterWithLineOfSight(result, origin, Config.ObstacleMask);
-            }
-
-            // 排除过滤
-            if (_excludeSet.Count > 0)
-            {
-                result = TargetFilter.ExcludeMany(result, _excludeSet);
-            }
-
-            return result;
+            return TargetFilter.Query(candidates, config.RelationType, SourceTeamId,
+                config.RequireAlive, config.RequireTargetable, origin,
+                config.MaxRange > 0f ? config.MaxRange * config.MaxRange : (float?)null,
+                config.RequireLineOfSight ? config.ObstacleMask : (LayerMask?)null,
+                _excludeSet.Count > 0 ? _excludeSet : null);
         }
 
         /// <summary>
@@ -244,18 +208,8 @@ namespace ZeroEngine.Combat
             return choice.Target;
         }
 
-        private float GetHealthPercent(ITargetable target)
-        {
-            if (target is ICombatant combatant && combatant.GameObject != null)
-            {
-                var health = combatant.GameObject.GetComponent<IHealth>();
-                if (health != null)
-                {
-                    return health.HealthPercent;
-                }
-            }
-            return 1f;
-        }
+        private static float GetHealthPercent(ITargetable target) =>
+            TargetPriority.GetHealthPercent(target as ICombatant);
     }
 
     /// <summary>

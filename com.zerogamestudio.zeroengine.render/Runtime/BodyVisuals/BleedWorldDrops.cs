@@ -79,7 +79,8 @@ namespace ZeroEngine.Render
         private const int MaximumQuads = MaximumDrops + MaximumSplashes + MaximumStains;
 
         private const float Gravity = 14.8f;
-        private const float TerrainProbeDistance = 12f;
+        private const float TerrainProbeDistance = BodyFragmentProbe3D.FloorDistance;
+        private const float WallProbeMinimum = .005f;
         private const float StainMergeX = WorldPixel * 3.2f;
         private const float StainMergeY = WorldPixel * 2.2f;
         private const float DefaultStainLifetime = 3.4f;
@@ -101,12 +102,10 @@ namespace ZeroEngine.Render
         private readonly FloorProbe3D floorProbe3D;
         private readonly WallProbe3D wallProbe3D;
         private readonly RaycastHit2D[] probeHits = new RaycastHit2D[4];
-        private readonly RaycastHit[] probeHits3D = new RaycastHit[4];
+        private readonly BodyFragmentProbe3D probe3D;
         private ContactFilter2D floorFilter;
         private ContactFilter2D wallFilter;
         private int oneWayLayer = -1;
-        private int physics3DLayerMask = Physics.DefaultRaycastLayers;
-        private QueryTriggerInteraction physics3DTriggerInteraction = QueryTriggerInteraction.Ignore;
 
         private readonly List<Drop> drops = new(MaximumDrops);
         private readonly List<Splash> splashes = new(MaximumSplashes);
@@ -194,6 +193,7 @@ namespace ZeroEngine.Render
             DepthOffset = 0f;
             floorProbe = customFloorProbe ?? DefaultProbeFloor;
             wallProbe = customWallProbe ?? DefaultProbeWall;
+            probe3D = new BodyFragmentProbe3D(Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
             floorProbe3D = DefaultProbeFloor3D;
             wallProbe3D = DefaultProbeWall3D;
 
@@ -217,8 +217,7 @@ namespace ZeroEngine.Render
             this.origin = origin ? origin : throw new ArgumentNullException(nameof(origin));
             SpaceMode = spaceMode;
             DepthOffset = spaceMode == WorldSpaceMode.Billboard3D ? Mathf.Max(0f, depthOffset) : 0f;
-            physics3DLayerMask = physics3DMask;
-            physics3DTriggerInteraction = triggerInteraction;
+            probe3D = new BodyFragmentProbe3D(physics3DMask, triggerInteraction);
             floorProbe = DefaultProbeFloor;
             wallProbe = DefaultProbeWall;
             floorProbe3D = customFloorProbe3D ?? DefaultProbeFloor3D;
@@ -259,21 +258,8 @@ namespace ZeroEngine.Render
             var filter = new ContactFilter2D { useTriggers = false };
             filter.SetLayerMask(floorLayerMask);
             float dist = Finite(maxDistance) && maxDistance > 0f ? maxDistance : TerrainProbeDistance;
-            return (float worldX, float startY, out GroundSurface surface) =>
-            {
-                surface = default;
-                if (!Finite(worldX) || !Finite(startY)) return false;
-                int count = Physics2D.Raycast(new Vector2(worldX, startY), Vector2.down, filter, hits, dist);
-                for (int i = 0; i < count; i++)
-                {
-                    var hit = hits[i];
-                    if (!hit.collider || hit.normal.y <= 0.25f) continue;
-                    if (hit.fraction <= 0f && oneWayPlatformLayer >= 0 && hit.collider.gameObject.layer == oneWayPlatformLayer) continue;
-                    surface = new GroundSurface(hit.point.y, hit.normal);
-                    return surface.Valid;
-                }
-                return false;
-            };
+            return (float x, float y, out GroundSurface surface) =>
+                ProbeFloor(x, y, filter, hits, dist, oneWayPlatformLayer, out surface);
         }
 
         public static WallProbe CreatePhysics2DWallProbe(int wallLayerMask)
@@ -281,43 +267,17 @@ namespace ZeroEngine.Render
             var hits = new RaycastHit2D[4];
             var filter = new ContactFilter2D { useTriggers = false };
             filter.SetLayerMask(wallLayerMask);
-            return (Vector2 originPos, float directionX, float maxDistance, out float hitX) =>
-            {
-                hitX = 0f;
-                if (!Finite(originPos.x) || !Finite(originPos.y) || !Finite(directionX) || !Finite(maxDistance) || maxDistance <= 0.005f)
-                    return false;
-                int count = Physics2D.Raycast(originPos, new Vector2(Mathf.Sign(directionX), 0f), filter, hits, maxDistance);
-                for (int i = 0; i < count; i++)
-                {
-                    var hit = hits[i];
-                    if (!hit.collider || hit.fraction <= 0f || Mathf.Abs(hit.normal.x) < 0.65f) continue;
-                    hitX = hit.point.x;
-                    return true;
-                }
-                return false;
-            };
+            return (Vector2 origin, float direction, float distance, out float x) =>
+                ProbeWall(origin, direction, distance, filter, hits, out x);
         }
 
         public static FloorProbe3D CreatePhysics3DFloorProbe(int layerMask = Physics.DefaultRaycastLayers,
             float maxDistance = TerrainProbeDistance, QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.Ignore)
         {
-            var hits = new RaycastHit[4];
-            float dist = Finite(maxDistance) && maxDistance > 0f ? maxDistance : TerrainProbeDistance;
-            return (Vector3 worldOrigin, out GroundSurface3D surface) =>
+            var probe = new BodyFragmentProbe3D(layerMask, triggerInteraction, maxDistance);
+            return (Vector3 origin, out GroundSurface3D surface) =>
             {
-                surface = default;
-                if (!Finite(worldOrigin.x) || !Finite(worldOrigin.y) || !Finite(worldOrigin.z)) return false;
-                int count = Physics.RaycastNonAlloc(worldOrigin, Vector3.down, hits, dist, layerMask, triggerInteraction);
-                float bestDist = float.MaxValue;
-                int bestIdx = -1;
-                for (int i = 0; i < count; i++)
-                {
-                    var hit = hits[i];
-                    if (!hit.collider || hit.normal.y <= 0.25f) continue;
-                    if (hit.distance < bestDist) { bestDist = hit.distance; bestIdx = i; }
-                }
-                if (bestIdx < 0) return false;
-                surface = new GroundSurface3D(hits[bestIdx].point, hits[bestIdx].normal);
+                surface = probe.Floor(origin, out var hit) ? new GroundSurface3D(hit.point, hit.normal) : default;
                 return surface.Valid;
             };
         }
@@ -325,27 +285,9 @@ namespace ZeroEngine.Render
         public static WallProbe3D CreatePhysics3DWallProbe(int layerMask = Physics.DefaultRaycastLayers,
             QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.Ignore)
         {
-            var hits = new RaycastHit[4];
-            return (Vector3 worldOrigin, Vector3 direction, float maxDistance, out Vector3 hitPoint) =>
-            {
-                hitPoint = default;
-                if (!Finite(worldOrigin.x) || !Finite(worldOrigin.y) || !Finite(worldOrigin.z) ||
-                    direction.sqrMagnitude <= 1e-6f || !Finite(maxDistance) || maxDistance <= 0.005f)
-                    return false;
-                Vector3 dir = direction.normalized;
-                int count = Physics.RaycastNonAlloc(worldOrigin, dir, hits, maxDistance, layerMask, triggerInteraction);
-                float bestDist = float.MaxValue;
-                int bestIdx = -1;
-                for (int i = 0; i < count; i++)
-                {
-                    var hit = hits[i];
-                    if (!hit.collider || hit.distance <= 0f || Mathf.Abs(hit.normal.y) > 0.55f) continue;
-                    if (hit.distance < bestDist) { bestDist = hit.distance; bestIdx = i; }
-                }
-                if (bestIdx < 0) return false;
-                hitPoint = hits[bestIdx].point;
-                return true;
-            };
+            var probe = new BodyFragmentProbe3D(layerMask, triggerInteraction);
+            return (Vector3 origin, Vector3 direction, float range, out Vector3 point) =>
+                probe.Wall(origin, direction, range, WallProbeMinimum, out point);
         }
 
         /// <summary>Builds the 3 canonical torso wound sites synchronized 1:1 with BleedWounds.hlsl (w0, w1, w2).</summary>
@@ -1069,11 +1011,15 @@ namespace ZeroEngine.Render
             indices.Add(start + 2); indices.Add(start + 3); indices.Add(start + 1);
         }
 
-        private bool DefaultProbeFloor(float worldX, float startY, out GroundSurface surface)
+        private bool DefaultProbeFloor(float x, float y, out GroundSurface surface) =>
+            ProbeFloor(x, y, floorFilter, probeHits, TerrainProbeDistance, oneWayLayer, out surface);
+
+        private static bool ProbeFloor(float worldX, float startY, ContactFilter2D floorFilter,
+            RaycastHit2D[] probeHits, float distance, int oneWayLayer, out GroundSurface surface)
         {
             surface = default;
             if (!Finite(worldX) || !Finite(startY)) return false;
-            int count = Physics2D.Raycast(new Vector2(worldX, startY), Vector2.down, floorFilter, probeHits, TerrainProbeDistance);
+            int count = Physics2D.Raycast(new Vector2(worldX, startY), Vector2.down, floorFilter, probeHits, distance);
             for (int i = 0; i < count; i++)
             {
                 var hit = probeHits[i];
@@ -1085,10 +1031,14 @@ namespace ZeroEngine.Render
             return false;
         }
 
-        private bool DefaultProbeWall(Vector2 originPos, float directionX, float maxDistance, out float hitX)
+        private bool DefaultProbeWall(Vector2 origin, float direction, float distance, out float x) =>
+            ProbeWall(origin, direction, distance, wallFilter, probeHits, out x);
+
+        private static bool ProbeWall(Vector2 originPos, float directionX, float maxDistance,
+            ContactFilter2D wallFilter, RaycastHit2D[] probeHits, out float hitX)
         {
             hitX = 0f;
-            if (!Finite(originPos.x) || !Finite(originPos.y) || !Finite(directionX) || !Finite(maxDistance) || maxDistance <= 0.005f)
+            if (!Finite(originPos.x) || !Finite(originPos.y) || !Finite(directionX) || !Finite(maxDistance) || maxDistance <= WallProbeMinimum)
                 return false;
             int count = Physics2D.Raycast(originPos, new Vector2(Mathf.Sign(directionX), 0f), wallFilter, probeHits, maxDistance);
             for (int i = 0; i < count; i++)
@@ -1101,44 +1051,14 @@ namespace ZeroEngine.Render
             return false;
         }
 
-        private bool DefaultProbeFloor3D(Vector3 worldOrigin, out GroundSurface3D surface)
+        private bool DefaultProbeFloor3D(Vector3 origin, out GroundSurface3D surface)
         {
-            surface = default;
-            if (!Finite(worldOrigin.x) || !Finite(worldOrigin.y) || !Finite(worldOrigin.z)) return false;
-            int count = Physics.RaycastNonAlloc(worldOrigin, Vector3.down, probeHits3D, TerrainProbeDistance, physics3DLayerMask, physics3DTriggerInteraction);
-            float bestDist = float.MaxValue;
-            int bestIdx = -1;
-            for (int i = 0; i < count; i++)
-            {
-                var hit = probeHits3D[i];
-                if (!hit.collider || hit.normal.y <= 0.25f) continue;
-                if (hit.distance < bestDist) { bestDist = hit.distance; bestIdx = i; }
-            }
-            if (bestIdx < 0) return false;
-            surface = new GroundSurface3D(probeHits3D[bestIdx].point, probeHits3D[bestIdx].normal);
+            surface = probe3D.Floor(origin, out var hit) ? new GroundSurface3D(hit.point, hit.normal) : default;
             return surface.Valid;
         }
 
-        private bool DefaultProbeWall3D(Vector3 worldOrigin, Vector3 direction, float maxDistance, out Vector3 hitPoint)
-        {
-            hitPoint = default;
-            if (!Finite(worldOrigin.x) || !Finite(worldOrigin.y) || !Finite(worldOrigin.z) ||
-                direction.sqrMagnitude <= 1e-6f || !Finite(maxDistance) || maxDistance <= 0.005f)
-                return false;
-            Vector3 dir = direction.normalized;
-            int count = Physics.RaycastNonAlloc(worldOrigin, dir, probeHits3D, maxDistance, physics3DLayerMask, physics3DTriggerInteraction);
-            float bestDist = float.MaxValue;
-            int bestIdx = -1;
-            for (int i = 0; i < count; i++)
-            {
-                var hit = probeHits3D[i];
-                if (!hit.collider || hit.distance <= 0f || Mathf.Abs(hit.normal.y) > 0.55f) continue;
-                if (hit.distance < bestDist) { bestDist = hit.distance; bestIdx = i; }
-            }
-            if (bestIdx < 0) return false;
-            hitPoint = probeHits3D[bestIdx].point;
-            return true;
-        }
+        private bool DefaultProbeWall3D(Vector3 origin, Vector3 direction, float distance, out Vector3 point) =>
+            probe3D.Wall(origin, direction, distance, WallProbeMinimum, out point);
 
         public void Clear()
         {

@@ -18,6 +18,24 @@ namespace ZeroEngine.UI.Tests.Editor
         }
 
         [Test]
+        public void DragAndResize_ResolveTheNewParentAfterReparenting()
+        {
+            canvasGo = new GameObject("Canvas", typeof(RectTransform), typeof(Canvas));
+            var a = new GameObject("A", typeof(RectTransform)).GetComponent<RectTransform>();
+            var b = new GameObject("B", typeof(RectTransform)).GetComponent<RectTransform>();
+            a.SetParent(canvasGo.transform, false);
+            b.SetParent(canvasGo.transform, false);
+            var handle = new GameObject("Handle", typeof(RectTransform), typeof(UIDragHandler), typeof(UIResizeHandle));
+            foreach (var parent in new[] { a, b })
+            {
+                handle.transform.SetParent(parent, false);
+                Assert.IsTrue(UIClampBase.TryResolveWindow(handle.transform, out var window, out var bounds));
+                Assert.AreEqual(parent, window);
+                Assert.AreEqual(canvasGo.transform, bounds);
+            }
+        }
+
+        [Test]
         public void ScrollFocus_BindScrollbars_SyncsScrollbarInteractabilityWithEnabledAxes()
         {
             var go = new GameObject("Scroll", typeof(RectTransform), typeof(ScrollRect), typeof(ScrollFocus));

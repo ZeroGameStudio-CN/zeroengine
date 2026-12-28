@@ -14,8 +14,10 @@ namespace ZeroEngine.Combat.Physics3D
     {
         [SerializeField] private LayerMask targetLayers = ~0;
         [SerializeField] private QueryTriggerInteraction triggerInteraction = QueryTriggerInteraction.Collide;
-        [SerializeField, Min(1)] private int bufferCapacity = 32;
-        [SerializeField, Min(1)] private int maxBufferCapacity = 512;
+        private const int DefaultCapacity = 32;
+        private const int DefaultLimit = 512;
+        [SerializeField, Min(1)] private int bufferCapacity = DefaultCapacity;
+        [SerializeField, Min(1)] private int maxBufferCapacity = DefaultLimit;
 
         private readonly List<Collider[]> bufferPool = new(2);
         private HitboxActivationState activationState;
@@ -32,131 +34,58 @@ namespace ZeroEngine.Combat.Physics3D
             activationState = externalState ?? throw new ArgumentNullException(nameof(externalState));
         }
 
-        public int QueryBox(Vector3 worldCenter, Vector3 halfExtents, Quaternion orientation, Action<Collider> onCandidate)
+        public int QueryBox(Vector3 worldCenter, Vector3 halfExtents, Quaternion orientation, Action<Collider> onCandidate) =>
+            Query(HitboxShapeKind.Box, worldCenter, halfExtents, 0f, orientation, onCandidate);
+
+        public int QuerySphere(Vector3 worldCenter, float radius, Action<Collider> onCandidate) =>
+            Query(HitboxShapeKind.SphereOrCircle, worldCenter, default, radius, default, onCandidate);
+
+        public int QueryCapsule(Vector3 point0, Vector3 point1, float radius, Action<Collider> onCandidate) =>
+            Query(HitboxShapeKind.Capsule, point0, point1, radius, default, onCandidate);
+
+        private int Query(HitboxShapeKind shape, Vector3 center, Vector3 extentsOrEnd, float radius,
+            Quaternion orientation, Action<Collider> onCandidate)
         {
             var state = State;
-            if (!state.IsEffectivelyActive || halfExtents.x <= 0f || halfExtents.y <= 0f || halfExtents.z <= 0f)
+            bool empty = shape == HitboxShapeKind.Box
+                ? extentsOrEnd.x <= 0f || extentsOrEnd.y <= 0f || extentsOrEnd.z <= 0f
+                : radius <= 0f;
+            if (!state.IsEffectivelyActive || empty)
             {
                 LastQueryTruncated = false;
                 return 0;
             }
-            int expectedVersion = state.WindowVersion;
 
-            int depth = queryDepth++;
-            int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : 512;
-            Collider[] buf = EnsureBufferAtDepth(depth, hardCap);
+            int expectedVersion = state.WindowVersion;
+            int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : DefaultLimit;
+            int depth = queryDepth;
+            var buffer = EnsureBufferAtDepth(depth, hardCap);
+            queryDepth++;
             int count = 0;
+            bool truncated = false;
             try
             {
                 while (true)
                 {
-                    count = Physics.OverlapBoxNonAlloc(worldCenter, halfExtents, buf, orientation, targetLayers, triggerInteraction);
-                    if (count < buf.Length || buf.Length >= hardCap) break;
-                    ClearBuffer(buf, count);
-                    buf = GrowBuffer(depth, hardCap);
+                    count = shape switch
+                    {
+                        HitboxShapeKind.Box => Physics.OverlapBoxNonAlloc(center, extentsOrEnd, buffer, orientation, targetLayers, triggerInteraction),
+                        HitboxShapeKind.Capsule => Physics.OverlapCapsuleNonAlloc(center, extentsOrEnd, radius, buffer, targetLayers, triggerInteraction),
+                        _ => Physics.OverlapSphereNonAlloc(center, radius, buffer, targetLayers, triggerInteraction)
+                    };
+                    if (count < buffer.Length || buffer.Length >= hardCap) break;
+                    buffer = bufferPool[depth] = new Collider[Math.Min(hardCap, buffer.Length * 2)];
                 }
 
-                bool truncated = count >= buf.Length && buf.Length >= hardCap;
-                LastQueryTruncated = truncated;
-                try
-                {
-                    DispatchCandidates(buf, count, state, expectedVersion, onCandidate);
-                }
-                finally
-                {
-                    LastQueryTruncated = truncated;
-                }
+                LastQueryTruncated = truncated = count >= buffer.Length;
+                DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
                 return count;
             }
             finally
             {
-                ClearBuffer(buf, count);
-                queryDepth--;
-            }
-        }
-
-        public int QuerySphere(Vector3 worldCenter, float radius, Action<Collider> onCandidate)
-        {
-            var state = State;
-            if (!state.IsEffectivelyActive || radius <= 0f)
-            {
-                LastQueryTruncated = false;
-                return 0;
-            }
-            int expectedVersion = state.WindowVersion;
-
-            int depth = queryDepth++;
-            int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : 512;
-            Collider[] buf = EnsureBufferAtDepth(depth, hardCap);
-            int count = 0;
-            try
-            {
-                while (true)
-                {
-                    count = Physics.OverlapSphereNonAlloc(worldCenter, radius, buf, targetLayers, triggerInteraction);
-                    if (count < buf.Length || buf.Length >= hardCap) break;
-                    ClearBuffer(buf, count);
-                    buf = GrowBuffer(depth, hardCap);
-                }
-
-                bool truncated = count >= buf.Length && buf.Length >= hardCap;
+                // A callback can start another query or throw. Restore the outer query's result.
                 LastQueryTruncated = truncated;
-                try
-                {
-                    DispatchCandidates(buf, count, state, expectedVersion, onCandidate);
-                }
-                finally
-                {
-                    LastQueryTruncated = truncated;
-                }
-                return count;
-            }
-            finally
-            {
-                ClearBuffer(buf, count);
-                queryDepth--;
-            }
-        }
-
-        public int QueryCapsule(Vector3 point0, Vector3 point1, float radius, Action<Collider> onCandidate)
-        {
-            var state = State;
-            if (!state.IsEffectivelyActive || radius <= 0f)
-            {
-                LastQueryTruncated = false;
-                return 0;
-            }
-            int expectedVersion = state.WindowVersion;
-
-            int depth = queryDepth++;
-            int hardCap = maxBufferCapacity > 0 ? maxBufferCapacity : 512;
-            Collider[] buf = EnsureBufferAtDepth(depth, hardCap);
-            int count = 0;
-            try
-            {
-                while (true)
-                {
-                    count = Physics.OverlapCapsuleNonAlloc(point0, point1, radius, buf, targetLayers, triggerInteraction);
-                    if (count < buf.Length || buf.Length >= hardCap) break;
-                    ClearBuffer(buf, count);
-                    buf = GrowBuffer(depth, hardCap);
-                }
-
-                bool truncated = count >= buf.Length && buf.Length >= hardCap;
-                LastQueryTruncated = truncated;
-                try
-                {
-                    DispatchCandidates(buf, count, state, expectedVersion, onCandidate);
-                }
-                finally
-                {
-                    LastQueryTruncated = truncated;
-                }
-                return count;
-            }
-            finally
-            {
-                ClearBuffer(buf, count);
+                Array.Clear(buffer, 0, Math.Min(count, buffer.Length));
                 queryDepth--;
             }
         }
@@ -181,30 +110,12 @@ namespace ZeroEngine.Combat.Physics3D
 
         private Collider[] EnsureBufferAtDepth(int depth, int hardCap)
         {
-            int initCap = Math.Min(hardCap, bufferCapacity > 0 ? bufferCapacity : 32);
-            while (bufferPool.Count <= depth)
-                bufferPool.Add(new Collider[initCap]);
-
-            int curLen = bufferPool[depth].Length;
-            if (curLen < initCap || curLen > hardCap)
-                bufferPool[depth] = new Collider[Math.Min(hardCap, Math.Max(initCap, curLen > hardCap ? hardCap : initCap))];
-
+            int initial = Math.Min(hardCap, bufferCapacity > 0 ? bufferCapacity : DefaultCapacity);
+            if (depth == bufferPool.Count) bufferPool.Add(new Collider[initial]);
+            int length = bufferPool[depth].Length;
+            if (length < initial || length > hardCap)
+                bufferPool[depth] = new Collider[length > hardCap ? hardCap : initial];
             return bufferPool[depth];
-        }
-
-        private Collider[] GrowBuffer(int depth, int hardCap)
-        {
-            int nextCap = Math.Min(hardCap, bufferPool[depth].Length * 2);
-            var grown = new Collider[nextCap];
-            bufferPool[depth] = grown;
-            return grown;
-        }
-
-        private static void ClearBuffer(Collider[] buf, int count)
-        {
-            int limit = Math.Min(count, buf.Length);
-            for (int i = 0; i < limit; i++)
-                buf[i] = null;
         }
 
         private void DispatchCandidates(

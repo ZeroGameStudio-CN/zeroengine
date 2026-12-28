@@ -13,42 +13,20 @@ namespace ZeroEngine.Combat
         /// 按距离排序（最近优先）
         /// </summary>
         public static IEnumerable<T> SortByDistance<T>(IEnumerable<T> targets, Vector3 origin) where T : ITargetable
-        {
-            var list = new List<(T target, float sqrDist)>();
-            foreach (var target in targets)
-            {
-                if (target != null)
-                {
-                    float sqrDist = (target.Position - origin).sqrMagnitude;
-                    list.Add((target, sqrDist));
-                }
-            }
-            list.Sort((a, b) => a.sqrDist.CompareTo(b.sqrDist));
-            foreach (var item in list)
-            {
-                yield return item.target;
-            }
-        }
+            => Rank(targets, null, false, origin);
 
         /// <summary>
         /// 按距离排序（最远优先）
         /// </summary>
         public static IEnumerable<T> SortByDistanceFarthest<T>(IEnumerable<T> targets, Vector3 origin) where T : ITargetable
+            => Rank(targets, null, true, origin);
+
+        private static List<T> Collect<T>(IEnumerable<T> targets)
         {
-            var list = new List<(T target, float sqrDist)>();
+            var list = new List<T>(targets is ICollection<T> items ? items.Count : 0);
             foreach (var target in targets)
-            {
-                if (target != null)
-                {
-                    float sqrDist = (target.Position - origin).sqrMagnitude;
-                    list.Add((target, sqrDist));
-                }
-            }
-            list.Sort((a, b) => b.sqrDist.CompareTo(a.sqrDist));
-            foreach (var item in list)
-            {
-                yield return item.target;
-            }
+                if (target != null) list.Add(target);
+            return list;
         }
 
         /// <summary>
@@ -56,11 +34,7 @@ namespace ZeroEngine.Combat
         /// </summary>
         public static IEnumerable<T> SortByPriority<T>(IEnumerable<T> targets) where T : ITargetable
         {
-            var list = new List<T>();
-            foreach (var target in targets)
-            {
-                if (target != null) list.Add(target);
-            }
+            var list = Collect(targets);
             list.Sort((a, b) => b.TargetPriority.CompareTo(a.TargetPriority));
             return list;
         }
@@ -70,11 +44,7 @@ namespace ZeroEngine.Combat
         /// </summary>
         public static IEnumerable<ICombatant> SortByHealthPercent(IEnumerable<ICombatant> targets, bool lowestFirst = true)
         {
-            var list = new List<ICombatant>();
-            foreach (var target in targets)
-            {
-                if (target != null) list.Add(target);
-            }
+            var list = Collect(targets);
 
             list.Sort((a, b) =>
             {
@@ -92,10 +62,10 @@ namespace ZeroEngine.Combat
         /// <summary>
         /// 获取生命值百分比（辅助方法）
         /// </summary>
-        private static float GetHealthPercent(ICombatant combatant)
+        internal static float GetHealthPercent(ICombatant combatant)
         {
             // 尝试获取 IHealth 组件
-            if (combatant.GameObject != null)
+            if (combatant != null && combatant.GameObject != null)
             {
                 var health = combatant.GameObject.GetComponent<IHealth>();
                 if (health != null)
@@ -113,31 +83,7 @@ namespace ZeroEngine.Combat
             IEnumerable<T> targets,
             Func<T, float> threatGetter,
             bool highestFirst = true) where T : ITargetable
-        {
-            var list = new List<(T target, float threat)>();
-            foreach (var target in targets)
-            {
-                if (target != null)
-                {
-                    float threat = threatGetter(target);
-                    list.Add((target, threat));
-                }
-            }
-
-            if (highestFirst)
-            {
-                list.Sort((a, b) => b.threat.CompareTo(a.threat));
-            }
-            else
-            {
-                list.Sort((a, b) => a.threat.CompareTo(b.threat));
-            }
-
-            foreach (var item in list)
-            {
-                yield return item.target;
-            }
-        }
+            => Rank(targets, threatGetter, highestFirst);
 
         /// <summary>
         /// 按自定义评分排序
@@ -146,56 +92,45 @@ namespace ZeroEngine.Combat
             IEnumerable<T> targets,
             Func<T, float> scoreFunc,
             bool highestFirst = true) where T : ITargetable
+            => Rank(targets, scoreFunc, highestFirst);
+
+        // Score exactly once per non-null candidate, on enumeration. Passing the origin
+        // as data avoids allocating a capture for each distance query.
+        private static IEnumerable<T> Rank<T>(IEnumerable<T> targets, Func<T, float> score, bool descending,
+            Vector3? distanceOrigin = null) where T : ITargetable
         {
-            var list = new List<(T target, float score)>();
+            var list = new List<(T target, float score)>(targets is ICollection<T> items ? items.Count : 0);
             foreach (var target in targets)
             {
-                if (target != null)
-                {
-                    float score = scoreFunc(target);
-                    list.Add((target, score));
-                }
+                if (target == null) continue;
+                float value = distanceOrigin.HasValue ? (target.Position - distanceOrigin.Value).sqrMagnitude : score(target);
+                list.Add((target, value));
             }
-
-            if (highestFirst)
-            {
-                list.Sort((a, b) => b.score.CompareTo(a.score));
-            }
-            else
-            {
-                list.Sort((a, b) => a.score.CompareTo(b.score));
-            }
-
-            foreach (var item in list)
-            {
-                yield return item.target;
-            }
+            if (descending) list.Sort((a, b) => b.score.CompareTo(a.score));
+            else list.Sort((a, b) => a.score.CompareTo(b.score));
+            foreach (var item in list) yield return item.target;
         }
 
         /// <summary>
         /// 获取最近目标
         /// </summary>
         public static T GetNearest<T>(IEnumerable<T> targets, Vector3 origin) where T : class, ITargetable
-        {
-            var choice = new HighestScoreTarget<T>(float.MinValue);
-            foreach (var target in targets)
-            {
-                if (target == null) continue;
-                choice.Consider(target, -(target.Position - origin).sqrMagnitude);
-            }
-            return choice.Target;
-        }
+            => SelectByDistance(targets, origin, false);
 
         /// <summary>
         /// 获取最远目标
         /// </summary>
         public static T GetFarthest<T>(IEnumerable<T> targets, Vector3 origin) where T : class, ITargetable
+            => SelectByDistance(targets, origin, true);
+
+        private static T SelectByDistance<T>(IEnumerable<T> targets, Vector3 origin, bool farthest) where T : class, ITargetable
         {
             var choice = new HighestScoreTarget<T>(float.MinValue);
             foreach (var target in targets)
             {
                 if (target == null) continue;
-                choice.Consider(target, (target.Position - origin).sqrMagnitude);
+                float distance = (target.Position - origin).sqrMagnitude;
+                choice.Consider(target, farthest ? distance : -distance);
             }
             return choice.Target;
         }
@@ -205,11 +140,7 @@ namespace ZeroEngine.Combat
         /// </summary>
         public static T GetRandom<T>(IEnumerable<T> targets) where T : class, ITargetable
         {
-            var list = new List<T>();
-            foreach (var target in targets)
-            {
-                if (target != null) list.Add(target);
-            }
+            var list = Collect(targets);
 
             if (list.Count == 0) return null;
 
@@ -221,11 +152,7 @@ namespace ZeroEngine.Combat
         /// </summary>
         public static IEnumerable<T> GetRandomMultiple<T>(IEnumerable<T> targets, int count) where T : class, ITargetable
         {
-            var list = new List<T>();
-            foreach (var target in targets)
-            {
-                if (target != null) list.Add(target);
-            }
+            var list = Collect(targets);
 
             if (list.Count == 0) yield break;
 

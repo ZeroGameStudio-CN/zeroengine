@@ -12,6 +12,21 @@ namespace ZeroEngine.Pathfinding2D.Tests.Editor
     [Category("ZeroEngine.Pathfinding2D.TeleportLanding")]
     public sealed class TeleportLandingModel2DTests
     {
+        [TestCase(0d)]
+        [TestCase(.375d)]
+        public void AxisSections_PreserveRoundedCapsAndOrientation(double radius)
+        {
+            var points = new[] { new Vec2D(0, 0), new Vec2D(3, 0), new Vec2D(0, 2) };
+            var k = new ConvexPrimitive2D { VertexCount = 3, Radius = radius,
+                Aabb = TeleportCspaceGeometry2D.ComputeAabb(points, 0, 3, radius) };
+            Assert.True(TeleportCspaceGeometry2D.TryIntersectHorizontalLine(k, points, 1, out var left, out var right));
+            Assert.True(TeleportCspaceGeometry2D.TryIntersectVerticalLine(k, points, 1.5, out var bottom, out var top));
+            Assert.AreEqual(-radius, left, 1e-9);
+            Assert.AreEqual(-radius, bottom, 1e-9);
+            Assert.AreEqual(1.5 + Math.Sqrt(13) * radius / 2, right, 1e-9);
+            Assert.AreEqual(1 + Math.Sqrt(13) * radius / 3, top, 1e-9);
+        }
+
         private const int SolidLayer = 0;
         private const int AirLayer = 1;
         private const int DynamicBlockerLayer = 2;

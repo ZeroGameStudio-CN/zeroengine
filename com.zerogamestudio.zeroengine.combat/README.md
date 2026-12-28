@@ -11,10 +11,16 @@ Consolidated combat suite: Combat and Turn-Based RPG.
 战斗系统框架包。
 
 ## 版本
-- **当前版本**: 4.1.0
+- **当前版本** 4.1.1
 - **依赖**: ZeroEngine.Core, ZeroEngine.Data，以及实际使用的 Physics、Physics2D、Audio、Animation、Particle System 内置模块。
 
 保留 P6 已采用的 `ZeroEngine.Combat.Effects` 效果参数合同；本包定义参数，不依赖项目专属演出或补间插件。
+
+## 4.1.1 · 命中、目标与动作
+
+- 2D 和 3D 光束共用表面判定、区段细分和端点结算。物理适配器各自处理原点遮挡和碰撞体查询。调用方仍应检查截断标志。
+- 每个受击区独立绑定伤害管线。禁用时只清理自己拥有的来源，回调中换绑也不会清空新管线。不可见免疫仍阻止伤害。
+- 目标筛选按原顺序遍历，评分在枚举时执行。部件的移动、平面旋转和空间旋转共享时间与帧进度计算，保留各自的插值规则。
 
 ## 2D 预制体检查
 

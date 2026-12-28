@@ -1089,9 +1089,20 @@ namespace ZeroEngine.HubDecoration.Tests
             // R2-05: Place 2 items on the same track using StartPlaceNewOnActiveTarget
             Assert.IsTrue(vmFree.SelectTrackById("long_track", 1f));
             Assert.IsTrue(vmFree.PlaceInActiveTarget("star_lantern").IsValid);
+            string firstTrackItem = vmFree.SelectedPlacementId;
             vmFree.StartPlaceNewOnActiveTarget();
             Assert.IsTrue(vmFree.PlaceInActiveTarget("star_lantern").IsValid);
             Assert.That(vmFree.State.TrackPlacements.Count, Is.EqualTo(2), "Must support placing multiple items on the same track.");
+
+            string secondTrackItem = vmFree.SelectedPlacementId;
+            Assert.AreNotEqual(firstTrackItem, secondTrackItem);
+            var beforeCycle = sFree.HistoryVersion;
+            vmFree.SelectNextSlot();
+            Assert.AreEqual(firstTrackItem, vmFree.SelectedPlacementId);
+            vmFree.SelectPreviousSlot();
+            Assert.AreEqual(secondTrackItem, vmFree.SelectedPlacementId);
+            Assert.IsTrue(vmFree.PlaceInActiveTrack(" STAR_LANTERN ").IsValid);
+            Assert.AreEqual(beforeCycle, sFree.HistoryVersion, "Cycling and duplicate placement must not create edits.");
 
             // R2-09: Free3D axis cycling rotates X and Z axes (0=Y, 1=X, 2=Z)
             Assert.IsTrue(vmFree.SelectZoneById("vol3d", new HubVec3(3f, 2f, 3f)));

@@ -241,7 +241,7 @@ namespace ZeroEngine.UI
                 return;
             }
 
-            if (!token.CanBeCanceled)
+            if (animation.IsCompleted || !token.CanBeCanceled)
             {
                 await animation;
                 return;
@@ -259,45 +259,13 @@ namespace ZeroEngine.UI
 
         protected virtual Task PlayOpenAnimation()
         {
-            return PlayOpenAnimationCore(_activeTransitionToken);
+            return PlayAnimationCore(true, _activeTransitionToken);
         }
 
         protected virtual Task PlayOpenAnimation(CancellationToken token)
         {
             // Calling the legacy overload keeps existing subclass overrides source compatible.
             return PlayOpenAnimation();
-        }
-
-        private async Task PlayOpenAnimationCore(CancellationToken token)
-        {
-            SetVisible(true, false);
-            switch (Config.openAnimation)
-            {
-                case UIAnimationType.Fade:
-                    await AnimateFade(0f, 1f, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.Scale:
-                    await AnimateScale(Vector3.zero, Vector3.one, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideLeft:
-                    await AnimateSlide(new Vector2(-Screen.width, 0), Vector2.zero, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideRight:
-                    await AnimateSlide(new Vector2(Screen.width, 0), Vector2.zero, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideTop:
-                    await AnimateSlide(new Vector2(0, Screen.height), Vector2.zero, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideBottom:
-                    await AnimateSlide(new Vector2(0, -Screen.height), Vector2.zero, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.Custom:
-                    await PlayCustomOpenAnimation(token);
-                    break;
-            }
-
-            token.ThrowIfCancellationRequested();
-            SetVisible(true, true);
         }
 
         protected virtual Task PlayCustomOpenAnimation() => Task.CompletedTask;
@@ -309,43 +277,12 @@ namespace ZeroEngine.UI
 
         protected virtual Task PlayCloseAnimation()
         {
-            return PlayCloseAnimationCore(_activeTransitionToken);
+            return PlayAnimationCore(false, _activeTransitionToken);
         }
 
         protected virtual Task PlayCloseAnimation(CancellationToken token)
         {
             return PlayCloseAnimation();
-        }
-
-        private async Task PlayCloseAnimationCore(CancellationToken token)
-        {
-            switch (Config.closeAnimation)
-            {
-                case UIAnimationType.Fade:
-                    await AnimateFade(1f, 0f, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.Scale:
-                    await AnimateScale(Vector3.one, Vector3.zero, Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideLeft:
-                    await AnimateSlide(Vector2.zero, new Vector2(-Screen.width, 0), Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideRight:
-                    await AnimateSlide(Vector2.zero, new Vector2(Screen.width, 0), Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideTop:
-                    await AnimateSlide(Vector2.zero, new Vector2(0, Screen.height), Config.animationDuration, token);
-                    break;
-                case UIAnimationType.SlideBottom:
-                    await AnimateSlide(Vector2.zero, new Vector2(0, -Screen.height), Config.animationDuration, token);
-                    break;
-                case UIAnimationType.Custom:
-                    await PlayCustomCloseAnimation(token);
-                    break;
-            }
-
-            token.ThrowIfCancellationRequested();
-            SetVisible(false, true);
         }
 
         protected virtual Task PlayCustomCloseAnimation() => Task.CompletedTask;
@@ -355,91 +292,62 @@ namespace ZeroEngine.UI
             return PlayCustomCloseAnimation();
         }
 
-        private async Task AnimateFade(float from, float to, float duration, CancellationToken token)
+        // Open and close share the same clock and cancellation points. Keep both virtual
+        // overloads above so subclasses which predate cancellation tokens are still invoked.
+        private async Task PlayAnimationCore(bool opening, CancellationToken token)
         {
-            if (CanvasGroup == null)
+            if (opening) SetVisible(true, false);
+            var type = opening ? Config.openAnimation : Config.closeAnimation;
+            if (type == UIAnimationType.Custom)
             {
-                return;
+                await (opening ? PlayCustomOpenAnimation(token) : PlayCustomCloseAnimation(token));
             }
-
-            CanvasGroup.alpha = from;
-            duration = Mathf.Max(0f, duration);
-            if (duration <= 0f)
+            else
             {
-                CanvasGroup.alpha = to;
-                return;
+                var scale = type == UIAnimationType.Scale ? transform : null;
+                var offset = type switch
+                {
+                    UIAnimationType.SlideLeft => new Vector2(-Screen.width, 0),
+                    UIAnimationType.SlideRight => new Vector2(Screen.width, 0),
+                    UIAnimationType.SlideTop => new Vector2(0, Screen.height),
+                    UIAnimationType.SlideBottom => new Vector2(0, -Screen.height),
+                    _ => Vector2.zero
+                };
+                bool slide = type is UIAnimationType.SlideLeft or UIAnimationType.SlideRight
+                    or UIAnimationType.SlideTop or UIAnimationType.SlideBottom;
+                if (scale || (slide && RectTransform) || (type == UIAnimationType.Fade && CanvasGroup))
+                {
+                    float duration = Mathf.Max(0f, Config.animationDuration);
+                    float elapsed = 0f;
+                    ApplyAnimation(type, opening, scale, offset, 0f);
+                    while (elapsed < duration)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        elapsed += Mathf.Max(Time.unscaledDeltaTime, .0001f);
+                        ApplyAnimation(type, opening, scale, offset, Mathf.Clamp01(elapsed / duration));
+                        await Task.Yield();
+                    }
+                    token.ThrowIfCancellationRequested();
+                    ApplyAnimation(type, opening, scale, offset, 1f);
+                }
             }
-
-            var elapsed = 0f;
-            while (elapsed < duration)
-            {
-                token.ThrowIfCancellationRequested();
-                elapsed += Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
-                CanvasGroup.alpha = Mathf.Lerp(from, to, Mathf.Clamp01(elapsed / duration));
-                await Task.Yield();
-            }
-
             token.ThrowIfCancellationRequested();
-            CanvasGroup.alpha = to;
+            SetVisible(opening, true);
         }
 
-        private async Task AnimateScale(Vector3 from, Vector3 to, float duration, CancellationToken token)
+        private void ApplyAnimation(UIAnimationType type, bool opening, Transform scale, Vector2 offset, float t)
         {
-            var targetTransform = transform;
-            if (targetTransform == null)
+            if (type == UIAnimationType.Fade)
+                CanvasGroup.alpha = opening ? t : 1f - t;
+            else if (type == UIAnimationType.Scale)
             {
-                return;
+                float progress = t == 0f || t == 1f ? t : Mathf.Clamp01(EaseOutBack(t));
+                scale.localScale = Vector3.one * (opening ? progress : 1f - progress);
             }
-
-            targetTransform.localScale = from;
-            duration = Mathf.Max(0f, duration);
-            if (duration <= 0f)
-            {
-                targetTransform.localScale = to;
-                return;
-            }
-
-            var elapsed = 0f;
-            while (elapsed < duration)
-            {
-                token.ThrowIfCancellationRequested();
-                elapsed += Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
-                var t = EaseOutBack(Mathf.Clamp01(elapsed / duration));
-                targetTransform.localScale = Vector3.Lerp(from, to, t);
-                await Task.Yield();
-            }
-
-            token.ThrowIfCancellationRequested();
-            targetTransform.localScale = to;
-        }
-
-        private async Task AnimateSlide(Vector2 from, Vector2 to, float duration, CancellationToken token)
-        {
-            if (RectTransform == null)
-            {
-                return;
-            }
-
-            RectTransform.anchoredPosition = from;
-            duration = Mathf.Max(0f, duration);
-            if (duration <= 0f)
-            {
-                RectTransform.anchoredPosition = to;
-                return;
-            }
-
-            var elapsed = 0f;
-            while (elapsed < duration)
-            {
-                token.ThrowIfCancellationRequested();
-                elapsed += Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
-                var t = EaseOutCubic(Mathf.Clamp01(elapsed / duration));
-                RectTransform.anchoredPosition = Vector2.Lerp(from, to, t);
-                await Task.Yield();
-            }
-
-            token.ThrowIfCancellationRequested();
-            RectTransform.anchoredPosition = to;
+            else
+                RectTransform.anchoredPosition = opening
+                    ? Vector2.Lerp(offset, Vector2.zero, EaseOutCubic(t))
+                    : Vector2.Lerp(Vector2.zero, offset, EaseOutCubic(t));
         }
 
         private static float EaseOutBack(float t)

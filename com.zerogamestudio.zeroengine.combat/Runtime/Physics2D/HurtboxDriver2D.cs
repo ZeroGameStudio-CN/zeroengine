@@ -16,17 +16,16 @@ namespace ZeroEngine.Combat.Physics2D
         [SerializeField, Min(0f)] private float hitZoneMultiplier = 1f;
         [SerializeField] private bool defaultDodge;
 
-        private DamagePipeline pipeline;
-        private bool ownsPipeline;
-        private bool isSubscribed;
+        private HurtboxBinding binding;
 
         public Collider2D HurtboxCollider => hurtboxCollider;
         public string HitZoneName => hitZoneName;
         public float HitZoneMultiplier => hitZoneMultiplier;
-        public DamagePipeline Pipeline => EnsurePipeline();
-        public bool IsDodging => EnsurePipeline().Dodge.EffectiveDodge;
-        public bool IsDamageImmune => EnsurePipeline().Immunity.IsImmune;
-        public bool HasVisibleDamageImmunity => EnsurePipeline().Immunity.HasVisibleImmunity;
+        public DamagePipeline Pipeline => binding.Pipeline ??
+            Attach(new DamagePipeline(defaultDodge: defaultDodge), true);
+        public bool IsDodging => Pipeline.Dodge.EffectiveDodge;
+        public bool IsDamageImmune => Pipeline.Immunity.IsImmune;
+        public bool HasVisibleDamageImmunity => Pipeline.Immunity.HasVisibleImmunity;
 
         public event Action<bool> OnVisibleImmunityChanged;
         public event Action<CombatHitReceipt> OnHitResolved;
@@ -35,51 +34,38 @@ namespace ZeroEngine.Combat.Physics2D
         {
             if (!hurtboxCollider)
                 hurtboxCollider = GetComponent<Collider2D>();
-            EnsurePipeline();
-            if (isActiveAndEnabled)
-            {
-                SubscribePipeline();
-                ApplyDodgeColliderState(pipeline.Dodge.EffectiveDodge);
-            }
-            else if (hurtboxCollider)
-            {
-                hurtboxCollider.enabled = false;
-            }
+            SyncBinding();
         }
 
-        protected virtual void OnEnable()
+        protected virtual void OnEnable() => SyncBinding();
+
+        private void SyncBinding()
         {
-            EnsurePipeline();
-            SubscribePipeline();
+            var pipeline = Pipeline;
+            if (isActiveAndEnabled) binding.Subscribe();
             ApplyDodgeColliderState(pipeline.Dodge.EffectiveDodge);
         }
 
         protected virtual void OnDisable()
         {
-            UnsubscribePipeline();
-            if (hurtboxCollider)
-                hurtboxCollider.enabled = false;
-
-            if (pipeline == null || !ownsPipeline) return;
-            pipeline.Dodge.ClearAllSources();
-            pipeline.Immunity.ClearAllSources();
+            binding.Unsubscribe();
+            if (hurtboxCollider) hurtboxCollider.enabled = false;
+            binding.ClearOwnedSources();
         }
 
         public void BindPipeline(DamagePipeline externalPipeline, bool takeOwnership = false)
         {
             if (externalPipeline == null) throw new ArgumentNullException(nameof(externalPipeline));
-            UnsubscribePipeline();
-            pipeline = externalPipeline;
-            ownsPipeline = takeOwnership;
-            if (isActiveAndEnabled)
-            {
-                SubscribePipeline();
-                ApplyDodgeColliderState(pipeline.Dodge.EffectiveDodge);
-            }
-            else if (hurtboxCollider)
-            {
-                hurtboxCollider.enabled = false;
-            }
+            Attach(externalPipeline, takeOwnership);
+            ApplyDodgeColliderState(externalPipeline.Dodge.EffectiveDodge);
+        }
+
+        private DamagePipeline Attach(DamagePipeline pipeline, bool owns)
+        {
+            if (binding.Pipeline == null)
+                binding = new HurtboxBinding(ApplyDodgeColliderState, HandleVisibleImmunityChanged, HandleHitResolved);
+            binding.Bind(pipeline, owns, isActiveAndEnabled);
+            return pipeline;
         }
 
         public void ConfigureBoxBounds(Vector2 offset, Vector2 size, bool isTrigger = true)
@@ -95,7 +81,7 @@ namespace ZeroEngine.Combat.Physics2D
             box.offset = offset;
             box.size = size;
             if (isActiveAndEnabled)
-                ApplyDodgeColliderState(EnsurePipeline().Dodge.EffectiveDodge);
+                ApplyDodgeColliderState(Pipeline.Dodge.EffectiveDodge);
             else
                 box.enabled = false;
         }
@@ -105,43 +91,12 @@ namespace ZeroEngine.Combat.Physics2D
             var scaled = request;
             if ((scaled.Flags & CombatDamageFlags.Heal) == 0 && hitZoneMultiplier != 1f)
                 scaled.Amount *= hitZoneMultiplier;
-            return EnsurePipeline().Apply(scaled, sink);
+            return Pipeline.Apply(scaled, sink);
         }
 
-        private DamagePipeline EnsurePipeline()
-        {
-            if (pipeline != null) return pipeline;
-            pipeline = new DamagePipeline(defaultDodge: defaultDodge);
-            ownsPipeline = true;
-            if (isActiveAndEnabled)
-                SubscribePipeline();
-            return pipeline;
-        }
+        private void OnDestroy() => binding.Unsubscribe();
 
-        private void SubscribePipeline()
-        {
-            if (pipeline == null || isSubscribed) return;
-            pipeline.Dodge.EffectiveDodgeChanged += ApplyDodgeColliderState;
-            pipeline.Immunity.VisibleImmunityChanged += HandleVisibleImmunityChanged;
-            pipeline.HitResolved += HandleHitResolved;
-            isSubscribed = true;
-        }
-
-        private void UnsubscribePipeline()
-        {
-            if (pipeline == null || !isSubscribed) return;
-            pipeline.Dodge.EffectiveDodgeChanged -= ApplyDodgeColliderState;
-            pipeline.Immunity.VisibleImmunityChanged -= HandleVisibleImmunityChanged;
-            pipeline.HitResolved -= HandleHitResolved;
-            isSubscribed = false;
-        }
-
-        private void OnDestroy() => UnsubscribePipeline();
-
-        public void SyncColliderState()
-        {
-            ApplyDodgeColliderState(EnsurePipeline().Dodge.EffectiveDodge);
-        }
+        public void SyncColliderState() => ApplyDodgeColliderState(IsDodging);
 
         private void ApplyDodgeColliderState(bool dodging)
         {

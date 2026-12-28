@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using ZeroEngine.Combat.Core;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ZeroEngine.Combat.Physics2D")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("ZeroEngine.Combat.Physics3D")]
+
 namespace ZeroEngine.Combat.Projectiles
 {
     public enum BeamPhase : byte
@@ -221,6 +224,15 @@ namespace ZeroEngine.Combat.Projectiles
     /// </summary>
     public static class BeamSurfacePolicyEvaluator
     {
+        internal static bool Blocks(in BeamCastRequest request, in BeamSurfaceColliderInfo info, bool? component)
+        {
+            bool owner = request.OwnerLifetime.IsValid && info.OwnerLifetime.IsValid &&
+                         info.OwnerLifetime == request.OwnerLifetime;
+            bool? marked = info.ExplicitBlockerOverride ?? component;
+            return ShouldBlockSurface(request.SurfaceClipPolicy, request.IgnoreOwnerSurfaces, owner,
+                info.IsEntityAttached || owner || marked.HasValue, marked == true, info.IsNonSolidCorpse);
+        }
+
         public static bool ShouldBlockSurface(
             BeamSurfaceClipPolicy policy,
             bool ignoreOwnerSurfaces,

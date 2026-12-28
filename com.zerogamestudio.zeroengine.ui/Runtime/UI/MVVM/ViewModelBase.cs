@@ -198,22 +198,16 @@ namespace ZeroEngine.UI.MVVM
         {
             bool updating = false;
 
-            Action<T> sourceToTarget = v =>
+            void Copy(BindableProperty<T> destination, T value)
             {
                 if (updating) return;
                 updating = true;
-                target.Value = v;
-                updating = false;
-            };
+                try { destination.Value = value; }
+                finally { updating = false; }
+            }
 
-            Action<T> targetToSource = v =>
-            {
-                if (updating) return;
-                updating = true;
-                source.Value = v;
-                updating = false;
-            };
-
+            Action<T> sourceToTarget = v => Copy(target, v);
+            Action<T> targetToSource = v => Copy(source, v);
             source.Register(sourceToTarget);
             target.Register(targetToSource);
 
@@ -231,163 +225,67 @@ namespace ZeroEngine.UI.MVVM
         /// 绑定旧版输入框
         /// </summary>
         public void BindInput(InputField input, BindableProperty<string> property)
-        {
-            if (input == null) return;
-
-            UnityAction<string> valueChangedAction = v => property.Value = v;
-            Action<string> propertyChangedAction = v =>
-            {
-                if (input != null && input.text != v) input.text = v;
-            };
-
-            input.text = property.Value;
-            input.onValueChanged.AddListener(valueChangedAction);
-            property.Register(propertyChangedAction);
-
-            _unbindActions.Add(() =>
-            {
-                if (input != null)
-                {
-                    input.onValueChanged.RemoveListener(valueChangedAction);
-                }
-                property.Unregister(propertyChangedAction);
-            });
-        }
+            => BindControl(input, property, view => view.onValueChanged,
+                (view, v, initial) => { if (initial || view.text != v) view.text = v; });
 
 #if TEXTMESHPRO_ENABLED
         /// <summary>
         /// 绑定TMP输入框
         /// </summary>
         public void BindInput(TMP_InputField input, BindableProperty<string> property)
-        {
-            if (input == null) return;
-
-            UnityAction<string> valueChangedAction = v => property.Value = v;
-            Action<string> propertyChangedAction = v =>
-            {
-                if (input != null && input.text != v) input.text = v;
-            };
-
-            input.text = property.Value;
-            input.onValueChanged.AddListener(valueChangedAction);
-            property.Register(propertyChangedAction);
-
-            _unbindActions.Add(() =>
-            {
-                if (input != null)
-                {
-                    input.onValueChanged.RemoveListener(valueChangedAction);
-                }
-                property.Unregister(propertyChangedAction);
-            });
-        }
+            => BindControl(input, property, view => view.onValueChanged,
+                (view, v, initial) => { if (initial || view.text != v) view.text = v; });
 
         /// <summary>
         /// 绑定TMP下拉框
         /// </summary>
         public void BindDropdown(TMP_Dropdown dropdown, BindableProperty<int> property)
-        {
-            if (dropdown == null) return;
-
-            UnityAction<int> valueChangedAction = v => property.Value = v;
-            Action<int> propertyChangedAction = v =>
-            {
-                if (dropdown != null && dropdown.value != v) dropdown.value = v;
-            };
-
-            dropdown.value = property.Value;
-            dropdown.onValueChanged.AddListener(valueChangedAction);
-            property.Register(propertyChangedAction);
-
-            _unbindActions.Add(() =>
-            {
-                if (dropdown != null)
-                {
-                    dropdown.onValueChanged.RemoveListener(valueChangedAction);
-                }
-                property.Unregister(propertyChangedAction);
-            });
-        }
+            => BindControl(dropdown, property, view => view.onValueChanged,
+                (view, v, initial) => { if (initial || view.value != v) view.value = v; });
 #endif
 
         /// <summary>
         /// 绑定滑动条
         /// </summary>
         public void BindSlider(Slider slider, BindableProperty<float> property)
-        {
-            if (slider == null) return;
-
-            UnityAction<float> valueChangedAction = v => property.Value = v;
-            Action<float> propertyChangedAction = v =>
-            {
-                if (slider != null && !Mathf.Approximately(slider.value, v)) slider.value = v;
-            };
-
-            slider.value = property.Value;
-            slider.onValueChanged.AddListener(valueChangedAction);
-            property.Register(propertyChangedAction);
-
-            _unbindActions.Add(() =>
-            {
-                if (slider != null)
-                {
-                    slider.onValueChanged.RemoveListener(valueChangedAction);
-                }
-                property.Unregister(propertyChangedAction);
-            });
-        }
+            => BindControl(slider, property, view => view.onValueChanged,
+                (view, v, initial) => { if (initial || !Mathf.Approximately(view.value, v)) view.value = v; });
 
         /// <summary>
         /// 绑定开关
         /// </summary>
         public void BindToggle(Toggle toggle, BindableProperty<bool> property)
-        {
-            if (toggle == null) return;
-
-            UnityAction<bool> valueChangedAction = v => property.Value = v;
-            Action<bool> propertyChangedAction = v =>
-            {
-                if (toggle != null && toggle.isOn != v) toggle.isOn = v;
-            };
-
-            toggle.isOn = property.Value;
-            toggle.onValueChanged.AddListener(valueChangedAction);
-            property.Register(propertyChangedAction);
-
-            _unbindActions.Add(() =>
-            {
-                if (toggle != null)
-                {
-                    toggle.onValueChanged.RemoveListener(valueChangedAction);
-                }
-                property.Unregister(propertyChangedAction);
-            });
-        }
+            => BindControl(toggle, property, view => view.onValueChanged,
+                (view, v, initial) => { if (initial || view.isOn != v) view.isOn = v; });
 
         /// <summary>
         /// 绑定旧版下拉框
         /// </summary>
         public void BindDropdown(Dropdown dropdown, BindableProperty<int> property)
+            => BindControl(dropdown, property, view => view.onValueChanged,
+                (view, v, initial) => { if (initial || view.value != v) view.value = v; });
+
+        // Apply the initial value before subscribing. Store the exact event we subscribed
+        // to so replacing a widget's event cannot strand listeners on the previous one.
+        private void BindControl<TControl, TValue>(TControl view, BindableProperty<TValue> property,
+            Func<TControl, UnityEvent<TValue>> signal, Action<TControl, TValue, bool> apply)
+            where TControl : Component
         {
-            if (dropdown == null) return;
-
-            UnityAction<int> valueChangedAction = v => property.Value = v;
-            Action<int> propertyChangedAction = v =>
+            if (!view) return;
+            apply(view, property.Value, true);
+            var changed = signal(view);
+            UnityAction<TValue> fromView = value => property.Value = value;
+            void FromModel(TValue value)
             {
-                if (dropdown != null && dropdown.value != v) dropdown.value = v;
-            };
-
-            dropdown.value = property.Value;
-            dropdown.onValueChanged.AddListener(valueChangedAction);
-            property.Register(propertyChangedAction);
-
+                if (view) apply(view, value, false);
+            }
+            changed.AddListener(fromView);
+            Action<TValue> fromModel = FromModel;
+            property.Register(fromModel);
             _unbindActions.Add(() =>
             {
-                if (dropdown != null)
-                {
-                    dropdown.onValueChanged.RemoveListener(valueChangedAction);
-                }
-                property.Unregister(propertyChangedAction);
+                changed.RemoveListener(fromView);
+                property.Unregister(fromModel);
             });
         }
 

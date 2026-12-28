@@ -704,35 +704,44 @@ namespace ZeroEngine.UI.Toast
             var itemPrefab = CreateItemPrefab(root.transform);
             itemPrefab.gameObject.SetActive(false);
 
-            var topCenter = CreateContainer(root.transform, "TopCenter", ToastAnchor.TopCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -96f), itemPrefab);
-            var topRight = CreateContainer(root.transform, "TopRight", ToastAnchor.TopRight, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-174f, -74f), itemPrefab);
-            var bottomCenter = CreateContainer(root.transform, "BottomCenter", ToastAnchor.BottomCenter, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 96f), itemPrefab);
-
+            var containers = CreateContainers(root.transform, itemPrefab, prefabLayout: false);
             var presenter = root.AddComponent<ToastRootPresenter>();
-            presenter.Configure(settings, new[] { topCenter, topRight, bottomCenter });
+            presenter.Configure(settings, containers);
         }
 
-        private static ToastContainer CreateContainer(Transform parent, string name, ToastAnchor anchor, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 position, ToastItemView itemPrefab)
+        // Installer and runtime use the same hierarchy. Keep the serialized prefab's
+        // original dimensions and child names for existing themes and overrides.
+        internal static ToastContainer[] CreateContainers(Transform parent, ToastItemView item, bool prefabLayout) =>
+            new[]
+            {
+                CreateContainer(parent, ToastAnchor.TopCenter, new Vector2(.5f, 1f), new Vector2(0f, -96f), item, prefabLayout),
+                CreateContainer(parent, ToastAnchor.TopRight, Vector2.one, new Vector2(-174f, -74f), item, prefabLayout),
+                CreateContainer(parent, ToastAnchor.BottomCenter, new Vector2(.5f, 0f), new Vector2(0f, 96f), item, prefabLayout)
+            };
+
+        private static ToastContainer CreateContainer(Transform parent, ToastAnchor anchor, Vector2 pivot,
+            Vector2 position, ToastItemView itemPrefab, bool prefabLayout)
         {
+            string name = anchor.ToString();
             var containerObject = new GameObject(name, typeof(RectTransform), typeof(ToastContainer));
             containerObject.transform.SetParent(parent, false);
 
             var rect = (RectTransform)containerObject.transform;
-            rect.anchorMin = anchorMin;
-            rect.anchorMax = anchorMax;
+            rect.anchorMin = pivot;
+            rect.anchorMax = pivot;
             rect.pivot = pivot;
             rect.anchoredPosition = position;
-            rect.sizeDelta = Vector2.zero;
+            if (!prefabLayout) rect.sizeDelta = Vector2.zero;
 
             var container = containerObject.GetComponent<ToastContainer>();
             container.Configure(anchor, rect, itemPrefab);
             return container;
         }
 
-        private static ToastItemView CreateItemPrefab(Transform parent)
+        internal static ToastItemView CreateItemPrefab(Transform parent, bool prefabLayout = false)
         {
             var root = new GameObject("ToastItemView", typeof(RectTransform), typeof(CanvasGroup), typeof(Image), typeof(Button), typeof(ToastItemView));
-            root.transform.SetParent(parent, false);
+            if (parent) root.transform.SetParent(parent, false);
 
             var rect = (RectTransform)root.transform;
             rect.sizeDelta = new Vector2(300f, 100f);
@@ -743,29 +752,33 @@ namespace ZeroEngine.UI.Toast
             var button = root.GetComponent<Button>();
             button.targetGraphic = background;
 
-            var indicatorObject = new GameObject("Indicator", typeof(RectTransform), typeof(Image));
+            var indicatorObject = new GameObject(prefabLayout ? "Accent" : "Indicator", typeof(RectTransform), typeof(Image));
             indicatorObject.transform.SetParent(root.transform, false);
             var indicatorRect = (RectTransform)indicatorObject.transform;
             indicatorRect.anchorMin = new Vector2(0f, 0f);
             indicatorRect.anchorMax = new Vector2(0f, 1f);
-            indicatorRect.pivot = new Vector2(0f, 0.5f);
-            indicatorRect.anchoredPosition = Vector2.zero;
+            if (!prefabLayout)
+            {
+                indicatorRect.pivot = new Vector2(0f, 0.5f);
+                indicatorRect.anchoredPosition = Vector2.zero;
+            }
             indicatorRect.sizeDelta = new Vector2(10f, 0f);
             var indicator = indicatorObject.GetComponent<Image>();
             indicator.color = new Color(1f, 0f, 0.01f, 1f);
-            indicator.raycastTarget = false;
+            if (!prefabLayout) indicator.raycastTarget = false;
 
-            var textObject = new GameObject("Alert Text", typeof(RectTransform), typeof(TextMeshProUGUI));
+            var textObject = new GameObject(prefabLayout ? "Message" : "Alert Text", typeof(RectTransform), typeof(TextMeshProUGUI));
             textObject.transform.SetParent(root.transform, false);
             var textRect = (RectTransform)textObject.transform;
             textRect.anchorMin = Vector2.zero;
             textRect.anchorMax = Vector2.one;
-            textRect.offsetMin = new Vector2(18f, 6f);
-            textRect.offsetMax = new Vector2(-12f, -6f);
+            float padding = prefabLayout ? 8f : 6f;
+            textRect.offsetMin = new Vector2(18f, padding);
+            textRect.offsetMax = new Vector2(-12f, -padding);
 
             var text = textObject.GetComponent<TextMeshProUGUI>();
             text.fontSize = 34f;
-            text.color = Color.white;
+            if (!prefabLayout) text.color = Color.white;
             text.alignment = TextAlignmentOptions.MidlineLeft;
             text.textWrappingMode = TMPro.TextWrappingModes.Normal;
             text.raycastTarget = false;

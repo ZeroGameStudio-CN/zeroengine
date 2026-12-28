@@ -16,6 +16,20 @@ namespace ZeroEngine.UI
         [SerializeField] private float cropTop;
         [SerializeField] private float cropBottom;
 
+        // A pooled handle or its window can be reparented between pointer events.
+        // Resolve the current hierarchy once per event without retaining the old canvas.
+        internal static bool TryResolveWindow(Transform handle, out RectTransform window, out RectTransform parent)
+        {
+            window = handle.parent as RectTransform;
+            parent = window ? window.parent as RectTransform : null;
+            if (window && !parent)
+            {
+                var canvas = handle.GetComponentInParent<Canvas>();
+                parent = canvas ? canvas.transform as RectTransform : null;
+            }
+            return window && parent;
+        }
+
         private const float Eps = 0.01f;
 
         protected RectTransform rectTransform => _rectTransform ??= transform as RectTransform;

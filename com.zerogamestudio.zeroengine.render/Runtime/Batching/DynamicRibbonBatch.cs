@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace ZeroEngine.Render
 {
@@ -12,105 +10,26 @@ namespace ZeroEngine.Render
     /// </summary>
     public static class DynamicRibbonBatch
     {
-        internal const int MaxIdleFramesBeforePrune = 300;
-        private const MeshUpdateFlags FastMeshFlags =
-            MeshUpdateFlags.DontRecalculateBounds |
-            MeshUpdateFlags.DontValidateIndices |
-            MeshUpdateFlags.DontNotifyMeshUsers;
+        internal const int MaxIdleFramesBeforePrune = DynamicBatchBucket.MaxIdleFramesBeforePrune;
 
         private sealed class BatchBucket : DynamicBatchBucket
         {
-            public Vector3[] Vertices = new Vector3[512];
             public Vector2[] Uv0 = new Vector2[512];
-            public Vector4[] Uv1 = new Vector4[512];
-            public Color32[] Colors = new Color32[512];
-            public int[] Indices = new int[1536];
-            public int IndexCount;
-            public bool HasUv1;
-            public bool HasBounds;
-            public Vector3 BoundsMin;
-            public Vector3 BoundsMax;
-            public bool Uses32BitIndices;
+            public Vector4[] Uv1;
 
-            public BatchBucket(Transform parent, DynamicBatchKey key) : base(parent, key, nameof(DynamicRibbonBatch)) { }
+            public BatchBucket(Transform parent, DynamicBatchKey key) : base(parent, key, nameof(DynamicRibbonBatch), 1536) { }
 
-            public void EnsureCapacity(int addVertices, int addIndices)
+            protected override void ResizeChannels(int size)
             {
-                int neededVerts = VertexCount + addVertices;
-                if (neededVerts > Vertices.Length)
-                {
-                    int next = Mathf.Max(Vertices.Length * 2, neededVerts);
-                    Array.Resize(ref Vertices, next);
-                    Array.Resize(ref Uv0, next);
-                    Array.Resize(ref Uv1, next);
-                    Array.Resize(ref Colors, next);
-                }
-
-                int neededIndices = IndexCount + addIndices;
-                if (neededIndices > Indices.Length)
-                {
-                    int next = Mathf.Max(Indices.Length * 2, neededIndices);
-                    Array.Resize(ref Indices, next);
-                }
+                Array.Resize(ref Uv0, size);
+                if (Uv1 != null) Array.Resize(ref Uv1, size);
             }
 
-            public override void Flush()
+            protected override void UploadChannels()
             {
-                if (VertexCount == 0 || IndexCount == 0)
-                {
-                    if (UploadedNonEmpty)
-                    {
-                        Mesh.Clear(true);
-                        Renderer.enabled = false;
-                        UploadedNonEmpty = false;
-                    }
-                    IdleFrames++;
-                    ResetFrame();
-                    return;
-                }
-
-                IdleFrames = 0;
-                bool need32Bit = VertexCount > 65535;
-                if (need32Bit != Uses32BitIndices)
-                {
-                    Mesh.Clear(false);
-                    Mesh.indexFormat = need32Bit ? IndexFormat.UInt32 : IndexFormat.UInt16;
-                    Uses32BitIndices = need32Bit;
-                }
-                else
-                {
-                    Mesh.Clear(true);
-                }
-
-                Mesh.SetVertices(Vertices, 0, VertexCount, FastMeshFlags);
                 Mesh.SetUVs(0, Uv0, 0, VertexCount, FastMeshFlags);
                 if (HasUv1)
                     Mesh.SetUVs(1, Uv1, 0, VertexCount, FastMeshFlags);
-                Mesh.SetColors(Colors, 0, VertexCount, FastMeshFlags);
-                Mesh.SetIndices(Indices, 0, IndexCount, MeshTopology.Triangles, 0, false);
-
-                if (HasBounds)
-                {
-                    Vector3 center = (BoundsMin + BoundsMax) * 0.5f;
-                    Vector3 size = (BoundsMax - BoundsMin) + new Vector3(0.5f, 0.5f, 1f);
-                    Mesh.bounds = new Bounds(center, size);
-                }
-                else
-                {
-                    Mesh.RecalculateBounds();
-                }
-
-                Renderer.enabled = true;
-                UploadedNonEmpty = true;
-                ResetFrame();
-            }
-
-            private void ResetFrame()
-            {
-                VertexCount = 0;
-                IndexCount = 0;
-                HasUv1 = false;
-                HasBounds = false;
             }
         }
 
@@ -124,93 +43,31 @@ namespace ZeroEngine.Render
 
             private void OnDestroy()
             {
-                if (ReferenceEquals(driver, this))
+                if (ReferenceEquals(Buckets.Driver, this))
                     DisposeAll();
             }
         }
 
-        private static readonly DynamicBatchPool<BatchBucket> Buckets = new((parent, key) => new BatchBucket(parent, key));
-        private static readonly List<Action> FrameSubmitters = new(32);
-        private static BatchDriver driver;
-        private static bool sceneUnloadHookRegistered;
-        private static float[] arcLengthScratch = new float[64];
-        private static float[] segDirXScratch = new float[64];
-        private static float[] segDirYScratch = new float[64];
+        private static readonly DynamicBatchPool<BatchBucket, BatchDriver> Buckets =
+            new(nameof(DynamicRibbonBatch), 32, (parent, key) => new BatchBucket(parent, key), DisposeAll);
+        private struct RibbonSample
+        {
+            public float Length, TangentX, TangentY;
+        }
+
+        private static RibbonSample[] samples = new RibbonSample[64];
 
         public static int ActiveBucketCount => Buckets.Count;
-        internal static GameObject DriverObject => driver ? driver.gameObject : null;
-
-        private static void EnsureScratchCapacity(int pointCount)
-        {
-            if (arcLengthScratch.Length >= pointCount &&
-                segDirXScratch.Length >= pointCount &&
-                segDirYScratch.Length >= pointCount)
-            {
-                return;
-            }
-            int current = Mathf.Max(arcLengthScratch.Length, Mathf.Max(segDirXScratch.Length, segDirYScratch.Length));
-            int cap = Mathf.Max(current * 2, pointCount);
-            if (arcLengthScratch.Length < cap) arcLengthScratch = new float[cap];
-            if (segDirXScratch.Length < cap) segDirXScratch = new float[cap];
-            if (segDirYScratch.Length < cap) segDirYScratch = new float[cap];
-        }
-
-#if UNITY_EDITOR
-        private static bool playModeHookRegistered;
-
-        private static void EnsureEditorPlayModeHook()
-        {
-            if (playModeHookRegistered) return;
-            playModeHookRegistered = true;
-            UnityEditor.EditorApplication.playModeStateChanged += state =>
-            {
-                if (state == UnityEditor.PlayModeStateChange.ExitingPlayMode ||
-                    state == UnityEditor.PlayModeStateChange.ExitingEditMode)
-                {
-                    DisposeAll();
-                }
-            };
-        }
-#endif
+        internal static GameObject DriverObject => Buckets.DriverObject;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStaticState()
-        {
-            DisposeAll();
-            FrameSubmitters.Clear();
-            UnityEngine.SceneManagement.SceneManager.sceneUnloaded -= OnSceneUnloaded;
-            sceneUnloadHookRegistered = false;
-        }
-
-        private static void EnsureSceneUnloadHook()
-        {
-            if (sceneUnloadHookRegistered) return;
-            sceneUnloadHookRegistered = true;
-            UnityEngine.SceneManagement.SceneManager.sceneUnloaded -= OnSceneUnloaded;
-            UnityEngine.SceneManagement.SceneManager.sceneUnloaded += OnSceneUnloaded;
-        }
-
-        private static void OnSceneUnloaded(UnityEngine.SceneManagement.Scene _)
-        {
-            PruneIdleBuckets(0);
-        }
+        private static void ResetStaticState() => Buckets.Reset();
 
         public static void PruneIdleBuckets(int minIdleFrames = 0) => Buckets.Prune(minIdleFrames);
 
         /// <summary>Registers a callback invoked right before ribbon meshes are built each LateUpdate.</summary>
-        public static void RegisterSubmitter(Action callback)
-        {
-            if (callback == null) return;
-            EnsureDriver();
-            if (!FrameSubmitters.Contains(callback))
-                FrameSubmitters.Add(callback);
-        }
-
-        public static void UnregisterSubmitter(Action callback)
-        {
-            if (callback == null) return;
-            FrameSubmitters.Remove(callback);
-        }
+        public static void RegisterSubmitter(Action callback) => Buckets.Register(callback);
+        public static void UnregisterSubmitter(Action callback) => Buckets.Unregister(callback);
 
         /// <summary>Submits a 2D XY-plane polyline ribbon with linear start/end width, linear start/end color (interpolated by cumulative arc length matching SubmitPolyline), optional per-point alpha multipliers, and optional custom UV1.</summary>
         public static bool SubmitLinearPolyline(
@@ -228,164 +85,10 @@ namespace ZeroEngine.Render
             bool writeUv1 = false,
             float[] perPointAlphaScales = null)
         {
-            if (!material || points == null || pointCount < 2 || pointCount > points.Length)
+            if ((startWidth <= 0f && endWidth <= 0f) || (startColor.a <= 0.0005f && endColor.a <= 0.0005f))
                 return false;
-            if (startWidth <= 0f && endWidth <= 0f)
-                return false;
-            if (startColor.a <= 0.0005f && endColor.a <= 0.0005f)
-                return false;
-
-            int addVerts = pointCount * 2;
-            int addIndices = (pointCount - 1) * 6;
-            var bucket = GetOrCreateBucket(material, sortingLayerId, sortingOrder, layer, addVerts);
-            if (bucket == null) return false;
-
-            bucket.EnsureCapacity(addVerts, addIndices);
-            EnsureScratchCapacity(pointCount);
-
-            float totalLen = 0f;
-            arcLengthScratch[0] = 0f;
-            float lastDirX = 1f;
-            float lastDirY = 0f;
-            for (int i = 1; i < pointCount; i++)
-            {
-                float dx = points[i].x - points[i - 1].x;
-                float dy = points[i].y - points[i - 1].y;
-                float dz = points[i].z - points[i - 1].z;
-                float sqr2D = dx * dx + dy * dy;
-                if (sqr2D > 1e-10f)
-                {
-                    float inv2D = 1f / Mathf.Sqrt(sqr2D);
-                    lastDirX = dx * inv2D;
-                    lastDirY = dy * inv2D;
-                }
-                float sqr3D = sqr2D + dz * dz;
-                if (sqr3D > 1e-12f)
-                    totalLen += Mathf.Sqrt(sqr3D);
-                segDirXScratch[i - 1] = lastDirX;
-                segDirYScratch[i - 1] = lastDirY;
-                arcLengthScratch[i] = totalLen;
-            }
-            float invTotalLen = totalLen > 1e-6f ? 1f / totalLen : 0f;
-            float invCountMinus1 = 1f / (pointCount - 1);
-
-            int baseVert = bucket.VertexCount;
-            var verts = bucket.Vertices;
-            var uv0 = bucket.Uv0;
-            var uv1 = bucket.Uv1;
-            var colors = bucket.Colors;
-            var indices = bucket.Indices;
-
-            Vector3 minB = bucket.HasBounds ? bucket.BoundsMin : points[0];
-            Vector3 maxB = bucket.HasBounds ? bucket.BoundsMax : points[0];
-
-            float sr = startColor.r * 255f, sg = startColor.g * 255f, sb = startColor.b * 255f, sa = startColor.a * 255f;
-            float dr = (endColor.r - startColor.r) * 255f;
-            float dg = (endColor.g - startColor.g) * 255f;
-            float db = (endColor.b - startColor.b) * 255f;
-            float da = (endColor.a - startColor.a) * 255f;
-            float dw = endWidth - startWidth;
-            bool hasAlphaScales = perPointAlphaScales != null && perPointAlphaScales.Length >= pointCount;
-            int lastPoint = pointCount - 1;
-
-            for (int i = 0; i < pointCount; i++)
-            {
-                Vector3 p = points[i];
-                float tx, ty;
-                if (i == 0)
-                {
-                    tx = segDirXScratch[0];
-                    ty = segDirYScratch[0];
-                }
-                else if (i == lastPoint)
-                {
-                    tx = segDirXScratch[lastPoint - 1];
-                    ty = segDirYScratch[lastPoint - 1];
-                }
-                else
-                {
-                    tx = segDirXScratch[i - 1] + segDirXScratch[i];
-                    ty = segDirYScratch[i - 1] + segDirYScratch[i];
-                    float sqr = tx * tx + ty * ty;
-                    if (sqr > 1e-8f)
-                    {
-                        float inv = 1f / Mathf.Sqrt(sqr);
-                        tx *= inv;
-                        ty *= inv;
-                    }
-                    else
-                    {
-                        tx = segDirXScratch[i - 1];
-                        ty = segDirYScratch[i - 1];
-                    }
-                }
-
-                float u = invTotalLen > 0f ? arcLengthScratch[i] * invTotalLen : i * invCountMinus1;
-                float halfW = 0.5f * (startWidth + dw * u);
-                float nx = -ty * halfW;
-                float ny = tx * halfW;
-
-                float lx = p.x + nx, ly = p.y + ny, lz = p.z;
-                float rx = p.x - nx, ry = p.y - ny;
-
-                int vi = baseVert + (i << 1);
-                verts[vi] = new Vector3(lx, ly, lz);
-                verts[vi + 1] = new Vector3(rx, ry, lz);
-                uv0[vi] = new Vector2(u, 0f);
-                uv0[vi + 1] = new Vector2(u, 1f);
-                if (writeUv1)
-                {
-                    uv1[vi] = customUv1;
-                    uv1[vi + 1] = customUv1;
-                }
-                else
-                {
-                    uv1[vi] = default;
-                    uv1[vi + 1] = default;
-                }
-
-                float rf = sr + dr * u;
-                float gf = sg + dg * u;
-                float bf = sb + db * u;
-                float af = sa + da * u;
-                if (hasAlphaScales) af *= perPointAlphaScales[i];
-                Color32 c32 = new Color32(
-                    (byte)(rf <= 0f ? 0 : rf >= 255f ? 255 : (int)(rf + 0.5f)),
-                    (byte)(gf <= 0f ? 0 : gf >= 255f ? 255 : (int)(gf + 0.5f)),
-                    (byte)(bf <= 0f ? 0 : bf >= 255f ? 255 : (int)(bf + 0.5f)),
-                    (byte)(af <= 0f ? 0 : af >= 255f ? 255 : (int)(af + 0.5f)));
-                colors[vi] = c32;
-                colors[vi + 1] = c32;
-
-                if (lx < minB.x) minB.x = lx; else if (lx > maxB.x) maxB.x = lx;
-                if (ly < minB.y) minB.y = ly; else if (ly > maxB.y) maxB.y = ly;
-                if (lz < minB.z) minB.z = lz; else if (lz > maxB.z) maxB.z = lz;
-                if (rx < minB.x) minB.x = rx; else if (rx > maxB.x) maxB.x = rx;
-                if (ry < minB.y) minB.y = ry; else if (ry > maxB.y) maxB.y = ry;
-            }
-
-            int ii = bucket.IndexCount;
-            for (int i = 0; i < lastPoint; i++)
-            {
-                int v0 = baseVert + (i << 1);
-                int v1 = v0 + 1;
-                int v2 = v0 + 2;
-                int v3 = v0 + 3;
-                indices[ii++] = v0;
-                indices[ii++] = v2;
-                indices[ii++] = v1;
-                indices[ii++] = v1;
-                indices[ii++] = v2;
-                indices[ii++] = v3;
-            }
-
-            bucket.VertexCount += addVerts;
-            bucket.IndexCount = ii;
-            bucket.HasUv1 |= writeUv1;
-            bucket.HasBounds = true;
-            bucket.BoundsMin = minB;
-            bucket.BoundsMax = maxB;
-            return true;
+            return Append(material, sortingLayerId, sortingOrder, layer, points, pointCount, startWidth, endWidth,
+                startColor, endColor, customUv1, writeUv1, true, perPointAlphaScales, null, null);
         }
 
         /// <summary>Submits a 2D XY-plane polyline ribbon with linear start/end color and optional custom UV1.</summary>
@@ -425,105 +128,150 @@ namespace ZeroEngine.Render
             Vector4 customUv1 = default,
             bool writeUv1 = false)
         {
-            if (!material || points == null || pointCount < 2 || pointCount > points.Length || widthMultiplier <= 0f)
-                return false;
+            if (widthMultiplier <= 0f) return false;
+            return Append(material, sortingLayerId, sortingOrder, layer, points, pointCount, widthMultiplier, widthMultiplier,
+                fallbackStartColor, fallbackEndColor, customUv1, writeUv1, false, null, widthCurve, colorGradient);
+        }
 
-            int addVerts = pointCount * 2;
-            int addIndices = (pointCount - 1) * 6;
-            var bucket = GetOrCreateBucket(material, sortingLayerId, sortingOrder, layer, addVerts);
-            if (bucket == null) return false;
+        // Linear ribbons inherit the previous segment across a zero-length edge. Curves inherit
+        // the last smoothed tangent instead. Compute each direction only once in either mode.
+        private static float Measure(Vector3[] points, int count, bool linear)
+        {
+            if (samples.Length < count)
+                samples = new RibbonSample[Mathf.Max(samples.Length * 2, count)];
 
-            bucket.EnsureCapacity(addVerts, addIndices);
-            EnsureScratchCapacity(pointCount);
-
-            float totalLen = 0f;
-            arcLengthScratch[0] = 0f;
-            for (int i = 1; i < pointCount; i++)
+            float length = 0f, incomingX = 1f, incomingY = 0f;
+            for (int i = 1; i < count; i++)
             {
-                Vector3 d = points[i] - points[i - 1];
-                totalLen += Mathf.Sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-                arcLengthScratch[i] = totalLen;
-            }
-            float invTotalLen = totalLen > 1e-6f ? 1f / totalLen : 0f;
+                float dx = points[i].x - points[i - 1].x;
+                float dy = points[i].y - points[i - 1].y;
+                float dz = points[i].z - points[i - 1].z;
+                float xy = dx * dx + dy * dy;
+                float xyz = xy + dz * dz;
+                float segment = !linear || xyz > 1e-12f ? Mathf.Sqrt(xyz) : 0f;
+                length += segment;
+                bool directed = xy > 1e-10f;
+                float x = incomingX, y = incomingY;
+                if (directed)
+                {
+                    float inv = 1f / (dz == 0f ? segment : Mathf.Sqrt(xy));
+                    x = dx * inv;
+                    y = dy * inv;
+                }
 
+                // With both adjacent directions in registers the previous vertex is complete.
+                float tx = x, ty = y;
+                if (i > 1)
+                {
+                    float sx = incomingX + x, sy = incomingY + y;
+                    float sqr = sx * sx + sy * sy;
+                    if (sqr > 1e-8f)
+                    {
+                        float inv = 1f / Mathf.Sqrt(sqr);
+                        tx = sx * inv;
+                        ty = sy * inv;
+                    }
+                    else
+                    {
+                        tx = incomingX;
+                        ty = incomingY;
+                    }
+                }
+                samples[i - 1].TangentX = tx;
+                samples[i - 1].TangentY = ty;
+                samples[i].Length = length;
+                incomingX = linear || directed ? x : tx;
+                incomingY = linear || directed ? y : ty;
+            }
+            samples[count - 1].TangentX = incomingX;
+            samples[count - 1].TangentY = incomingY;
+            return length > 1e-6f ? 1f / length : 0f;
+        }
+
+        private static bool Append(Material material, int sortingLayerId, int sortingOrder, int layer,
+            Vector3[] points, int pointCount, float startWidth, float endWidth, Color startColor, Color endColor,
+            Vector4 customUv1, bool writeUv1, bool linear, float[] alphaScales, AnimationCurve curve, Gradient gradient)
+        {
+            if (!material || points == null || pointCount < 2 || pointCount > points.Length)
+                return false;
+            int addVerts = pointCount * 2;
+            int last = pointCount - 1;
+            var bucket = Buckets.GetOrCreate(material, sortingLayerId, sortingOrder, layer, addVerts);
+            if (bucket == null) return false;
+            bucket.EnsureCapacity(addVerts, last * 6);
+            float invLength = Measure(points, pointCount, linear);
+            float invSteps = 1f / last;
             int baseVert = bucket.VertexCount;
             var verts = bucket.Vertices;
             var uv0 = bucket.Uv0;
-            var uv1 = bucket.Uv1;
             var colors = bucket.Colors;
             var indices = bucket.Indices;
-
             Vector3 minB = bucket.HasBounds ? bucket.BoundsMin : points[0];
             Vector3 maxB = bucket.HasBounds ? bucket.BoundsMax : points[0];
-            bool hasBounds = true;
 
-            Vector2 prevTangent = Vector2.right;
+            if (writeUv1)
+            {
+                var uv = bucket.Uv1 ??= new Vector4[verts.Length];
+                if (!bucket.HasUv1) Array.Clear(uv, 0, baseVert);
+            }
+            else if (bucket.HasUv1)
+                Array.Clear(bucket.Uv1, baseVert, addVerts);
+
+            float sr = startColor.r * 255f, sg = startColor.g * 255f, sb = startColor.b * 255f, sa = startColor.a * 255f;
+            float dr = (endColor.r - startColor.r) * 255f;
+            float dg = (endColor.g - startColor.g) * 255f;
+            float db = (endColor.b - startColor.b) * 255f;
+            float da = (endColor.a - startColor.a) * 255f;
+            float dw = endWidth - startWidth;
+            bool scaleAlpha = alphaScales != null && alphaScales.Length >= pointCount;
+            var uv1 = bucket.Uv1;
             for (int i = 0; i < pointCount; i++)
             {
-                Vector3 p = points[i];
-                Vector2 tangent;
-                if (i == 0)
+                ref readonly var sample = ref samples[i];
+                float u = invLength > 0f ? sample.Length * invLength : (linear ? i * invSteps : (float)i / last);
+                float halfW;
+                Color32 color;
+                if (linear)
                 {
-                    tangent = SafeNormalize2D(points[1] - p, prevTangent);
-                }
-                else if (i == pointCount - 1)
-                {
-                    tangent = SafeNormalize2D(p - points[i - 1], prevTangent);
+                    halfW = 0.5f * (startWidth + dw * u);
+                    float rf = sr + dr * u, gf = sg + dg * u, bf = sb + db * u, af = sa + da * u;
+                    if (scaleAlpha) af *= alphaScales[i];
+                    color = new Color32(
+                        (byte)(rf <= 0f ? 0 : rf >= 255f ? 255 : (int)(rf + 0.5f)),
+                        (byte)(gf <= 0f ? 0 : gf >= 255f ? 255 : (int)(gf + 0.5f)),
+                        (byte)(bf <= 0f ? 0 : bf >= 255f ? 255 : (int)(bf + 0.5f)),
+                        (byte)(af <= 0f ? 0 : af >= 255f ? 255 : (int)(af + 0.5f)));
                 }
                 else
                 {
-                    Vector2 tIn = SafeNormalize2D(p - points[i - 1], prevTangent);
-                    Vector2 tOut = SafeNormalize2D(points[i + 1] - p, tIn);
-                    Vector2 avg = tIn + tOut;
-                    float sqr = avg.x * avg.x + avg.y * avg.y;
-                    tangent = sqr > 1e-8f ? avg * (1f / Mathf.Sqrt(sqr)) : tIn;
+                    halfW = 0.5f * startWidth * (curve != null ? curve.Evaluate(u) : 1f);
+                    color = gradient != null ? gradient.Evaluate(u) : Color.LerpUnclamped(startColor, endColor, u);
                 }
-                prevTangent = tangent;
-
-                float u = invTotalLen > 0f ? arcLengthScratch[i] * invTotalLen : (float)i / (pointCount - 1);
-                float halfW = 0.5f * widthMultiplier * (widthCurve != null ? widthCurve.Evaluate(u) : 1f);
-                float nx = -tangent.y * halfW;
-                float ny = tangent.x * halfW;
-
-                Vector3 vL = new Vector3(p.x + nx, p.y + ny, p.z);
-                Vector3 vR = new Vector3(p.x - nx, p.y - ny, p.z);
+                Vector3 p = points[i];
+                float nx = -sample.TangentY * halfW;
+                float ny = sample.TangentX * halfW;
+                float lx = p.x + nx, ly = p.y + ny, lz = p.z;
+                float rx = p.x - nx, ry = p.y - ny;
 
                 int vi = baseVert + i * 2;
-                verts[vi] = vL;
-                verts[vi + 1] = vR;
-                uv0[vi] = new Vector2(u, 0f);
-                uv0[vi + 1] = new Vector2(u, 1f);
+                verts[vi].Set(lx, ly, lz);
+                verts[vi + 1].Set(rx, ry, lz);
+                uv0[vi].Set(u, 0f);
+                uv0[vi + 1].Set(u, 1f);
+                if (writeUv1) uv1[vi] = uv1[vi + 1] = customUv1;
+                colors[vi] = colors[vi + 1] = color;
 
-                if (writeUv1)
-                {
-                    uv1[vi] = customUv1;
-                    uv1[vi + 1] = customUv1;
-                }
-                else
-                {
-                    uv1[vi] = default;
-                    uv1[vi + 1] = default;
-                }
-
-                Color c = colorGradient != null
-                    ? colorGradient.Evaluate(u)
-                    : Color.LerpUnclamped(fallbackStartColor, fallbackEndColor, u);
-                Color32 c32 = c;
-                colors[vi] = c32;
-                colors[vi + 1] = c32;
-
-                if (vL.x < minB.x) minB.x = vL.x; else if (vL.x > maxB.x) maxB.x = vL.x;
-                if (vL.y < minB.y) minB.y = vL.y; else if (vL.y > maxB.y) maxB.y = vL.y;
-                if (vL.z < minB.z) minB.z = vL.z; else if (vL.z > maxB.z) maxB.z = vL.z;
-                if (vR.x < minB.x) minB.x = vR.x; else if (vR.x > maxB.x) maxB.x = vR.x;
-                if (vR.y < minB.y) minB.y = vR.y; else if (vR.y > maxB.y) maxB.y = vR.y;
-                if (vR.z < minB.z) minB.z = vR.z; else if (vR.z > maxB.z) maxB.z = vR.z;
+                if (lx < minB.x) minB.x = lx; else if (lx > maxB.x) maxB.x = lx;
+                if (ly < minB.y) minB.y = ly; else if (ly > maxB.y) maxB.y = ly;
+                if (lz < minB.z) minB.z = lz; else if (lz > maxB.z) maxB.z = lz;
+                if (rx < minB.x) minB.x = rx; else if (rx > maxB.x) maxB.x = rx;
+                if (ry < minB.y) minB.y = ry; else if (ry > maxB.y) maxB.y = ry;
             }
 
             int ii = bucket.IndexCount;
-            for (int i = 0; i < pointCount - 1; i++)
+            for (int i = 0; i < last; i++)
             {
-                int v0 = baseVert + i * 2;
+                int v0 = baseVert + (i << 1);
                 int v1 = v0 + 1;
                 int v2 = v0 + 2;
                 int v3 = v0 + 3;
@@ -538,67 +286,13 @@ namespace ZeroEngine.Render
             bucket.VertexCount += addVerts;
             bucket.IndexCount = ii;
             bucket.HasUv1 |= writeUv1;
-            bucket.HasBounds = hasBounds;
+            bucket.HasBounds = true;
             bucket.BoundsMin = minB;
             bucket.BoundsMax = maxB;
             return true;
         }
 
-        public static void FlushAll()
-        {
-            for (int i = 0; i < FrameSubmitters.Count; i++)
-                FrameSubmitters[i]?.Invoke();
-
-            Buckets.Flush(MaxIdleFramesBeforePrune);
-        }
-
-        public static void DisposeAll()
-        {
-            Buckets.Clear();
-            if (driver)
-            {
-                var go = driver.gameObject;
-                driver = null;
-                if (Application.isPlaying) UnityEngine.Object.Destroy(go);
-                else UnityEngine.Object.DestroyImmediate(go);
-            }
-        }
-
-        private static BatchBucket GetOrCreateBucket(Material material, int sortingLayerId, int sortingOrder, int layer, int requiredVertices)
-        {
-            if (!DynamicBatchPool<BatchBucket>.Supports(requiredVertices)) return null;
-            if (!driver)
-            {
-                EnsureDriver();
-                if (!driver) return null;
-            }
-            return Buckets.GetOrCreate(driver, material, sortingLayerId, sortingOrder, layer, requiredVertices);
-        }
-
-        private static void EnsureDriver()
-        {
-            if (driver) return;
-#if UNITY_EDITOR
-            EnsureEditorPlayModeHook();
-#endif
-            EnsureSceneUnloadHook();
-            var go = new GameObject("ZeroEngine_DynamicRibbonBatchDriver")
-            {
-                hideFlags = Application.isPlaying
-                    ? (HideFlags.HideInHierarchy | HideFlags.DontSaveInBuild)
-                    : HideFlags.HideAndDontSave
-            };
-            if (Application.isPlaying)
-                UnityEngine.Object.DontDestroyOnLoad(go);
-            driver = go.AddComponent<BatchDriver>();
-        }
-
-        private static Vector2 SafeNormalize2D(Vector3 delta, Vector2 fallback)
-        {
-            float sqr = delta.x * delta.x + delta.y * delta.y;
-            if (sqr <= 1e-10f) return fallback;
-            float inv = 1f / Mathf.Sqrt(sqr);
-            return new Vector2(delta.x * inv, delta.y * inv);
-        }
+        public static void FlushAll() => Buckets.Flush();
+        public static void DisposeAll() => Buckets.Clear();
     }
 }

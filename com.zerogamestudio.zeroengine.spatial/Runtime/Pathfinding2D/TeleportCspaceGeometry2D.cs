@@ -733,188 +733,83 @@ namespace ZeroEngine.Pathfinding2D
         public static bool TryIntersectVerticalLine(
             in ConvexPrimitive2D k, Vec2D[] pool, double x,
             out double minY, out double maxY)
-        {
-            minY = double.PositiveInfinity;
-            maxY = double.NegativeInfinity;
+            => IntersectAxis(k, pool, x, true, out minY, out maxY);
 
-            if (x < k.Aabb.MinX - GeomEps || x > k.Aabb.MaxX + GeomEps)
-                return false;
-
-            int off = k.VertexOffset;
-            int n = k.VertexCount;
-            double r = k.Radius;
-            double rSqr = r * r;
-            bool hit = false;
-
-            // 1. Vertex disks (handles circles, capsule caps, rounded polygon corners, and exact vertices when r == 0).
-            for (int i = 0; i < n; i++)
-            {
-                Vec2D v = pool[off + i];
-                double dx = x - v.X;
-                double absDx = Math.Abs(dx);
-                if (absDx <= r + GeomEps)
-                {
-                    double disc = rSqr - dx * dx;
-                    double dy = disc > 0.0 ? Math.Sqrt(disc) : 0.0;
-                    double lo = v.Y - dy;
-                    double hi = v.Y + dy;
-                    if (lo < minY) minY = lo;
-                    if (hi > maxY) maxY = hi;
-                    hit = true;
-                }
-            }
-
-            // 2. Offset exterior edges.
-            if (n == 2)
-            {
-                Vec2D a = pool[off];
-                Vec2D b = pool[off + 1];
-                Vec2D e = b - a;
-                double el = e.Magnitude;
-                if (el > GeomEps)
-                {
-                    Vec2D nrm = new Vec2D(e.Y / el, -e.X / el);
-                    AccumulateEdgeVerticalIntersection(a + nrm * r, b + nrm * r, x, ref minY, ref maxY, ref hit);
-                    AccumulateEdgeVerticalIntersection(a - nrm * r, b - nrm * r, x, ref minY, ref maxY, ref hit);
-                }
-            }
-            else if (n >= 3)
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    Vec2D a = pool[off + i];
-                    Vec2D b = pool[off + (i + 1) % n];
-                    Vec2D e = b - a;
-                    double el = e.Magnitude;
-                    if (el <= GeomEps) continue;
-                    Vec2D nrm = new Vec2D(e.Y / el, -e.X / el);
-                    AccumulateEdgeVerticalIntersection(a + nrm * r, b + nrm * r, x, ref minY, ref maxY, ref hit);
-                }
-            }
-
-            return hit && minY <= maxY + GeomEps;
-        }
-
-        private static void AccumulateEdgeVerticalIntersection(
-            Vec2D a, Vec2D b, double x,
-            ref double minY, ref double maxY, ref bool hit)
-        {
-            double loX = Math.Min(a.X, b.X);
-            double hiX = Math.Max(a.X, b.X);
-            if (x < loX - GeomEps || x > hiX + GeomEps) return;
-
-            double dx = b.X - a.X;
-            if (Math.Abs(dx) <= GeomEps)
-            {
-                double lo = Math.Min(a.Y, b.Y);
-                double hi = Math.Max(a.Y, b.Y);
-                if (lo < minY) minY = lo;
-                if (hi > maxY) maxY = hi;
-                hit = true;
-                return;
-            }
-
-            double t = Clamp01((x - a.X) / dx);
-            double y = a.Y + t * (b.Y - a.Y);
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-            hit = true;
-        }
-
-        /// <summary>
-        /// Exact intersection of horizontal line Y = y with convex primitive K = Conv(Vertices) (+) Disk(Radius).
-        /// Because K is convex, the intersection is either empty or a single closed interval [minX, maxX].
-        /// Exact 90-degree twin of TryIntersectVerticalLine.
-        /// </summary>
+        /// <summary>Exact closed interval [minX, maxX] along the line Y = y.</summary>
         public static bool TryIntersectHorizontalLine(
             in ConvexPrimitive2D k, Vec2D[] pool, double y,
             out double minX, out double maxX)
-        {
-            minX = double.PositiveInfinity;
-            maxX = double.NegativeInfinity;
+            => IntersectAxis(k, pool, y, false, out minX, out maxX);
 
-            if (y < k.Aabb.MinY - GeomEps || y > k.Aabb.MaxY + GeomEps)
-                return false;
+        private static bool IntersectAxis(in ConvexPrimitive2D k, Vec2D[] pool, double coordinate,
+            bool vertical, out double min, out double max)
+        {
+            min = double.PositiveInfinity;
+            max = double.NegativeInfinity;
+            double from = vertical ? k.Aabb.MinX : k.Aabb.MinY;
+            double to = vertical ? k.Aabb.MaxX : k.Aabb.MaxY;
+            if (coordinate < from - GeomEps || coordinate > to + GeomEps) return false;
 
             int off = k.VertexOffset;
             int n = k.VertexCount;
             double r = k.Radius;
             double rSqr = r * r;
-            bool hit = false;
-
-            // 1. Vertex disks.
+            // Vertex disks include exact vertices even for unrounded polygons.
             for (int i = 0; i < n; i++)
             {
                 Vec2D v = pool[off + i];
-                double dy = y - v.Y;
-                double absDy = Math.Abs(dy);
-                if (absDy <= r + GeomEps)
-                {
-                    double disc = rSqr - dy * dy;
-                    double dx = disc > 0.0 ? Math.Sqrt(disc) : 0.0;
-                    double lo = v.X - dx;
-                    double hi = v.X + dx;
-                    if (lo < minX) minX = lo;
-                    if (hi > maxX) maxX = hi;
-                    hit = true;
-                }
+                double delta = coordinate - (vertical ? v.X : v.Y);
+                if (!(Math.Abs(delta) <= r + GeomEps)) continue;
+                double disc = rSqr - delta * delta;
+                double half = disc > 0.0 ? Math.Sqrt(disc) : 0.0;
+                double center = vertical ? v.Y : v.X;
+                if (center - half < min) min = center - half;
+                if (center + half > max) max = center + half;
             }
 
-            // 2. Offset exterior edges.
-            if (n == 2)
+            // Compute the outward normal in the original CCW frame, before exchanging axes.
+            // A capsule has one segment with both offsets. A point has no exterior edges.
+            int edgeCount = n <= 2 ? n - 1 : n;
+            for (int i = 0; i < edgeCount; i++)
             {
-                Vec2D a = pool[off];
-                Vec2D b = pool[off + 1];
-                Vec2D e = b - a;
-                double el = e.Magnitude;
-                if (el > GeomEps)
+                Vec2D a = pool[off + i];
+                Vec2D b = pool[off + (i + 1 == n ? 0 : i + 1)];
+                Vec2D edge = b - a;
+                if (r == 0.0)
                 {
-                    Vec2D nrm = new Vec2D(e.Y / el, -e.X / el);
-                    AccumulateEdgeHorizontalIntersection(a + nrm * r, b + nrm * r, y, ref minX, ref maxX, ref hit);
-                    AccumulateEdgeHorizontalIntersection(a - nrm * r, b - nrm * r, y, ref minX, ref maxX, ref hit);
+                    if (Math.Abs(edge.X) <= GeomEps && Math.Abs(edge.Y) <= GeomEps &&
+                        edge.Magnitude <= GeomEps) continue;
+                    AccumulateEdge(a, b, coordinate, vertical, ref min, ref max);
+                    continue;
                 }
+                double length = edge.Magnitude;
+                if (length <= GeomEps) continue;
+                var shift = new Vec2D(edge.Y / length, -edge.X / length) * r;
+                AccumulateEdge(a + shift, b + shift, coordinate, vertical, ref min, ref max);
+                if (n == 2) AccumulateEdge(a - shift, b - shift, coordinate, vertical, ref min, ref max);
             }
-            else if (n >= 3)
-            {
-                for (int i = 0; i < n; i++)
-                {
-                    Vec2D a = pool[off + i];
-                    Vec2D b = pool[off + (i + 1) % n];
-                    Vec2D e = b - a;
-                    double el = e.Magnitude;
-                    if (el <= GeomEps) continue;
-                    Vec2D nrm = new Vec2D(e.Y / el, -e.X / el);
-                    AccumulateEdgeHorizontalIntersection(a + nrm * r, b + nrm * r, y, ref minX, ref maxX, ref hit);
-                }
-            }
-
-            return hit && minX <= maxX + GeomEps;
+            return min <= max + GeomEps;
         }
 
-        private static void AccumulateEdgeHorizontalIntersection(
-            Vec2D a, Vec2D b, double y,
-            ref double minX, ref double maxX, ref bool hit)
+        private static void AccumulateEdge(Vec2D a, Vec2D b, double coordinate, bool vertical,
+            ref double min, ref double max)
         {
-            double loY = Math.Min(a.Y, b.Y);
-            double hiY = Math.Max(a.Y, b.Y);
-            if (y < loY - GeomEps || y > hiY + GeomEps) return;
+            double x0 = vertical ? a.X : a.Y, x1 = vertical ? b.X : b.Y;
+            if (coordinate < Math.Min(x0, x1) - GeomEps || coordinate > Math.Max(x0, x1) + GeomEps)
+                return;
 
-            double dy = b.Y - a.Y;
-            if (Math.Abs(dy) <= GeomEps)
+            double y0 = vertical ? a.Y : a.X, y1 = vertical ? b.Y : b.X;
+            double dx = x1 - x0;
+            if (Math.Abs(dx) <= GeomEps)
             {
-                double lo = Math.Min(a.X, b.X);
-                double hi = Math.Max(a.X, b.X);
-                if (lo < minX) minX = lo;
-                if (hi > maxX) maxX = hi;
-                hit = true;
+                double low = Math.Min(y0, y1), high = Math.Max(y0, y1);
+                if (low < min) min = low;
+                if (high > max) max = high;
                 return;
             }
-
-            double t = Clamp01((y - a.Y) / dy);
-            double x = a.X + t * (b.X - a.X);
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            hit = true;
+            double y = y0 + Clamp01((coordinate - x0) / dx) * (y1 - y0);
+            if (y < min) min = y;
+            if (y > max) max = y;
         }
 
         /// <summary>
@@ -1251,8 +1146,8 @@ namespace ZeroEngine.Pathfinding2D
             if (gM < minGap) minGap = gM;
 
             // Identify exact active upper profile piece of botK and lower profile piece of topK at xMid.
-            IdentifyActiveUpperPiece(botK, pool, xMid, out bool botIsArc, out double botSlope, out Vec2D botCenter, out double botRadius);
-            IdentifyActiveLowerPiece(topK, pool, xMid, out bool topIsArc, out double topSlope, out Vec2D topCenter, out double topRadius);
+            IdentifyActivePiece(botK, pool, xMid, true, out bool botIsArc, out double botSlope, out Vec2D botCenter, out double botRadius);
+            IdentifyActivePiece(topK, pool, xMid, false, out bool topIsArc, out double topSlope, out Vec2D topCenter, out double topRadius);
 
             double xStar = double.NaN;
             if (!botIsArc && topIsArc && topRadius > GeomEps)
@@ -1298,15 +1193,15 @@ namespace ZeroEngine.Pathfinding2D
             return topMinY - botMaxY;
         }
 
-        private static void IdentifyActiveUpperPiece(
-            in ConvexPrimitive2D k, Vec2D[] pool, double x,
+        private static void IdentifyActivePiece(
+            in ConvexPrimitive2D k, Vec2D[] pool, double x, bool upper,
             out bool isArc, out double slope, out Vec2D arcCenter, out double arcRadius)
         {
             isArc = false;
             slope = 0.0;
             arcCenter = default;
             arcRadius = 0.0;
-            double bestY = double.NegativeInfinity;
+            double bestY = upper ? double.NegativeInfinity : double.PositiveInfinity;
             int off = k.VertexOffset;
             int n = k.VertexCount;
             double r = k.Radius;
@@ -1321,8 +1216,8 @@ namespace ZeroEngine.Pathfinding2D
                     if (Math.Abs(dx) <= r + GeomEps)
                     {
                         double dy = Math.Sqrt(Math.Max(0.0, rSqr - dx * dx));
-                        double y = v.Y + dy;
-                        if (y > bestY + 1e-11)
+                        double y = upper ? v.Y + dy : v.Y - dy;
+                        if (upper ? y > bestY + 1e-11 : y < bestY - 1e-11)
                         {
                             bestY = y;
                             isArc = true;
@@ -1345,64 +1240,7 @@ namespace ZeroEngine.Pathfinding2D
                     if (Math.Abs(dx) <= GeomEps || x < loX - GeomEps || x > hiX + GeomEps) continue;
                     double t = Clamp01((x - a.X) / dx);
                     double y = a.Y + t * (b.Y - a.Y);
-                    if (y > bestY - 1e-9)
-                    {
-                        bestY = y;
-                        isArc = false;
-                        slope = (b.Y - a.Y) / dx;
-                    }
-                }
-            }
-        }
-
-        private static void IdentifyActiveLowerPiece(
-            in ConvexPrimitive2D k, Vec2D[] pool, double x,
-            out bool isArc, out double slope, out Vec2D arcCenter, out double arcRadius)
-        {
-            isArc = false;
-            slope = 0.0;
-            arcCenter = default;
-            arcRadius = 0.0;
-            double bestY = double.PositiveInfinity;
-            int off = k.VertexOffset;
-            int n = k.VertexCount;
-            double r = k.Radius;
-
-            if (r > GeomEps)
-            {
-                double rSqr = r * r;
-                for (int i = 0; i < n; i++)
-                {
-                    Vec2D v = pool[off + i];
-                    double dx = x - v.X;
-                    if (Math.Abs(dx) <= r + GeomEps)
-                    {
-                        double dy = Math.Sqrt(Math.Max(0.0, rSqr - dx * dx));
-                        double y = v.Y - dy;
-                        if (y < bestY - 1e-11)
-                        {
-                            bestY = y;
-                            isArc = true;
-                            arcCenter = v;
-                            arcRadius = r;
-                        }
-                    }
-                }
-            }
-
-            if (TryExtractOffsetBoundarySegments(k, pool, SegScratchA0, SegScratchA1, out int segCount))
-            {
-                for (int i = 0; i < segCount; i++)
-                {
-                    Vec2D a = SegScratchA0[i];
-                    Vec2D b = SegScratchA1[i];
-                    double loX = Math.Min(a.X, b.X);
-                    double hiX = Math.Max(a.X, b.X);
-                    double dx = b.X - a.X;
-                    if (Math.Abs(dx) <= GeomEps || x < loX - GeomEps || x > hiX + GeomEps) continue;
-                    double t = Clamp01((x - a.X) / dx);
-                    double y = a.Y + t * (b.Y - a.Y);
-                    if (y < bestY + 1e-9)
+                    if (upper ? y > bestY - 1e-9 : y < bestY + 1e-9)
                     {
                         bestY = y;
                         isArc = false;

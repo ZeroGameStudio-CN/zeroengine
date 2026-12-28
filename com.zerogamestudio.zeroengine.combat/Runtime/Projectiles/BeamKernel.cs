@@ -754,25 +754,7 @@ namespace ZeroEngine.Combat.Projectiles
                 ? request.Direction.Normalized
                 : CombatVector3.Right;
             float len = Math.Max(0.01f, request.MaxLength);
-            if (request.RadiateFromCenter)
-            {
-                float half = len * 0.5f;
-                return new BeamClipResult
-                {
-                    SegmentStart = request.Origin - dir * half,
-                    SegmentEnd = request.Origin + dir * half,
-                    OriginRatio = 0.5f,
-                    ClippedLength = len
-                };
-            }
-
-            return new BeamClipResult
-            {
-                SegmentStart = request.Origin,
-                SegmentEnd = request.Origin + dir * len,
-                OriginRatio = 0f,
-                ClippedLength = len
-            };
+            return BeamClipping.Unclipped(request.Origin, dir, len, request.RadiateFromCenter);
         }
     }
 }

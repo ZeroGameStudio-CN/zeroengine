@@ -29,6 +29,29 @@ namespace ZeroEngine.Combat.Tests.Physics2D
             public void ApplyDamage(float amount, bool bypassShield) => CurrentHealth = Mathf.Max(0f, CurrentHealth - amount);
         }
 
+        private sealed class RebindingDriver : HurtboxDriver2D
+        {
+            public void DisableForTest() => base.OnDisable();
+        }
+
+        [Test]
+        public void OwnedHurtbox_ReentrantRebindDuringDisableOnlyClearsTheOldPipeline()
+        {
+            var go = new GameObject("Rebinding hurtbox");
+            owned.Add(go);
+            var hurtbox = go.AddComponent<RebindingDriver>();
+            var old = hurtbox.Pipeline;
+            var replacement = new DamagePipeline();
+            old.Dodge.SetSource(this, true);
+            old.Immunity.SetSource(this);
+            replacement.Immunity.SetSource(this);
+            old.Dodge.EffectiveDodgeChanged += _ => hurtbox.BindPipeline(replacement);
+            hurtbox.DisableForTest();
+            Assert.AreSame(replacement, hurtbox.Pipeline);
+            Assert.IsFalse(old.Immunity.IsImmune);
+            Assert.IsTrue(replacement.Immunity.IsImmune);
+        }
+
         [Test]
         public void HurtboxParryAndHitbox2D_SyncCollidersFilterAreaAndBuildAnticipation()
         {

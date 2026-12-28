@@ -61,55 +61,51 @@ namespace ZeroEngine.Pathfinding2D
 
         private bool CanCreateEdgeFallLink(PlatformNodeData from, PlatformNodeData to)
         {
-            if (graphGenerator == null ||
-                from.PlatformCollider == null ||
-                to.PlatformCollider == null ||
-                from.SurfaceGroupId < 0 ||
-                to.SurfaceGroupId < 0 ||
-                from.SurfaceGroupId == to.SurfaceGroupId)
+            if (from.PlatformCollider == null || to.PlatformCollider == null ||
+                to.Position.y >= from.Position.y - 0.5f) return false;
+            return TryGetEdgeExit(from, to, out var edge) && edge.TowardTarget &&
+                   IsFirstLanding(edge, upward: false) &&
+                   HasOutwardFallClearance(edge.From, from.Position.x, edge.X, edge.Direction);
+        }
+
+        private readonly struct EdgeExit
+        {
+            public readonly PlatformSurfaceSegment From, To;
+            public readonly float X, Tolerance;
+            public readonly int Direction;
+            public readonly bool TowardTarget;
+
+            public EdgeExit(PlatformSurfaceSegment from, PlatformSurfaceSegment to,
+                float x, float tolerance, int direction, bool towardTarget)
             {
-                return false;
+                From = from;
+                To = to;
+                X = x;
+                Tolerance = tolerance;
+                Direction = direction;
+                TowardTarget = towardTarget;
             }
+        }
 
-            if (to.Position.y >= from.Position.y - 0.5f)
-                return false;
+        private bool TryGetEdgeExit(PlatformNodeData from, PlatformNodeData to, out EdgeExit edge)
+        {
+            edge = default;
+            bool right = from.NodeType == PlatformNodeType.RightEdge;
+            if ((!right && from.NodeType != PlatformNodeType.LeftEdge) || graphGenerator == null ||
+                from.SurfaceGroupId < 0 || to.SurfaceGroupId < 0 || from.SurfaceGroupId == to.SurfaceGroupId ||
+                !graphGenerator.TryGetSurfaceSegment(from.SurfaceGroupId, out var source) ||
+                !graphGenerator.TryGetSurfaceSegment(to.SurfaceGroupId, out var landing)) return false;
 
-            if (!graphGenerator.TryGetSurfaceSegment(from.SurfaceGroupId, out var fromSegment) ||
-                !graphGenerator.TryGetSurfaceSegment(to.SurfaceGroupId, out var toSegment))
-            {
-                return false;
-            }
-
-            float edgeInset = Mathf.Max(0.05f, graphGenerator.Config.EdgeInset);
-            float edgeTolerance = edgeInset + 0.1f;
-            float exitOffset = Mathf.Max(0.05f, edgeInset * 0.5f);
-            float landingTolerance = Mathf.Max(edgeInset + 0.05f, 0.25f);
-
-            if (from.NodeType == PlatformNodeType.RightEdge)
-            {
-                if (Mathf.Abs(from.Position.x - fromSegment.MaxX) > edgeTolerance)
-                    return false;
-
-                float exitX = fromSegment.MaxX + exitOffset;
-                return toSegment.ContainsX(exitX, landingTolerance) &&
-                       to.Position.x >= from.Position.x - landingTolerance &&
-                       IsFirstLandingBelowEdge(fromSegment, toSegment, exitX, landingTolerance) &&
-                       HasOutwardFallClearance(fromSegment, from.Position.x, exitX, 1);
-            }
-
-            if (from.NodeType == PlatformNodeType.LeftEdge)
-            {
-                if (Mathf.Abs(from.Position.x - fromSegment.MinX) > edgeTolerance)
-                    return false;
-
-                float exitX = fromSegment.MinX - exitOffset;
-                return toSegment.ContainsX(exitX, landingTolerance) &&
-                       to.Position.x <= from.Position.x + landingTolerance &&
-                       IsFirstLandingBelowEdge(fromSegment, toSegment, exitX, landingTolerance) &&
-                       HasOutwardFallClearance(fromSegment, from.Position.x, exitX, -1);
-            }
-
-            return false;
+            float inset = Mathf.Max(0.05f, graphGenerator.Config.EdgeInset);
+            float x = right ? source.MaxX : source.MinX;
+            if (Mathf.Abs(from.Position.x - x) > inset + 0.1f) return false;
+            int direction = right ? 1 : -1;
+            float exit = x + direction * Mathf.Max(0.05f, inset * 0.5f);
+            float tolerance = Mathf.Max(inset + 0.05f, 0.25f);
+            if (!landing.ContainsX(exit, tolerance)) return false;
+            bool toward = right ? to.Position.x >= from.Position.x - tolerance : to.Position.x <= from.Position.x + tolerance;
+            edge = new EdgeExit(source, landing, exit, tolerance, direction, toward);
+            return true;
         }
 
         private bool HasOutwardFallClearance(
@@ -152,115 +148,19 @@ namespace ZeroEngine.Pathfinding2D
         // vertically-adjacent platform edges (from at its segment edge, target the first surface directly
         // above the exit point, within the jump envelope) even when ValidateTrajectory rejects it because the
         // connecting step/wall lies in the arc. A player can jump up beside that wall onto the ledge.
-        private bool CanCreateEdgeJumpLink(PlatformNodeData from, PlatformNodeData to)
+        private bool CanCreateEdgeJumpLink(PlatformNodeData from, PlatformNodeData to, out bool candidate)
         {
-            if (graphGenerator == null ||
-                from.PlatformCollider == null ||
-                to.PlatformCollider == null ||
-                from.SurfaceGroupId < 0 ||
-                to.SurfaceGroupId < 0 ||
-                from.SurfaceGroupId == to.SurfaceGroupId)
-            {
-                return false;
-            }
-
+            candidate = false;
             float rise = to.Position.y - from.Position.y;
-            if (rise <= 0.5f || rise > GetEffectiveMaxJumpHeight())
-            {
-                return false;
-            }
+            if (graphGenerator == null || rise <= 0.5f || rise > GetEffectiveMaxJumpHeight() ||
+                !TryGetEdgeExit(from, to, out var edge) || !IsFirstLanding(edge, upward: true)) return false;
 
-            if (!graphGenerator.TryGetSurfaceSegment(from.SurfaceGroupId, out var fromSegment) ||
-                !graphGenerator.TryGetSurfaceSegment(to.SurfaceGroupId, out var toSegment))
-            {
-                return false;
-            }
-
-            float edgeInset = Mathf.Max(0.05f, graphGenerator.Config.EdgeInset);
-            float edgeTolerance = edgeInset + 0.1f;
-            float exitOffset = Mathf.Max(0.05f, edgeInset * 0.5f);
-            float landingTolerance = Mathf.Max(edgeInset + 0.05f, 0.25f);
-
-            if (from.NodeType == PlatformNodeType.RightEdge)
-            {
-                if (Mathf.Abs(from.Position.x - fromSegment.MaxX) > edgeTolerance)
-                {
-                    return false;
-                }
-
-                float exitX = fromSegment.MaxX + exitOffset;
-                return toSegment.ContainsX(exitX, landingTolerance) &&
-                       to.Position.x >= from.Position.x - landingTolerance &&
-                       IsNearEdgeStepUpLanding(from, to, fromSegment) &&
-                       HasSafeLandingCenter(to.Position.x, toSegment) &&
-                       IsFirstSurfaceAboveEdge(fromSegment, toSegment, exitX, landingTolerance) &&
-                       HasLandingHeadClearance(to.Position.x, toSegment);
-            }
-
-            if (from.NodeType == PlatformNodeType.LeftEdge)
-            {
-                if (Mathf.Abs(from.Position.x - fromSegment.MinX) > edgeTolerance)
-                    return false;
-
-                float exitX = fromSegment.MinX - exitOffset;
-                return toSegment.ContainsX(exitX, landingTolerance) &&
-                       to.Position.x <= from.Position.x + landingTolerance &&
-                       IsNearEdgeStepUpLanding(from, to, fromSegment) &&
-                       HasSafeLandingCenter(to.Position.x, toSegment) &&
-                       IsFirstSurfaceAboveEdge(fromSegment, toSegment, exitX, landingTolerance) &&
-                       HasLandingHeadClearance(to.Position.x, toSegment);
-            }
-
-            return false;
-        }
-
-        private bool IsEdgeStepUpCandidate(PlatformNodeData from, PlatformNodeData to)
-        {
-            if (graphGenerator == null ||
-                from.SurfaceGroupId < 0 ||
-                to.SurfaceGroupId < 0 ||
-                from.SurfaceGroupId == to.SurfaceGroupId)
-            {
-                return false;
-            }
-
-            if (from.NodeType != PlatformNodeType.LeftEdge &&
-                from.NodeType != PlatformNodeType.RightEdge)
-            {
-                return false;
-            }
-
-            float rise = to.Position.y - from.Position.y;
-            if (rise <= 0.5f || rise > GetEffectiveMaxJumpHeight())
-                return false;
-
-            if (!graphGenerator.TryGetSurfaceSegment(from.SurfaceGroupId, out var fromSegment) ||
-                !graphGenerator.TryGetSurfaceSegment(to.SurfaceGroupId, out var toSegment))
-            {
-                return false;
-            }
-
-            float edgeInset = Mathf.Max(0.05f, graphGenerator.Config.EdgeInset);
-            float edgeTolerance = edgeInset + 0.1f;
-            float exitOffset = Mathf.Max(0.05f, edgeInset * 0.5f);
-            float landingTolerance = Mathf.Max(edgeInset + 0.05f, 0.25f);
-
-            if (from.NodeType == PlatformNodeType.RightEdge)
-            {
-                if (Mathf.Abs(from.Position.x - fromSegment.MaxX) > edgeTolerance)
-                    return false;
-
-                float exitX = fromSegment.MaxX + exitOffset;
-                return toSegment.ContainsX(exitX, landingTolerance) &&
-                       IsFirstSurfaceAboveEdge(fromSegment, toSegment, exitX, landingTolerance);
-            }
-
-            if (Mathf.Abs(from.Position.x - fromSegment.MinX) > edgeTolerance)
-                return false;
-
-            float leftExitX = fromSegment.MinX - exitOffset;
-            return toSegment.ContainsX(leftExitX, landingTolerance) &&
-                   IsFirstSurfaceAboveEdge(fromSegment, toSegment, leftExitX, landingTolerance);
+            // A geometrically adjacent rise that fails a safety check must never fall
+            // through to the general trajectory path, even when a collider is missing.
+            candidate = true;
+            return from.PlatformCollider != null && to.PlatformCollider != null && edge.TowardTarget &&
+                   IsNearEdgeStepUpLanding(from, to, edge.From) && HasSafeLandingCenter(to.Position.x, edge.To) &&
+                   HasLandingHeadClearance(to.Position.x, edge.To);
         }
 
         private bool CanConsiderEdgeStepUpSurfaceTarget(
@@ -272,7 +172,7 @@ namespace ZeroEngine.Pathfinding2D
                 return false;
 
             return IsApproachSideLanding(from, to) &&
-                   CanCreateEdgeJumpLink(from, to);
+                   CanCreateEdgeJumpLink(from, to, out _);
         }
 
         private bool IsNearEdgeStepUpLanding(
@@ -391,63 +291,20 @@ namespace ZeroEngine.Pathfinding2D
             return false;
         }
 
-        // True when toSegment is the FIRST walkable surface directly above the exit point (no intermediate
-        // platform between from and to at exitX) — so the step-up jump lands on `to`, not something between.
-        private bool IsFirstSurfaceAboveEdge(
-            PlatformSurfaceSegment fromSegment,
-            PlatformSurfaceSegment toSegment,
-            float exitX,
-            float landingTolerance)
+        private bool IsFirstLanding(in EdgeExit edge, bool upward)
         {
-            if (graphGenerator?.SurfaceSegments == null)
-                return true;
-
-            float verticalTolerance = Mathf.Max(0.05f, landingTolerance * 0.1f);
-            foreach (var segment in graphGenerator.SurfaceSegments)
+            var segments = graphGenerator?.SurfaceSegments;
+            if (segments == null) return upward;
+            float tolerance = Mathf.Max(0.05f, edge.Tolerance * 0.1f);
+            float lower = (upward ? edge.From.Y : edge.To.Y) + tolerance;
+            float upper = (upward ? edge.To.Y : edge.From.Y) - tolerance;
+            for (int i = 0; i < segments.Count; i++)
             {
-                if (segment == null ||
-                    segment.GroupId == fromSegment.GroupId ||
-                    segment.GroupId == toSegment.GroupId ||
-                    !segment.ContainsX(exitX, landingTolerance))
-                {
-                    continue;
-                }
-
-                bool aboveStart = segment.Y > fromSegment.Y + verticalTolerance;
-                bool belowTarget = segment.Y < toSegment.Y - verticalTolerance;
-                if (aboveStart && belowTarget)
+                var segment = segments[i];
+                if (segment != null && segment.GroupId != edge.From.GroupId && segment.GroupId != edge.To.GroupId &&
+                    segment.Y > lower && segment.Y < upper && segment.ContainsX(edge.X, edge.Tolerance))
                     return false;
             }
-
-            return true;
-        }
-
-        private bool IsFirstLandingBelowEdge(
-            PlatformSurfaceSegment fromSegment,
-            PlatformSurfaceSegment toSegment,
-            float exitX,
-            float landingTolerance)
-        {
-            if (graphGenerator?.SurfaceSegments == null)
-                return false;
-
-            float verticalTolerance = Mathf.Max(0.05f, landingTolerance * 0.1f);
-            foreach (var segment in graphGenerator.SurfaceSegments)
-            {
-                if (segment == null ||
-                    segment.GroupId == fromSegment.GroupId ||
-                    segment.GroupId == toSegment.GroupId ||
-                    !segment.ContainsX(exitX, landingTolerance))
-                {
-                    continue;
-                }
-
-                bool belowStart = segment.Y < fromSegment.Y - verticalTolerance;
-                bool aboveTarget = segment.Y > toSegment.Y + verticalTolerance;
-                if (belowStart && aboveTarget)
-                    return false;
-            }
-
             return true;
         }
 

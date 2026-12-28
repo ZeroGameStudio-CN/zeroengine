@@ -560,7 +560,8 @@ namespace ZeroEngine.HubDecoration
             }
 
             // Sort personal placements topologically (roots first, then children, deterministic by PlacementId)
-            var orderedPersonal = OrderTopologically(activePersonal);
+            activePersonal.Sort((a, b) => string.Compare(a.PlacementId, b.PlacementId, StringComparison.OrdinalIgnoreCase));
+            var orderedPersonal = HubRoomLayout.OrderForPlacement(activePersonal, suspendedIds);
 
             // Build final resolved entry list
             var resolved = new List<ResolvedDecorationEntry>(orderedPersonal.Count + admittedFestivalEntries.Count + room.Slots.Count);
@@ -808,38 +809,6 @@ namespace ZeroEngine.HubDecoration
             }
 
             return false;
-        }
-
-        private static List<DecorationPlacement> OrderTopologically(List<DecorationPlacement> placements)
-        {
-            var result = new List<DecorationPlacement>(placements.Count);
-            var remaining = new List<DecorationPlacement>(placements);
-            remaining.Sort((a, b) => string.Compare(a.PlacementId, b.PlacementId, StringComparison.OrdinalIgnoreCase));
-
-            var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool progress = true;
-            while (remaining.Count > 0 && progress)
-            {
-                progress = false;
-                for (int i = 0; i < remaining.Count; i++)
-                {
-                    var p = remaining[i];
-                    if (string.IsNullOrEmpty(p.ParentPlacementId) || emitted.Contains(p.ParentPlacementId))
-                    {
-                        result.Add(p);
-                        emitted.Add(p.PlacementId);
-                        remaining.RemoveAt(i);
-                        i--;
-                        progress = true;
-                    }
-                }
-            }
-
-            // Append any orphaned entries deterministically so nothing is silently dropped.
-            for (int i = 0; i < remaining.Count; i++)
-                result.Add(remaining[i]);
-
-            return result;
         }
     }
 }

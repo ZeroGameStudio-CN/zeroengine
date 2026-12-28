@@ -1,6 +1,12 @@
 # ZeroEngine Spatial
 
-Consolidated 2D spatial suite: Pathfinding2D, FogOfWar, and Hub Decoration.
+The package includes Pathfinding2D, FogOfWar and Hub Decoration.
+
+## 1.2.2 · 寻路与摆放
+
+- 单次和批量寻路共用路径筛选、指令校验和评分。先找有效完整路径，仅在允许时尝试部分路径。批量查询继续按请求位置返回结果，不替换当前路线。
+- 平台边缘的上下通行共享出口几何检查，起跳和下落仍分别检查净空。传送落点的横向、纵向截面采用同一套相交计算。
+- 家园编辑器统一轨道、区域和台面的摆放操作。重复点击同一摆件不会产生历史条目。图层合成按 ID 排序，校验保留文档顺序，两者都先处理父摆件并保留无法排序的条目供诊断。
 
 ---
 

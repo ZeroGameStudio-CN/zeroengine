@@ -330,12 +330,13 @@ namespace ZeroEngine.HubDecoration
 
             IDecorationOwnershipProvider stockProvider = ownership ?? UnlockAllDecorationOwnershipProvider.Instance;
             var globalCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var seenRoomIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var kv in document.Rooms)
             {
                 var roomLayout = kv.Value;
                 if (roomLayout == null) continue;
-                var seenRoomIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                seenRoomIds.Clear();
                 for (int i = 0; i < roomLayout.Placements.Count; i++)
                 {
                     var p = roomLayout.Placements[i];
@@ -391,7 +392,8 @@ namespace ZeroEngine.HubDecoration
                 }
 
                 // Validate each placement against a progressively constructed room copy (topological order)
-                var ordered = OrderTopologically(roomLayout.Placements);
+                // Keep serialized document order and reuse the per-room ID set from duplicate checks.
+                var ordered = HubRoomLayout.OrderForPlacement(new List<DecorationPlacement>(roomLayout.Placements), seenRoomIds);
                 var sandbox = document.Clone();
                 sandbox.Rooms[roomDesc.RoomBindingId] = new HubRoomLayout(roomDesc.RoomBindingId, roomLayout.BaseThemeId);
                 for (int i = 0; i < roomLayout.PreservedUnknownPlacements.Count; i++)
@@ -467,33 +469,6 @@ namespace ZeroEngine.HubDecoration
                 cursor = room.FindByPlacementId(cursor.ParentPlacementId);
             }
             return false;
-        }
-
-        private static List<DecorationPlacement> OrderTopologically(IReadOnlyList<DecorationPlacement> placements)
-        {
-            var result = new List<DecorationPlacement>(placements.Count);
-            var remaining = new List<DecorationPlacement>(placements);
-            var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool progress = true;
-            while (remaining.Count > 0 && progress)
-            {
-                progress = false;
-                for (int i = 0; i < remaining.Count; i++)
-                {
-                    var p = remaining[i];
-                    if (string.IsNullOrEmpty(p.ParentPlacementId) || emitted.Contains(p.ParentPlacementId))
-                    {
-                        result.Add(p);
-                        emitted.Add(p.PlacementId);
-                        remaining.RemoveAt(i);
-                        i--;
-                        progress = true;
-                    }
-                }
-            }
-            for (int i = 0; i < remaining.Count; i++)
-                result.Add(remaining[i]);
-            return result;
         }
 
         private static PlacementValidationResult ValidateSlot(

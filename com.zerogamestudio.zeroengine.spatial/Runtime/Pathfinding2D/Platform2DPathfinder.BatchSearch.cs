@@ -55,7 +55,7 @@ namespace ZeroEngine.Pathfinding2D
             if (searchResult.FailureReason != PlatformSearchFailureReason.None)
             {
                 PlatformPathResult failed = PlatformPathResult.Failed(
-                    MapSearchFailure(searchResult.FailureReason, request),
+                    MapRouteSearchFailure(searchResult.FailureReason, request.ShouldAllowPartialPath(config.AllowPartialPath)),
                     request.Start,
                     request.Target,
                     resolvedTarget,
@@ -68,105 +68,13 @@ namespace ZeroEngine.Pathfinding2D
                     searchResult.OpenSetPeak);
             }
 
-            Platform2DPath bestPath = null;
-            float bestScore = float.PositiveInfinity;
-            bool hasPartial = false;
-            PlatformSearchTargetResult firstPartial = default;
-            for (int i = 0; i < searchResult.TargetCount; i++)
-            {
-                PlatformSearchTargetResult targetResult = searchResult.GetTarget(i);
-                if (!targetResult.Found)
-                    continue;
-
-                if (targetResult.IsPartial)
-                {
-                    if (!hasPartial)
-                    {
-                        firstPartial = targetResult;
-                        hasPartial = true;
-                    }
-                    continue;
-                }
-
-                Platform2DPath candidatePath = ReconstructSearchPath(
-                    snapshot,
-                    searchResult.GraphRevision,
-                    startNode.NodeId,
-                    targetResult,
-                    request.Start,
-                    resolvedTarget);
-                if (candidatePath == null || candidatePath.Status != PathStatus.Valid ||
-                    IsInvalidElevatedPath(candidatePath, request.Start, resolvedTarget) ||
-                    !ValidatePathCommands(candidatePath, out _))
-                {
-                    continue;
-                }
-
-                float score = ScoreTargetPath(candidatePath, resolvedTarget);
-                if (score < bestScore)
-                {
-                    bestScore = score;
-                    bestPath = candidatePath;
-                }
-            }
-
-            PlatformPathResult pathResult;
-            if (bestPath != null)
-            {
-                ApplyRouteDiagnostics(bestPath, commandsValidated: true);
-                pathResult = PlatformPathResult.Succeeded(
-                    request.Start,
-                    request.Target,
-                    bestPath.EndPosition,
-                    bestPath,
-                    bestPath.GetCurrentCommand());
-            }
-            else if (hasPartial && request.ShouldAllowPartialPath(config.AllowPartialPath) &&
-                     snapshot.TryGetNodeIndex(firstPartial.ResolvedNodeId, out int partialNodeIndex))
-            {
-                Vector3 partialEnd = snapshot.GetNode(partialNodeIndex).Position;
-                Platform2DPath partialPath = ReconstructSearchPath(
-                    snapshot,
-                    searchResult.GraphRevision,
-                    startNode.NodeId,
-                    firstPartial,
-                    request.Start,
-                    partialEnd);
-                partialPath = ToPartialPath(partialPath);
-                if (partialPath != null &&
-                    !IsBadElevatedPartialPath(partialPath, request.Start, resolvedTarget) &&
-                    ValidatePathCommands(partialPath, out _))
-                {
-                    ApplyRouteDiagnostics(partialPath, commandsValidated: true);
-                    pathResult = PlatformPathResult.Partial(
-                        PlatformPathFailureReason.PartialPath,
-                        request.Start,
-                        request.Target,
-                        partialPath.EndPosition,
-                        partialPath,
-                        partialPath.GetCurrentCommand());
-                }
-                else
-                {
-                    pathResult = PlatformPathResult.Failed(
-                        PlatformPathFailureReason.PartialPathUnavailable,
-                        request.Start,
-                        request.Target,
-                        resolvedTarget,
-                        Platform2DPath.NotFound(request.Start, resolvedTarget));
-                }
-            }
-            else
-            {
-                pathResult = PlatformPathResult.Failed(
-                    request.ShouldAllowPartialPath(config.AllowPartialPath)
-                        ? PlatformPathFailureReason.PartialPathUnavailable
-                        : PlatformPathFailureReason.PathNotFound,
-                    request.Start,
-                    request.Target,
-                    resolvedTarget,
+            bool allowPartial = request.ShouldAllowPartialPath(config.AllowPartialPath);
+            var path = SelectSearchPath(snapshot, startNode.NodeId, searchResult, 0, searchResult.TargetCount,
+                request.Start, resolvedTarget, allowPartial, out bool partial);
+            var pathResult = path != null
+                ? ResolvedPath(path, request.Start, request.Target, partial)
+                : PlatformPathResult.Failed(NoRoute(allowPartial), request.Start, request.Target, resolvedTarget,
                     Platform2DPath.NotFound(request.Start, resolvedTarget));
-            }
 
             PlatformPathfindingDiagnostics.RecordPathResult(pathResult);
             return new PlatformPathQueryResult(
@@ -225,32 +133,80 @@ namespace ZeroEngine.Pathfinding2D
                 actualEnd);
         }
 
-        private PlatformPathFailureReason MapSearchFailure(
-            PlatformSearchFailureReason failureReason,
-            PlatformPathRequest request)
+        // Single queries and same-source batches rank the same candidate interval.
+        // A partial route is a fallback, never a competitor to a validated full path.
+        private Platform2DPath SelectSearchPath(PlatformSearchGraphSnapshot snapshot, int sourceNodeId,
+            PlatformSearchResult searchResult, int begin, int end, Vector3 start, Vector3 resolvedTarget,
+            bool allowPartial, out bool partial)
         {
-            switch (failureReason)
+            partial = false;
+            Platform2DPath bestPath = null;
+            float bestScore = float.PositiveInfinity;
+            bool hasPartial = false;
+            PlatformSearchTargetResult firstPartial = default;
+            for (int i = begin; i < end; i++)
             {
-                case PlatformSearchFailureReason.StartNodeNotFound:
-                    return PlatformPathFailureReason.StartNodeNotFound;
-                case PlatformSearchFailureReason.TargetNodeNotFound:
-                    return PlatformPathFailureReason.EndNodeNotFound;
-                case PlatformSearchFailureReason.NoPath:
-                    return request.ShouldAllowPartialPath(config.AllowPartialPath)
-                        ? PlatformPathFailureReason.PartialPathUnavailable
-                        : PlatformPathFailureReason.PathNotFound;
-                case PlatformSearchFailureReason.Cancelled:
-                    return PlatformPathFailureReason.Cancelled;
-                case PlatformSearchFailureReason.Timeout:
-                    return PlatformPathFailureReason.BackendTimeout;
-                case PlatformSearchFailureReason.StaleGraph:
-                    return PlatformPathFailureReason.StaleResult;
-                case PlatformSearchFailureReason.BackendFault:
-                    return PlatformPathFailureReason.BackendFault;
-                default:
-                    return PlatformPathFailureReason.BackendUnavailable;
+                PlatformSearchTargetResult targetResult = searchResult.GetTarget(i);
+                if (!targetResult.Found)
+                    continue;
+
+                if (targetResult.IsPartial)
+                {
+                    if (!hasPartial)
+                    {
+                        firstPartial = targetResult;
+                        hasPartial = true;
+                    }
+                    continue;
+                }
+
+                var candidatePath = ReconstructSearchPath(snapshot, searchResult.GraphRevision,
+                    sourceNodeId, targetResult, start, resolvedTarget);
+                if (candidatePath == null || candidatePath.Status != PathStatus.Valid ||
+                    IsInvalidElevatedPath(candidatePath, start, resolvedTarget) ||
+                    !ValidatePathCommands(candidatePath, out _))
+                {
+                    continue;
+                }
+
+                float score = ScoreTargetPath(candidatePath, resolvedTarget);
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestPath = candidatePath;
+                }
             }
+
+            if (bestPath != null || !hasPartial || !allowPartial ||
+                !snapshot.TryGetNodeIndex(firstPartial.ResolvedNodeId, out int index))
+                return bestPath;
+
+            var fallback = ToPartialPath(ReconstructSearchPath(snapshot, searchResult.GraphRevision,
+                sourceNodeId, firstPartial, start, snapshot.GetNode(index).Position));
+            if (fallback == null || IsBadElevatedPartialPath(fallback, start, resolvedTarget) ||
+                !ValidatePathCommands(fallback, out _)) return null;
+            partial = true;
+            return fallback;
         }
+
+        private PlatformPathResult ResolvedPath(Platform2DPath path, Vector3 start, Vector3 requestedTarget, bool partial)
+        {
+            ApplyRouteDiagnostics(path, commandsValidated: true);
+            return partial
+                ? PlatformPathResult.Partial(PlatformPathFailureReason.PartialPath, start, requestedTarget,
+                    path.EndPosition, path, path.GetCurrentCommand())
+                : PlatformPathResult.Succeeded(start, requestedTarget, path.EndPosition, path, path.GetCurrentCommand());
+        }
+
+        private PlatformRouteQueryResult ToRouteResult(in PlatformPathResult path)
+        {
+            var cost = CalculateRouteCost(path.Path);
+            return new PlatformRouteQueryResult(path.Success, path.CompletionKind, path.FailureReason,
+                cost, path.ResolvedTarget, path.Path, BuildRouteDebugSummary(path, cost));
+        }
+
+        private static PlatformPathFailureReason NoRoute(bool allowPartial) =>
+            allowPartial ? PlatformPathFailureReason.PartialPathUnavailable : PlatformPathFailureReason.PathNotFound;
 
         private void ApplyRouteBatchGroupResult(
             PlatformSearchGraphSnapshot snapshot,
@@ -270,13 +226,11 @@ namespace ZeroEngine.Pathfinding2D
                 PlatformPathFailureReason reason = stale
                     ? PlatformPathFailureReason.StaleResult
                     : MapRouteSearchFailure(searchResult.FailureReason, group.AllowPartialPath);
+                string summary = $"RouteBatchSearchFailure={reason}";
                 for (int itemIndex = 0; itemIndex < group.Items.Count; itemIndex++)
                 {
                     RouteBatchItem item = group.Items[itemIndex];
-                    results[item.QueryIndex] = PlatformRouteQueryResult.Failed(
-                        reason,
-                        item.ResolvedTarget,
-                        $"RouteBatchSearchFailure={reason}");
+                    results[item.QueryIndex] = PlatformRouteQueryResult.Failed(reason, item.ResolvedTarget, summary);
                     resultAssigned[item.QueryIndex] = true;
                 }
                 return;
@@ -285,126 +239,26 @@ namespace ZeroEngine.Pathfinding2D
             for (int itemIndex = 0; itemIndex < group.Items.Count; itemIndex++)
             {
                 RouteBatchItem item = group.Items[itemIndex];
-                Platform2DPath bestPath = null;
-                float bestScore = float.PositiveInfinity;
-                bool hasPartial = false;
-                PlatformSearchTargetResult firstPartial = default;
-                int targetEnd = item.TargetStart + item.TargetCount;
-                if (item.TargetStart < 0 || targetEnd > searchResult.TargetCount)
-                {
-                    results[item.QueryIndex] = PlatformRouteQueryResult.Failed(
-                        PlatformPathFailureReason.BackendFault,
-                        item.ResolvedTarget,
-                        "RouteBatchTargetCountMismatch");
-                    resultAssigned[item.QueryIndex] = true;
-                    continue;
-                }
-
-                for (int targetIndex = item.TargetStart; targetIndex < targetEnd; targetIndex++)
-                {
-                    PlatformSearchTargetResult targetResult = searchResult.GetTarget(targetIndex);
-                    if (!targetResult.Found)
-                        continue;
-                    if (targetResult.IsPartial)
-                    {
-                        if (!hasPartial)
-                        {
-                            firstPartial = targetResult;
-                            hasPartial = true;
-                        }
-                        continue;
-                    }
-
-                    Platform2DPath candidatePath = ReconstructSearchPath(
-                        snapshot,
-                        searchResult.GraphRevision,
-                        startNode.NodeId,
-                        targetResult,
-                        item.Query.StartPosition,
-                        item.ResolvedTarget);
-                    if (candidatePath == null || candidatePath.Status != PathStatus.Valid ||
-                        IsInvalidElevatedPath(candidatePath, item.Query.StartPosition, item.ResolvedTarget) ||
-                        !ValidatePathCommands(candidatePath, out _))
-                    {
-                        continue;
-                    }
-
-                    float score = ScoreTargetPath(candidatePath, item.ResolvedTarget);
-                    if (score < bestScore)
-                    {
-                        bestScore = score;
-                        bestPath = candidatePath;
-                    }
-                }
-
-                if (bestPath != null)
-                {
-                    ApplyRouteDiagnostics(bestPath, commandsValidated: true);
-                    PlatformPathResult pathResult = PlatformPathResult.Succeeded(
-                        item.Query.StartPosition,
-                        item.Query.TargetPosition,
-                        bestPath.EndPosition,
-                        bestPath,
-                        bestPath.GetCurrentCommand());
-                    PlatformRouteCost cost = CalculateRouteCost(bestPath);
-                    results[item.QueryIndex] = new PlatformRouteQueryResult(
-                        true,
-                        bestPath.CompletionKind,
-                        PlatformPathFailureReason.None,
-                        cost,
-                        bestPath.EndPosition,
-                        bestPath,
-                        BuildRouteDebugSummary(pathResult, cost));
-                    resultAssigned[item.QueryIndex] = true;
-                    continue;
-                }
-
-                if (hasPartial && group.AllowPartialPath &&
-                    snapshot.TryGetNodeIndex(firstPartial.ResolvedNodeId, out int partialNodeIndex))
-                {
-                    Vector3 partialEnd = snapshot.GetNode(partialNodeIndex).Position;
-                    Platform2DPath partialPath = ReconstructSearchPath(
-                        snapshot,
-                        searchResult.GraphRevision,
-                        startNode.NodeId,
-                        firstPartial,
-                        item.Query.StartPosition,
-                        partialEnd);
-                    partialPath = ToPartialPath(partialPath);
-                    if (partialPath != null &&
-                        !IsBadElevatedPartialPath(partialPath, item.Query.StartPosition, item.ResolvedTarget) &&
-                        ValidatePathCommands(partialPath, out _))
-                    {
-                        ApplyRouteDiagnostics(partialPath, commandsValidated: true);
-                        PlatformPathResult partialResult = PlatformPathResult.Partial(
-                            PlatformPathFailureReason.PartialPath,
-                            item.Query.StartPosition,
-                            item.Query.TargetPosition,
-                            partialPath.EndPosition,
-                            partialPath,
-                            partialPath.GetCurrentCommand());
-                        PlatformRouteCost partialCost = CalculateRouteCost(partialPath);
-                        results[item.QueryIndex] = new PlatformRouteQueryResult(
-                            false,
-                            PlatformPathCompletionKind.Partial,
-                            PlatformPathFailureReason.PartialPath,
-                            partialCost,
-                            partialPath.EndPosition,
-                            partialPath,
-                            BuildRouteDebugSummary(partialResult, partialCost));
-                        resultAssigned[item.QueryIndex] = true;
-                        continue;
-                    }
-                }
-
-                PlatformPathFailureReason unavailableReason = group.AllowPartialPath
-                    ? PlatformPathFailureReason.PartialPathUnavailable
-                    : PlatformPathFailureReason.PathNotFound;
-                results[item.QueryIndex] = PlatformRouteQueryResult.Failed(
-                    unavailableReason,
-                    item.ResolvedTarget,
-                    $"RouteBatchSearchFailure={unavailableReason}");
                 resultAssigned[item.QueryIndex] = true;
+                if (item.TargetStart < 0 || item.TargetCount < 0 || item.TargetStart > searchResult.TargetCount - item.TargetCount)
+                {
+                    results[item.QueryIndex] = PlatformRouteQueryResult.Failed(PlatformPathFailureReason.BackendFault,
+                        item.ResolvedTarget, "RouteBatchTargetCountMismatch");
+                    continue;
+                }
+
+                var path = SelectSearchPath(snapshot, startNode.NodeId, searchResult,
+                    item.TargetStart, item.TargetStart + item.TargetCount, item.Query.StartPosition,
+                    item.ResolvedTarget, group.AllowPartialPath, out bool partial);
+                if (path != null)
+                {
+                    results[item.QueryIndex] = ToRouteResult(ResolvedPath(path, item.Query.StartPosition,
+                        item.Query.TargetPosition, partial));
+                    continue;
+                }
+                var reason = NoRoute(group.AllowPartialPath);
+                results[item.QueryIndex] = PlatformRouteQueryResult.Failed(reason,
+                    item.ResolvedTarget, $"RouteBatchSearchFailure={reason}");
             }
         }
 
@@ -449,9 +303,7 @@ namespace ZeroEngine.Pathfinding2D
             switch (reason)
             {
                 case PlatformSearchFailureReason.NoPath:
-                    return allowPartialPath
-                        ? PlatformPathFailureReason.PartialPathUnavailable
-                        : PlatformPathFailureReason.PathNotFound;
+                    return NoRoute(allowPartialPath);
                 case PlatformSearchFailureReason.Cancelled:
                     return PlatformPathFailureReason.Cancelled;
                 case PlatformSearchFailureReason.Timeout:

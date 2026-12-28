@@ -42,8 +42,7 @@ namespace ZeroEngine.Pathfinding2D
                 return false;
             }
 
-            bool edgeStepUpCandidate = IsEdgeStepUpCandidate(from, to);
-            bool canCreateEdgeJumpLink = edgeStepUpCandidate && CanCreateEdgeJumpLink(from, to);
+            bool canCreateEdgeJumpLink = CanCreateEdgeJumpLink(from, to, out bool edgeStepUpCandidate);
             if (edgeStepUpCandidate && !canCreateEdgeJumpLink)
             {
                 failReason = "unsafe-edge-step-up";

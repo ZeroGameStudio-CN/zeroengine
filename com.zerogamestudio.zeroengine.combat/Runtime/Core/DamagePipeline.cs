@@ -3,8 +3,64 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 
+[assembly: InternalsVisibleTo("ZeroEngine.Combat.Physics2D")]
+[assembly: InternalsVisibleTo("ZeroEngine.Combat.Physics3D")]
+
 namespace ZeroEngine.Combat.Core
 {
+    // Per hurtbox, never per actor: two colliders may borrow the same pipeline.
+    // Retain method delegates across enable/disable cycles instead of allocating on each transition.
+    internal struct HurtboxBinding
+    {
+        private readonly Action<bool> dodge, visible;
+        private readonly Action<CombatHitReceipt> hit;
+        private bool owned, subscribed;
+        public DamagePipeline Pipeline { get; private set; }
+
+        public HurtboxBinding(Action<bool> dodge, Action<bool> visible, Action<CombatHitReceipt> hit)
+        {
+            this = default;
+            this.dodge = dodge;
+            this.visible = visible;
+            this.hit = hit;
+        }
+
+        public void Bind(DamagePipeline pipeline, bool ownsPipeline, bool active)
+        {
+            Unsubscribe();
+            Pipeline = pipeline;
+            owned = ownsPipeline;
+            if (active) Subscribe();
+        }
+
+        public void Subscribe()
+        {
+            if (subscribed) return;
+            Pipeline.Dodge.EffectiveDodgeChanged += dodge;
+            Pipeline.Immunity.VisibleImmunityChanged += visible;
+            Pipeline.HitResolved += hit;
+            subscribed = true;
+        }
+
+        public void Unsubscribe()
+        {
+            if (!subscribed) return;
+            Pipeline.Dodge.EffectiveDodgeChanged -= dodge;
+            Pipeline.Immunity.VisibleImmunityChanged -= visible;
+            Pipeline.HitResolved -= hit;
+            subscribed = false;
+        }
+
+        public void ClearOwnedSources()
+        {
+            if (!owned) return;
+            // A dodge listener can rebind the driver. Never clear the replacement's immunity.
+            var ownedPipeline = Pipeline;
+            ownedPipeline.Dodge.ClearAllSources();
+            ownedPipeline.Immunity.ClearAllSources();
+        }
+    }
+
     public interface IDamageVitalSink
     {
         float CurrentHealth { get; }

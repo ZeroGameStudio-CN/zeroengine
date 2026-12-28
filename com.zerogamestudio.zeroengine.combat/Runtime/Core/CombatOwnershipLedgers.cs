@@ -4,106 +4,70 @@ using System.Runtime.ExceptionServices;
 
 namespace ZeroEngine.Combat.Core
 {
-    /// <summary>
-    /// Token-owned dodge / invulnerable-collision state ledger.
-    /// Effective dodge is true when either the baseline default is true or any active source holds true.
-    /// Reentrant listener mutations and listener exceptions still drain final live state to all subscribers
-    /// before propagating exceptions so no subscriber is ever stranded with inverted state.
-    /// </summary>
-    public sealed class DodgeOwnershipLedger
+    // A false token still owns immunity. Keep ownership and positive sources separate so
+    // replacing or removing one token never has to walk all the other sources.
+    internal struct CombatSourceFlags
     {
-        private readonly Dictionary<object, bool> activeSources = new();
-        private bool defaultDodge;
-        private bool lastNotifiedDodge;
-        private bool isNotifying;
+        private readonly Dictionary<object, bool> tokens;
+        private int positiveCount;
+        private bool notifying;
+        public bool Value { get; private set; }
+        public bool Any => positiveCount != 0;
+        public int Count => tokens.Count;
+        public event Action<bool> Changed;
 
-        public DodgeOwnershipLedger(bool defaultDodge = false)
+        public CombatSourceFlags(bool initial)
         {
-            this.defaultDodge = defaultDodge;
-            EffectiveDodge = defaultDodge;
-            lastNotifiedDodge = defaultDodge;
+            this = default;
+            tokens = new Dictionary<object, bool>();
+            Value = initial;
         }
 
-        public bool DefaultDodge => defaultDodge;
-        public bool EffectiveDodge { get; private set; }
-        public int ActiveSourceCount => activeSources.Count;
-        public event Action<bool> EffectiveDodgeChanged;
-
-        public void SetDefault(bool value)
-        {
-            if (defaultDodge == value) return;
-            defaultDodge = value;
-            Recalculate();
-        }
-
-        public void SetSource(object sourceToken, bool dodge)
+        public void Set(object sourceToken, bool value)
         {
             if (sourceToken == null) throw new ArgumentNullException(nameof(sourceToken));
-            if (activeSources.TryGetValue(sourceToken, out bool current) && current == dodge)
-                return;
-
-            activeSources[sourceToken] = dodge;
-            Recalculate();
+            if (tokens.TryGetValue(sourceToken, out bool prior) && prior == value) return;
+            tokens[sourceToken] = value;
+            if (value != prior) positiveCount += value ? 1 : -1;
         }
 
-        public void ClearSource(object sourceToken)
+        public void Remove(object sourceToken)
         {
             if (sourceToken == null) throw new ArgumentNullException(nameof(sourceToken));
-            if (activeSources.Remove(sourceToken))
-                Recalculate();
+            if (tokens.Remove(sourceToken, out bool prior) && prior) positiveCount--;
         }
 
-        public void ClearAllSources()
+        public void Clear()
         {
-            if (activeSources.Count == 0) return;
-            activeSources.Clear();
-            Recalculate();
+            tokens.Clear();
+            positiveCount = 0;
         }
 
-        private void Recalculate()
+        public void Publish(bool next)
         {
-            bool next = defaultDodge;
-            if (!next)
-            {
-                foreach (var value in activeSources.Values)
-                {
-                    if (value)
-                    {
-                        next = true;
-                        break;
-                    }
-                }
-            }
-
-            EffectiveDodge = next;
-            DrainNotifications();
-        }
-
-        private void DrainNotifications()
-        {
-            if (isNotifying) return;
-            isNotifying = true;
+            if (Value == next) return;
+            Value = next;
+            if (notifying) return;
+            notifying = true;
             List<Exception> exceptions = null;
             try
             {
-                while (EffectiveDodge != lastNotifiedDodge)
+                // Complete each listener snapshot even after a throw. A reentrant write
+                // changes Value immediately, and only the final state needs another pass.
+                do
                 {
-                    bool publish = EffectiveDodge;
-                    lastNotifiedDodge = publish;
-                    var handlers = EffectiveDodgeChanged;
-                    if (handlers == null) continue;
+                    next = Value;
+                    var handlers = Changed;
+                    if (handlers == null) break;
                     foreach (Action<bool> handler in handlers.GetInvocationList())
                     {
-                        try { handler(publish); }
+                        try { handler(next); }
                         catch (Exception ex) { (exceptions ??= new List<Exception>()).Add(ex); }
                     }
                 }
+                while (Value != next);
             }
-            finally
-            {
-                isNotifying = false;
-            }
-
+            finally { notifying = false; }
             RethrowCollected(exceptions);
         }
 
@@ -117,86 +81,88 @@ namespace ZeroEngine.Combat.Core
     }
 
     /// <summary>
+    /// Token-owned dodge / invulnerable-collision state ledger.
+    /// Effective dodge is true when either the baseline default is true or any active source holds true.
+    /// Reentrant listener mutations and listener exceptions still drain final live state to all subscribers
+    /// before propagating exceptions so no subscriber is ever stranded with inverted state.
+    /// </summary>
+    public sealed class DodgeOwnershipLedger
+    {
+        private CombatSourceFlags sources;
+        private bool defaultDodge;
+
+        public DodgeOwnershipLedger(bool defaultDodge = false)
+        {
+            this.defaultDodge = defaultDodge;
+            sources = new CombatSourceFlags(defaultDodge);
+        }
+
+        public bool DefaultDodge => defaultDodge;
+        public bool EffectiveDodge { get => sources.Value; private set => sources.Publish(value); }
+        public int ActiveSourceCount => sources.Count;
+        public event Action<bool> EffectiveDodgeChanged
+        {
+            add => sources.Changed += value;
+            remove => sources.Changed -= value;
+        }
+
+        public void SetDefault(bool value)
+        {
+            defaultDodge = value;
+            EffectiveDodge = defaultDodge || sources.Any;
+        }
+
+        public void SetSource(object sourceToken, bool dodge)
+        {
+            sources.Set(sourceToken, dodge);
+            EffectiveDodge = defaultDodge || sources.Any;
+        }
+
+        public void ClearSource(object sourceToken)
+        {
+            sources.Remove(sourceToken);
+            EffectiveDodge = defaultDodge || sources.Any;
+        }
+
+        public void ClearAllSources()
+        {
+            sources.Clear();
+            EffectiveDodge = defaultDodge;
+        }
+    }
+
+    /// <summary>
     /// Token-owned damage immunity ledger tracking whether any active immunity source should display a visual indicator.
     /// Drains final live state to all subscribers even across reentrant mutations and exceptions.
     /// </summary>
     public sealed class DamageImmunityLedger
     {
-        private readonly Dictionary<object, bool> activeTokens = new();
-        private bool lastNotifiedVisible;
-        private bool isNotifying;
-
-        public bool IsImmune => activeTokens.Count > 0;
-        public bool HasVisibleImmunity { get; private set; }
-        public int ActiveTokenCount => activeTokens.Count;
-        public event Action<bool> VisibleImmunityChanged;
+        private CombatSourceFlags sources = new(false);
+        public bool IsImmune => sources.Count > 0;
+        public bool HasVisibleImmunity { get => sources.Value; private set => sources.Publish(value); }
+        public int ActiveTokenCount => sources.Count;
+        public event Action<bool> VisibleImmunityChanged
+        {
+            add => sources.Changed += value;
+            remove => sources.Changed -= value;
+        }
 
         public void SetSource(object sourceToken, bool showVisual = true)
         {
-            if (sourceToken == null) throw new ArgumentNullException(nameof(sourceToken));
-            if (activeTokens.TryGetValue(sourceToken, out bool existing) && existing == showVisual)
-                return;
-
-            activeTokens[sourceToken] = showVisual;
-            Recalculate();
+            sources.Set(sourceToken, showVisual);
+            HasVisibleImmunity = sources.Any;
         }
 
         public void ClearSource(object sourceToken)
         {
-            if (sourceToken == null) throw new ArgumentNullException(nameof(sourceToken));
-            if (activeTokens.Remove(sourceToken))
-                Recalculate();
+            sources.Remove(sourceToken);
+            HasVisibleImmunity = sources.Any;
         }
 
         public void ClearAllSources()
         {
-            if (activeTokens.Count == 0) return;
-            activeTokens.Clear();
-            Recalculate();
-        }
-
-        private void Recalculate()
-        {
-            bool nextVisible = false;
-            foreach (var show in activeTokens.Values)
-            {
-                if (show)
-                {
-                    nextVisible = true;
-                    break;
-                }
-            }
-
-            HasVisibleImmunity = nextVisible;
-            DrainNotifications();
-        }
-
-        private void DrainNotifications()
-        {
-            if (isNotifying) return;
-            isNotifying = true;
-            List<Exception> exceptions = null;
-            try
-            {
-                while (HasVisibleImmunity != lastNotifiedVisible)
-                {
-                    bool publish = HasVisibleImmunity;
-                    lastNotifiedVisible = publish;
-                    var handlers = VisibleImmunityChanged;
-                    if (handlers == null) continue;
-                    foreach (Action<bool> handler in handlers.GetInvocationList())
-                    {
-                        try { handler(publish); }
-                        catch (Exception ex) { (exceptions ??= new List<Exception>()).Add(ex); }
-                    }
-                }
-            }
-            finally
-            {
-                isNotifying = false;
-            }
-
-            DodgeOwnershipLedger.RethrowCollected(exceptions);
+            sources.Clear();
+            HasVisibleImmunity = false;
         }
     }
 
@@ -394,7 +360,7 @@ namespace ZeroEngine.Combat.Core
                     latestTokenGeneration.Clear();
             }
 
-            DodgeOwnershipLedger.RethrowCollected(exceptions);
+            CombatSourceFlags.RethrowCollected(exceptions);
         }
     }
 }

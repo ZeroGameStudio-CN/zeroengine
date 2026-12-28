@@ -28,7 +28,18 @@ namespace ZeroEngine.Combat.Physics2D
             activationState = externalState ?? throw new ArgumentNullException(nameof(externalState));
         }
 
-        public int QueryBox(Vector2 worldCenter, Vector2 size, float angleDegrees, Action<Collider2D> onCandidate)
+        public int QueryBox(Vector2 worldCenter, Vector2 size, float angleDegrees, Action<Collider2D> onCandidate) =>
+            Query(HitboxShapeKind.Box, worldCenter, size, default, angleDegrees, onCandidate);
+
+        public int QueryCircle(Vector2 worldCenter, float radius, Action<Collider2D> onCandidate) =>
+            Query(HitboxShapeKind.SphereOrCircle, worldCenter, new Vector2(radius, radius), default, 0f, onCandidate);
+
+        public int QueryCapsule(Vector2 worldCenter, Vector2 size, CapsuleDirection2D direction,
+            float angleDegrees, Action<Collider2D> onCandidate) =>
+            Query(HitboxShapeKind.Capsule, worldCenter, size, direction, angleDegrees, onCandidate);
+
+        private int Query(HitboxShapeKind shape, Vector2 center, Vector2 size, CapsuleDirection2D direction,
+            float angle, Action<Collider2D> onCandidate)
         {
             var state = State;
             if (!state.IsEffectivelyActive || size.x <= 0f || size.y <= 0f) return 0;
@@ -37,50 +48,12 @@ namespace ZeroEngine.Combat.Physics2D
             try
             {
                 var filter = BuildFilter();
-                int count = UnityEngine.Physics2D.OverlapBox(worldCenter, size, angleDegrees, filter, buffer);
-                DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
-                return count;
-            }
-            finally
-            {
-                ReleaseBuffer(buffer);
-            }
-        }
-
-        public int QueryCircle(Vector2 worldCenter, float radius, Action<Collider2D> onCandidate)
-        {
-            var state = State;
-            if (!state.IsEffectivelyActive || radius <= 0f) return 0;
-            int expectedVersion = state.WindowVersion;
-            var buffer = AcquireBuffer();
-            try
-            {
-                var filter = BuildFilter();
-                int count = UnityEngine.Physics2D.OverlapCircle(worldCenter, radius, filter, buffer);
-                DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
-                return count;
-            }
-            finally
-            {
-                ReleaseBuffer(buffer);
-            }
-        }
-
-        public int QueryCapsule(
-            Vector2 worldCenter,
-            Vector2 size,
-            CapsuleDirection2D direction,
-            float angleDegrees,
-            Action<Collider2D> onCandidate)
-        {
-            var state = State;
-            if (!state.IsEffectivelyActive || size.x <= 0f || size.y <= 0f) return 0;
-            int expectedVersion = state.WindowVersion;
-            var buffer = AcquireBuffer();
-            try
-            {
-                var filter = BuildFilter();
-                int count = UnityEngine.Physics2D.OverlapCapsule(worldCenter, size, direction, angleDegrees, filter, buffer);
+                int count = shape switch
+                {
+                    HitboxShapeKind.Box => UnityEngine.Physics2D.OverlapBox(center, size, angle, filter, buffer),
+                    HitboxShapeKind.Capsule => UnityEngine.Physics2D.OverlapCapsule(center, size, direction, angle, filter, buffer),
+                    _ => UnityEngine.Physics2D.OverlapCircle(center, size.x, filter, buffer)
+                };
                 DispatchCandidates(buffer, count, state, expectedVersion, onCandidate);
                 return count;
             }

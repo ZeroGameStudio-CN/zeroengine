@@ -76,6 +76,39 @@ namespace ZeroEngine.HubDecoration
             BaseThemeId = (baseThemeId ?? string.Empty).Trim();
         }
 
+        // The caller owns both buffers and chooses the initial order. Compact unresolved
+        // children in place, preserving their order, instead of shifting the tail on each removal.
+        internal static List<DecorationPlacement> OrderForPlacement(List<DecorationPlacement> pending, HashSet<string> emitted)
+        {
+            if (!pending.Exists(p => !string.IsNullOrEmpty(p.ParentPlacementId))) return pending;
+            var result = new List<DecorationPlacement>(pending.Count);
+            emitted.Clear();
+            while (pending.Count != 0)
+            {
+                int kept = 0;
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    var p = pending[i];
+                    if (!string.IsNullOrEmpty(p.ParentPlacementId) && !emitted.Contains(p.ParentPlacementId))
+                    {
+                        if (i != kept) pending[kept] = p;
+                        kept++;
+                        continue;
+                    }
+                    result.Add(p);
+                    emitted.Add(p.PlacementId);
+                }
+                if (kept == 0) break;
+                if (kept == pending.Count)
+                {
+                    result.AddRange(pending); // Preserve orphans and cycles for diagnostics.
+                    break;
+                }
+                pending.RemoveRange(kept, pending.Count - kept);
+            }
+            return result;
+        }
+
         public DecorationPlacement FindByPlacementId(string placementId)
         {
             if (string.IsNullOrWhiteSpace(placementId)) return null;

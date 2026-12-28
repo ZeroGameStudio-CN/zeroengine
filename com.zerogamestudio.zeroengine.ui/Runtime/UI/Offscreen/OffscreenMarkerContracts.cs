@@ -308,7 +308,6 @@ namespace ZeroEngine.UI.Offscreen
             public float[] SegL;
             public float[] SegU;
             public float[] YBest;
-            public float[] YCand;
             public float[] PavaNomGap;
             public float[] PavaGap;
             public float[] PavaOffset;
@@ -316,8 +315,6 @@ namespace ZeroEngine.UI.Offscreen
             public float[] PavaUb;
             public float[] Reach;
             public float[] RightMinU;
-            public float[] CandL;
-            public float[] CandU;
             public float[] WorkL;
             public float[] WorkU;
             public float[] YWork;
@@ -1505,12 +1502,9 @@ namespace ZeroEngine.UI.Offscreen
             Span<float> rightMinU = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.RightMinU, count);
             Span<float> segLArr = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.SegL, count);
             Span<float> segUArr = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.SegU, count);
-            Span<float> candLArr = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.CandL, count);
-            Span<float> candUArr = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.CandU, count);
             Span<float> workLArr = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.WorkL, count);
             Span<float> workUArr = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.WorkU, count);
             Span<float> yBest = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.YBest, count);
-            Span<float> yCand = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.YCand, count);
             Span<float> yWork = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.YWork, count);
             Span<float> yTrial = count <= 32 ? stackalloc float[32] : EnsureThreadStaticBuffer(ref scratch.YTrial, count);
 
@@ -1532,775 +1526,105 @@ namespace ZeroEngine.UI.Offscreen
                 priorOrigSeg[k] = -1;
             }
 
-            bool hasAnyPrior = existingCount > 0;
-            bool hasAnyNonPrior = newcomerCount > 0;
-            bool priorMovedThisFrame = false;
+            var layout = new EdgeLayout(freeOffset, freeCount, allFree, hasPriorArr,
+                desiredArr.Slice(0, count), weightArr, spacingArr);
+            bool hasNewcomers = newcomerCount > 0;
+            bool priorMoved = false;
+            bool settled = false;
+            double bestObj = 0, bestDeficit = 0;
             if (anyMultiSegment)
             {
-                // 4a) Initialize and chain-repair ONLY prior markers first so newcomers never shove prior markers
-                //     out of their active HUD segments during initialization.
+                // A newcomer must not displace a prior until its own reachable intervals
+                // have been exhausted. Ties always prefer the higher segment index.
                 for (int k = 0; k < count; k++)
                 {
                     if (!hasPriorArr[k]) continue;
-                    int segTotal = freeCount[k];
-                    int offset = freeOffset[k];
-                    int bestS = 0;
-                    if (segTotal > 1)
-                    {
-                        float refCoord = entries[order[k]].PriorTargetCoord;
-                        float bestDist = float.PositiveInfinity;
-                        for (int s = 0; s < segTotal; s++)
-                        {
-                            AxisInterval seg = allFree[offset + s];
-                            float clamped = Mathf.Clamp(refCoord, seg.Min, seg.Max);
-                            float dist = Mathf.Abs(refCoord - clamped);
-                            if (dist < bestDist - 0.0001f || (Mathf.Abs(dist - bestDist) <= 0.0001f && s > bestS))
-                            {
-                                bestDist = dist;
-                                bestS = s;
-                            }
-                        }
-                    }
-                    curSeg[k] = bestS;
-                    priorOrigSeg[k] = bestS;
+                    int nearest = layout.Closest(k, entries[order[k]].PriorTargetCoord);
+                    curSeg[k] = priorOrigSeg[k] = nearest;
                 }
-
-                float priorMaxL = float.NegativeInfinity;
-                for (int k = 0; k < count; k++)
+                layout.Repair(curSeg, priorsOnly: true);
+                if (hasNewcomers)
                 {
-                    if (!hasPriorArr[k]) continue;
-                    int offset = freeOffset[k];
-                    int maxS = freeCount[k] - 1;
-                    while (curSeg[k] < maxS && allFree[offset + curSeg[k]].Max < priorMaxL - HudBoundaryEpsilonPx)
-                        curSeg[k]++;
-                    float curL = allFree[offset + curSeg[k]].Min;
-                    if (curL > priorMaxL) priorMaxL = curL;
-                }
-
-                float priorMinU = float.PositiveInfinity;
-                for (int k = count - 1; k >= 0; k--)
-                {
-                    if (!hasPriorArr[k]) continue;
-                    int offset = freeOffset[k];
-                    while (curSeg[k] > 0 && allFree[offset + curSeg[k]].Min > priorMinU + HudBoundaryEpsilonPx)
-                        curSeg[k]--;
-                    float curU = allFree[offset + curSeg[k]].Max;
-                    if (curU < priorMinU) priorMinU = curU;
-                }
-
-                // 4b) For frames containing newcomers/anonymous markers, solve exact backward-reachability
-                //     initialization + anonymous-only settling as a pure deterministic function of fixed priors.
-                //     Only fall back to full-chain repair if dynamic HUD movement rendered the prior segments
-                //     globally incompatible with any anonymous completion.
-                if (hasAnyNonPrior)
-                {
-                    bool settled = TrySettleNonPriorsForFixedPriors(
-                        count,
-                        curSeg,
-                        hasPriorArr,
-                        freeOffset,
-                        freeCount,
-                        allFree,
-                        desiredArr,
-                        weightArr,
-                        spacingArr,
-                        rightMinU,
-                        trialSeg,
-                        bestLocalSeg,
-                        workLArr,
-                        workUArr,
-                        yWork,
-                        yTrial,
-                        candSeg,
-                        out _,
-                        out _);
-
-                    if (settled)
+                    settled = TrySettleNonPriorsForFixedPriors(layout, curSeg, rightMinU,
+                        trialSeg, bestLocalSeg, segLArr, segUArr, yBest, yTrial, candSeg, out bestObj, out bestDeficit);
+                    if (!settled)
                     {
-                        candSeg.Slice(0, count).CopyTo(curSeg.Slice(0, count));
-                    }
-                    else
-                    {
+                        // Dynamic HUD motion can make the old prior chain infeasible.
                         for (int k = 0; k < count; k++)
-                        {
-                            if (hasPriorArr[k]) continue;
-                            int segTotal = freeCount[k];
-                            int offset = freeOffset[k];
-                            float desired = desiredArr[k];
-                            int bestS = 0;
-                            float bestDist = float.PositiveInfinity;
-                            for (int s = 0; s < segTotal; s++)
-                            {
-                                AxisInterval seg = allFree[offset + s];
-                                float clamped = Mathf.Clamp(desired, seg.Min, seg.Max);
-                                float dist = Mathf.Abs(desired - clamped);
-                                if (dist < bestDist - 0.0001f || (Mathf.Abs(dist - bestDist) <= 0.0001f && s > bestS))
-                                {
-                                    bestDist = dist;
-                                    bestS = s;
-                                }
-                            }
-                            curSeg[k] = bestS;
-                        }
-
-                        float runningMaxL = float.NegativeInfinity;
-                        for (int k = 0; k < count; k++)
-                        {
-                            int offset = freeOffset[k];
-                            int maxS = freeCount[k] - 1;
-                            while (curSeg[k] < maxS && allFree[offset + curSeg[k]].Max < runningMaxL - HudBoundaryEpsilonPx)
-                                curSeg[k]++;
-                            float curL = allFree[offset + curSeg[k]].Min;
-                            if (curL > runningMaxL) runningMaxL = curL;
-                        }
-
-                        float runningMinU = float.PositiveInfinity;
-                        for (int k = count - 1; k >= 0; k--)
-                        {
-                            int offset = freeOffset[k];
-                            while (curSeg[k] > 0 && allFree[offset + curSeg[k]].Min > runningMinU + HudBoundaryEpsilonPx)
-                                curSeg[k]--;
-                            float curU = allFree[offset + curSeg[k]].Max;
-                            if (curU < runningMinU) runningMinU = curU;
-                        }
-
-                        if (TrySettleNonPriorsForFixedPriors(
-                            count,
-                            curSeg,
-                            hasPriorArr,
-                            freeOffset,
-                            freeCount,
-                            allFree,
-                            desiredArr,
-                            weightArr,
-                            spacingArr,
-                            rightMinU,
-                            trialSeg,
-                            bestLocalSeg,
-                            workLArr,
-                            workUArr,
-                            yWork,
-                            yTrial,
-                            candSeg,
-                            out _,
-                            out _))
-                        {
-                            candSeg.Slice(0, count).CopyTo(curSeg.Slice(0, count));
-                        }
+                            if (!hasPriorArr[k]) curSeg[k] = layout.Closest(k, desiredArr[k]);
+                        layout.Repair(curSeg, priorsOnly: false);
+                        settled = TrySettleNonPriorsForFixedPriors(layout, curSeg, rightMinU,
+                            trialSeg, bestLocalSeg, segLArr, segUArr, yBest, yTrial, candSeg, out bestObj, out bestDeficit);
                     }
+                    if (settled) candSeg.Slice(0, count).CopyTo(curSeg);
                 }
-
                 for (int k = 0; k < count; k++)
-                {
-                    if (hasPriorArr[k] && curSeg[k] != priorOrigSeg[k])
-                    {
-                        priorMovedThisFrame = true;
-                        break;
-                    }
-                }
+                    if (hasPriorArr[k] && curSeg[k] != priorOrigSeg[k]) priorMoved = true;
             }
 
-            for (int k = 0; k < count; k++)
+            // A successful newcomer solve already produced these bounds, positions and cost.
+            if (!settled)
             {
-                AxisInterval seg = allFree[freeOffset[k] + curSeg[k]];
-                segLArr[k] = seg.Min;
-                segUArr[k] = seg.Max;
+                layout.Bounds(curSeg, segLArr, segUArr);
+                bestObj = layout.Score(segLArr, segUArr, yBest, out bestDeficit);
             }
 
-            double bestObj = SolveUnifiedWeightedPava(
-                desiredArr.Slice(0, count),
-                weightArr.Slice(0, count),
-                spacingArr.Slice(0, count),
-                segLArr.Slice(0, count),
-                segUArr.Slice(0, count),
-                yBest.Slice(0, count),
-                includeCompressionPenalty: true,
-                out double bestDeficit);
-
-            // Coordinate descent with exact shifted-target anti-oscillation hysteresis, 1-prior-peel-per-frame pacing,
-            // and joint block-move deadlock escape when a compressed multi-HUD stack cannot be relieved by a single move.
-            if (anyMultiSegment)
+            // Both modes allow one prior move per frame. With no newcomers every move
+            // touches a prior, so a second descent iteration cannot accept another move.
+            if (anyMultiSegment && existingCount > 0 && !priorMoved)
             {
-                if (hasAnyNonPrior)
+                double baseDown = double.NaN, baseUp = double.NaN;
+                double bestMove = bestObj - LayoutImprovement;
+                bool found = false;
+                for (int pass = 0; pass < 2 && !found; pass++)
                 {
-                    // Mixed persistent + anonymous frames: evaluate every candidate prior move using the exact
-                    // re-settled anonymous objective V(S_P') = obj(S_P', C(S_P')). Because every accepted prior move
-                    // strictly decreases the pure-prior Lyapunov potential V(S_P) by >= 1e-3, static mixed inputs
-                    // cannot enter any cycle of any period.
-                    if (hasAnyPrior && !priorMovedThisFrame)
+                    bool block = pass == 1;
+                    if (block && !(bestDeficit > CompressionReliefPx)) break;
+                    for (int k = 0; k < count; k++)
                     {
-                        double baseDownObj = double.NaN;
-                        double baseUpObj = double.NaN;
-                        bool foundMove = false;
-                        double bestMoveObj = bestObj - 1e-3;
-
-                        // Pass A: single persistent prior move, re-settling all anonymous markers for S_P'.
-                        for (int k = 0; k < count; k++)
+                        if (!hasPriorArr[k] || freeCount[k] < 2) continue;
+                        for (int next = 0; next < freeCount[k]; next++)
                         {
-                            if (!hasPriorArr[k]) continue;
-                            int segTotal = freeCount[k];
-                            if (segTotal <= 1) continue;
+                            if (next == curSeg[k]) continue;
+                            bool forward = next > curSeg[k];
+                            Span<int> proposed = hasNewcomers ? candPriorSeg : candSeg;
+                            curSeg.Slice(0, count).CopyTo(proposed);
+                            proposed[k] = next;
+                            if (block) layout.Cascade(proposed, k, forward, movePriors: true);
 
-                            int oldSeg = curSeg[k];
-                            for (int ns = 0; ns < segTotal; ns++)
+                            double score, deficit;
+                            if (hasNewcomers)
                             {
-                                if (ns == oldSeg) continue;
-
-                                curSeg.Slice(0, count).CopyTo(candPriorSeg.Slice(0, count));
-                                candPriorSeg[k] = ns;
-                                if (!TrySettleNonPriorsForFixedPriors(
-                                    count,
-                                    candPriorSeg,
-                                    hasPriorArr,
-                                    freeOffset,
-                                    freeCount,
-                                    allFree,
-                                    desiredArr,
-                                    weightArr,
-                                    spacingArr,
-                                    rightMinU,
-                                    trialSeg,
-                                    bestLocalSeg,
-                                    workLArr,
-                                    workUArr,
-                                    yWork,
-                                    yTrial,
-                                    candSeg,
-                                    out double candObj,
-                                    out _))
-                                {
-                                    continue;
-                                }
-
-                                if (candObj >= bestMoveObj)
-                                    continue;
-
-                                for (int m = 0; m < count; m++)
-                                {
-                                    AxisInterval seg = allFree[freeOffset[m] + candSeg[m]];
-                                    candLArr[m] = seg.Min;
-                                    candUArr[m] = seg.Max;
-                                }
-
-                                bool accepted;
-                                if (ns > oldSeg)
-                                {
-                                    if (double.IsNaN(baseDownObj))
-                                    {
-                                        baseDownObj = SolveUnifiedWeightedPava(
-                                            desiredDownArr.Slice(0, count),
-                                            weightArr.Slice(0, count),
-                                            spacingArr.Slice(0, count),
-                                            segLArr.Slice(0, count),
-                                            segUArr.Slice(0, count),
-                                            yCand.Slice(0, count),
-                                            includeCompressionPenalty: true,
-                                            out _);
-                                    }
-                                    double candDownObj = SolveUnifiedWeightedPava(
-                                        desiredDownArr.Slice(0, count),
-                                        weightArr.Slice(0, count),
-                                        spacingArr.Slice(0, count),
-                                        candLArr.Slice(0, count),
-                                        candUArr.Slice(0, count),
-                                        yCand.Slice(0, count),
-                                        includeCompressionPenalty: true,
-                                        out _);
-                                    accepted = candDownObj < baseDownObj - 1e-3;
-                                }
-                                else
-                                {
-                                    if (double.IsNaN(baseUpObj))
-                                    {
-                                        baseUpObj = SolveUnifiedWeightedPava(
-                                            desiredUpArr.Slice(0, count),
-                                            weightArr.Slice(0, count),
-                                            spacingArr.Slice(0, count),
-                                            segLArr.Slice(0, count),
-                                            segUArr.Slice(0, count),
-                                            yCand.Slice(0, count),
-                                            includeCompressionPenalty: true,
-                                            out _);
-                                    }
-                                    double candUpObj = SolveUnifiedWeightedPava(
-                                        desiredUpArr.Slice(0, count),
-                                        weightArr.Slice(0, count),
-                                        spacingArr.Slice(0, count),
-                                        candLArr.Slice(0, count),
-                                        candUArr.Slice(0, count),
-                                        yCand.Slice(0, count),
-                                        includeCompressionPenalty: true,
-                                        out _);
-                                    accepted = candUpObj < baseUpObj - 1e-3;
-                                }
-
-                                if (accepted)
-                                {
-                                    bestMoveObj = candObj;
-                                    candSeg.Slice(0, count).CopyTo(bestCandSeg.Slice(0, count));
-                                    foundMove = true;
-                                }
+                                // Evaluate the exact re-settled cost for each prior partition.
+                                if (!TrySettleNonPriorsForFixedPriors(layout, proposed, rightMinU,
+                                        trialSeg, bestLocalSeg, workLArr, workUArr, yWork, yTrial, candSeg,
+                                        out score, out deficit)) continue;
                             }
-                        }
-
-                        // Pass B: joint prior block-move deadlock escape under compression, re-settling anonymous markers.
-                        if (!foundMove && bestDeficit > 0.5)
-                        {
-                            for (int k = 0; k < count; k++)
+                            else
                             {
-                                if (!hasPriorArr[k]) continue;
-                                int segTotal = freeCount[k];
-                                if (segTotal <= 1) continue;
-
-                                int oldSeg = curSeg[k];
-                                for (int ns = 0; ns < segTotal; ns++)
-                                {
-                                    if (ns == oldSeg) continue;
-
-                                    curSeg.Slice(0, count).CopyTo(candPriorSeg.Slice(0, count));
-                                    candPriorSeg[k] = ns;
-
-                                    if (ns > oldSeg)
-                                    {
-                                        float rm = allFree[freeOffset[k] + ns].Min;
-                                        for (int m = k + 1; m < count; m++)
-                                        {
-                                            if (!hasPriorArr[m]) continue;
-                                            int mOff = freeOffset[m];
-                                            int mMax = freeCount[m] - 1;
-                                            while (candPriorSeg[m] < mMax && allFree[mOff + candPriorSeg[m]].Max < rm - HudBoundaryEpsilonPx)
-                                                candPriorSeg[m]++;
-                                            float ml = allFree[mOff + candPriorSeg[m]].Min;
-                                            if (ml > rm) rm = ml;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        float ru = allFree[freeOffset[k] + ns].Max;
-                                        for (int m = k - 1; m >= 0; m--)
-                                        {
-                                            if (!hasPriorArr[m]) continue;
-                                            int mOff = freeOffset[m];
-                                            while (candPriorSeg[m] > 0 && allFree[mOff + candPriorSeg[m]].Min > ru + HudBoundaryEpsilonPx)
-                                                candPriorSeg[m]--;
-                                            float mu = allFree[mOff + candPriorSeg[m]].Max;
-                                            if (mu < ru) ru = mu;
-                                        }
-                                    }
-
-                                    if (!TrySettleNonPriorsForFixedPriors(
-                                        count,
-                                        candPriorSeg,
-                                        hasPriorArr,
-                                        freeOffset,
-                                        freeCount,
-                                        allFree,
-                                        desiredArr,
-                                        weightArr,
-                                        spacingArr,
-                                        rightMinU,
-                                        trialSeg,
-                                        bestLocalSeg,
-                                        workLArr,
-                                        workUArr,
-                                        yWork,
-                                        yTrial,
-                                        candSeg,
-                                        out double candObj,
-                                        out double candDeficit))
-                                    {
-                                        continue;
-                                    }
-
-                                    if (candDeficit >= bestDeficit - 0.5 || candObj >= bestMoveObj)
-                                        continue;
-
-                                    for (int m = 0; m < count; m++)
-                                    {
-                                        AxisInterval seg = allFree[freeOffset[m] + candSeg[m]];
-                                        candLArr[m] = seg.Min;
-                                        candUArr[m] = seg.Max;
-                                    }
-
-                                    bool accepted;
-                                    if (ns > oldSeg)
-                                    {
-                                        if (double.IsNaN(baseDownObj))
-                                        {
-                                            baseDownObj = SolveUnifiedWeightedPava(
-                                                desiredDownArr.Slice(0, count),
-                                                weightArr.Slice(0, count),
-                                                spacingArr.Slice(0, count),
-                                                segLArr.Slice(0, count),
-                                                segUArr.Slice(0, count),
-                                                yCand.Slice(0, count),
-                                                includeCompressionPenalty: true,
-                                                out _);
-                                        }
-                                        double candDownObj = SolveUnifiedWeightedPava(
-                                            desiredDownArr.Slice(0, count),
-                                            weightArr.Slice(0, count),
-                                            spacingArr.Slice(0, count),
-                                            candLArr.Slice(0, count),
-                                            candUArr.Slice(0, count),
-                                            yCand.Slice(0, count),
-                                            includeCompressionPenalty: true,
-                                            out _);
-                                        accepted = candDownObj < baseDownObj - 1e-3;
-                                    }
-                                    else
-                                    {
-                                        if (double.IsNaN(baseUpObj))
-                                        {
-                                            baseUpObj = SolveUnifiedWeightedPava(
-                                                desiredUpArr.Slice(0, count),
-                                                weightArr.Slice(0, count),
-                                                spacingArr.Slice(0, count),
-                                                segLArr.Slice(0, count),
-                                                segUArr.Slice(0, count),
-                                                yCand.Slice(0, count),
-                                                includeCompressionPenalty: true,
-                                                out _);
-                                        }
-                                        double candUpObj = SolveUnifiedWeightedPava(
-                                            desiredUpArr.Slice(0, count),
-                                            weightArr.Slice(0, count),
-                                            spacingArr.Slice(0, count),
-                                            candLArr.Slice(0, count),
-                                            candUArr.Slice(0, count),
-                                            yCand.Slice(0, count),
-                                            includeCompressionPenalty: true,
-                                            out _);
-                                        accepted = candUpObj < baseUpObj - 1e-3;
-                                    }
-
-                                    if (accepted)
-                                    {
-                                        bestMoveObj = candObj;
-                                        candSeg.Slice(0, count).CopyTo(bestCandSeg.Slice(0, count));
-                                        foundMove = true;
-                                    }
-                                }
+                                if (!layout.Bounds(candSeg, workLArr, workUArr)) continue;
+                                score = layout.Score(workLArr, workUArr, yWork, out deficit);
                             }
-                        }
+                            if (!(score < bestMove) || (block && deficit >= bestDeficit - CompressionReliefPx))
+                                continue;
 
-                        if (foundMove)
-                        {
-                            for (int m = 0; m < count; m++)
-                            {
-                                curSeg[m] = bestCandSeg[m];
-                                AxisInterval chosen = allFree[freeOffset[m] + curSeg[m]];
-                                segLArr[m] = chosen.Min;
-                                segUArr[m] = chosen.Max;
-                            }
+                            // The unshifted improvement and the directional hysteresis check
+                            // must both pass. Each baseline is constant for this entire frame.
+                            ref double baseline = ref (forward ? ref baseDown : ref baseUp);
+                            var shifted = forward ? desiredDownArr : desiredUpArr;
+                            if (double.IsNaN(baseline))
+                                baseline = layout.ShiftedScore(shifted, segLArr, segUArr, yTrial);
+                            double challenger = layout.ShiftedScore(shifted, workLArr, workUArr, yTrial);
+                            if (!(challenger < baseline - LayoutImprovement)) continue;
 
-                            bestObj = SolveUnifiedWeightedPava(
-                                desiredArr.Slice(0, count),
-                                weightArr.Slice(0, count),
-                                spacingArr.Slice(0, count),
-                                segLArr.Slice(0, count),
-                                segUArr.Slice(0, count),
-                                yBest.Slice(0, count),
-                                includeCompressionPenalty: true,
-                                out bestDeficit);
+                            found = true;
+                            bestMove = score;
+                            candSeg.Slice(0, count).CopyTo(bestCandSeg);
+                            yWork.Slice(0, count).CopyTo(yBest);
                         }
                     }
                 }
-                else
-                {
-                    // All-persistent fast path: direct single-marker + joint block-move coordinate descent.
-                    int maxIterations = count * 4;
-                    for (int iter = 0; iter < maxIterations; iter++)
-                    {
-                        double baseDownObj = double.NaN;
-                        double baseUpObj = double.NaN;
-                        bool foundMove = false;
-                        bool bestMoveUsesPrior = false;
-                        double bestMoveObj = bestObj - 1e-3;
-
-                        // Pass A: single-marker feasible moves (respects 1-prior-peel-per-frame pacing).
-                        for (int k = 0; k < count; k++)
-                        {
-                            int segTotal = freeCount[k];
-                            if (segTotal <= 1) continue;
-                            if (hasPriorArr[k] && priorMovedThisFrame) continue;
-
-                            int oldSeg = curSeg[k];
-                            int offset = freeOffset[k];
-                            for (int ns = 0; ns < segTotal; ns++)
-                            {
-                                if (ns == oldSeg) continue;
-
-                                curSeg[k] = ns;
-                                if (!IsSegmentChainFeasible(curSeg, freeOffset, allFree, count))
-                                {
-                                    curSeg[k] = oldSeg;
-                                    continue;
-                                }
-
-                                AxisInterval nextSeg = allFree[offset + ns];
-                                segLArr[k] = nextSeg.Min;
-                                segUArr[k] = nextSeg.Max;
-
-                                double candObj = SolveUnifiedWeightedPava(
-                                    desiredArr.Slice(0, count),
-                                    weightArr.Slice(0, count),
-                                    spacingArr.Slice(0, count),
-                                    segLArr.Slice(0, count),
-                                    segUArr.Slice(0, count),
-                                    yCand.Slice(0, count),
-                                    includeCompressionPenalty: true,
-                                    out _);
-
-                                bool accepted = candObj < bestMoveObj;
-                                if (accepted && hasPriorArr[k])
-                                {
-                                    if (ns > oldSeg)
-                                    {
-                                        if (double.IsNaN(baseDownObj))
-                                        {
-                                            AxisInterval oldInterval = allFree[offset + oldSeg];
-                                            segLArr[k] = oldInterval.Min;
-                                            segUArr[k] = oldInterval.Max;
-                                            baseDownObj = SolveUnifiedWeightedPava(
-                                                desiredDownArr.Slice(0, count),
-                                                weightArr.Slice(0, count),
-                                                spacingArr.Slice(0, count),
-                                                segLArr.Slice(0, count),
-                                                segUArr.Slice(0, count),
-                                                yCand.Slice(0, count),
-                                                includeCompressionPenalty: true,
-                                                out _);
-                                            segLArr[k] = nextSeg.Min;
-                                            segUArr[k] = nextSeg.Max;
-                                        }
-                                        double candDownObj = SolveUnifiedWeightedPava(
-                                            desiredDownArr.Slice(0, count),
-                                            weightArr.Slice(0, count),
-                                            spacingArr.Slice(0, count),
-                                            segLArr.Slice(0, count),
-                                            segUArr.Slice(0, count),
-                                            yCand.Slice(0, count),
-                                            includeCompressionPenalty: true,
-                                            out _);
-                                        accepted = candDownObj < baseDownObj - 1e-3;
-                                    }
-                                    else
-                                    {
-                                        if (double.IsNaN(baseUpObj))
-                                        {
-                                            AxisInterval oldInterval = allFree[offset + oldSeg];
-                                            segLArr[k] = oldInterval.Min;
-                                            segUArr[k] = oldInterval.Max;
-                                            baseUpObj = SolveUnifiedWeightedPava(
-                                                desiredUpArr.Slice(0, count),
-                                                weightArr.Slice(0, count),
-                                                spacingArr.Slice(0, count),
-                                                segLArr.Slice(0, count),
-                                                segUArr.Slice(0, count),
-                                                yCand.Slice(0, count),
-                                                includeCompressionPenalty: true,
-                                                out _);
-                                            segLArr[k] = nextSeg.Min;
-                                            segUArr[k] = nextSeg.Max;
-                                        }
-                                        double candUpObj = SolveUnifiedWeightedPava(
-                                            desiredUpArr.Slice(0, count),
-                                            weightArr.Slice(0, count),
-                                            spacingArr.Slice(0, count),
-                                            segLArr.Slice(0, count),
-                                            segUArr.Slice(0, count),
-                                            yCand.Slice(0, count),
-                                            includeCompressionPenalty: true,
-                                            out _);
-                                        accepted = candUpObj < baseUpObj - 1e-3;
-                                    }
-                                }
-
-                                if (accepted)
-                                {
-                                    bestMoveObj = candObj;
-                                    for (int m = 0; m < count; m++) bestCandSeg[m] = curSeg[m];
-                                    bestMoveUsesPrior = hasPriorArr[k];
-                                    foundMove = true;
-                                }
-                            }
-
-                            curSeg[k] = oldSeg;
-                            AxisInterval restored = allFree[offset + oldSeg];
-                            segLArr[k] = restored.Min;
-                            segUArr[k] = restored.Max;
-                        }
-
-                        // Pass B (joint block-move deadlock escape): only when Pass A found no single-marker move
-                        // and the current partition still suffers spacing compression (> 0.5px deficit).
-                        if (!foundMove && bestDeficit > 0.5)
-                        {
-                            for (int k = 0; k < count; k++)
-                            {
-                                int segTotal = freeCount[k];
-                                if (segTotal <= 1) continue;
-
-                                int oldSeg = curSeg[k];
-                                for (int ns = 0; ns < segTotal; ns++)
-                                {
-                                    if (ns == oldSeg) continue;
-
-                                    for (int m = 0; m < count; m++) candSeg[m] = curSeg[m];
-                                    candSeg[k] = ns;
-
-                                    if (ns > oldSeg)
-                                    {
-                                        float rm = allFree[freeOffset[k] + ns].Min;
-                                        for (int m = k + 1; m < count; m++)
-                                        {
-                                            int mOff = freeOffset[m];
-                                            int mMax = freeCount[m] - 1;
-                                            while (candSeg[m] < mMax && allFree[mOff + candSeg[m]].Max < rm - HudBoundaryEpsilonPx)
-                                                candSeg[m]++;
-                                            float ml = allFree[mOff + candSeg[m]].Min;
-                                            if (ml > rm) rm = ml;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        float ru = allFree[freeOffset[k] + ns].Max;
-                                        for (int m = k - 1; m >= 0; m--)
-                                        {
-                                            int mOff = freeOffset[m];
-                                            while (candSeg[m] > 0 && allFree[mOff + candSeg[m]].Min > ru + HudBoundaryEpsilonPx)
-                                                candSeg[m]--;
-                                            float mu = allFree[mOff + candSeg[m]].Max;
-                                            if (mu < ru) ru = mu;
-                                        }
-                                    }
-
-                                    if (!IsSegmentChainFeasible(candSeg, freeOffset, allFree, count))
-                                        continue;
-
-                                    bool movesPrior = false;
-                                    for (int m = 0; m < count; m++)
-                                    {
-                                        if (hasPriorArr[m] && candSeg[m] != curSeg[m])
-                                        {
-                                            movesPrior = true;
-                                            break;
-                                        }
-                                    }
-                                    if (movesPrior && priorMovedThisFrame)
-                                        continue;
-
-                                    for (int m = 0; m < count; m++)
-                                    {
-                                        AxisInterval seg = allFree[freeOffset[m] + candSeg[m]];
-                                        candLArr[m] = seg.Min;
-                                        candUArr[m] = seg.Max;
-                                    }
-
-                                    double candObj = SolveUnifiedWeightedPava(
-                                        desiredArr.Slice(0, count),
-                                        weightArr.Slice(0, count),
-                                        spacingArr.Slice(0, count),
-                                        candLArr.Slice(0, count),
-                                        candUArr.Slice(0, count),
-                                        yCand.Slice(0, count),
-                                        includeCompressionPenalty: true,
-                                        out double candDeficit);
-
-                                    if (candDeficit >= bestDeficit - 0.5 || candObj >= bestMoveObj)
-                                        continue;
-
-                                    bool accepted = true;
-                                    if (movesPrior)
-                                    {
-                                        if (ns > oldSeg)
-                                        {
-                                            if (double.IsNaN(baseDownObj))
-                                            {
-                                                baseDownObj = SolveUnifiedWeightedPava(
-                                                    desiredDownArr.Slice(0, count),
-                                                    weightArr.Slice(0, count),
-                                                    spacingArr.Slice(0, count),
-                                                    segLArr.Slice(0, count),
-                                                    segUArr.Slice(0, count),
-                                                    yCand.Slice(0, count),
-                                                    includeCompressionPenalty: true,
-                                                    out _);
-                                            }
-                                            double candDownObj = SolveUnifiedWeightedPava(
-                                                desiredDownArr.Slice(0, count),
-                                                weightArr.Slice(0, count),
-                                                spacingArr.Slice(0, count),
-                                                candLArr.Slice(0, count),
-                                                candUArr.Slice(0, count),
-                                                yCand.Slice(0, count),
-                                                includeCompressionPenalty: true,
-                                                out _);
-                                            accepted = candDownObj < baseDownObj - 1e-3;
-                                        }
-                                        else
-                                        {
-                                            if (double.IsNaN(baseUpObj))
-                                            {
-                                                baseUpObj = SolveUnifiedWeightedPava(
-                                                    desiredUpArr.Slice(0, count),
-                                                    weightArr.Slice(0, count),
-                                                    spacingArr.Slice(0, count),
-                                                    segLArr.Slice(0, count),
-                                                    segUArr.Slice(0, count),
-                                                    yCand.Slice(0, count),
-                                                    includeCompressionPenalty: true,
-                                                    out _);
-                                            }
-                                            double candUpObj = SolveUnifiedWeightedPava(
-                                                desiredUpArr.Slice(0, count),
-                                                weightArr.Slice(0, count),
-                                                spacingArr.Slice(0, count),
-                                                candLArr.Slice(0, count),
-                                                candUArr.Slice(0, count),
-                                                yCand.Slice(0, count),
-                                                includeCompressionPenalty: true,
-                                                out _);
-                                            accepted = candUpObj < baseUpObj - 1e-3;
-                                        }
-                                    }
-
-                                    if (accepted)
-                                    {
-                                        bestMoveObj = candObj;
-                                        for (int m = 0; m < count; m++) bestCandSeg[m] = candSeg[m];
-                                        bestMoveUsesPrior = movesPrior;
-                                        foundMove = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!foundMove)
-                            break;
-
-                        if (bestMoveUsesPrior)
-                            priorMovedThisFrame = true;
-
-                        for (int m = 0; m < count; m++)
-                        {
-                            curSeg[m] = bestCandSeg[m];
-                            AxisInterval chosen = allFree[freeOffset[m] + curSeg[m]];
-                            segLArr[m] = chosen.Min;
-                            segUArr[m] = chosen.Max;
-                        }
-
-                        bestObj = SolveUnifiedWeightedPava(
-                            desiredArr.Slice(0, count),
-                            weightArr.Slice(0, count),
-                            spacingArr.Slice(0, count),
-                            segLArr.Slice(0, count),
-                            segUArr.Slice(0, count),
-                            yBest.Slice(0, count),
-                            includeCompressionPenalty: true,
-                            out bestDeficit);
-                    }
-                }
+                if (found) layout.Bounds(bestCandSeg, segLArr, segUArr);
             }
 
             // 5) Commit resolved positions, stable order ranks, and personal convex HUD-free segment bounds.
@@ -2763,325 +2087,215 @@ namespace ZeroEngine.UI.Offscreen
             return maxPen;
         }
 
-        private static bool TrySettleNonPriorsForFixedPriors(
-            int count,
-            ReadOnlySpan<int> priorSegTemplate,
-            ReadOnlySpan<bool> hasPriorArr,
-            ReadOnlySpan<int> freeOffset,
-            ReadOnlySpan<int> freeCount,
-            ReadOnlySpan<AxisInterval> allFree,
-            ReadOnlySpan<float> desiredArr,
-            ReadOnlySpan<float> weightArr,
-            ReadOnlySpan<float> spacingArr,
-            Span<float> maxReach,
-            Span<int> trialSeg,
-            Span<int> bestLocalSeg,
-            Span<float> workL,
-            Span<float> workU,
-            Span<float> yWork,
-            Span<float> yTrial,
-            Span<int> settledSeg,
-            out double settledObj,
-            out double settledDeficit)
-        {
-            const float ExactReachEps = 1e-5f;
-            settledObj = double.PositiveInfinity;
-            settledDeficit = 0.0;
+        private const double LayoutImprovement = 1e-3;
+        private const double CompressionReliefPx = .5;
 
-            // A) Exact backward reachability: maxReach[k] is the largest upper coordinate compatible with a
-            //    feasible completion of k..count-1 honoring every fixed prior segment in priorSegTemplate.
-            float nextMax = float.PositiveInfinity;
+        // A view over one edge's caller-owned scratch. No heap allocation or capture,
+        // including for edges that outgrow the small stack buffers.
+        private readonly ref struct EdgeLayout
+        {
+            public readonly ReadOnlySpan<int> Offsets, Counts;
+            public readonly ReadOnlySpan<AxisInterval> Intervals;
+            public readonly ReadOnlySpan<bool> Prior;
+            public readonly ReadOnlySpan<float> Desired;
+            private readonly ReadOnlySpan<float> weights, spacings;
+            public int Count => Desired.Length;
+
+            public EdgeLayout(ReadOnlySpan<int> offsets, ReadOnlySpan<int> counts,
+                ReadOnlySpan<AxisInterval> intervals, ReadOnlySpan<bool> prior, ReadOnlySpan<float> desired,
+                ReadOnlySpan<float> weights, ReadOnlySpan<float> spacings)
+            {
+                Offsets = offsets;
+                Counts = counts;
+                Intervals = intervals;
+                Prior = prior;
+                Desired = desired;
+                this.weights = weights;
+                this.spacings = spacings;
+            }
+
+            public double Score(ReadOnlySpan<float> lo, ReadOnlySpan<float> hi,
+                Span<float> positions, out double deficit) =>
+                SolveUnifiedWeightedPava(Desired, weights, spacings, lo, hi, positions, true, out deficit);
+
+            public double ShiftedScore(ReadOnlySpan<float> shifted, ReadOnlySpan<float> lo,
+                ReadOnlySpan<float> hi, Span<float> positions) =>
+                SolveUnifiedWeightedPava(shifted.Slice(0, Count), weights, spacings, lo, hi, positions, true, out _);
+
+            public int Closest(int index, float target, float min = float.NegativeInfinity,
+                float max = float.PositiveInfinity)
+            {
+                int best = -1;
+                float distance = float.PositiveInfinity;
+                for (int s = 0; s < Counts[index]; s++)
+                {
+                    var seg = Intervals[Offsets[index] + s];
+                    if (seg.Max < min || seg.Min > max) continue;
+                    float d = Mathf.Abs(target - Mathf.Clamp(target, seg.Min, seg.Max));
+                    if (best < 0 || d < distance - .0001f || Mathf.Abs(d - distance) <= .0001f)
+                    {
+                        best = s;
+                        distance = d;
+                    }
+                }
+                return best;
+            }
+
+            // Always fill all endpoints: when the HUD leaves no feasible chain the
+            // current partition still needs a bounded fallback for the final projection.
+            public bool Bounds(ReadOnlySpan<int> chosen, Span<float> lo, Span<float> hi)
+            {
+                bool feasible = true;
+                float left = float.NegativeInfinity;
+                for (int k = 0; k < Count; k++)
+                {
+                    var interval = Intervals[Offsets[k] + chosen[k]];
+                    lo[k] = interval.Min;
+                    hi[k] = interval.Max;
+                    if (interval.Max < left - HudBoundaryEpsilonPx) feasible = false;
+                    if (interval.Min > left) left = interval.Min;
+                }
+                return feasible;
+            }
+
+            public void Repair(Span<int> chosen, bool priorsOnly)
+            {
+                float left = float.NegativeInfinity;
+                for (int k = 0; k < Count; k++)
+                    if (!priorsOnly || Prior[k]) Advance(chosen, k, ref left);
+                float right = float.PositiveInfinity;
+                for (int k = Count - 1; k >= 0; k--)
+                    if (!priorsOnly || Prior[k]) Retreat(chosen, k, ref right);
+            }
+
+            private void Advance(Span<int> chosen, int k, ref float left)
+            {
+                int offset = Offsets[k];
+                while (chosen[k] + 1 < Counts[k] && Intervals[offset + chosen[k]].Max < left - HudBoundaryEpsilonPx)
+                    chosen[k]++;
+                float min = Intervals[offset + chosen[k]].Min;
+                if (min > left) left = min;
+            }
+
+            private void Retreat(Span<int> chosen, int k, ref float right)
+            {
+                int offset = Offsets[k];
+                while (chosen[k] > 0 && Intervals[offset + chosen[k]].Min > right + HudBoundaryEpsilonPx)
+                    chosen[k]--;
+                float max = Intervals[offset + chosen[k]].Max;
+                if (max < right) right = max;
+            }
+
+            // When moving priors, skip newcomers because they will be re-settled.
+            // When moving newcomers, priors are fixed barriers, never pushable entries.
+            public bool Cascade(Span<int> chosen, int pivot, bool forward, bool movePriors)
+            {
+                var seed = Intervals[Offsets[pivot] + chosen[pivot]];
+                float limit = forward ? seed.Min : seed.Max;
+                int step = forward ? 1 : -1;
+                for (int k = pivot + step; k >= 0 && k < Count; k += step)
+                {
+                    if (movePriors && !Prior[k]) continue;
+                    if (!movePriors && Prior[k])
+                    {
+                        var fixedSegment = Intervals[Offsets[k] + chosen[k]];
+                        if (forward)
+                        {
+                            if (fixedSegment.Max < limit - HudBoundaryEpsilonPx) return false;
+                            if (fixedSegment.Min > limit) limit = fixedSegment.Min;
+                        }
+                        else
+                        {
+                            if (fixedSegment.Min > limit + HudBoundaryEpsilonPx) return false;
+                            if (fixedSegment.Max < limit) limit = fixedSegment.Max;
+                        }
+                    }
+                    else if (forward) Advance(chosen, k, ref limit);
+                    else Retreat(chosen, k, ref limit);
+                }
+                return true;
+            }
+        }
+
+        private static bool TrySettleNonPriorsForFixedPriors(
+            in EdgeLayout layout, ReadOnlySpan<int> priorTemplate, Span<float> maxReach,
+            Span<int> trial, Span<int> winner, Span<float> lo, Span<float> hi,
+            Span<float> positions, Span<float> trialPositions, Span<int> chosen,
+            out double objective, out double deficit)
+        {
+            const float reachEpsilon = 1e-5f;
+            objective = double.PositiveInfinity;
+            deficit = 0;
+            int count = layout.Count;
+
+            // Find each suffix's upper reach, keeping the proposed prior positions fixed.
+            float right = float.PositiveInfinity;
             for (int k = count - 1; k >= 0; k--)
             {
-                int off = freeOffset[k];
-                if (hasPriorArr[k])
+                int offset = layout.Offsets[k];
+                int s = layout.Prior[k] ? priorTemplate[k] : layout.Counts[k] - 1;
+                while (s >= 0 && layout.Intervals[offset + s].Min > right + reachEpsilon)
                 {
-                    AxisInterval seg = allFree[off + priorSegTemplate[k]];
-                    if (seg.Min > nextMax + ExactReachEps)
-                        return false;
-                    float u = seg.Max < nextMax ? seg.Max : nextMax;
-                    maxReach[k] = u;
-                    nextMax = u;
+                    if (layout.Prior[k]) return false;
+                    s--;
                 }
-                else
-                {
-                    int lastValid = -1;
-                    for (int s = freeCount[k] - 1; s >= 0; s--)
-                    {
-                        if (allFree[off + s].Min <= nextMax + ExactReachEps)
-                        {
-                            lastValid = s;
-                            break;
-                        }
-                    }
-                    if (lastValid < 0)
-                        return false;
-                    float segU = allFree[off + lastValid].Max;
-                    float u = segU < nextMax ? segU : nextMax;
-                    maxReach[k] = u;
-                    nextMax = u;
-                }
+                if (s < 0) return false;
+                float bound = layout.Intervals[offset + s].Max;
+                if (bound < right) right = bound;
+                maxReach[k] = right;
             }
 
-            // B) Exact forward feasibility-preserving selection for all non-priors (priors stay untouched).
-            float runningLeftL = float.NegativeInfinity;
+            float left = float.NegativeInfinity;
             for (int k = 0; k < count; k++)
             {
-                int off = freeOffset[k];
-                float upperLimit = k + 1 < count ? maxReach[k + 1] : float.PositiveInfinity;
-                if (hasPriorArr[k])
-                {
-                    int ps = priorSegTemplate[k];
-                    AxisInterval seg = allFree[off + ps];
-                    if (seg.Max < runningLeftL - HudBoundaryEpsilonPx)
-                        return false;
-                    settledSeg[k] = ps;
-                    if (seg.Min > runningLeftL) runningLeftL = seg.Min;
-                }
-                else
-                {
-                    int segTotal = freeCount[k];
-                    float desired = desiredArr[k];
-                    int bestS = -1;
-                    float bestDist = float.PositiveInfinity;
-                    for (int s = 0; s < segTotal; s++)
-                    {
-                        AxisInterval seg = allFree[off + s];
-                        if (seg.Max < runningLeftL - ExactReachEps || seg.Min > upperLimit + ExactReachEps)
-                            continue;
-                        float clamped = Mathf.Clamp(desired, seg.Min, seg.Max);
-                        float dist = Mathf.Abs(desired - clamped);
-                        if (bestS < 0 || dist < bestDist - 0.0001f || (Mathf.Abs(dist - bestDist) <= 0.0001f && s > bestS))
-                        {
-                            bestDist = dist;
-                            bestS = s;
-                        }
-                    }
-                    if (bestS < 0)
-                        return false;
-                    settledSeg[k] = bestS;
-                    float chosenL = allFree[off + bestS].Min;
-                    if (chosenL > runningLeftL) runningLeftL = chosenL;
-                }
+                float limit = k + 1 < count ? maxReach[k + 1] : float.PositiveInfinity;
+                int s = layout.Prior[k] ? priorTemplate[k]
+                    : layout.Closest(k, layout.Desired[k], left - reachEpsilon, limit + reachEpsilon);
+                if (s < 0) return false;
+                var interval = layout.Intervals[layout.Offsets[k] + s];
+                if (interval.Max < left - HudBoundaryEpsilonPx) return false;
+                chosen[k] = s;
+                if (interval.Min > left) left = interval.Min;
+                lo[k] = interval.Min;
+                hi[k] = interval.Max;
             }
 
-            if (!IsSegmentChainFeasible(settledSeg, freeOffset, allFree, count))
-                return false;
-
-            // C) Deterministic non-prior-only coordinate descent (single moves + anonymous-only block moves).
-            for (int k = 0; k < count; k++)
-            {
-                AxisInterval seg = allFree[freeOffset[k] + settledSeg[k]];
-                workL[k] = seg.Min;
-                workU[k] = seg.Max;
-            }
-
-            settledObj = SolveUnifiedWeightedPava(
-                desiredArr.Slice(0, count),
-                weightArr.Slice(0, count),
-                spacingArr.Slice(0, count),
-                workL.Slice(0, count),
-                workU.Slice(0, count),
-                yWork.Slice(0, count),
-                includeCompressionPenalty: true,
-                out settledDeficit);
-
-            int maxAnonIters = count * 2;
-            for (int iter = 0; iter < maxAnonIters; iter++)
+            objective = layout.Score(lo, hi, positions, out deficit);
+            for (int iter = 0; iter < count * 2; iter++)
             {
                 bool improved = false;
-                double bestNextObj = settledObj - 1e-3;
-
-                for (int k = 0; k < count; k++)
-                {
-                    if (hasPriorArr[k]) continue;
-                    int segTotal = freeCount[k];
-                    if (segTotal <= 1) continue;
-
-                    int oldSeg = settledSeg[k];
-                    int off = freeOffset[k];
-                    for (int ns = 0; ns < segTotal; ns++)
-                    {
-                        if (ns == oldSeg) continue;
-                        settledSeg[k] = ns;
-                        if (!IsSegmentChainFeasible(settledSeg, freeOffset, allFree, count))
-                        {
-                            settledSeg[k] = oldSeg;
-                            continue;
-                        }
-
-                        AxisInterval nextSeg = allFree[off + ns];
-                        workL[k] = nextSeg.Min;
-                        workU[k] = nextSeg.Max;
-                        double candObj = SolveUnifiedWeightedPava(
-                            desiredArr.Slice(0, count),
-                            weightArr.Slice(0, count),
-                            spacingArr.Slice(0, count),
-                            workL.Slice(0, count),
-                            workU.Slice(0, count),
-                            yTrial.Slice(0, count),
-                            includeCompressionPenalty: true,
-                            out _);
-
-                        if (candObj < bestNextObj)
-                        {
-                            improved = true;
-                            bestNextObj = candObj;
-                            settledSeg.Slice(0, count).CopyTo(bestLocalSeg.Slice(0, count));
-                        }
-
-                        settledSeg[k] = oldSeg;
-                        AxisInterval restore = allFree[off + oldSeg];
-                        workL[k] = restore.Min;
-                        workU[k] = restore.Max;
-                    }
-                }
-
-                if (!improved)
+                double best = objective - LayoutImprovement;
+                // Prefer a single-segment improvement. Only try pushing a whole block
+                // if no single move can improve the current assignment.
+                for (int pass = 0; pass < 2 && !improved; pass++)
                 {
                     for (int k = 0; k < count; k++)
                     {
-                        if (hasPriorArr[k]) continue;
-                        int segTotal = freeCount[k];
-                        if (segTotal <= 1) continue;
-
-                        int oldSeg = settledSeg[k];
-                        for (int ns = 0; ns < segTotal; ns++)
+                        if (layout.Prior[k] || layout.Counts[k] < 2) continue;
+                        for (int next = 0; next < layout.Counts[k]; next++)
                         {
-                            if (ns == oldSeg) continue;
-
-                            settledSeg.Slice(0, count).CopyTo(trialSeg.Slice(0, count));
-                            trialSeg[k] = ns;
-                            bool touchedPrior = false;
-
-                            if (ns > oldSeg)
-                            {
-                                float rm = allFree[freeOffset[k] + ns].Min;
-                                for (int m = k + 1; m < count; m++)
-                                {
-                                    int mOff = freeOffset[m];
-                                    if (hasPriorArr[m])
-                                    {
-                                        if (allFree[mOff + trialSeg[m]].Max < rm - HudBoundaryEpsilonPx)
-                                        {
-                                            touchedPrior = true;
-                                            break;
-                                        }
-                                        float mlPrior = allFree[mOff + trialSeg[m]].Min;
-                                        if (mlPrior > rm) rm = mlPrior;
-                                        continue;
-                                    }
-                                    int mMax = freeCount[m] - 1;
-                                    while (trialSeg[m] < mMax && allFree[mOff + trialSeg[m]].Max < rm - HudBoundaryEpsilonPx)
-                                        trialSeg[m]++;
-                                    float ml = allFree[mOff + trialSeg[m]].Min;
-                                    if (ml > rm) rm = ml;
-                                }
-                            }
-                            else
-                            {
-                                float ru = allFree[freeOffset[k] + ns].Max;
-                                for (int m = k - 1; m >= 0; m--)
-                                {
-                                    int mOff = freeOffset[m];
-                                    if (hasPriorArr[m])
-                                    {
-                                        if (allFree[mOff + trialSeg[m]].Min > ru + HudBoundaryEpsilonPx)
-                                        {
-                                            touchedPrior = true;
-                                            break;
-                                        }
-                                        float muPrior = allFree[mOff + trialSeg[m]].Max;
-                                        if (muPrior < ru) ru = muPrior;
-                                        continue;
-                                    }
-                                    while (trialSeg[m] > 0 && allFree[mOff + trialSeg[m]].Min > ru + HudBoundaryEpsilonPx)
-                                        trialSeg[m]--;
-                                    float mu = allFree[mOff + trialSeg[m]].Max;
-                                    if (mu < ru) ru = mu;
-                                }
-                            }
-
-                            if (touchedPrior || !IsSegmentChainFeasible(trialSeg, freeOffset, allFree, count))
+                            if (next == chosen[k]) continue;
+                            chosen.Slice(0, count).CopyTo(trial);
+                            trial[k] = next;
+                            if (pass == 1 && !layout.Cascade(trial, k, next > chosen[k], movePriors: false))
                                 continue;
-
-                            for (int m = 0; m < count; m++)
-                            {
-                                AxisInterval seg = allFree[freeOffset[m] + trialSeg[m]];
-                                workL[m] = seg.Min;
-                                workU[m] = seg.Max;
-                            }
-
-                            double candObj = SolveUnifiedWeightedPava(
-                                desiredArr.Slice(0, count),
-                                weightArr.Slice(0, count),
-                                spacingArr.Slice(0, count),
-                                workL.Slice(0, count),
-                                workU.Slice(0, count),
-                                yTrial.Slice(0, count),
-                                includeCompressionPenalty: true,
-                                out _);
-
-                            if (candObj < bestNextObj)
-                            {
-                                improved = true;
-                                bestNextObj = candObj;
-                                trialSeg.Slice(0, count).CopyTo(bestLocalSeg.Slice(0, count));
-                            }
-                        }
-                    }
-
-                    if (!improved)
-                    {
-                        for (int m = 0; m < count; m++)
-                        {
-                            AxisInterval seg = allFree[freeOffset[m] + settledSeg[m]];
-                            workL[m] = seg.Min;
-                            workU[m] = seg.Max;
+                            if (!layout.Bounds(trial, lo, hi)) continue;
+                            double candidate = layout.Score(lo, hi, trialPositions, out double trialDeficit);
+                            if (!(candidate < best)) continue;
+                            improved = true;
+                            best = candidate;
+                            deficit = trialDeficit;
+                            trial.Slice(0, count).CopyTo(winner);
+                            trialPositions.Slice(0, count).CopyTo(positions);
                         }
                     }
                 }
-
-                if (!improved)
-                    break;
-
-                bestLocalSeg.Slice(0, count).CopyTo(settledSeg.Slice(0, count));
-                for (int m = 0; m < count; m++)
-                {
-                    AxisInterval seg = allFree[freeOffset[m] + settledSeg[m]];
-                    workL[m] = seg.Min;
-                    workU[m] = seg.Max;
-                }
-
-                settledObj = SolveUnifiedWeightedPava(
-                    desiredArr.Slice(0, count),
-                    weightArr.Slice(0, count),
-                    spacingArr.Slice(0, count),
-                    workL.Slice(0, count),
-                    workU.Slice(0, count),
-                    yWork.Slice(0, count),
-                    includeCompressionPenalty: true,
-                    out settledDeficit);
+                if (!improved) break;
+                winner.Slice(0, count).CopyTo(chosen);
+                objective = best;
             }
-
-            return true;
-        }
-
-        private static bool IsSegmentChainFeasible(
-            ReadOnlySpan<int> curSeg,
-            ReadOnlySpan<int> freeOffset,
-            ReadOnlySpan<AxisInterval> allFree,
-            int count)
-        {
-            float runningMaxL = float.NegativeInfinity;
-            for (int k = 0; k < count; k++)
-            {
-                AxisInterval seg = allFree[freeOffset[k] + curSeg[k]];
-                if (seg.Max < runningMaxL - HudBoundaryEpsilonPx)
-                    return false;
-                if (seg.Min > runningMaxL)
-                    runningMaxL = seg.Min;
-            }
+            // The last attempted trial need not have won. Hysteresis must use the winner's bounds.
+            layout.Bounds(chosen, lo, hi);
             return true;
         }
 

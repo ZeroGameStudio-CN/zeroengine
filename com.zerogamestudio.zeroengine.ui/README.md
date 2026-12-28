@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.11.0
+- **当前版本** 2.15.1
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -334,6 +334,12 @@ UIManager.Instance.Hooks = new UIManagerHooks(
 - `ScrollFocus` - 自动同步水平/垂直 `Scrollbar.interactable`。
 - `UI/Widgets` - 零三方依赖通用微组件：`UIClampBase`、`UIDragHandler`、`UISimpleDrag`、`UIResizeHandle`、`UIZoomController`、`UITiltEffect`。
 
-## 2.15.0 candidate · Conversation and routes
+## 2.15.1 · 布局、过渡与绑定
+
+- 屏外标记按同一套可用区间与间距规则选位。保留已有标记的让位限制，并为新标记重新计算可行位置。
+- 窗口开关共用不受游戏暂停影响的计时逻辑，自定义动画的两个重载继续生效。拖动与调整大小都按当前父级解析边界。
+- 输入框、下拉框、滑动条和开关共用双向绑定。释放绑定时解除原事件上的监听。Toast 安装器和运行时共用结构创建逻辑，保留既有预制体的子节点名和边距。
+
+## 2.15.0 · Conversation and routes
 
 ConversationPresenter and ConversationPanel separate choice focus and portrait presentation from dialogue execution. MapRouteRibbon presents caller-owned route data without loading scenes. The application owns input, styling, localisation and committing a selected action.

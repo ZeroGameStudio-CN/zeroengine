@@ -13,64 +13,26 @@ namespace ZeroEngine.UI
         public Vector2 minSize = new(500, 300);
         public Vector2 maxSize = new(800, 600);
 
-        private RectTransform _target;
-        private RectTransform _parent;
         private Vector2 _startSize;
         private Vector2 _startPointerLocal;
 
-        private void Awake()
-        {
-            ResolveHierarchy();
-        }
-
-        private void OnTransformParentChanged()
-        {
-            _target = null;
-            _parent = null;
-            ResolveHierarchy();
-        }
-
-        private void ResolveHierarchy()
-        {
-            var expectedTarget = transform.parent as RectTransform;
-            if (_target != expectedTarget)
-            {
-                _target = expectedTarget;
-                _parent = null;
-            }
-            if (!_target) return;
-
-            var directParent = _target.parent as RectTransform;
-            if (directParent)
-            {
-                _parent = directParent;
-            }
-            else if (!_parent)
-            {
-                var canvas = GetComponentInParent<Canvas>();
-                _parent = canvas ? canvas.transform as RectTransform : null;
-            }
-        }
-
         public void OnPointerDown(PointerEventData eventData)
         {
-            ResolveHierarchy();
-            if (!_target || !_parent || eventData == null)
+            if (eventData == null || !UIClampBase.TryResolveWindow(transform, out var target, out var parent))
                 return;
 
             RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                _parent, eventData.position, eventData.pressEventCamera, out _startPointerLocal);
-            _startSize = _target.rect.size;
+                parent, eventData.position, eventData.pressEventCamera, out _startPointerLocal);
+            _startSize = target.rect.size;
         }
 
         public void OnDrag(PointerEventData eventData)
         {
-            ResolveHierarchy();
-            if (!_target || !_parent || eventData == null)
+            if (eventData == null || !UIClampBase.TryResolveWindow(transform, out var target, out var parent))
                 return;
 
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                    _parent, eventData.position, eventData.pressEventCamera, out var currentLocal))
+                    parent, eventData.position, eventData.pressEventCamera, out var currentLocal))
                 return;
 
             Vector2 delta = currentLocal - _startPointerLocal;
@@ -78,9 +40,9 @@ namespace ZeroEngine.UI
             newSize = new Vector2(
                 Mathf.Clamp(newSize.x, minSize.x, maxSize.x),
                 Mathf.Clamp(newSize.y, minSize.y, maxSize.y));
-            newSize = ClampSizeToParent(_target, _parent, newSize);
-            _target.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, newSize.x);
-            _target.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, newSize.y);
+            newSize = ClampSizeToParent(target, parent, newSize);
+            target.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, newSize.x);
+            target.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, newSize.y);
         }
 
         private Vector2 ClampSizeToParent(RectTransform win, RectTransform parent, Vector2 candidate)

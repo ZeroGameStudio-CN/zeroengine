@@ -7,6 +7,50 @@ namespace ZeroEngine.Combat.Tests
         private static readonly ThreatDecayPolicy NoDecay = new(ThreatDecayMode.None, 0f, 0.01f);
 
         [Test]
+        public void TargetRanking_DefersEvaluationAndIgnoresNullCandidates()
+        {
+            var a = new UnityEngine.GameObject("Far");
+            var b = new UnityEngine.GameObject("Near");
+            try
+            {
+                a.transform.position = UnityEngine.Vector3.right;
+                var far = a.AddComponent<TargetableBase>();
+                var near = b.AddComponent<TargetableBase>();
+                var targets = new[] { far, null, near };
+                int calls = 0;
+                var scores = TargetPriority.SortByThreat(targets, x => { calls++; return x.Position.x; });
+                Assert.AreEqual(0, calls);
+                CollectionAssert.AreEqual(new[] { far, near }, scores);
+                Assert.AreEqual(2, calls);
+                CollectionAssert.AreEqual(new[] { near, far }, TargetPriority.SortByDistance(targets, default));
+                Assert.AreSame(far, TargetPriority.GetFarthest(targets, default));
+
+                var selector = new TargetSelector(new TargetSelectorConfig
+                {
+                    RelationType = TargetRelationType.Self, MaxRange = 1f
+                });
+                selector.AddExclude(near);
+                var candidates = selector.SelectTargets(targets, 2);
+                selector.Config.MaxRange = .25f;
+                CollectionAssert.AreEqual(new[] { far }, candidates, "Deferred enumeration uses the filter settings at submission.");
+                Assert.IsNull(selector.SelectTarget(targets));
+                selector.ClearExcludes();
+                near.SetTargetable(false);
+                Assert.IsNull(selector.SelectTarget(targets));
+                near.SetTargetable(true);
+                near.SetTeamId(2);
+                Assert.IsNull(selector.SelectTarget(targets));
+                selector.SourceTeamId = 2;
+                Assert.AreSame(near, selector.SelectTarget(targets));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(a);
+                UnityEngine.Object.DestroyImmediate(b);
+            }
+        }
+
+        [Test]
         public void NonFiniteInputAndOverflowLeaveANumericThreatTable()
         {
             var table = new ThreatTable<int>();

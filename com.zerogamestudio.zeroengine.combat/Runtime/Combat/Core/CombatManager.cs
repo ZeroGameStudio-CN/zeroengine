@@ -296,45 +296,21 @@ namespace ZeroEngine.Combat
         /// 获取指定范围内的敌对目标
         /// </summary>
         public IEnumerable<ICombatant> GetHostileTargetsInRange(ICombatant source, float range)
-        {
-            if (source == null) yield break;
+            => TargetsInRange(source, range, hostile: true);
 
-            var sourcePos = source.GetCombatPosition();
-
-            foreach (var combatant in _combatants.Values)
-            {
-                if (combatant == source) continue;
-                if (!combatant.IsAlive || !combatant.IsTargetable) continue;
-                if (!AreHostile(source, combatant)) continue;
-
-                float distance = Vector3.Distance(sourcePos, combatant.GetCombatPosition());
-                if (distance <= range)
-                {
-                    yield return combatant;
-                }
-            }
-        }
-
-        /// <summary>
-        /// 获取指定范围内的友方目标
-        /// </summary>
+        /// <summary>获取指定范围内的友方目标。</summary>
         public IEnumerable<ICombatant> GetFriendlyTargetsInRange(ICombatant source, float range)
+            => TargetsInRange(source, range, hostile: false);
+
+        private IEnumerable<ICombatant> TargetsInRange(ICombatant source, float range, bool hostile)
         {
             if (source == null) yield break;
-
-            var sourcePos = source.GetCombatPosition();
-
-            foreach (var combatant in _combatants.Values)
+            var origin = source.GetCombatPosition();
+            foreach (var target in _combatants.Values)
             {
-                if (combatant == source) continue;
-                if (!combatant.IsAlive || !combatant.IsTargetable) continue;
-                if (!AreFriendly(source, combatant)) continue;
-
-                float distance = Vector3.Distance(sourcePos, combatant.GetCombatPosition());
-                if (distance <= range)
-                {
-                    yield return combatant;
-                }
+                if (target == source || !target.IsAlive || !target.IsTargetable) continue;
+                if (hostile ? !AreHostile(source, target) : !AreFriendly(source, target)) continue;
+                if (Vector3.Distance(origin, target.GetCombatPosition()) <= range) yield return target;
             }
         }
 

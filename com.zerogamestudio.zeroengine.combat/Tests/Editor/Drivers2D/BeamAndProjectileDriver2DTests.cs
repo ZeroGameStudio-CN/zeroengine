@@ -32,6 +32,29 @@ namespace ZeroEngine.Combat.Tests.Physics2D
         }
 
         [Test]
+        public void CenteredBeam_UsesBothEndpointsAfterASaturatedFirstPass()
+        {
+            const int layer = 29;
+            CreateBox2D("Near left", new Vector2(-3, 7), Vector2.one, layer, false);
+            for (int i = 0; i < 10; i++)
+                CreateBox2D("Right", new Vector2(8 + i, 7), Vector2.one, layer, false);
+            UnityEngine.Physics2D.SyncTransforms();
+            var buffer = new RaycastHit2D[8];
+            var result = BeamSolver2D.ComputeClippedSegment2D(new Vector2(0, 7), Vector2.right, 50,
+                true, true, 1 << layer, null, ref buffer);
+            Assert.That(buffer.Length, Is.GreaterThan(8));
+            Assert.IsTrue(result.StartHit && result.EndHit && !result.WasTruncated);
+            Assert.That(result.OriginRatio, Is.EqualTo(.25f).Within(.0001f));
+            Assert.That(result.ClippedLength, Is.EqualTo(10f).Within(.0001f));
+
+            // Oblique rays can differ by one ULP if the squared distance is rounded before sqrt.
+            var oblique = BeamSolver2D.ComputeClippedSegment2D(new Vector2(-2.40389156f, 7),
+                new Vector2(1, .0162161663f), 50, true, true, 1 << layer, null, ref buffer);
+            Assert.AreEqual(Vector2.Distance(oblique.SegmentStart.ToVector2(), oblique.SegmentEnd.ToVector2()),
+                oblique.ClippedLength);
+        }
+
+        [Test]
         public void BeamSolver2D_ClipsTerrainOnly_PenetratesEnemies_AndClampsInsideWall()
         {
             const int terrainLayer = 30;
@@ -132,6 +155,26 @@ namespace ZeroEngine.Combat.Tests.Physics2D
         {
             public bool BlocksBeams { get; set; } = true;
             public bool ApplyToChildren { get; set; }
+        }
+
+        [Test]
+        public void ExplicitBlocker_SkipsNonInheritableParentsAndHonorsDirectOverrides()
+        {
+            var root = CreateBox2D("Outer", Vector2.zero, Vector2.one, 30, false);
+            var parent = CreateBox2D("Inner", Vector2.zero, Vector2.one, 30, false);
+            var child = CreateBox2D("Child", Vector2.zero, Vector2.one, 30, false);
+            parent.transform.SetParent(root.transform);
+            child.transform.SetParent(parent.transform);
+            var outer = root.AddComponent<TestBlockerMarker>();
+            outer.ApplyToChildren = true;
+            parent.AddComponent<TestBlockerMarker>().BlocksBeams = false;
+            var col = child.GetComponent<Collider2D>();
+            Assert.IsTrue(BeamSolver2D.HasExplicitSurfaceBlocker(col));
+            root.SetActive(false);
+            Assert.IsTrue(BeamSolver2D.HasExplicitSurfaceBlocker(col));
+            child.AddComponent<TestBlockerMarker>().BlocksBeams = false;
+            Assert.IsTrue(BeamSolver2D.TryResolveExplicitSurfaceBlocker(col, out bool blocks));
+            Assert.IsFalse(blocks);
         }
 
         [Test]

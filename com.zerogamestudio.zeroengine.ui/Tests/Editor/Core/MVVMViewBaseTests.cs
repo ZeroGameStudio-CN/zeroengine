@@ -14,7 +14,7 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         [SetUp]
         public void SetUp()
         {
-            _gameObject = new GameObject("MVVMViewBase.Tests");
+            _gameObject = new GameObject("MVVMViewBase.Tests", typeof(RectTransform));
             _view = _gameObject.AddComponent<ProbeView>();
         }
 
@@ -61,6 +61,40 @@ namespace ZeroEngine.UI.Tests.Editor.Core
         public void ViewDestroy_BeforeInitialization_IsSafe()
         {
             Assert.DoesNotThrow(_view.DestroyForTest);
+        }
+
+        [Test]
+        public void ControlBinding_UsesTheOriginalSignalAndReleasesBothDirections()
+        {
+            var property = new BindableProperty<float>(.25f);
+            var slider = _gameObject.AddComponent<UnityEngine.UI.Slider>();
+            var original = slider.onValueChanged;
+            var binding = new BindingContext();
+            binding.BindSlider(slider, property);
+            Assert.AreEqual(.25f, slider.value);
+            slider.value = .5f;
+            Assert.AreEqual(.5f, property.Value);
+            property.Value = .75f;
+            Assert.AreEqual(.75f, slider.value);
+            slider.onValueChanged = new UnityEngine.UI.Slider.SliderEvent();
+            binding.Dispose();
+            original.Invoke(0);
+            Assert.AreEqual(.75f, property.Value);
+            property.Value = .1f;
+            Assert.AreEqual(.75f, slider.value);
+        }
+
+        [Test]
+        public void TwoWayBinding_RecoversAfterObserverThrows()
+        {
+            using var context = new BindingContext();
+            var source = new BindableProperty<int>();
+            var target = new BindableProperty<int>();
+            context.BindTwoWay(source, target);
+            target.Register(value => { if (value == 1) throw new System.InvalidOperationException(); });
+            Assert.Throws<System.InvalidOperationException>(() => source.Value = 1);
+            target.Value = 2;
+            Assert.AreEqual(2, source.Value);
         }
 
         public sealed class ProbeView : MVVMViewBase<ProbeViewModel>

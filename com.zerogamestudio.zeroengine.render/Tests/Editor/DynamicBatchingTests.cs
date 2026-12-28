@@ -248,6 +248,46 @@ namespace ZeroEngine.Render.Tests.Editor
             }
         }
 
+        [Test]
+        public void Mesh_MixedUvFormatsBackfillLateChannelsAndPreserveAlphaRounding()
+        {
+            var vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
+            var uv = new[] { Vector2.one, Vector2.up, Vector2.right };
+            var colors = new[] { new Color32(0, 0, 0, 1), default, default };
+            var indices = new[] { 0, 1, 2 };
+            Assert.IsTrue(DynamicMeshBatch.Submit(matA, 0, 0, 0, Matrix4x4.identity, vertices,
+                new Vector4[3], null, null, colors, 3, indices, 3, .5f));
+            Assert.IsTrue(DynamicMeshBatch.Submit(matA, 0, 0, 0, Matrix4x4.identity, vertices,
+                uv, uv, vertices, colors, 3, indices, 3, .5f, -2f));
+            DynamicMeshBatch.FlushAll();
+            var mesh = DynamicMeshBatch.DriverObject.GetComponentInChildren<MeshFilter>(true).sharedMesh;
+            Assert.AreEqual(Vector3.back, mesh.normals[0]);
+            Assert.AreEqual(Vector3.right, mesh.normals[4]);
+            Assert.AreEqual(Vector2.zero, mesh.uv2[0]);
+            Assert.AreEqual(new Vector2(1f, -2f), mesh.uv2[3]);
+            Assert.AreEqual(1, mesh.colors32[0].a);
+            Assert.AreEqual(0, mesh.colors32[3].a);
+        }
+
+        [Test]
+        public void Ribbon_LateUvChannelIsClearedAcrossFramesAndZeroLengthSegments()
+        {
+            var path = new[] { Vector3.zero, Vector3.right, Vector3.right, Vector3.right + Vector3.up };
+            bool Submit(bool extra) => DynamicRibbonBatch.SubmitPolyline(matA, 0, 0, 0, path, 4, 1,
+                Color.white, Color.white, Vector4.one, extra);
+            Assert.IsTrue(Submit(true));
+            DynamicRibbonBatch.FlushAll();
+            Assert.IsTrue(Submit(false) && Submit(true) && Submit(false));
+            DynamicRibbonBatch.FlushAll();
+            var mesh = DynamicRibbonBatch.DriverObject.GetComponentInChildren<MeshFilter>(true).sharedMesh;
+            Assert.AreEqual(Vector3.right + Vector3.up * .5f, mesh.vertices[2]);
+            Assert.AreEqual(.5f, mesh.uv[4].x);
+            var channel = new System.Collections.Generic.List<Vector4>();
+            mesh.GetUVs(1, channel);
+            for (int i = 0; i < 24; i++)
+                Assert.AreEqual(i >= 8 && i < 16 ? Vector4.one : Vector4.zero, channel[i]);
+        }
+
         [TestCase(65535)]
         [TestCase(65536)]
         public void Mesh_OverflowThenSmallSubmissionReusesFirstChunk(int count)
