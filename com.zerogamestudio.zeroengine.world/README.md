@@ -9,6 +9,22 @@ World and environment systems.
 - **Minimap** - Minimap rendering and markers
 - **Presentation** - Engine-agnostic camera, occupancy, visibility, and cell stability contracts
 
+## Minimap adapters (2.4)
+
+Subclass `MinimapCameraSource` to bind the current session's projected state, marker
+provider and tracked pose. Call `ResetSession` when that session changes. A source
+serves one enabled surface at a time and turns its dedicated camera off on detach.
+`MinimapSurface` owns binding, selection, category filters, scrolling, visibility
+and the draw loop. Implement only the UI output, source lookup and input hooks.
+Chart views borrow a presentation and texture via `BindChart`. Keep both alive until
+the chart closes. No additional UI, input or gameplay package is required.
+
+`MinimapSceneMarker` reads an optional sibling `IMinimapAnchor` without reflection.
+Register enabled markers in a session or scene's `MinimapMarkerSet<T>` and unregister
+on disable. Use `InvalidateIdentity` after editing a live anchor. `MinimapWorldProjection`
+copies discovery and active cell data into a separate state with a caller-supplied
+anchor policy. Refresh it on location, discovery or save changes. Dispose on exit.
+
 ## Minimap presentation (2.3)
 
 `ZeroEngine.World.Map.MinimapPresentation` shares one viewport and marker pipeline across a

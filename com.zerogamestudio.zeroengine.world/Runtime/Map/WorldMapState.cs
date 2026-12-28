@@ -36,6 +36,16 @@ namespace ZeroEngine.World.Map
             return true;
         }
 
+        internal void CopyLocationFrom(WorldMapState source)
+        {
+            if (ReferenceEquals(source, this)) return;
+            WorldGraphId = source?.WorldGraphId ?? string.Empty;
+            ActiveCellId = source?.ActiveCellId ?? string.Empty;
+            ActiveAnchorId = source?.ActiveAnchorId ?? string.Empty;
+            if (source == null) Discovery.Clear();
+            else Discovery.RestoreSnapshot(source.Discovery.CaptureSnapshot());
+        }
+
         public void ClearRuntimeLocation()
         {
             ActiveCellId = string.Empty;
