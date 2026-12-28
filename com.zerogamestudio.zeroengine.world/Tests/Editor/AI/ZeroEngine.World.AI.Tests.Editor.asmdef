@@ -1,0 +1,40 @@
+{
+    "name": "ZeroEngine.World.AI.Tests.Editor",
+    "rootNamespace": "ZeroEngine.World.AI.Tests.Editor",
+    "references": [
+        "ZeroEngine.Core",
+        "ZeroEngine.World",
+        "ZeroEngine.AI",
+        "ZeroEngine.World.AI",
+        "UnityEditor.TestRunner",
+        "UnityEngine.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS",
+        "ZE_WORLD_HAS_AI",
+        "ZE_WORLD_HAS_LINKS"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.ai",
+            "expression": "2.7.0",
+            "define": "ZE_WORLD_HAS_AI"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.core",
+            "expression": "2.19.0",
+            "define": "ZE_WORLD_HAS_LINKS"
+        }
+    ],
+    "noEngineReferences": false
+}

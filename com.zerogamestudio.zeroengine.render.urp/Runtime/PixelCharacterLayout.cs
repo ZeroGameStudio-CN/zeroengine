@@ -5,7 +5,9 @@ namespace ZeroEngine.Render.Urp
     public enum PixelCharacterScaleMode
     {
         NativeInteger = 0,
-        Continuous = 1
+        Continuous = 1,
+        /// <summary>Preserve perspective below one source pixel per screen pixel.</summary>
+        Projected = 2
     }
 
     public readonly struct PixelCharacterLayout
@@ -25,9 +27,12 @@ namespace ZeroEngine.Render.Urp
         {
             float projectedScale = projectedHeight / Mathf.Max(1f, nativeSize.y);
             PixelScale = Mathf.Clamp(Mathf.RoundToInt(projectedScale), 1, maximumScale);
-            DisplayScale = scaleMode == PixelCharacterScaleMode.Continuous
-                ? Mathf.Clamp(projectedScale, 1f, maximumScale)
-                : PixelScale;
+            DisplayScale = scaleMode switch
+            {
+                PixelCharacterScaleMode.Continuous => Mathf.Clamp(projectedScale, 1f, maximumScale),
+                PixelCharacterScaleMode.Projected => Mathf.Clamp(projectedScale, 0f, maximumScale),
+                _ => PixelScale
+            };
             Size = nativeSize * DisplayScale;
             Rect = new Vector4(Mathf.Round(foot.x - Size.x * anchor.x), Mathf.Round(foot.y - Size.y * anchor.y), Size.x, Size.y);
             Foot = new Vector2(Rect.x + Size.x * anchor.x, Rect.y + Size.y * anchor.y);

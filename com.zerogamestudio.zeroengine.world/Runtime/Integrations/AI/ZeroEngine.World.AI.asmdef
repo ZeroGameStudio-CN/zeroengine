@@ -1,0 +1,32 @@
+{
+    "name": "ZeroEngine.World.AI",
+    "rootNamespace": "ZeroEngine.World.AI",
+    "references": [
+        "ZeroEngine.Core",
+        "ZeroEngine.World",
+        "ZeroEngine.AI"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZE_WORLD_HAS_AI",
+        "ZE_WORLD_HAS_LINKS"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.ai",
+            "expression": "2.7.0",
+            "define": "ZE_WORLD_HAS_AI"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.core",
+            "expression": "2.19.0",
+            "define": "ZE_WORLD_HAS_LINKS"
+        }
+    ],
+    "noEngineReferences": false
+}

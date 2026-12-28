@@ -141,3 +141,7 @@ effects. The host validates the choice again before interaction or payment and
 passes current state to the next decision. Combat continues through `CombatTacticsModel`.
 Use `preserveFirstOnZero` for a host whose list decisions historically chose the
 first candidate at zero total weight or a zero draw.
+
+## 2.7.0 candidate · Local schedules and journeys
+
+`SettlementSimulation` remains usable alone. `NpcJourneys` keeps a stable identity, home and logical route independent of a rendered instance. Register an immutable `NpcRoute` with strictly increasing stop times and continuous distances, seed an identity once, then call AdvanceTo with monotonic time. Read samples a position on demand. Capture with Now and restore against the same versioned route catalogue. During party control the host supplies the latest position. An optional world connection can publish time automatically.

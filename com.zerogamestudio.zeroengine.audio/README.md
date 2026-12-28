@@ -72,3 +72,7 @@ One-shots may be left with the manager to finish naturally. Retain looping playb
 calling lifetime and dispose it on cancellation/disable/exit. Use backend start methods,
 rather than changing a borrowed emitter's AudioSource directly, to transfer ownership.
 No project, TCE/Buff, middleware SDK or new asset schema dependency is introduced.
+
+## 2.4.0 candidate · Indoor acoustics and loop continuity
+
+InteriorAcoustics can advance directly, or receive samples from the optional World doorway connection. Choose one driving source per instance. It does not change the global mixer. MusicLoopMemory preserves seekable loop positions for its owner and does not retain streaming clips as session state.

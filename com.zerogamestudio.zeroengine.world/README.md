@@ -42,3 +42,7 @@ This contains no engine clock, material, physics sampler, camera or weather sing
 Consumers own region identity, unloaded-time history, thermal/rate policy, serialization
 and whether a surface can carry snow. Camera relocation clears transient particles; it
 never implicitly resets this independent ground state.
+
+## 2.2.0 candidate · Travel, presence and optional connections
+
+Road chunk staging, two-stop travel, boundary tests and visibility bands are reusable independently. `WorldTravelTimeline` publishes the host clock in the same units as authored routes. `WorldDoorwaySample` publishes signed depth, lateral offset, aperture and frame delta. Optional assemblies connect a timeline with AI 2.7+ NpcJourneys, and a doorway with Audio 2.4+ InteriorAcoustics, when Core 2.19+ is available. No new required AI or Audio dependency. Offer the objects to the same ModuleConnections after startup. Release providers before disposing their owners. Normal code can still use each source alone.

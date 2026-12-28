@@ -558,3 +558,7 @@ snapshots missing that field are rejected rather than filled from a current defa
 This is a breaking package snapshot contract and uses a 3.0 candidate version.
 Consumer-owned save-format adoption/migration is a separate explicit integration;
 changing this package does not change a consumer's save version or rewrite any saves.
+
+## 3.1.0 candidate · PartyTrail
+
+Record the leader's movement and sample the actual route by path length. Reset on explicit warps. A streaming boundary alone does not reset the trail. No world, camera or scene references are required.

@@ -30,6 +30,23 @@ namespace ZeroEngine.Render.Tests
         }
 
         [Test]
+        public void PixelCharacterLayout_ProjectionCanShrinkWhileOldModesStayNative()
+        {
+            var native = new Vector2(192f, 192f);
+            var anchor = new Vector2(.5f, .0625f);
+            var position = new Vector2(600f, 218f);
+            var projected = new PixelCharacterLayout(position, native, 24f, 6, anchor, PixelCharacterScaleMode.Projected);
+            Assert.That(projected.DisplayScale, Is.EqualTo(.125f));
+            Assert.That(projected.PixelScale, Is.EqualTo(1));
+            Assert.That(projected.Size.x, Is.EqualTo(24f));
+            Assert.That((projected.Foot - position).magnitude, Is.LessThan(.72f));
+            foreach (var mode in new[] { PixelCharacterScaleMode.NativeInteger, PixelCharacterScaleMode.Continuous })
+                Assert.That(new PixelCharacterLayout(position, native, 24f, 6, anchor, mode).Size, Is.EqualTo(native));
+            Assert.That(new PixelCharacterLayout(position, native, 1800f, 6, anchor, PixelCharacterScaleMode.Projected)
+                .DisplayScale, Is.EqualTo(6f));
+        }
+
+        [Test]
         public void PixelCharacterLayout_SupportsNativeIntegerAndContinuousScale()
         {
             var integerLayout = new PixelCharacterLayout(new Vector2(640.2f, 286.7f), new Vector2(21, 48), 95.0148f, 6);

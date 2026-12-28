@@ -333,3 +333,7 @@ UIManager.Instance.Hooks = new UIManagerHooks(
 - `UITextInputGuard` - 全局 `TMP_InputField` 快捷热键隔离与手柄未激活高亮控制。
 - `ScrollFocus` - 自动同步水平/垂直 `Scrollbar.interactable`。
 - `UI/Widgets` - 零三方依赖通用微组件：`UIClampBase`、`UIDragHandler`、`UISimpleDrag`、`UIResizeHandle`、`UIZoomController`、`UITiltEffect`。
+
+## 2.15.0 candidate · Conversation and routes
+
+ConversationPresenter and ConversationPanel separate choice focus and portrait presentation from dialogue execution. MapRouteRibbon presents caller-owned route data without loading scenes. The application owns input, styling, localisation and committing a selected action.

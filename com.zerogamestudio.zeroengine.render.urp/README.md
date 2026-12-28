@@ -441,3 +441,7 @@ references are for verification only.
 Run `ZeroEngine.WorldShift.Tests.Editor` in an isolated project to verify the
 controller and renderer contracts. Project transitions additionally require their
 own scene and visual acceptance before adoption.
+
+## 1.2.0 candidate · Threshold adaptation
+
+DoorwayTransition, ThresholdFraming and ThresholdExposure model threshold intent, projection and luminance adaptation. ThresholdVolume applies an owned camera volume. Dispose borrowed camera state before the camera is destroyed. The host retains control of player motion and opaque doorway geometry.

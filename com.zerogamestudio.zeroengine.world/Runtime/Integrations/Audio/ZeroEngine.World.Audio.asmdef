@@ -1,0 +1,32 @@
+{
+    "name": "ZeroEngine.World.Audio",
+    "rootNamespace": "ZeroEngine.World.Audio",
+    "references": [
+        "ZeroEngine.Core",
+        "ZeroEngine.World",
+        "ZeroEngine.Audio"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZE_WORLD_HAS_AUDIO",
+        "ZE_WORLD_HAS_LINKS"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.zerogamestudio.zeroengine.audio",
+            "expression": "2.4.0",
+            "define": "ZE_WORLD_HAS_AUDIO"
+        },
+        {
+            "name": "com.zerogamestudio.zeroengine.core",
+            "expression": "2.19.0",
+            "define": "ZE_WORLD_HAS_LINKS"
+        }
+    ],
+    "noEngineReferences": false
+}
