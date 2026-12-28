@@ -148,3 +148,126 @@ test('Cloudflare entry ignores ExecutionContext as a fetch implementation', asyn
   try { assert.equal((await router.fetch(req(), env, {waitUntil() {}})).status, 200); }
   finally { globalThis.fetch = original; }
 });
+
+test('R2 CAS v4 serves O(1) version, >512KiB metadata, verified tarballs, indexes, and fails closed on HMAC/digest tamper', async () => {
+  const enc = new TextEncoder();
+  const store = new Map();
+  const bucket = {
+    async get(key) {
+      const data = store.get(key);
+      if (!data) return null;
+      return {async arrayBuffer() { return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength); }};
+    },
+  };
+  async function sha256(bytes) {
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(d, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function canonicalSort(v) {
+    if (Array.isArray(v)) return v.map(canonicalSort);
+    if (v && typeof v === 'object') {
+      const o = {};
+      for (const k of Object.keys(v).sort()) o[k] = canonicalSort(v[k]);
+      return o;
+    }
+    return v;
+  }
+  function canonicalBytes(v) { return enc.encode(JSON.stringify(canonicalSort(v)) + '\n'); }
+  async function signPointer(ptr, keyText) {
+    const unsigned = {...ptr}; delete unsigned.signature;
+    const key = await crypto.subtle.importKey('raw', enc.encode(keyText), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, canonicalBytes(unsigned)));
+    return Array.from(mac, b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  const pkg = 'com.zerogamestudio.zeroengine.big';
+  const ver = '1.2.3';
+  const asset = `${pkg}-${ver}.tgz`;
+  const tarballBytes = enc.encode('signed-r2-tarball-payload');
+  const tarballSha = await sha256(tarballBytes);
+  const blobKey = `blobs/sha256/${tarballSha}`;
+  store.set(blobKey, tarballBytes);
+
+  const verDoc = {
+    name: pkg, version: ver, description: 'Big pkg',
+    dist: {integrity: 'sha512-test', tarball: `${release.publicBase}/${pkg}/-/${asset}`},
+    zgsPilot: {sourceCommit: 'a'.repeat(40)},
+  };
+  const verBytes = canonicalBytes(verDoc);
+  const verSha = await sha256(verBytes);
+  const verKey = `versions/${pkg}/${ver}/${verSha}.json`;
+  store.set(verKey, verBytes);
+
+  // Oversized metadata (>512 KiB) to prove R2 CAS eliminates the legacy 512 KiB single-package ceiling.
+  const largeDoc = {name: pkg, 'dist-tags': {latest: ver}, versions: {[ver]: verDoc}, padding: 'x'.repeat(600 * 1024)};
+  const metaBytes = canonicalBytes(largeDoc);
+  assert.ok(metaBytes.byteLength > 512 * 1024);
+  const metaSha = await sha256(metaBytes);
+  const metaKey = `packages/${pkg}/${metaSha}.json`;
+  store.set(metaKey, metaBytes);
+
+  const snapshot = {
+    schemaVersion: 4, generation: 1, publicBase: release.publicBase, updatedAt: '2026-12-28T12:00:00Z',
+    packages: {
+      [pkg]: {
+        metaKey, metaSha256: metaSha, tags: {latest: ver}, summary: {description: 'Big pkg'},
+        versions: {[ver]: {asset, bytes: tarballBytes.byteLength, sha256: tarballSha, sha512: 'sha512-test',
+          sourceCommit: 'a'.repeat(40), blobKey, recordKey: verKey, recordSha256: verSha}},
+      },
+    },
+  };
+  const snapBytes = canonicalBytes(snapshot);
+  const rootSha = await sha256(snapBytes);
+  const rootKey = `catalog/0000000001/${rootSha}.json`;
+  store.set(rootKey, snapBytes);
+
+  const allBytes = canonicalBytes({_updated: 0, [pkg]: {name: pkg, versions: {[ver]: verDoc}, 'dist-tags': {latest: ver}}});
+  const allSha = await sha256(allBytes);
+  const allKey = `indexes/${rootSha}/all.json`;
+  store.set(allKey, allBytes);
+
+  const searchBytes = canonicalBytes({objects: [{package: {name: pkg, version: ver}}], total: 1, time: snapshot.updatedAt});
+  const searchSha = await sha256(searchBytes);
+  const searchKey = `indexes/${rootSha}/search.json`;
+  store.set(searchKey, searchBytes);
+
+  const hmacKey = 'unit-test-hmac-secret';
+  const pointer = {
+    schemaVersion: 4, generation: 1, rootSha256: rootSha, rootKey, previousRootSha256: '',
+    releaseId: 'rel-001', updatedAt: snapshot.updatedAt, publicBase: release.publicBase,
+    indexes: {allKey, allSha256: allSha, searchKey, searchSha256: searchSha},
+  };
+  pointer.signature = await signPointer(pointer, hmacKey);
+  store.set('current', canonicalBytes(pointer));
+
+  const r2Env = {ZE_CATALOG_R2: bucket, CATALOG_HMAC_KEY: hmacKey};
+  const noFetch = () => assert.fail('R2 CAS must not invoke upstream fetcher');
+
+  const vResp = await handle(req(`/${pkg}/${ver}`), r2Env, noFetch);
+  assert.equal(vResp.status, 200);
+  assert.equal(vResp.headers.get('X-ZE-Package-Source'), 'r2-cas');
+  assert.equal((await vResp.json()).version, ver);
+
+  const mResp = await handle(req(`/${pkg}`), r2Env, noFetch);
+  assert.equal(mResp.status, 200);
+  assert.ok((await mResp.json()).padding.length === 600 * 1024);
+
+  const tResp = await handle(req(`/${pkg}/-/${asset}`), r2Env, noFetch);
+  assert.equal(tResp.status, 200);
+  assert.equal(tResp.headers.get('ETag'), `"${tarballSha}"`);
+  assert.equal(await tResp.text(), 'signed-r2-tarball-payload');
+
+  const allResp = await handle(req('/-/all'), r2Env, noFetch);
+  assert.equal(allResp.status, 200);
+  assert.ok((await allResp.json())[pkg]);
+
+  // Tamper HMAC or omit CATALOG_HMAC_KEY -> 503 fail closed
+  const badHmacEnv = {ZE_CATALOG_R2: bucket, CATALOG_HMAC_KEY: 'wrong-key'};
+  assert.equal((await handle(req(`/${pkg}/${ver}`), badHmacEnv, noFetch)).status, 503);
+  const missingKeyEnv = {ZE_CATALOG_R2: bucket};
+  assert.equal((await handle(req(`/${pkg}/${ver}`), missingKeyEnv, noFetch)).status, 503);
+
+  // Tamper version object bytes -> 503 fail closed
+  store.set(verKey, enc.encode('{"tampered":true}'));
+  assert.equal((await handle(req(`/${pkg}/${ver}`), r2Env, noFetch)).status, 503);
+});

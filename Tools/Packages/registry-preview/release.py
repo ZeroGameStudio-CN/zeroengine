@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import importlib.util
 import json
@@ -12,10 +13,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
 from activate_release import INDEX_LIMIT, active_version, activate, check_public_index, sha
+from catalog_store import LocalCasBackend, R2ApiBackend, commit_release_v4, read_current, read_snapshot, stage_signed_blobs
+from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
 from publish_release import PUBLIC, dump, get, prepare_backup, verify_bytes
 from sign_release import DELIVERY_PROFILES, GIT_ID, PACKAGE, VERSION, catalog_json, plan_selected, prepare_selected
@@ -26,16 +30,54 @@ from worker_release import TOOLS, require_trust, tool_digest, unpack_bundle, wri
 SOURCE = Path(__file__).resolve().parent
 REPOSITORY = SOURCE.parents[2]
 CATALOG = SOURCE / 'release-manifest.mjs'
+DEFAULT_DELIVERY_MATRIX = SOURCE / 'delivery-matrix.json'
 ORGANIZATION = '16767998560366'
 # The publisher runs the deployed immutable tool release. The controller's
 # catalog and verification fixes can ship without updating the signer.
 WORKER_TOOLS_COMMIT = '9ef6ef55b06479acd285eed8d7c9b16fddecb770'
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
        '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3', 'zgs-worker-linux-01']
+_TIMING_LOCK = threading.Lock()
 
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def resolve_delivery_matrix(
+    matrix_path: Path | None,
+    selection: dict[str, str | None],
+    *,
+    cli_profile: str | None = None,
+    cli_full_packages=(),
+    cli_testables=(),
+) -> tuple[str | None, list[str], list[str]]:
+    """Resolve effective delivery profile, full-v1 package list, and consumer testables."""
+    full_pkgs = set(cli_full_packages or ())
+    testables = set(cli_testables or ())
+    profile = cli_profile
+    if matrix_path is not None:
+        doc = json.loads(Path(matrix_path).read_text(encoding='utf-8-sig'))
+        if doc.get('schemaVersion') != 1:
+            raise ValueError('Unsupported delivery-matrix.json schemaVersion')
+        if profile is None:
+            profile = doc.get('defaultProfile')
+        if profile not in DELIVERY_PROFILES:
+            raise ValueError(f'Unknown delivery profile in delivery-matrix: {profile}')
+        for pkg in doc.get('fullProfilePackages') or ():
+            if not PACKAGE.fullmatch(pkg):
+                raise ValueError('Invalid package in delivery-matrix fullProfilePackages: ' + str(pkg))
+            full_pkgs.add(pkg)
+        for consumer_cfg in (doc.get('consumers') or {}).values():
+            for pkg in (consumer_cfg or {}).get('testables') or ():
+                if PACKAGE.fullmatch(pkg):
+                    testables.add(pkg)
+                    full_pkgs.add(pkg)
+    if profile is not None:
+        full_pkgs |= testables
+    testables |= full_pkgs
+    # Only enforce full-v1 overrides on packages in the selected closure or declared testables.
+    return profile, sorted(full_pkgs), sorted(testables)
 
 
 def check_consumer(project):
@@ -106,7 +148,8 @@ def release_lock():
     command = shlex.join(['sudo', '-n', 'flock', '-n', '/run/lock/zgs-ze-upm-release.lock',
                           'sh', '-c', 'printf "locked\\n"; cat >/dev/null'])
     with subprocess.Popen([*SSH, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as session:
+                          stderr=subprocess.DEVNULL,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as session:
         try:
             if session.stdout.readline() != b'locked\n':
                 raise RuntimeError('Worker01 is unreachable or another ZE release is active')
@@ -125,7 +168,8 @@ def worker(intent, mode, stdin, stdout):
     tools = json.dumps(intent['workerTools'], separators=(',', ':'))
     command = shlex.join(['sudo', '-n', 'python3', '-B', '-c', program, mode, intent['run'],
                           intent['planSha256'], tools])
-    result = subprocess.run([*SSH, command], stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, timeout=600)
+    result = subprocess.run([*SSH, command], stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, timeout=600,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if result.returncode:
         detail = result.stderr.decode(errors='replace').strip().splitlines()
         raise RuntimeError(f'Worker01 {mode} failed (exit {result.returncode}): ' + (detail[-1] if detail else 'no reply'))
@@ -192,9 +236,32 @@ def timed(output, name, action):
         return value
     finally:
         row = {'phase': name, 'seconds': round(time.monotonic() - start, 3), 'outcome': outcome}
-        with (output / 'timings.jsonl').open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps(row) + '\n')
-        print(json.dumps(row), flush=True)
+        with _TIMING_LOCK:
+            with (output / 'timings.jsonl').open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps(row) + '\n')
+            print(json.dumps(row), flush=True)
+
+
+def run_post_sign_parallel(tasks: dict[str, callable], output: Path | None = None) -> dict:
+    """Execute independent post-sign phases (delivery_audit || unity || r2_stage_blobs) in parallel."""
+    if not tasks:
+        return {}
+    results = {}
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = {
+            name: pool.submit((lambda n=name, fn=fn: timed(output, n, fn) if output is not None else fn()))
+            for name, fn in tasks.items()
+        }
+        first_error = None
+        for name, fut in futures.items():
+            try:
+                results[name] = fut.result()
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+    return results
 
 
 def finish_catalog(before, candidate):
@@ -211,14 +278,41 @@ def finish_catalog(before, candidate):
     return digest
 
 
+def _open_r2_backend(args):
+    local_root = getattr(args, 'r2_local_root', None)
+    if local_root is not None:
+        return LocalCasBackend(Path(local_root).resolve())
+    account_id = os.environ.get('CF_ACCOUNT_ID', '').strip()
+    bucket = os.environ.get('ZE_R2_BUCKET', '').strip()
+    api_token = os.environ.get('CF_API_TOKEN', '').strip()
+    return R2ApiBackend(account_id, bucket, api_token)
+
+
 def release(args, selection, output):
     start = time.monotonic()
-    delivery_profile = getattr(args, 'delivery_profile', None)
-    full_packages = sorted(set(getattr(args, 'full_package', ()) or ()))
-    testable_packages = sorted(set(full_packages) | set(getattr(args, 'testable', ()) or ()))
+    matrix_path = getattr(args, 'delivery_matrix', None)
+    delivery_profile, full_packages, testable_packages = resolve_delivery_matrix(
+        matrix_path,
+        selection,
+        cli_profile=getattr(args, 'delivery_profile', None),
+        cli_full_packages=getattr(args, 'full_package', ()) or (),
+        cli_testables=getattr(args, 'testable', ()) or (),
+    )
+    storage_mode = getattr(args, 'storage', 'embedded')
+    async_queue = getattr(args, 'async_github_backup', None)
+    warm_slot = getattr(args, 'warm_slot', None)
+    force_cold = bool(getattr(args, 'force_cold', False))
+
+    if async_queue is not None:
+        if storage_mode != 'r2':
+            raise ValueError('--async-github-backup requires --storage r2 (Worker01 + R2 dual durability)')
+        check_admission_allowed(Path(async_queue))
+
     source_identity = {'commit': args.commit, 'selection': selection}
     if delivery_profile is not None or full_packages or testable_packages:
         source_identity['delivery'] = {'profile': delivery_profile, 'fullPackages': full_packages, 'testables': testable_packages}
+    if storage_mode != 'embedded':
+        source_identity['storage'] = storage_mode
     intent_file = output / 'release-intent.json'
     completed_file = output / 'release-receipt.json'
     before, prepared, signed = (output / name for name in ('catalog-before.mjs', 'prepared', 'signed'))
@@ -231,14 +325,18 @@ def release(args, selection, output):
             raise ValueError('Resume the same reviewed output, commit and package selection')
         if completed_file.exists():
             report = read(completed_file)
-            check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(candidate))
-            if report['catalogSha256'] != sha(candidate):
-                raise ValueError('The completed catalog receipt differs')
+            if storage_mode == 'embedded':
+                check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(candidate))
+                if report['catalogSha256'] != sha(candidate):
+                    raise ValueError('The completed catalog receipt differs')
             return report
     else:
         output.mkdir(parents=True, exist_ok=False)
 
     control_sources = {name: sha(SOURCE / name) for name in ('edge-router.mjs', 'wrangler.toml')}
+    r2_backend = _open_r2_backend(args) if storage_mode == 'r2' else None
+    r2_hmac_key = os.environ.get('ZE_CATALOG_HMAC_KEY') or None
+
     with release_lock() as lock:
         if not args.resume:
             def prepare():
@@ -254,16 +352,33 @@ def release(args, selection, output):
                 shutil.copyfile(CATALOG, before)
                 control.mkdir()
                 shutil.copyfile(SOURCE / 'wrangler.toml', control / 'wrangler.toml')
-                catalog = catalog_json(before)
+                if storage_mode == 'r2' and r2_backend is not None:
+                    r2_ptr, _ = read_current(r2_backend, hmac_key=r2_hmac_key)
+                    if r2_ptr is not None:
+                        catalog = read_snapshot(r2_backend, r2_ptr)
+                        # Persist exact pre-commit R2 snapshot as baseline catalog & pre-commit package metadata for offline backup!
+                        before.write_text('export default ' + json.dumps(catalog, indent=2) + ';\n', encoding='utf-8')
+                        prev_meta_map = {}
+                        for pkg_name, pkg_info in catalog.get('packages', {}).items():
+                            mkey = pkg_info.get('metaKey')
+                            if mkey:
+                                mgot = r2_backend.get(mkey)
+                                if mgot is not None:
+                                    prev_meta_map[pkg_name] = json.loads(mgot[0].decode('utf-8')).get('versions', {})
+                        dump(output / 'r2-previous-metadata.json', prev_meta_map)
+                    else:
+                        catalog = catalog_json(before)
+                        dump(output / 'r2-previous-metadata.json', {})
+                else:
+                    catalog = catalog_json(before)
                 prepare_selected(REPOSITORY, args.commit, selection, ORGANIZATION, prepared, catalog['packages'],
                                  delivery_profile=delivery_profile, full_profile_packages=full_packages)
                 audit_delivery(prepared, signed=None, testables=testable_packages,
                                catalog_packages=catalog['packages'],
                                output_file=output / 'delivery-audit-prepared.json')
-                version = active_version(args.node, args.wrangler, control)
-                # Pre-deploy readback may hit an older Worker before edge-router v3 field rollout;
-                # post-activation check_public_index enforces strict_v3_provenance=True on the new Worker.
-                check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog, strict_v3_provenance=False)
+                version = active_version(args.node, args.wrangler, control) if storage_mode == 'embedded' else 'r2-cas'
+                if storage_mode == 'embedded':
+                    check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog, strict_v3_provenance=False)
                 plan_sha = sha(prepared / 'release-input.json')
                 details = {'source': source_identity, 'run': uuid.uuid4().hex, 'baselineSha256': sha(before),
                            'controlSources': control_sources, 'workerTools': worker_tools,
@@ -282,52 +397,115 @@ def release(args, selection, output):
             signature = timed(output, 'sign', lambda: sign(intent, prepared, signed))
         else:
             signature = signed_receipt(prepared, signed)
-        timed(output, 'delivery_audit', lambda: audit_delivery(
-            prepared, signed=signed, testables=testable_packages,
-            catalog_packages=catalog_json(before)['packages'],
-            output_file=output / 'delivery-audit-signed.json',
-        ))
+
+        before_catalog_packages = catalog_json(before)['packages']
+        parallel_tasks: dict[str, callable] = {
+            'delivery_audit': lambda: audit_delivery(
+                prepared, signed=signed, testables=testable_packages,
+                catalog_packages=before_catalog_packages,
+                output_file=output / 'delivery-audit-signed.json',
+            ),
+        }
         if not local_proof.exists():
             if local_proof.parent.exists():
                 raise RuntimeError('Resolve the original isolated Unity attempt before retrying')
-            timed(output, 'unity', lambda: verify(prepared, signed, local_proof.parent,
-                                                 args.unity, args.editor, False, args.unity_seconds))
+            parallel_tasks['unity'] = lambda: verify(
+                prepared, signed, local_proof.parent,
+                args.unity, args.editor, False, args.unity_seconds,
+                warm_slot=warm_slot, force_cold=force_cold,
+                catalog_packages=before_catalog_packages, release_id=intent['run'],
+            )
+        if r2_backend is not None:
+            parallel_tasks['r2_stage_blobs'] = lambda: stage_signed_blobs(r2_backend, signed, signature)
+        run_post_sign_parallel(parallel_tasks, output=output)
+
         trust = read(local_proof)
         require_trust(signature, trust)
         if not export.exists():
             timed(output, 'worker01', lambda: stage(intent, signed, local_proof, trust, export))
 
-        promoted = promotion / 'promotion-receipt.json'
-        if not promoted.exists():
-            if promotion.exists():
-                # Metadata assets and the GitHub tag are immutable. Reuse the
-                # original origin and prepare an identical backup in a fresh folder.
-                promotion.rename(output / ('partial-promotion-' + uuid.uuid4().hex))
-            check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(before), strict_v3_provenance=False)
-            timed(output, 'github', lambda: prepare_backup(before, [export], intent['tag'], promotion, local_proof))
-        original = promotion / 'edge-versioned'
-        resumed = promotion / 'edge-resumed'
-        activation = next((path for path in (resumed, original) if (path / 'activation-receipt.json').exists()), None)
-        if activation:
-            deployed = read(activation / 'activation-receipt.json')
-            if active_version(args.node, args.wrangler, control) != deployed['activeVersion']:
-                raise ValueError('The previously activated package release changed')
-            check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(candidate))
-        else:
-            if sha(CATALOG) != intent['baselineSha256']:
-                raise ValueError('The checked-out registry catalog changed')
-            retry = None
-            if original.exists():
-                if resumed.exists() or not (original / 'rollback-receipt.json').is_file():
-                    raise RuntimeError('Inspect the original Cloudflare activation readback before retrying')
-                retry = original
+        if storage_mode == 'r2':
+            origin_receipt = read(export / 'origin-receipt.json')
             if lock.poll() is not None:
                 raise RuntimeError('The Worker01 release lock was lost')
-            deployed = timed(output, 'activate', lambda: activate(promotion, before, args.node, args.wrangler,
-                                                                  intent['beforeVersion'], resume=retry))
-        digest = finish_catalog(before, candidate)
-        report = {'commit': args.commit, 'packages': signature['versions'], 'githubRelease': read(promoted)['githubRelease'],
-                  'workerVersion': deployed['activeVersion'], 'catalogSha256': digest, 'unityProof': str(local_proof)}
+            r2_commit_receipt = output / 'r2-commit-receipt.json'
+            if r2_commit_receipt.is_file():
+                pointer = read(r2_commit_receipt)
+                live_ptr, _ = read_current(r2_backend, hmac_key=r2_hmac_key)
+                if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
+                    raise ValueError('Resumed R2 Catalog v4 commit receipt no longer matches active R2 pointer')
+            else:
+                pointer = timed(output, 'r2_commit', lambda: commit_release_v4(
+                    r2_backend,
+                    entries=origin_receipt['entries'],
+                    release_id=intent['run'],
+                    signed_root=signed,
+                    public_base=PUBLIC,
+                    hmac_key=r2_hmac_key,
+                ))
+                dump(r2_commit_receipt, pointer)
+            prev_meta_path = output / 'r2-previous-metadata.json'
+            prev_meta_obj = read(prev_meta_path) if prev_meta_path.is_file() else {}
+            backup_report = None
+            if async_queue is not None:
+                backup_report = timed(output, 'github_enqueue', lambda: enqueue_backup(
+                    Path(async_queue),
+                    release_id=intent['run'],
+                    tag=intent['tag'],
+                    commit=args.commit,
+                    catalog_before_path=before,
+                    export_dirs=[export],
+                    trust_path=local_proof,
+                    output_dir=promotion,
+                    previous_metadata_path=prev_meta_path if prev_meta_path.is_file() else None,
+                ))
+            else:
+                promoted = promotion / 'promotion-receipt.json'
+                if not promoted.exists():
+                    timed(output, 'github', lambda: prepare_backup(
+                        before, [export], intent['tag'], promotion, local_proof,
+                        previous_metadata=prev_meta_obj,
+                    ))
+                backup_report = read(promoted)
+            report = {
+                'commit': args.commit,
+                'packages': signature['versions'],
+                'storage': 'r2',
+                'catalogPointer': pointer,
+                'githubBackup': backup_report,
+                'unityProof': str(local_proof),
+            }
+        else:
+            promoted = promotion / 'promotion-receipt.json'
+            if not promoted.exists():
+                if promotion.exists():
+                    promotion.rename(output / ('partial-promotion-' + uuid.uuid4().hex))
+                check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(before), strict_v3_provenance=False)
+                timed(output, 'github', lambda: prepare_backup(before, [export], intent['tag'], promotion, local_proof))
+            original = promotion / 'edge-versioned'
+            resumed = promotion / 'edge-resumed'
+            activation = next((path for path in (resumed, original) if (path / 'activation-receipt.json').exists()), None)
+            if activation:
+                deployed = read(activation / 'activation-receipt.json')
+                if active_version(args.node, args.wrangler, control) != deployed['activeVersion']:
+                    raise ValueError('The previously activated package release changed')
+                check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog_json(candidate))
+            else:
+                if sha(CATALOG) != intent['baselineSha256']:
+                    raise ValueError('The checked-out registry catalog changed')
+                retry = None
+                if original.exists():
+                    if resumed.exists() or not (original / 'rollback-receipt.json').is_file():
+                        raise RuntimeError('Inspect the original Cloudflare activation readback before retrying')
+                    retry = original
+                if lock.poll() is not None:
+                    raise RuntimeError('The Worker01 release lock was lost')
+                deployed = timed(output, 'activate', lambda: activate(promotion, before, args.node, args.wrangler,
+                                                                      intent['beforeVersion'], resume=retry))
+            digest = finish_catalog(before, candidate)
+            report = {'commit': args.commit, 'packages': signature['versions'], 'githubRelease': read(promoted)['githubRelease'],
+                      'workerVersion': deployed['activeVersion'], 'catalogSha256': digest, 'unityProof': str(local_proof)}
+
         try:
             worker(intent, 'clean', subprocess.DEVNULL, subprocess.DEVNULL)
         except (RuntimeError, subprocess.TimeoutExpired):
@@ -351,10 +529,22 @@ def main():
     parser.add_argument('--package', action='append', default=[], metavar='NAME[=VERSION]')
     parser.add_argument('--delivery-profile', choices=sorted(DELIVERY_PROFILES),
                         help='Optional v3 delivery profile (full-v1 or consumer-v1)')
+    parser.add_argument('--delivery-matrix', type=Path,
+                        help='Path to delivery-matrix.json (defaults profile to consumer-v1 with full-v1 overrides)')
     parser.add_argument('--full-package', action='append', default=[], metavar='NAME',
                         help='Force full-v1 delivery (keep Tests/) for specific packages such as consumer testables')
     parser.add_argument('--testable', action='append', default=[], metavar='NAME',
                         help='Consumer testable package verified to retain complete Tests/ across prepared and reused packages')
+    parser.add_argument('--storage', choices=('embedded', 'r2'), default='embedded',
+                        help='Catalog activation storage mode: embedded Worker manifest or zero-redeploy R2 CAS v4')
+    parser.add_argument('--r2-local-root', type=Path,
+                        help='Local CAS directory backend for testing --storage r2 without network credentials')
+    parser.add_argument('--async-github-backup', type=Path,
+                        help='Durable async GitHub backup queue directory (requires --storage r2)')
+    parser.add_argument('--warm-slot', type=Path,
+                        help='Dedicated warm Unity 6000.7 sign-verify slot (auto-falls back to cold on high-risk or error)')
+    parser.add_argument('--force-cold', action='store_true',
+                        help='Force cold isolated Unity verification even when --warm-slot is configured')
     parser.add_argument('--output', type=Path, help='External release evidence directory')
     parser.add_argument('--project', type=Path, help='Check a consumer project using signed ZE archives')
     parser.add_argument('--editor', default=os.environ.get('ZE_RELEASE_EDITOR'))
@@ -372,10 +562,10 @@ def main():
         if not PACKAGE.fullmatch(name) or name in selection or (separator and not VERSION.fullmatch(version)):
             parser.error('Choose each public package once, with a complete optional version')
         selection[name] = version or None
-    if args.full_package and not args.delivery_profile:
-        parser.error('--full-package requires --delivery-profile')
-    if (args.delivery_profile or args.full_package) and not selection:
-        parser.error('--delivery-profile and --full-package require --package')
+    if args.full_package and not (args.delivery_profile or args.delivery_matrix):
+        parser.error('--full-package requires --delivery-profile or --delivery-matrix')
+    if (args.delivery_profile or args.full_package or args.delivery_matrix) and not selection:
+        parser.error('--delivery-profile, --delivery-matrix and --full-package require --package')
     for full_pkg in (*args.full_package, *args.testable):
         if not PACKAGE.fullmatch(full_pkg):
             parser.error('Invalid package name: ' + full_pkg)
@@ -391,28 +581,34 @@ def main():
         report = {'archives': check_consumer(args.project)} if args.project else {}
         if args.check:
             if selection:
+                eff_profile, eff_full, eff_testables = resolve_delivery_matrix(
+                    args.delivery_matrix, selection,
+                    cli_profile=args.delivery_profile,
+                    cli_full_packages=args.full_package,
+                    cli_testables=args.testable,
+                )
                 catalog_packages = catalog_json(CATALOG)['packages']
                 resolved, pending = plan_selected(
                     REPOSITORY, args.commit, selection, ORGANIZATION, catalog_packages,
-                    delivery_profile=args.delivery_profile, full_profile_packages=args.full_package,
+                    delivery_profile=eff_profile, full_profile_packages=eff_full,
                 )
-                testables = sorted(set(args.full_package) | set(args.testable))
-                check_plan_testables(resolved, pending, testables, catalog_packages,
-                                     delivery_profile=args.delivery_profile)
+                check_plan_testables(resolved, pending, eff_testables, catalog_packages,
+                                     delivery_profile=eff_profile)
                 report.update(commit=args.commit, packages=resolved, newVersions=len(pending))
-                if args.delivery_profile is not None:
-                    report['deliveryProfile'] = args.delivery_profile
-                    report['fullPackages'] = sorted(set(args.full_package))
-                if testables:
-                    report['testables'] = testables
+                if eff_profile is not None:
+                    report['deliveryProfile'] = eff_profile
+                    report['fullPackages'] = eff_full
+                if eff_testables:
+                    report['testables'] = eff_testables
             print(json.dumps(report, ensure_ascii=False), flush=True)
             return
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
-    if not args.output or not args.editor or not args.wrangler:
+    if not args.output or not args.editor or (args.storage == 'embedded' and not args.wrangler):
         parser.error('Provide an evidence directory, Unity Editor and Wrangler JavaScript entry point')
-    for name in ('unity', 'editor', 'node', 'wrangler'):
+    required_tools = ('unity', 'editor', 'node', 'wrangler') if args.storage == 'embedded' else ('unity', 'editor')
+    for name in required_tools:
         setattr(args, name, executable(parser, getattr(args, name), name))
     output = args.output.resolve()
     if output.is_relative_to(REPOSITORY) or any((path / 'Packages/manifest.json').is_file()

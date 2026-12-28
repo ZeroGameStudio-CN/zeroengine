@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "defaultProfile": "consumer-v1",
+  "fullProfilePackages": [
+    "com.zerogamestudio.zeroengine.ci",
+    "com.zerogamestudio.zeroengine.render.urp"
+  ],
+  "consumers": {
+    "POB": {
+      "testables": [
+        "com.zerogamestudio.zeroengine.render.urp"
+      ]
+    }
+  }
+}

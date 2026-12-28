@@ -1,7 +1,11 @@
 import release from './release-manifest.mjs';
 
 const MAX_METADATA = 512 * 1024;
-function route(path) {
+const MAX_V4_OBJECT = 64 * 1024 * 1024;
+const SHA256_RE = /^[a-f0-9]{64}$/;
+const snapshotCache = new Map();
+
+function routeLegacy(path) {
   for (const [name, catalog] of Object.entries(release.packages)) {
     if (path === `/${name}` || path === `/${name}/`) return {kind: 'metadata', name};
     for (const [version, item] of Object.entries(catalog.versions)) {
@@ -12,6 +16,31 @@ function route(path) {
   if (path === '/-/ping') return {kind: 'ping'};
   if (path === '/-/all') return {kind: 'all'};
   if (path === '/-/v1/search') return {kind: 'search'};
+  return null;
+}
+
+function routeV4(path, snapshot) {
+  if (path === '/-/ping') return {kind: 'ping'};
+  if (path === '/-/all') return {kind: 'all'};
+  if (path === '/-/v1/search') return {kind: 'search'};
+  const trimmed = path.replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!trimmed) return null;
+  const parts = trimmed.split('/');
+  const name = parts[0];
+  const catalog = snapshot.packages?.[name];
+  if (!catalog) return null;
+  if (parts.length === 1) return {kind: 'metadata', name, catalog};
+  if (parts.length === 2) {
+    const version = parts[1];
+    const item = catalog.versions?.[version];
+    return item ? {kind: 'version', name, version, item, catalog} : null;
+  }
+  if (parts.length === 3 && parts[1] === '-') {
+    const asset = parts[2];
+    for (const [version, item] of Object.entries(catalog.versions ?? {})) {
+      if (item.asset === asset) return {kind: 'tarball', name, version, item, catalog};
+    }
+  }
   return null;
 }
 
@@ -33,13 +62,71 @@ async function bytes(response, maximum) {
   return result;
 }
 
-function validateMetadata(value, name, {versions, tags}) {
+async function sha256Hex(data) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  return Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
+}
+
+function canonicalSort(value) {
+  if (Array.isArray(value)) return value.map(canonicalSort);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = canonicalSort(value[key]);
+    return out;
+  }
+  return value;
+}
+
+async function verifyPointerHmac(pointer, env) {
+  const keyText = env?.CATALOG_HMAC_KEY;
+  if (!keyText) {
+    // Fail closed unless unsigned mode is explicitly opted in AND pointer has no signature.
+    return env?.ALLOW_UNSIGNED_CATALOG === '1' && !pointer?.signature;
+  }
+  if (typeof pointer?.signature !== 'string' || !SHA256_RE.test(pointer.signature)) return false;
+  const unsigned = {};
+  for (const [k, v] of Object.entries(pointer)) {
+    if (k !== 'signature') unsigned[k] = v;
+  }
+  const payload = new TextEncoder().encode(JSON.stringify(canonicalSort(unsigned)) + '\n');
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(keyText), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign'],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, payload));
+  const expected = Array.from(mac, b => b.toString(16).padStart(2, '0')).join('');
+  if (expected.length !== pointer.signature.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ pointer.signature.charCodeAt(i);
+  return diff === 0;
+}
+
+function requireSha256(digest, label) {
+  if (typeof digest !== 'string' || !SHA256_RE.test(digest)) {
+    throw new Error(`missing-or-invalid-sha256:${label}`);
+  }
+  return digest;
+}
+
+async function readR2VerifiedBytes(bucket, key, expectedSha256, maxBytes = MAX_V4_OBJECT, {allowUnverifiedPointer = false} = {}) {
+  const obj = await bucket.get(key);
+  if (!obj) return null;
+  const buf = new Uint8Array(await obj.arrayBuffer());
+  if (buf.byteLength > maxBytes) throw new Error('r2-object-too-large');
+  if (!allowUnverifiedPointer) {
+    const reqDigest = requireSha256(expectedSha256, key);
+    const actual = await sha256Hex(buf);
+    if (actual !== reqDigest) throw new Error('r2-digest-mismatch');
+  }
+  return buf;
+}
+
+function validateMetadata(value, name, {versions, tags}, publicBase = release.publicBase) {
   if (value?.name !== name || !value.versions) throw new Error('invalid-metadata');
   for (const [version, expected] of Object.entries(versions)) {
     const actual = value.versions[version];
     if (actual?.name !== name || actual.version !== version || actual.zgsPilot?.sourceCommit !== expected.sourceCommit ||
         actual.dist?.integrity !== expected.sha512 ||
-        actual.dist?.tarball !== `${release.publicBase}/${name}/-/${expected.asset}`)
+        actual.dist?.tarball !== `${publicBase}/${name}/-/${expected.asset}`)
       throw new Error('metadata-provenance-mismatch');
     if (expected.sourceTree && actual.zgsPilot?.sourceTree !== expected.sourceTree)
       throw new Error('metadata-tree-mismatch');
@@ -78,32 +165,33 @@ async function request(fetcher, url, headers, timeout, redirect) {
 
 async function verifyTarball(response, item) {
   const data = await bytes(response, item.bytes);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-  const hash = Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
+  const hash = await sha256Hex(data);
   if (data.byteLength !== item.bytes || hash !== item.sha256) throw new Error('tarball-integrity-mismatch');
   return data;
 }
 
-async function readPackage(selected, env, fetcher) {
+async function readPackage(selected, env, fetcher, catalogMap = release.packages, publicBase = release.publicBase) {
   const {name, item} = selected;
-  const catalog = release.packages[name];
+  const catalog = catalogMap[name];
   const path = item ? `/${name}/-/${item.asset}` : `/${name}`;
   async function decode(response) {
     if (!response.ok) throw new Error('source-unavailable');
     if (item) return verifyTarball(response, item);
-    return validateMetadata(JSON.parse(new TextDecoder().decode(await bytes(response, MAX_METADATA))), name, catalog);
+    return validateMetadata(JSON.parse(new TextDecoder().decode(await bytes(response, MAX_METADATA))), name, catalog, publicBase);
   }
   try {
     const operation = await request(fetcher, new URL(path, env.ORIGIN_URL).href,
       {'X-ZE-Origin-Key': env.ORIGIN_KEY, 'Accept': item ? 'application/octet-stream' : 'application/json'}, 3000, 'manual');
     try {
-    const origin = operation.response;
+      const origin = operation.response;
       if (origin.status === 401 || origin.status === 403) return {status: 403};
       return {data: await decode(origin), source: 'worker01'};
     } finally { operation.done(); }
   } catch {
     try {
-      const operation = await request(fetcher, (item?.githubBase ?? catalog.githubBase) + (item?.asset ?? catalog.metadataAsset),
+      const fallbackBase = item?.githubBase ?? catalog.githubBase;
+      if (!fallbackBase) return {status: 503};
+      const operation = await request(fetcher, fallbackBase + (item?.asset ?? catalog.metadataAsset),
         {'Accept': 'application/octet-stream'}, 8000, 'follow');
       try {
         return {data: await decode(operation.response), source: 'github'};
@@ -141,9 +229,110 @@ function buildIndex(kind) {
   return {objects, total: objects.length, time: release.updatedAt ?? '2026-11-17T00:00:00.000Z'};
 }
 
+async function handleR2Cas(requestInput, env, fetcher) {
+  const bucket = env.ZE_CATALOG_R2;
+  const pathname = new URL(requestInput.url).pathname;
+  let pointer;
+  try {
+    const rawPtr = await readR2VerifiedBytes(bucket, 'current', null, 64 * 1024, {allowUnverifiedPointer: true});
+    if (!rawPtr) return new Response('Catalog pointer missing', {status: 503, headers: {'Cache-Control': 'no-store'}});
+    pointer = JSON.parse(new TextDecoder().decode(rawPtr));
+    if (pointer?.schemaVersion !== 4 || !SHA256_RE.test(pointer.rootSha256 ?? '') || !pointer.rootKey) {
+      throw new Error('invalid-pointer');
+    }
+    if (!(await verifyPointerHmac(pointer, env))) {
+      throw new Error('pointer-hmac-invalid');
+    }
+  } catch {
+    return new Response('Verified catalog pointer unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+  }
+
+  if (pathname === '/-/ping') {
+    return reply(requestInput, {kind: 'ping'}, json({}), 'r2-cas');
+  }
+  if (pathname === '/-/all') {
+    try {
+      const data = await readR2VerifiedBytes(bucket, pointer.indexes.allKey, pointer.indexes.allSha256);
+      if (!data) throw new Error('missing-all-index');
+      return reply(requestInput, {kind: 'all'}, data, 'r2-cas');
+    } catch {
+      return new Response('Verified catalog index unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+    }
+  }
+  if (pathname === '/-/v1/search') {
+    try {
+      const data = await readR2VerifiedBytes(bucket, pointer.indexes.searchKey, pointer.indexes.searchSha256);
+      if (!data) throw new Error('missing-search-index');
+      return reply(requestInput, {kind: 'search'}, data, 'r2-cas');
+    } catch {
+      return new Response('Verified search index unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+    }
+  }
+
+  let snapshot = snapshotCache.get(pointer.rootSha256);
+  if (!snapshot) {
+    try {
+      const snapBytes = await readR2VerifiedBytes(bucket, pointer.rootKey, pointer.rootSha256);
+      if (!snapBytes) throw new Error('missing-snapshot');
+      snapshot = JSON.parse(new TextDecoder().decode(snapBytes));
+      if (snapshotCache.size >= 8) snapshotCache.clear();
+      snapshotCache.set(pointer.rootSha256, snapshot);
+    } catch {
+      return new Response('Verified catalog snapshot unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+    }
+  }
+
+  const selected = routeV4(pathname, snapshot);
+  if (!selected) return new Response('Not found', {status: 404});
+
+  if (selected.kind === 'version') {
+    try {
+      const data = await readR2VerifiedBytes(bucket, selected.item.recordKey, selected.item.recordSha256);
+      if (!data) throw new Error('missing-version-record');
+      return reply(requestInput, selected, data, 'r2-cas');
+    } catch {
+      return new Response('Verified package version unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+    }
+  }
+
+  if (selected.kind === 'metadata') {
+    try {
+      const data = await readR2VerifiedBytes(bucket, selected.catalog.metaKey, selected.catalog.metaSha256);
+      if (!data) throw new Error('missing-package-metadata');
+      return reply(requestInput, selected, data, 'r2-cas');
+    } catch {
+      return new Response('Verified package metadata unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+    }
+  }
+
+  if (selected.kind === 'tarball') {
+    const blobKey = selected.item.blobKey ?? `blobs/sha256/${selected.item.sha256}`;
+    try {
+      const data = await readR2VerifiedBytes(bucket, blobKey, selected.item.sha256, selected.item.bytes);
+      if (data && data.byteLength === selected.item.bytes) {
+        return reply(requestInput, selected, data, 'r2-cas');
+      }
+    } catch {
+      // Fall through to Worker01/GitHub verified fallback if R2 blob is missing or corrupted.
+    }
+    if (env.ORIGIN_URL || selected.item.githubBase || selected.catalog.githubBase) {
+      const fallback = await readPackage(selected, env, fetcher, snapshot.packages, snapshot.publicBase);
+      if (fallback.status === 403)
+        return new Response('Origin access denied', {status: 403, headers: {'Cache-Control': 'no-store'}});
+      if (!fallback.status)
+        return reply(requestInput, selected, fallback.data, fallback.source);
+    }
+    return new Response('Verified package source unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
+  }
+  return new Response('Not found', {status: 404});
+}
+
 export async function handle(requestInput, env, fetcher = fetch) {
   if (!['GET', 'HEAD'].includes(requestInput.method)) return new Response('Method not allowed', {status: 405});
-  const selected = route(new URL(requestInput.url).pathname);
+  if (env?.ZE_CATALOG_R2) {
+    return handleR2Cas(requestInput, env, fetcher);
+  }
+  const selected = routeLegacy(new URL(requestInput.url).pathname);
   if (!selected) return new Response('Not found', {status: 404});
   if (selected.kind === 'all' || selected.kind === 'search') {
     return reply(requestInput, selected, json(buildIndex(selected.kind)), 'catalog');

@@ -1,21 +1,28 @@
-"""Have a disposable Unity Editor verify the exact signed release cohort."""
+"""Have Unity Editor verify the exact signed release cohort (warm slot with cold fallback)."""
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tarfile
+import time
 
 from publish_release import PUBLIC, dump, get, verify_bytes
-from sign_release import run
+from sign_release import ATTESTATION, catalog_json, run
 
 AGENT = 'com.zerogamestudio.zeroengine.ai-support'
 DEFAULT_EDITOR_VERSION = '6000.7.0f1'
 EDITOR_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+[a-z]\d+(?:c\d+)?$')
+SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
+STRUCTURAL_SUFFIXES = frozenset({'.asmdef', '.asmref', '.dll', '.so', '.dylib', '.a', '.bundle', '.rsp', '.def'})
 
 
 def detect_editor_version(editor):
@@ -25,38 +32,319 @@ def detect_editor_version(editor):
     return DEFAULT_EDITOR_VERSION
 
 
-def verify(prepared, signed, output, unity, editor, public, seconds):
-    plan_path = prepared / 'release-input.json'
-    plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
-    signed_release = run(plan_path, signed, verify_only=True)
-    if signed_release.get('schemaVersion') not in (2, 3):
-        raise ValueError('Use a generic signed release cohort')
-    output.mkdir(parents=True, exist_ok=False)
-    project = output / 'Project'
+def delivered_tree_digest(archive_path: Path) -> str:
+    """Compute the deterministic installed-tree SHA-256 matching VerifyReleaseSignatures.cs."""
+    files: dict[str, bytes] = {}
+    with tarfile.open(archive_path, 'r:*') as archive:
+        for member in archive.getmembers():
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or '..' in path.parts or not path.parts or path.parts[0] != 'package':
+                raise ValueError('Unexpected archive path: ' + member.name)
+            if member.isdir():
+                continue
+            if not member.isfile():
+                raise ValueError('Archive links and special files are not admitted: ' + member.name)
+            rel = PurePosixPath(*path.parts[1:]).as_posix()
+            if rel == ATTESTATION:
+                continue
+            files[rel] = archive.extractfile(member).read()
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(files[name]).digest())
+    return digest.hexdigest()
+
+
+def structural_archive_digest(archive_path: Path) -> str:
+    """Hash structural files (.asmdef/.asmref/native plugins + structural package.json fields only).
+
+    Intentionally excludes volatile `version` and `zgsPilot` fields from `package.json` so routine
+    patch/minor releases hit the warm sign-verify slot while dependency/Unity/asmdef/plugin changes
+    automatically trigger cold isolation.
+    """
+    files: dict[str, bytes] = {}
+    with tarfile.open(archive_path, 'r:*') as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            path = PurePosixPath(member.name)
+            if not path.parts or path.parts[0] != 'package':
+                continue
+            rel = PurePosixPath(*path.parts[1:]).as_posix()
+            suffix = PurePosixPath(rel).suffix.lower()
+            if rel == 'package.json':
+                raw_meta = json.loads(archive.extractfile(member).read().decode('utf-8-sig'))
+                structural_meta = {
+                    k: raw_meta.get(k)
+                    for k in ('name', 'unity', 'unityRelease', 'dependencies', 'samples', 'hideInEditor')
+                    if k in raw_meta
+                }
+                files[rel] = json.dumps(structural_meta, sort_keys=True, separators=(',', ':')).encode('utf-8')
+            elif suffix in STRUCTURAL_SUFFIXES:
+                files[rel] = archive.extractfile(member).read()
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(files[name]).digest())
+    return digest.hexdigest()
+
+
+def _latest_catalog_record(catalog_packages: dict | None, name: str) -> dict | None:
+    if not catalog_packages or name not in catalog_packages:
+        return None
+    versions = catalog_packages[name].get('versions') or {}
+    if not versions:
+        return None
+    tags = catalog_packages[name].get('tags') or {}
+    preferred = tags.get('latest') or tags.get('preview') or list(versions)[-1]
+    return versions.get(preferred) or list(versions.values())[-1]
+
+
+def classify_verification_mode(
+    plan: dict,
+    signed_release: dict,
+    signed_root: Path,
+    *,
+    warm_slot: Path | None,
+    public: bool = False,
+    force_cold: bool = False,
+    catalog_packages: dict | None = None,
+    editor_version: str = DEFAULT_EDITOR_VERSION,
+) -> tuple[str, list[str], dict[str, str]]:
+    """Decide warm vs cold Unity signature verification using a fail-closed high-risk matrix."""
+    structural_hashes: dict[str, str] = {}
+    if not public:
+        for name, record in sorted(signed_release.get('packages', {}).items()):
+            archive = signed_root / name / record['asset']
+            if archive.is_file():
+                structural_hashes[name] = structural_archive_digest(archive)
+
+    reasons: list[str] = []
+    if force_cold:
+        reasons.append('forced-cold')
+    if public:
+        reasons.append('public-registry-cold-required')
+    if warm_slot is None:
+        reasons.append('no-warm-slot')
+    if reasons:
+        return 'cold', reasons, structural_hashes
+
+    pkg_names = sorted(signed_release.get('packages', {}).keys())
+    if AGENT in pkg_names:
+        reasons.append('agent-or-tool-package')
+
+    state_file = warm_slot / 'warm-slot-state.json'
+    slot_state = {}
+    if state_file.is_file():
+        try:
+            slot_state = json.loads(state_file.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            reasons.append('corrupt-warm-slot-state')
+    elif (warm_slot / 'Project').exists():
+        # Untracked/dirty warm slot residue without a valid state receipt must fall back to cold isolation.
+        reasons.append('untracked-warm-slot-residue')
+    if slot_state and slot_state.get('editorVersion') and slot_state['editorVersion'] != editor_version:
+        reasons.append('editor-version-changed')
+    prev_structural = slot_state.get('structuralHashes') if isinstance(slot_state.get('structuralHashes'), dict) else {}
+
+    for name in pkg_names:
+        plan_item = (plan.get('packages') or {}).get(name) or {}
+        if catalog_packages is not None:
+            if name not in catalog_packages:
+                reasons.append(f'new-package:{name}')
+            else:
+                prev_rec = _latest_catalog_record(catalog_packages, name)
+                if prev_rec is not None:
+                    if (prev_rec.get('dependencies') or {}) != (plan_item.get('dependencies') or {}):
+                        reasons.append(f'dependency-graph-changed:{name}')
+                    if plan_item.get('deliveryProfile') and prev_rec.get('deliveryProfile') != plan_item.get('deliveryProfile'):
+                        reasons.append(f'delivery-profile-changed:{name}')
+        if name in prev_structural and name in structural_hashes and prev_structural[name] != structural_hashes[name]:
+            reasons.append(f'structural-asmdef-or-plugin-changed:{name}')
+
+    if reasons:
+        return 'cold', reasons, structural_hashes
+    return 'warm', [], structural_hashes
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == 259  # STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _atomic_write_text(path: Path, text: str):
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp')
+    try:
+        tmp.write_text(text, encoding='utf-8')
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextmanager
+def _warm_slot_lock(warm_slot: Path, timeout_seconds: float = 120.0):
+    warm_slot.mkdir(parents=True, exist_ok=True)
+    lock_path = warm_slot / 'warm-slot.lock'
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, json.dumps({'pid': os.getpid(), 'acquiredAt': time.time()}).encode('utf-8'))
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                info = json.loads(lock_path.read_text(encoding='utf-8'))
+                owner_pid = int(info.get('pid') or 0)
+                age = time.time() - float(info.get('acquiredAt') or 0.0)
+                if age > 5.0 and not _pid_alive(owner_pid):
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except (OSError, ValueError):
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'Warm sign-verify slot lock busy: {lock_path}')
+            time.sleep(0.5)
+    try:
+        yield
+    finally:
+        lock_path.unlink(missing_ok=True)
+
+
+def _prepare_project_layout(project: Path, editor_version: str, manifest: dict, *, warm: bool):
     for folder in ('Assets/Editor', 'Packages', 'ProjectSettings'):
-        (project / folder).mkdir(parents=True)
-    editor_version = detect_editor_version(editor)
+        (project / folder).mkdir(parents=True, exist_ok=True)
     (project / 'ProjectSettings/ProjectVersion.txt').write_text(f'm_EditorVersion: {editor_version}\n', encoding='utf-8')
     source = Path(__file__).with_name('VerifyReleaseSignatures.cs')
-    shutil.copyfile(source, project / 'Assets/Editor' / source.name)
+    editor_dir = project / 'Assets/Editor'
+    if warm:
+        for child in list(editor_dir.iterdir()):
+            if child.name not in (source.name, source.name + '.meta'):
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink(missing_ok=True)
+        # Always force UPM to re-resolve exact manifest pins while keeping Library compile caches warm.
+        (project / 'Packages/packages-lock.json').unlink(missing_ok=True)
+        agents_dir = project / '.agents'
+        if agents_dir.exists():
+            shutil.rmtree(agents_dir)
+    shutil.copyfile(source, editor_dir / source.name)
+    manifest_path = project / 'Packages/manifest.json'
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
+def validate_receipt(
+    receipt: dict,
+    expected: list[tuple[str, str, str, str, str, str, str]],
+    *,
+    request_nonce: str,
+    release_id: str,
+    editor_version: str,
+    verification_mode: str,
+) -> int:
+    """Fail-closed validation of VerifyReleaseSignatures.cs receipt binding and tree hashes."""
+    if not isinstance(receipt, dict) or not isinstance(receipt.get('packages'), list):
+        raise ValueError('Malformed Unity signature receipt')
+    if receipt.get('requestNonce', '') != request_nonce:
+        raise ValueError('Unity signature receipt requestNonce mismatch')
+    if receipt.get('releaseId', '') != release_id:
+        raise ValueError('Unity signature receipt releaseId mismatch')
+    if receipt.get('verificationMode', '') != verification_mode:
+        raise ValueError('Unity signature receipt verificationMode mismatch')
+    if receipt.get('editorVersion') and receipt['editorVersion'] != editor_version:
+        raise ValueError(f"Unity signature receipt editorVersion differs: {receipt['editorVersion']} != {editor_version}")
+    graph_sha = str(receipt.get('resolvedGraphSha256') or '')
+    if not SHA256_RE.fullmatch(graph_sha):
+        raise ValueError('Unity signature receipt missing valid resolvedGraphSha256')
+    observed = set()
+    for item in receipt['packages']:
+        if item.get('signatureStatus') != 'Valid':
+            raise ValueError(f"Invalid signature status in Unity receipt: {item.get('name')}")
+        tree_sha = str(item.get('installedTreeSha256') or '')
+        if not SHA256_RE.fullmatch(tree_sha):
+            raise ValueError(f"Unity receipt missing installedTreeSha256 for {item.get('name')}")
+        observed.add((item['name'], item['version'], item['source'], item['sha256'], tree_sha))
+    expected_set = {(name, version, source, digest, tree_sha)
+                    for name, version, source, _, _, digest, tree_sha in expected}
+    if len(receipt['packages']) != len(expected_set) or observed != expected_set:
+        raise ValueError('Unity signature receipt differs from the exact reviewed archives')
+    return len(observed)
+
+
+def _run_unity_once(
+    *,
+    project: Path,
+    upm_cache: Path,
+    run_output: Path,
+    plan: dict,
+    signed_release: dict,
+    signed: Path,
+    unity: Path,
+    editor: Path,
+    editor_version: str,
+    public: bool,
+    seconds: int,
+    verification_mode: str,
+    release_id: str,
+) -> tuple[dict, dict, dict]:
+    t0 = time.monotonic()
     dependencies = dict(plan['resolved'])
-    expected = []
+    expected: list[tuple[str, str, str, str, str, str, str]] = []
     for name, record in signed_release['packages'].items():
         version = signed_release['versions'][name]
         source = 'Registry' if public else 'LocalTarball'
         if public:
-            verify_bytes(get(f'{PUBLIC}/{name}/-/{record["asset"]}',record['bytes']),record)
+            raw_bytes = get(f'{PUBLIC}/{name}/-/{record["asset"]}', record['bytes'])
+            verify_bytes(raw_bytes, record)
+            tmp_archive = run_output / 'public-archives' / record['asset']
+            tmp_archive.parent.mkdir(parents=True, exist_ok=True)
+            tmp_archive.write_bytes(raw_bytes)
+            tree_sha = delivered_tree_digest(tmp_archive)
         else:
             archive = signed / name / record['asset']
             dependencies[name] = 'file:' + archive.as_posix()
-        expected.append((name, version, source, plan['organizationKey'], plan['commit'], record['sha256']))
-    dump(project / 'Packages/manifest.json', {'dependencies': dependencies,
-         'scopedRegistries': [{'name': 'ZE Registry', 'url': PUBLIC, 'scopes': list(dependencies)}]})
-    inputs, proof = output / 'expected.tsv', output / 'unity-observation.json'
+            tree_sha = delivered_tree_digest(archive)
+        expected.append((name, version, source, plan['organizationKey'], plan['commit'], record['sha256'], tree_sha))
+    manifest = {
+        'dependencies': dependencies,
+        'scopedRegistries': [{'name': 'ZE Registry', 'url': PUBLIC, 'scopes': list(dependencies)}],
+    }
+    _prepare_project_layout(project, editor_version, manifest, warm=(verification_mode == 'warm'))
+    request_nonce = secrets.token_hex(16)
+    inputs, proof = run_output / 'expected.tsv', run_output / 'unity-observation.json'
     inputs.write_text('\n'.join('\t'.join(row) for row in expected) + '\n', encoding='utf-8')
-    environment = dict(os.environ, UPM_CACHE_ROOT=str(output / 'cache'),
-                       ZE_RELEASE_VERIFICATION_PLAN=str(inputs), ZE_RELEASE_VERIFICATION_PROOF=str(proof))
-    skill_snapshot = output / 'skill-snapshot.json'
+    prepare_seconds = round(time.monotonic() - t0, 3)
+
+    environment = dict(
+        os.environ,
+        UPM_CACHE_ROOT=str(upm_cache),
+        ZE_RELEASE_VERIFICATION_PLAN=str(inputs),
+        ZE_RELEASE_VERIFICATION_PROOF=str(proof),
+        ZE_RELEASE_REQUEST_NONCE=request_nonce,
+        ZE_RELEASE_RELEASE_ID=release_id,
+        ZE_RELEASE_VERIFICATION_MODE=verification_mode,
+    )
+    skill_snapshot = run_output / 'skill-snapshot.json'
     if AGENT in signed_release['packages']:
         environment['ZE_RELEASE_SKILL_SNAPSHOT'] = str(skill_snapshot)
     else:
@@ -64,12 +352,14 @@ def verify(prepared, signed, output, unity, editor, public, seconds):
     for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
         environment.pop(key, None)
     environment['NO_PROXY'] = '127.0.0.1,localhost,packages-preview.zerogamestudio.com'
-    log = output / 'unity.log'
+    log = run_output / 'unity.log'
     command = [str(unity), 'run', project.as_posix(), '--editor-path', str(editor), '--timeout', str(seconds),
                '--log-file', log.as_posix(), '--no-tail', '--non-interactive', '--proxy-disable', '--format', 'json',
                '--', '-nographics', '-executeMethod', 'VerifyReleaseSignatures.Verify']
+    t_unity = time.monotonic()
     try:
         result = subprocess.run(command, env=environment, capture_output=True, timeout=seconds + 15,
+                                stdin=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     finally:
         if log.is_file():
@@ -77,13 +367,24 @@ def verify(prepared, signed, output, unity, editor, public, seconds):
             data = re.sub(r'(?im)^\s*-accessToken\s*\n[^\r\n]+', '[authentication argument redacted]', data)
             data = re.sub(r'(?im)^.*(?:access.?token|Bearer\s+|password|credential).*$', '[authentication diagnostic redacted]', data)
             log.write_text(data, encoding='utf-8')
+    unity_seconds = round(time.monotonic() - t_unity, 3)
     if result.returncode or not proof.is_file():
         raise RuntimeError(f'Unity did not verify the release cohort (exit {result.returncode})')
+
+    t_check = time.monotonic()
     receipt = json.loads(proof.read_text(encoding='utf-8'))
-    observed = {(item['name'], item['version'], item['source'], item['sha256']) for item in receipt['packages']
-                if item['signatureStatus'] == 'Valid'}
-    if observed != {(name, version, source, digest) for name, version, source, _, _, digest in expected}:
-        raise ValueError('Unity signature receipt differs from the exact reviewed archives')
+    sig_count = validate_receipt(
+        receipt,
+        expected,
+        request_nonce=request_nonce,
+        release_id=release_id,
+        editor_version=editor_version,
+        verification_mode=verification_mode,
+    )
+    receipt_seconds = round(time.monotonic() - t_check, 3)
+
+    t_skill = time.monotonic()
+    skill_receipt = None
     if AGENT in signed_release['packages']:
         snapshot = json.loads(skill_snapshot.read_text(encoding='utf-8'))
         agent, = [row for row in snapshot['packages'] if row['name'] == AGENT]
@@ -92,13 +393,158 @@ def verify(prepared, signed, output, unity, editor, public, seconds):
         if not public:
             arguments.append('--include-local-trials')
         for operation in ('--apply', '--check'):
-            result = subprocess.run([*arguments, operation], capture_output=True, timeout=20)
-            if result.returncode:
-                raise RuntimeError(f'Installed ZE Agent Skill {operation} failed (exit {result.returncode})')
-        dump(output / 'skill-receipt.json', {'version': agent['version'], 'source': agent['source'], 'drift': False})
+            sres = subprocess.run([*arguments, operation], capture_output=True, timeout=20,
+                                  stdin=subprocess.DEVNULL,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if sres.returncode:
+                raise RuntimeError(f'Installed ZE Agent Skill {operation} failed (exit {sres.returncode})')
+        skill_receipt = {'version': agent['version'], 'source': agent['source'], 'drift': False}
+    skill_seconds = round(time.monotonic() - t_skill, 3)
+
+    timings = {
+        'mode': verification_mode,
+        'prepareSeconds': prepare_seconds,
+        'unitySeconds': unity_seconds,
+        'receiptVerifySeconds': receipt_seconds,
+        'skillSeconds': skill_seconds,
+        'signatureCount': sig_count,
+    }
+    return receipt, skill_receipt, timings
+
+
+def verify(
+    prepared,
+    signed,
+    output,
+    unity,
+    editor,
+    public,
+    seconds,
+    *,
+    warm_slot: Path | None = None,
+    force_cold: bool = False,
+    catalog_packages: dict | None = None,
+    release_id: str | None = None,
+):
+    total_start = time.monotonic()
+    plan_path = prepared / 'release-input.json'
+    plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
+    signed_release = run(plan_path, signed, verify_only=True)
+    if signed_release.get('schemaVersion') not in (2, 3):
+        raise ValueError('Use a generic signed release cohort')
+    output.mkdir(parents=True, exist_ok=False)
+    editor_version = detect_editor_version(editor)
+    eff_release_id = release_id or f"{plan['commit'][:12]}-{hashlib.sha256(plan_path.read_bytes()).hexdigest()[:12]}"
+
+    chosen_mode, cold_reasons, structural_hashes = classify_verification_mode(
+        plan,
+        signed_release,
+        signed,
+        warm_slot=warm_slot,
+        public=public,
+        force_cold=force_cold,
+        catalog_packages=catalog_packages,
+        editor_version=editor_version,
+    )
+
+    fallback_used = False
+    fallback_error = None
+    actual_mode = chosen_mode
+
+    if chosen_mode == 'warm' and warm_slot is not None:
+        try:
+            with _warm_slot_lock(warm_slot):
+                warm_run_dir = output / 'warm-attempt'
+                warm_run_dir.mkdir(parents=True, exist_ok=False)
+                receipt, skill_receipt, sub_timings = _run_unity_once(
+                    project=warm_slot / 'Project',
+                    upm_cache=warm_slot / 'upm-cache',
+                    run_output=warm_run_dir,
+                    plan=plan,
+                    signed_release=signed_release,
+                    signed=signed,
+                    unity=unity,
+                    editor=editor,
+                    editor_version=editor_version,
+                    public=public,
+                    seconds=seconds,
+                    verification_mode='warm',
+                    release_id=eff_release_id,
+                )
+                state_path = warm_slot / 'warm-slot-state.json'
+                prev = json.loads(state_path.read_text(encoding='utf-8-sig')) if state_path.is_file() else {}
+                merged_structural = dict(prev.get('structuralHashes') or {})
+                merged_structural.update(structural_hashes)
+                _atomic_write_text(state_path, json.dumps({
+                    'editorVersion': editor_version,
+                    'lastReleaseId': eff_release_id,
+                    'structuralHashes': merged_structural,
+                }, indent=2, sort_keys=True) + '\n')
+        except Exception as exc:
+            # Invalidate warm-slot state receipt on failure so failed compile residue is never trusted later.
+            (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
+            fallback_used = True
+            fallback_error = str(exc)
+            actual_mode = 'cold'
+            cold_reasons = [*cold_reasons, f'warm-failed:{type(exc).__name__}']
+            cold_dir = output / 'cold-fallback'
+            cold_dir.mkdir(parents=True, exist_ok=False)
+            receipt, skill_receipt, sub_timings = _run_unity_once(
+                project=cold_dir / 'Project',
+                upm_cache=cold_dir / 'cache',
+                run_output=cold_dir,
+                plan=plan,
+                signed_release=signed_release,
+                signed=signed,
+                unity=unity,
+                editor=editor,
+                editor_version=editor_version,
+                public=public,
+                seconds=seconds,
+                verification_mode='cold',
+                release_id=eff_release_id,
+            )
+    else:
+        receipt, skill_receipt, sub_timings = _run_unity_once(
+            project=output / 'Project',
+            upm_cache=output / 'cache',
+            run_output=output,
+            plan=plan,
+            signed_release=signed_release,
+            signed=signed,
+            unity=unity,
+            editor=editor,
+            editor_version=editor_version,
+            public=public,
+            seconds=seconds,
+            verification_mode='cold',
+            release_id=eff_release_id,
+        )
+
+    if skill_receipt is not None:
+        dump(output / 'skill-receipt.json', skill_receipt)
     accepted = output / 'unity-trust-receipt.json'
     dump(accepted, receipt)
-    return {'signatureCount': len(observed), 'receipt': str(accepted), 'registry': public}
+    timings_report = {
+        **sub_timings,
+        'requestedMode': chosen_mode,
+        'mode': actual_mode,
+        'fallbackUsed': fallback_used,
+        'coldReasons': cold_reasons,
+        'totalSeconds': round(time.monotonic() - total_start, 3),
+    }
+    if fallback_error:
+        timings_report['warmError'] = fallback_error
+    dump(output / 'verify-timings.json', timings_report)
+    return {
+        'signatureCount': sub_timings['signatureCount'],
+        'receipt': str(accepted),
+        'registry': public,
+        'verificationMode': actual_mode,
+        'fallbackUsed': fallback_used,
+        'coldReasons': cold_reasons,
+        'timings': timings_report,
+    }
 
 
 def main():
@@ -110,9 +556,25 @@ def main():
     parser.add_argument('--editor', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--public', action='store_true', help='Verify the public HTTPS registry instead of local tarballs')
+    parser.add_argument('--warm-slot', type=Path, help='Dedicated warm Unity 6000.7 sign-verify slot (falls back to cold on high-risk or error)')
+    parser.add_argument('--force-cold', action='store_true', help='Force cold isolated Unity verification')
+    parser.add_argument('--catalog', type=Path, help='Optional baseline catalog for high-risk cold-fallback classification')
+    parser.add_argument('--release-id', help='Optional release identifier bound into the Unity trust receipt')
     args = parser.parse_args()
-    result = verify(args.prepared.resolve(), args.signed.resolve(), args.output.resolve(), args.unity.resolve(),
-                    args.editor.resolve(), args.public, args.seconds)
+    catalog_packages = catalog_json(args.catalog.resolve())['packages'] if args.catalog else None
+    result = verify(
+        args.prepared.resolve(),
+        args.signed.resolve(),
+        args.output.resolve(),
+        args.unity.resolve(),
+        args.editor.resolve(),
+        args.public,
+        args.seconds,
+        warm_slot=args.warm_slot.resolve() if args.warm_slot else None,
+        force_cold=args.force_cold,
+        catalog_packages=catalog_packages,
+        release_id=args.release_id,
+    )
     print(json.dumps(result))
 
 

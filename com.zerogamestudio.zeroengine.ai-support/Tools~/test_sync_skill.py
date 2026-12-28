@@ -1,10 +1,12 @@
 import copy
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -447,6 +449,67 @@ class SynchronizationTests(unittest.TestCase):
         (Path(self.packages[0]["resolvedPath"]) / "Tools~/sync_skill.py").write_text("old tool", encoding="utf-8")
         with self.assertRaisesRegex(SYNC.Conflict, "older or modified"):
             self.prepare()
+
+    def _pack_dir_to_tgz(self, src_dir: Path, out_tgz: Path):
+        out_tgz.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(out_tgz, "w:gz") as tf:
+            for path in sorted(src_dir.rglob("*")):
+                if path.is_file():
+                    rel = path.relative_to(src_dir).as_posix()
+                    data = path.read_bytes()
+                    info = tarfile.TarInfo(name="package/" + rel)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+
+    def test_signed_archive_is_first_class_without_include_local_trials_and_matches_zero_unity_mode(self):
+        folder = self.project / "Packages/ZEArchives"
+        folder.mkdir()
+        records = {}
+        manifest_deps = {}
+        lock_deps = {}
+        for row in self.packages:
+            name, ver = row["name"], row["version"]
+            asset = f"{name}-{ver}.tgz"
+            tgz = folder / asset
+            self._pack_dir_to_tgz(Path(row["resolvedPath"]), tgz)
+            data = tgz.read_bytes()
+            records[name] = {
+                "name": name,
+                "version": ver,
+                "asset": asset,
+                "bytes": len(data),
+                "sha256": SYNC.digest(data),
+            }
+            pin = f"file:ZEArchives/{asset}"
+            manifest_deps[name] = pin
+            lock_deps[name] = {"version": pin, "source": "local-tarball", "depth": 0}
+            row.update(source="LocalTarball", gitHash="")
+        (folder / "archive-lock.json").write_bytes(SYNC.encode({"schemaVersion": 1, "packages": records}))
+        (self.project / "Packages/manifest.json").write_bytes(SYNC.encode({"dependencies": manifest_deps}))
+        (self.project / "Packages/packages-lock.json").write_bytes(SYNC.encode({"dependencies": lock_deps}))
+        self.write_snapshot()
+
+        # Classic snapshot mode now succeeds WITHOUT include_local_trials and marks signed-archive
+        snap_plan = self.prepare()
+        snap_inv = json.loads(snap_plan["desired"]["references/installed-packages.json"])["packages"]
+        for row in self.packages:
+            self.assertEqual(snap_inv[row["name"]]["verification"], "signed-archive")
+
+        # Zero-Unity locked-artifact mode produces byte-identical files and receipt
+        locked_plan = SYNC.prepare_from_locked_artifacts(self.project)
+        self.assertEqual(snap_plan["desired"], locked_plan["desired"])
+        self.assertEqual(snap_plan["changed"], locked_plan["changed"])
+
+        # CLI --from-locked-artifacts --check -> 3, --apply -> 0, --check -> 0
+        cli = [sys.executable, "-B", "-X", "utf8", str(SCRIPT), "--project", str(self.project), "--from-locked-artifacts"]
+        chk1 = subprocess.run(cli + ["--check"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(chk1.returncode, 3, chk1.stdout + chk1.stderr)
+        ap = subprocess.run(cli + ["--apply"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(ap.returncode, 0, ap.stdout + ap.stderr)
+        chk2 = subprocess.run(cli + ["--check"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(chk2.returncode, 0, chk2.stdout + chk2.stderr)
+        # Snapshot mode also sees zero drift after zero-Unity apply!
+        self.assertEqual([], self.prepare()["changed"])
 
 
 if __name__ == "__main__":

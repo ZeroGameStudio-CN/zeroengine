@@ -169,8 +169,9 @@ def build_candidate(previous, entries, release_base, metadata):
 
 def upload_backup(tag, commit, files):
     endpoint = f'repos/{REPO}/releases/tags/{tag}'
+    cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     def read_release():
-        result = subprocess.run(['gh', 'api', endpoint], capture_output=True, timeout=45)
+        result = subprocess.run(['gh', 'api', endpoint], stdin=subprocess.DEVNULL, capture_output=True, timeout=45, creationflags=cflags)
         if result.returncode:
             if b'HTTP 404' in result.stderr:
                 return None
@@ -180,14 +181,14 @@ def upload_backup(tag, commit, files):
     if release is None:
         command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
                    '--notes', 'Verified immutable ZeroEngine Package Manager assets.', *map(str, files)]
-        subprocess.run(command, capture_output=True, timeout=120)
+        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags)
         release = read_release()
     if release is None or release.get('draft') or release.get('tag_name') != tag:
         raise ValueError('The signed release backup did not read back')
     assets = {item['name']: item for item in release['assets']}
     missing = [path for path in files if path.name not in assets]
     if missing:
-        subprocess.run(['gh', 'release', 'upload', tag, '--repo', REPO, *map(str, missing)], capture_output=True, timeout=120)
+        subprocess.run(['gh', 'release', 'upload', tag, '--repo', REPO, *map(str, missing)], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags)
         release = read_release()
         if release is None:
             raise ValueError('The backup release disappeared after upload')
@@ -201,7 +202,7 @@ def upload_backup(tag, commit, files):
     return release['html_url']
 
 
-def prepare_backup(catalog_path, exports, tag, output, trust_path):
+def prepare_backup(catalog_path, exports, tag, output, trust_path, *, previous_metadata=None):
     if not re.fullmatch(r'ze-upm-[a-z0-9][a-z0-9.-]{0,95}', tag):
         raise ValueError('Invalid immutable GitHub backup tag')
     previous = catalog_json(catalog_path)
@@ -229,7 +230,10 @@ def prepare_backup(catalog_path, exports, tag, output, trust_path):
         raise ValueError('Require Unity signature verification for each exact archive')
     before = {}
     for name in {entry['name'] for entry in entries} & previous['packages'].keys():
-        before[name] = json.loads(get(PUBLIC + '/' + name, 512 * 1024))['versions']
+        if previous_metadata is not None and name in previous_metadata:
+            before[name] = previous_metadata[name]
+        else:
+            before[name] = json.loads(get(PUBLIC + '/' + name, 512 * 1024))['versions']
     base = f'https://github.com/{REPO}/releases/download/{tag}/'
     candidate, products = build_candidate(previous, entries, base, before)
     output.mkdir(parents=True, exist_ok=False)
