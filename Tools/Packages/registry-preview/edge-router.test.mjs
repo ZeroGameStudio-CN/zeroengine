@@ -271,3 +271,137 @@ test('R2 CAS v4 serves O(1) version, >512KiB metadata, verified tarballs, indexe
   store.set(verKey, enc.encode('{"tampered":true}'));
   assert.equal((await handle(req(`/${pkg}/${ver}`), r2Env, noFetch)).status, 503);
 });
+
+test('KV CAS v4 serves metadata/indexes from edge KV with cacheTtl and tarballs from Worker01 with GitHub failover', async () => {
+  const enc = new TextEncoder();
+  const store = new Map();
+  const getOpts = [];
+  const kv = {
+    async get(key, opts) {
+      getOpts.push({key, opts});
+      const data = store.get(key);
+      if (!data) return null;
+      return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    },
+  };
+  async function sha256(bytes) {
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(d, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function canonicalSort(v) {
+    if (Array.isArray(v)) return v.map(canonicalSort);
+    if (v && typeof v === 'object') {
+      const o = {};
+      for (const k of Object.keys(v).sort()) o[k] = canonicalSort(v[k]);
+      return o;
+    }
+    return v;
+  }
+  function canonicalBytes(v) { return enc.encode(JSON.stringify(canonicalSort(v)) + '\n'); }
+  async function signPointer(ptr, keyText) {
+    const unsigned = {...ptr}; delete unsigned.signature;
+    const key = await crypto.subtle.importKey('raw', enc.encode(keyText), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, canonicalBytes(unsigned)));
+    return Array.from(mac, b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  const pkg = 'com.zerogamestudio.zeroengine.kvdemo';
+  const ver = '2.0.0';
+  const asset = `${pkg}-${ver}.tgz`;
+  const tarballBytes = enc.encode('signed-kv-mode-tarball-payload');
+  const tarballSha = await sha256(tarballBytes);
+
+  const verDoc = {
+    name: pkg, version: ver, description: 'KV demo',
+    dist: {integrity: 'sha512-kv', tarball: `${release.publicBase}/${pkg}/-/${asset}`},
+    zgsPilot: {sourceCommit: 'b'.repeat(40)},
+  };
+  const verBytes = canonicalBytes(verDoc);
+  const verSha = await sha256(verBytes);
+  const verKey = `versions/${pkg}/${ver}/${verSha}.json`;
+  store.set(verKey, verBytes);
+
+  const metaDoc = {name: pkg, 'dist-tags': {latest: ver}, versions: {[ver]: verDoc}};
+  const metaBytes = canonicalBytes(metaDoc);
+  const metaSha = await sha256(metaBytes);
+  const metaKey = `packages/${pkg}/${metaSha}.json`;
+  store.set(metaKey, metaBytes);
+
+  const ghBase = 'https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-kv-test/';
+  const snapshot = {
+    schemaVersion: 4, generation: 1, publicBase: release.publicBase, updatedAt: '2026-12-28T15:00:00Z',
+    packages: {
+      [pkg]: {
+        metaKey, metaSha256: metaSha, tags: {latest: ver}, summary: {description: 'KV demo'}, githubBase: ghBase,
+        versions: {[ver]: {asset, bytes: tarballBytes.byteLength, sha256: tarballSha, sha512: 'sha512-kv',
+          sourceCommit: 'b'.repeat(40), githubBase: ghBase, recordKey: verKey, recordSha256: verSha}},
+      },
+    },
+  };
+  const snapBytes = canonicalBytes(snapshot);
+  const rootSha = await sha256(snapBytes);
+  const rootKey = `catalog/0000000001/${rootSha}.json`;
+  store.set(rootKey, snapBytes);
+
+  const allBytes = canonicalBytes({_updated: 0, [pkg]: metaDoc});
+  const allSha = await sha256(allBytes);
+  const allKey = `indexes/${rootSha}/all.json`;
+  store.set(allKey, allBytes);
+
+  const searchBytes = canonicalBytes({objects: [{package: {name: pkg, version: ver}}], total: 1, time: snapshot.updatedAt});
+  const searchSha = await sha256(searchBytes);
+  const searchKey = `indexes/${rootSha}/search.json`;
+  store.set(searchKey, searchBytes);
+
+  const hmacKey = 'kv-test-hmac-secret';
+  const pointer = {
+    schemaVersion: 4, generation: 1, rootSha256: rootSha, rootKey, previousRootSha256: '',
+    releaseId: 'rel-kv-1', updatedAt: snapshot.updatedAt, publicBase: release.publicBase,
+    indexes: {allKey, allSha256: allSha, searchKey, searchSha256: searchSha},
+  };
+  pointer.signature = await signPointer(pointer, hmacKey);
+  store.set('current', canonicalBytes(pointer));
+
+  const kvEnv = {...env, ZE_CATALOG_KV: kv, CATALOG_HMAC_KEY: hmacKey};
+  const noFetch = () => assert.fail('KV metadata endpoints must not call upstream');
+
+  const ping = await handle(req('/-/ping'), kvEnv, noFetch);
+  assert.equal(ping.status, 200);
+  assert.equal(ping.headers.get('X-ZE-Package-Source'), 'kv-cas');
+
+  const allResp = await handle(req('/-/all'), kvEnv, noFetch);
+  assert.equal(allResp.status, 200);
+  assert.equal(allResp.headers.get('X-ZE-Package-Source'), 'kv-cas');
+  assert.ok((await allResp.json())[pkg]);
+
+  const vResp = await handle(req(`/${pkg}/${ver}`), kvEnv, noFetch);
+  assert.equal(vResp.status, 200);
+  assert.equal(vResp.headers.get('X-ZE-Package-Source'), 'kv-cas');
+  assert.equal((await vResp.json()).version, ver);
+
+  // Pointer read must NOT set cacheTtl, whereas immutable objects MUST set 1y cacheTtl
+  const ptrCall = getOpts.find(c => c.key === 'current');
+  const immCall = getOpts.find(c => c.key === verKey);
+  assert.equal(ptrCall.opts.cacheTtl, undefined);
+  assert.equal(immCall.opts.cacheTtl, 31536000);
+
+  // Tarball serves from Worker01 primary, and automatically fails over to GitHub if Worker01 is offline
+  const tPrimary = await handle(req(`/${pkg}/-/${asset}`), kvEnv, async url => {
+    assert.ok(url.startsWith(env.ORIGIN_URL));
+    return new Response(tarballBytes);
+  });
+  assert.equal(tPrimary.status, 200);
+  assert.equal(tPrimary.headers.get('X-ZE-Package-Source'), 'worker01');
+  assert.equal(tPrimary.headers.get('ETag'), `"${tarballSha}"`);
+
+  const urls = [];
+  const tFailover = await handle(req(`/${pkg}/-/${asset}`), kvEnv, async url => {
+    urls.push(url);
+    if (urls.length === 1) throw new Error('worker01-power-outage');
+    assert.equal(url, ghBase + asset);
+    return new Response(tarballBytes);
+  });
+  assert.equal(tFailover.status, 200);
+  assert.equal(tFailover.headers.get('X-ZE-Package-Source'), 'github');
+  assert.equal(await tFailover.text(), 'signed-kv-mode-tarball-payload');
+});

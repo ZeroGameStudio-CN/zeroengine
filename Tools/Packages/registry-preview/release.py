@@ -18,7 +18,10 @@ import time
 import uuid
 
 from activate_release import INDEX_LIMIT, active_version, activate, check_public_index, sha
-from catalog_store import LocalCasBackend, R2ApiBackend, commit_release_v4, read_current, read_snapshot, stage_signed_blobs
+from catalog_store import (
+    KvApiBackend, LocalCasBackend, R2ApiBackend, WranglerKvBackend,
+    commit_release_v4, load_hmac_key, read_current, read_snapshot, stage_signed_blobs,
+)
 from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
 from publish_release import PUBLIC, dump, get, prepare_backup, verify_bytes
@@ -278,10 +281,23 @@ def finish_catalog(before, candidate):
     return digest
 
 
-def _open_r2_backend(args):
+def _open_cas_backend(args, storage_mode: str):
     local_root = getattr(args, 'r2_local_root', None)
     if local_root is not None:
         return LocalCasBackend(Path(local_root).resolve())
+    if storage_mode == 'kv':
+        ns_id = (getattr(args, 'kv_namespace_id', None) or os.environ.get('ZE_KV_NAMESPACE_ID', '')).strip()
+        if not ns_id:
+            wrangler_toml = SOURCE / 'wrangler.toml'
+            if wrangler_toml.is_file():
+                m = re.search(r'binding\s*=\s*"ZE_CATALOG_KV"[\s\S]*?id\s*=\s*"([a-f0-9]{32})"', wrangler_toml.read_text(encoding='utf-8'))
+                if m:
+                    ns_id = m.group(1)
+        account_id = os.environ.get('CF_ACCOUNT_ID', '').strip()
+        api_token = os.environ.get('CF_API_TOKEN', '').strip()
+        if account_id and api_token and ns_id:
+            return KvApiBackend(account_id, ns_id, api_token)
+        return WranglerKvBackend(ns_id, args.node, args.wrangler)
     account_id = os.environ.get('CF_ACCOUNT_ID', '').strip()
     bucket = os.environ.get('ZE_R2_BUCKET', '').strip()
     api_token = os.environ.get('CF_API_TOKEN', '').strip()
@@ -334,8 +350,8 @@ def release(args, selection, output):
         output.mkdir(parents=True, exist_ok=False)
 
     control_sources = {name: sha(SOURCE / name) for name in ('edge-router.mjs', 'wrangler.toml')}
-    r2_backend = _open_r2_backend(args) if storage_mode == 'r2' else None
-    r2_hmac_key = os.environ.get('ZE_CATALOG_HMAC_KEY') or None
+    cas_backend = _open_cas_backend(args, storage_mode) if storage_mode in ('r2', 'kv') else None
+    cas_hmac_key = load_hmac_key(key_file=getattr(args, 'hmac_key_file', None))
 
     with release_lock() as lock:
         if not args.resume:
@@ -352,17 +368,17 @@ def release(args, selection, output):
                 shutil.copyfile(CATALOG, before)
                 control.mkdir()
                 shutil.copyfile(SOURCE / 'wrangler.toml', control / 'wrangler.toml')
-                if storage_mode == 'r2' and r2_backend is not None:
-                    r2_ptr, _ = read_current(r2_backend, hmac_key=r2_hmac_key)
-                    if r2_ptr is not None:
-                        catalog = read_snapshot(r2_backend, r2_ptr)
-                        # Persist exact pre-commit R2 snapshot as baseline catalog & pre-commit package metadata for offline backup!
+                if storage_mode in ('r2', 'kv') and cas_backend is not None:
+                    cas_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                    if cas_ptr is not None:
+                        catalog = read_snapshot(cas_backend, cas_ptr)
+                        # Persist exact pre-commit CAS snapshot as baseline catalog & pre-commit package metadata for offline backup!
                         before.write_text('export default ' + json.dumps(catalog, indent=2) + ';\n', encoding='utf-8')
                         prev_meta_map = {}
                         for pkg_name, pkg_info in catalog.get('packages', {}).items():
                             mkey = pkg_info.get('metaKey')
                             if mkey:
-                                mgot = r2_backend.get(mkey)
+                                mgot = cas_backend.get(mkey)
                                 if mgot is not None:
                                     prev_meta_map[pkg_name] = json.loads(mgot[0].decode('utf-8')).get('versions', {})
                         dump(output / 'r2-previous-metadata.json', prev_meta_map)
@@ -376,7 +392,7 @@ def release(args, selection, output):
                 audit_delivery(prepared, signed=None, testables=testable_packages,
                                catalog_packages=catalog['packages'],
                                output_file=output / 'delivery-audit-prepared.json')
-                version = active_version(args.node, args.wrangler, control) if storage_mode == 'embedded' else 'r2-cas'
+                version = active_version(args.node, args.wrangler, control) if storage_mode == 'embedded' else f'{storage_mode}-cas'
                 if storage_mode == 'embedded':
                     check_public_index(get(PUBLIC + '/-/all', INDEX_LIMIT), catalog, strict_v3_provenance=False)
                 plan_sha = sha(prepared / 'release-input.json')
@@ -415,8 +431,8 @@ def release(args, selection, output):
                 warm_slot=warm_slot, force_cold=force_cold,
                 catalog_packages=before_catalog_packages, release_id=intent['run'],
             )
-        if r2_backend is not None:
-            parallel_tasks['r2_stage_blobs'] = lambda: stage_signed_blobs(r2_backend, signed, signature)
+        if storage_mode == 'r2' and cas_backend is not None:
+            parallel_tasks['r2_stage_blobs'] = lambda: stage_signed_blobs(cas_backend, signed, signature)
         run_post_sign_parallel(parallel_tasks, output=output)
 
         trust = read(local_proof)
@@ -424,42 +440,17 @@ def release(args, selection, output):
         if not export.exists():
             timed(output, 'worker01', lambda: stage(intent, signed, local_proof, trust, export))
 
-        if storage_mode == 'r2':
+        if storage_mode in ('r2', 'kv'):
             origin_receipt = read(export / 'origin-receipt.json')
             if lock.poll() is not None:
                 raise RuntimeError('The Worker01 release lock was lost')
-            r2_commit_receipt = output / 'r2-commit-receipt.json'
-            if r2_commit_receipt.is_file():
-                pointer = read(r2_commit_receipt)
-                live_ptr, _ = read_current(r2_backend, hmac_key=r2_hmac_key)
-                if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
-                    raise ValueError('Resumed R2 Catalog v4 commit receipt no longer matches active R2 pointer')
-            else:
-                pointer = timed(output, 'r2_commit', lambda: commit_release_v4(
-                    r2_backend,
-                    entries=origin_receipt['entries'],
-                    release_id=intent['run'],
-                    signed_root=signed,
-                    public_base=PUBLIC,
-                    hmac_key=r2_hmac_key,
-                ))
-                dump(r2_commit_receipt, pointer)
             prev_meta_path = output / 'r2-previous-metadata.json'
             prev_meta_obj = read(prev_meta_path) if prev_meta_path.is_file() else {}
+            github_base = f"https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/{intent['tag']}/"
             backup_report = None
-            if async_queue is not None:
-                backup_report = timed(output, 'github_enqueue', lambda: enqueue_backup(
-                    Path(async_queue),
-                    release_id=intent['run'],
-                    tag=intent['tag'],
-                    commit=args.commit,
-                    catalog_before_path=before,
-                    export_dirs=[export],
-                    trust_path=local_proof,
-                    output_dir=promotion,
-                    previous_metadata_path=prev_meta_path if prev_meta_path.is_file() else None,
-                ))
-            else:
+            if storage_mode == 'kv':
+                # KV stores metadata/indexes only; upload immutable GitHub backup BEFORE flipping KV pointer
+                # so Worker01-down failover is 100% live from second zero!
                 promoted = promotion / 'promotion-receipt.json'
                 if not promoted.exists():
                     timed(output, 'github', lambda: prepare_backup(
@@ -467,10 +458,49 @@ def release(args, selection, output):
                         previous_metadata=prev_meta_obj,
                     ))
                 backup_report = read(promoted)
+            cas_commit_receipt = output / 'r2-commit-receipt.json'
+            if cas_commit_receipt.is_file():
+                pointer = read(cas_commit_receipt)
+                live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
+                    raise ValueError(f'Resumed {storage_mode.upper()} Catalog v4 commit receipt no longer matches active pointer')
+            else:
+                pointer = timed(output, f'{storage_mode}_commit', lambda: commit_release_v4(
+                    cas_backend,
+                    entries=origin_receipt['entries'],
+                    release_id=intent['run'],
+                    signed_root=signed if storage_mode == 'r2' else None,
+                    public_base=PUBLIC,
+                    hmac_key=cas_hmac_key,
+                    store_blobs=(storage_mode == 'r2'),
+                    github_base=github_base,
+                ))
+                dump(cas_commit_receipt, pointer)
+            if storage_mode == 'r2':
+                if async_queue is not None:
+                    backup_report = timed(output, 'github_enqueue', lambda: enqueue_backup(
+                        Path(async_queue),
+                        release_id=intent['run'],
+                        tag=intent['tag'],
+                        commit=args.commit,
+                        catalog_before_path=before,
+                        export_dirs=[export],
+                        trust_path=local_proof,
+                        output_dir=promotion,
+                        previous_metadata_path=prev_meta_path if prev_meta_path.is_file() else None,
+                    ))
+                else:
+                    promoted = promotion / 'promotion-receipt.json'
+                    if not promoted.exists():
+                        timed(output, 'github', lambda: prepare_backup(
+                            before, [export], intent['tag'], promotion, local_proof,
+                            previous_metadata=prev_meta_obj,
+                        ))
+                    backup_report = read(promoted)
             report = {
                 'commit': args.commit,
                 'packages': signature['versions'],
-                'storage': 'r2',
+                'storage': storage_mode,
                 'catalogPointer': pointer,
                 'githubBackup': backup_report,
                 'unityProof': str(local_proof),
@@ -535,10 +565,14 @@ def main():
                         help='Force full-v1 delivery (keep Tests/) for specific packages such as consumer testables')
     parser.add_argument('--testable', action='append', default=[], metavar='NAME',
                         help='Consumer testable package verified to retain complete Tests/ across prepared and reused packages')
-    parser.add_argument('--storage', choices=('embedded', 'r2'), default='embedded',
-                        help='Catalog activation storage mode: embedded Worker manifest or zero-redeploy R2 CAS v4')
+    parser.add_argument('--storage', choices=('embedded', 'r2', 'kv'), default='embedded',
+                        help='Catalog activation storage mode: embedded Worker manifest, R2 CAS v4, or Workers KV CAS v4 (metadata in KV + tarballs on Worker01/GitHub)')
+    parser.add_argument('--kv-namespace-id',
+                        help='Cloudflare Workers KV namespace ID for --storage kv (auto-detected from wrangler.toml when omitted)')
+    parser.add_argument('--hmac-key-file', type=Path,
+                        help='Optional path to local CATALOG_HMAC_KEY file (falls back to ZE_CATALOG_HMAC_KEY or %%LOCALAPPDATA%%/ZgsZeRegistry/catalog-hmac.key)')
     parser.add_argument('--r2-local-root', type=Path,
-                        help='Local CAS directory backend for testing --storage r2 without network credentials')
+                        help='Local CAS directory backend for testing --storage r2|kv without network credentials')
     parser.add_argument('--async-github-backup', type=Path,
                         help='Durable async GitHub backup queue directory (requires --storage r2)')
     parser.add_argument('--warm-slot', type=Path,
@@ -605,9 +639,12 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
-    if not args.output or not args.editor or (args.storage == 'embedded' and not args.wrangler):
+    need_wrangler = args.storage == 'embedded' or (
+        args.storage == 'kv' and args.r2_local_root is None and not (os.environ.get('CF_ACCOUNT_ID') and os.environ.get('CF_API_TOKEN'))
+    )
+    if not args.output or not args.editor or (need_wrangler and not args.wrangler):
         parser.error('Provide an evidence directory, Unity Editor and Wrangler JavaScript entry point')
-    required_tools = ('unity', 'editor', 'node', 'wrangler') if args.storage == 'embedded' else ('unity', 'editor')
+    required_tools = ('unity', 'editor', 'node', 'wrangler') if need_wrangler else ('unity', 'editor')
     for name in required_tools:
         setattr(args, name, executable(parser, getattr(args, name), name))
     output = args.output.resolve()

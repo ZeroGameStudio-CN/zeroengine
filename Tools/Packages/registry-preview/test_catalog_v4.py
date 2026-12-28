@@ -113,6 +113,33 @@ class CatalogV4AndPipelineTests(unittest.TestCase):
             read_ptr, _ = cs.read_current(backend, hmac_key='mig-key')
             self.assertEqual(read_ptr['rootSha256'], ptr['rootSha256'])
 
+    def test_kv_mode_commit_skips_blobs_and_preserves_github_failover(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            backend = cs.LocalCasBackend(root / 'kv-cas')
+            backend.stores_blobs = False
+            e1 = self._entry(root, '1.0.0')
+            gh_base = 'https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-kv-1/'
+            ptr = cs.commit_release_v4(
+                backend,
+                entries=[e1],
+                release_id='kv-rel-1',
+                hmac_key='kv-hmac',
+                store_blobs=False,
+                github_base=gh_base,
+            )
+            self.assertEqual(ptr['generation'], 1)
+            snap = cs.read_snapshot(backend, ptr)
+            rec = snap['packages'][self.pkg]['versions']['1.0.0']
+            self.assertNotIn('blobKey', rec)
+            self.assertEqual(rec['githubBase'], gh_base)
+            self.assertFalse(backend.exists(f"blobs/sha256/{e1['record']['sha256']}"))
+
+            # Verify load_hmac_key reads from restricted file
+            key_file = root / 'catalog-hmac.key'
+            key_file.write_text('secret-from-file\n', encoding='utf-8')
+            self.assertEqual(cs.load_hmac_key(key_file=key_file, env_var='__UNSET_TEST_HMAC__'), 'secret-from-file')
+
     def test_async_github_backup_queue_sla_and_circuit_breaker(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

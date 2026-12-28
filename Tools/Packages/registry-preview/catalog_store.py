@@ -24,6 +24,8 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -212,6 +214,248 @@ class R2ApiBackend:
             raise
 
 
+def load_hmac_key(*, key_file: Path | None = None, env_var: str = 'ZE_CATALOG_HMAC_KEY') -> str | None:
+    """Resolve HMAC signing key from env var or local restricted key file without echoing secrets."""
+    val = os.environ.get(env_var, '').strip()
+    if val:
+        return val
+    candidates: list[Path] = []
+    if key_file is not None:
+        candidates.append(Path(key_file))
+    local_app = os.environ.get('LOCALAPPDATA', '').strip()
+    if local_app:
+        candidates.append(Path(local_app) / 'ZgsZeRegistry' / 'catalog-hmac.key')
+    candidates.append(Path.home() / '.config' / 'zgs-ze-registry' / 'catalog-hmac.key')
+    for path in candidates:
+        if path.is_file() and not path.is_symlink():
+            text = path.read_text(encoding='utf-8').strip()
+            if text:
+                return text
+    return None
+
+
+def _normalized_wrangler_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env['CI'] = 'true'
+    env['WRANGLER_SEND_METRICS'] = 'false'
+    env['WRANGLER_HIDE_BANNER'] = 'true'
+    for var in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        raw = env.get(var, '').strip()
+        if raw and '://' not in raw:
+            env[var] = 'http://' + raw
+    return env
+
+
+class WranglerKvBackend:
+    """Cloudflare Workers KV backend powered by Wrangler CLI OAuth + atomic bulk uploads.
+
+    Stores UTF-8 JSON Catalog v4 objects (metadata, snapshots, indexes, signed `current` pointer)
+    in Cloudflare Workers KV Free Tier while `.tgz` blobs stay on Worker01 + GitHub Release.
+    """
+
+    stores_blobs = False
+
+    def __init__(self, namespace_id: str, node: Path | str, wrangler: Path | str, *, env: dict[str, str] | None = None):
+        if not namespace_id or not re.fullmatch(r'[a-f0-9]{32}', namespace_id):
+            raise ValueError('WranglerKvBackend requires a 32-hex Cloudflare KV namespace ID')
+        self.namespace_id = namespace_id
+        self.node = str(node)
+        self.wrangler = str(wrangler)
+        self._env = dict(env) if env is not None else _normalized_wrangler_env()
+        self._pending_bulk: dict[str, str] = {}
+        self._cache: dict[str, bytes] = {}
+        self._cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+    def _run(self, args: list[str], *, timeout: int = 90) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [self.node, self.wrangler, *args],
+            env=self._env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            creationflags=self._cflags,
+        )
+
+    def get(self, key: str) -> tuple[bytes, str] | None:
+        safe = _safe_key(key)
+        if safe != 'current' and safe in self._cache:
+            data = self._cache[safe]
+            return data, sha256_bytes(data)
+        res = self._run(['kv', 'key', 'get', safe, '--namespace-id', self.namespace_id, '--remote', '--text'])
+        if res.returncode != 0:
+            err = (res.stderr or b'').decode('utf-8', 'replace') + (res.stdout or b'').decode('utf-8', 'replace')
+            if '404' in err or 'Not Found' in err or 'could not be found' in err or '10009' in err:
+                return None
+            raise RuntimeError(f'Wrangler KV get failed for {safe} (rc={res.returncode}): {err.strip()[-600:]}')
+        data = res.stdout
+        if safe != 'current':
+            self._cache[safe] = data
+        return data, sha256_bytes(data)
+
+    def exists(self, key: str) -> bool:
+        safe = _safe_key(key)
+        if safe in self._pending_bulk or safe in self._cache:
+            return True
+        return self.get(safe) is not None
+
+    def put_immutable(self, key: str, data: bytes, *, content_type: str = 'application/json') -> str:
+        safe = _safe_key(key)
+        text = data.decode('utf-8')
+        digest = sha256_bytes(data)
+        if safe in self._pending_bulk:
+            if sha256_bytes(self._pending_bulk[safe].encode('utf-8')) != digest:
+                raise ValueError(f'Immutable KV object conflict at {safe}')
+            return digest
+        self._pending_bulk[safe] = text
+        self._cache[safe] = data
+        return digest
+
+    def flush_immutables(self) -> int:
+        if not self._pending_bulk:
+            return 0
+        items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
+        total = len(items)
+        with tempfile.TemporaryDirectory(prefix='ze-kv-bulk-') as td:
+            # Chunk safely under Cloudflare KV bulk payload limits (~50 MiB / 10,000 keys)
+            batch: list[dict] = []
+            batch_bytes = 0
+            idx = 0
+            for item in items:
+                est = len(item['key'].encode('utf-8')) + len(item['value'].encode('utf-8')) + 64
+                if batch and (len(batch) >= 80 or batch_bytes + est > 1_200_000):
+                    self._flush_batch(Path(td) / f'batch-{idx}.json', batch)
+                    idx += 1
+                    batch = []
+                    batch_bytes = 0
+                batch.append(item)
+                batch_bytes += est
+            if batch:
+                self._flush_batch(Path(td) / f'batch-{idx}.json', batch)
+        self._pending_bulk.clear()
+        return total
+
+    def _flush_batch(self, path: Path, batch: list[dict]) -> None:
+        path.write_text(json.dumps(batch, ensure_ascii=False), encoding='utf-8')
+        last_err = ''
+        for attempt in range(3):
+            res = self._run(['kv', 'bulk', 'put', str(path), '--namespace-id', self.namespace_id, '--remote'], timeout=120)
+            if res.returncode == 0:
+                return
+            last_err = ((res.stderr or b'') + (res.stdout or b'')).decode('utf-8', 'replace').strip()[-600:]
+            if attempt < 2 and ('fetch failed' in last_err.lower() or 'timeout' in last_err.lower() or '502' in last_err or '503' in last_err):
+                continue
+            break
+        raise RuntimeError(f'Wrangler KV bulk put failed (rc={res.returncode}): {last_err}')
+
+    def cas_put_current(self, data: bytes, expected_etag: str | None) -> str:
+        # Always upload all referenced immutable objects BEFORE flipping `current` pointer!
+        self.flush_immutables()
+        live = self.get('current')
+        live_etag = live[1] if live is not None else None
+        if expected_etag is None:
+            if live_etag is not None:
+                raise CasConflictError('KV CAS conflict: current pointer already exists')
+        elif live_etag != expected_etag:
+            raise CasConflictError(f'KV CAS conflict: expected current etag {expected_etag}, found {live_etag}')
+        with tempfile.TemporaryDirectory(prefix='ze-kv-ptr-') as td:
+            ptr_file = Path(td) / 'current.json'
+            ptr_file.write_bytes(data)
+            res = self._run(
+                ['kv', 'key', 'put', 'current', '--path', str(ptr_file), '--namespace-id', self.namespace_id, '--remote'],
+                timeout=60,
+            )
+            if res.returncode != 0:
+                err = ((res.stderr or b'') + (res.stdout or b'')).decode('utf-8', 'replace')
+                raise RuntimeError(f'Wrangler KV current pointer commit failed (rc={res.returncode}): {err.strip()[-600:]}')
+        return sha256_bytes(data)
+
+
+class KvApiBackend:
+    """Cloudflare Workers KV REST API backend (account API token) for headless CI/automation."""
+
+    stores_blobs = False
+
+    def __init__(self, account_id: str, namespace_id: str, api_token: str, *, base_url: str = 'https://api.cloudflare.com/client/v4'):
+        if not account_id or not namespace_id or not api_token:
+            raise ValueError('KvApiBackend requires account_id, namespace_id, and api_token')
+        self.account_id = account_id
+        self.namespace_id = namespace_id
+        self.api_token = api_token
+        self.base_url = base_url.rstrip('/')
+        self._pending_bulk: dict[str, str] = {}
+        self._cache: dict[str, bytes] = {}
+
+    def _value_url(self, key: str) -> str:
+        encoded = urllib.parse.quote(_safe_key(key), safe='')
+        return f'{self.base_url}/accounts/{self.account_id}/storage/kv/namespaces/{self.namespace_id}/values/{encoded}'
+
+    def _bulk_url(self) -> str:
+        return f'{self.base_url}/accounts/{self.account_id}/storage/kv/namespaces/{self.namespace_id}/bulk'
+
+    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        headers = {'Authorization': f'Bearer {self.api_token}'}
+        if extra:
+            headers.update(extra)
+        return headers
+
+    def get(self, key: str) -> tuple[bytes, str] | None:
+        safe = _safe_key(key)
+        if safe != 'current' and safe in self._cache:
+            data = self._cache[safe]
+            return data, sha256_bytes(data)
+        req = urllib.request.Request(self._value_url(safe), headers=self._headers(), method='GET')
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = resp.read()
+                if safe != 'current':
+                    self._cache[safe] = data
+                return data, sha256_bytes(data)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+
+    def exists(self, key: str) -> bool:
+        safe = _safe_key(key)
+        return safe in self._pending_bulk or safe in self._cache or self.get(safe) is not None
+
+    def put_immutable(self, key: str, data: bytes, *, content_type: str = 'application/json') -> str:
+        safe = _safe_key(key)
+        text = data.decode('utf-8')
+        digest = sha256_bytes(data)
+        if safe in self._pending_bulk and sha256_bytes(self._pending_bulk[safe].encode('utf-8')) != digest:
+            raise ValueError(f'Immutable KV object conflict at {safe}')
+        self._pending_bulk[safe] = text
+        self._cache[safe] = data
+        return digest
+
+    def flush_immutables(self) -> int:
+        if not self._pending_bulk:
+            return 0
+        items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
+        payload = json.dumps(items, ensure_ascii=False).encode('utf-8')
+        req = urllib.request.Request(self._bulk_url(), data=payload, headers=self._headers({'Content-Type': 'application/json'}), method='PUT')
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            body = json.loads(resp.read().decode('utf-8'))
+            if not body.get('success', False):
+                raise RuntimeError('Cloudflare KV bulk API failed: ' + str(body.get('errors')))
+        self._pending_bulk.clear()
+        return len(items)
+
+    def cas_put_current(self, data: bytes, expected_etag: str | None) -> str:
+        self.flush_immutables()
+        live = self.get('current')
+        live_etag = live[1] if live is not None else None
+        if expected_etag is None:
+            if live_etag is not None:
+                raise CasConflictError('KV CAS conflict: current pointer already exists')
+        elif live_etag != expected_etag:
+            raise CasConflictError(f'KV CAS conflict: expected current etag {expected_etag}, found {live_etag}')
+        req = urllib.request.Request(self._value_url('current'), data=data, headers=self._headers({'Content-Type': 'application/json'}), method='PUT')
+        with urllib.request.urlopen(req, timeout=30):
+            return sha256_bytes(data)
+
+
 def _version_semver_key(ver: str) -> tuple:
     core, _, pre = ver.partition('-')
     nums = tuple(int(p) for p in core.split('.'))
@@ -314,13 +558,19 @@ def commit_release_v4(
     signed_root: Path | None = None,
     public_base: str = PUBLIC,
     hmac_key: str | None = None,
+    store_blobs: bool | None = None,
+    github_base: str | None = None,
 ) -> dict:
     """Atomically stage immutable objects and flip `current` pointer via CAS.
 
     `entries`: list of {'name', 'version', 'record', 'metadata', optional 'archivePath'}.
+    When `store_blobs` is False (e.g. Workers KV metadata-only mode), `.tgz` blobs remain on
+    Worker01 + immutable GitHub Releases while all metadata, indexes, and the signed pointer live in CAS.
     """
     if not entries:
         raise ValueError('Cannot commit an empty Catalog v4 release')
+    if store_blobs is None:
+        store_blobs = getattr(backend, 'stores_blobs', True)
     current_ptr, current_etag = read_current(backend, hmac_key=hmac_key)
     if current_ptr is not None:
         prev_snapshot = read_snapshot(backend, current_ptr)
@@ -362,19 +612,24 @@ def commit_release_v4(
             if cand.is_file():
                 archive_path = cand
         blob_key = f"blobs/sha256/{record['sha256']}"
-        if archive_path is not None:
-            raw = Path(archive_path).read_bytes()
-            verify_bytes(raw, record)
-            backend.put_immutable(blob_key, raw, content_type='application/gzip')
-        elif not backend.exists(blob_key):
-            raise ValueError(f'Missing immutable tarball blob for {name}@{ver}: {blob_key}')
+        if store_blobs:
+            if archive_path is not None:
+                raw = Path(archive_path).read_bytes()
+                verify_bytes(raw, record)
+                backend.put_immutable(blob_key, raw, content_type='application/gzip')
+            elif not backend.exists(blob_key):
+                raise ValueError(f'Missing immutable tarball blob for {name}@{ver}: {blob_key}')
+            record['blobKey'] = blob_key
+        elif github_base:
+            record['githubBase'] = github_base
+        if github_base and not product.get('githubBase'):
+            product['githubBase'] = github_base
 
         ver_bytes = canonical_json_bytes(meta)
         ver_sha = sha256_bytes(ver_bytes)
         ver_key = f'versions/{name}/{ver}/{ver_sha}.json'
         backend.put_immutable(ver_key, ver_bytes, content_type='application/json')
 
-        record['blobKey'] = blob_key
         record['recordKey'] = ver_key
         record['recordSha256'] = ver_sha
         product['versions'][ver] = record
@@ -615,20 +870,35 @@ def migrate_manifest_to_v4(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='cmd', required=True)
-    mig = sub.add_parser('migrate', help='Migrate embedded release-manifest.mjs to a local Catalog v4 CAS directory')
-    mig.add_argument('--manifest', type=Path, required=True)
-    mig.add_argument('--store-dir', type=Path, required=True)
-    mig.add_argument('--hmac-key-env', default='ZE_CATALOG_HMAC_KEY')
-    st = sub.add_parser('status', help='Read current Catalog v4 pointer from a local CAS directory')
-    st.add_argument('--store-dir', type=Path, required=True)
+    for name, help_text in (
+        ('migrate', 'Migrate embedded release-manifest.mjs to a Catalog v4 CAS backend (local dir or Cloudflare KV)'),
+        ('status', 'Read current Catalog v4 pointer from a CAS backend'),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument('--store-dir', type=Path)
+        p.add_argument('--kv-namespace-id')
+        p.add_argument('--node', default='node')
+        p.add_argument('--wrangler', default=os.environ.get('ZE_RELEASE_WRANGLER'))
+        p.add_argument('--hmac-key-env', default='ZE_CATALOG_HMAC_KEY')
+        p.add_argument('--hmac-key-file', type=Path)
+        if name == 'migrate':
+            p.add_argument('--manifest', type=Path, required=True)
+            p.add_argument('--release-id', default='migrate-v3-to-v4')
     args = parser.parse_args()
-    backend = LocalCasBackend(args.store_dir)
+    if args.kv_namespace_id:
+        if not args.wrangler:
+            parser.error('--kv-namespace-id requires --wrangler or ZE_RELEASE_WRANGLER')
+        backend = WranglerKvBackend(args.kv_namespace_id, args.node, args.wrangler)
+    elif args.store_dir:
+        backend = LocalCasBackend(args.store_dir)
+    else:
+        parser.error('Specify either --store-dir or --kv-namespace-id')
+    key = load_hmac_key(key_file=args.hmac_key_file, env_var=args.hmac_key_env)
     if args.cmd == 'migrate':
-        key = os.environ.get(args.hmac_key_env) or None
-        ptr = migrate_manifest_to_v4(args.manifest.resolve(), backend, hmac_key=key)
+        ptr = migrate_manifest_to_v4(args.manifest.resolve(), backend, release_id=args.release_id, hmac_key=key)
         print(json.dumps(ptr, indent=2, ensure_ascii=False))
     else:
-        ptr, etag = read_current(backend)
+        ptr, etag = read_current(backend, hmac_key=key)
         print(json.dumps({'pointer': ptr, 'etag': etag}, indent=2, ensure_ascii=False))
 
 

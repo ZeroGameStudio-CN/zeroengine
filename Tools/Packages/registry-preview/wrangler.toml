@@ -9,3 +9,7 @@ custom_domain = true
 
 [vars]
 ORIGIN_URL = "https://packages-origin-preview.zerogamestudio.com"
+
+[[kv_namespaces]]
+binding = "ZE_CATALOG_KV"
+id = "9e98fff603ab4549b3bb3c9d19b5ed24"

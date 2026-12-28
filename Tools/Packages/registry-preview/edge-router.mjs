@@ -107,17 +107,42 @@ function requireSha256(digest, label) {
   return digest;
 }
 
-async function readR2VerifiedBytes(bucket, key, expectedSha256, maxBytes = MAX_V4_OBJECT, {allowUnverifiedPointer = false} = {}) {
-  const obj = await bucket.get(key);
-  if (!obj) return null;
-  const buf = new Uint8Array(await obj.arrayBuffer());
-  if (buf.byteLength > maxBytes) throw new Error('r2-object-too-large');
+async function readCasVerifiedBytes(store, key, expectedSha256, maxBytes = MAX_V4_OBJECT, {allowUnverifiedPointer = false} = {}) {
+  const buf = await store.getBytes(key, !allowUnverifiedPointer);
+  if (!buf) return null;
+  if (buf.byteLength > maxBytes) throw new Error('cas-object-too-large');
   if (!allowUnverifiedPointer) {
     const reqDigest = requireSha256(expectedSha256, key);
     const actual = await sha256Hex(buf);
-    if (actual !== reqDigest) throw new Error('r2-digest-mismatch');
+    if (actual !== reqDigest) throw new Error('cas-digest-mismatch');
   }
   return buf;
+}
+
+function openCasStore(env) {
+  if (env?.ZE_CATALOG_R2) {
+    const bucket = env.ZE_CATALOG_R2;
+    return {
+      source: 'r2-cas',
+      hasBlobs: true,
+      async getBytes(key) {
+        const obj = await bucket.get(key);
+        return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+      },
+    };
+  }
+  if (env?.ZE_CATALOG_KV) {
+    const kv = env.ZE_CATALOG_KV;
+    return {
+      source: 'kv-cas',
+      hasBlobs: false,
+      async getBytes(key, immutable = true) {
+        const buf = await kv.get(key, immutable ? {type: 'arrayBuffer', cacheTtl: 31536000} : {type: 'arrayBuffer'});
+        return buf ? new Uint8Array(buf) : null;
+      },
+    };
+  }
+  return null;
 }
 
 function validateMetadata(value, name, {versions, tags}, publicBase = release.publicBase) {
@@ -229,12 +254,11 @@ function buildIndex(kind) {
   return {objects, total: objects.length, time: release.updatedAt ?? '2026-11-17T00:00:00.000Z'};
 }
 
-async function handleR2Cas(requestInput, env, fetcher) {
-  const bucket = env.ZE_CATALOG_R2;
+async function handleCas(requestInput, env, fetcher, store) {
   const pathname = new URL(requestInput.url).pathname;
   let pointer;
   try {
-    const rawPtr = await readR2VerifiedBytes(bucket, 'current', null, 64 * 1024, {allowUnverifiedPointer: true});
+    const rawPtr = await readCasVerifiedBytes(store, 'current', null, 64 * 1024, {allowUnverifiedPointer: true});
     if (!rawPtr) return new Response('Catalog pointer missing', {status: 503, headers: {'Cache-Control': 'no-store'}});
     pointer = JSON.parse(new TextDecoder().decode(rawPtr));
     if (pointer?.schemaVersion !== 4 || !SHA256_RE.test(pointer.rootSha256 ?? '') || !pointer.rootKey) {
@@ -248,22 +272,22 @@ async function handleR2Cas(requestInput, env, fetcher) {
   }
 
   if (pathname === '/-/ping') {
-    return reply(requestInput, {kind: 'ping'}, json({}), 'r2-cas');
+    return reply(requestInput, {kind: 'ping'}, json({}), store.source);
   }
   if (pathname === '/-/all') {
     try {
-      const data = await readR2VerifiedBytes(bucket, pointer.indexes.allKey, pointer.indexes.allSha256);
+      const data = await readCasVerifiedBytes(store, pointer.indexes.allKey, pointer.indexes.allSha256);
       if (!data) throw new Error('missing-all-index');
-      return reply(requestInput, {kind: 'all'}, data, 'r2-cas');
+      return reply(requestInput, {kind: 'all'}, data, store.source);
     } catch {
       return new Response('Verified catalog index unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
   }
   if (pathname === '/-/v1/search') {
     try {
-      const data = await readR2VerifiedBytes(bucket, pointer.indexes.searchKey, pointer.indexes.searchSha256);
+      const data = await readCasVerifiedBytes(store, pointer.indexes.searchKey, pointer.indexes.searchSha256);
       if (!data) throw new Error('missing-search-index');
-      return reply(requestInput, {kind: 'search'}, data, 'r2-cas');
+      return reply(requestInput, {kind: 'search'}, data, store.source);
     } catch {
       return new Response('Verified search index unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
@@ -272,7 +296,7 @@ async function handleR2Cas(requestInput, env, fetcher) {
   let snapshot = snapshotCache.get(pointer.rootSha256);
   if (!snapshot) {
     try {
-      const snapBytes = await readR2VerifiedBytes(bucket, pointer.rootKey, pointer.rootSha256);
+      const snapBytes = await readCasVerifiedBytes(store, pointer.rootKey, pointer.rootSha256);
       if (!snapBytes) throw new Error('missing-snapshot');
       snapshot = JSON.parse(new TextDecoder().decode(snapBytes));
       if (snapshotCache.size >= 8) snapshotCache.clear();
@@ -287,9 +311,9 @@ async function handleR2Cas(requestInput, env, fetcher) {
 
   if (selected.kind === 'version') {
     try {
-      const data = await readR2VerifiedBytes(bucket, selected.item.recordKey, selected.item.recordSha256);
+      const data = await readCasVerifiedBytes(store, selected.item.recordKey, selected.item.recordSha256);
       if (!data) throw new Error('missing-version-record');
-      return reply(requestInput, selected, data, 'r2-cas');
+      return reply(requestInput, selected, data, store.source);
     } catch {
       return new Response('Verified package version unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
@@ -297,23 +321,25 @@ async function handleR2Cas(requestInput, env, fetcher) {
 
   if (selected.kind === 'metadata') {
     try {
-      const data = await readR2VerifiedBytes(bucket, selected.catalog.metaKey, selected.catalog.metaSha256);
+      const data = await readCasVerifiedBytes(store, selected.catalog.metaKey, selected.catalog.metaSha256);
       if (!data) throw new Error('missing-package-metadata');
-      return reply(requestInput, selected, data, 'r2-cas');
+      return reply(requestInput, selected, data, store.source);
     } catch {
       return new Response('Verified package metadata unavailable', {status: 503, headers: {'Cache-Control': 'no-store'}});
     }
   }
 
   if (selected.kind === 'tarball') {
-    const blobKey = selected.item.blobKey ?? `blobs/sha256/${selected.item.sha256}`;
-    try {
-      const data = await readR2VerifiedBytes(bucket, blobKey, selected.item.sha256, selected.item.bytes);
-      if (data && data.byteLength === selected.item.bytes) {
-        return reply(requestInput, selected, data, 'r2-cas');
+    if (store.hasBlobs) {
+      const blobKey = selected.item.blobKey ?? `blobs/sha256/${selected.item.sha256}`;
+      try {
+        const data = await readCasVerifiedBytes(store, blobKey, selected.item.sha256, selected.item.bytes);
+        if (data && data.byteLength === selected.item.bytes) {
+          return reply(requestInput, selected, data, store.source);
+        }
+      } catch {
+        // Fall through to Worker01/GitHub verified fallback if blob is missing or corrupted.
       }
-    } catch {
-      // Fall through to Worker01/GitHub verified fallback if R2 blob is missing or corrupted.
     }
     if (env.ORIGIN_URL || selected.item.githubBase || selected.catalog.githubBase) {
       const fallback = await readPackage(selected, env, fetcher, snapshot.packages, snapshot.publicBase);
@@ -329,8 +355,9 @@ async function handleR2Cas(requestInput, env, fetcher) {
 
 export async function handle(requestInput, env, fetcher = fetch) {
   if (!['GET', 'HEAD'].includes(requestInput.method)) return new Response('Method not allowed', {status: 405});
-  if (env?.ZE_CATALOG_R2) {
-    return handleR2Cas(requestInput, env, fetcher);
+  const casStore = openCasStore(env);
+  if (casStore) {
+    return handleCas(requestInput, env, fetcher, casStore);
   }
   const selected = routeLegacy(new URL(requestInput.url).pathname);
   if (!selected) return new Response('Not found', {status: 404});
