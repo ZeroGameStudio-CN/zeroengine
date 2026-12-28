@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
