@@ -2,7 +2,7 @@ export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
   "packages": {
     "com.zerogamestudio.zeroengine.console": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-719b04ac-4ed4b73ff5aa/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-448a34be-93cc9f8aa390/",
       "metadataAsset": "com.zerogamestudio.zeroengine.console-registry.json",
       "versions": {
         "0.1.0-ze-pilot.1": {
@@ -132,12 +132,36 @@ export default {
           "deliveryPolicyVersion": 1,
           "fullSourceSha256": "71f445715102f6a8346c5c0e41b90ff0a9d68178ce5a76e1b2c059d622bc976e",
           "excludedFileCount": 53,
-          "excludedFilesSha256": "4a044c807e486fcd4ac4c21d36d28a7a8f56909ac90a50f2389245859fec9de1"
+          "excludedFilesSha256": "4a044c807e486fcd4ac4c21d36d28a7a8f56909ac90a50f2389245859fec9de1",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-719b04ac-4ed4b73ff5aa/"
+        },
+        "1.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.console-1.3.0.tgz",
+          "bytes": 134582,
+          "sha256": "2e4c97f5349f3ab99479bf57157b42774dd8c3c89f1532c0927df1935f08bbc7",
+          "sha512": "sha512-m/RDn20QARe7msIsaOFkDeRRxRMfDwNURFQclZ28kQFqEyQeXscYfo92SlvTwXB/IwrKgUHrna/nb3FLf0iUzg==",
+          "sourceCommit": "448a34be8b2809d62fda00747e0de5e561fa8398",
+          "sourceTree": "f53ed1a84fc899818cc361167f0bb2658b32eefc",
+          "matchedSourceFiles": 143,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "ef66288b71b97f0f2a5ff11b3dcce554392b028463c6f62d16b49af201f6fc91",
+          "excludedFileCount": 57,
+          "excludedFilesSha256": "137bd6ebc36bba7ab1f1e68d83f5b12770014c6731f4b72f3f20ccd48d667343"
         }
       },
       "tags": {
         "preview": "0.1.0-ze-pob.d194ba36.4",
-        "latest": "1.2.0"
+        "latest": "1.3.0"
       },
       "summary": {
         "displayName": "ZeroEngine Console",
@@ -11480,5 +11504,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-28T03:38:17Z"
+  "updatedAt": "2026-12-28T03:44:24Z"
 };
