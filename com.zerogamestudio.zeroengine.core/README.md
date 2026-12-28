@@ -185,3 +185,7 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
   - Added reusable `RaycastRespectingIgnored` helpers (skipping self, ignored colliders/layers, and optional disabled one-way contacts with overflow retry) and wired ceiling, front/back wall, and ledge-ahead probes to them.
 - `ActorContainment2D` (`ContainmentBreachEdges2D`, `ActorContainmentConfig2D`):
   - Added Odin-free 2D rectangular arena containment helpers: local-to-world bounds projection, multi-edge breach detection, outward-only velocity stripping, strict `floorTolerance`-preserving safe-history & placement checks, bounded full-span obstacle-free search, and overflow-safe fail-closed Physics2D overlap filtering.
+
+## 2.19.0 candidate · Scoped module connections
+
+`ModuleConnections` borrows typed providers. Optional assemblies declare static pair factories after assemblies load. A session offers either endpoint first, keeps its returned handles and disposes those handles when leaving. A conflicting provider or failed factory cannot silently replace an owner. Connections are disposed in reverse order. An individual factory must clean up any of its own partial work before throwing. Use one owner thread. The existing ServiceRegistry is unchanged.
