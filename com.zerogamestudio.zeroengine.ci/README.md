@@ -17,3 +17,9 @@ Create a thin Editor entrypoint in your project that constructs a `CiQualityGate
 ## v0.2.0 — Configurable Progress Recorder Stems & Immediate Flush
 
 - Added optional `customStemResolver` and `autoFlushEachEvent` parameters to `CiTestProgressRecorder` for project-specific layer stem aliases and crash-tail per-line flush guarantees.
+
+## v0.3.0 — Zero-Macro Build Governance Primitives (`Editor/Build`)
+
+- **Temporary Build Info Asset Scope (`CiBuildInfoAssetScope`)**: Deterministically writes canonical `distributionChannel` / `flags` JSON into `Assets/Resources/<name>.json` before `BuildPipeline.BuildPlayer` and restores or removes the temporary file (and empty parent directory) on `Dispose()`.
+- **Declarative Leaf-Assembly Build Filter (`CiFilteredAssemblyBuildRegistry` + `CiAssemblyFilterRule`)**: Built-in `IFilterBuildAssemblies` hook that physically strips registered diagnostic/QA/offline-audit `.dll` assemblies from default Release builds while preserving them in Development builds (when configured) or inside explicit `BeginIncludeScope(scopeKey, true)` scopes.
+- **Channel Define Ratchet (`CiChannelDefineRatchet`)**: Provides `StripConvergedDefines(...)` to sanitize legacy `-extraScriptingDefines` before Player builds and `ScanSourceForForbiddenDefines(...)` for CI EditMode tests preventing global channel `#if` directives from creeping back into production source.

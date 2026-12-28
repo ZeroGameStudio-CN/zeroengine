@@ -3,9 +3,9 @@
 ZeroEngine 框架的核心基础设施包。
 
 ## 版本
-- **当前版本**: 2.20.0
+- **当前版本**: 2.21.0
 - **最小 Unity**: 6000.6+
-- **基础依赖**: uGUI 和 UI 引擎模块；`UIUtils` 与 `ZeroTween` 的 Canvas／Graphic／EventSystem 合同直接使用这些类型。Core 单独安装同样声明它们。
+- **基础依赖**: `com.unity.modules.jsonserialize`、uGUI 和 UI 引擎模块；`BuildDistribution` 使用 `JsonUtility`，`UIUtils` 与 `ZeroTween` 的 Canvas／Graphic／EventSystem 合同直接使用 uGUI／UI 类型。Core 单独安装同样声明它们。
 
 ## 包含模块
 
@@ -189,3 +189,9 @@ WeightedSelection provides pure weighted interval selection and a rank-count-ind
 ## 2.19.0 candidate · Scoped module connections
 
 `ModuleConnections` borrows typed providers. Optional assemblies declare static pair factories after assemblies load. A session offers either endpoint first, keeps its returned handles and disposes those handles when leaving. A conflicting provider or failed factory cannot silently replace an owner. Connections are disposed in reverse order. An individual factory must clean up any of its own partial work before throwing. Use one owner thread. The existing ServiceRegistry is unchanged.
+
+## v2.21.0 — Build Distribution Metadata (`ZeroEngine.Build`)
+
+- Added `ZeroEngine.Build.BuildDistribution`, `BuildDistributionSnapshot`, and `BuildDistributionChannels` (`Runtime/Build/BuildDistribution.cs`) — zero-dependency, thread-safe runtime reader for build-time distribution channel and feature flags baked into `Resources/<resourcePath>.json` (default `Resources/ZeroEngineBuildInfo.json`, configurable via `BuildDistribution.ConfigureResourcePath`).
+- Replaces global `-extraScriptingDefines` channel macros so Local Release and Store/Steam Release builds share identical C# and IL2CPP compilation caches while failing closed to `local` with no enabled flags when the resource is absent or malformed.
+- Includes `BuildDistribution.BeginTestOverride(...)` and `[RuntimeInitializeOnLoadMethod(SubsystemRegistration)]` `ResetCache()` for deterministic EditMode/PlayMode testing.
