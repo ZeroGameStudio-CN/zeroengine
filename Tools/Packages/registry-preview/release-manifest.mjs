@@ -10114,13 +10114,33 @@ export default {
             "com.zerogamestudio.zeroengine.core": "2.18.0",
             "com.zerogamestudio.zeroengine.persistence": "2.5.3",
             "com.unity.modules.audio": "1.0.0"
+          },
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-35d9ca97-75b4cb67faaf/"
+        },
+        "2.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.world-2.3.0.tgz",
+          "bytes": 133876,
+          "sha256": "19543ef7dbf244ff8f0e1e996cd4edbec6cb4d9aa50d914b0395408c56d0fa2f",
+          "sha512": "sha512-B+tL1NN43Waw+dsGnxa4irqZ4UwOq9AIuOf0gty4BrI+2xIXPB+rMtxw4X0Y1jvEZgUqCL1yFhn6A2jbJu+8iA==",
+          "sourceCommit": "f6cd1121b50e8308c6cd3553faded1dcf1bc09c9",
+          "sourceTree": "bc45477df5ca456c4cd2ccedef8710a085ab0222",
+          "matchedSourceFiles": 318,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.18.0",
+            "com.zerogamestudio.zeroengine.persistence": "2.5.3",
+            "com.unity.modules.audio": "1.0.0"
           }
         }
       },
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-35d9ca97-75b4cb67faaf/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-f6cd1121-b9fb2c445955/",
       "metadataAsset": "com.zerogamestudio.zeroengine.world-registry.json",
       "tags": {
-        "latest": "2.2.0"
+        "latest": "2.3.0"
       },
       "summary": {
         "displayName": "ZeroEngine World",
@@ -11800,5 +11820,5 @@ export default {
       }
     }
   },
-  "updatedAt": "2026-12-28T09:57:49Z"
+  "updatedAt": "2026-12-28T10:17:38Z"
 };
