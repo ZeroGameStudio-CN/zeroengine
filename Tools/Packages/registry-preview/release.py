@@ -21,7 +21,8 @@ import uuid
 from activate_release import INDEX_LIMIT, active_version, activate, check_public_index, sha
 from catalog_store import (
     KvApiBackend, LocalCasBackend, R2ApiBackend, WranglerKvBackend,
-    commit_release_v4, load_hmac_key, read_current, read_snapshot, stage_signed_blobs,
+    commit_release_v4, flip_pointer_v4, load_hmac_key, read_current,
+    read_package_metadata_batch, read_snapshot, stage_release_v4, stage_signed_blobs,
 )
 from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
@@ -408,27 +409,33 @@ def release(args, selection, output):
                 shutil.copyfile(CATALOG, manifest_before)
                 control.mkdir()
                 shutil.copyfile(SOURCE / 'wrangler.toml', control / 'wrangler.toml')
+                cas_snapshot = None
                 if storage_mode in ('r2', 'kv') and cas_backend is not None:
                     cas_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
                     if cas_ptr is not None:
-                        catalog = read_snapshot(cas_backend, cas_ptr)
-                        # Persist exact pre-commit CAS snapshot (stripped to v3 schema) as baseline catalog & pre-commit package metadata!
+                        cas_snapshot = read_snapshot(cas_backend, cas_ptr)
+                        catalog = cas_snapshot
+                        # Persist exact pre-commit CAS snapshot (stripped to v3 schema) as baseline catalog.
                         before.write_text('export default ' + json.dumps(_strip_cas_metadata(catalog), indent=2) + ';\n', encoding='utf-8')
-                        prev_meta_map = {}
-                        for pkg_name, pkg_info in catalog.get('packages', {}).items():
-                            mkey = pkg_info.get('metaKey')
-                            if mkey:
-                                mgot = cas_backend.get(mkey)
-                                if mgot is not None:
-                                    prev_meta_map[pkg_name] = json.loads(mgot[0].decode('utf-8')).get('versions', {})
-                        dump(output / 'r2-previous-metadata.json', prev_meta_map)
                     else:
                         catalog = catalog_json(before)
-                        dump(output / 'r2-previous-metadata.json', {})
                 else:
                     catalog = catalog_json(before)
                 prepare_selected(REPOSITORY, args.commit, selection, ORGANIZATION, prepared, catalog['packages'],
                                  delivery_profile=delivery_profile, full_profile_packages=full_packages)
+                if storage_mode in ('r2', 'kv') and cas_backend is not None:
+                    if cas_snapshot is not None:
+                        pending_names = sorted(read(prepared / 'release-input.json')['packages'].keys())
+                        prev_docs = read_package_metadata_batch(
+                            cas_backend, cas_snapshot, pending_names, public_base=PUBLIC,
+                        )
+                        prev_meta_map = {
+                            pkg_name: dict(doc.get('versions') or {})
+                            for pkg_name, doc in prev_docs.items()
+                        }
+                        dump(output / 'r2-previous-metadata.json', prev_meta_map)
+                    else:
+                        dump(output / 'r2-previous-metadata.json', {})
                 audit_delivery(prepared, signed=None, testables=testable_packages,
                                catalog_packages=catalog['packages'],
                                output_file=output / 'delivery-audit-prepared.json')
@@ -488,35 +495,66 @@ def release(args, selection, output):
             prev_meta_obj = read(prev_meta_path) if prev_meta_path.is_file() else {}
             github_base = f"https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/{intent['tag']}/"
             backup_report = None
-            if storage_mode == 'kv':
-                # KV stores metadata/indexes only; upload immutable GitHub backup BEFORE flipping KV pointer
-                # so Worker01-down failover is 100% live from second zero!
-                promoted = promotion / 'promotion-receipt.json'
-                if not promoted.exists():
-                    timed(output, 'github', lambda: prepare_backup(
-                        before, [export], intent['tag'], promotion, local_proof,
-                        previous_metadata=prev_meta_obj,
-                    ))
-                backup_report = read(promoted)
             cas_commit_receipt = output / 'r2-commit-receipt.json'
-            if cas_commit_receipt.is_file():
-                pointer = read(cas_commit_receipt)
-                live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
-                if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
-                    raise ValueError(f'Resumed {storage_mode.upper()} Catalog v4 commit receipt no longer matches active pointer')
+            if storage_mode == 'kv':
+                # KV stores metadata/indexes only; overlap immutable KV object staging with GitHub
+                # backup upload, and flip the single `current` pointer ONLY after BOTH succeed!
+                promoted = promotion / 'promotion-receipt.json'
+                if cas_commit_receipt.is_file():
+                    if not promoted.exists():
+                        timed(output, 'github', lambda: prepare_backup(
+                            before, [export], intent['tag'], promotion, local_proof,
+                            previous_metadata=prev_meta_obj,
+                        ))
+                    backup_report = read(promoted)
+                    pointer = read(cas_commit_receipt)
+                    live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                    if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
+                        raise ValueError('Resumed KV Catalog v4 commit receipt no longer matches active pointer')
+                else:
+                    publish_tasks: dict[str, callable] = {
+                        'kv_stage': lambda: stage_release_v4(
+                            cas_backend,
+                            entries=origin_receipt['entries'],
+                            release_id=intent['run'],
+                            signed_root=None,
+                            public_base=PUBLIC,
+                            hmac_key=cas_hmac_key,
+                            store_blobs=False,
+                            github_base=github_base,
+                            preloaded_metadata=prev_meta_obj,
+                        ),
+                    }
+                    if not promoted.exists():
+                        publish_tasks['github'] = lambda: prepare_backup(
+                            before, [export], intent['tag'], promotion, local_proof,
+                            previous_metadata=prev_meta_obj,
+                        )
+                    publish_results = run_post_sign_parallel(publish_tasks, output=output)
+                    backup_report = read(promoted)
+                    if lock.poll() is not None:
+                        raise RuntimeError('The Worker01 release lock was lost')
+                    pointer = timed(output, 'kv_commit', lambda: flip_pointer_v4(cas_backend, publish_results['kv_stage']))
+                    dump(cas_commit_receipt, pointer)
             else:
-                pointer = timed(output, f'{storage_mode}_commit', lambda: commit_release_v4(
-                    cas_backend,
-                    entries=origin_receipt['entries'],
-                    release_id=intent['run'],
-                    signed_root=signed if storage_mode == 'r2' else None,
-                    public_base=PUBLIC,
-                    hmac_key=cas_hmac_key,
-                    store_blobs=(storage_mode == 'r2'),
-                    github_base=github_base,
-                ))
-                dump(cas_commit_receipt, pointer)
-            if storage_mode == 'r2':
+                if cas_commit_receipt.is_file():
+                    pointer = read(cas_commit_receipt)
+                    live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                    if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
+                        raise ValueError(f'Resumed {storage_mode.upper()} Catalog v4 commit receipt no longer matches active pointer')
+                else:
+                    pointer = timed(output, f'{storage_mode}_commit', lambda: commit_release_v4(
+                        cas_backend,
+                        entries=origin_receipt['entries'],
+                        release_id=intent['run'],
+                        signed_root=signed,
+                        public_base=PUBLIC,
+                        hmac_key=cas_hmac_key,
+                        store_blobs=True,
+                        github_base=github_base,
+                        preloaded_metadata=prev_meta_obj,
+                    ))
+                    dump(cas_commit_receipt, pointer)
                 if async_queue is not None:
                     backup_report = timed(output, 'github_enqueue', lambda: enqueue_backup(
                         Path(async_queue),

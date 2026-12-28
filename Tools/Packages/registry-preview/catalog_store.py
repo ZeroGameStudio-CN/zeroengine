@@ -16,6 +16,7 @@ Immutable object layout:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -26,6 +27,8 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +40,91 @@ from sign_release import PACKAGE, VERSION, catalog_json
 SCHEMA_VERSION = 4
 SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+EDGE_USER_AGENT = 'UnityPackageManager/1.0 ZE-registry-operator'
+TRANSIENT_KV_MARKERS = ('fetch failed', 'timeout', 'timed out', '502', '503', '504', 'econnreset', 'etimedout', 'socket hang up')
+
+
+def default_cas_cache_dir() -> Path | None:
+    """Resolve persistent local content-addressed CAS cache dir without hardcoded drives."""
+    override = os.environ.get('ZE_CAS_CACHE_DIR', '').strip()
+    if override:
+        if override.lower() in ('none', 'off', 'false', '0'):
+            return None
+        return Path(override).expanduser().resolve()
+    if os.name == 'nt':
+        local_app = os.environ.get('LOCALAPPDATA', '').strip()
+        base = Path(local_app) if local_app else (Path.home() / 'AppData' / 'Local')
+        return (base / 'ZgsZeRegistry' / 'cas-cache').resolve()
+    xdg_cache = os.environ.get('XDG_CACHE_HOME', '').strip()
+    base = Path(xdg_cache) if xdg_cache else (Path.home() / '.cache')
+    return (base / 'zgs-ze-registry' / 'cas-cache').resolve()
+
+
+class LocalSha256Cache:
+    """Content-addressed persistent disk cache verified strictly by SHA-256 on every read."""
+
+    def __init__(self, root: Path | None):
+        self.root = Path(root).resolve() if root is not None else None
+
+    def _entry_path(self, sha256_hex: str) -> Path | None:
+        if self.root is None or not SHA256_RE.fullmatch(sha256_hex):
+            return None
+        return self.root / sha256_hex[:2] / sha256_hex
+
+    def get_verified(self, expected_sha256: str) -> bytes | None:
+        path = self._entry_path(expected_sha256)
+        if path is None or not path.is_file():
+            return None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        if sha256_bytes(data) != expected_sha256:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        return data
+
+    def put_verified(self, data: bytes, expected_sha256: str | None = None) -> str:
+        digest = sha256_bytes(data)
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise ValueError(f'CAS cache digest mismatch: expected {expected_sha256}, got {digest}')
+        path = self._entry_path(digest)
+        if path is None or path.is_file():
+            return digest
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f'.{digest}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')
+            try:
+                tmp.write_bytes(data)
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        except OSError:
+            # Disk cache is strictly an optimization; never fail a release on best-effort cache write.
+            pass
+        return digest
+
+
+def _is_transient_kv_error(message: str) -> bool:
+    low = (message or '').lower()
+    return any(marker in low for marker in TRANSIENT_KV_MARKERS)
+
+
+def _edge_get_bytes(url: str, *, max_bytes: int = 8 * 1024 * 1024, timeout: int = 12) -> bytes | None:
+    req = urllib.request.Request(url, headers={'User-Agent': EDGE_USER_AGENT})
+    try:
+        with NO_PROXY.open(req, timeout=timeout) as resp:
+            if getattr(resp, 'status', 200) != 200:
+                return None
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                return None
+            return data
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError):
+        return None
 
 
 class CasConflictError(RuntimeError):
@@ -254,8 +342,17 @@ class WranglerKvBackend:
     """
 
     stores_blobs = False
+    use_edge_fast_read = True
 
-    def __init__(self, namespace_id: str, node: Path | str, wrangler: Path | str, *, env: dict[str, str] | None = None):
+    def __init__(
+        self,
+        namespace_id: str,
+        node: Path | str,
+        wrangler: Path | str,
+        *,
+        env: dict[str, str] | None = None,
+        cas_cache: LocalSha256Cache | None = ...,
+    ):
         if not namespace_id or not re.fullmatch(r'[a-f0-9]{32}', namespace_id):
             raise ValueError('WranglerKvBackend requires a 32-hex Cloudflare KV namespace ID')
         self.namespace_id = namespace_id
@@ -264,7 +361,9 @@ class WranglerKvBackend:
         self._env = dict(env) if env is not None else _normalized_wrangler_env()
         self._pending_bulk: dict[str, str] = {}
         self._cache: dict[str, bytes] = {}
+        self._lock = threading.Lock()
         self._cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        self.cas_cache = LocalSha256Cache(default_cas_cache_dir()) if cas_cache is ... else cas_cache
 
     def _run(self, args: list[str], *, timeout: int = 90) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -276,54 +375,86 @@ class WranglerKvBackend:
             creationflags=self._cflags,
         )
 
-    def get(self, key: str) -> tuple[bytes, str] | None:
+    def _cache_immutable(self, safe_key: str, data: bytes) -> None:
+        with self._lock:
+            self._cache[safe_key] = data
+        if self.cas_cache is not None:
+            self.cas_cache.put_verified(data)
+
+    def get(self, key: str, *, expected_sha256: str | None = None) -> tuple[bytes, str] | None:
         safe = _safe_key(key)
-        if safe != 'current' and safe in self._cache:
-            data = self._cache[safe]
-            return data, sha256_bytes(data)
-        res = self._run(['kv', 'key', 'get', safe, '--namespace-id', self.namespace_id, '--remote'])
-        if res.returncode != 0:
+        if safe != 'current':
+            with self._lock:
+                cached = self._cache.get(safe)
+            if cached is not None:
+                return cached, sha256_bytes(cached)
+            if expected_sha256 and self.cas_cache is not None:
+                disk = self.cas_cache.get_verified(expected_sha256)
+                if disk is not None:
+                    with self._lock:
+                        self._cache[safe] = disk
+                    return disk, expected_sha256
+        last_err = ''
+        last_rc = 1
+        for attempt in range(3):
+            res = self._run(['kv', 'key', 'get', safe, '--namespace-id', self.namespace_id, '--remote'])
+            if res.returncode == 0:
+                data = res.stdout
+                if safe != 'current':
+                    self._cache_immutable(safe, data)
+                return data, sha256_bytes(data)
+            last_rc = res.returncode
             err = (res.stderr or b'').decode('utf-8', 'replace') + (res.stdout or b'').decode('utf-8', 'replace')
             if '404' in err or 'Not Found' in err or 'could not be found' in err or '10009' in err:
                 return None
-            raise RuntimeError(f'Wrangler KV get failed for {safe} (rc={res.returncode}): {err.strip()[-600:]}')
-        data = res.stdout
-        if safe != 'current':
-            self._cache[safe] = data
-        return data, sha256_bytes(data)
+            last_err = err.strip()[-600:]
+            if attempt < 2 and _is_transient_kv_error(last_err):
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            break
+        raise RuntimeError(f'Wrangler KV get failed for {safe} (rc={last_rc}): {last_err}')
 
     def exists(self, key: str) -> bool:
         safe = _safe_key(key)
-        if safe in self._pending_bulk or safe in self._cache:
-            return True
+        with self._lock:
+            if safe in self._pending_bulk or safe in self._cache:
+                return True
         return self.get(safe) is not None
 
     def put_immutable(self, key: str, data: bytes, *, content_type: str = 'application/json') -> str:
         safe = _safe_key(key)
         text = data.decode('utf-8')
         digest = sha256_bytes(data)
-        if safe in self._pending_bulk:
-            if sha256_bytes(self._pending_bulk[safe].encode('utf-8')) != digest:
-                raise ValueError(f'Immutable KV object conflict at {safe}')
-            return digest
-        self._pending_bulk[safe] = text
-        self._cache[safe] = data
+        with self._lock:
+            if safe in self._pending_bulk:
+                if sha256_bytes(self._pending_bulk[safe].encode('utf-8')) != digest:
+                    raise ValueError(f'Immutable KV object conflict at {safe}')
+                return digest
+            self._pending_bulk[safe] = text
+            self._cache[safe] = data
+        if self.cas_cache is not None:
+            self.cas_cache.put_verified(data, expected_sha256=digest)
         return digest
 
     def flush_immutables(self) -> int:
-        if not self._pending_bulk:
-            return 0
-        items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
+        with self._lock:
+            if not self._pending_bulk:
+                return 0
+            items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
         total = len(items)
         with tempfile.TemporaryDirectory(prefix='ze-kv-bulk-') as td:
-            # Chunk safely under Cloudflare KV bulk payload limits (~50 MiB / 10,000 keys)
+            # Cloudflare KV bulk API allows up to 10,000 keys / 100 MiB per call; batching up to
+            # 500 keys / 12 MiB keeps routine multi-package releases to a single Wrangler invocation.
             batch: list[dict] = []
             batch_bytes = 0
             idx = 0
             for item in items:
                 est = len(item['key'].encode('utf-8')) + len(item['value'].encode('utf-8')) + 64
-                if batch and (len(batch) >= 80 or batch_bytes + est > 1_200_000):
+                if batch and (len(batch) >= 500 or batch_bytes + est > 12_000_000):
                     self._flush_batch(Path(td) / f'batch-{idx}.json', batch)
+                    with self._lock:
+                        for done in batch:
+                            self._pending_bulk.pop(done['key'], None)
                     idx += 1
                     batch = []
                     batch_bytes = 0
@@ -331,21 +462,26 @@ class WranglerKvBackend:
                 batch_bytes += est
             if batch:
                 self._flush_batch(Path(td) / f'batch-{idx}.json', batch)
-        self._pending_bulk.clear()
+                with self._lock:
+                    for done in batch:
+                        self._pending_bulk.pop(done['key'], None)
         return total
 
     def _flush_batch(self, path: Path, batch: list[dict]) -> None:
         path.write_text(json.dumps(batch, ensure_ascii=False), encoding='utf-8')
         last_err = ''
+        last_rc = 1
         for attempt in range(3):
             res = self._run(['kv', 'bulk', 'put', str(path), '--namespace-id', self.namespace_id, '--remote'], timeout=120)
             if res.returncode == 0:
                 return
+            last_rc = res.returncode
             last_err = ((res.stderr or b'') + (res.stdout or b'')).decode('utf-8', 'replace').strip()[-600:]
-            if attempt < 2 and ('fetch failed' in last_err.lower() or 'timeout' in last_err.lower() or '502' in last_err or '503' in last_err):
+            if attempt < 2 and _is_transient_kv_error(last_err):
+                time.sleep(1.5 * (attempt + 1))
                 continue
             break
-        raise RuntimeError(f'Wrangler KV bulk put failed (rc={res.returncode}): {last_err}')
+        raise RuntimeError(f'Wrangler KV bulk put failed (rc={last_rc}): {last_err}')
 
     def cas_put_current(self, data: bytes, expected_etag: str | None) -> str:
         # Always upload all referenced immutable objects BEFORE flipping `current` pointer!
@@ -360,22 +496,39 @@ class WranglerKvBackend:
         with tempfile.TemporaryDirectory(prefix='ze-kv-ptr-') as td:
             ptr_file = Path(td) / 'current.json'
             ptr_file.write_bytes(data)
-            res = self._run(
-                ['kv', 'key', 'put', 'current', '--path', str(ptr_file), '--namespace-id', self.namespace_id, '--remote'],
-                timeout=60,
-            )
-            if res.returncode != 0:
-                err = ((res.stderr or b'') + (res.stdout or b'')).decode('utf-8', 'replace')
-                raise RuntimeError(f'Wrangler KV current pointer commit failed (rc={res.returncode}): {err.strip()[-600:]}')
-        return sha256_bytes(data)
+            last_err = ''
+            last_rc = 1
+            for attempt in range(3):
+                res = self._run(
+                    ['kv', 'key', 'put', 'current', '--path', str(ptr_file), '--namespace-id', self.namespace_id, '--remote'],
+                    timeout=60,
+                )
+                if res.returncode == 0:
+                    return sha256_bytes(data)
+                last_rc = res.returncode
+                last_err = ((res.stderr or b'') + (res.stdout or b'')).decode('utf-8', 'replace').strip()[-600:]
+                if attempt < 2 and _is_transient_kv_error(last_err):
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                break
+            raise RuntimeError(f'Wrangler KV current pointer commit failed (rc={last_rc}): {last_err}')
 
 
 class KvApiBackend:
     """Cloudflare Workers KV REST API backend (account API token) for headless CI/automation."""
 
     stores_blobs = False
+    use_edge_fast_read = True
 
-    def __init__(self, account_id: str, namespace_id: str, api_token: str, *, base_url: str = 'https://api.cloudflare.com/client/v4'):
+    def __init__(
+        self,
+        account_id: str,
+        namespace_id: str,
+        api_token: str,
+        *,
+        base_url: str = 'https://api.cloudflare.com/client/v4',
+        cas_cache: LocalSha256Cache | None = ...,
+    ):
         if not account_id or not namespace_id or not api_token:
             raise ValueError('KvApiBackend requires account_id, namespace_id, and api_token')
         self.account_id = account_id
@@ -384,6 +537,8 @@ class KvApiBackend:
         self.base_url = base_url.rstrip('/')
         self._pending_bulk: dict[str, str] = {}
         self._cache: dict[str, bytes] = {}
+        self._lock = threading.Lock()
+        self.cas_cache = LocalSha256Cache(default_cas_cache_dir()) if cas_cache is ... else cas_cache
 
     def _value_url(self, key: str) -> str:
         encoded = urllib.parse.quote(_safe_key(key), safe='')
@@ -398,17 +553,28 @@ class KvApiBackend:
             headers.update(extra)
         return headers
 
-    def get(self, key: str) -> tuple[bytes, str] | None:
+    def get(self, key: str, *, expected_sha256: str | None = None) -> tuple[bytes, str] | None:
         safe = _safe_key(key)
-        if safe != 'current' and safe in self._cache:
-            data = self._cache[safe]
-            return data, sha256_bytes(data)
+        if safe != 'current':
+            with self._lock:
+                cached = self._cache.get(safe)
+            if cached is not None:
+                return cached, sha256_bytes(cached)
+            if expected_sha256 and self.cas_cache is not None:
+                disk = self.cas_cache.get_verified(expected_sha256)
+                if disk is not None:
+                    with self._lock:
+                        self._cache[safe] = disk
+                    return disk, expected_sha256
         req = urllib.request.Request(self._value_url(safe), headers=self._headers(), method='GET')
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = resp.read()
                 if safe != 'current':
-                    self._cache[safe] = data
+                    with self._lock:
+                        self._cache[safe] = data
+                    if self.cas_cache is not None:
+                        self.cas_cache.put_verified(data)
                 return data, sha256_bytes(data)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
@@ -417,29 +583,38 @@ class KvApiBackend:
 
     def exists(self, key: str) -> bool:
         safe = _safe_key(key)
-        return safe in self._pending_bulk or safe in self._cache or self.get(safe) is not None
+        with self._lock:
+            if safe in self._pending_bulk or safe in self._cache:
+                return True
+        return self.get(safe) is not None
 
     def put_immutable(self, key: str, data: bytes, *, content_type: str = 'application/json') -> str:
         safe = _safe_key(key)
         text = data.decode('utf-8')
         digest = sha256_bytes(data)
-        if safe in self._pending_bulk and sha256_bytes(self._pending_bulk[safe].encode('utf-8')) != digest:
-            raise ValueError(f'Immutable KV object conflict at {safe}')
-        self._pending_bulk[safe] = text
-        self._cache[safe] = data
+        with self._lock:
+            if safe in self._pending_bulk and sha256_bytes(self._pending_bulk[safe].encode('utf-8')) != digest:
+                raise ValueError(f'Immutable KV object conflict at {safe}')
+            self._pending_bulk[safe] = text
+            self._cache[safe] = data
+        if self.cas_cache is not None:
+            self.cas_cache.put_verified(data, expected_sha256=digest)
         return digest
 
     def flush_immutables(self) -> int:
-        if not self._pending_bulk:
-            return 0
-        items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
+        with self._lock:
+            if not self._pending_bulk:
+                return 0
+            items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
         payload = json.dumps(items, ensure_ascii=False).encode('utf-8')
         req = urllib.request.Request(self._bulk_url(), data=payload, headers=self._headers({'Content-Type': 'application/json'}), method='PUT')
         with urllib.request.urlopen(req, timeout=90) as resp:
             body = json.loads(resp.read().decode('utf-8'))
             if not body.get('success', False):
                 raise RuntimeError('Cloudflare KV bulk API failed: ' + str(body.get('errors')))
-        self._pending_bulk.clear()
+        with self._lock:
+            for done in items:
+                self._pending_bulk.pop(done['key'], None)
         return len(items)
 
     def cas_put_current(self, data: bytes, expected_etag: str | None) -> str:
@@ -527,14 +702,106 @@ def read_current(backend, *, hmac_key: str | None = None) -> tuple[dict | None, 
     return pointer, etag
 
 
-def read_snapshot(backend, pointer: dict) -> dict:
-    got = backend.get(pointer['rootKey'])
+def _backend_get_verified(backend, key: str, expected_sha256: str) -> bytes | None:
+    """Read an immutable CAS object with optional disk cache fast-path and strict SHA-256 verification."""
+    cas_cache = getattr(backend, 'cas_cache', None)
+    if cas_cache is not None and expected_sha256:
+        cached = cas_cache.get_verified(expected_sha256)
+        if cached is not None:
+            if hasattr(backend, '_cache') and hasattr(backend, '_lock'):
+                with backend._lock:
+                    backend._cache[_safe_key(key)] = cached
+            return cached
+    try:
+        got = backend.get(key, expected_sha256=expected_sha256)
+    except TypeError:
+        got = backend.get(key)
     if got is None:
+        return None
+    data = got[0]
+    if sha256_bytes(data) != expected_sha256:
+        raise ValueError(f'CAS object digest mismatch for {key}')
+    if cas_cache is not None:
+        cas_cache.put_verified(data, expected_sha256=expected_sha256)
+    return data
+
+
+def read_snapshot(backend, pointer: dict) -> dict:
+    data = _backend_get_verified(backend, pointer['rootKey'], pointer['rootSha256'])
+    if data is None:
         raise ValueError('Missing catalog snapshot object: ' + pointer['rootKey'])
-    data, _ = got
-    if sha256_bytes(data) != pointer['rootSha256']:
-        raise ValueError('Catalog snapshot digest mismatch for ' + pointer['rootKey'])
     return json.loads(data.decode('utf-8'))
+
+
+def read_package_metadata_batch(
+    backend,
+    snapshot: dict,
+    package_names,
+    *,
+    public_base: str | None = None,
+    edge_fetch=None,
+    max_workers: int = 6,
+) -> dict[str, dict]:
+    """Fetch full per-package metadata docs ONLY for requested packages via cache -> verified edge -> parallel CAS."""
+    packages = snapshot.get('packages') or {}
+    eff_base = (public_base or snapshot.get('publicBase') or '').rstrip('/')
+    allow_edge = bool(edge_fetch is not None or (getattr(backend, 'use_edge_fast_read', False) and eff_base.startswith('https://')))
+    fetcher = edge_fetch or _edge_get_bytes
+    cas_cache = getattr(backend, 'cas_cache', None)
+
+    targets: list[tuple[str, str, str]] = []
+    for name in sorted(set(package_names)):
+        pkg_info = packages.get(name)
+        if not pkg_info or not pkg_info.get('metaKey') or not pkg_info.get('metaSha256'):
+            continue
+        targets.append((name, pkg_info['metaKey'], pkg_info['metaSha256']))
+    if not targets:
+        return {}
+
+    def _load_one(item: tuple[str, str, str]) -> tuple[str, dict]:
+        name, meta_key, meta_sha = item
+        safe = _safe_key(meta_key)
+        # 1. In-memory backend cache
+        if hasattr(backend, '_cache'):
+            lock = getattr(backend, '_lock', None)
+            if lock is not None:
+                with lock:
+                    mem = backend._cache.get(safe)
+            else:
+                mem = backend._cache.get(safe)
+            if mem is not None and sha256_bytes(mem) == meta_sha:
+                return name, json.loads(mem.decode('utf-8'))
+        # 2. Persistent local SHA-256 disk cache
+        if cas_cache is not None:
+            disk = cas_cache.get_verified(meta_sha)
+            if disk is not None:
+                if hasattr(backend, '_cache') and hasattr(backend, '_lock'):
+                    with backend._lock:
+                        backend._cache[safe] = disk
+                return name, json.loads(disk.decode('utf-8'))
+        # 3. Direct public edge HTTPS fast-read (fail-closed verified against exact metaSha256!)
+        if allow_edge and eff_base:
+            raw_edge = fetcher(f'{eff_base}/{name}')
+            if raw_edge is not None and sha256_bytes(raw_edge) == meta_sha:
+                if cas_cache is not None:
+                    cas_cache.put_verified(raw_edge, expected_sha256=meta_sha)
+                if hasattr(backend, '_cache') and hasattr(backend, '_lock'):
+                    with backend._lock:
+                        backend._cache[safe] = raw_edge
+                return name, json.loads(raw_edge.decode('utf-8'))
+        # 4. Authoritative CAS backend read (fail-closed SHA-256 check)
+        raw_cas = _backend_get_verified(backend, meta_key, meta_sha)
+        if raw_cas is None:
+            raise ValueError(f'Previous immutable metadata missing or corrupt for {name}')
+        return name, json.loads(raw_cas.decode('utf-8'))
+
+    if len(targets) == 1 or max_workers <= 1:
+        return dict(_load_one(t) for t in targets)
+    out: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+        for name, doc in pool.map(_load_one, targets):
+            out[name] = doc
+    return out
 
 
 def stage_signed_blobs(backend, signed_root: Path, signed_release: dict) -> dict[str, dict]:
@@ -550,7 +817,7 @@ def stage_signed_blobs(backend, signed_root: Path, signed_release: dict) -> dict
     return staged
 
 
-def commit_release_v4(
+def stage_release_v4(
     backend,
     *,
     entries: list[dict],
@@ -560,12 +827,12 @@ def commit_release_v4(
     hmac_key: str | None = None,
     store_blobs: bool | None = None,
     github_base: str | None = None,
+    preloaded_metadata: dict[str, dict] | None = None,
 ) -> dict:
-    """Atomically stage immutable objects and flip `current` pointer via CAS.
+    """Stage all immutable Catalog v4 objects + flush bulk writes WITHOUT flipping `current` pointer yet.
 
-    `entries`: list of {'name', 'version', 'record', 'metadata', optional 'archivePath'}.
-    When `store_blobs` is False (e.g. Workers KV metadata-only mode), `.tgz` blobs remain on
-    Worker01 + immutable GitHub Releases while all metadata, indexes, and the signed pointer live in CAS.
+    Allows overlapping immutable KV/R2 staging with GitHub Release backup upload while preserving
+    100% atomic pointer flip after all durability requirements pass.
     """
     if not entries:
         raise ValueError('Cannot commit an empty Catalog v4 release')
@@ -590,6 +857,17 @@ def commit_release_v4(
     snapshot['previousRootSha256'] = prev_root_sha
     snapshot['releaseId'] = release_id
     snapshot['updatedAt'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+    # Pre-fetch previous full package metadata ONLY for touched packages (in parallel / cache / edge-verified).
+    entry_names = sorted({e['name'] for e in entries})
+    missing_prev_names = [
+        name for name in entry_names
+        if (preloaded_metadata is None or name not in preloaded_metadata)
+        and (prev_snapshot.get('packages', {}).get(name) or {}).get('metaKey')
+    ]
+    fetched_prev_docs = read_package_metadata_batch(
+        backend, prev_snapshot, missing_prev_names, public_base=public_base,
+    ) if missing_prev_names else {}
 
     # 1. Stage immutable blobs and per-version metadata JSON
     touched_packages: dict[str, dict] = {}
@@ -644,11 +922,12 @@ def commit_release_v4(
             existing_versions = {}
             prev_pkg = prev_snapshot.get('packages', {}).get(name)
             if prev_pkg and prev_pkg.get('metaKey'):
-                got = backend.get(prev_pkg['metaKey'])
-                if got is None or sha256_bytes(got[0]) != prev_pkg.get('metaSha256'):
+                if preloaded_metadata is not None and name in preloaded_metadata:
+                    existing_versions = deepcopy(preloaded_metadata[name])
+                elif name in fetched_prev_docs:
+                    existing_versions = dict(fetched_prev_docs[name].get('versions') or {})
+                else:
                     raise ValueError(f'Previous immutable metadata missing or corrupt for {name}')
-                existing_doc = json.loads(got[0].decode('utf-8'))
-                existing_versions = dict(existing_doc.get('versions') or {})
             touched_packages[name] = {
                 'name': name,
                 **product['summary'],
@@ -699,7 +978,9 @@ def commit_release_v4(
     all_sha = backend.put_immutable(all_key, all_bytes, content_type='application/json')
     search_sha = backend.put_immutable(search_key, search_bytes, content_type='application/json')
 
-    # 6. Build and atomically CAS-commit `current` pointer
+    # Flush batched immutable objects now so pointer flip is a single lightweight write.
+    flushed = backend.flush_immutables() if hasattr(backend, 'flush_immutables') else 0
+
     pointer = {
         'schemaVersion': SCHEMA_VERSION,
         'generation': next_gen,
@@ -718,8 +999,41 @@ def commit_release_v4(
     }
     if hmac_key is not None:
         pointer['signature'] = sign_pointer_payload(pointer, hmac_key)
-    backend.cas_put_current(canonical_json_bytes(pointer), current_etag)
+    return {'pointer': pointer, 'expectedEtag': current_etag, 'flushedImmutables': flushed}
+
+
+def flip_pointer_v4(backend, staged: dict) -> dict:
+    """Atomically CAS-commit the pre-staged `current` pointer."""
+    pointer = staged['pointer']
+    backend.cas_put_current(canonical_json_bytes(pointer), staged['expectedEtag'])
     return pointer
+
+
+def commit_release_v4(
+    backend,
+    *,
+    entries: list[dict],
+    release_id: str,
+    signed_root: Path | None = None,
+    public_base: str = PUBLIC,
+    hmac_key: str | None = None,
+    store_blobs: bool | None = None,
+    github_base: str | None = None,
+    preloaded_metadata: dict[str, dict] | None = None,
+) -> dict:
+    """Atomically stage immutable objects and flip `current` pointer via CAS."""
+    staged = stage_release_v4(
+        backend,
+        entries=entries,
+        release_id=release_id,
+        signed_root=signed_root,
+        public_base=public_base,
+        hmac_key=hmac_key,
+        store_blobs=store_blobs,
+        github_base=github_base,
+        preloaded_metadata=preloaded_metadata,
+    )
+    return flip_pointer_v4(backend, staged)
 
 
 def rollback_pointer(

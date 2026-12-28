@@ -6,6 +6,7 @@ deployed. Publisher credentials stay at the existing Worker01 service boundary.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -167,9 +168,10 @@ def build_candidate(previous, entries, release_base, metadata):
     return catalog, products
 
 
-def upload_backup(tag, commit, files):
+def upload_backup(tag, commit, files, *, max_workers: int = 4):
     endpoint = f'repos/{REPO}/releases/tags/{tag}'
     cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
     def read_release():
         result = subprocess.run(['gh', 'api', endpoint], stdin=subprocess.DEVNULL, capture_output=True, timeout=45, creationflags=cflags)
         if result.returncode:
@@ -177,10 +179,28 @@ def upload_backup(tag, commit, files):
                 return None
             raise RuntimeError('Unable to inspect the GitHub backup release')
         return json.loads(result.stdout)
+
+    def upload_single(path):
+        for attempt in range(2):
+            res = subprocess.run(
+                ['gh', 'release', 'upload', tag, '--repo', REPO, str(path)],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags,
+            )
+            if res.returncode == 0:
+                return True
+            if attempt == 0:
+                continue
+        return False
+
     release = read_release()
     if release is None:
-        command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
-                   '--notes', 'Verified immutable ZeroEngine Package Manager assets.', *map(str, files)]
+        if len(files) <= 2:
+            command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
+                       '--notes', 'Verified immutable ZeroEngine Package Manager assets.', *map(str, files)]
+        else:
+            # Create the release tag first, then upload assets concurrently for multi-package cohorts.
+            command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
+                       '--notes', 'Verified immutable ZeroEngine Package Manager assets.']
         subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags)
         release = read_release()
     if release is None or release.get('draft') or release.get('tag_name') != tag:
@@ -188,11 +208,21 @@ def upload_backup(tag, commit, files):
     assets = {item['name']: item for item in release['assets']}
     missing = [path for path in files if path.name not in assets]
     if missing:
-        subprocess.run(['gh', 'release', 'upload', tag, '--repo', REPO, *map(str, missing)], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags)
-        release = read_release()
-        if release is None:
-            raise ValueError('The backup release disappeared after upload')
-        assets = {item['name']: item for item in release['assets']}
+        workers = max(1, min(int(max_workers), len(missing)))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(upload_single, missing))
+            release = read_release()
+            if release is None:
+                raise ValueError('The backup release disappeared after upload')
+            assets = {item['name']: item for item in release['assets']}
+            missing = [path for path in files if path.name not in assets]
+        if missing:
+            subprocess.run(['gh', 'release', 'upload', tag, '--repo', REPO, *map(str, missing)], stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags)
+            release = read_release()
+            if release is None:
+                raise ValueError('The backup release disappeared after upload')
+            assets = {item['name']: item for item in release['assets']}
     if set(assets) != {path.name for path in files}:
         raise ValueError('Backup asset inventory differs; preserve the existing release')
     for path in files:

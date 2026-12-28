@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -70,6 +71,86 @@ def _default_registry_cache_root() -> Path:
     if xdg_cache:
         return Path(xdg_cache) / 'zgs-ze-registry'
     return Path.home() / '.cache' / 'zgs-ze-registry'
+
+
+def default_blob_cache_dir(*, cache_root: Path | None = None) -> Path | None:
+    """Shared content-addressed tarball cache (<root>/blobs/sha256/<sha256>) used by publisher & consumers."""
+    override = os.environ.get('ZE_BLOB_CACHE_DIR', '').strip()
+    if override:
+        if override.lower() in ('none', 'off', 'false', '0'):
+            return None
+        return Path(override).expanduser().resolve()
+    base = Path(cache_root).resolve() if cache_root is not None else _default_registry_cache_root()
+    return base / 'blobs' / 'sha256'
+
+
+def _structural_dependencies(deps: dict | None) -> dict[str, str]:
+    """Normalize internal ZE version bumps while preserving dependency-graph edges and non-ZE pins.
+
+    Adding or removing any package dependency, or bumping any non-ZE dependency (`com.unity.*`,
+    third-party), still changes this signature and triggers cold isolation. Routine ZE cohort
+    version bumps across the same dependency edge set stay eligible for the warm sign-verify slot.
+    """
+    if not isinstance(deps, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, val in sorted(deps.items()):
+        if not isinstance(key, str):
+            continue
+        out[key] = '*' if key.startswith('com.zerogamestudio.') else str(val or '')
+    return out
+
+
+def _read_or_fetch_reused_tarball(dep_name: str, dep_rec: dict, blob_cache: Path | None) -> bytes:
+    sha = str(dep_rec.get('sha256') or '').lower()
+    cache_path = (blob_cache / sha) if (blob_cache is not None and SHA256_RE.fullmatch(sha)) else None
+    if cache_path is not None and cache_path.is_file():
+        try:
+            cached = cache_path.read_bytes()
+            verify_bytes(cached, dep_rec)
+            return cached
+        except (OSError, ValueError):
+            try:
+                cache_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    raw_bytes = get(f'{PUBLIC}/{dep_name}/-/{dep_rec["asset"]}', dep_rec['bytes'])
+    verify_bytes(raw_bytes, dep_rec)
+    if cache_path is not None:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_name(f'.{sha}.{os.getpid()}.{secrets.token_hex(4)}.tmp')
+            try:
+                tmp.write_bytes(raw_bytes)
+                os.replace(tmp, cache_path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return raw_bytes
+
+
+def _cache_verified_archive(archive_path: Path, record: dict, blob_cache: Path | None) -> None:
+    if blob_cache is None:
+        return
+    sha = str(record.get('sha256') or '').lower()
+    if not SHA256_RE.fullmatch(sha):
+        return
+    cache_path = blob_cache / sha
+    if cache_path.is_file():
+        return
+    try:
+        raw = archive_path.read_bytes()
+        verify_bytes(raw, record)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_name(f'.{sha}.{os.getpid()}.{secrets.token_hex(4)}.tmp')
+        try:
+            tmp.write_bytes(raw)
+            os.replace(tmp, cache_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
 
 
 def default_warm_slot_dir(editor: Path | str, *, cache_root: Path | None = None) -> Path | None:
@@ -143,7 +224,7 @@ def structural_archive_digest(archive_path: Path) -> str:
             if rel == 'package.json':
                 raw_meta = json.loads(archive.extractfile(member).read().decode('utf-8-sig'))
                 structural_meta = {
-                    k: raw_meta.get(k)
+                    k: (_structural_dependencies(raw_meta.get(k)) if k == 'dependencies' else raw_meta.get(k))
                     for k in ('name', 'unity', 'unityRelease', 'dependencies', 'samples', 'hideInEditor')
                     if k in raw_meta
                 }
@@ -224,7 +305,7 @@ def classify_verification_mode(
             else:
                 prev_rec = _latest_catalog_record(catalog_packages, name)
                 if prev_rec is not None:
-                    if (prev_rec.get('dependencies') or {}) != (plan_item.get('dependencies') or {}):
+                    if _structural_dependencies(prev_rec.get('dependencies')) != _structural_dependencies(plan_item.get('dependencies')):
                         reasons.append(f'dependency-graph-changed:{name}')
                     if plan_item.get('deliveryProfile') and prev_rec.get('deliveryProfile') != plan_item.get('deliveryProfile'):
                         reasons.append(f'delivery-profile-changed:{name}')
@@ -398,16 +479,28 @@ def _run_unity_once(
             dependencies[name] = 'file:' + archive.as_posix()
             tree_sha = delivered_tree_digest(archive)
         expected.append((name, version, source, plan['organizationKey'], plan['commit'], record['sha256'], tree_sha))
+    blob_cache = default_blob_cache_dir()
     if not public and catalog_packages:
+        reused_targets: list[tuple[str, dict]] = []
         for dep_name, dep_ver in list(dependencies.items()):
             if dep_name in signed_release['packages']:
                 continue
             dep_rec = ((catalog_packages.get(dep_name) or {}).get('versions') or {}).get(dep_ver)
             if dep_rec and dep_rec.get('asset') and dep_rec.get('bytes') and dep_rec.get('sha256'):
-                raw_bytes = get(f'{PUBLIC}/{dep_name}/-/{dep_rec["asset"]}', dep_rec['bytes'])
-                verify_bytes(raw_bytes, dep_rec)
-                reused_archive = run_output / 'reused-archives' / dep_rec['asset']
-                reused_archive.parent.mkdir(parents=True, exist_ok=True)
+                reused_targets.append((dep_name, dep_rec))
+        if reused_targets:
+            def _fetch_one(item: tuple[str, dict]) -> tuple[str, dict, bytes]:
+                d_name, d_rec = item
+                return d_name, d_rec, _read_or_fetch_reused_tarball(d_name, d_rec, blob_cache)
+            if len(reused_targets) == 1:
+                fetched_reused = [_fetch_one(reused_targets[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=min(6, len(reused_targets))) as pool:
+                    fetched_reused = list(pool.map(_fetch_one, reused_targets))
+            reused_dir = run_output / 'reused-archives'
+            reused_dir.mkdir(parents=True, exist_ok=True)
+            for dep_name, dep_rec, raw_bytes in fetched_reused:
+                reused_archive = reused_dir / dep_rec['asset']
                 reused_archive.write_bytes(raw_bytes)
                 dependencies[dep_name] = 'file:' + reused_archive.as_posix()
     manifest = {
@@ -467,6 +560,10 @@ def _run_unity_once(
         verification_mode=verification_mode,
     )
     receipt_seconds = round(time.monotonic() - t_check, 3)
+
+    if not public:
+        for name, record in signed_release['packages'].items():
+            _cache_verified_archive(signed / name / record['asset'], record, blob_cache)
 
     t_skill = time.monotonic()
     skill_receipt = None

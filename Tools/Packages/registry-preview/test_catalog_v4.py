@@ -285,6 +285,143 @@ class CatalogV4AndPipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ws.validate_request_header({**hdr, 'op': 'rm-rf'})
 
+    def test_cas_cache_and_verified_edge_fast_read_fallback_and_two_phase_commit(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            backend = cs.LocalCasBackend(root / 'cas')
+            disk_cache = cs.LocalSha256Cache(root / 'disk-cache')
+            backend.cas_cache = disk_cache
+            hmac_key = 'fast-read-hmac'
+
+            e1 = self._entry(root, '1.0.0')
+            p1 = cs.commit_release_v4(backend, entries=[e1], release_id='rel-1', hmac_key=hmac_key)
+            snap1 = cs.read_snapshot(backend, p1)
+            meta_key = snap1['packages'][self.pkg]['metaKey']
+            meta_sha = snap1['packages'][self.pkg]['metaSha256']
+            meta_raw = backend.get(meta_key)[0]
+
+            # 1. Edge fast-read with exact SHA match avoids backend.get and populates disk cache
+            get_calls = []
+            orig_get = backend.get
+            def counting_get(key, *a, **kw):
+                get_calls.append(key)
+                return orig_get(key)
+            backend.get = counting_get
+
+            edge_calls = []
+            def good_edge(url):
+                edge_calls.append(url)
+                return meta_raw
+
+            docs = cs.read_package_metadata_batch(backend, snap1, [self.pkg], edge_fetch=good_edge)
+            self.assertIn(self.pkg, docs)
+            self.assertEqual(len(edge_calls), 1)
+            self.assertEqual(get_calls, [])
+
+            # 2. Second read hits LocalSha256Cache: 0 edge calls AND 0 backend calls!
+            docs2 = cs.read_package_metadata_batch(backend, snap1, [self.pkg], edge_fetch=good_edge)
+            self.assertEqual(docs2[self.pkg]['name'], self.pkg)
+            self.assertEqual(len(edge_calls), 1)
+            self.assertEqual(get_calls, [])
+
+            # 3. Tampered disk cache + stale/tampered edge response -> fail-closed fallback to backend.get!
+            cache_file = disk_cache._entry_path(meta_sha)
+            cache_file.write_bytes(b'corrupted-cache')
+            docs3 = cs.read_package_metadata_batch(backend, snap1, [self.pkg], edge_fetch=lambda _u: b'{"stale":true}')
+            self.assertEqual(docs3[self.pkg]['name'], self.pkg)
+            self.assertEqual(get_calls, [meta_key])
+            # Self-healed disk cache now holds verified bytes
+            self.assertEqual(disk_cache.get_verified(meta_sha), meta_raw)
+
+            # 4. Two-phase stage_release_v4 + flip_pointer_v4 keeps `current` untouched until flip!
+            backend.get = orig_get
+            e2 = self._entry(root, '1.1.0')
+            staged = cs.stage_release_v4(backend, entries=[e2], release_id='rel-2', hmac_key=hmac_key)
+            ptr_before_flip, _ = cs.read_current(backend, hmac_key=hmac_key)
+            self.assertEqual(ptr_before_flip['generation'], 1)
+            self.assertTrue(backend.exists(staged['pointer']['rootKey']))
+            ptr_after_flip = cs.flip_pointer_v4(backend, staged)
+            self.assertEqual(ptr_after_flip['generation'], 2)
+            live_ptr, _ = cs.read_current(backend, hmac_key=hmac_key)
+            self.assertEqual(live_ptr['rootSha256'], ptr_after_flip['rootSha256'])
+
+    def test_warm_slot_allows_ze_version_bump_but_rejects_graph_edge_or_unity_dep_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            signed = root / 'signed'
+            warm = root / 'warm-slot'
+            warm.mkdir()
+            core = 'com.zerogamestudio.zeroengine.core'
+            data = 'com.zerogamestudio.zeroengine.data'
+
+            def _make_with_deps(ver: str, deps: dict):
+                tgz = signed / self.pkg / f'{self.pkg}-{ver}.tgz'
+                pkg_json = json.dumps({
+                    'name': self.pkg, 'version': ver, 'displayName': 'ZeroEngine Demo',
+                    'dependencies': deps,
+                    'zgsPilot': {'sourceCommit': 'a' * 40, 'sourceTree': 'b' * 40},
+                }, indent=2).encode('utf-8')
+                tgz.parent.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(tgz, 'w:gz') as tf:
+                    for rel_path, blob in sorted({
+                        'package.json': pkg_json,
+                        'Runtime/Demo.cs': b'public class Demo {}\n',
+                        '.attestation.p7m': b'mock-signed',
+                    }.items()):
+                        info = tarfile.TarInfo('package/' + rel_path)
+                        info.size = len(blob)
+                        tf.addfile(info, io.BytesIO(blob))
+                raw = tgz.read_bytes()
+                return tgz, {
+                    'asset': tgz.name, 'bytes': len(raw),
+                    'sha256': hashlib.sha256(raw).hexdigest(),
+                    'sha512': 'sha512-' + base64.b64encode(hashlib.sha512(raw).digest()).decode(),
+                    'sourceCommit': 'a' * 40, 'sourceTree': 'b' * 40, 'dependencies': deps,
+                }
+
+            tgz1, rec1 = _make_with_deps('1.0.1', {core: '2.21.0', 'com.unity.burst': '1.8.0'})
+            tgz2, rec2 = _make_with_deps('1.0.2', {core: '2.22.0', 'com.unity.burst': '1.8.0'})
+            tgz3, rec3 = _make_with_deps('1.0.3', {core: '2.22.0', data: '1.0.0', 'com.unity.burst': '1.8.0'})
+            tgz4, rec4 = _make_with_deps('1.0.4', {core: '2.22.0', 'com.unity.burst': '1.8.1'})
+
+            # Pure ZE dependency version bump -> SAME structural digest & stays WARM!
+            self.assertEqual(vr.structural_archive_digest(tgz1), vr.structural_archive_digest(tgz2))
+            catalog = {self.pkg: {'tags': {'latest': '1.0.1'}, 'versions': {'1.0.1': {'dependencies': {core: '2.21.0', 'com.unity.burst': '1.8.0'}}}}}
+            mode_warm, reasons_warm, _ = vr.classify_verification_mode(
+                {'commit': 'a' * 40, 'organizationKey': '123', 'packages': {self.pkg: {'version': '1.0.2', 'dependencies': rec2['dependencies']}}},
+                {'versions': {self.pkg: '1.0.2'}, 'packages': {self.pkg: rec2}},
+                signed, warm_slot=warm, catalog_packages=catalog, editor_version='6000.7.0f1',
+            )
+            self.assertEqual(mode_warm, 'warm')
+            self.assertEqual(reasons_warm, [])
+
+            # Added ZE dependency edge -> structural digest changes & falls back to COLD!
+            self.assertNotEqual(vr.structural_archive_digest(tgz1), vr.structural_archive_digest(tgz3))
+            mode_add, reasons_add, _ = vr.classify_verification_mode(
+                {'commit': 'a' * 40, 'organizationKey': '123', 'packages': {self.pkg: {'version': '1.0.3', 'dependencies': rec3['dependencies']}}},
+                {'versions': {self.pkg: '1.0.3'}, 'packages': {self.pkg: rec3}},
+                signed, warm_slot=warm, catalog_packages=catalog, editor_version='6000.7.0f1',
+            )
+            self.assertEqual(mode_add, 'cold')
+            self.assertTrue(any('dependency-graph-changed' in r for r in reasons_add))
+
+            # Non-ZE Unity dependency version bump -> structural digest changes & falls back to COLD!
+            self.assertNotEqual(vr.structural_archive_digest(tgz1), vr.structural_archive_digest(tgz4))
+            mode_unity, reasons_unity, _ = vr.classify_verification_mode(
+                {'commit': 'a' * 40, 'organizationKey': '123', 'packages': {self.pkg: {'version': '1.0.4', 'dependencies': rec4['dependencies']}}},
+                {'versions': {self.pkg: '1.0.4'}, 'packages': {self.pkg: rec4}},
+                signed, warm_slot=warm, catalog_packages=catalog, editor_version='6000.7.0f1',
+            )
+            self.assertEqual(mode_unity, 'cold')
+            self.assertTrue(any('dependency-graph-changed' in r for r in reasons_unity))
+
+            # Shared blob cache round-trip & corruption self-heal
+            blob_cache = root / 'blobs' / 'sha256'
+            vr._cache_verified_archive(tgz1, rec1, blob_cache)
+            cached_path = blob_cache / rec1['sha256']
+            self.assertTrue(cached_path.is_file())
+            self.assertEqual(vr._read_or_fetch_reused_tarball(self.pkg, rec1, blob_cache), tgz1.read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()
