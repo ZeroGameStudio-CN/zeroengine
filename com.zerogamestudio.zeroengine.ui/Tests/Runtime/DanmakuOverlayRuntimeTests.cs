@@ -3,7 +3,10 @@ using NUnit.Framework;
 using TMPro;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.TestTools.Constraints;
 using ZeroEngine.UI.Danmaku;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 
 namespace ZeroEngine.UI.Tests.Runtime
 {
@@ -203,18 +206,19 @@ namespace ZeroEngine.UI.Tests.Runtime
             overlay.Step(1f / 60f);
             yield return null;
 
-            long totalAllocated = 0L;
+            Assert.That(() =>
+            {
+                var probe = new byte[256];
+                System.GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+
+            TestDelegate runStep = () => overlay.Step(1f / 60f);
             for (int f = 0; f < 20; f++)
             {
-                long before = System.GC.GetAllocatedBytesForCurrentThread();
-                overlay.Step(1f / 60f);
-                long after = System.GC.GetAllocatedBytesForCurrentThread();
-                totalAllocated += after - before;
+                Assert.That(runStep, AllocIs.Not.AllocatingGCMemory(),
+                    $"Warmed DanmakuOverlay.Step hot path allocated managed memory on PlayMode frame {f}.");
                 yield return null;
             }
-
-            Assert.That(totalAllocated, Is.EqualTo(0L),
-                $"Warmed DanmakuOverlay.Step hot path allocated {totalAllocated} bytes across 20 PlayMode frames.");
         }
     }
 }
