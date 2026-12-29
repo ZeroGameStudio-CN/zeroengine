@@ -133,6 +133,76 @@ class PromotionContract(unittest.TestCase):
         self.assertEqual(nxt['packages'][self.name]['tags']['preview'], '2.0.0-preview.10')
         self.assertEqual(meta[self.name]['dist-tags']['preview'], '2.0.0-preview.10')
 
+    def test_upload_backup_uses_direct_github_rest_api_without_cli_upload_subprocesses(self):
+        import hashlib, json, subprocess, tempfile, threading, urllib.parse
+        from pathlib import Path
+        from unittest import mock
+        import publish_release as pr
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            files = []
+            for idx in range(3):
+                p = root / f'rest-asset-{idx}.tgz'
+                p.write_bytes(f'rest-payload-{idx}'.encode('utf-8'))
+                files.append(p)
+            lock = threading.Lock()
+            state = {'created': False, 'uploaded': {}, 'rest_posts': 0, 'cli_uploads': 0}
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:3] == ['gh', 'auth', 'token']:
+                    return subprocess.CompletedProcess(cmd, 0, b'gho_test_token_value\n', b'')
+                if cmd[:2] == ['gh', 'api']:
+                    with lock:
+                        if not state['created']:
+                            return subprocess.CompletedProcess(cmd, 1, b'', b'HTTP 404 Not Found')
+                        body = {
+                            'tag_name': 'ze-upm-rest-tag',
+                            'draft': False,
+                            'html_url': 'https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-rest-tag',
+                            'upload_url': 'https://uploads.github.com/repos/ZeroGameStudio-CN/zeroengine/releases/1/assets{?name,label}',
+                            'assets': list(state['uploaded'].values()),
+                        }
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps(body).encode('utf-8'), b'')
+                if cmd[:3] == ['gh', 'release', 'create']:
+                    with lock:
+                        state['created'] = True
+                    return subprocess.CompletedProcess(cmd, 0, b'', b'')
+                if cmd[:3] == ['gh', 'release', 'upload']:
+                    with lock:
+                        state['cli_uploads'] += 1
+                    return subprocess.CompletedProcess(cmd, 0, b'', b'')
+                raise AssertionError(f'Unexpected subprocess call: {cmd}')
+
+            class _FakeResp:
+                status = 201
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def read(self): return b'{}'
+
+            def fake_urlopen(req, timeout=120):
+                parsed = urllib.parse.urlparse(req.full_url)
+                name = urllib.parse.parse_qs(parsed.query)['name'][0]
+                self.assertEqual(req.get_header('Authorization'), 'Bearer gho_test_token_value')
+                raw = req.data
+                with lock:
+                    state['rest_posts'] += 1
+                    state['uploaded'][name] = {
+                        'name': name,
+                        'size': len(raw),
+                        'digest': 'sha256:' + hashlib.sha256(raw).hexdigest(),
+                    }
+                return _FakeResp()
+
+            with (
+                mock.patch.object(pr.subprocess, 'run', side_effect=fake_run),
+                mock.patch.object(pr.urllib.request, 'urlopen', side_effect=fake_urlopen),
+            ):
+                url = pr.upload_backup('ze-upm-rest-tag', 'a' * 40, files, max_workers=3)
+            self.assertEqual(url, 'https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-rest-tag')
+            self.assertEqual(state['rest_posts'], 3)
+            self.assertEqual(state['cli_uploads'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

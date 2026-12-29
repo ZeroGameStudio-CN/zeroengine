@@ -613,6 +613,42 @@ class CatalogV4AndPipelineTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'requires CATALOG_HMAC_KEY'):
                     rel.release(fake_args, {self.pkg: '1.0.0'}, root / 'out-no-hmac')
 
+            # 7. I08 + M05: Reused ZE dependency structural change triggers cold fallback & ZGS_ZE_ARTIFACT_CACHE unifies blob cache!
+            dep_pkg = 'com.zerogamestudio.zeroengine.core'
+            blob_root = root / 'shared-art-cache'
+            dep_tgz_v2 = root / 'dep-v2.tgz'
+            dep_rec_v2 = _make_signed_tgz(dep_tgz_v2, dep_pkg, '2.2.0', 'a' * 40, extra_files={'Runtime/NewDep.asmdef': b'{"name":"NewDep"}'})
+            dep_blob_dir = blob_root / 'blobs' / 'sha256'
+            dep_blob_dir.mkdir(parents=True)
+            (dep_blob_dir / dep_rec_v2['sha256']).write_bytes(dep_tgz_v2.read_bytes())
+
+            signed_dir = root / 'signed-i08'
+            pkg_rec = _make_signed_tgz(signed_dir / self.pkg / f'{self.pkg}-1.0.2.tgz', self.pkg, '1.0.2', 'a' * 40)
+            warm_i08 = root / 'warm-i08'
+            warm_i08.mkdir()
+            (warm_i08 / 'warm-slot-state.json').write_text(json.dumps({
+                'editorVersion': '6000.7.0f1',
+                'structuralHashes': {
+                    self.pkg: vr.structural_archive_digest(signed_dir / self.pkg / f'{self.pkg}-1.0.2.tgz'),
+                    dep_pkg: '0' * 64,  # prior structural hash for reused dep differs from v2!
+                },
+            }), encoding='utf-8')
+            with mock.patch.dict(os.environ, {'ZGS_ZE_ARTIFACT_CACHE': str(blob_root), 'ZE_BLOB_CACHE_DIR': ''}):
+                self.assertEqual(vr.default_blob_cache_dir(), dep_blob_dir.resolve())
+                mode_dep, reasons_dep, _ = vr.classify_verification_mode(
+                    {'commit': 'a' * 40, 'organizationKey': '123', 'resolved': {self.pkg: '1.0.2', dep_pkg: '2.2.0'}, 'packages': {self.pkg: {'version': '1.0.2', 'dependencies': {dep_pkg: '2.2.0'}}}},
+                    {'versions': {self.pkg: '1.0.2'}, 'packages': {self.pkg: pkg_rec}},
+                    signed_dir,
+                    warm_slot=warm_i08,
+                    catalog_packages={
+                        self.pkg: {'tags': {'latest': '1.0.1'}, 'versions': {'1.0.1': {'dependencies': {dep_pkg: '2.1.0'}}}},
+                        dep_pkg: {'tags': {'latest': '2.2.0'}, 'versions': {'2.2.0': dep_rec_v2}},
+                    },
+                    editor_version='6000.7.0f1',
+                )
+            self.assertEqual(mode_dep, 'cold')
+            self.assertIn(f'structural-asmdef-or-plugin-changed:{dep_pkg}', reasons_dep)
+
 
 if __name__ == '__main__':
     unittest.main()

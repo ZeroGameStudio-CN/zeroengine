@@ -446,9 +446,11 @@ def release(args, selection, output):
             'refusing to publish an unsigned current pointer'
         )
 
+    prepared_current_state: tuple[dict | None, str | None] | None = None
     with release_lock() as lock:
         if not args.resume:
             def prepare():
+                nonlocal prepared_current_state
                 if git(REPOSITORY, 'remote', 'get-url', 'origin').decode().strip().removesuffix('.git') != \
                         'https://github.com/ZeroGameStudio-CN/zeroengine':
                     raise ValueError('Use the canonical public ZeroEngine checkout')
@@ -466,7 +468,8 @@ def release(args, selection, output):
                 cas_baseline_root_sha = None
                 cas_baseline_gen = None
                 if storage_mode in ('r2', 'kv') and cas_backend is not None:
-                    cas_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                    cas_ptr, cas_etag = read_current(cas_backend, hmac_key=cas_hmac_key)
+                    prepared_current_state = (cas_ptr, cas_etag)
                     if cas_ptr is not None:
                         cas_baseline_root_sha = cas_ptr.get('rootSha256')
                         cas_baseline_gen = cas_ptr.get('generation')
@@ -574,14 +577,15 @@ def release(args, selection, output):
                     atomic_dump(cas_commit_receipt, saved_ptr)
 
             # Fail closed on --resume if another release advanced live `current` since prepare()!
-            if not cas_commit_receipt.is_file() and expected_base_root is not None:
-                live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+            if args.resume and not cas_commit_receipt.is_file() and expected_base_root is not None:
+                live_ptr, live_etag = read_current(cas_backend, hmac_key=cas_hmac_key)
                 if live_ptr is None or live_ptr.get('rootSha256') != expected_base_root:
                     raise ValueError(
                         f'{storage_mode.upper()} Catalog v4 baseline drifted since prepare() '
                         f'(expected {expected_base_root}, live {live_ptr.get("rootSha256") if live_ptr else None}); '
                         'start a fresh release from the latest catalog'
                     )
+                prepared_current_state = (live_ptr, live_etag)
 
             public_verified = None
             if storage_mode == 'kv':
@@ -615,6 +619,7 @@ def release(args, selection, output):
                             hmac_key=cas_hmac_key,
                             store_blobs=False,
                             github_base=github_base,
+                            known_current=prepared_current_state,
                         ),
                     }
                     if not promoted.exists():
@@ -656,6 +661,7 @@ def release(args, selection, output):
                         hmac_key=cas_hmac_key,
                         store_blobs=True,
                         github_base=github_base,
+                        known_current=prepared_current_state,
                     )
                     atomic_dump(cas_commit_intent, {
                         'run': intent['run'],

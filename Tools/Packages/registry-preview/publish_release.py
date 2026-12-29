@@ -19,6 +19,7 @@ import socket
 import stat
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from sign_release import PACKAGE, VERSION, catalog_json, run
@@ -177,6 +178,52 @@ def build_candidate(previous, entries, release_base, metadata):
     return catalog, products
 
 
+def _resolve_gh_token(cflags: int) -> str | None:
+    """Read active GitHub CLI auth token in memory for direct parallel REST uploads (never logged)."""
+    env_tok = (os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN') or '').strip()
+    if env_tok:
+        return env_tok
+    try:
+        res = subprocess.run(['gh', 'auth', 'token'], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, creationflags=cflags)
+        if res.returncode == 0:
+            tok = (res.stdout or b'').decode('utf-8', 'replace').strip()
+            if tok:
+                return tok
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _upload_asset_rest(upload_base: str, token: str, path: Path) -> bool:
+    url = f"{upload_base}?name={urllib.parse.quote(path.name, safe='')}"
+    payload = path.read_bytes()
+    headers = {
+        'Authorization': f'Bearer {token}',
+        'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': str(len(payload)),
+        'User-Agent': 'ZE-registry-operator/1.0',
+    }
+    for attempt in range(2):
+        req = urllib.request.Request(url, data=payload, headers=headers, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                if 200 <= getattr(resp, 'status', 200) < 300:
+                    return True
+        except urllib.error.HTTPError as exc:
+            if exc.code == 422:
+                # Asset may already exist; caller re-reads release and verifies exact size & SHA-256.
+                return True
+            if attempt == 0 and exc.code in (429, 500, 502, 503, 504):
+                continue
+            return False
+        except (urllib.error.URLError, OSError, TimeoutError):
+            if attempt == 0:
+                continue
+            return False
+    return False
+
+
 def upload_backup(tag, commit, files, *, max_workers: int = 4):
     endpoint = f'repos/{REPO}/releases/tags/{tag}'
     cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -189,7 +236,7 @@ def upload_backup(tag, commit, files, *, max_workers: int = 4):
             raise RuntimeError('Unable to inspect the GitHub backup release')
         return json.loads(result.stdout)
 
-    def upload_single(path):
+    def upload_single_cli(path):
         for attempt in range(2):
             res = subprocess.run(
                 ['gh', 'release', 'upload', tag, '--repo', REPO, str(path)],
@@ -203,13 +250,9 @@ def upload_backup(tag, commit, files, *, max_workers: int = 4):
 
     release = read_release()
     if release is None:
-        if len(files) <= 2:
-            command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
-                       '--notes', 'Verified immutable ZeroEngine Package Manager assets.', *map(str, files)]
-        else:
-            # Create the release tag first, then upload assets concurrently for multi-package cohorts.
-            command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
-                       '--notes', 'Verified immutable ZeroEngine Package Manager assets.']
+        # Always create release metadata first so multi-file uploads can stream directly via REST API.
+        command = ['gh', 'release', 'create', tag, '--repo', REPO, '--target', commit, '--prerelease',
+                   '--notes', 'Verified immutable ZeroEngine Package Manager assets.']
         subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=cflags)
         release = read_release()
     if release is None or release.get('draft') or release.get('tag_name') != tag:
@@ -217,10 +260,23 @@ def upload_backup(tag, commit, files, *, max_workers: int = 4):
     assets = {item['name']: item for item in release['assets']}
     missing = [path for path in files if path.name not in assets]
     if missing:
+        upload_url = str(release.get('upload_url') or '').split('{', 1)[0].strip()
+        gh_token = _resolve_gh_token(cflags) if upload_url.startswith('https://') else None
         workers = max(1, min(int(max_workers), len(missing)))
-        if workers > 1:
+        if gh_token and upload_url.startswith('https://'):
+            if workers == 1:
+                _upload_asset_rest(upload_url, gh_token, missing[0])
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    list(pool.map(lambda p: _upload_asset_rest(upload_url, gh_token, p), missing))
+            release = read_release()
+            if release is None:
+                raise ValueError('The backup release disappeared after upload')
+            assets = {item['name']: item for item in release['assets']}
+            missing = [path for path in files if path.name not in assets]
+        if missing and workers > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(upload_single, missing))
+                list(pool.map(upload_single_cli, missing))
             release = read_release()
             if release is None:
                 raise ValueError('The backup release disappeared after upload')

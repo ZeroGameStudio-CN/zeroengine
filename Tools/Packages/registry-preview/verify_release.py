@@ -102,6 +102,11 @@ def default_blob_cache_dir(*, cache_root: Path | None = None) -> Path | None:
         if override.lower() in ('none', 'off', 'false', '0'):
             return None
         return Path(override).expanduser().resolve()
+    shared_root = os.environ.get('ZGS_ZE_ARTIFACT_CACHE', '').strip()
+    if shared_root:
+        if shared_root.lower() in ('none', 'off', 'false', '0'):
+            return None
+        return Path(shared_root).expanduser().resolve() / 'blobs' / 'sha256'
     base = Path(cache_root).resolve() if cache_root is not None else _default_registry_cache_root()
     return base / 'blobs' / 'sha256'
 
@@ -123,14 +128,19 @@ def _structural_dependencies(deps: dict | None) -> dict[str, str]:
     return out
 
 
-def _read_or_fetch_reused_tarball(dep_name: str, dep_rec: dict, blob_cache: Path | None) -> bytes:
+def _ensure_reused_tarball_cached(dep_name: str, dep_rec: dict, blob_cache: Path | None, *, dst_path: Path | None = None) -> Path | None:
+    """Ensure a verified reused dependency tarball exists on disk (blob_cache and/or dst_path) without holding all blobs in RAM."""
     sha = str(dep_rec.get('sha256') or '').lower()
     cache_path = (blob_cache / sha) if (blob_cache is not None and SHA256_RE.fullmatch(sha)) else None
     if cache_path is not None and cache_path.is_file():
         try:
             cached = cache_path.read_bytes()
             verify_bytes(cached, dep_rec)
-            return cached
+            if dst_path is not None:
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(cache_path, dst_path)
+                return dst_path
+            return cache_path
         except (OSError, ValueError):
             try:
                 cache_path.unlink(missing_ok=True)
@@ -149,6 +159,19 @@ def _read_or_fetch_reused_tarball(dep_name: str, dep_rec: dict, blob_cache: Path
                 tmp.unlink(missing_ok=True)
         except OSError:
             pass
+    if dst_path is not None:
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        dst_path.write_bytes(raw_bytes)
+        return dst_path
+    return cache_path
+
+
+def _read_or_fetch_reused_tarball(dep_name: str, dep_rec: dict, blob_cache: Path | None) -> bytes:
+    path = _ensure_reused_tarball_cached(dep_name, dep_rec, blob_cache)
+    if path is not None and path.is_file():
+        return path.read_bytes()
+    raw_bytes = get(f'{PUBLIC}/{dep_name}/-/{dep_rec["asset"]}', dep_rec['bytes'])
+    verify_bytes(raw_bytes, dep_rec)
     return raw_bytes
 
 
@@ -288,6 +311,24 @@ def classify_verification_mode(
             archive = signed_root / name / record['asset']
             if archive.is_file():
                 structural_hashes[name] = structural_archive_digest(archive)
+        # Also include structural digests of reused ZE dependencies already verified in blob cache
+        # (catches cross-host upstream .asmdef/plugin/non-ZE-pin changes in reused dependencies!).
+        if catalog_packages:
+            blob_cache = default_blob_cache_dir()
+            for dep_name, dep_ver in sorted((plan.get('resolved') or {}).items()):
+                if dep_name in structural_hashes or not str(dep_name).startswith('com.zerogamestudio.'):
+                    continue
+                dep_rec = ((catalog_packages.get(dep_name) or {}).get('versions') or {}).get(dep_ver)
+                if not dep_rec or not dep_rec.get('sha256') or not dep_rec.get('bytes') or not dep_rec.get('asset'):
+                    continue
+                sha = str(dep_rec['sha256']).lower()
+                cached_p = (blob_cache / sha) if (blob_cache is not None and SHA256_RE.fullmatch(sha)) else None
+                if cached_p is not None and cached_p.is_file():
+                    try:
+                        verify_bytes(cached_p.read_bytes(), dep_rec)
+                        structural_hashes[dep_name] = structural_archive_digest(cached_p)
+                    except (OSError, ValueError):
+                        pass
 
     reasons: list[str] = []
     if force_cold:
@@ -333,6 +374,12 @@ def classify_verification_mode(
                         reasons.append(f'delivery-profile-changed:{name}')
         if name in prev_structural and name in structural_hashes and prev_structural[name] != structural_hashes[name]:
             reasons.append(f'structural-asmdef-or-plugin-changed:{name}')
+
+    for dep_name, dep_hash in sorted(structural_hashes.items()):
+        if dep_name in pkg_names:
+            continue
+        if dep_name in prev_structural and prev_structural[dep_name] != dep_hash:
+            reasons.append(f'structural-asmdef-or-plugin-changed:{dep_name}')
 
     if reasons:
         return 'cold', reasons, structural_hashes
@@ -645,19 +692,19 @@ def _run_unity_once(
             if dep_rec and dep_rec.get('asset') and dep_rec.get('bytes') and dep_rec.get('sha256'):
                 reused_targets.append((dep_name, dep_rec))
         if reused_targets:
-            def _fetch_one(item: tuple[str, dict]) -> tuple[str, dict, bytes]:
-                d_name, d_rec = item
-                return d_name, d_rec, _read_or_fetch_reused_tarball(d_name, d_rec, blob_cache)
-            if len(reused_targets) == 1:
-                fetched_reused = [_fetch_one(reused_targets[0])]
-            else:
-                with ThreadPoolExecutor(max_workers=min(6, len(reused_targets))) as pool:
-                    fetched_reused = list(pool.map(_fetch_one, reused_targets))
             reused_dir = run_output / 'reused-archives'
             reused_dir.mkdir(parents=True, exist_ok=True)
-            for dep_name, dep_rec, raw_bytes in fetched_reused:
-                reused_archive = reused_dir / dep_rec['asset']
-                reused_archive.write_bytes(raw_bytes)
+            def _fetch_to_disk(item: tuple[str, dict]) -> tuple[str, Path]:
+                d_name, d_rec = item
+                dst = reused_dir / d_rec['asset']
+                _ensure_reused_tarball_cached(d_name, d_rec, blob_cache, dst_path=dst)
+                return d_name, dst
+            if len(reused_targets) == 1:
+                mounted = [_fetch_to_disk(reused_targets[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=min(6, len(reused_targets))) as pool:
+                    mounted = list(pool.map(_fetch_to_disk, reused_targets))
+            for dep_name, reused_archive in mounted:
                 dependencies[dep_name] = 'file:' + reused_archive.as_posix()
     manifest = {
         'dependencies': dependencies,

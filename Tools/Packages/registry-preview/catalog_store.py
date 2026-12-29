@@ -898,17 +898,23 @@ def stage_release_v4(
     store_blobs: bool | None = None,
     github_base: str | None = None,
     preloaded_metadata: dict[str, dict] | None = None,
+    known_current: tuple[dict | None, str | None] | None = None,
 ) -> dict:
     """Stage all immutable Catalog v4 objects + flush bulk writes WITHOUT flipping `current` pointer yet.
 
     Allows overlapping immutable KV/R2 staging with GitHub Release backup upload while preserving
-    100% atomic pointer flip after all durability requirements pass.
+    100% atomic pointer flip after all durability requirements pass. When `known_current` is supplied
+    from the same release session's `prepare()` step, avoids a redundant `current` read during staging;
+    `flip_pointer_v4()` -> `cas_put_current()` still re-verifies the authoritative live `current` ETag.
     """
     if not entries:
         raise ValueError('Cannot commit an empty Catalog v4 release')
     if store_blobs is None:
         store_blobs = getattr(backend, 'stores_blobs', True)
-    current_ptr, current_etag = read_current(backend, hmac_key=hmac_key)
+    if known_current is not None:
+        current_ptr, current_etag = known_current
+    else:
+        current_ptr, current_etag = read_current(backend, hmac_key=hmac_key)
     if current_ptr is not None:
         prev_snapshot = read_snapshot(backend, current_ptr)
         next_gen = int(current_ptr['generation']) + 1
