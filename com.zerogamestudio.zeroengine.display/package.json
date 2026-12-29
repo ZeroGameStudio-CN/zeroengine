@@ -1,8 +1,8 @@
 {
   "name": "com.zerogamestudio.zeroengine.display",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "displayName": "ZeroEngine Display",
-  "description": "Display policy, cursor style/particle presentation, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
+  "description": "Display policy, 3-layer cursor style/accessory/particle presentation, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
   "unity": "6000.6",
   "unityRelease": "0f1",
   "dependencies": {

@@ -14,6 +14,8 @@ namespace ZeroEngine.Display
         public const string SystemDefaultStyleId = "SystemDefault";
         public const string ParticleNoneId = "None";
         public const string ParticleMatchCursorId = "MatchCursor";
+        public const string AccessoryNoneId = "None";
+        public const string AccessoryMatchCursorId = "MatchCursor";
     }
 
     /// <summary>
@@ -123,6 +125,9 @@ namespace ZeroEngine.Display
     {
         CursorUnlockStatus EvaluateStyle(CursorStyleEntry style, string languageCode);
         CursorUnlockStatus EvaluateParticle(CursorParticleEntry particle, string languageCode);
+
+        CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode) =>
+            CursorUnlockStatus.Unlocked;
     }
 
     /// <summary>
@@ -140,6 +145,9 @@ namespace ZeroEngine.Display
             CursorUnlockStatus.Unlocked;
 
         public CursorUnlockStatus EvaluateParticle(CursorParticleEntry particle, string languageCode) =>
+            CursorUnlockStatus.Unlocked;
+
+        public CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode) =>
             CursorUnlockStatus.Unlocked;
     }
 
@@ -176,22 +184,30 @@ namespace ZeroEngine.Display
     }
 
     /// <summary>
-    /// Saved player cursor preferences (style and particle preset are persisted independently).
+    /// Saved player cursor preferences (style, accessory, and particle preset are persisted independently).
     /// </summary>
     public readonly struct CursorPreferences : IEquatable<CursorPreferences>
     {
         public CursorPreferences(string styleId, string particlePresetId)
+            : this(styleId, particlePresetId, string.Empty)
+        {
+        }
+
+        public CursorPreferences(string styleId, string particlePresetId, string accessoryId)
         {
             StyleId = styleId ?? string.Empty;
             ParticlePresetId = particlePresetId ?? string.Empty;
+            AccessoryId = accessoryId ?? string.Empty;
         }
 
         public string StyleId { get; }
         public string ParticlePresetId { get; }
+        public string AccessoryId { get; }
 
         public bool Equals(CursorPreferences other) =>
             string.Equals(StyleId, other.StyleId, StringComparison.Ordinal) &&
-            string.Equals(ParticlePresetId, other.ParticlePresetId, StringComparison.Ordinal);
+            string.Equals(ParticlePresetId, other.ParticlePresetId, StringComparison.Ordinal) &&
+            string.Equals(AccessoryId, other.AccessoryId, StringComparison.Ordinal);
 
         public override bool Equals(object obj) => obj is CursorPreferences other && Equals(other);
 
@@ -201,7 +217,8 @@ namespace ZeroEngine.Display
             {
                 int h1 = StyleId != null ? StringComparer.Ordinal.GetHashCode(StyleId) : 0;
                 int h2 = ParticlePresetId != null ? StringComparer.Ordinal.GetHashCode(ParticlePresetId) : 0;
-                return (h1 * 397) ^ h2;
+                int h3 = AccessoryId != null ? StringComparer.Ordinal.GetHashCode(AccessoryId) : 0;
+                return (((h1 * 397) ^ h2) * 397) ^ h3;
             }
         }
     }
@@ -247,20 +264,24 @@ namespace ZeroEngine.Display
     {
         private readonly string _styleKey;
         private readonly string _particleKey;
+        private readonly string _accessoryKey;
 
         public PlayerPrefsCursorSettingsStore(
             string styleKey = "ZeroEngine.Display.Cursor.StyleId",
-            string particleKey = "ZeroEngine.Display.Cursor.ParticlePresetId")
+            string particleKey = "ZeroEngine.Display.Cursor.ParticlePresetId",
+            string accessoryKey = "ZeroEngine.Display.Cursor.AccessoryId")
         {
             _styleKey = string.IsNullOrWhiteSpace(styleKey) ? "ZeroEngine.Display.Cursor.StyleId" : styleKey;
             _particleKey = string.IsNullOrWhiteSpace(particleKey) ? "ZeroEngine.Display.Cursor.ParticlePresetId" : particleKey;
+            _accessoryKey = string.IsNullOrWhiteSpace(accessoryKey) ? "ZeroEngine.Display.Cursor.AccessoryId" : accessoryKey;
         }
 
         public bool TryLoad(out CursorPreferences preferences)
         {
             bool hasStyle = PlayerPrefs.HasKey(_styleKey);
             bool hasParticle = PlayerPrefs.HasKey(_particleKey);
-            if (!hasStyle && !hasParticle)
+            bool hasAccessory = PlayerPrefs.HasKey(_accessoryKey);
+            if (!hasStyle && !hasParticle && !hasAccessory)
             {
                 preferences = default;
                 return false;
@@ -268,7 +289,8 @@ namespace ZeroEngine.Display
 
             preferences = new CursorPreferences(
                 hasStyle ? PlayerPrefs.GetString(_styleKey, string.Empty) : string.Empty,
-                hasParticle ? PlayerPrefs.GetString(_particleKey, string.Empty) : string.Empty);
+                hasParticle ? PlayerPrefs.GetString(_particleKey, string.Empty) : string.Empty,
+                hasAccessory ? PlayerPrefs.GetString(_accessoryKey, string.Empty) : string.Empty);
             return true;
         }
 
@@ -276,6 +298,7 @@ namespace ZeroEngine.Display
         {
             PlayerPrefs.SetString(_styleKey, preferences.StyleId ?? string.Empty);
             PlayerPrefs.SetString(_particleKey, preferences.ParticlePresetId ?? string.Empty);
+            PlayerPrefs.SetString(_accessoryKey, preferences.AccessoryId ?? string.Empty);
             PlayerPrefs.Save();
         }
     }
@@ -361,6 +384,32 @@ namespace ZeroEngine.Display
     }
 
     /// <summary>
+    /// Loaded multi-frame sprite sequence paired with an optional resource lease (for example cursor accessories).
+    /// </summary>
+    public sealed class CursorLoadedSpritesResult : IDisposable
+    {
+        private IDisposable _lease;
+        private bool _disposed;
+
+        public CursorLoadedSpritesResult(Sprite[] sprites, IDisposable lease = null)
+        {
+            Sprites = sprites ?? Array.Empty<Sprite>();
+            _lease = lease;
+        }
+
+        public Sprite[] Sprites { get; }
+        public bool HasValidBaseSprite => Sprites != null && Sprites.Length > 0 && Sprites[0] != null;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _lease?.Dispose();
+            _lease = null;
+        }
+    }
+
+    /// <summary>
     /// Asynchronous asset loading abstraction (implemented by host projects with Addressables, Resources, or bundles).
     /// </summary>
     public interface ICursorAssetProvider
@@ -372,6 +421,11 @@ namespace ZeroEngine.Display
         Task<CursorLoadedSpriteResult> LoadParticleSpriteAsync(
             string assetKey,
             CancellationToken cancellationToken);
+
+        Task<CursorLoadedSpritesResult> LoadAccessorySpritesAsync(
+            IReadOnlyList<string> assetKeys,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new CursorLoadedSpritesResult(Array.Empty<Sprite>()));
     }
 
     /// <summary>
@@ -465,5 +519,34 @@ namespace ZeroEngine.Display
         void Play(CursorParticleProfile profile, Sprite spriteOverride);
         void TriggerClickBurst(Vector2 screenPosition);
         void Stop();
+    }
+
+    /// <summary>
+    /// Motion / playback phase of a pixel-perfect cursor accessory overlay.
+    /// </summary>
+    public enum CursorAccessoryMotionState
+    {
+        Active = 0,
+        Idle = 1,
+        Click = 2,
+    }
+
+    /// <summary>
+    /// Presentation contract for rendering pixel-perfect cursor accessories (charms / mascots) with active, idle, and click dynamics.
+    /// </summary>
+    public interface ICursorAccessoryPresenter
+    {
+        bool IsShowing { get; }
+        CursorAccessoryMotionState CurrentMotionState { get; }
+        int ActiveFrameIndex { get; }
+
+        void Show(
+            CursorAccessoryProfile profile,
+            Sprite[] activeFrames,
+            Sprite[] idleFrames = null,
+            Sprite[] clickFrames = null);
+
+        void TriggerClick();
+        void Hide();
     }
 }

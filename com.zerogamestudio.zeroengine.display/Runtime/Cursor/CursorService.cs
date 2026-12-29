@@ -7,16 +7,20 @@ using UnityEngine;
 namespace ZeroEngine.Display
 {
     /// <summary>
-    /// Host-agnostic cursor presentation service managing independent cursor styles, independent particle presets,
+    /// Host-agnostic cursor presentation service managing independent cursor styles, independent pixel-perfect accessories
+    /// (charms / mascots with active/idle/click dynamics), independent particle presets, pointer idle animations,
     /// semantic state overrides, unlock evaluation, persistence, async frame loading, and safe system cursor restoration.
     /// </summary>
     public sealed class CursorService : IDisposable
     {
+        private const float PointerStationaryPixelThreshold = 1.5f;
+
         private readonly IHardwareCursorBackend _hardwareBackend;
         private readonly ICursorAssetProvider _assetProvider;
         private readonly ICursorSettingsStore _settingsStore;
         private readonly ICursorUnlockEvaluator _unlockEvaluator;
         private readonly ICursorParticlePresenter _particlePresenter;
+        private readonly ICursorAccessoryPresenter _accessoryPresenter;
         private readonly Action<string> _logWarning;
         private readonly CursorStateStack _stateStack = new CursorStateStack();
 
@@ -29,21 +33,31 @@ namespace ZeroEngine.Display
 
         private string _selectedStyleId = string.Empty;
         private string _selectedParticlePresetId = string.Empty;
+        private string _selectedAccessoryId = string.Empty;
         private string _effectiveStyleId = string.Empty;
         private string _effectiveParticlePresetId = string.Empty;
+        private string _effectiveAccessoryId = string.Empty;
 
         // Hardware cursor runtime state
         private int _styleLoadVersion;
         private CancellationTokenSource _styleLoadCts;
         private CursorLoadedFramesResult _activeFramesLease;
+        private CursorLoadedFramesResult _idleFramesLease;
         private string _loadedStyleCacheKey = string.Empty;
         private string _loadingStyleCacheKey = string.Empty;
         private Texture2D[] _activeFrames = Array.Empty<Texture2D>();
+        private Texture2D[] _idleFrames = Array.Empty<Texture2D>();
         private Vector2 _activeHotspot;
         private float _activeFrameInterval;
+        private float _idleDelaySeconds = 2.5f;
+        private float _idleFrameInterval = 0.24f;
         private int _activeFrameIndex;
         private float _animationTimer;
         private bool _isAnimating;
+        private bool _isPointerIdle;
+        private bool _hasLastPointerSample;
+        private Vector2 _lastPointerScreenPosition;
+        private float _pointerStationarySeconds;
         private bool _hardwareStyleApplied;
 
         // Particle runtime state
@@ -52,6 +66,16 @@ namespace ZeroEngine.Display
         private CursorLoadedSpriteResult _activeParticleSpriteLease;
         private string _loadedParticleSpriteKey = string.Empty;
         private Sprite _loadedParticleSprite;
+
+        // Accessory runtime state
+        private int _accessoryLoadVersion;
+        private CancellationTokenSource _accessoryLoadCts;
+        private CursorLoadedSpritesResult _activeAccessoryActiveLease;
+        private CursorLoadedSpritesResult _activeAccessoryIdleLease;
+        private CursorLoadedSpritesResult _activeAccessoryClickLease;
+        private string _appliedAccessoryCacheKey = string.Empty;
+        private string _loadingAccessoryCacheKey = string.Empty;
+
         private bool _ownsVisibilityHidden;
 
         // One-shot diagnostic latches
@@ -59,6 +83,7 @@ namespace ZeroEngine.Display
         private bool _applyFailureLogged;
         private bool _animationFallbackLogged;
         private bool _particleFailureLogged;
+        private bool _accessoryFailureLogged;
 
         public CursorService(
             IHardwareCursorBackend hardwareBackend = null,
@@ -67,13 +92,15 @@ namespace ZeroEngine.Display
             ICursorUnlockEvaluator unlockEvaluator = null,
             ICursorParticlePresenter particlePresenter = null,
             bool enabledByDefault = true,
-            Action<string> logWarning = null)
+            Action<string> logWarning = null,
+            ICursorAccessoryPresenter accessoryPresenter = null)
         {
             _hardwareBackend = hardwareBackend ?? new UnityHardwareCursorBackend();
             _assetProvider = assetProvider;
             _settingsStore = settingsStore;
             _unlockEvaluator = unlockEvaluator ?? AlwaysUnlockedCursorEvaluator.Instance;
             _particlePresenter = particlePresenter;
+            _accessoryPresenter = accessoryPresenter;
             _enabledByDefault = enabledByDefault;
             _logWarning = logWarning ?? Debug.LogWarning;
         }
@@ -95,11 +122,17 @@ namespace ZeroEngine.Display
 
         public string SelectedStyleId => _selectedStyleId;
         public string SelectedParticlePresetId => _selectedParticlePresetId;
+        public string SelectedAccessoryId => _selectedAccessoryId;
         public string EffectiveStyleId => _effectiveStyleId;
         public string EffectiveParticlePresetId => _effectiveParticlePresetId;
+        public string EffectiveAccessoryId => _effectiveAccessoryId;
         public bool IsAnimating => _isAnimating;
+        public bool IsPointerIdle => _isPointerIdle;
         public int ActiveFrameIndex => _activeFrameIndex;
         public bool AreParticlesPlaying => _particlePresenter != null && _particlePresenter.IsPlaying;
+        public bool IsAccessoryShowing => _accessoryPresenter != null && _accessoryPresenter.IsShowing;
+        public CursorAccessoryMotionState AccessoryMotionState =>
+            _accessoryPresenter != null ? _accessoryPresenter.CurrentMotionState : CursorAccessoryMotionState.Active;
 
         public static bool ResolveFeatureEnabled(
             bool desktopSupported,
@@ -128,6 +161,8 @@ namespace ZeroEngine.Display
                         _selectedStyleId = saved.StyleId;
                     if (!string.IsNullOrWhiteSpace(saved.ParticlePresetId))
                         _selectedParticlePresetId = saved.ParticlePresetId;
+                    if (!string.IsNullOrWhiteSpace(saved.AccessoryId))
+                        _selectedAccessoryId = saved.AccessoryId;
                 }
             }
 
@@ -197,6 +232,30 @@ namespace ZeroEngine.Display
                 return false;
 
             _selectedParticlePresetId = entry.Id;
+            if (persist)
+                SavePreferences();
+
+            Reconcile();
+            return true;
+        }
+
+        /// <summary>
+        /// Selects a cursor accessory (charm / mascot) independently of cursor style and particle preset selection.
+        /// Works alongside both custom styles and <see cref="CursorBuiltInIds.SystemDefaultStyleId"/>.
+        /// Returns false if the accessory does not exist or is locked (unless <paramref name="allowLocked"/> is true).
+        /// </summary>
+        public bool SelectAccessory(string accessoryId, bool persist = true, bool allowLocked = false)
+        {
+            if (_disposed || !TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: true))
+                return false;
+
+            if (!catalog.TryGetAccessory(accessoryId, out CursorAccessoryEntry entry))
+                return false;
+
+            if (!allowLocked && !IsAccessoryUnlocked(entry, string.Empty))
+                return false;
+
+            _selectedAccessoryId = entry.Id;
             if (persist)
                 SavePreferences();
 
@@ -275,32 +334,51 @@ namespace ZeroEngine.Display
 
         /// <summary>
         /// Advances multi-frame hardware cursor animation using unscaled realtime delta.
-        /// Call from the host's Update loop.
+        /// Call from the host's Update loop (or pass a <see cref="CursorPointerSample"/> via the 2-argument overload
+        /// to enable stationary pointer idle animations).
         /// </summary>
         public void Tick(float unscaledDeltaTime)
         {
-            if (_disposed || _quitting || !_isAnimating)
+            Tick(unscaledDeltaTime, default);
+        }
+
+        /// <summary>
+        /// Advances multi-frame hardware cursor animation and optional stationary pointer idle animation
+        /// using unscaled realtime delta and the current pointer sample.
+        /// </summary>
+        public void Tick(float unscaledDeltaTime, CursorPointerSample pointerSample)
+        {
+            if (_disposed || _quitting || !_hardwareStyleApplied)
                 return;
 
             if (float.IsNaN(unscaledDeltaTime) || float.IsInfinity(unscaledDeltaTime) || unscaledDeltaTime <= 0f)
                 return;
 
-            if (_activeFrames == null || _activeFrames.Length < 2 ||
-                _activeFrameInterval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
+            if (UpdatePointerIdleState(unscaledDeltaTime, pointerSample))
+                return;
+
+            if (!_isAnimating)
+                return;
+
+            Texture2D[] currentFrames = _isPointerIdle && _idleFrames.Length > 0 ? _idleFrames : _activeFrames;
+            float currentInterval = _isPointerIdle && _idleFrames.Length > 0 ? _idleFrameInterval : _activeFrameInterval;
+
+            if (currentFrames == null || currentFrames.Length < 2 ||
+                currentInterval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
             {
                 _isAnimating = false;
                 return;
             }
 
             _animationTimer += unscaledDeltaTime;
-            if (_animationTimer < _activeFrameInterval)
+            if (_animationTimer < currentInterval)
                 return;
 
-            int steps = (int)(_animationTimer / _activeFrameInterval);
-            _animationTimer -= steps * _activeFrameInterval;
-            _activeFrameIndex = (_activeFrameIndex + steps) % _activeFrames.Length;
+            int steps = (int)(_animationTimer / currentInterval);
+            _animationTimer -= steps * currentInterval;
+            _activeFrameIndex = (_activeFrameIndex + steps) % currentFrames.Length;
 
-            Texture2D frame = _activeFrames[_activeFrameIndex];
+            Texture2D frame = currentFrames[_activeFrameIndex];
             if (frame == null)
             {
                 _isAnimating = false;
@@ -321,15 +399,22 @@ namespace ZeroEngine.Display
         }
 
         /// <summary>
-        /// Triggers radial particle click burst if particles are active.
+        /// Triggers radial particle click burst and accessory click reaction if active.
         /// </summary>
         public void NotifyPrimaryClick(Vector2 screenPosition)
         {
             if (_disposed || _quitting || !IsFeatureEnabled || _stateStack.ShouldSuspendCustomCursor)
                 return;
 
+            _pointerStationarySeconds = 0f;
+            if (_isPointerIdle)
+                SwitchPointerIdleMode(false);
+
             if (_particlePresenter != null && _particlePresenter.IsPlaying)
                 _particlePresenter.TriggerClickBurst(screenPosition);
+
+            if (_accessoryPresenter != null && _accessoryPresenter.IsShowing)
+                _accessoryPresenter.TriggerClick();
         }
 
         public IReadOnlyList<CursorOptionView> GetStyleOptions(string languageCode, bool includeLocked = true)
@@ -387,6 +472,35 @@ namespace ZeroEngine.Display
             return result;
         }
 
+        public IReadOnlyList<CursorOptionView> GetAccessoryOptions(string languageCode, bool includeLocked = true)
+        {
+            if (!TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false) ||
+                catalog.Accessories.Count == 0)
+            {
+                return Array.Empty<CursorOptionView>();
+            }
+
+            var result = new List<CursorOptionView>(catalog.Accessories.Count);
+            for (int i = 0; i < catalog.Accessories.Count; i++)
+            {
+                CursorAccessoryEntry entry = catalog.Accessories[i];
+                CursorUnlockStatus unlock = EvaluateAccessoryUnlock(entry, languageCode);
+                if (!includeLocked && !unlock.IsUnlocked)
+                    continue;
+
+                result.Add(new CursorOptionView(
+                    entry.Id,
+                    entry.GetDisplayName(languageCode),
+                    unlock.IsUnlocked,
+                    unlock.LockReason,
+                    entry.IsDisabledAccessory || entry.FollowActiveCursorStyle,
+                    entry.Category,
+                    entry.PreviewAssetKey));
+            }
+
+            return result;
+        }
+
         public string GetEffectiveStyleDisplayName(string languageCode)
         {
             if (TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false) &&
@@ -409,6 +523,17 @@ namespace ZeroEngine.Display
             return _effectiveParticlePresetId ?? string.Empty;
         }
 
+        public string GetEffectiveAccessoryDisplayName(string languageCode)
+        {
+            if (TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false) &&
+                catalog.TryGetAccessory(_effectiveAccessoryId, out CursorAccessoryEntry entry))
+            {
+                return entry.GetDisplayName(languageCode);
+            }
+
+            return _effectiveAccessoryId ?? string.Empty;
+        }
+
         public string GetStyleSettingTitle(string languageCode)
         {
             return TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false)
@@ -423,6 +548,13 @@ namespace ZeroEngine.Display
                 : "Cursor Particles";
         }
 
+        public string GetAccessorySettingTitle(string languageCode)
+        {
+            return TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false)
+                ? catalog.GetAccessorySettingTitle(languageCode)
+                : "Cursor Accessory";
+        }
+
         public string GetDiagnosticStatus()
         {
             string overrideText = _featureEnabledOverride.HasValue
@@ -432,8 +564,9 @@ namespace ZeroEngine.Display
             return $"[ZeroEngine.Display.Cursor] supported={IsDesktopSupported}, catalog={catalogText}, " +
                    $"default={_enabledByDefault}, override={overrideText}, effective={IsFeatureEnabled}, " +
                    $"style={_effectiveStyleId} (selected={_selectedStyleId}), " +
+                   $"accessory={_effectiveAccessoryId} (selected={_selectedAccessoryId}, showing={IsAccessoryShowing}, motion={AccessoryMotionState}), " +
                    $"particle={_effectiveParticlePresetId} (selected={_selectedParticlePresetId}), " +
-                   $"state={_stateStack.ActiveState}, particlesPlaying={AreParticlesPlaying}.";
+                   $"state={_stateStack.ActiveState}, pointerIdle={_isPointerIdle}, particlesPlaying={AreParticlesPlaying}.";
         }
 
         public void Dispose()
@@ -463,11 +596,20 @@ namespace ZeroEngine.Display
                     ? catalog.DefaultParticlePresetId
                     : catalog.ParticlePresets[0].Id;
             }
+
+            if (catalog.Accessories.Count > 0 &&
+                (string.IsNullOrWhiteSpace(_selectedAccessoryId) ||
+                 !catalog.TryGetAccessory(_selectedAccessoryId, out _)))
+            {
+                _selectedAccessoryId = !string.IsNullOrWhiteSpace(catalog.DefaultAccessoryId)
+                    ? catalog.DefaultAccessoryId
+                    : catalog.Accessories[0].Id;
+            }
         }
 
         private void SavePreferences()
         {
-            _settingsStore?.Save(new CursorPreferences(_selectedStyleId, _selectedParticlePresetId));
+            _settingsStore?.Save(new CursorPreferences(_selectedStyleId, _selectedParticlePresetId, _selectedAccessoryId));
         }
 
         private void Reconcile()
@@ -490,6 +632,7 @@ namespace ZeroEngine.Display
             {
                 ResetHardwareCursorOnly();
                 StopParticles();
+                HideAccessory();
                 RestoreVisibilityIfOwned();
                 Changed?.Invoke();
                 return;
@@ -501,6 +644,7 @@ namespace ZeroEngine.Display
                 _hardwareBackend.SetCursorVisible(false);
                 _ownsVisibilityHidden = true;
                 StopParticles();
+                HideAccessory();
                 Changed?.Invoke();
                 return;
             }
@@ -520,6 +664,7 @@ namespace ZeroEngine.Display
             }
 
             ApplyEffectiveParticlePreset(catalog, effectiveStyle);
+            ApplyEffectiveAccessory(catalog, effectiveStyle);
             Changed?.Invoke();
         }
 
@@ -547,14 +692,20 @@ namespace ZeroEngine.Display
         {
             IReadOnlyList<Texture2D> directFrames = style.DirectFrames;
             IReadOnlyList<string> assetKeys = style.FrameAssetKeys;
+            IReadOnlyList<Texture2D> directIdleFrames = style.DirectIdleFrames;
+            IReadOnlyList<string> idleAssetKeys = style.IdleFrameAssetKeys;
             Vector2 hotspot = style.Hotspot;
             float frameInterval = style.FrameInterval;
+            float idleDelaySeconds = Mathf.Max(0.2f, style.IdleDelaySeconds);
+            float idleFrameInterval = style.IdleFrameInterval;
             string cacheKey = style.Id;
 
             if (style.TryGetStateOverride(state, out CursorStateFrameOverride stateOverride))
             {
                 directFrames = stateOverride.DirectFrames;
                 assetKeys = stateOverride.FrameAssetKeys;
+                directIdleFrames = Array.Empty<Texture2D>();
+                idleAssetKeys = Array.Empty<string>();
                 hotspot = stateOverride.Hotspot;
                 frameInterval = stateOverride.FrameInterval;
                 cacheKey = $"{style.Id}::{state}";
@@ -570,7 +721,7 @@ namespace ZeroEngine.Display
             if (string.Equals(_loadedStyleCacheKey, cacheKey, StringComparison.Ordinal) &&
                 _activeFrames != null && _activeFrames.Length > 0 && _activeFrames[0] != null)
             {
-                ApplyFramesToBackend(_activeFrames, hotspot, frameInterval, cacheKey);
+                ApplyFramesToBackend(_activeFrames, _idleFrames, hotspot, frameInterval, idleDelaySeconds, idleFrameInterval, cacheKey);
                 return;
             }
 
@@ -605,9 +756,12 @@ namespace ZeroEngine.Display
                     LogAnimationFallbackOnce(style.Id);
                 }
 
+                Texture2D[] idleCopy = ExtractMatchingFrames(directIdleFrames, baseFrame);
+
                 _loadedStyleCacheKey = cacheKey;
                 _activeFrames = framesCopy.ToArray();
-                ApplyFramesToBackend(_activeFrames, hotspot, frameInterval, style.Id);
+                _idleFrames = idleCopy;
+                ApplyFramesToBackend(_activeFrames, _idleFrames, hotspot, frameInterval, idleDelaySeconds, idleFrameInterval, style.Id);
                 return;
             }
 
@@ -618,15 +772,18 @@ namespace ZeroEngine.Display
                 return;
             }
 
-            BeginAsyncStyleLoad(cacheKey, style.Id, assetKeys, hotspot, frameInterval);
+            BeginAsyncStyleLoad(cacheKey, style.Id, assetKeys, idleAssetKeys, hotspot, frameInterval, idleDelaySeconds, idleFrameInterval);
         }
 
         private void BeginAsyncStyleLoad(
             string cacheKey,
             string styleId,
             IReadOnlyList<string> assetKeys,
+            IReadOnlyList<string> idleAssetKeys,
             Vector2 hotspot,
-            float frameInterval)
+            float frameInterval,
+            float idleDelaySeconds,
+            float idleFrameInterval)
         {
             CancelPendingStyleLoad();
             int version = ++_styleLoadVersion;
@@ -634,7 +791,7 @@ namespace ZeroEngine.Display
             _styleLoadCts = new CancellationTokenSource();
             CancellationToken token = _styleLoadCts.Token;
 
-            _ = LoadStyleFramesAsync(version, cacheKey, styleId, assetKeys, hotspot, frameInterval, token);
+            _ = LoadStyleFramesAsync(version, cacheKey, styleId, assetKeys, idleAssetKeys, hotspot, frameInterval, idleDelaySeconds, idleFrameInterval, token);
         }
 
         private async Task LoadStyleFramesAsync(
@@ -642,23 +799,34 @@ namespace ZeroEngine.Display
             string cacheKey,
             string styleId,
             IReadOnlyList<string> assetKeys,
+            IReadOnlyList<string> idleAssetKeys,
             Vector2 hotspot,
             float frameInterval,
+            float idleDelaySeconds,
+            float idleFrameInterval,
             CancellationToken token)
         {
             CursorLoadedFramesResult result = null;
+            CursorLoadedFramesResult idleResult = null;
             try
             {
                 result = await _assetProvider.LoadCursorFramesAsync(assetKeys, token);
+                if (result != null && result.HasValidBaseFrame &&
+                    idleAssetKeys != null && idleAssetKeys.Count > 0 && !string.IsNullOrWhiteSpace(idleAssetKeys[0]))
+                {
+                    idleResult = await _assetProvider.LoadCursorFramesAsync(idleAssetKeys, token);
+                }
             }
             catch (OperationCanceledException)
             {
                 result?.Dispose();
+                idleResult?.Dispose();
                 return;
             }
             catch (Exception ex)
             {
                 result?.Dispose();
+                idleResult?.Dispose();
                 if (IsCurrentStyleLoad(loadVersion, cacheKey))
                 {
                     _loadingStyleCacheKey = string.Empty;
@@ -671,6 +839,7 @@ namespace ZeroEngine.Display
             if (!IsCurrentStyleLoad(loadVersion, cacheKey))
             {
                 result?.Dispose();
+                idleResult?.Dispose();
                 return;
             }
 
@@ -678,6 +847,7 @@ namespace ZeroEngine.Display
             if (result == null || !result.HasValidBaseFrame)
             {
                 result?.Dispose();
+                idleResult?.Dispose();
                 ResetHardwareCursorOnly();
                 LogApplyFailureOnce($"{styleId} failed to load base cursor frame");
                 return;
@@ -687,13 +857,31 @@ namespace ZeroEngine.Display
             if (!CursorCatalogAsset.IsHotspotWithinFrame(hotspot, baseFrame))
             {
                 result.Dispose();
+                idleResult?.Dispose();
                 ResetHardwareCursorOnly();
                 LogApplyFailureOnce($"{styleId} hotspot is outside loaded base frame");
                 return;
             }
 
+            Texture2D[] idleFrames = Array.Empty<Texture2D>();
+            if (idleResult != null && idleResult.HasValidBaseFrame)
+            {
+                idleFrames = ExtractMatchingFrames(idleResult.Frames, baseFrame);
+                if (idleFrames.Length == 0)
+                {
+                    idleResult.Dispose();
+                    idleResult = null;
+                }
+            }
+            else
+            {
+                idleResult?.Dispose();
+                idleResult = null;
+            }
+
             ReleaseActiveFramesLease();
             _activeFramesLease = result;
+            _idleFramesLease = idleResult;
             _loadedStyleCacheKey = cacheKey;
 
             Texture2D[] framesToUse = result.Frames;
@@ -704,13 +892,17 @@ namespace ZeroEngine.Display
             }
 
             _activeFrames = framesToUse;
-            ApplyFramesToBackend(_activeFrames, hotspot, frameInterval, styleId);
+            _idleFrames = idleFrames;
+            ApplyFramesToBackend(_activeFrames, _idleFrames, hotspot, frameInterval, idleDelaySeconds, idleFrameInterval, styleId);
         }
 
         private void ApplyFramesToBackend(
             Texture2D[] frames,
+            Texture2D[] idleFrames,
             Vector2 hotspot,
             float frameInterval,
+            float idleDelaySeconds,
+            float idleFrameInterval,
             string styleLabel)
         {
             Texture2D baseFrame = frames[0];
@@ -727,8 +919,13 @@ namespace ZeroEngine.Display
                 _hardwareStyleApplied = true;
                 _activeHotspot = hotspot;
                 _activeFrameInterval = frameInterval;
+                _idleFrames = idleFrames ?? Array.Empty<Texture2D>();
+                _idleDelaySeconds = Mathf.Max(0.2f, idleDelaySeconds);
+                _idleFrameInterval = Mathf.Max(CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds, idleFrameInterval);
                 _activeFrameIndex = 0;
                 _animationTimer = 0f;
+                _isPointerIdle = false;
+                _pointerStationarySeconds = 0f;
                 _isAnimating = CursorCatalogAsset.HasValidAnimation(frames, frameInterval);
                 if (!_isAnimating && frames.Length > 1)
                     LogAnimationFallbackOnce(styleLabel);
@@ -738,6 +935,104 @@ namespace ZeroEngine.Display
                 ResetHardwareCursorOnly();
                 LogApplyFailureOnce(ex.Message);
             }
+        }
+
+        private bool UpdatePointerIdleState(float unscaledDeltaTime, CursorPointerSample pointerSample)
+        {
+            if (_idleFrames == null || _idleFrames.Length == 0)
+            {
+                _pointerStationarySeconds = 0f;
+                _isPointerIdle = false;
+                return false;
+            }
+
+            if (!pointerSample.IsAvailable)
+            {
+                _hasLastPointerSample = false;
+                _pointerStationarySeconds = 0f;
+                if (_isPointerIdle)
+                {
+                    SwitchPointerIdleMode(false);
+                    return true;
+                }
+                return false;
+            }
+
+            if (pointerSample.PrimaryPressedThisFrame)
+            {
+                _hasLastPointerSample = true;
+                _lastPointerScreenPosition = pointerSample.ScreenPosition;
+                _pointerStationarySeconds = 0f;
+                if (_isPointerIdle)
+                {
+                    SwitchPointerIdleMode(false);
+                    return true;
+                }
+                return false;
+            }
+
+            if (!_hasLastPointerSample)
+            {
+                _hasLastPointerSample = true;
+                _lastPointerScreenPosition = pointerSample.ScreenPosition;
+                return false;
+            }
+
+            float moveDist = Vector2.Distance(pointerSample.ScreenPosition, _lastPointerScreenPosition);
+            _lastPointerScreenPosition = pointerSample.ScreenPosition;
+
+            if (moveDist < PointerStationaryPixelThreshold)
+                _pointerStationarySeconds += unscaledDeltaTime;
+            else
+                _pointerStationarySeconds = 0f;
+
+            bool shouldBeIdle = _pointerStationarySeconds >= _idleDelaySeconds;
+            if (shouldBeIdle != _isPointerIdle)
+            {
+                SwitchPointerIdleMode(shouldBeIdle);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void SwitchPointerIdleMode(bool idle)
+        {
+            _isPointerIdle = idle && _idleFrames != null && _idleFrames.Length > 0;
+            Texture2D[] seq = _isPointerIdle ? _idleFrames : _activeFrames;
+            float interval = _isPointerIdle ? _idleFrameInterval : _activeFrameInterval;
+            if (seq == null || seq.Length == 0 || seq[0] == null)
+                return;
+
+            _activeFrameIndex = 0;
+            _animationTimer = 0f;
+            _isAnimating = CursorCatalogAsset.HasValidAnimation(seq, interval);
+            try
+            {
+                _hardwareBackend.SetCursor(seq[0], _activeHotspot, CursorMode.Auto);
+            }
+            catch (Exception ex)
+            {
+                _isAnimating = false;
+                ResetHardwareCursorOnly();
+                LogApplyFailureOnce(ex.Message);
+            }
+        }
+
+        private static Texture2D[] ExtractMatchingFrames(IReadOnlyList<Texture2D> source, Texture2D baseFrame)
+        {
+            if (source == null || source.Count == 0 || baseFrame == null)
+                return Array.Empty<Texture2D>();
+
+            var list = new List<Texture2D>(source.Count);
+            for (int i = 0; i < source.Count; i++)
+            {
+                Texture2D f = source[i];
+                if (f != null && f.width == baseFrame.width && f.height == baseFrame.height)
+                    list.Add(f);
+            }
+
+            return list.Count > 0 ? list.ToArray() : Array.Empty<Texture2D>();
         }
 
         private void ApplyEffectiveParticlePreset(CursorCatalogAsset catalog, CursorStyleEntry effectiveStyle)
@@ -903,14 +1198,246 @@ namespace ZeroEngine.Display
             ReleaseActiveParticleSpriteLease();
         }
 
+        private void ApplyEffectiveAccessory(CursorCatalogAsset catalog, CursorStyleEntry effectiveStyle)
+        {
+            if (_accessoryPresenter == null || catalog.Accessories.Count == 0)
+            {
+                _effectiveAccessoryId = string.Empty;
+                HideAccessory();
+                return;
+            }
+
+            CursorAccessoryEntry selected = ResolveSelectedUnlockedAccessory(catalog);
+            _effectiveAccessoryId = selected != null ? selected.Id : string.Empty;
+
+            if (selected == null || selected.IsDisabledAccessory)
+            {
+                HideAccessory();
+                return;
+            }
+
+            CursorAccessoryEntry resolved = selected;
+            if (selected.FollowActiveCursorStyle)
+            {
+                if (effectiveStyle == null ||
+                    string.IsNullOrWhiteSpace(effectiveStyle.DefaultAccessoryId) ||
+                    !catalog.TryGetAccessory(effectiveStyle.DefaultAccessoryId, out CursorAccessoryEntry paired) ||
+                    paired.IsDisabledAccessory ||
+                    paired.FollowActiveCursorStyle ||
+                    !IsAccessoryUnlocked(paired, string.Empty))
+                {
+                    HideAccessory();
+                    return;
+                }
+
+                resolved = paired;
+            }
+
+            if (resolved.Profile == null || !resolved.Profile.Enabled)
+            {
+                HideAccessory();
+                return;
+            }
+
+            string cacheKey = resolved.Id;
+            if (_accessoryPresenter.IsShowing &&
+                string.Equals(_appliedAccessoryCacheKey, cacheKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (string.Equals(_loadingAccessoryCacheKey, cacheKey, StringComparison.Ordinal))
+                return;
+
+            if (resolved.HasDirectBaseFrame)
+            {
+                CancelPendingAccessoryLoad();
+                ReleaseActiveAccessoryLeases();
+                ShowAccessoryPresenter(
+                    cacheKey,
+                    resolved.Profile,
+                    CopySprites(resolved.DirectFrames),
+                    CopySprites(resolved.DirectIdleFrames),
+                    CopySprites(resolved.DirectClickFrames));
+                return;
+            }
+
+            if (resolved.HasAssetKeyBaseFrame && _assetProvider != null)
+            {
+                BeginAsyncAccessoryLoad(cacheKey, resolved);
+                return;
+            }
+
+            HideAccessory();
+            LogAccessoryFailureOnce($"accessory '{resolved.Id}' has no direct sprites and no asset provider/keys");
+        }
+
+        private CursorAccessoryEntry ResolveSelectedUnlockedAccessory(CursorCatalogAsset catalog)
+        {
+            if (catalog.TryGetAccessory(_selectedAccessoryId, out CursorAccessoryEntry selected) &&
+                IsAccessoryUnlocked(selected, string.Empty))
+            {
+                return selected;
+            }
+
+            if (!string.IsNullOrWhiteSpace(catalog.DefaultAccessoryId) &&
+                catalog.TryGetAccessory(catalog.DefaultAccessoryId, out CursorAccessoryEntry defaultAcc) &&
+                IsAccessoryUnlocked(defaultAcc, string.Empty))
+            {
+                return defaultAcc;
+            }
+
+            if (catalog.TryGetDisabledAccessory(out CursorAccessoryEntry disabled))
+                return disabled;
+
+            return null;
+        }
+
+        private void BeginAsyncAccessoryLoad(string cacheKey, CursorAccessoryEntry entry)
+        {
+            CancelPendingAccessoryLoad();
+            int version = ++_accessoryLoadVersion;
+            _loadingAccessoryCacheKey = cacheKey;
+            _accessoryLoadCts = new CancellationTokenSource();
+            CancellationToken token = _accessoryLoadCts.Token;
+
+            _ = LoadAccessorySpritesAsync(
+                version,
+                cacheKey,
+                entry.Profile,
+                entry.FrameAssetKeys,
+                entry.IdleFrameAssetKeys,
+                entry.ClickFrameAssetKeys,
+                token);
+        }
+
+        private async Task LoadAccessorySpritesAsync(
+            int loadVersion,
+            string cacheKey,
+            CursorAccessoryProfile profile,
+            IReadOnlyList<string> activeKeys,
+            IReadOnlyList<string> idleKeys,
+            IReadOnlyList<string> clickKeys,
+            CancellationToken token)
+        {
+            CursorLoadedSpritesResult activeResult = null;
+            CursorLoadedSpritesResult idleResult = null;
+            CursorLoadedSpritesResult clickResult = null;
+            try
+            {
+                activeResult = await _assetProvider.LoadAccessorySpritesAsync(activeKeys, token);
+                if (activeResult != null && activeResult.HasValidBaseSprite)
+                {
+                    if (HasAnyNonEmptyKey(idleKeys))
+                        idleResult = await _assetProvider.LoadAccessorySpritesAsync(idleKeys, token);
+                    if (HasAnyNonEmptyKey(clickKeys))
+                        clickResult = await _assetProvider.LoadAccessorySpritesAsync(clickKeys, token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                activeResult?.Dispose();
+                idleResult?.Dispose();
+                clickResult?.Dispose();
+                return;
+            }
+            catch (Exception ex)
+            {
+                activeResult?.Dispose();
+                idleResult?.Dispose();
+                clickResult?.Dispose();
+                if (IsCurrentAccessoryLoad(loadVersion, cacheKey))
+                {
+                    _loadingAccessoryCacheKey = string.Empty;
+                    HideAccessory();
+                    LogAccessoryFailureOnce(ex.Message);
+                }
+                return;
+            }
+
+            if (!IsCurrentAccessoryLoad(loadVersion, cacheKey))
+            {
+                activeResult?.Dispose();
+                idleResult?.Dispose();
+                clickResult?.Dispose();
+                return;
+            }
+
+            _loadingAccessoryCacheKey = string.Empty;
+            if (activeResult == null || !activeResult.HasValidBaseSprite)
+            {
+                activeResult?.Dispose();
+                idleResult?.Dispose();
+                clickResult?.Dispose();
+                HideAccessory();
+                LogAccessoryFailureOnce($"accessory '{cacheKey}' failed to load base sprite");
+                return;
+            }
+
+            if (idleResult != null && !idleResult.HasValidBaseSprite)
+            {
+                idleResult.Dispose();
+                idleResult = null;
+            }
+
+            if (clickResult != null && !clickResult.HasValidBaseSprite)
+            {
+                clickResult.Dispose();
+                clickResult = null;
+            }
+
+            ReleaseActiveAccessoryLeases();
+            _activeAccessoryActiveLease = activeResult;
+            _activeAccessoryIdleLease = idleResult;
+            _activeAccessoryClickLease = clickResult;
+
+            ShowAccessoryPresenter(
+                cacheKey,
+                profile,
+                activeResult.Sprites,
+                idleResult?.Sprites,
+                clickResult?.Sprites);
+        }
+
+        private void ShowAccessoryPresenter(
+            string cacheKey,
+            CursorAccessoryProfile profile,
+            Sprite[] activeFrames,
+            Sprite[] idleFrames,
+            Sprite[] clickFrames)
+        {
+            try
+            {
+                _accessoryPresenter?.Show(profile, activeFrames, idleFrames, clickFrames);
+                _appliedAccessoryCacheKey = cacheKey;
+            }
+            catch (Exception ex)
+            {
+                HideAccessory();
+                LogAccessoryFailureOnce(ex.Message);
+            }
+        }
+
+        private void HideAccessory()
+        {
+            CancelPendingAccessoryLoad();
+            _appliedAccessoryCacheKey = string.Empty;
+            _accessoryPresenter?.Hide();
+            ReleaseActiveAccessoryLeases();
+        }
+
         private void ResetHardwareCursorOnly()
         {
             CancelPendingStyleLoad();
             _isAnimating = false;
+            _isPointerIdle = false;
+            _hasLastPointerSample = false;
+            _pointerStationarySeconds = 0f;
             _hardwareStyleApplied = false;
             _activeFrameIndex = 0;
             _animationTimer = 0f;
             _activeFrames = Array.Empty<Texture2D>();
+            _idleFrames = Array.Empty<Texture2D>();
             _loadedStyleCacheKey = string.Empty;
             _loadingStyleCacheKey = string.Empty;
             _hardwareBackend.RestoreSystemCursor();
@@ -921,6 +1448,7 @@ namespace ZeroEngine.Display
         {
             ResetHardwareCursorOnly();
             StopParticles();
+            HideAccessory();
             RestoreVisibilityIfOwned();
         }
 
@@ -956,10 +1484,24 @@ namespace ZeroEngine.Display
             }
         }
 
+        private void CancelPendingAccessoryLoad()
+        {
+            _accessoryLoadVersion++;
+            _loadingAccessoryCacheKey = string.Empty;
+            if (_accessoryLoadCts != null)
+            {
+                _accessoryLoadCts.Cancel();
+                _accessoryLoadCts.Dispose();
+                _accessoryLoadCts = null;
+            }
+        }
+
         private void ReleaseActiveFramesLease()
         {
             _activeFramesLease?.Dispose();
             _activeFramesLease = null;
+            _idleFramesLease?.Dispose();
+            _idleFramesLease = null;
         }
 
         private void ReleaseActiveParticleSpriteLease()
@@ -968,6 +1510,16 @@ namespace ZeroEngine.Display
             _activeParticleSpriteLease = null;
             _loadedParticleSpriteKey = string.Empty;
             _loadedParticleSprite = null;
+        }
+
+        private void ReleaseActiveAccessoryLeases()
+        {
+            _activeAccessoryActiveLease?.Dispose();
+            _activeAccessoryActiveLease = null;
+            _activeAccessoryIdleLease?.Dispose();
+            _activeAccessoryIdleLease = null;
+            _activeAccessoryClickLease?.Dispose();
+            _activeAccessoryClickLease = null;
         }
 
         private bool IsCurrentStyleLoad(int version, string cacheKey)
@@ -991,11 +1543,25 @@ namespace ZeroEngine.Display
                    _particleLoadVersion == version;
         }
 
+        private bool IsCurrentAccessoryLoad(int version, string cacheKey)
+        {
+            return !_disposed &&
+                   !_quitting &&
+                   IsFeatureEnabled &&
+                   !_stateStack.ShouldSuspendCustomCursor &&
+                   _stateStack.ActiveState != CursorSemanticState.Hidden &&
+                   _accessoryLoadVersion == version &&
+                   string.Equals(_loadingAccessoryCacheKey, cacheKey, StringComparison.Ordinal);
+        }
+
         private bool IsStyleUnlocked(CursorStyleEntry entry, string languageCode) =>
             EvaluateStyleUnlock(entry, languageCode).IsUnlocked;
 
         private bool IsParticleUnlocked(CursorParticleEntry entry, string languageCode) =>
             EvaluateParticleUnlock(entry, languageCode).IsUnlocked;
+
+        private bool IsAccessoryUnlocked(CursorAccessoryEntry entry, string languageCode) =>
+            EvaluateAccessoryUnlock(entry, languageCode).IsUnlocked;
 
         private CursorUnlockStatus EvaluateStyleUnlock(CursorStyleEntry entry, string languageCode)
         {
@@ -1018,6 +1584,44 @@ namespace ZeroEngine.Display
             }
 
             return _unlockEvaluator.EvaluateParticle(entry, languageCode);
+        }
+
+        private CursorUnlockStatus EvaluateAccessoryUnlock(CursorAccessoryEntry entry, string languageCode)
+        {
+            if (entry == null)
+                return CursorUnlockStatus.Locked();
+            if (entry.IsDisabledAccessory || entry.FollowActiveCursorStyle ||
+                entry.UnlockRule == null || !entry.UnlockRule.RequiresEvaluation)
+            {
+                return CursorUnlockStatus.Unlocked;
+            }
+
+            return _unlockEvaluator.EvaluateAccessory(entry, languageCode);
+        }
+
+        private static bool HasAnyNonEmptyKey(IReadOnlyList<string> keys)
+        {
+            if (keys == null || keys.Count == 0)
+                return false;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(keys[i]))
+                    return true;
+            }
+            return false;
+        }
+
+        private static Sprite[] CopySprites(IReadOnlyList<Sprite> source)
+        {
+            if (source == null || source.Count == 0)
+                return Array.Empty<Sprite>();
+            var list = new List<Sprite>(source.Count);
+            for (int i = 0; i < source.Count; i++)
+            {
+                if (source[i] != null)
+                    list.Add(source[i]);
+            }
+            return list.Count > 0 ? list.ToArray() : Array.Empty<Sprite>();
         }
 
         private bool TryGetValidatedCatalog(out CursorCatalogAsset catalog, bool logFailure)
@@ -1071,6 +1675,13 @@ namespace ZeroEngine.Display
             if (_particleFailureLogged) return;
             _particleFailureLogged = true;
             _logWarning($"[ZeroEngine.Display.Cursor] Cursor particles unavailable ({reason}); keeping hardware cursor.");
+        }
+
+        private void LogAccessoryFailureOnce(string reason)
+        {
+            if (_accessoryFailureLogged) return;
+            _accessoryFailureLogged = true;
+            _logWarning($"[ZeroEngine.Display.Cursor] Cursor accessory unavailable ({reason}); keeping hardware cursor.");
         }
     }
 }

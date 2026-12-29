@@ -15,7 +15,7 @@ Multi-platform display controller, policy model, windowed work-area/DPI safeguar
 ## Assemblies
 
 - `ZeroEngine.Display`: Core runtime (`IDisplayService`, `DisplayService`, `DisplayPolicy`, `DisplayPolicyAsset`, `CursorConfinementService`, `CursorCatalogAsset`, `CursorService`, `CursorStateStack`, `ICursorUnlockEvaluator`, `ICursorSettingsStore`, `ICursorAssetProvider`, `MobileScreenInsetsProvider`, `SafeAreaGeometry`, narrow internal Win32 window interop). Zero TMP, Odin, Audio, Localization, or Input System references.
-- `ZeroEngine.Display.UI`: Pure uGUI adapters (`SafeAreaAdapter`, `CornerGuardAdapter`, `ResponsiveCanvasScaler`, `TouchKeyboardAvoidanceAdapter`, `CursorParticleOverlay`, `CursorHostBehaviour`). Zero TMP references.
+- `ZeroEngine.Display.UI`: Pure uGUI adapters (`SafeAreaAdapter`, `CornerGuardAdapter`, `ResponsiveCanvasScaler`, `TouchKeyboardAvoidanceAdapter`, `CursorAccessoryOverlay`, `CursorParticleOverlay`, `CursorHostBehaviour`). Zero TMP references.
 - `ZeroEngine.Display.Editor`: `DisplayPolicyAsset` and `CursorCatalogAsset` validation plus non-persistent Editor GameView preview utilities.
 - `ZeroEngine.Display.Tests.Editor`: EditMode unit and contract tests.
 
@@ -38,13 +38,14 @@ Without Dashboard, Editor scripts can still call
   - **Linux / Steam Deck**: Never fabricates resolutions or loops on untrusted Wayland work areas; handheld detection is explicitly injected rather than inferred from aspect ratio.
   - **Android / iOS**: Skips desktop mode switching, queries Android API 31+ rounded corners on the UI thread with safe fallback, avoids SafeArea double-deduction, and computes reachable mobile frame-rate caps.
 
-## Cursor Styles & Independent Particle Trails (`ZeroEngine.Display`, 2.2.0)
+## 3-Layer Cursor Styles, Pixel-Perfect Accessories & Particle Trails (`ZeroEngine.Display`, 2.3.0)
 
-- **Decoupled styles and particles**: Players can select cursor visual styles (including first-class `SystemDefault`) and particle presets (`None`, `MatchCursor`, or any unlocked custom preset) independently.
-- **Host-injected unlock & persistence contracts**: Inject `ICursorUnlockEvaluator` (NPC affinity, difficulty clears, DLC, etc.) and `ICursorSettingsStore`. Temporarily locked preferences fall back cleanly without erasing saved choices and promote automatically on `RefreshUnlockState()`.
+- **Three decoupled layers**: Players independently configure (1) **Pointer Body** (`CursorStyleEntry`, including `SystemDefault` and optional stationary idle animation), (2) **Pixel-Perfect Accessory / Charm** (`CursorAccessoryEntry` with `None`, `MatchCursor`, or any unlocked animated charm/mascot that stays anchored even on `SystemDefault`), and (3) **Particle Trail** (`CursorParticleEntry` with `None`, `MatchCursor`, or any unlocked custom preset).
+- **Dynamic active / idle / click playback**: Both hardware pointer styles (`IdleFrameAssetKeys` / `DirectIdleFrames`) and overlay accessories (`CursorAccessoryOverlay`: integer `PixelScale`, pixel-snapped coordinates, follow lag/sway, stationary idle breathing + frame loop, and click hop + frame override) support live unscaled-time motion.
+- **Host-injected unlock & persistence contracts**: Inject `ICursorUnlockEvaluator` (NPC affinity, difficulty clears, DLC, etc.) and `ICursorSettingsStore` (persisting `StyleId`, `AccessoryId`, `ParticlePresetId`). Temporarily locked preferences fall back cleanly without erasing saved choices and promote automatically on `RefreshUnlockState()`.
 - **Semantic state stack & async safety**: `CursorStateStack` prioritizes `Default / Hover / Aim / Grab / Pressed / Busy / Disabled / Hidden` (including gamepad auto-hide and focus/wallpaper suspension). `CursorService` coordinates async frame/sprite loading via `ICursorAssetProvider` with monotonic load versioning and deterministic lease disposal.
-- **Upgraded particle overlay**: `ZeroEngine.Display.UI.CursorParticleOverlay` renders custom pixel sprites on a fixed zero-GC non-blocking `ScreenSpaceOverlay` pool with velocity-modulated emission, idle damping, and radial click bursts.
-- **Editor validation**: Call `ZeroEngine.Display.Editor.CursorCatalogValidator.ValidateAllProjectAssets()` to check catalog integrity and `TextureImporterType.Cursor` import settings.
+- **Zero-GC pixel-perfect overlays**: `ZeroEngine.Display.UI.CursorAccessoryOverlay` and `CursorParticleOverlay` each self-configure non-blocking `ScreenSpaceOverlay` canvases with `1920x1080 ScaleWithScreenSize CanvasScaler` and are hosted automatically by `CursorHostBehaviour`.
+- **Editor validation**: Call `ZeroEngine.Display.Editor.CursorCatalogValidator.ValidateAllProjectAssets()` to check catalog integrity, `TextureImporterType.Cursor` settings, and optional `RequirePixelPerfect` (`FilterMode.Point` + uncompressed) enforcement.
 
 ---
 

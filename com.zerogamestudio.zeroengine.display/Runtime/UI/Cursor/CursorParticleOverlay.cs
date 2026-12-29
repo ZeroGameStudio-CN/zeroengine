@@ -13,6 +13,7 @@ namespace ZeroEngine.Display.UI
     {
         public const int DefaultPoolSize = 40;
         public const int OverlaySortingOrder = 32000;
+        public static readonly Vector2 DefaultReferenceResolution = new Vector2(1920f, 1080f);
         private const float MinimumEffectiveSpawnInterval = 0.012f;
         private const float StationaryPixelThreshold = 1.5f;
         private const float ReferenceFastSpeedPxPerSec = 900f;
@@ -241,6 +242,7 @@ namespace ZeroEngine.Display.UI
                 "CursorParticleOverlay",
                 typeof(RectTransform),
                 typeof(Canvas),
+                typeof(CanvasScaler),
                 typeof(CanvasGroup));
             overlayObject.transform.SetParent(transform, false);
 
@@ -248,6 +250,12 @@ namespace ZeroEngine.Display.UI
             _overlayCanvas = overlayObject.GetComponent<Canvas>();
             _overlayCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
             _overlayCanvas.sortingOrder = OverlaySortingOrder;
+
+            CanvasScaler scaler = overlayObject.GetComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = DefaultReferenceResolution;
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+            scaler.matchWidthOrHeight = 0.5f;
 
             CanvasGroup canvasGroup = overlayObject.GetComponent<CanvasGroup>();
             canvasGroup.blocksRaycasts = false;

@@ -4,8 +4,9 @@ using UnityEngine;
 namespace ZeroEngine.Display.UI
 {
     /// <summary>
-    /// Optional drop-in MonoBehaviour host that binds <see cref="CursorService"/> and <see cref="CursorParticleOverlay"/>
-    /// to Unity's lifecycle (Update animation stepping, focus changes, disable, and quit cleanup).
+    /// Optional drop-in MonoBehaviour host that binds <see cref="CursorService"/>,
+    /// <see cref="CursorAccessoryOverlay"/>, and <see cref="CursorParticleOverlay"/>
+    /// to Unity's lifecycle (Update animation/idle stepping, focus changes, disable, and quit cleanup).
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class CursorHostBehaviour : MonoBehaviour
@@ -15,9 +16,12 @@ namespace ZeroEngine.Display.UI
 
         private CursorService _service;
         private CursorParticleOverlay _particleOverlay;
+        private CursorAccessoryOverlay _accessoryOverlay;
+        private Func<CursorPointerSample> _pointerSampleProvider;
 
         public CursorService Service => _service;
         public CursorParticleOverlay ParticleOverlay => _particleOverlay;
+        public CursorAccessoryOverlay AccessoryOverlay => _accessoryOverlay;
 
         /// <summary>
         /// Configures the host with optional custom adapters (Addressables provider, custom save store, unlock evaluator, input sampler).
@@ -36,11 +40,17 @@ namespace ZeroEngine.Display.UI
             catalog = cursorCatalog != null ? cursorCatalog : catalog;
             if (customEnabledByDefault.HasValue)
                 enabledByDefault = customEnabledByDefault.Value;
+            _pointerSampleProvider = pointerSampleProvider;
 
             _particleOverlay = GetComponent<CursorParticleOverlay>();
             if (_particleOverlay == null)
                 _particleOverlay = gameObject.AddComponent<CursorParticleOverlay>();
             _particleOverlay.PointerSampleProvider = pointerSampleProvider;
+
+            _accessoryOverlay = GetComponent<CursorAccessoryOverlay>();
+            if (_accessoryOverlay == null)
+                _accessoryOverlay = gameObject.AddComponent<CursorAccessoryOverlay>();
+            _accessoryOverlay.PointerSampleProvider = pointerSampleProvider;
 
             _service = new CursorService(
                 hardwareBackend: hardwareBackend,
@@ -48,7 +58,8 @@ namespace ZeroEngine.Display.UI
                 settingsStore: settingsStore,
                 unlockEvaluator: unlockEvaluator,
                 particlePresenter: _particleOverlay,
-                enabledByDefault: enabledByDefault);
+                enabledByDefault: enabledByDefault,
+                accessoryPresenter: _accessoryOverlay);
 
             if (catalog != null)
                 _service.Initialize(catalog, enabledByDefault);
@@ -64,7 +75,13 @@ namespace ZeroEngine.Display.UI
 
         private void Update()
         {
-            _service?.Tick(Time.unscaledDeltaTime);
+            if (_service == null)
+                return;
+
+            if (_pointerSampleProvider != null)
+                _service.Tick(Time.unscaledDeltaTime, _pointerSampleProvider());
+            else
+                _service.Tick(Time.unscaledDeltaTime);
         }
 
         private void OnApplicationFocus(bool hasFocus)

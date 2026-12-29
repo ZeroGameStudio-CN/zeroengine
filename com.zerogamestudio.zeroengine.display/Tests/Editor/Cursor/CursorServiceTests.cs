@@ -381,6 +381,264 @@ namespace ZeroEngine.Display.Tests
             Assert.That(backend.LastTexture, Is.Null);
         }
 
+        [Test]
+        public void CursorService_AllowsIndependentThreeLayerSelectionIncludingSystemDefaultWithAccessory()
+        {
+            Texture2D yueTex = CreateTex(32, 32);
+            Sprite yueSprite = CreateSprite(10, 10);
+            Sprite charmV = CreateSprite(32, 32);
+            Sprite charmYue = CreateSprite(32, 32);
+
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                CursorBuiltInIds.ParticleMatchCursorId,
+                CursorBuiltInIds.AccessoryNoneId,
+                new[]
+                {
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("系统默认"), useSystemCursor: true),
+                    new CursorStyleEntry("Yue", new CursorLocalizedText("月"), directFrames: new[] { yueTex }, defaultParticlePresetId: "YueStar", defaultAccessoryId: "CharmYue"),
+                },
+                new[]
+                {
+                    new CursorParticleEntry(CursorBuiltInIds.ParticleNoneId, new CursorLocalizedText("关闭"), isDisabledPreset: true),
+                    new CursorParticleEntry(CursorBuiltInIds.ParticleMatchCursorId, new CursorLocalizedText("跟随鼠标"), followActiveCursorStyle: true),
+                    new CursorParticleEntry("YueStar", new CursorLocalizedText("月华星芒"), profile: new CursorParticleProfile { Enabled = true }, directSprite: yueSprite),
+                },
+                new[]
+                {
+                    new CursorAccessoryEntry(CursorBuiltInIds.AccessoryNoneId, new CursorLocalizedText("无挂件"), isDisabledAccessory: true),
+                    new CursorAccessoryEntry(CursorBuiltInIds.AccessoryMatchCursorId, new CursorLocalizedText("跟随鼠标"), followActiveCursorStyle: true),
+                    new CursorAccessoryEntry("CharmV", new CursorLocalizedText("小 V"), directFrames: new[] { charmV }, profile: new CursorAccessoryProfile { Enabled = true }),
+                    new CursorAccessoryEntry("CharmYue", new CursorLocalizedText("小月"), directFrames: new[] { charmYue }, profile: new CursorAccessoryProfile { Enabled = true }),
+                });
+
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            var particles = new FakeParticlePresenter();
+            var accessories = new FakeAccessoryPresenter();
+            var store = new InMemoryCursorSettingsStore();
+
+            using (var service = new CursorService(
+                backend,
+                settingsStore: store,
+                particlePresenter: particles,
+                enabledByDefault: true,
+                accessoryPresenter: accessories))
+            {
+                service.Initialize(catalog);
+
+                Assert.That(service.EffectiveStyleId, Is.EqualTo("Yue"));
+                Assert.That(service.EffectiveAccessoryId, Is.EqualTo(CursorBuiltInIds.AccessoryNoneId));
+                Assert.That(service.IsAccessoryShowing, Is.False);
+
+                // Select CharmV independently -> does NOT re-apply hardware cursor
+                int setCallsBefore = backend.SetCursorCalls;
+                Assert.That(service.SelectAccessory("CharmV", persist: true), Is.True);
+                Assert.That(service.EffectiveAccessoryId, Is.EqualTo("CharmV"));
+                Assert.That(service.IsAccessoryShowing, Is.True);
+                Assert.That(accessories.LastActiveFrames[0], Is.SameAs(charmV));
+                Assert.That(backend.SetCursorCalls, Is.EqualTo(setCallsBefore));
+
+                // Switch pointer to SystemDefault -> OS pointer restored while CharmV stays active!
+                Assert.That(service.SelectStyle(CursorBuiltInIds.SystemDefaultStyleId, persist: true), Is.True);
+                Assert.That(backend.LastTexture, Is.Null);
+                Assert.That(service.IsAccessoryShowing, Is.True);
+                Assert.That(accessories.LastActiveFrames[0], Is.SameAs(charmV));
+
+                // Click notifies both accessory & particle presenters
+                service.NotifyPrimaryClick(new Vector2(400f, 300f));
+                Assert.That(accessories.ClickCount, Is.EqualTo(1));
+
+                // MatchCursor accessory follows Yue's DefaultAccessoryId and hides on SystemDefault
+                Assert.That(service.SelectAccessory(CursorBuiltInIds.AccessoryMatchCursorId, persist: true), Is.True);
+                Assert.That(service.IsAccessoryShowing, Is.False);
+                Assert.That(service.SelectStyle("Yue", persist: true), Is.True);
+                Assert.That(service.IsAccessoryShowing, Is.True);
+                Assert.That(accessories.LastActiveFrames[0], Is.SameAs(charmYue));
+
+                // Saved preferences persist all 3 layers independently
+                Assert.That(store.TryLoad(out CursorPreferences saved), Is.True);
+                Assert.That(saved.StyleId, Is.EqualTo("Yue"));
+                Assert.That(saved.AccessoryId, Is.EqualTo(CursorBuiltInIds.AccessoryMatchCursorId));
+            }
+
+            Assert.That(accessories.IsShowing, Is.False);
+        }
+
+        [Test]
+        public void CursorService_EvaluatesAccessoryUnlocksAndPromotesOnRefresh()
+        {
+            Texture2D yueTex = CreateTex(32, 32);
+            Sprite charmLocked = CreateSprite(32, 32);
+
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                "",
+                CursorBuiltInIds.AccessoryNoneId,
+                new[]
+                {
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("系统默认"), useSystemCursor: true),
+                    new CursorStyleEntry("Yue", new CursorLocalizedText("月"), directFrames: new[] { yueTex }),
+                },
+                Array.Empty<CursorParticleEntry>(),
+                new[]
+                {
+                    new CursorAccessoryEntry(CursorBuiltInIds.AccessoryNoneId, new CursorLocalizedText("无挂件"), isDisabledAccessory: true),
+                    new CursorAccessoryEntry(
+                        "CharmYue",
+                        new CursorLocalizedText("小月"),
+                        directFrames: new[] { charmLocked },
+                        profile: new CursorAccessoryProfile { Enabled = true },
+                        unlockRule: new CursorUnlockRule(
+                            CursorUnlockKind.Custom,
+                            "npc_affinity",
+                            "Yue",
+                            10,
+                            new CursorLocalizedText("与月好感度达到 10 解锁"))),
+                });
+
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            var accessories = new FakeAccessoryPresenter();
+            var store = new InMemoryCursorSettingsStore();
+            store.Save(new CursorPreferences("Yue", "", "CharmYue"));
+            int savesBefore = store.SaveCount;
+            var evaluator = new MutableUnlockEvaluator();
+
+            using (var service = new CursorService(
+                backend,
+                settingsStore: store,
+                unlockEvaluator: evaluator,
+                accessoryPresenter: accessories))
+            {
+                service.Initialize(catalog);
+
+                Assert.That(service.SelectedAccessoryId, Is.EqualTo("CharmYue"));
+                Assert.That(service.EffectiveAccessoryId, Is.EqualTo(CursorBuiltInIds.AccessoryNoneId));
+                Assert.That(service.IsAccessoryShowing, Is.False);
+                Assert.That(store.SaveCount, Is.EqualTo(savesBefore));
+
+                Assert.That(service.SelectAccessory("CharmYue"), Is.False);
+                CursorOptionView opt = FindOption(service.GetAccessoryOptions("zh-CN", includeLocked: true), "CharmYue");
+                Assert.That(opt.IsUnlocked, Is.False);
+                Assert.That(opt.LockReason, Does.Contain("月"));
+
+                evaluator.UnlockedIds.Add("CharmYue");
+                service.RefreshUnlockState();
+                Assert.That(service.EffectiveAccessoryId, Is.EqualTo("CharmYue"));
+                Assert.That(service.IsAccessoryShowing, Is.True);
+            }
+        }
+
+        [Test]
+        public void CursorService_TransitionsPointerIntoStationaryIdleAnimationAndSnapsBackOnMoveOrClick()
+        {
+            Texture2D activeFrame = CreateTex(32, 32);
+            Texture2D idle0 = CreateTex(32, 32);
+            Texture2D idle1 = CreateTex(32, 32);
+
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                "",
+                new[]
+                {
+                    new CursorStyleEntry(
+                        "Yue",
+                        new CursorLocalizedText("月"),
+                        directFrames: new[] { activeFrame },
+                        directIdleFrames: new[] { idle0, idle1 },
+                        idleDelaySeconds: 1.0f,
+                        idleFrameInterval: 0.2f),
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("系统默认"), useSystemCursor: true),
+                },
+                Array.Empty<CursorParticleEntry>());
+
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            using (var service = new CursorService(backend))
+            {
+                service.Initialize(catalog);
+                Assert.That(service.IsPointerIdle, Is.False);
+                Assert.That(service.IsAnimating, Is.False);
+                Assert.That(backend.LastTexture, Is.SameAs(activeFrame));
+
+                var parked = new CursorPointerSample(true, new Vector2(500f, 500f));
+                service.Tick(0.1f, parked); // seed initial position
+                service.Tick(0.5f, parked);
+                Assert.That(service.IsPointerIdle, Is.False);
+
+                // Cross idleDelaySeconds (1.0s) -> switches to idle0 and starts idle animation
+                service.Tick(0.6f, parked);
+                Assert.That(service.IsPointerIdle, Is.True);
+                Assert.That(service.IsAnimating, Is.True);
+                Assert.That(backend.LastTexture, Is.SameAs(idle0));
+
+                // Advance idle frame interval -> advances to idle1
+                service.Tick(0.22f, parked);
+                Assert.That(backend.LastTexture, Is.SameAs(idle1));
+
+                // Moving pointer snaps immediately back to crisp active frame
+                service.Tick(0.02f, new CursorPointerSample(true, new Vector2(540f, 500f)));
+                Assert.That(service.IsPointerIdle, Is.False);
+                Assert.That(service.IsAnimating, Is.False);
+                Assert.That(backend.LastTexture, Is.SameAs(activeFrame));
+            }
+        }
+
+        [Test]
+        public void CursorService_DisposesStaleAsyncAccessoryLoadsAndReleasesLeasesOnSwitchOrDispose()
+        {
+            Texture2D tex = CreateTex(32, 32);
+            Sprite spriteA = CreateSprite(32, 32);
+            Sprite spriteB = CreateSprite(32, 32);
+
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                "",
+                "CharmA",
+                new[]
+                {
+                    new CursorStyleEntry("Yue", new CursorLocalizedText("月"), directFrames: new[] { tex }),
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("Sys"), useSystemCursor: true),
+                },
+                Array.Empty<CursorParticleEntry>(),
+                new[]
+                {
+                    new CursorAccessoryEntry(CursorBuiltInIds.AccessoryNoneId, new CursorLocalizedText("None"), isDisabledAccessory: true),
+                    new CursorAccessoryEntry("CharmA", new CursorLocalizedText("A"), frameAssetKeys: new[] { "acc_a" }),
+                    new CursorAccessoryEntry("CharmB", new CursorLocalizedText("B"), frameAssetKeys: new[] { "acc_b" }),
+                });
+
+            var provider = new ControllableAsyncAssetProvider();
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            var accessories = new FakeAccessoryPresenter();
+            var leaseA = new TrackingDisposable();
+            var leaseB = new TrackingDisposable();
+
+            var service = new CursorService(backend, assetProvider: provider, accessoryPresenter: accessories);
+            service.Initialize(catalog);
+
+            Assert.That(service.SelectAccessory("CharmB", persist: false), Is.True);
+
+            provider.CompleteAccessory("acc_b", new CursorLoadedSpritesResult(new[] { spriteB }, lease: leaseB));
+            Assert.That(accessories.IsShowing, Is.True);
+            Assert.That(accessories.LastActiveFrames[0], Is.SameAs(spriteB));
+            Assert.That(leaseB.Disposed, Is.False);
+
+            provider.CompleteAccessory("acc_a", new CursorLoadedSpritesResult(new[] { spriteA }, lease: leaseA));
+            Assert.That(accessories.LastActiveFrames[0], Is.SameAs(spriteB));
+            Assert.That(leaseA.Disposed, Is.True);
+
+            service.Dispose();
+            Assert.That(leaseB.Disposed, Is.True);
+            Assert.That(accessories.IsShowing, Is.False);
+        }
+
         private Texture2D CreateTex(int width, int height)
         {
             var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
@@ -547,6 +805,48 @@ namespace ZeroEngine.Display.Tests
             }
         }
 
+        private sealed class FakeAccessoryPresenter : ICursorAccessoryPresenter
+        {
+            public bool IsShowing { get; private set; }
+            public CursorAccessoryMotionState CurrentMotionState { get; private set; }
+            public int ActiveFrameIndex => 0;
+            public CursorAccessoryProfile LastProfile { get; private set; }
+            public Sprite[] LastActiveFrames { get; private set; }
+            public Sprite[] LastIdleFrames { get; private set; }
+            public Sprite[] LastClickFrames { get; private set; }
+            public int ClickCount { get; private set; }
+
+            public void Show(
+                CursorAccessoryProfile profile,
+                Sprite[] activeFrames,
+                Sprite[] idleFrames = null,
+                Sprite[] clickFrames = null)
+            {
+                IsShowing = true;
+                CurrentMotionState = CursorAccessoryMotionState.Active;
+                LastProfile = profile;
+                LastActiveFrames = activeFrames;
+                LastIdleFrames = idleFrames;
+                LastClickFrames = clickFrames;
+            }
+
+            public void TriggerClick()
+            {
+                ClickCount++;
+                CurrentMotionState = CursorAccessoryMotionState.Click;
+            }
+
+            public void Hide()
+            {
+                IsShowing = false;
+                CurrentMotionState = CursorAccessoryMotionState.Active;
+                LastProfile = null;
+                LastActiveFrames = null;
+                LastIdleFrames = null;
+                LastClickFrames = null;
+            }
+        }
+
         private sealed class MutableUnlockEvaluator : ICursorUnlockEvaluator
         {
             public readonly HashSet<string> UnlockedIds = new HashSet<string>(StringComparer.Ordinal);
@@ -564,12 +864,21 @@ namespace ZeroEngine.Display.Tests
                     return CursorUnlockStatus.Unlocked;
                 return CursorUnlockStatus.Locked(particle.UnlockRule.ResolveLockedHint(languageCode, "Locked"));
             }
+
+            public CursorUnlockStatus EvaluateAccessory(CursorAccessoryEntry accessory, string languageCode)
+            {
+                if (UnlockedIds.Contains(accessory.Id))
+                    return CursorUnlockStatus.Unlocked;
+                return CursorUnlockStatus.Locked(accessory.UnlockRule.ResolveLockedHint(languageCode, "Locked"));
+            }
         }
 
         private sealed class ControllableAsyncAssetProvider : ICursorAssetProvider
         {
             private readonly Dictionary<string, TaskCompletionSource<CursorLoadedFramesResult>> _frameLoads =
                 new Dictionary<string, TaskCompletionSource<CursorLoadedFramesResult>>(StringComparer.Ordinal);
+            private readonly Dictionary<string, TaskCompletionSource<CursorLoadedSpritesResult>> _accessoryLoads =
+                new Dictionary<string, TaskCompletionSource<CursorLoadedSpritesResult>>(StringComparer.Ordinal);
 
             public Task<CursorLoadedFramesResult> LoadCursorFramesAsync(
                 IReadOnlyList<string> assetKeys,
@@ -588,9 +897,25 @@ namespace ZeroEngine.Display.Tests
                 return Task.FromResult(new CursorLoadedSpriteResult(null));
             }
 
+            public Task<CursorLoadedSpritesResult> LoadAccessorySpritesAsync(
+                IReadOnlyList<string> assetKeys,
+                CancellationToken cancellationToken)
+            {
+                string key = assetKeys[0];
+                var tcs = new TaskCompletionSource<CursorLoadedSpritesResult>();
+                _accessoryLoads[key] = tcs;
+                return tcs.Task;
+            }
+
             public void CompleteFrames(string key, CursorLoadedFramesResult result)
             {
                 Assert.That(_frameLoads.TryGetValue(key, out TaskCompletionSource<CursorLoadedFramesResult> tcs), Is.True, key);
+                tcs.SetResult(result);
+            }
+
+            public void CompleteAccessory(string key, CursorLoadedSpritesResult result)
+            {
+                Assert.That(_accessoryLoads.TryGetValue(key, out TaskCompletionSource<CursorLoadedSpritesResult> tcs), Is.True, key);
                 tcs.SetResult(result);
             }
         }
