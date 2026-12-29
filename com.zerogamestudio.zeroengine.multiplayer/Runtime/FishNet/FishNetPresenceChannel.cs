@@ -767,14 +767,30 @@ namespace ZeroEngine.Multiplayer.FishNet
                 Array.Clear(boundGenerations, 0, boundGenerations.Length);
             }
 
+            if (msg.Revision != 0u && mirror.Revision != 0u &&
+                !MessageSequenceGate.IsNewer(msg.Revision, mirror.Revision))
+            {
+                return false;
+            }
+
+            int obs = msg.ObserverSeatIndex;
             if (msg.IsClearing || msg.TargetSeatIndex < 0)
             {
-                if (msg.ObserverOccupancyGeneration < boundGenerations[msg.ObserverSeatIndex])
+                if (msg.ObserverOccupancyGeneration < boundGenerations[obs])
                 {
                     return false;
                 }
 
-                return mirror.ClearFocus(msg.ObserverSeatIndex, msg.ObserverOccupancyGeneration);
+                if (msg.ObserverOccupancyGeneration > boundGenerations[obs])
+                {
+                    mirror.BindSeatForMirror(obs, msg.ObserverOccupancyGeneration);
+                    boundGenerations[obs] = msg.ObserverOccupancyGeneration;
+                }
+
+                return mirror.TryApplyAuthoritativeClearFocus(
+                    obs,
+                    msg.ObserverOccupancyGeneration,
+                    msg.Revision);
             }
 
             if (msg.TargetSeatIndex >= PointerPresenceConstants.MaxSeats || msg.TargetOccupancyGeneration == 0ul)
@@ -782,8 +798,11 @@ namespace ZeroEngine.Multiplayer.FishNet
                 return false;
             }
 
-            int obs = msg.ObserverSeatIndex;
             int tgt = msg.TargetSeatIndex;
+            if (!mirror.AllowSelfFocus && obs == tgt)
+            {
+                return false;
+            }
 
             if (msg.ObserverOccupancyGeneration < boundGenerations[obs] ||
                 msg.TargetOccupancyGeneration < boundGenerations[tgt])
@@ -793,22 +812,170 @@ namespace ZeroEngine.Multiplayer.FishNet
 
             if (msg.ObserverOccupancyGeneration > boundGenerations[obs])
             {
-                mirror.OnSeatBound(obs, msg.ObserverOccupancyGeneration);
+                mirror.BindSeatForMirror(obs, msg.ObserverOccupancyGeneration);
                 boundGenerations[obs] = msg.ObserverOccupancyGeneration;
             }
 
             if (msg.TargetOccupancyGeneration > boundGenerations[tgt])
             {
-                mirror.OnSeatBound(tgt, msg.TargetOccupancyGeneration);
+                mirror.BindSeatForMirror(tgt, msg.TargetOccupancyGeneration);
                 boundGenerations[tgt] = msg.TargetOccupancyGeneration;
             }
 
-            return mirror.TrySetFocus(
+            return mirror.TryApplyAuthoritativeSetFocus(
                 obs,
                 msg.ObserverOccupancyGeneration,
                 tgt,
                 msg.TargetOccupancyGeneration,
+                msg.Revision,
                 out _);
+        }
+
+        public static IReadOnlyList<int> ComputeFocusSwitchClearRecipients(
+            IReadOnlyList<int> priorVisibleRecipients,
+            IReadOnlyList<int> nextVisibleRecipients)
+        {
+            if (priorVisibleRecipients == null || priorVisibleRecipients.Count == 0)
+            {
+                return Array.Empty<int>();
+            }
+
+            if (nextVisibleRecipients == null || nextVisibleRecipients.Count == 0)
+            {
+                return priorVisibleRecipients;
+            }
+
+            List<int> dropped = null;
+            for (int i = 0; i < priorVisibleRecipients.Count; i++)
+            {
+                int seat = priorVisibleRecipients[i];
+                bool stillVisible = false;
+                for (int j = 0; j < nextVisibleRecipients.Count; j++)
+                {
+                    if (nextVisibleRecipients[j] == seat)
+                    {
+                        stillVisible = true;
+                        break;
+                    }
+                }
+
+                if (!stillVisible)
+                {
+                    if (dropped == null)
+                    {
+                        dropped = new List<int>(priorVisibleRecipients.Count);
+                    }
+
+                    dropped.Add(seat);
+                }
+            }
+
+            return dropped ?? (IReadOnlyList<int>)Array.Empty<int>();
+        }
+
+        public static bool TryApplyServerSeatFocusTransition(
+            SeatFocusRegistry focusAuthority,
+            int observerSeatIndex,
+            ulong observerOccupancyGeneration,
+            int targetSeatIndex,
+            ulong targetOccupancyGeneration,
+            bool isClearing,
+            out SeatFocusWireBroadcast updateBroadcast,
+            out IReadOnlyList<int> updateRecipients,
+            out bool hasClearBroadcast,
+            out SeatFocusWireBroadcast clearBroadcast,
+            out IReadOnlyList<int> clearRecipients)
+        {
+            updateBroadcast = default(SeatFocusWireBroadcast);
+            updateRecipients = Array.Empty<int>();
+            hasClearBroadcast = false;
+            clearBroadcast = default(SeatFocusWireBroadcast);
+            clearRecipients = Array.Empty<int>();
+
+            if (focusAuthority == null)
+            {
+                return false;
+            }
+
+            bool hadPriorLink = focusAuthority.TryGetTargetOf(observerSeatIndex, out SeatFocusLink priorLink);
+            IReadOnlyList<int> priorVisibleRecipients = hadPriorLink
+                ? focusAuthority.GetVisibleRecipients(in priorLink)
+                : Array.Empty<int>();
+
+            if (isClearing || targetSeatIndex < 0)
+            {
+                if (!focusAuthority.ClearFocus(observerSeatIndex, observerOccupancyGeneration))
+                {
+                    return false;
+                }
+
+                if (priorVisibleRecipients.Count > 0)
+                {
+                    hasClearBroadcast = true;
+                    clearRecipients = priorVisibleRecipients;
+                    clearBroadcast = new SeatFocusWireBroadcast
+                    {
+                        StateEpoch = focusAuthority.StateEpoch,
+                        ObserverSeatIndex = (byte)observerSeatIndex,
+                        ObserverOccupancyGeneration = observerOccupancyGeneration,
+                        TargetSeatIndex = -1,
+                        TargetOccupancyGeneration = 0ul,
+                        Revision = focusAuthority.Revision,
+                        IsClearing = true
+                    };
+                }
+
+                return true;
+            }
+
+            if (!focusAuthority.TrySetFocus(
+                    observerSeatIndex,
+                    observerOccupancyGeneration,
+                    targetSeatIndex,
+                    targetOccupancyGeneration,
+                    out SeatFocusLink link))
+            {
+                return false;
+            }
+
+            updateBroadcast = new SeatFocusWireBroadcast
+            {
+                StateEpoch = link.StateEpoch,
+                ObserverSeatIndex = link.ObserverSeatIndex,
+                ObserverOccupancyGeneration = link.ObserverOccupancyGeneration,
+                TargetSeatIndex = link.TargetSeatIndex,
+                TargetOccupancyGeneration = link.TargetOccupancyGeneration,
+                Revision = link.Revision,
+                IsClearing = false
+            };
+
+            updateRecipients = focusAuthority.GetVisibleRecipients(in link);
+
+            if (hadPriorLink &&
+                (priorLink.TargetSeatIndex != link.TargetSeatIndex ||
+                 priorLink.TargetOccupancyGeneration != link.TargetOccupancyGeneration))
+            {
+                IReadOnlyList<int> droppedRecipients = ComputeFocusSwitchClearRecipients(
+                    priorVisibleRecipients,
+                    updateRecipients);
+                if (droppedRecipients.Count > 0)
+                {
+                    hasClearBroadcast = true;
+                    clearRecipients = droppedRecipients;
+                    clearBroadcast = new SeatFocusWireBroadcast
+                    {
+                        StateEpoch = link.StateEpoch,
+                        ObserverSeatIndex = link.ObserverSeatIndex,
+                        ObserverOccupancyGeneration = link.ObserverOccupancyGeneration,
+                        TargetSeatIndex = -1,
+                        TargetOccupancyGeneration = 0ul,
+                        Revision = link.Revision,
+                        IsClearing = true
+                    };
+                }
+            }
+
+            return true;
         }
     }
 
@@ -1523,62 +1690,47 @@ namespace ZeroEngine.Multiplayer.FishNet
                 return;
             }
 
-            if (msg.IsClearing || msg.TargetSeatIndex < 0)
+            bool isClearing = msg.IsClearing || msg.TargetSeatIndex < 0;
+            int targetSeatIndex = -1;
+            ulong expectedTargetOcc = 0ul;
+            if (!isClearing)
             {
-                bool hadPriorLink = _focusAuthority.TryGetTargetOf(observerSeat.SeatIndex, out SeatFocusLink priorLink);
-                IReadOnlyList<int> priorVisibleRecipients = hadPriorLink
-                    ? _focusAuthority.GetVisibleRecipients(in priorLink)
-                    : Array.Empty<int>();
-                if (!_focusAuthority.ClearFocus(observerSeat.SeatIndex, observerSeat.OccupancyGeneration))
+                if (!_seats.TryResolveBySeat(msg.TargetSeatIndex, out SeatRecord targetSeat))
                 {
                     return;
                 }
 
-                var clearOutbound = new SeatFocusWireBroadcast
-                {
-                    StateEpoch = _focusAuthority.StateEpoch,
-                    ObserverSeatIndex = (byte)observerSeat.SeatIndex,
-                    ObserverOccupancyGeneration = observerSeat.OccupancyGeneration,
-                    TargetSeatIndex = -1,
-                    TargetOccupancyGeneration = 0ul,
-                    Revision = _focusAuthority.Revision,
-                    IsClearing = true
-                };
-                BroadcastFocusToSeats(priorVisibleRecipients, in clearOutbound);
-                return;
+                targetSeatIndex = targetSeat.SeatIndex;
+                expectedTargetOcc = msg.TargetOccupancyGeneration != 0ul
+                    ? msg.TargetOccupancyGeneration
+                    : targetSeat.OccupancyGeneration;
             }
 
-            if (!_seats.TryResolveBySeat(msg.TargetSeatIndex, out SeatRecord targetSeat))
-            {
-                return;
-            }
-
-            ulong expectedTargetOcc = msg.TargetOccupancyGeneration != 0ul
-                ? msg.TargetOccupancyGeneration
-                : targetSeat.OccupancyGeneration;
-            if (!_focusAuthority.TrySetFocus(
+            if (!PresenceWireCodec.TryApplyServerSeatFocusTransition(
+                    _focusAuthority,
                     observerSeat.SeatIndex,
                     observerSeat.OccupancyGeneration,
-                    targetSeat.SeatIndex,
+                    targetSeatIndex,
                     expectedTargetOcc,
-                    out SeatFocusLink link))
+                    isClearing,
+                    out SeatFocusWireBroadcast outbound,
+                    out IReadOnlyList<int> visibleRecipients,
+                    out bool hasClearBroadcast,
+                    out SeatFocusWireBroadcast clearOutbound,
+                    out IReadOnlyList<int> clearRecipients))
             {
                 return;
             }
 
-            var outbound = new SeatFocusWireBroadcast
+            if (hasClearBroadcast)
             {
-                StateEpoch = link.StateEpoch,
-                ObserverSeatIndex = link.ObserverSeatIndex,
-                ObserverOccupancyGeneration = link.ObserverOccupancyGeneration,
-                TargetSeatIndex = link.TargetSeatIndex,
-                TargetOccupancyGeneration = link.TargetOccupancyGeneration,
-                Revision = link.Revision,
-                IsClearing = false
-            };
+                BroadcastFocusToSeats(clearRecipients, in clearOutbound);
+            }
 
-            IReadOnlyList<int> visibleRecipients = _focusAuthority.GetVisibleRecipients(in link);
-            BroadcastFocusToSeats(visibleRecipients, in outbound);
+            if (visibleRecipients.Count > 0)
+            {
+                BroadcastFocusToSeats(visibleRecipients, in outbound);
+            }
         }
 
         private void BroadcastFocusToSeats(IReadOnlyList<int> recipientSeats, in SeatFocusWireBroadcast outbound)

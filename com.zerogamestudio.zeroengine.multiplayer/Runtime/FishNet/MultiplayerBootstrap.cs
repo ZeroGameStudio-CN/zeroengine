@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using FishNet.Managing;
+using FishNet.Transporting;
 using ZeroEngine.Multiplayer.Session;
 
 namespace ZeroEngine.Multiplayer.FishNet
@@ -57,20 +58,30 @@ namespace ZeroEngine.Multiplayer.FishNet
                 additionalAuthorizer);
             connectionDriver.ConfigureAuthorizer(composite);
 
-            NetworkManager manager = connectionDriver.GetComponentInParent<NetworkManager>();
+            NetworkManager manager = connectionDriver.NetworkManager ?? connectionDriver.GetComponentInParent<NetworkManager>();
             if (manager != null && manager.ServerManager != null &&
                 manager.ServerManager.GetAuthenticator() is ProtocolHandshakeAuthenticator handshakeAuth)
             {
-                FishNetIdentityBridge identityBridge = connectionDriver.GetComponentInParent<FishNetIdentityBridge>();
+                FishNetIdentityBridge identityBridge = connectionDriver.IdentityBridge ?? connectionDriver.GetComponentInParent<FishNetIdentityBridge>();
                 Func<global::FishNet.Connection.NetworkConnection, OperationResult<PlatformUserId>> resolver = null;
                 if (identityBridge != null)
                 {
                     FishNetConnectionDriver capturedDriver = connectionDriver;
-                    resolver = conn => capturedDriver != null && capturedDriver.ActiveTransport != null
-                        ? identityBridge.ResolveRemoteUser(conn, capturedDriver.ActiveTransport)
-                        : OperationResult<PlatformUserId>.Failure(
-                            MultiplayerErrorCode.IdentityRejected,
-                            "multiplayer.fishnet.identity_context_invalid");
+                    NetworkManager capturedManager = manager;
+                    resolver = conn =>
+                    {
+                        Transport activeTransport = capturedDriver != null ? capturedDriver.ActiveTransport : null;
+                        if (activeTransport == null && capturedManager != null && capturedManager.TransportManager != null)
+                        {
+                            activeTransport = capturedManager.TransportManager.Transport;
+                        }
+
+                        return activeTransport != null
+                            ? identityBridge.ResolveRemoteUser(conn, activeTransport)
+                            : OperationResult<PlatformUserId>.Failure(
+                                MultiplayerErrorCode.IdentityRejected,
+                                "multiplayer.fishnet.identity_context_invalid");
+                    };
                 }
 
                 handshakeAuth.ConfigureKickedPeerGuard(KickedPeerGuard, resolver);

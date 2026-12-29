@@ -535,6 +535,60 @@ namespace ZeroEngine.Multiplayer.Tests.Presence
             Assert.That(mirror.WorldBounds, Is.EqualTo(mapV1));
         }
 
+        [Test]
+        public void SeatFocusRegistry_AuthoritativeMirrorRevisionsRejectStaleDeltasAndStaleBaselines()
+        {
+            SeatFocusRegistry mirror = new SeatFocusRegistry();
+            mirror.BeginSession(TestSession, 3u);
+            mirror.BindSeatForMirror(0, 10ul);
+            mirror.BindSeatForMirror(1, 20ul);
+            mirror.BindSeatForMirror(2, 30ul);
+
+            // Live authoritative delta arrives at Revision=51 (Observer 1 -> Target 0).
+            Assert.That(mirror.TryApplyAuthoritativeSetFocus(1, 20ul, 0, 10ul, authoritativeRevision: 51u, out SeatFocusLink link51), Is.True);
+            Assert.That(mirror.Revision, Is.EqualTo(51u));
+            Assert.That(link51.Revision, Is.EqualTo(51u));
+            Assert.That(mirror.IsWatching(1, 0), Is.True);
+
+            // Out-of-order stale baseline (Revision=50) MUST be rejected and preserve live focus!
+            SeatFocusBaselineSnapshot staleBaseline = new SeatFocusBaselineSnapshot(
+                TestSession,
+                stateEpoch: 3u,
+                revision: 50u,
+                links: new[] { new SeatFocusLink(1, 20ul, 2, 30ul, 3u, 50u) });
+            Assert.That(mirror.ApplyBaselineSnapshot(in staleBaseline), Is.False);
+            Assert.That(mirror.Revision, Is.EqualTo(51u));
+            Assert.That(mirror.IsWatching(1, 0), Is.True);
+            Assert.That(mirror.IsWatching(1, 2), Is.False);
+
+            // Stale delta (Revision=49) MUST be rejected.
+            Assert.That(mirror.TryApplyAuthoritativeSetFocus(1, 20ul, 2, 30ul, authoritativeRevision: 49u, out _), Is.False);
+            Assert.That(mirror.TryApplyAuthoritativeClearFocus(1, 20ul, authoritativeRevision: 51u), Is.False);
+            Assert.That(mirror.IsWatching(1, 0), Is.True);
+
+            // Newer baseline (Revision=52) IS accepted and replaces focus state cleanly.
+            SeatFocusBaselineSnapshot newerBaseline = new SeatFocusBaselineSnapshot(
+                TestSession,
+                stateEpoch: 3u,
+                revision: 52u,
+                links: new[] { new SeatFocusLink(1, 20ul, 2, 30ul, 3u, 52u) });
+            Assert.That(mirror.ApplyBaselineSnapshot(in newerBaseline), Is.True);
+            Assert.That(mirror.Revision, Is.EqualTo(52u));
+            Assert.That(mirror.IsWatching(1, 2), Is.True);
+            Assert.That(mirror.IsWatching(1, 0), Is.False);
+
+            // Authoritative clear advances revision even when observer had no active link, blocking older baselines.
+            Assert.That(mirror.TryApplyAuthoritativeClearFocus(0, 10ul, authoritativeRevision: 55u), Is.True);
+            Assert.That(mirror.Revision, Is.EqualTo(55u));
+            SeatFocusBaselineSnapshot olderThanClear = new SeatFocusBaselineSnapshot(
+                TestSession,
+                stateEpoch: 3u,
+                revision: 54u,
+                links: new[] { new SeatFocusLink(0, 10ul, 2, 30ul, 3u, 54u) });
+            Assert.That(mirror.ApplyBaselineSnapshot(in olderThanClear), Is.False);
+            Assert.That(mirror.IsWatching(0, 2), Is.False);
+        }
+
         private static PointerPoseSample MakePose(
             uint seq,
             byte seat,

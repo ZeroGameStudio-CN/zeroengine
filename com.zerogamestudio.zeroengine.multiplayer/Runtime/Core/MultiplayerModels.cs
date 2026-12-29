@@ -632,6 +632,7 @@ namespace ZeroEngine.Multiplayer
                 members.Add(member.User.Id == userId ? member.WithConnectionPhase(phase) : member);
             }
 
+            RoomSnapshotMetadata nextMetadata = ComputeUpdatedMetadata(members);
             return new RoomSnapshot(
                 Id,
                 HostId,
@@ -651,15 +652,17 @@ namespace ZeroEngine.Multiplayer
                 HasStarted,
                 ConnectionAddress,
                 PasswordAccess,
-                Metadata);
+                nextMetadata);
         }
 
         public RoomSnapshot WithMembers(IEnumerable<RoomMember> members)
         {
+            List<RoomMember> nextMembers = new List<RoomMember>(members ?? Array.Empty<RoomMember>());
+            RoomSnapshotMetadata nextMetadata = ComputeUpdatedMetadata(nextMembers);
             return new RoomSnapshot(
                 Id,
                 HostId,
-                members,
+                nextMembers,
                 MaxMembers,
                 Visibility,
                 IsJoinable,
@@ -675,7 +678,42 @@ namespace ZeroEngine.Multiplayer
                 HasStarted,
                 ConnectionAddress,
                 PasswordAccess,
-                Metadata);
+                nextMetadata);
+        }
+
+        private RoomSnapshotMetadata ComputeUpdatedMetadata(IReadOnlyList<RoomMember> nextMembers)
+        {
+            CountBotsAndDisconnectedHumans(_members, out int oldBots, out int oldDisconnected);
+            CountBotsAndDisconnectedHumans(nextMembers, out int newBots, out int newDisconnected);
+            int nextBots = Math.Max(0, Metadata.BotCount + (newBots - oldBots));
+            int nextGrace = Math.Max(0, Metadata.GraceReservedCount + (newDisconnected - oldDisconnected));
+            return Metadata.WithCounts(nextBots, nextGrace);
+        }
+
+        private static void CountBotsAndDisconnectedHumans(
+            IReadOnlyList<RoomMember> members,
+            out int botCount,
+            out int disconnectedHumans)
+        {
+            botCount = 0;
+            disconnectedHumans = 0;
+            if (members == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < members.Count; i++)
+            {
+                RoomMember member = members[i];
+                if (member.IsBot)
+                {
+                    botCount++;
+                }
+                else if (member.ConnectionPhase == MemberConnectionPhase.Disconnected)
+                {
+                    disconnectedHumans++;
+                }
+            }
         }
 
         public RoomSnapshot WithMetadata(RoomSnapshotMetadata metadata)

@@ -626,5 +626,141 @@ namespace ZeroEngine.Multiplayer.Tests.Presence
             string sanitized = ChatTextSanitizer.Sanitize(huge, maxGraphemes: 10, maxUtf8Bytes: 20);
             Assert.That(sanitized, Is.EqualTo("AAAAAAAAAA"));
         }
+
+        [Test]
+        public async Task ChatAuthority_TargetWhisperSlashCommandRoutesPrivatelyAndRejectsInvalidTargets()
+        {
+            var registry = new ChatCommandRegistry();
+            Assert.That(registry.Register(new ChatCommandDescriptor(
+                "w",
+                ChatCommandRole.Any,
+                ChatCommandExecutionSide.ServerAuthoritative,
+                ChatCommandDeliveryScope.TargetWhisper,
+                ctx =>
+                {
+                    if (ctx.Arguments.Count < 2 || !int.TryParse(ctx.Arguments[0], out int seatIdx))
+                    {
+                        return ChatCommandResult.LocalFeedback(ChatCommandStatus.InvalidArguments, "chat.w.usage");
+                    }
+
+                    return new ChatCommandResult(
+                        ChatCommandStatus.Executed,
+                        ChatCommandDeliveryScope.TargetWhisper,
+                        ChatMessageKind.FreeText,
+                        ctx.Arguments[1],
+                        targetSeatIndex: seatIdx);
+                })), Is.True);
+
+            var authority = new ChatAuthorityService(
+                new ChatPolicy { RateLimitMaxMessages = 20 },
+                commandRegistry: registry);
+            authority.BeginSession(TestSession, 1u);
+            authority.OnSeatBound(0, 1ul, new UserIdentityKey("steam", new PlatformUserId("u0")), "Host");
+            authority.OnSeatBound(1, 2ul, new UserIdentityKey("steam", new PlatformUserId("u1")), "Target");
+            authority.OnSeatBound(2, 3ul, new UserIdentityKey("steam", new PlatformUserId("u2")), "Bystander");
+            authority.OnSeatBound(3, 4ul, new UserIdentityKey("bot", new PlatformUserId("bot:3")), "Bot3", isBot: true);
+
+            // Invoked from Room channel -> MUST deliver ONLY to [0, 1] on ChatChannelKind.Whisper (never leak to seat 2!).
+            ChatDeliveryPlan fromRoom = await authority.SubmitMessageAsync(
+                0, 1ul, new ChatSendRequest(ChatChannelKind.Room, ChatMessageKind.FreeText, "/w 1 secret_from_room"));
+            Assert.That(fromRoom.Status, Is.EqualTo(ChatSendStatus.CommandExecutedBroadcast));
+            Assert.That(fromRoom.HasEnvelope, Is.True);
+            Assert.That(fromRoom.Envelope.Channel, Is.EqualTo(ChatChannelKind.Whisper));
+            Assert.That(fromRoom.Envelope.TargetSeatIndex, Is.EqualTo(1));
+            Assert.That(fromRoom.RecipientSeatIndices, Is.EquivalentTo(new[] { 0, 1 }));
+
+            // Invoked from Whisper channel (with another target seat AND with targetSeatIndex=-1) -> still routes strictly to [0, 1].
+            ChatDeliveryPlan fromWhisperOther = await authority.SubmitMessageAsync(
+                0, 1ul, new ChatSendRequest(ChatChannelKind.Whisper, ChatMessageKind.FreeText, "/w 1 secret_from_whisper", targetSeatIndex: 2));
+            Assert.That(fromWhisperOther.Status, Is.EqualTo(ChatSendStatus.CommandExecutedBroadcast));
+            Assert.That(fromWhisperOther.Envelope.Channel, Is.EqualTo(ChatChannelKind.Whisper));
+            Assert.That(fromWhisperOther.Envelope.TargetSeatIndex, Is.EqualTo(1));
+            Assert.That(fromWhisperOther.RecipientSeatIndices, Is.EquivalentTo(new[] { 0, 1 }));
+
+            ChatDeliveryPlan fromWhisperNoTabTarget = await authority.SubmitMessageAsync(
+                0, 1ul, new ChatSendRequest(ChatChannelKind.Whisper, ChatMessageKind.FreeText, "/w 1 secret_no_tab", targetSeatIndex: -1));
+            Assert.That(fromWhisperNoTabTarget.Status, Is.EqualTo(ChatSendStatus.CommandExecutedBroadcast));
+            Assert.That(fromWhisperNoTabTarget.Envelope.Channel, Is.EqualTo(ChatChannelKind.Whisper));
+            Assert.That(fromWhisperNoTabTarget.RecipientSeatIndices, Is.EquivalentTo(new[] { 0, 1 }));
+
+            // Out-of-range, unbound, and bot targets return local CommandRejected feedback without broadcasting!
+            foreach (string badCmd in new[] { "/w -1 nope", "/w 99 nope", "/w 4 unbound", "/w 3 bot_target" })
+            {
+                ChatDeliveryPlan rejected = await authority.SubmitMessageAsync(
+                    0, 1ul, new ChatSendRequest(ChatChannelKind.Room, ChatMessageKind.FreeText, badCmd));
+                Assert.That(rejected.Status, Is.EqualTo(ChatSendStatus.CommandRejected), badCmd);
+                Assert.That(rejected.HasEnvelope, Is.False, badCmd);
+                Assert.That(rejected.HasSenderFeedback, Is.True, badCmd);
+                Assert.That(rejected.SenderFeedbackEnvelope.ContentOrKey, Is.EqualTo("multiplayer.chat.invalid_whisper_target"), badCmd);
+            }
+        }
+
+        [Test]
+        public async Task ChatAuthority_PlayerLocalizedKeyAndRollHonorBlockedAndCrossPlayWhileAllowingPresetOnlyConsole()
+        {
+            var privilegePolicy = ConfigurableCommunicationPrivilegePolicy.CreateFailClosed();
+            var senderSteam = new UserIdentityKey("steam", new PlatformUserId("sender_steam"));
+            var blockedSteam = new UserIdentityKey("steam", new PlatformUserId("blocked_steam"));
+            var crossPlayRestrictedPsn = new UserIdentityKey("psn", new PlatformUserId("crossplay_denied_psn"));
+            var consolePresetOnly = new UserIdentityKey("psn", new PlatformUserId("console_preset_only"));
+
+            privilegePolicy.SetFreeTextPrivilege(senderSteam, true);
+            privilegePolicy.SetFreeTextPrivilege(blockedSteam, true);
+            privilegePolicy.SetBlocked(blockedSteam, senderSteam, true);
+            privilegePolicy.SetFreeTextPrivilege(crossPlayRestrictedPsn, true);
+            privilegePolicy.SetCrossPlayCommunicationRestricted(crossPlayRestrictedPsn, true);
+            privilegePolicy.SetFreeTextPrivilege(consolePresetOnly, false);
+
+            var chatPolicy = new ChatPolicy
+            {
+                AllowClientLocalizedKeys = true,
+                RateLimitMaxMessages = 20
+            };
+
+            var authority = new ChatAuthorityService(
+                chatPolicy,
+                privilegePolicy: privilegePolicy,
+                commandRegistry: new ChatCommandRegistry(rngInclusive: (min, _) => min));
+            authority.BeginSession(TestSession, 1u);
+            authority.OnSeatBound(0, 1ul, senderSteam, "Sender");
+            authority.OnSeatBound(1, 2ul, blockedSteam, "BlockedUser");
+            authority.OnSeatBound(2, 3ul, crossPlayRestrictedPsn, "CrossPlayDenied");
+            authority.OnSeatBound(3, 4ul, consolePresetOnly, "ConsolePresetOnly");
+
+            // /roll with MirrorToDanmaku: sender (0) and unblocked PresetOnly console (3) receive;
+            // blocked recipient (1) and cross-play-restricted recipient (2) MUST NOT receive!
+            ChatDeliveryPlan rollPlan = await authority.SubmitMessageAsync(
+                0, 1ul,
+                new ChatSendRequest(
+                    ChatChannelKind.Room,
+                    ChatMessageKind.FreeText,
+                    "/roll 1d20",
+                    deliveryFlags: ChatDeliveryFlags.MirrorToDanmaku,
+                    clientRequestId: 1u));
+            Assert.That(rollPlan.Status, Is.EqualTo(ChatSendStatus.CommandExecutedBroadcast));
+            Assert.That(rollPlan.HasEnvelope, Is.True);
+            Assert.That(rollPlan.Envelope.MessageKind, Is.EqualTo(ChatMessageKind.LocalizedKey));
+            Assert.That(rollPlan.Envelope.ShouldMirrorToDanmaku, Is.True);
+            Assert.That(rollPlan.RecipientSeatIndices, Is.EquivalentTo(new[] { 0, 3 }));
+            Assert.That(rollPlan.DroppedRecipientCount, Is.EqualTo(2));
+
+            // Client-sent LocalizedKey also honors IsBlocked & IsCrossPlayDenied while allowing PresetOnly console.
+            ChatDeliveryPlan locPlan = await authority.SubmitMessageAsync(
+                0, 1ul,
+                new ChatSendRequest(
+                    ChatChannelKind.Room,
+                    ChatMessageKind.LocalizedKey,
+                    "game.callout.ready",
+                    deliveryFlags: ChatDeliveryFlags.MirrorToDanmaku));
+            Assert.That(locPlan.Status, Is.EqualTo(ChatSendStatus.Delivered));
+            Assert.That(locPlan.RecipientSeatIndices, Is.EquivalentTo(new[] { 0, 3 }));
+            Assert.That(locPlan.DroppedRecipientCount, Is.EqualTo(2));
+
+            // Server-originated system message / system danmaku remains unaffected and delivers to ALL seats.
+            ChatDeliveryPlan sysPlan = authority.CreateSystemDanmaku("game.system.phase_start");
+            Assert.That(sysPlan.Status, Is.EqualTo(ChatSendStatus.Delivered));
+            Assert.That(sysPlan.Envelope.IsSystemOriginated, Is.True);
+            Assert.That(sysPlan.RecipientSeatIndices, Is.EquivalentTo(new[] { 0, 1, 2, 3 }));
+        }
     }
 }

@@ -206,5 +206,88 @@ namespace ZeroEngine.Multiplayer.Tests
             Assert.That(vm.ApplyRoomListings(r1, queryGeneration: 3), Is.False);
             Assert.That(vm.Rooms[0].RoomId.Value, Is.EqualTo("r-new"));
         }
+
+        [Test]
+        public void RoomSnapshot_WithMemberPhaseAndWithMembers_ReconcileMetadataCountsWithoutDoubleCounting()
+        {
+            var host = new RoomMember(TestData.Host, MemberConnectionPhase.Ready, true, 0);
+            var disconnectedGuest = new RoomMember(TestData.Guest, MemberConnectionPhase.Disconnected, false, 1);
+            var bot = new RoomMember(new PlatformUser(new PlatformUserId("bot:2"), "Bot 2"), MemberConnectionPhase.Ready, false, 2, RoomSeatKind.Bot, "ai_2");
+
+            var room = new RoomSnapshot(
+                new RoomId("r-counts"),
+                TestData.Host.Id,
+                new[] { host, disconnectedGuest, bot },
+                maxMembers: 4,
+                RoomVisibility.FriendsOnly,
+                true,
+                "p", "1", "g", "c", "b", "gr",
+                new SessionId("s-counts"),
+                1,
+                SessionPhase.InRoom,
+                false,
+                string.Empty,
+                default,
+                new RoomSnapshotMetadata("CNT234", RoomClosedReason.None, SessionTopology.ListenHost, botCount: 1, graceReservedCount: 1));
+
+            SeatCapacitySummary before = room.GetCapacitySummary();
+            Assert.That(before.GraceReservedCount, Is.EqualTo(1));
+            Assert.That(before.BotCount, Is.EqualTo(1));
+            Assert.That(before.EffectiveOpenSlots, Is.EqualTo(1));
+            Assert.That(before.MeetsStartConditions(minimumTotalPlayers: 2, minimumHumanPlayers: 1), Is.False);
+
+            // (a) Disconnected -> Ready via WithMemberPhase decrements GraceReservedCount, restores slots, meets start conditions.
+            RoomSnapshot reconnected = room.WithMemberPhase(TestData.Guest.Id, MemberConnectionPhase.Ready);
+            Assert.That(reconnected.Metadata.GraceReservedCount, Is.EqualTo(0));
+            Assert.That(reconnected.Metadata.BotCount, Is.EqualTo(1));
+            SeatCapacitySummary afterReconnect = reconnected.GetCapacitySummary();
+            Assert.That(afterReconnect.GraceReservedCount, Is.EqualTo(0));
+            Assert.That(afterReconnect.HumanConnectedCount, Is.EqualTo(2));
+            Assert.That(afterReconnect.HumanReadyCount, Is.EqualTo(2));
+            Assert.That(afterReconnect.EffectiveOpenSlots, Is.EqualTo(1));
+            Assert.That(afterReconnect.MeetsStartConditions(minimumTotalPlayers: 3, minimumHumanPlayers: 2), Is.True);
+
+            // (b) Removing a Disconnected peer via WithMembers decrements GraceReservedCount and restores open slot.
+            RoomSnapshot kickedDisconnected = room.WithMembers(new[] { host, bot });
+            Assert.That(kickedDisconnected.Metadata.GraceReservedCount, Is.EqualTo(0));
+            Assert.That(kickedDisconnected.Metadata.BotCount, Is.EqualTo(1));
+            SeatCapacitySummary afterKickDc = kickedDisconnected.GetCapacitySummary();
+            Assert.That(afterKickDc.GraceReservedCount, Is.EqualTo(0));
+            Assert.That(afterKickDc.EffectiveOpenSlots, Is.EqualTo(2));
+            Assert.That(afterKickDc.MeetsStartConditions(minimumTotalPlayers: 2, minimumHumanPlayers: 1), Is.True);
+
+            // (c) Removing a Bot via WithMembers decrements BotCount and restores open slot.
+            RoomSnapshot botRemoved = reconnected.WithMembers(new[] { host, new RoomMember(TestData.Guest, MemberConnectionPhase.Ready, false, 1) });
+            Assert.That(botRemoved.Metadata.BotCount, Is.EqualTo(0));
+            Assert.That(botRemoved.Metadata.GraceReservedCount, Is.EqualTo(0));
+            Assert.That(botRemoved.GetCapacitySummary().BotCount, Is.EqualTo(0));
+            Assert.That(botRemoved.GetCapacitySummary().EffectiveOpenSlots, Is.EqualTo(2));
+
+            // (d) Client-discovered room with unexpanded Metadata.BotCount > actual preserves unexpanded bot delta on human phase change.
+            var discoveredClientRoom = new RoomSnapshot(
+                new RoomId("r-unexpanded"),
+                TestData.Host.Id,
+                new[]
+                {
+                    new RoomMember(TestData.Host, MemberConnectionPhase.LobbyOnly, true, 0),
+                    new RoomMember(TestData.Guest, MemberConnectionPhase.LobbyOnly, false, 1)
+                },
+                maxMembers: 4,
+                RoomVisibility.Public,
+                true,
+                "p", "1", "g", "c", "b", "gr",
+                new SessionId("s-unexp"),
+                1,
+                SessionPhase.InRoom,
+                false,
+                string.Empty,
+                default,
+                new RoomSnapshotMetadata("BOT789", RoomClosedReason.None, SessionTopology.ListenHost, botCount: 2, graceReservedCount: 0));
+
+            RoomSnapshot afterHumanReady = discoveredClientRoom.WithMemberPhase(TestData.Guest.Id, MemberConnectionPhase.Ready);
+            Assert.That(afterHumanReady.Metadata.BotCount, Is.EqualTo(2));
+            Assert.That(afterHumanReady.GetCapacitySummary().BotCount, Is.EqualTo(2));
+            Assert.That(afterHumanReady.GetCapacitySummary().EffectiveOpenSlots, Is.EqualTo(0));
+        }
     }
 }

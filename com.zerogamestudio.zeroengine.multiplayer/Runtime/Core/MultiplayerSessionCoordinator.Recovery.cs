@@ -465,9 +465,12 @@ namespace ZeroEngine.Multiplayer
             }
 
             _game.OnPeerReconnectExpired(peer);
-            if (_room != null)
+            lock (_roomSnapshotLock)
             {
-                _room = _room.WithMemberPhase(peer.User.Id, MemberConnectionPhase.Disconnected);
+                if (_room != null && !IsPeerRevoked(peer.User.Id))
+                {
+                    _room = _room.WithMemberPhase(peer.User.Id, MemberConnectionPhase.Disconnected);
+                }
             }
 
             return SetLastResult(OperationResult.Success());

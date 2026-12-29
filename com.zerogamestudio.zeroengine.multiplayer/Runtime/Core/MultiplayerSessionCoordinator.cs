@@ -21,6 +21,7 @@ namespace ZeroEngine.Multiplayer
         private readonly Dictionary<PlatformUserId, CancellationTokenSource> _peerRestoreCancellations =
             new Dictionary<PlatformUserId, CancellationTokenSource>();
         private readonly object _pendingPeerConnectionLock = new object();
+        private readonly object _roomSnapshotLock = new object();
         private readonly HashSet<PlatformUserId> _pendingPeerConnections =
             new HashSet<PlatformUserId>();
         private readonly HashSet<PlatformUserId> _activePeerRestores =

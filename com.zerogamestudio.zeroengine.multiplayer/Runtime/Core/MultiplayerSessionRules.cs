@@ -55,8 +55,8 @@ namespace ZeroEngine.Multiplayer
                     return target == SessionPhase.InRoom || target == SessionPhase.Synchronizing ||
                            target == SessionPhase.Recovery || target == SessionPhase.Failed;
                 case SessionPhase.InRoom:
-                    return target == SessionPhase.Synchronizing || target == SessionPhase.Recovery ||
-                           target == SessionPhase.Leaving;
+                    return target == SessionPhase.Synchronizing || target == SessionPhase.Ready ||
+                           target == SessionPhase.Recovery || target == SessionPhase.Leaving;
                 case SessionPhase.Synchronizing:
                     return target == SessionPhase.Ready || target == SessionPhase.InRoom ||
                            target == SessionPhase.InGame || target == SessionPhase.Reconnecting ||

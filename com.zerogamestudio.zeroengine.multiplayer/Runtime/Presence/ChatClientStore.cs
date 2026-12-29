@@ -139,6 +139,7 @@ namespace ZeroEngine.Multiplayer.Presence
         public event Action<ChatEnvelope> ChatMessageAdded;
         public event Action<ChatEnvelope> DanmakuMessageAdded;
         public event Action<ChatChannelKind, int> UnreadCountChanged;
+        public event Action<ChatChannelKind> ChannelCleared;
 
         public ChatPolicy Policy => _policy;
         public int LocalSeatIndex => _localSeatIndex;
@@ -352,12 +353,14 @@ namespace ZeroEngine.Multiplayer.Presence
                 }
 
                 MarkChannelRead(ChatChannelKind.All);
+                ChannelCleared?.Invoke(ChatChannelKind.All);
                 return;
             }
 
             _channels[(int)channel].Clear();
             MarkChannelRead(channel);
             RebuildAllChannel();
+            ChannelCleared?.Invoke(channel);
         }
 
         public void RecordSentInput(string input)
@@ -447,6 +450,7 @@ namespace ZeroEngine.Multiplayer.Presence
             _dedupSet.Clear();
             _inputHistory.Clear();
             _inputHistoryCursor = 0;
+            ChannelCleared?.Invoke(ChatChannelKind.All);
         }
 
         private void UpdateUnreadForIngested(in ChatEnvelope envelope)

@@ -135,6 +135,7 @@ namespace ZeroEngine.Multiplayer.Presence
         public uint StateEpoch => _stateEpoch;
         public uint Revision => _revision;
         public int ActiveLinkCount => _activeLinkCount;
+        public bool AllowSelfFocus => _allowSelfFocus;
         public PresenceDiagnostics Diagnostics => _diagnostics;
 
         public void SetVisibilityFilter(Func<int, SeatFocusLink, bool> visibilityFilter)
@@ -181,6 +182,38 @@ namespace ZeroEngine.Multiplayer.Presence
                 {
                     _revision = PointerPresenceConstants.NextSequence(_revision);
                 }
+            }
+
+            seat.IsBound = true;
+            seat.OccupancyGeneration = occupancyGeneration;
+            seat.HasTarget = false;
+            seat.ActiveLink = default(SeatFocusLink);
+            seat.Watchers.Clear();
+
+            return removed;
+        }
+
+        /// <summary>
+        /// Binds or rebinds a seat on a client mirror registry without advancing the local revision counter
+        /// so authoritative server revision numbers on the incoming delta remain strictly monotonic.
+        /// </summary>
+        public IReadOnlyList<SeatFocusLink> BindSeatForMirror(int seatIndex, ulong occupancyGeneration)
+        {
+            if (seatIndex < 0 || seatIndex >= _seats.Length || occupancyGeneration == 0ul)
+            {
+                return Array.Empty<SeatFocusLink>();
+            }
+
+            List<SeatFocusLink> removed = new List<SeatFocusLink>();
+            SeatEntry seat = _seats[seatIndex];
+            if (seat.IsBound)
+            {
+                if (seat.OccupancyGeneration == occupancyGeneration)
+                {
+                    return Array.Empty<SeatFocusLink>();
+                }
+
+                RemoveAllLinksForSeat(seatIndex, removed);
             }
 
             seat.IsBound = true;
@@ -304,6 +337,140 @@ namespace ZeroEngine.Multiplayer.Presence
 
             RemoveOutgoingLink(observerSeatIndex);
             _revision = PointerPresenceConstants.NextSequence(_revision);
+            _diagnostics.RecordFocusUpdateAccepted();
+            return true;
+        }
+
+        /// <summary>
+        /// Applies an authoritative server focus-set delta to a client mirror while adopting the
+        /// server's monotonic <paramref name="authoritativeRevision"/>. Passing <c>0u</c> falls back
+        /// to local <see cref="TrySetFocus"/> revision sequencing for backward compatibility.
+        /// </summary>
+        public bool TryApplyAuthoritativeSetFocus(
+            int observerSeatIndex,
+            ulong observerOccupancyGeneration,
+            int targetSeatIndex,
+            ulong targetOccupancyGeneration,
+            uint authoritativeRevision,
+            out SeatFocusLink link)
+        {
+            if (authoritativeRevision == 0u)
+            {
+                return TrySetFocus(
+                    observerSeatIndex,
+                    observerOccupancyGeneration,
+                    targetSeatIndex,
+                    targetOccupancyGeneration,
+                    out link);
+            }
+
+            link = default(SeatFocusLink);
+
+            if (_revision != 0u && !MessageSequenceGate.IsNewer(authoritativeRevision, _revision))
+            {
+                _diagnostics.RecordFocusUpdateRejected();
+                return false;
+            }
+
+            if (!IsValidBoundSeat(observerSeatIndex, observerOccupancyGeneration) ||
+                !IsValidBoundSeat(targetSeatIndex, targetOccupancyGeneration))
+            {
+                _diagnostics.RecordFocusUpdateRejected();
+                return false;
+            }
+
+            if (!_allowSelfFocus && observerSeatIndex == targetSeatIndex)
+            {
+                _diagnostics.RecordFocusUpdateRejected();
+                return false;
+            }
+
+            SeatEntry observer = _seats[observerSeatIndex];
+            SeatEntry target = _seats[targetSeatIndex];
+
+            if (observer.HasTarget)
+            {
+                if (observer.ActiveLink.TargetSeatIndex == targetSeatIndex &&
+                    observer.ActiveLink.TargetOccupancyGeneration == targetOccupancyGeneration &&
+                    observer.ActiveLink.ObserverOccupancyGeneration == observerOccupancyGeneration)
+                {
+                    _revision = authoritativeRevision;
+                    link = new SeatFocusLink(
+                        (byte)observerSeatIndex,
+                        observerOccupancyGeneration,
+                        (byte)targetSeatIndex,
+                        targetOccupancyGeneration,
+                        _stateEpoch,
+                        _revision);
+                    observer.ActiveLink = link;
+                    return true;
+                }
+
+                RemoveOutgoingLink(observerSeatIndex);
+            }
+
+            _revision = authoritativeRevision;
+            link = new SeatFocusLink(
+                (byte)observerSeatIndex,
+                observerOccupancyGeneration,
+                (byte)targetSeatIndex,
+                targetOccupancyGeneration,
+                _stateEpoch,
+                _revision);
+
+            observer.HasTarget = true;
+            observer.ActiveLink = link;
+            target.Watchers.Add((byte)observerSeatIndex);
+
+            _activeLinkCount++;
+            _diagnostics.RecordFocusUpdateAccepted();
+            _diagnostics.SetActiveFocusLinks(_activeLinkCount);
+            return true;
+        }
+
+        /// <summary>
+        /// Applies an authoritative server focus-clear delta to a client mirror while adopting the
+        /// server's monotonic <paramref name="authoritativeRevision"/> even if the link was already absent,
+        /// preventing older baselines from regressing mirror state. Passing <c>0u</c> falls back to
+        /// local <see cref="ClearFocus"/> for backward compatibility.
+        /// </summary>
+        public bool TryApplyAuthoritativeClearFocus(
+            int observerSeatIndex,
+            ulong expectedObserverOccupancyGeneration,
+            uint authoritativeRevision)
+        {
+            if (authoritativeRevision == 0u)
+            {
+                return ClearFocus(observerSeatIndex, expectedObserverOccupancyGeneration);
+            }
+
+            if (_revision != 0u && !MessageSequenceGate.IsNewer(authoritativeRevision, _revision))
+            {
+                _diagnostics.RecordFocusUpdateRejected();
+                return false;
+            }
+
+            if (observerSeatIndex < 0 || observerSeatIndex >= _seats.Length)
+            {
+                _diagnostics.RecordFocusUpdateRejected();
+                return false;
+            }
+
+            SeatEntry observer = _seats[observerSeatIndex];
+            if (observer.IsBound &&
+                expectedObserverOccupancyGeneration != 0ul &&
+                observer.OccupancyGeneration != expectedObserverOccupancyGeneration)
+            {
+                _diagnostics.RecordFocusUpdateRejected();
+                return false;
+            }
+
+            if (observer.IsBound && observer.HasTarget)
+            {
+                RemoveOutgoingLink(observerSeatIndex);
+            }
+
+            _revision = authoritativeRevision;
             _diagnostics.RecordFocusUpdateAccepted();
             return true;
         }
@@ -464,7 +631,10 @@ namespace ZeroEngine.Multiplayer.Presence
                 return false;
             }
 
-            if (!_sessionId.IsEmpty && _sessionId == baseline.SessionId)
+            bool sameOrUnboundSession =
+                (!_sessionId.IsEmpty && _sessionId == baseline.SessionId) ||
+                (_sessionId.IsEmpty && _revision != 0u);
+            if (sameOrUnboundSession)
             {
                 if (baseline.StateEpoch != _stateEpoch)
                 {

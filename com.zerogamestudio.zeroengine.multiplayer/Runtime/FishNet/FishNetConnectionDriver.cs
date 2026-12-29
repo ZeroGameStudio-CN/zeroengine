@@ -43,6 +43,10 @@ namespace ZeroEngine.Multiplayer.FishNet
         public bool IsClient => networkManager != null && networkManager.IsClientStarted;
         public bool IsDedicatedServerMode => _isDedicatedServerMode;
         public TransportMode TransportMode => transportMode;
+        public NetworkManager NetworkManager =>
+            networkManager != null ? networkManager : (networkManager = GetComponentInParent<NetworkManager>());
+        public FishNetIdentityBridge IdentityBridge =>
+            identityBridge != null ? identityBridge : (identityBridge = GetComponentInParent<FishNetIdentityBridge>());
         public Transport ActiveTransport => transport;
         public Transport RoutedTransport => routedTransport;
         public string LocalAddress => localAddress ?? string.Empty;

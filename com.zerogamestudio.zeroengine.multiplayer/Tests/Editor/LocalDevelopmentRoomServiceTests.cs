@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using ZeroEngine.Multiplayer.Local;
 
@@ -685,6 +686,139 @@ namespace ZeroEngine.Multiplayer.Tests
                 Assert.That(replaced.Succeeded, Is.True);
                 Assert.That(store.TryFindByCode("LCK234", out LocalDirectoryRoomEntry found), Is.True);
                 Assert.That(found.RoomId, Is.EqualTo(new RoomId("room-replacement")));
+            }
+            finally
+            {
+                if (System.IO.Directory.Exists(tempDir))
+                {
+                    System.IO.Directory.Delete(tempDir, true);
+                }
+            }
+        }
+
+        [Test]
+        public async Task DirectoryJoinedClient_RefreshReturnsHostLeftWhenHostRemovesEntry_AndCoordinatorConvergesImmediately()
+        {
+            long nowMs = 1_700_000_000_000L;
+            var store = new InMemoryLocalRoomDirectoryStore(TimeSpan.FromMinutes(5), () => nowMs);
+            LocalDevelopmentRoomOptions hostOptions = CreateOptions(LocalMultiplayerRole.Host, maxMembers: 4)
+                .WithRoomCode("HLF234");
+            var host = new LocalDevelopmentRoomService(hostOptions, store, utcNowUnixMsProvider: () => nowMs);
+
+            RoomSnapshot created = (await host.CreateAsync(
+                new RoomCreateOptions(RoomVisibility.Public, 4, false, hostOptions.ProtocolVersion, hostOptions.Compatibility),
+                CancellationToken.None)).Value;
+
+            LocalDevelopmentRoomOptions clientOptions = LocalDevelopmentRoomOptions.CreateDiscoveryClient(
+                hostOptions.ExpectedRemoteUser,
+                hostOptions.Compatibility,
+                hostOptions.ProtocolVersion);
+            var clientService = new LocalDevelopmentRoomService(clientOptions, store, utcNowUnixMsProvider: () => nowMs);
+            var driver = new FakeConnectionDriver();
+            var game = new FakeGameAdapter();
+            var config = new FakeSessionSettings
+            {
+                ReconnectRetryIntervals = new[] { TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero }
+            };
+            var coordinator = new MultiplayerSessionCoordinator(config, clientService, driver, game);
+
+            try
+            {
+                Assert.That((await coordinator.InitializeAsync(CancellationToken.None)).Succeeded, Is.True);
+                Assert.That((await coordinator.JoinRoomAsync(created.Id, CancellationToken.None)).Succeeded, Is.True);
+
+                // Advance client to InGame, then simulate transport drop and host LeaveAsync removing directory entry.
+                Assert.That(coordinator.ConfirmRemoteSessionStarted(created.SessionId, created.SessionGeneration + 1).Succeeded, Is.True);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.InGame));
+
+                Assert.That((await host.LeaveAsync(CancellationToken.None)).Succeeded, Is.True);
+                Assert.That(store.TryFindByRoomId(created.Id, out _), Is.False);
+
+                OperationResult<RoomSnapshot> directRefresh = await clientService.RefreshAsync(CancellationToken.None);
+                Assert.That(directRefresh.Succeeded, Is.False);
+                Assert.That(directRefresh.ErrorCode, Is.EqualTo(MultiplayerErrorCode.HostLeft));
+
+                driver.Emit(new ConnectionEvent(
+                    ConnectionEventType.LocalDisconnected,
+                    hostOptions.ExpectedRemoteUser.Id,
+                    MultiplayerErrorCode.TransportFailed,
+                    "drop"));
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.Reconnecting));
+
+                int startsBefore = driver.StartClientCalls;
+                OperationResult reconnect = await coordinator.ReconnectClientAsync(CancellationToken.None);
+                Assert.That(reconnect.Succeeded, Is.False);
+                Assert.That(reconnect.ErrorCode, Is.EqualTo(MultiplayerErrorCode.HostLeft));
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.Recovery));
+                Assert.That(driver.StartClientCalls, Is.EqualTo(startsBefore));
+
+                // Non-directory static fallback join without a store entry keeps returning Success on RefreshAsync.
+                LocalDevelopmentRoomOptions staticClientOptions = CreateOptions(LocalMultiplayerRole.Client, roomId: "static-only-room");
+                var staticClient = new LocalDevelopmentRoomService(staticClientOptions, store, utcNowUnixMsProvider: () => nowMs);
+                Assert.That((await staticClient.JoinAsync(new RoomId("static-only-room"), CancellationToken.None)).Succeeded, Is.True);
+                OperationResult<RoomSnapshot> staticRefresh = await staticClient.RefreshAsync(CancellationToken.None);
+                Assert.That(staticRefresh.Succeeded, Is.True);
+                Assert.That(staticRefresh.Value.Id, Is.EqualTo(new RoomId("static-only-room")));
+                await staticClient.DisposeAsync();
+            }
+            finally
+            {
+                await coordinator.DisposeAsync();
+                await host.DisposeAsync();
+            }
+        }
+
+        [Test]
+        public void FileLocalRoomDirectoryStore_RejectsOutOfByteRangeClosedReasonAndTopology()
+        {
+            string tempDir = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "ze_local_dir_enum_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                long nowMs = 1_700_000_000_000L;
+                var store = new FileLocalRoomDirectoryStore(
+                    tempDir,
+                    TimeSpan.FromMinutes(2),
+                    TimeSpan.FromSeconds(5),
+                    () => nowMs);
+
+                // Publish one valid room so we can mutate its serialized file cleanly.
+                LocalDirectoryRoomEntry valid = MakeDirectoryEntry(
+                    "room-valid", "VLD234", 1, 4, true, false, TestData.Compatibility);
+                Assert.That(store.Publish(valid).Succeeded, Is.True);
+
+                string roomsDir = System.IO.Path.Combine(tempDir, "rooms");
+                string[] files = System.IO.Directory.GetFiles(roomsDir, "*.room");
+                Assert.That(files.Length, Is.EqualTo(1));
+                string validText = System.IO.File.ReadAllText(files[0]);
+
+                // Corrupt closed_reason=256 (which previously wrapped (byte)256 -> 0 None!).
+                string badClosed = validText
+                    .Replace("room_id=room-valid", "room_id=room-bad-closed")
+                    .Replace("room_code=VLD234", "room_code=BAD234")
+                    .Replace("closed_reason=0", "closed_reason=256");
+                string badClosedPath = System.IO.Path.Combine(roomsDir, "room_bad_closed.room");
+                System.IO.File.WriteAllText(badClosedPath, badClosed);
+
+                // Corrupt topology=256 (which previously wrapped (byte)256 -> 0 ListenHost!).
+                string badTopology = validText
+                    .Replace("room_id=room-valid", "room_id=room-bad-topo")
+                    .Replace("room_code=VLD234", "room_code=BAD567")
+                    .Replace("topology=0", "topology=256");
+                string badTopoPath = System.IO.Path.Combine(roomsDir, "room_bad_topo.room");
+                System.IO.File.WriteAllText(badTopoPath, badTopology);
+
+                Assert.That(store.TryFindByRoomId(new RoomId("room-valid"), out _), Is.True);
+                Assert.That(store.TryFindByRoomId(new RoomId("room-bad-closed"), out _), Is.False);
+                Assert.That(store.TryFindByRoomId(new RoomId("room-bad-topo"), out _), Is.False);
+
+                // Ensure ListPublic also ignores both corrupted files.
+                string publicBadClosed = badClosed.Replace("visibility=0", "visibility=2");
+                string publicBadTopo = badTopology.Replace("visibility=0", "visibility=2");
+                System.IO.File.WriteAllText(badClosedPath, publicBadClosed);
+                System.IO.File.WriteAllText(badTopoPath, publicBadTopo);
+                Assert.That(store.ListPublic().Count, Is.EqualTo(0));
             }
             finally
             {

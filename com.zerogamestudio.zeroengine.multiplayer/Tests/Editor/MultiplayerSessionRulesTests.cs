@@ -27,6 +27,7 @@ namespace ZeroEngine.Multiplayer.Tests
                 Key(SessionPhase.Connecting, SessionPhase.Recovery),
                 Key(SessionPhase.Connecting, SessionPhase.Failed),
                 Key(SessionPhase.InRoom, SessionPhase.Synchronizing),
+                Key(SessionPhase.InRoom, SessionPhase.Ready),
                 Key(SessionPhase.InRoom, SessionPhase.Recovery),
                 Key(SessionPhase.InRoom, SessionPhase.Leaving),
                 Key(SessionPhase.Synchronizing, SessionPhase.Ready),

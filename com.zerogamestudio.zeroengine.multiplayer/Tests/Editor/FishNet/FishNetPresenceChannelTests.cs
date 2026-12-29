@@ -1,7 +1,14 @@
 #if UNITY_INCLUDE_TESTS && ZEROENGINE_MULTIPLAYER_FISHNET
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using FishNet.Connection;
+using FishNet.Managing;
+using FishNet.Managing.Client;
+using FishNet.Managing.Server;
+using FishNet.Managing.Transporting;
 using FishNet.Transporting;
 using FishNet.Transporting.Tugboat;
 using NUnit.Framework;
@@ -553,8 +560,258 @@ namespace ZeroEngine.Multiplayer.Tests.FishNet
             }
         }
 
+        [Test]
+        public void PresenceWireCodec_TargetSwitchFocusEmitsClearToPriorOnlyRecipientsAndClearsGhostWatcher()
+        {
+            // Target-dependent visibility filter: each seat sees focus links where they are observer OR target.
+            var authority = new SeatFocusRegistry(
+                allowSelfFocus: false,
+                visibilityFilter: (recipientSeat, link) =>
+                    recipientSeat == link.ObserverSeatIndex || recipientSeat == link.TargetSeatIndex);
+            var sessionId = new SessionId("sess-switch");
+            authority.BeginSession(sessionId, 4u);
+            authority.OnSeatBound(0, 10ul); // Observer
+            authority.OnSeatBound(1, 20ul); // Target A
+            authority.OnSeatBound(2, 30ul); // Target B
+
+            // Step 1: Observer 0 focuses Target 1 (A) -> visible to [0, 1].
+            Assert.That(PresenceWireCodec.TryApplyServerSeatFocusTransition(
+                authority,
+                observerSeatIndex: 0,
+                observerOccupancyGeneration: 10ul,
+                targetSeatIndex: 1,
+                targetOccupancyGeneration: 20ul,
+                isClearing: false,
+                out SeatFocusWireBroadcast focusA,
+                out IReadOnlyList<int> recipientsA,
+                out bool hasClearA,
+                out _,
+                out _), Is.True);
+            Assert.That(hasClearA, Is.False);
+            Assert.That(recipientsA, Is.EquivalentTo(new[] { 0, 1 }));
+
+            var mirrorTargetA = new SeatFocusRegistry();
+            mirrorTargetA.BeginSession(sessionId, 4u);
+            var boundGensA = new ulong[PointerPresenceConstants.MaxSeats];
+            Assert.That(PresenceWireCodec.ApplyFocusBroadcastToMirror(mirrorTargetA, boundGensA, in focusA), Is.True);
+            Assert.That(mirrorTargetA.GetWatcherCount(1, 20ul), Is.EqualTo(1));
+
+            // Step 2: Observer 0 switches directly from Target 1 (A) to Target 2 (B) ->
+            // Target B recipients [0, 2] receive update; prior-only recipient [1] MUST receive ClearFocus!
+            Assert.That(PresenceWireCodec.TryApplyServerSeatFocusTransition(
+                authority,
+                observerSeatIndex: 0,
+                observerOccupancyGeneration: 10ul,
+                targetSeatIndex: 2,
+                targetOccupancyGeneration: 30ul,
+                isClearing: false,
+                out SeatFocusWireBroadcast focusB,
+                out IReadOnlyList<int> recipientsB,
+                out bool hasClearB,
+                out SeatFocusWireBroadcast clearA,
+                out IReadOnlyList<int> clearRecipientsA), Is.True);
+
+            Assert.That(recipientsB, Is.EquivalentTo(new[] { 0, 2 }));
+            Assert.That(hasClearB, Is.True);
+            Assert.That(clearRecipientsA, Is.EquivalentTo(new[] { 1 }));
+            Assert.That(clearA.IsClearing, Is.True);
+            Assert.That(clearA.TargetSeatIndex, Is.EqualTo(-1));
+            Assert.That(clearA.TargetOccupancyGeneration, Is.EqualTo(0ul));
+            Assert.That(clearA.Revision, Is.EqualTo(focusB.Revision));
+            Assert.That(clearA.StateEpoch, Is.EqualTo(focusB.StateEpoch));
+            Assert.That(clearA.ObserverSeatIndex, Is.EqualTo(0));
+            Assert.That(clearA.ObserverOccupancyGeneration, Is.EqualTo(10ul));
+
+            // Applying clearA to Target A's mirror clears the ghost watcher and advances revision.
+            Assert.That(PresenceWireCodec.ApplyFocusBroadcastToMirror(mirrorTargetA, boundGensA, in clearA), Is.True);
+            Assert.That(mirrorTargetA.GetWatcherCount(1, 20ul), Is.EqualTo(0));
+            Assert.That(mirrorTargetA.IsWatching(0, 1), Is.False);
+            Assert.That(mirrorTargetA.Revision, Is.EqualTo(focusB.Revision));
+        }
+
+        [Test]
+        public void PresenceWireCodec_ApplyFocusBroadcastToMirror_AdoptsServerRevisionAndRejectsStaleBaselineAndDelta()
+        {
+            var sessionId = new SessionId("sess-rev");
+            var mirror = new SeatFocusRegistry();
+            mirror.BeginSession(sessionId, 2u);
+            var boundGens = new ulong[PointerPresenceConstants.MaxSeats];
+
+            // Live delta arrives at Revision=51 (Observer 1 -> Target 0).
+            Assert.That(PresenceWireCodec.ApplyFocusBroadcastToMirror(mirror, boundGens, new SeatFocusWireBroadcast
+            {
+                StateEpoch = 2u,
+                ObserverSeatIndex = 1,
+                ObserverOccupancyGeneration = 10ul,
+                TargetSeatIndex = 0,
+                TargetOccupancyGeneration = 5ul,
+                Revision = 51u,
+                IsClearing = false
+            }), Is.True);
+            Assert.That(mirror.Revision, Is.EqualTo(51u));
+            Assert.That(mirror.IsWatching(1, 0), Is.True);
+
+            // (a) Out-of-order stale baseline (Revision=50) MUST be rejected and preserve live focus!
+            var staleBaseline = new SeatFocusBaselineSnapshot(
+                sessionId,
+                stateEpoch: 2u,
+                revision: 50u,
+                links: new[] { new SeatFocusLink(1, 10ul, 2, 20ul, 2u, 50u) });
+            Assert.That(mirror.ApplyBaselineSnapshot(in staleBaseline), Is.False);
+            Assert.That(mirror.Revision, Is.EqualTo(51u));
+            Assert.That(mirror.IsWatching(1, 0), Is.True);
+            Assert.That(mirror.IsWatching(1, 2), Is.False);
+
+            // (b) Stale broadcast (Revision=49) MUST be rejected BEFORE mutating boundGenerations or seat bindings!
+            Assert.That(PresenceWireCodec.ApplyFocusBroadcastToMirror(mirror, boundGens, new SeatFocusWireBroadcast
+            {
+                StateEpoch = 2u,
+                ObserverSeatIndex = 1,
+                ObserverOccupancyGeneration = 11ul,
+                TargetSeatIndex = 2,
+                TargetOccupancyGeneration = 25ul,
+                Revision = 49u,
+                IsClearing = false
+            }), Is.False);
+            Assert.That(boundGens[1], Is.EqualTo(10ul));
+            Assert.That(boundGens[2], Is.EqualTo(0ul));
+            Assert.That(mirror.IsWatching(1, 0), Is.True);
+
+            // (c) Newer baseline (Revision=52) IS accepted and updates focus + boundGenerations cleanly.
+            var newerBaseline = new SeatFocusBaselineSnapshot(
+                sessionId,
+                stateEpoch: 2u,
+                revision: 52u,
+                links: new[] { new SeatFocusLink(1, 10ul, 2, 20ul, 2u, 52u) });
+            Assert.That(mirror.ApplyBaselineSnapshot(in newerBaseline), Is.True);
+            PresenceWireCodec.SyncFocusMirrorBoundGenerations(in newerBaseline, boundGens);
+            Assert.That(mirror.Revision, Is.EqualTo(52u));
+            Assert.That(mirror.IsWatching(1, 2), Is.True);
+            Assert.That(mirror.IsWatching(1, 0), Is.False);
+        }
+
+        [Test]
+        public void StructuredProtocolCompatibilityValidator_AsymmetricRequiredAndOptionalAgreeIdenticallyOnBothEnds()
+        {
+            // Case A: Server Required + Client Optional.
+            var serverA = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)(PresenceCapabilities.V1 | PresenceCapabilities.Pointer),
+                optionalCapabilities: (ulong)PresenceCapabilities.Chat);
+            var clientA = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)PresenceCapabilities.V1,
+                optionalCapabilities: (ulong)(PresenceCapabilities.Pointer | PresenceCapabilities.Chat | PresenceCapabilities.Focus));
+
+            var serverValidatorA = new StructuredProtocolCompatibilityValidator(HandshakePolicy.Default);
+            var clientValidatorA = new StructuredProtocolCompatibilityValidator(HandshakePolicy.Default);
+            Assert.That(serverValidatorA.Validate(clientA, serverA), Is.EqualTo(0));
+            Assert.That(clientValidatorA.Validate(clientA, serverA), Is.EqualTo(0));
+
+            PresenceCapabilities expectedA = PresenceCapabilities.V1 | PresenceCapabilities.Pointer | PresenceCapabilities.Chat;
+            Assert.That(serverValidatorA.ResolveEffectivePresenceCapabilities(serverA), Is.EqualTo(expectedA));
+            Assert.That(clientValidatorA.ResolveEffectivePresenceCapabilities(clientA), Is.EqualTo(expectedA));
+
+            // Case B: Server Optional + Client Required.
+            var serverB = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)PresenceCapabilities.V1,
+                optionalCapabilities: (ulong)(PresenceCapabilities.Pointer | PresenceCapabilities.Danmaku | PresenceCapabilities.Moderation));
+            var clientB = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)(PresenceCapabilities.V1 | PresenceCapabilities.Danmaku),
+                optionalCapabilities: (ulong)PresenceCapabilities.Pointer);
+
+            var serverValidatorB = new StructuredProtocolCompatibilityValidator(HandshakePolicy.Default);
+            var clientValidatorB = new StructuredProtocolCompatibilityValidator(HandshakePolicy.Default);
+            Assert.That(serverValidatorB.Validate(clientB, serverB), Is.EqualTo(0));
+            Assert.That(clientValidatorB.Validate(clientB, serverB), Is.EqualTo(0));
+
+            PresenceCapabilities expectedB = PresenceCapabilities.V1 | PresenceCapabilities.Pointer | PresenceCapabilities.Danmaku;
+            Assert.That(serverValidatorB.ResolveEffectivePresenceCapabilities(serverB), Is.EqualTo(expectedB));
+            Assert.That(clientValidatorB.ResolveEffectivePresenceCapabilities(clientB), Is.EqualTo(expectedB));
+        }
+
+        [Test]
+        public void MultiplayerBootstrap_SiblingGameObjects_WiresKickedPeerGuardAndIdentityResolverToAuthenticator()
+        {
+            var netRoot = new GameObject("NetRoot");
+            var bootstrapRoot = new GameObject("BootstrapRoot");
+            netRoot.SetActive(false);
+            bootstrapRoot.SetActive(false);
+            MultiplayerSessionConfig sessionConfig = ScriptableObject.CreateInstance<MultiplayerSessionConfig>();
+
+            try
+            {
+                NetworkManager networkManager = netRoot.AddComponent<NetworkManager>();
+                ServerManager serverManager = netRoot.AddComponent<ServerManager>();
+                ClientManager clientManager = netRoot.AddComponent<ClientManager>();
+                TransportManager transportManager = netRoot.AddComponent<TransportManager>();
+                Tugboat tugboat = netRoot.AddComponent<Tugboat>();
+                FishNetIdentityBridge identityBridge = netRoot.AddComponent<FishNetIdentityBridge>();
+                LocalCapsResetProbe auth = netRoot.AddComponent<LocalCapsResetProbe>();
+
+                transportManager.Transport = tugboat;
+                typeof(NetworkManager).GetProperty(nameof(NetworkManager.ServerManager)).SetValue(networkManager, serverManager);
+                typeof(NetworkManager).GetProperty(nameof(NetworkManager.ClientManager)).SetValue(networkManager, clientManager);
+                typeof(NetworkManager).GetProperty(nameof(NetworkManager.TransportManager)).SetValue(networkManager, transportManager);
+                typeof(ServerManager).GetProperty(nameof(ServerManager.NetworkManager)).SetValue(serverManager, networkManager);
+                typeof(ClientManager).GetProperty(nameof(ClientManager.NetworkManager)).SetValue(clientManager, networkManager);
+                serverManager.SetAuthenticator(auth);
+
+                identityBridge.Configure(TransportMode.DedicatedServer, "dev-fallback");
+                identityBridge.SetRemoteIdentityResolver(new FakeIdentityResolver(
+                    isPlatformAuthenticated: true,
+                    resolver: (_, __) => OperationResult<PlatformUserId>.Success(new PlatformUserId("kicked-sibling-peer"))));
+
+                // Separate sibling GameObject (NOT child of NetRoot): GetComponentInParent MUST be null!
+                FishNetConnectionDriver driver = bootstrapRoot.AddComponent<FishNetConnectionDriver>();
+                MultiplayerBootstrap bootstrap = bootstrapRoot.AddComponent<MultiplayerBootstrap>();
+                driver.Configure(networkManager, tugboat, identityBridge, TransportMode.DedicatedServer, "127.0.0.1", 7770);
+
+                Assert.That(driver.GetComponentInParent<NetworkManager>(), Is.Null);
+                Assert.That(driver.GetComponentInParent<FishNetIdentityBridge>(), Is.Null);
+                Assert.That(driver.NetworkManager, Is.SameAs(networkManager));
+                Assert.That(driver.IdentityBridge, Is.SameAs(identityBridge));
+
+                bootstrap.Configure(sessionConfig, new NoopRoomService(), driver, new NoopGameAdapter());
+
+                Assert.That(auth.ExposedGuard, Is.SameAs(bootstrap.KickedPeerGuard));
+                Assert.That(auth.HasPeerUserResolver, Is.True);
+
+                // Block the sibling-resolved peer and verify ProtocolHandshakeAuthenticator rejects with KickedByHost!
+                var sessionId = new SessionId("sess-sibling");
+                bootstrap.KickedPeerGuard.BeginSession(sessionId, new PlatformUserId("host-1"));
+                Assert.That(bootstrap.KickedPeerGuard.TryBlockUser(sessionId, new PlatformUserId("kicked-sibling-peer"), out _), Is.True);
+
+                var conn = new NetworkConnection { ClientId = 42 };
+                byte rejection = auth.InvokeServerGuardRejection(conn);
+                Assert.That(rejection, Is.EqualTo((byte)HandshakeRejectionCode.KickedByHost));
+            }
+            finally
+            {
+                Object.DestroyImmediate(bootstrapRoot);
+                Object.DestroyImmediate(netRoot);
+                Object.DestroyImmediate(sessionConfig);
+            }
+        }
+
         private sealed class LocalCapsResetProbe : ProtocolHandshakeAuthenticator
         {
+            public HostKickedPeerGuard ExposedGuard => KickedPeerGuard;
+            public bool HasPeerUserResolver =>
+                typeof(ProtocolHandshakeAuthenticator)
+                    .GetField("_peerUserResolver", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .GetValue(this) != null;
+
+            public byte InvokeServerGuardRejection(NetworkConnection connection)
+            {
+                MethodInfo method = typeof(ProtocolHandshakeAuthenticator).GetMethod(
+                    "EvaluateServerGuardRejection",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                return (byte)method.Invoke(this, new object[] { connection });
+            }
+
             public void SimulateNegotiated(PresenceCapabilities caps)
             {
                 typeof(ProtocolHandshakeAuthenticator)
@@ -565,6 +822,38 @@ namespace ZeroEngine.Multiplayer.Tests.FishNet
             public void TriggerReset() => ResetLocalNegotiatedPresenceCapabilities();
             protected override void BindWire() { }
             protected override void ReportClientResult(bool accepted, byte rejectionCode) { }
+        }
+
+        private sealed class NoopRoomService : IPlatformRoomService
+        {
+            public bool IsAvailable => true;
+            public string UnavailableReasonKey => string.Empty;
+            public PlatformUser LocalUser => new PlatformUser(new PlatformUserId("host-1"), "Host");
+            public RoomSnapshot CurrentRoom => null;
+            public event Action<PlatformRoomEvent> RoomEvent { add { } remove { } }
+            public event Action<JoinRequest> JoinRequested { add { } remove { } }
+            public Task<OperationResult<RoomSnapshot>> CreateAsync(RoomCreateOptions options, CancellationToken ct) =>
+                Task.FromResult(OperationResult<RoomSnapshot>.Failure(MultiplayerErrorCode.InvalidState, "unused"));
+            public Task<OperationResult<RoomSnapshot>> JoinAsync(RoomId roomId, CancellationToken ct) =>
+                Task.FromResult(OperationResult<RoomSnapshot>.Failure(MultiplayerErrorCode.InvalidState, "unused"));
+            public Task<OperationResult> LeaveAsync(CancellationToken ct) => Task.FromResult(OperationResult.Success());
+            public OperationResult OpenInviteOverlay() => OperationResult.Success();
+            public Task<OperationResult<RoomSnapshot>> RefreshAsync(CancellationToken ct) =>
+                Task.FromResult(OperationResult<RoomSnapshot>.Failure(MultiplayerErrorCode.InvalidState, "unused"));
+            public ValueTask DisposeAsync() => default(ValueTask);
+        }
+
+        private sealed class NoopGameAdapter : IMultiplayerGameAdapter
+        {
+            public CompatibilityDescriptor GetCompatibility() => new CompatibilityDescriptor("p", "1", "c", "1.0", "r");
+            public CompatibilityDescriptor GetCompatibility(string gameRoomId) => GetCompatibility();
+            public Task<OperationResult> PrepareSessionAsync(MultiplayerSessionContext ctx, CancellationToken ct) => Task.FromResult(OperationResult.Success());
+            public Task<OperationResult> SynchronizeLocalAsync(MultiplayerSessionContext ctx, CancellationToken ct) => Task.FromResult(OperationResult.Success());
+            public Task<OperationResult> SynchronizePeerAsync(MultiplayerPeer peer, CancellationToken ct) => Task.FromResult(OperationResult.Success());
+            public Task<OperationResult> RestorePeerAsync(MultiplayerPeer peer, CancellationToken ct) => Task.FromResult(OperationResult.Success());
+            public void OnPeerDisconnected(MultiplayerPeer peer, TimeSpan gracePeriod) { }
+            public void OnPeerReconnectExpired(MultiplayerPeer peer) { }
+            public void OnSessionEnded(SessionEndReason reason) { }
         }
 
         private sealed class FakeIdentityResolver : IFishNetRemoteIdentityResolver

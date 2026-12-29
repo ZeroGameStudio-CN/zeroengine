@@ -376,29 +376,49 @@ namespace ZeroEngine.Multiplayer
                 {
                     await _operationLock.WaitAsync(peerCancellation.Token);
                     lockAcquired = true;
-                    if (IsPeerRevoked(normalizedPeerId) ||
-                        (_peerOccupancyValidator != null && !_peerOccupancyValidator(normalizedPeerId, peer.SeatIndex)))
+
+                    bool isRevoked = false;
+                    bool isStale = false;
+                    bool shouldPublish = false;
+                    lock (_roomSnapshotLock)
+                    {
+                        if (IsPeerRevoked(normalizedPeerId) ||
+                            (_peerOccupancyValidator != null && !_peerOccupancyValidator(normalizedPeerId, peer.SeatIndex)))
+                        {
+                            isRevoked = true;
+                        }
+                        else if (!IsCurrent(generation) || !_driver.IsServer || Phase != SessionPhase.InGame)
+                        {
+                            isStale = true;
+                        }
+                        else if (_room != null)
+                        {
+                            if (!TryGetPeer(normalizedPeerId, out MultiplayerPeer activeMember))
+                            {
+                                isRevoked = true;
+                            }
+                            else
+                            {
+                                _room = _room.WithMemberPhase(activeMember.User.Id, MemberConnectionPhase.Ready);
+                                shouldPublish = true;
+                            }
+                        }
+                    }
+
+                    if (isRevoked)
                     {
                         return OperationResult.Failure(
                             MultiplayerErrorCode.KickedByHost,
                             "multiplayer.error.peer_revoked");
                     }
 
-                    if (!IsCurrent(generation) || !_driver.IsServer || Phase != SessionPhase.InGame)
+                    if (isStale)
                     {
                         return SetLastResult(StaleResult());
                     }
 
-                    if (_room != null)
+                    if (shouldPublish)
                     {
-                        if (!TryGetPeer(normalizedPeerId, out MultiplayerPeer activeMember))
-                        {
-                            return OperationResult.Failure(
-                                MultiplayerErrorCode.KickedByHost,
-                                "multiplayer.error.peer_revoked");
-                        }
-
-                        _room = _room.WithMemberPhase(activeMember.User.Id, MemberConnectionPhase.Ready);
                         OperationResult publish = PublishCurrentRoomState();
                         if (!publish.Succeeded)
                         {
@@ -481,28 +501,60 @@ namespace ZeroEngine.Multiplayer
 
             CancelPeerReconnectExpiry(normalizedId);
 
-            if (removeFromSnapshot && _room != null)
+            bool removed = false;
+            SessionPhase? transitionTarget = null;
+            if (removeFromSnapshot)
             {
-                List<RoomMember> remaining = new List<RoomMember>(_room.Members.Count);
-                bool removed = false;
-                for (int i = 0; i < _room.Members.Count; i++)
+                lock (_roomSnapshotLock)
                 {
-                    RoomMember member = _room.Members[i];
-                    if (NormalizePeerId(member.User.Id) == normalizedId)
+                    if (_room != null)
                     {
-                        removed = true;
-                        continue;
+                        List<RoomMember> remaining = new List<RoomMember>(_room.Members.Count);
+                        for (int i = 0; i < _room.Members.Count; i++)
+                        {
+                            RoomMember member = _room.Members[i];
+                            if (NormalizePeerId(member.User.Id) == normalizedId)
+                            {
+                                removed = true;
+                                continue;
+                            }
+
+                            remaining.Add(member);
+                        }
+
+                        if (removed)
+                        {
+                            _room = _room.WithMembers(remaining);
+                            SessionPhase currentPhase = Phase;
+                            if (currentPhase == SessionPhase.InRoom || currentPhase == SessionPhase.Ready)
+                            {
+                                SessionPhase targetPhase = MeetsReadyConditions()
+                                    ? SessionPhase.Ready
+                                    : SessionPhase.InRoom;
+                                if (targetPhase != currentPhase)
+                                {
+                                    _room = _room.WithSession(
+                                        _room.SessionGeneration,
+                                        targetPhase,
+                                        false,
+                                        _room.IsJoinable);
+                                    transitionTarget = targetPhase;
+                                }
+                            }
+                        }
                     }
-
-                    remaining.Add(member);
                 }
+            }
 
-                if (removed)
+            if (removed)
+            {
+                PublishCurrentRoomState();
+                if (transitionTarget.HasValue)
                 {
-                    _room = _room.WithMembers(remaining);
-                    PublishCurrentRoomState();
-                    NotifyChanged();
+                    Transition(transitionTarget.Value);
                 }
+
+                NotifyChanged();
             }
         }
 
@@ -528,10 +580,13 @@ namespace ZeroEngine.Multiplayer
         private void CancelAllPeerRecoveries()
         {
             List<CancellationTokenSource> restores;
+            List<CancellationTokenSource> expiries;
             lock (_pendingPeerConnectionLock)
             {
                 restores = new List<CancellationTokenSource>(_peerRestoreCancellations.Values);
                 _peerRestoreCancellations.Clear();
+                expiries = new List<CancellationTokenSource>(_peerReconnectExpiry.Values);
+                _peerReconnectExpiry.Clear();
             }
 
             for (int i = 0; i < restores.Count; i++)
@@ -539,8 +594,6 @@ namespace ZeroEngine.Multiplayer
                 try { restores[i].Cancel(); } catch (ObjectDisposedException) { }
             }
 
-            var expiries = new List<CancellationTokenSource>(_peerReconnectExpiry.Values);
-            _peerReconnectExpiry.Clear();
             for (int i = 0; i < expiries.Count; i++)
             {
                 try { expiries[i].Cancel(); } catch (ObjectDisposedException) { }
@@ -768,12 +821,29 @@ namespace ZeroEngine.Multiplayer
 
         private void MarkPeerDisconnected(MultiplayerPeer peer)
         {
-            if (_room == null || Phase != SessionPhase.InGame || IsPeerRevoked(peer.User.Id))
+            PlatformUserId normalizedId = NormalizePeerId(peer.User.Id);
+            bool updated = false;
+            lock (_roomSnapshotLock)
+            {
+                if (_room == null || Phase != SessionPhase.InGame || IsPeerRevoked(normalizedId))
+                {
+                    return;
+                }
+
+                if (!TryGetPeer(normalizedId, out MultiplayerPeer activeMember))
+                {
+                    return;
+                }
+
+                _room = _room.WithMemberPhase(activeMember.User.Id, MemberConnectionPhase.Disconnected);
+                updated = true;
+            }
+
+            if (!updated)
             {
                 return;
             }
 
-            _room = _room.WithMemberPhase(peer.User.Id, MemberConnectionPhase.Disconnected);
             OperationResult publish = PublishCurrentRoomState();
             if (!publish.Succeeded)
             {
@@ -788,14 +858,29 @@ namespace ZeroEngine.Multiplayer
         private void SchedulePeerReconnectExpiry(MultiplayerPeer peer)
         {
             PlatformUserId normalizedId = NormalizePeerId(peer.User.Id);
-            CancelPeerReconnectExpiry(normalizedId);
+            CancellationTokenSource previous = null;
             var cancellation = new CancellationTokenSource();
-            _peerReconnectExpiry[normalizedId] = cancellation;
+            lock (_pendingPeerConnectionLock)
+            {
+                if (_peerReconnectExpiry.TryGetValue(normalizedId, out previous))
+                {
+                    _peerReconnectExpiry.Remove(normalizedId);
+                }
+
+                _peerReconnectExpiry[normalizedId] = cancellation;
+            }
+
+            if (previous != null)
+            {
+                try { previous.Cancel(); } catch (ObjectDisposedException) { }
+            }
+
+            RoomSnapshot room = _room;
             _ = ExpirePeerReconnectAfterDelayAsync(
                 peer,
                 normalizedId,
-                _room == null ? default(SessionId) : _room.SessionId,
-                _room == null ? 0 : _room.SessionGeneration,
+                room == null ? default(SessionId) : room.SessionId,
+                room == null ? 0 : room.SessionGeneration,
                 cancellation);
         }
 
@@ -809,8 +894,9 @@ namespace ZeroEngine.Multiplayer
             try
             {
                 await Task.Delay(_config.ReconnectGracePeriod, cancellation.Token);
-                if (!cancellation.IsCancellationRequested && _room != null &&
-                    _room.SessionId == sessionId && _room.SessionGeneration == sessionGeneration &&
+                RoomSnapshot room = _room;
+                if (!cancellation.IsCancellationRequested && room != null &&
+                    room.SessionId == sessionId && room.SessionGeneration == sessionGeneration &&
                     Phase == SessionPhase.InGame && !IsPeerRevoked(normalizedId))
                 {
                     ExpirePeerReconnect(peer);
@@ -821,10 +907,13 @@ namespace ZeroEngine.Multiplayer
             }
             finally
             {
-                if (_peerReconnectExpiry.TryGetValue(normalizedId, out CancellationTokenSource current) &&
-                    ReferenceEquals(current, cancellation))
+                lock (_pendingPeerConnectionLock)
                 {
-                    _peerReconnectExpiry.Remove(normalizedId);
+                    if (_peerReconnectExpiry.TryGetValue(normalizedId, out CancellationTokenSource current) &&
+                        ReferenceEquals(current, cancellation))
+                    {
+                        _peerReconnectExpiry.Remove(normalizedId);
+                    }
                 }
 
                 cancellation.Dispose();
@@ -834,21 +923,30 @@ namespace ZeroEngine.Multiplayer
         private void CancelPeerReconnectExpiry(PlatformUserId userId)
         {
             PlatformUserId normalizedId = NormalizePeerId(userId);
-            if (_peerReconnectExpiry.TryGetValue(normalizedId, out CancellationTokenSource cancellation))
+            CancellationTokenSource cancellation = null;
+            lock (_pendingPeerConnectionLock)
             {
-                _peerReconnectExpiry.Remove(normalizedId);
-                cancellation.Cancel();
+                if (_peerReconnectExpiry.TryGetValue(normalizedId, out cancellation))
+                {
+                    _peerReconnectExpiry.Remove(normalizedId);
+                }
+            }
+
+            if (cancellation != null)
+            {
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
 
         private bool TryGetPeer(PlatformUserId userId, out MultiplayerPeer peer)
         {
+            RoomSnapshot room = _room;
             PlatformUserId normalizedId = NormalizePeerId(userId);
-            if (_room != null && !normalizedId.IsEmpty)
+            if (room != null && !normalizedId.IsEmpty)
             {
-                for (int i = 0; i < _room.Members.Count; i++)
+                for (int i = 0; i < room.Members.Count; i++)
                 {
-                    RoomMember member = _room.Members[i];
+                    RoomMember member = room.Members[i];
                     if (NormalizePeerId(member.User.Id) == normalizedId)
                     {
                         peer = new MultiplayerPeer(member.User, member.SeatIndex);

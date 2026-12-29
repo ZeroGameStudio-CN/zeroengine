@@ -93,6 +93,54 @@ namespace ZeroEngine.Multiplayer.Tests
         }
 
         [Test]
+        public void PresenceCapabilityNegotiator_AsymmetricRequiredAndOptionalAgreeIdenticallyOnBothEnds()
+        {
+            // Case A: Server Required + Client Optional (Pointer required by server, optional on client; Focus client-only).
+            var serverA = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)(PresenceCapabilities.V1 | PresenceCapabilities.Pointer),
+                optionalCapabilities: (ulong)PresenceCapabilities.Chat);
+            var clientA = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)PresenceCapabilities.V1,
+                optionalCapabilities: (ulong)(PresenceCapabilities.Pointer | PresenceCapabilities.Chat | PresenceCapabilities.Focus));
+
+            HandshakeEvaluationResult evalA = StructuredHandshakeEvaluator.Evaluate(clientA, serverA, HandshakePolicy.Default);
+            Assert.That(evalA.Accepted, Is.True);
+            PresenceCapabilities serverEffectiveA = PresenceCapabilityNegotiator.ResolveEffective(
+                (PresenceCapabilities)(serverA.RequiredCapabilities & (ulong)PresenceCapabilities.ReservedMask),
+                evalA.NegotiatedOptionalCapabilities);
+            PresenceCapabilities clientEffectiveA = PresenceCapabilityNegotiator.ResolveEffective(
+                (PresenceCapabilities)(clientA.RequiredCapabilities & (ulong)PresenceCapabilities.ReservedMask),
+                evalA.NegotiatedOptionalCapabilities);
+            PresenceCapabilities expectedA = PresenceCapabilities.V1 | PresenceCapabilities.Pointer | PresenceCapabilities.Chat;
+            Assert.That(serverEffectiveA, Is.EqualTo(expectedA));
+            Assert.That(clientEffectiveA, Is.EqualTo(expectedA));
+
+            // Case B: Server Optional + Client Required (Danmaku required by client, optional on server; Moderation server-only).
+            var serverB = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)PresenceCapabilities.V1,
+                optionalCapabilities: (ulong)(PresenceCapabilities.Pointer | PresenceCapabilities.Danmaku | PresenceCapabilities.Moderation));
+            var clientB = new StructuredHandshakeDescriptor(
+                1, 0, "1.0", "coop", 1,
+                requiredCapabilities: (ulong)(PresenceCapabilities.V1 | PresenceCapabilities.Danmaku),
+                optionalCapabilities: (ulong)PresenceCapabilities.Pointer);
+
+            HandshakeEvaluationResult evalB = StructuredHandshakeEvaluator.Evaluate(clientB, serverB, HandshakePolicy.Default);
+            Assert.That(evalB.Accepted, Is.True);
+            PresenceCapabilities serverEffectiveB = PresenceCapabilityNegotiator.ResolveEffective(
+                (PresenceCapabilities)(serverB.RequiredCapabilities & (ulong)PresenceCapabilities.ReservedMask),
+                evalB.NegotiatedOptionalCapabilities);
+            PresenceCapabilities clientEffectiveB = PresenceCapabilityNegotiator.ResolveEffective(
+                (PresenceCapabilities)(clientB.RequiredCapabilities & (ulong)PresenceCapabilities.ReservedMask),
+                evalB.NegotiatedOptionalCapabilities);
+            PresenceCapabilities expectedB = PresenceCapabilities.V1 | PresenceCapabilities.Pointer | PresenceCapabilities.Danmaku;
+            Assert.That(serverEffectiveB, Is.EqualTo(expectedB));
+            Assert.That(clientEffectiveB, Is.EqualTo(expectedB));
+        }
+
+        [Test]
         public void AuthenticatedSeatRegistry_IsFailClosedAndSupportsGraceReconnectReuse()
         {
             var registry = new AuthenticatedSeatRegistry(maxSeats: 2, initialEpoch: 1u);

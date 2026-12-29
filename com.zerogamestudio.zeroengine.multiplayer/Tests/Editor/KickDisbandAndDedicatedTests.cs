@@ -808,6 +808,213 @@ namespace ZeroEngine.Multiplayer.Tests
             }
         }
 
+        [Test]
+        public async Task Coordinator_LobbyKickReEvaluatesInRoomAndReadyTransitionsBidirectionally()
+        {
+            var config = new FakeSessionSettings { MinimumPlayersToStart = 2, MaxPlayers = 4 };
+            var guest2 = new PlatformUser(new PlatformUserId("guest-2"), "Guest2");
+
+            // Case (a): [Host(Ready), Guest(Ready), Guest2(LobbyOnly)] in InRoom -> kicking Guest2 transitions InRoom -> Ready!
+            var roomA = new RoomSnapshot(
+                new RoomId("room-kick-a"),
+                TestData.Host.Id,
+                new[]
+                {
+                    new RoomMember(TestData.Host, MemberConnectionPhase.Ready, true, 0),
+                    new RoomMember(TestData.Guest, MemberConnectionPhase.LobbyOnly, false, 1),
+                    new RoomMember(guest2, MemberConnectionPhase.LobbyOnly, false, 2)
+                },
+                4,
+                RoomVisibility.FriendsOnly,
+                true,
+                "test-product", "1", "game-1", "content-1", "build-1", "gallery-room",
+                new SessionId("sess-kick-a"),
+                1,
+                SessionPhase.InRoom,
+                false);
+
+            var platform = new FakePlatformRoomService
+            {
+                LocalUser = TestData.Host,
+                CreateResult = OperationResult<RoomSnapshot>.Success(roomA)
+            };
+            var driver = new FakeDedicatedDriver();
+            var game = new RecordingGameAdapter();
+            var coordinator = new MultiplayerSessionCoordinator(config, platform, driver, game);
+
+            try
+            {
+                Assert.That((await coordinator.InitializeAsync(CancellationToken.None)).Succeeded, Is.True);
+                Assert.That((await coordinator.CreateRoomAsync(CancellationToken.None)).Succeeded, Is.True);
+                // Synchronize Guest1 while Guest2 is still LobbyOnly -> stays InRoom.
+                Assert.That((await coordinator.SynchronizePeerAsync(TestData.GuestPeer(), CancellationToken.None)).Succeeded, Is.True);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.InRoom));
+
+                // Kick last unready member (Guest2) -> immediately transitions InRoom -> Ready!
+                coordinator.CancelPeerRecoveryForRevocation(guest2.Id);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.Ready));
+                Assert.That(coordinator.CurrentRoom.Phase, Is.EqualTo(SessionPhase.Ready));
+                Assert.That(coordinator.CurrentRoom.Members.Count, Is.EqualTo(2));
+
+                // Case (b): Kick Guest1 while Ready -> drops below MinimumPlayersToStart (2) -> transitions Ready -> InRoom!
+                coordinator.CancelPeerRecoveryForRevocation(TestData.Guest.Id);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.InRoom));
+                Assert.That(coordinator.CurrentRoom.Phase, Is.EqualTo(SessionPhase.InRoom));
+                Assert.That(coordinator.CurrentRoom.Members.Count, Is.EqualTo(1));
+            }
+            finally
+            {
+                await coordinator.DisposeAsync();
+            }
+        }
+
+        [Test]
+        public async Task Coordinator_ConcurrentRestorePeerAndCancelRevocation_NeverResurrectsRevokedPeer()
+        {
+            var config = new FakeSessionSettings { MinimumPlayersToStart = 2, MaxPlayers = 4 };
+            for (int iteration = 0; iteration < 20; iteration++)
+            {
+                var room = new RoomSnapshot(
+                    new RoomId("room-race-" + iteration),
+                    TestData.Host.Id,
+                    new[]
+                    {
+                        new RoomMember(TestData.Host, MemberConnectionPhase.Ready, true, 0),
+                        new RoomMember(TestData.Guest, MemberConnectionPhase.Ready, false, 1)
+                    },
+                    4,
+                    RoomVisibility.FriendsOnly,
+                    true,
+                    "test-product", "1", "game-1", "content-1", "build-1", "gallery-room",
+                    new SessionId("sess-race-" + iteration),
+                    1,
+                    SessionPhase.InRoom,
+                    false);
+
+                var platform = new FakePlatformRoomService
+                {
+                    LocalUser = TestData.Host,
+                    CreateResult = OperationResult<RoomSnapshot>.Success(room)
+                };
+                var driver = new FakeDedicatedDriver();
+                var game = new RecordingGameAdapter();
+                var coordinator = new MultiplayerSessionCoordinator(config, platform, driver, game);
+
+                try
+                {
+                    Assert.That((await coordinator.InitializeAsync(CancellationToken.None)).Succeeded, Is.True);
+                    Assert.That((await coordinator.CreateRoomAsync(CancellationToken.None)).Succeeded, Is.True);
+                    Assert.That((await coordinator.SynchronizePeerAsync(TestData.GuestPeer(), CancellationToken.None)).Succeeded, Is.True);
+                    Assert.That((await coordinator.StartGameAsync(CancellationToken.None)).Succeeded, Is.True);
+
+                    var barrier = new ManualResetEventSlim(false);
+                    var restoreStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    game.RestoreHandler = async (_, __) =>
+                    {
+                        restoreStarted.TrySetResult(true);
+                        await Task.Run(() => barrier.Wait());
+                        return OperationResult.Success();
+                    };
+
+                    Task<OperationResult> restoreTask = coordinator.RestorePeerAsync(TestData.GuestPeer(), CancellationToken.None);
+                    await restoreStarted.Task;
+
+                    Task kickTask = Task.Run(() =>
+                    {
+                        barrier.Wait();
+                        coordinator.CancelPeerRecoveryForRevocation(TestData.Guest.Id);
+                    });
+
+                    barrier.Set();
+                    await Task.WhenAll(restoreTask, kickTask);
+
+                    // Regardless of interleaving, the revoked peer MUST NEVER remain in coordinator.CurrentRoom!
+                    RoomSnapshot finalRoom = coordinator.CurrentRoom;
+                    Assert.That(finalRoom, Is.Not.Null);
+                    for (int i = 0; i < finalRoom.Members.Count; i++)
+                    {
+                        Assert.That(finalRoom.Members[i].User.Id, Is.Not.EqualTo(TestData.Guest.Id),
+                            "Revoked peer was resurrected on iteration " + iteration);
+                    }
+                }
+                finally
+                {
+                    await coordinator.DisposeAsync();
+                }
+            }
+        }
+
+        [Test]
+        public async Task Coordinator_DedicatedServerSynchronizesPeersStartsGameAndPassesDedicatedContextToPrepare()
+        {
+            var config = new FakeSessionSettings { MinimumPlayersToStart = 2, MaxPlayers = 8 };
+            var player1 = new PlatformUser(new PlatformUserId("dedi-p1"), "Player1");
+            var player2 = new PlatformUser(new PlatformUserId("dedi-p2"), "Player2");
+
+            var dedicatedRoom = new RoomSnapshot(
+                new RoomId("dedi-full"),
+                default(PlatformUserId),
+                Array.Empty<RoomMember>(),
+                8,
+                RoomVisibility.Public,
+                true,
+                "test-product", "1", "game-1", "content-1", "build-1", "gallery-room",
+                new SessionId("sess-dedi-full"),
+                1,
+                SessionPhase.InRoom,
+                false,
+                "0.0.0.0:7770",
+                default,
+                new RoomSnapshotMetadata("DEDI99", RoomClosedReason.None, SessionTopology.DedicatedServer));
+
+            var platform = new FakePlatformRoomService
+            {
+                LocalUser = default(PlatformUser),
+                CreateResult = OperationResult<RoomSnapshot>.Success(dedicatedRoom)
+            };
+            var driver = new FakeDedicatedDriver();
+            var game = new RecordingGameAdapter();
+            var coordinator = new MultiplayerSessionCoordinator(config, platform, driver, game);
+
+            try
+            {
+                Assert.That((await coordinator.InitializeAsync(CancellationToken.None)).Succeeded, Is.True);
+                Assert.That((await coordinator.StartDedicatedServerAsync(CancellationToken.None)).Succeeded, Is.True);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.InRoom));
+                Assert.That(coordinator.AuthorityRole, Is.EqualTo(AuthorityRole.DedicatedServer));
+
+                // Two remote human peers join the dedicated room and synchronize -> Ready.
+                RoomSnapshot withTwoPeers = coordinator.CurrentRoom.WithMembers(new[]
+                {
+                    new RoomMember(player1, MemberConnectionPhase.Connected, false, 0),
+                    new RoomMember(player2, MemberConnectionPhase.Connected, false, 1)
+                });
+                platform.EmitRoomEvent(new PlatformRoomEvent(
+                    RoomEventType.MemberJoined, withTwoPeers.Id, withTwoPeers.SessionGeneration, withTwoPeers, player2.Id));
+
+                Assert.That((await coordinator.SynchronizePeerAsync(new MultiplayerPeer(player1, 0), CancellationToken.None)).Succeeded, Is.True);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.InRoom));
+
+                Assert.That((await coordinator.SynchronizePeerAsync(new MultiplayerPeer(player2, 1), CancellationToken.None)).Succeeded, Is.True);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.Ready));
+
+                // StartGameAsync transitions DedicatedServer to InGame and passes AuthorityRole.DedicatedServer + default(PlatformUser).
+                OperationResult startResult = await coordinator.StartGameAsync(CancellationToken.None);
+                Assert.That(startResult.Succeeded, Is.True);
+                Assert.That(coordinator.Phase, Is.EqualTo(SessionPhase.InGame));
+                Assert.That(game.LastPrepareContext.AuthorityRole, Is.EqualTo(AuthorityRole.DedicatedServer));
+                Assert.That(game.LastPrepareContext.IsDedicatedServer, Is.True);
+                Assert.That(game.LastPrepareContext.IsHost, Is.True);
+                Assert.That(game.LastPrepareContext.LocalUser, Is.EqualTo(default(PlatformUser)));
+                Assert.That(game.LastPrepareContext.LocalUser.Id.IsEmpty, Is.True);
+                Assert.That(string.IsNullOrEmpty(game.LastPrepareContext.LocalUser.DisplayName), Is.True);
+            }
+            finally
+            {
+                await coordinator.DisposeAsync();
+            }
+        }
+
         private sealed class ClosedOnLeavePlatformService : IPlatformRoomService, IRoomStatePublisher
         {
             public bool IsAvailable => true;

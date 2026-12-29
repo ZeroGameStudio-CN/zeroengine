@@ -927,10 +927,10 @@ namespace ZeroEngine.Multiplayer.Local
                 !int.TryParse(GetField(fields, "bots"), NumberStyles.None, CultureInfo.InvariantCulture, out int bots) ||
                 !int.TryParse(GetField(fields, "visibility"), NumberStyles.None, CultureInfo.InvariantCulture, out int visInt) ||
                 !Enum.IsDefined(typeof(RoomVisibility), visInt) ||
-                !int.TryParse(GetField(fields, "closed_reason"), NumberStyles.None, CultureInfo.InvariantCulture, out int closedReasonInt) ||
-                !Enum.IsDefined(typeof(RoomClosedReason), (byte)closedReasonInt) ||
-                !int.TryParse(GetField(fields, "topology"), NumberStyles.None, CultureInfo.InvariantCulture, out int topoInt) ||
-                !Enum.IsDefined(typeof(SessionTopology), (byte)topoInt) ||
+                !byte.TryParse(GetField(fields, "closed_reason"), NumberStyles.None, CultureInfo.InvariantCulture, out byte closedReasonByte) ||
+                !Enum.IsDefined(typeof(RoomClosedReason), closedReasonByte) ||
+                !byte.TryParse(GetField(fields, "topology"), NumberStyles.None, CultureInfo.InvariantCulture, out byte topoByte) ||
+                !Enum.IsDefined(typeof(SessionTopology), topoByte) ||
                 !long.TryParse(GetField(fields, "created_ms"), NumberStyles.None, CultureInfo.InvariantCulture, out long createdMs) ||
                 !long.TryParse(GetField(fields, "updated_ms"), NumberStyles.None, CultureInfo.InvariantCulture, out long updatedMs) ||
                 !long.TryParse(GetField(fields, "expires_ms"), NumberStyles.None, CultureInfo.InvariantCulture, out long expiresMs) ||
@@ -982,8 +982,8 @@ namespace ZeroEngine.Multiplayer.Local
                 (RoomVisibility)visInt,
                 string.Equals(GetField(fields, "joinable"), "1", StringComparison.Ordinal),
                 string.Equals(GetField(fields, "closed"), "1", StringComparison.Ordinal),
-                (RoomClosedReason)(byte)closedReasonInt,
-                (SessionTopology)(byte)topoInt,
+                (RoomClosedReason)closedReasonByte,
+                (SessionTopology)topoByte,
                 passwordAccess,
                 GetField(fields, "protocol"),
                 compatibility,

@@ -35,6 +35,7 @@ namespace ZeroEngine.Multiplayer.Local
         private long _roomCreatedAtUnixMs;
         private uint _stateEpoch = 1u;
         private ulong _occupancyGeneration;
+        private bool _joinedViaDirectoryStore;
         private bool _disposed;
 
         public LocalDevelopmentRoomService(LocalDevelopmentRoomOptions options)
@@ -140,6 +141,7 @@ namespace ZeroEngine.Multiplayer.Local
             _members.Clear();
             _seatOccupancyGenerations.Clear();
             _kickedUsers.Clear();
+            _joinedViaDirectoryStore = false;
             _stateEpoch = 1u;
             _currentPort = _options.Port;
             _roomCreatedAtUnixMs = _utcNowUnixMs();
@@ -320,6 +322,7 @@ namespace ZeroEngine.Multiplayer.Local
                     resolvedAddress,
                     discovered.PasswordAccess,
                     discoveredMetadata);
+                _joinedViaDirectoryStore = true;
                 Raise(RoomEventType.RoomUpdated, default(PlatformUserId));
                 return Task.FromResult(OperationResult<RoomSnapshot>.Success(_currentRoom));
             }
@@ -335,6 +338,7 @@ namespace ZeroEngine.Multiplayer.Local
             _members.Clear();
             _seatOccupancyGenerations.Clear();
             _kickedUsers.Clear();
+            _joinedViaDirectoryStore = false;
             _stateEpoch = 1u;
             _currentPort = _options.Port;
             _roomCreatedAtUnixMs = _utcNowUnixMs();
@@ -384,6 +388,7 @@ namespace ZeroEngine.Multiplayer.Local
             bool wasAuthority = previous != null && IsCurrentAuthority(previous);
             _currentRoom = null;
             _currentPort = 0;
+            _joinedViaDirectoryStore = false;
             _members.Clear();
             _seatOccupancyGenerations.Clear();
             _kickedUsers.Clear();
@@ -475,6 +480,12 @@ namespace ZeroEngine.Multiplayer.Local
                             latest.PasswordAccess,
                             updatedMeta);
                     }
+                }
+                else if (_joinedViaDirectoryStore)
+                {
+                    return Task.FromResult(OperationResult<RoomSnapshot>.Failure(
+                        MultiplayerErrorCode.HostLeft,
+                        "multiplayer.error.host_left"));
                 }
             }
 
@@ -1196,6 +1207,7 @@ namespace ZeroEngine.Multiplayer.Local
 
             _currentRoom = null;
             _currentPort = 0;
+            _joinedViaDirectoryStore = false;
             _members.Clear();
             _seatOccupancyGenerations.Clear();
             _kickedUsers.Clear();

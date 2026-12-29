@@ -329,6 +329,7 @@ namespace ZeroEngine.Multiplayer.UI
             _store.ChatMessageAdded += HandleChatMessageAdded;
             _store.DanmakuMessageAdded += HandleDanmakuMessageAdded;
             _store.UnreadCountChanged += HandleUnreadCountChanged;
+            _store.ChannelCleared += HandleChannelCleared;
 
             _isBound = true;
             RefreshPrivilegeUi();
@@ -343,6 +344,7 @@ namespace ZeroEngine.Multiplayer.UI
                 _store.ChatMessageAdded -= HandleChatMessageAdded;
                 _store.DanmakuMessageAdded -= HandleDanmakuMessageAdded;
                 _store.UnreadCountChanged -= HandleUnreadCountChanged;
+                _store.ChannelCleared -= HandleChannelCleared;
                 _store = null;
             }
 
@@ -875,6 +877,17 @@ namespace ZeroEngine.Multiplayer.UI
         private void HandleUnreadCountChanged(ChatChannelKind _, int __)
         {
             SyncUnreadBadge();
+        }
+
+        private void HandleChannelCleared(ChatChannelKind clearedChannel)
+        {
+            if (clearedChannel == ChatChannelKind.All ||
+                clearedChannel == _activeChannel ||
+                _activeChannel == ChatChannelKind.All)
+            {
+                RebuildActiveChannelRows(restoreScroll: false);
+                SyncUnreadBadge();
+            }
         }
 
         private void SyncUnreadBadge()

@@ -369,7 +369,9 @@ namespace ZeroEngine.Multiplayer.Presence
                     return Rejected(ChatSendStatus.RejectedInvalidPayload, "multiplayer.chat.invalid_channel");
                 }
 
-                if (request.Channel == ChatChannelKind.Whisper)
+                bool isSlashCommand = request.MessageKind == ChatMessageKind.FreeText &&
+                                      ChatCommandRegistry.IsCommandInput(request.ContentOrKey);
+                if (request.Channel == ChatChannelKind.Whisper && !isSlashCommand)
                 {
                     if (request.TargetSeatIndex < 0 || request.TargetSeatIndex >= _seats.Length ||
                         !_seats[request.TargetSeatIndex].IsBound || _seats[request.TargetSeatIndex].IsBot)
@@ -424,7 +426,7 @@ namespace ZeroEngine.Multiplayer.Presence
             }
 
             CommunicationChannelKind commChannel = request.Channel.ToCommunicationChannelKind();
-            CommunicationMessageKind commKind = request.MessageKind.ToCommunicationMessageKind();
+            CommunicationMessageKind commKind = ResolvePlayerCommunicationMessageKind(request.MessageKind);
 
             string finalContentOrKey = string.Empty;
             string[] finalArgs = Array.Empty<string>();
@@ -778,16 +780,55 @@ namespace ZeroEngine.Multiplayer.Presence
                 return CreateLocalCommandFeedbackPlan(senderSeatIndex, ChatSendStatus.CommandRejected, cmdResult);
             }
 
-            _diagnostics.RecordChatCommandExecuted();
-
-            if (cmdResult.DeliveryScope == ChatCommandDeliveryScope.LocalOnly)
+            ChatChannelKind targetChannel;
+            int targetSeatIndex = -1;
+            switch (cmdResult.DeliveryScope)
             {
-                return CreateLocalCommandFeedbackPlan(senderSeatIndex, ChatSendStatus.CommandExecutedLocal, cmdResult);
-            }
+                case ChatCommandDeliveryScope.LocalOnly:
+                    _diagnostics.RecordChatCommandExecuted();
+                    return CreateLocalCommandFeedbackPlan(senderSeatIndex, ChatSendStatus.CommandExecutedLocal, cmdResult);
 
-            ChatChannelKind targetChannel = cmdResult.DeliveryScope == ChatCommandDeliveryScope.TeamBroadcast
-                ? ChatChannelKind.Team
-                : (request.Channel == ChatChannelKind.Whisper ? ChatChannelKind.Room : request.Channel);
+                case ChatCommandDeliveryScope.TargetWhisper:
+                {
+                    int whisperTarget = cmdResult.TargetSeatIndex;
+                    bool isValidTarget;
+                    lock (_gate)
+                    {
+                        isValidTarget = whisperTarget >= 0 &&
+                                        whisperTarget < _seats.Length &&
+                                        _seats[whisperTarget].IsBound &&
+                                        !_seats[whisperTarget].IsBot;
+                    }
+
+                    if (!isValidTarget)
+                    {
+                        return CreateLocalCommandFeedbackPlan(
+                            senderSeatIndex,
+                            ChatSendStatus.CommandRejected,
+                            ChatCommandResult.LocalFeedback(
+                                ChatCommandStatus.InvalidArguments,
+                                "multiplayer.chat.invalid_whisper_target"));
+                    }
+
+                    _diagnostics.RecordChatCommandExecuted();
+                    targetChannel = ChatChannelKind.Whisper;
+                    targetSeatIndex = whisperTarget;
+                    break;
+                }
+
+                case ChatCommandDeliveryScope.TeamBroadcast:
+                    _diagnostics.RecordChatCommandExecuted();
+                    targetChannel = ChatChannelKind.Team;
+                    break;
+
+                case ChatCommandDeliveryScope.RoomBroadcast:
+                default:
+                    _diagnostics.RecordChatCommandExecuted();
+                    targetChannel = request.Channel == ChatChannelKind.Whisper
+                        ? ChatChannelKind.Room
+                        : request.Channel;
+                    break;
+            }
 
             return BuildAuthoritativeDeliveryPlan(
                 stateEpoch,
@@ -802,7 +843,7 @@ namespace ZeroEngine.Multiplayer.Presence
                 cmdResult.FeedbackArgs,
                 presetId: 0,
                 deliveryFlags: request.DeliveryFlags,
-                targetSeatIndex: cmdResult.TargetSeatIndex,
+                targetSeatIndex: targetSeatIndex,
                 successStatus: ChatSendStatus.CommandExecutedBroadcast);
         }
 
@@ -827,7 +868,7 @@ namespace ZeroEngine.Multiplayer.Presence
             ChatEnvelope envelope;
 
             CommunicationChannelKind commChannel = channel.ToCommunicationChannelKind();
-            CommunicationMessageKind commKind = messageKind.ToCommunicationMessageKind();
+            CommunicationMessageKind commKind = ResolvePlayerCommunicationMessageKind(messageKind);
 
             lock (_gate)
             {
@@ -1093,6 +1134,21 @@ namespace ZeroEngine.Multiplayer.Presence
             }
 
             return true;
+        }
+
+        private static CommunicationMessageKind ResolvePlayerCommunicationMessageKind(ChatMessageKind kind)
+        {
+            switch (kind)
+            {
+                case ChatMessageKind.FreeText:
+                    return CommunicationMessageKind.FreeText;
+                case ChatMessageKind.PresetEmote:
+                case ChatMessageKind.LocalizedKey:
+                case ChatMessageKind.CommandFeedback:
+                    return CommunicationMessageKind.PresetPhrase;
+                default:
+                    return CommunicationMessageKind.FreeText;
+            }
         }
 
         private static bool IsValidClientChannel(ChatChannelKind channel)

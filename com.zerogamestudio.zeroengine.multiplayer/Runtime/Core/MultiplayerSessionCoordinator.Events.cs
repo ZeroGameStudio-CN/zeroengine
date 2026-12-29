@@ -91,7 +91,8 @@ namespace ZeroEngine.Multiplayer
 
         private OperationResult PublishCurrentRoomState()
         {
-            if (_room == null || (!_isDedicatedServer && !_room.IsHost(_platform.LocalUser.Id)))
+            RoomSnapshot room = _room;
+            if (room == null || (!_isDedicatedServer && !room.IsHost(_platform.LocalUser.Id)))
             {
                 return OperationResult.Success();
             }
@@ -99,7 +100,7 @@ namespace ZeroEngine.Multiplayer
             IRoomStatePublisher publisher = _platform as IRoomStatePublisher;
             return publisher == null
                 ? OperationResult.Success()
-                : publisher.PublishRoomState(_room);
+                : publisher.PublishRoomState(room);
         }
 
         private void TransitionToFailedIfAllowed()
@@ -150,14 +151,15 @@ namespace ZeroEngine.Multiplayer
 
         private bool MeetsReadyConditions()
         {
+            RoomSnapshot room = _room;
             bool isAuthority = _driver.IsServer &&
-                (_isDedicatedServer || (_room != null && _room.IsHost(_platform.LocalUser.Id)));
-            if (_room == null || !isAuthority)
+                (_isDedicatedServer || (room != null && room.IsHost(_platform.LocalUser.Id)));
+            if (room == null || !isAuthority)
             {
                 return false;
             }
 
-            SeatCapacitySummary summary = _room.GetCapacitySummary();
+            SeatCapacitySummary summary = room.GetCapacitySummary();
             int minimumHumans = ResolveMinimumHumanPlayers(_config, summary.BotCount);
             return summary.MeetsStartConditions(_config.MinimumPlayersToStart, minimumHumans);
         }
@@ -346,7 +348,7 @@ namespace ZeroEngine.Multiplayer
 
         private void ApplyRemoteRoomPhase()
         {
-            if (_room == null || _room.IsHost(_platform.LocalUser.Id))
+            if (_room == null || _isDedicatedServer || _room.IsHost(_platform.LocalUser.Id))
             {
                 return;
             }
@@ -377,7 +379,7 @@ namespace ZeroEngine.Multiplayer
 
         private bool IsValidRemoteGenerationAdvance(RoomSnapshot incoming)
         {
-            if (incoming == null || _room == null || _room.IsHost(_platform.LocalUser.Id) ||
+            if (incoming == null || _room == null || _isDedicatedServer || _room.IsHost(_platform.LocalUser.Id) ||
                 incoming.Id != _room.Id || incoming.SessionId != _room.SessionId ||
                 incoming.SessionGeneration <= _room.SessionGeneration)
             {

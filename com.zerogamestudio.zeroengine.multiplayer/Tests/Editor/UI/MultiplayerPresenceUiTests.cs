@@ -743,6 +743,49 @@ namespace ZeroEngine.Multiplayer.Tests.UI
             }
         }
 
+        [Test]
+        public void ChatBinder_ClearAllAndClearChannel_RemoveStaleRenderedRowsAcrossActiveAndAllTabs()
+        {
+            var root = CreateChatRig(out MultiplayerChatAndDanmakuBinder binder, out _, out _, out _, out _, out _);
+            try
+            {
+                var store = new ChatClientStore();
+                store.SetLocalSeatIndex(0);
+                binder.Bind(store);
+                binder.SetPanelOpen(true);
+
+                var roomEnv = new ChatEnvelope(1ul, 1u, 1, "Alice", ChatChannelKind.Room, ChatMessageKind.FreeText, "Room hello");
+                var teamEnv = new ChatEnvelope(2ul, 1u, 2, "Bob", ChatChannelKind.Team, ChatMessageKind.FreeText, "Team hello");
+                Assert.That(store.TryIngest(in roomEnv, out _, out _), Is.True);
+                Assert.That(store.TryIngest(in teamEnv, out _, out _), Is.True);
+
+                // Viewing Room channel: ClearChannel(Room) immediately drops rendered rows to 0.
+                binder.SwitchChannel(ChatChannelKind.Room);
+                Assert.That(binder.RenderedRowCount, Is.EqualTo(1));
+                store.ClearChannel(ChatChannelKind.Room);
+                Assert.That(binder.RenderedRowCount, Is.EqualTo(0));
+
+                // Re-ingest Room message and view All channel: ClearChannel(Room) removes Room row while keeping Team row.
+                var roomEnv2 = new ChatEnvelope(3ul, 1u, 1, "Alice", ChatChannelKind.Room, ChatMessageKind.FreeText, "Room again");
+                Assert.That(store.TryIngest(in roomEnv2, out _, out _), Is.True);
+                binder.SwitchChannel(ChatChannelKind.All);
+                Assert.That(binder.RenderedRowCount, Is.EqualTo(2));
+
+                store.ClearChannel(ChatChannelKind.Room);
+                Assert.That(binder.RenderedRowCount, Is.EqualTo(1));
+                Assert.That(binder.TryGetRenderedRow(0, out ChatMessageRowView remainingRow), Is.True);
+                Assert.That(remainingRow.BoundChannel, Is.EqualTo(ChatChannelKind.Team));
+
+                // ClearAll clears every remaining rendered row immediately.
+                store.ClearAll();
+                Assert.That(binder.RenderedRowCount, Is.EqualTo(0));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
 #if ZE_MULTIPLAYER_HAS_UI_PRESENCE
         [Test]
         public void ChatBinder_SingleFeedDeliversOnceToChatAndOnceToDanmaku_AndOfflineFallbackWorks()
