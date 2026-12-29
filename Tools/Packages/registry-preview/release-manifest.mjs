@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-29T05:47:06Z",
+  "updatedAt": "2026-12-29T05:52:49Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -4335,16 +4335,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.display": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-45cca4d3-082c58b5666c/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-fe564884-3b51bd85ff25/",
       "metadataAsset": "com.zerogamestudio.zeroengine.display-registry.json",
       "summary": {
-        "description": "Display policy, cursor style/particle presentation, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
         "displayName": "ZeroEngine Display",
+        "description": "Display policy, 3-layer cursor style/accessory/particle presentation, desktop wallpaper integration, dynamic description formatting, and portrait speech authoring.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "2.2.0",
+        "latest": "2.3.0",
         "preview": "1.0.2-ze-core.2140.1"
       },
       "versions": {
@@ -4584,6 +4584,36 @@ export default {
           "sourceBytesUnchanged": false,
           "sourceCommit": "45cca4d3ec7779ba68cb54b1c0aa7cd1cf1043f7",
           "sourceTree": "eb0aafd84712bc9df8bb26ae76a989e2dbb36d3c"
+        },
+        "2.3.0": {
+          "asset": "com.zerogamestudio.zeroengine.display-2.3.0.tgz",
+          "bytes": 257858,
+          "sha256": "eb48907ee98d450a7c1003905fc09813ac9d69cfb5f4160a877739d91fe0cf83",
+          "sha512": "sha512-FunWjiwL4dXsHsC0ADpwMgTMDXfq+JLiW3qBiwlhzHw8GAu9ArX/g0c2TqrngbGl4YZUhHWX9Gm/gEYs22+z2g==",
+          "sourceCommit": "fe564884e6d1534215c10ee61023751d08629c4f",
+          "sourceTree": "e4ecbb2e6b2fe0128447ec91132f8984799b5335",
+          "matchedSourceFiles": 238,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.androidjni": "1.0.0",
+            "com.unity.modules.imageconversion": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.ui": "1.0.0",
+            "com.unity.ugui": "2.0.0",
+            "com.zerogamestudio.zeroengine.core": "2.22.1",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "1dd3a631778c59b3b3017f1a38b321bdbbe6a43fde4de2d9cb33aa5270bab698",
+          "excludedFileCount": 53,
+          "excludedFilesSha256": "14b5466b1e11f90e6d1f358dcba5f29e870eddd9956384479e84417632fd22ef"
         }
       }
     },
@@ -9391,11 +9421,11 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.render": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-313bb6d1-204f52cb9323/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-dc569e79-e8e2499c57a9/",
       "metadataAsset": "com.zerogamestudio.zeroengine.render-registry.json",
       "summary": {
-        "displayName": "ZeroEngine Render",
         "description": "Consolidated rendering and feedback suite: Render, GameFeel, Haptics, and FloatingText.",
+        "displayName": "ZeroEngine Render",
         "unity": "6000.6"
       },
       "tags": {
@@ -10137,16 +10167,8 @@ export default {
         "1.4.0": {
           "asset": "com.zerogamestudio.zeroengine.render-1.4.0.tgz",
           "bytes": 433658,
-          "sha256": "04895762cb17c83bcc85ebb2ee6ac81909eb0617f30fba2421c68d25dc0c55fb",
-          "sha512": "sha512-CdlT96ljNH8vWD2nG4yug+02yMexuw8A3PuAsEsq3uPrPiAm6G4UTC/DPrqyXBzcgF/guSOrxH3shSd/scjbNw==",
-          "sourceCommit": "313bb6d1d2bf516042190901a65bb14653994ddc",
-          "sourceTree": "37ea6821b04feacd0f5671aa9f98cf900f3d99cb",
-          "matchedSourceFiles": 313,
-          "sourceBytesUnchanged": true,
-          "runtimeBytesUnchanged": true,
-          "packageJsonReformatted": false,
-          "omittedGitIgnore": [],
-          "signingOrganizationId": "16767998560366",
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
           "dependencies": {
             "com.unity.modules.audio": "1.0.0",
             "com.unity.modules.particlesystem": "1.0.0",
@@ -10155,11 +10177,20 @@ export default {
             "com.unity.modules.tilemap": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
           },
-          "deliveryProfile": "consumer-v1",
-          "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "13fa831bd4a024b18b80445d0450a6e143e415a146c1406795cf99f73448ea31",
           "excludedFileCount": 121,
-          "excludedFilesSha256": "b8c848fe09f8424b69fdd41a1d5c6cbcf7949eec249ce795616fcc9efa7f26df"
+          "excludedFilesSha256": "b8c848fe09f8424b69fdd41a1d5c6cbcf7949eec249ce795616fcc9efa7f26df",
+          "fullSourceSha256": "13fa831bd4a024b18b80445d0450a6e143e415a146c1406795cf99f73448ea31",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-313bb6d1-204f52cb9323/",
+          "matchedSourceFiles": 313,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
+          "sha256": "04895762cb17c83bcc85ebb2ee6ac81909eb0617f30fba2421c68d25dc0c55fb",
+          "sha512": "sha512-CdlT96ljNH8vWD2nG4yug+02yMexuw8A3PuAsEsq3uPrPiAm6G4UTC/DPrqyXBzcgF/guSOrxH3shSd/scjbNw==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
+          "sourceCommit": "313bb6d1d2bf516042190901a65bb14653994ddc",
+          "sourceTree": "37ea6821b04feacd0f5671aa9f98cf900f3d99cb"
         }
       }
     },
