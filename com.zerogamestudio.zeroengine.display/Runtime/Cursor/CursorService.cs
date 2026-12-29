@@ -34,6 +34,7 @@ namespace ZeroEngine.Display
         private string _selectedStyleId = string.Empty;
         private string _selectedParticlePresetId = string.Empty;
         private string _selectedAccessoryId = string.Empty;
+        private bool _animationsEnabled = true;
         private string _effectiveStyleId = string.Empty;
         private string _effectiveParticlePresetId = string.Empty;
         private string _effectiveAccessoryId = string.Empty;
@@ -123,6 +124,7 @@ namespace ZeroEngine.Display
         public string SelectedStyleId => _selectedStyleId;
         public string SelectedParticlePresetId => _selectedParticlePresetId;
         public string SelectedAccessoryId => _selectedAccessoryId;
+        public bool AnimationsEnabled => _animationsEnabled;
         public string EffectiveStyleId => _effectiveStyleId;
         public string EffectiveParticlePresetId => _effectiveParticlePresetId;
         public string EffectiveAccessoryId => _effectiveAccessoryId;
@@ -163,9 +165,11 @@ namespace ZeroEngine.Display
                         _selectedParticlePresetId = saved.ParticlePresetId;
                     if (!string.IsNullOrWhiteSpace(saved.AccessoryId))
                         _selectedAccessoryId = saved.AccessoryId;
+                    _animationsEnabled = saved.AnimationsEnabled;
                 }
             }
 
+            _accessoryPresenter?.SetAnimationsEnabled(_animationsEnabled);
             EnsureDefaultsAssigned();
             Reconcile();
             NotifyAvailabilityIfChanged(previousAvailable);
@@ -264,6 +268,50 @@ namespace ZeroEngine.Display
         }
 
         /// <summary>
+        /// Enables or disables dynamic pointer/accessory animations (idle sweeps, multi-frame active loops, and tether swing).
+        /// When disabled, hardware cursors stay pinned to their clean base frame and accessories stay in their calm resting pose.
+        /// </summary>
+        public bool SetAnimationsEnabled(bool enabled, bool persist = true)
+        {
+            if (_disposed)
+                return false;
+
+            if (_animationsEnabled == enabled)
+            {
+                if (persist)
+                    SavePreferences();
+                return true;
+            }
+
+            _animationsEnabled = enabled;
+            _accessoryPresenter?.SetAnimationsEnabled(_animationsEnabled);
+            if (persist)
+                SavePreferences();
+
+            if (_hardwareStyleApplied && _activeFrames != null && _activeFrames.Length > 0 && _activeFrames[0] != null)
+            {
+                _pointerStationarySeconds = 0f;
+                _isPointerIdle = false;
+                _activeFrameIndex = 0;
+                _animationTimer = 0f;
+                _isAnimating = _animationsEnabled && CursorCatalogAsset.HasValidAnimation(_activeFrames, _activeFrameInterval);
+                try
+                {
+                    _hardwareBackend.SetCursor(_activeFrames[0], _activeHotspot, CursorMode.Auto);
+                }
+                catch (Exception ex)
+                {
+                    _isAnimating = false;
+                    ResetHardwareCursorOnly();
+                    LogApplyFailureOnce(ex.Message);
+                }
+            }
+
+            Changed?.Invoke();
+            return true;
+        }
+
+        /// <summary>
         /// Re-evaluates unlock status (call after save slot switch, affinity gain, or difficulty clear).
         /// Preserves stored preferences even if temporarily locked on another save slot.
         /// </summary>
@@ -348,7 +396,7 @@ namespace ZeroEngine.Display
         /// </summary>
         public void Tick(float unscaledDeltaTime, CursorPointerSample pointerSample)
         {
-            if (_disposed || _quitting || !_hardwareStyleApplied)
+            if (_disposed || _quitting || !_hardwareStyleApplied || !_animationsEnabled)
                 return;
 
             if (float.IsNaN(unscaledDeltaTime) || float.IsInfinity(unscaledDeltaTime) || unscaledDeltaTime <= 0f)
@@ -555,6 +603,13 @@ namespace ZeroEngine.Display
                 : "Cursor Accessory";
         }
 
+        public string GetAnimationSettingTitle(string languageCode)
+        {
+            return TryGetValidatedCatalog(out CursorCatalogAsset catalog, logFailure: false)
+                ? catalog.GetAnimationSettingTitle(languageCode)
+                : "Cursor Animation";
+        }
+
         public string GetDiagnosticStatus()
         {
             string overrideText = _featureEnabledOverride.HasValue
@@ -566,7 +621,7 @@ namespace ZeroEngine.Display
                    $"style={_effectiveStyleId} (selected={_selectedStyleId}), " +
                    $"accessory={_effectiveAccessoryId} (selected={_selectedAccessoryId}, showing={IsAccessoryShowing}, motion={AccessoryMotionState}), " +
                    $"particle={_effectiveParticlePresetId} (selected={_selectedParticlePresetId}), " +
-                   $"state={_stateStack.ActiveState}, pointerIdle={_isPointerIdle}, particlesPlaying={AreParticlesPlaying}.";
+                   $"animations={_animationsEnabled}, state={_stateStack.ActiveState}, pointerIdle={_isPointerIdle}, particlesPlaying={AreParticlesPlaying}.";
         }
 
         public void Dispose()
@@ -609,7 +664,7 @@ namespace ZeroEngine.Display
 
         private void SavePreferences()
         {
-            _settingsStore?.Save(new CursorPreferences(_selectedStyleId, _selectedParticlePresetId, _selectedAccessoryId));
+            _settingsStore?.Save(new CursorPreferences(_selectedStyleId, _selectedParticlePresetId, _selectedAccessoryId, _animationsEnabled));
         }
 
         private void Reconcile()
@@ -926,8 +981,9 @@ namespace ZeroEngine.Display
                 _animationTimer = 0f;
                 _isPointerIdle = false;
                 _pointerStationarySeconds = 0f;
-                _isAnimating = CursorCatalogAsset.HasValidAnimation(frames, frameInterval);
-                if (!_isAnimating && frames.Length > 1)
+                bool hasValidAnim = CursorCatalogAsset.HasValidAnimation(frames, frameInterval);
+                _isAnimating = _animationsEnabled && hasValidAnim;
+                if (!hasValidAnim && frames.Length > 1)
                     LogAnimationFallbackOnce(styleLabel);
             }
             catch (Exception ex)
@@ -998,7 +1054,7 @@ namespace ZeroEngine.Display
 
         private void SwitchPointerIdleMode(bool idle)
         {
-            _isPointerIdle = idle && _idleFrames != null && _idleFrames.Length > 0;
+            _isPointerIdle = _animationsEnabled && idle && _idleFrames != null && _idleFrames.Length > 0;
             Texture2D[] seq = _isPointerIdle ? _idleFrames : _activeFrames;
             float interval = _isPointerIdle ? _idleFrameInterval : _activeFrameInterval;
             if (seq == null || seq.Length == 0 || seq[0] == null)
@@ -1006,7 +1062,7 @@ namespace ZeroEngine.Display
 
             _activeFrameIndex = 0;
             _animationTimer = 0f;
-            _isAnimating = CursorCatalogAsset.HasValidAnimation(seq, interval);
+            _isAnimating = _animationsEnabled && CursorCatalogAsset.HasValidAnimation(seq, interval);
             try
             {
                 _hardwareBackend.SetCursor(seq[0], _activeHotspot, CursorMode.Auto);
@@ -1408,6 +1464,7 @@ namespace ZeroEngine.Display
         {
             try
             {
+                _accessoryPresenter?.SetAnimationsEnabled(_animationsEnabled);
                 _accessoryPresenter?.Show(profile, activeFrames, idleFrames, clickFrames);
                 _appliedAccessoryCacheKey = cacheKey;
             }

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.0] - 2026-12-29
+- Added **zero-GC pixel-perfect Verlet physics tether (`CursorPixelTetherGraphic`)** inside `CursorAccessoryOverlay` and `CursorAccessoryProfile` (`TetherEnabled`, `TetherStartOffset`, `TetherHandOffset`, `TetherSegments`, `TetherSegmentLength`, `TetherGravity`, `TetherDamping`, `TetherRestPull`, `TetherCoreColor`, `TetherHighlightColor`, `TetherOutlineColor`, `ClickCooldownSeconds`):
+  - Snaps every Bresenham cord segment and 1-art-pixel dark outline strictly onto the integer `PixelScale` grid in a single UI draw call.
+  - Derives the accessory's anchored position directly from the terminal tether node so the cord endpoint stays mathematically locked to the accessory's exact hand pixel across every frame and pointer velocity.
+  - Added follow-lag deadzone snapping and click cooldown debounce to prevent jitter on rapid clicks.
+- Added optional **`CursorService.AnimationsEnabled` / `SetAnimationsEnabled(bool, bool)`** toggle persisted via `CursorPreferences` (`AnimationsEnabled`) and `PlayerPrefsCursorSettingsStore`, plus localized `CursorCatalogAsset.AnimationSettingTitle`:
+  - Disabling animations pins multi-frame/idle hardware cursors to their base frame and locks accessories & tethers cleanly into their calm resting pose; re-enabling resumes animations immediately.
+
 ## [2.3.0] - 2026-12-29
 - Upgraded `ZeroEngine.Display` cursor architecture to **3 independent layers**:
   1. **Pointer Body (`CursorStyleEntry`)**: Added stationary pointer idle/AFK animation (`IdleFrameAssetKeys`, `DirectIdleFrames`, `IdleDelaySeconds`, `IdleFrameInterval`) driven by `CursorService.Tick(float, CursorPointerSample)` with automatic snap-back on movement or primary click.

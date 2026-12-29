@@ -23,6 +23,7 @@ namespace ZeroEngine.Display
         [SerializeField] private CursorLocalizedText styleSettingTitle = new CursorLocalizedText("Cursor Style");
         [SerializeField] private CursorLocalizedText particleSettingTitle = new CursorLocalizedText("Cursor Particles");
         [SerializeField] private CursorLocalizedText accessorySettingTitle = new CursorLocalizedText("Cursor Accessory");
+        [SerializeField] private CursorLocalizedText animationSettingTitle = new CursorLocalizedText("Cursor Animation");
 
         [Header("Catalog Entries")]
         [SerializeField] private List<CursorStyleEntry> styles = new List<CursorStyleEntry>();
@@ -36,6 +37,7 @@ namespace ZeroEngine.Display
         public CursorLocalizedText StyleSettingTitle => styleSettingTitle;
         public CursorLocalizedText ParticleSettingTitle => particleSettingTitle;
         public CursorLocalizedText AccessorySettingTitle => accessorySettingTitle;
+        public CursorLocalizedText AnimationSettingTitle => animationSettingTitle;
 
         public IReadOnlyList<CursorStyleEntry> Styles =>
             styles ?? (IReadOnlyList<CursorStyleEntry>)Array.Empty<CursorStyleEntry>();
@@ -54,6 +56,9 @@ namespace ZeroEngine.Display
 
         public string GetAccessorySettingTitle(string languageCode) =>
             accessorySettingTitle?.Resolve(languageCode, "Cursor Accessory") ?? "Cursor Accessory";
+
+        public string GetAnimationSettingTitle(string languageCode) =>
+            animationSettingTitle?.Resolve(languageCode, "Cursor Animation") ?? "Cursor Animation";
 
         public void ConfigureRuntime(
             string defaultStyle,
@@ -940,7 +945,21 @@ namespace ZeroEngine.Display
         [SerializeField, Range(0f, 30f)] private float swayDegrees = 0f;
         [SerializeField, Min(0f)] private float clickBouncePixels = 4f;
         [SerializeField, Min(0.05f)] private float clickDurationSeconds = 0.16f;
+        [SerializeField, Min(0f)] private float clickCooldownSeconds = 0.25f;
         [SerializeField] private Color tint = Color.white;
+
+        [Header("Pixel-Perfect Verlet Tether")]
+        [SerializeField] private bool tetherEnabled;
+        [SerializeField] private Vector2 tetherStartOffset = new Vector2(16f, -16f);
+        [SerializeField] private Vector2 tetherHandOffset = new Vector2(-22f, 4f);
+        [SerializeField, Range(2, 10)] private int tetherSegments = 5;
+        [SerializeField, Min(1f)] private float tetherSegmentLength = 2.7f;
+        [SerializeField, Min(0f)] private float tetherGravity = 165f;
+        [SerializeField, Range(0.1f, 0.99f)] private float tetherDamping = 0.76f;
+        [SerializeField, Min(0f)] private float tetherRestPull = 19f;
+        [SerializeField] private Color tetherCoreColor = new Color(0.95f, 0.21f, 0.32f, 1f);
+        [SerializeField] private Color tetherHighlightColor = new Color(1f, 0.78f, 0.82f, 1f);
+        [SerializeField] private Color tetherOutlineColor = new Color(0.08f, 0.07f, 0.13f, 1f);
 
         public bool Enabled { get => enabled; set => enabled = value; }
         public Vector2 AnchorOffset { get => anchorOffset; set => anchorOffset = value; }
@@ -956,7 +975,19 @@ namespace ZeroEngine.Display
         public float SwayDegrees { get => swayDegrees; set => swayDegrees = value; }
         public float ClickBouncePixels { get => clickBouncePixels; set => clickBouncePixels = value; }
         public float ClickDurationSeconds { get => clickDurationSeconds; set => clickDurationSeconds = value; }
+        public float ClickCooldownSeconds { get => clickCooldownSeconds; set => clickCooldownSeconds = value; }
         public Color Tint { get => tint; set => tint = value; }
+        public bool TetherEnabled { get => tetherEnabled; set => tetherEnabled = value; }
+        public Vector2 TetherStartOffset { get => tetherStartOffset; set => tetherStartOffset = value; }
+        public Vector2 TetherHandOffset { get => tetherHandOffset; set => tetherHandOffset = value; }
+        public int TetherSegments { get => tetherSegments; set => tetherSegments = value; }
+        public float TetherSegmentLength { get => tetherSegmentLength; set => tetherSegmentLength = value; }
+        public float TetherGravity { get => tetherGravity; set => tetherGravity = value; }
+        public float TetherDamping { get => tetherDamping; set => tetherDamping = value; }
+        public float TetherRestPull { get => tetherRestPull; set => tetherRestPull = value; }
+        public Color TetherCoreColor { get => tetherCoreColor; set => tetherCoreColor = value; }
+        public Color TetherHighlightColor { get => tetherHighlightColor; set => tetherHighlightColor = value; }
+        public Color TetherOutlineColor { get => tetherOutlineColor; set => tetherOutlineColor = value; }
 
         public bool Validate(out string reason)
         {
@@ -992,10 +1023,34 @@ namespace ZeroEngine.Display
             }
 
             if (idleBobAmplitude < 0f || idleBobFrequency < 0f || followSmoothTime < 0f ||
-                maxLagPixels < 0f || swayDegrees < 0f || clickBouncePixels < 0f || clickDurationSeconds <= 0f)
+                maxLagPixels < 0f || swayDegrees < 0f || clickBouncePixels < 0f ||
+                clickDurationSeconds <= 0f || clickCooldownSeconds < 0f)
             {
                 reason = "motion parameters cannot be negative";
                 return false;
+            }
+
+            if (tetherEnabled)
+            {
+                if (tetherSegments < 2 || tetherSegments > 10)
+                {
+                    reason = "tetherSegments must be between 2 and 10";
+                    return false;
+                }
+
+                if (float.IsNaN(tetherSegmentLength) || float.IsInfinity(tetherSegmentLength) || tetherSegmentLength < 1f)
+                {
+                    reason = "tetherSegmentLength must be at least 1";
+                    return false;
+                }
+
+                if (float.IsNaN(tetherGravity) || tetherGravity < 0f ||
+                    float.IsNaN(tetherDamping) || tetherDamping <= 0f || tetherDamping >= 1f ||
+                    float.IsNaN(tetherRestPull) || tetherRestPull < 0f)
+                {
+                    reason = "tether physics parameters are out of range";
+                    return false;
+                }
             }
 
             reason = string.Empty;

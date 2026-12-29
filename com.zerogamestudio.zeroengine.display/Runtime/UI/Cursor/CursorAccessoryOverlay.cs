@@ -7,8 +7,9 @@ namespace ZeroEngine.Display.UI
     /// <summary>
     /// Zero-GC, non-blocking pixel-perfect ScreenSpaceOverlay presenter for independent cursor accessories
     /// (hanging charms and chibi mascots). Supports integer pixel scaling, active/idle/click frame loops,
-    /// stationary AFK/idle breathing animation, follow inertia, and click bounce — works alongside both
-    /// custom cursors and the OS system cursor.
+    /// stationary AFK/idle breathing animation, optional pixel-snapped Verlet tether cord locked directly
+    /// into the accessory's hand pixel, click cooldown debounce, and optional animation toggle — works
+    /// alongside both custom cursors and the OS system cursor.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class CursorAccessoryOverlay : MonoBehaviour, ICursorAccessoryPresenter
@@ -16,10 +17,14 @@ namespace ZeroEngine.Display.UI
         public const int OverlaySortingOrder = 32010;
         public static readonly Vector2 DefaultReferenceResolution = new Vector2(1920f, 1080f);
         private const float StationaryPixelThreshold = 1.5f;
+        private const float FollowDeadzonePixels = 1.25f;
+        private const int MaxTetherNodes = 10;
+        private const int TetherConstraintIterations = 8;
 
         private Canvas _overlayCanvas;
         private CanvasScaler _overlayScaler;
         private RectTransform _overlayRect;
+        private CursorPixelTetherGraphic _tetherGraphic;
         private RectTransform _spriteRect;
         private Image _spriteImage;
 
@@ -28,15 +33,22 @@ namespace ZeroEngine.Display.UI
         private Sprite[] _idleFrames = Array.Empty<Sprite>();
         private Sprite[] _clickFrames = Array.Empty<Sprite>();
 
+        private readonly Vector2[] _tetherNodes = new Vector2[MaxTetherNodes];
+        private readonly Vector2[] _tetherPrevNodes = new Vector2[MaxTetherNodes];
+        private bool _tetherInitialized;
+        private int _tetherActiveCount;
+        private bool _pendingTetherClickImpulse;
+
         private bool _isShowing;
+        private bool _animationsEnabled = true;
         private bool _hasPreviousPosition;
         private Vector2 _previousScreenPosition;
         private bool _hasFollowPosition;
         private Vector2 _followLocalPosition;
-        private Vector2 _followVelocity;
         private float _stationarySeconds;
         private float _idleBobPhase;
         private float _clickRemainingSeconds;
+        private float _clickCooldownRemaining;
         private float _frameTimer;
         private int _activeFrameIndex;
         private CursorAccessoryMotionState _motionState = CursorAccessoryMotionState.Active;
@@ -49,11 +61,36 @@ namespace ZeroEngine.Display.UI
         public Func<CursorPointerSample> PointerSampleProvider { get; set; }
 
         public bool IsShowing => _isShowing;
+        public bool AnimationsEnabled => _animationsEnabled;
         public CursorAccessoryMotionState CurrentMotionState => _motionState;
         public int ActiveFrameIndex => _activeFrameIndex;
         public Sprite DisplayedSprite => _spriteImage != null && _spriteImage.enabled ? _spriteImage.sprite : null;
         public Vector2 CurrentAnchoredPosition => _spriteRect != null ? _spriteRect.anchoredPosition : Vector2.zero;
         public Vector2 CurrentSizeDelta => _spriteRect != null ? _spriteRect.sizeDelta : Vector2.zero;
+        public bool IsTetherVisible => _tetherGraphic != null && _tetherGraphic.enabled && _tetherGraphic.CorePixelCount > 0;
+        public int TetherNodeCount => _tetherActiveCount;
+        public Vector2 CurrentTetherStartPosition => _tetherActiveCount > 0 ? _tetherNodes[0] : Vector2.zero;
+        public Vector2 CurrentTetherEndPosition => _tetherActiveCount > 0 ? _tetherNodes[_tetherActiveCount - 1] : Vector2.zero;
+
+        public void SetAnimationsEnabled(bool enabled)
+        {
+            if (_animationsEnabled == enabled)
+                return;
+
+            _animationsEnabled = enabled;
+            if (!_animationsEnabled)
+            {
+                _motionState = CursorAccessoryMotionState.Active;
+                _activeFrameIndex = 0;
+                _frameTimer = 0f;
+                _stationarySeconds = 0f;
+                _idleBobPhase = 0f;
+                _clickRemainingSeconds = 0f;
+                _pendingTetherClickImpulse = false;
+                if (_activeFrames.Length > 0 && _activeFrames[0] != null)
+                    ApplyVisualFrame(_activeFrames[0]);
+            }
+        }
 
         public void Show(
             CursorAccessoryProfile profile,
@@ -86,25 +123,38 @@ namespace ZeroEngine.Display.UI
             _stationarySeconds = 0f;
             _idleBobPhase = 0f;
             _clickRemainingSeconds = 0f;
+            _clickCooldownRemaining = 0f;
             _hasPreviousPosition = false;
             _hasFollowPosition = false;
-            _followVelocity = Vector2.zero;
+            _tetherInitialized = false;
+            _tetherActiveCount = 0;
+            _pendingTetherClickImpulse = false;
             _appliedSprite = null;
 
             enabled = true;
             _overlayCanvas.gameObject.SetActive(true);
             ApplyVisualFrame(_activeFrames[0]);
             _spriteImage.enabled = false; // Becomes visible on first valid in-bounds pointer sample
+            if (_tetherGraphic != null)
+            {
+                _tetherGraphic.ClearPath();
+                _tetherGraphic.enabled = false;
+            }
         }
 
         public void TriggerClick()
         {
-            if (!_isShowing || _profile == null || !_profile.Enabled)
+            if (!_isShowing || _profile == null || !_profile.Enabled || !_animationsEnabled)
+                return;
+
+            if (_clickCooldownRemaining > 0f)
                 return;
 
             _clickRemainingSeconds = Mathf.Max(0.05f, _profile.ClickDurationSeconds);
+            _clickCooldownRemaining = Mathf.Max(0f, _profile.ClickCooldownSeconds);
             _stationarySeconds = 0f;
             _idleBobPhase = 0f;
+            _pendingTetherClickImpulse = true;
             if (_motionState != CursorAccessoryMotionState.Click)
             {
                 _motionState = CursorAccessoryMotionState.Click;
@@ -127,14 +177,23 @@ namespace ZeroEngine.Display.UI
             _stationarySeconds = 0f;
             _idleBobPhase = 0f;
             _clickRemainingSeconds = 0f;
+            _clickCooldownRemaining = 0f;
             _hasPreviousPosition = false;
             _hasFollowPosition = false;
-            _followVelocity = Vector2.zero;
+            _tetherInitialized = false;
+            _tetherActiveCount = 0;
+            _pendingTetherClickImpulse = false;
 
             if (_spriteImage != null)
             {
                 _spriteImage.enabled = false;
                 _spriteImage.sprite = null;
+            }
+
+            if (_tetherGraphic != null)
+            {
+                _tetherGraphic.ClearPath();
+                _tetherGraphic.enabled = false;
             }
 
             if (_overlayCanvas != null)
@@ -164,9 +223,7 @@ namespace ZeroEngine.Display.UI
 
             if (!applicationFocused || !pointerSample.IsAvailable)
             {
-                _hasPreviousPosition = false;
-                _hasFollowPosition = false;
-                _spriteImage.enabled = false;
+                HideVisualsForInvalidSample();
                 return;
             }
 
@@ -174,14 +231,15 @@ namespace ZeroEngine.Display.UI
             if (Screen.width > 0 && Screen.height > 0 &&
                 (screenPos.x < 0f || screenPos.x > Screen.width || screenPos.y < 0f || screenPos.y > Screen.height))
             {
-                _hasPreviousPosition = false;
-                _hasFollowPosition = false;
-                _spriteImage.enabled = false;
+                HideVisualsForInvalidSample();
                 return;
             }
 
             if (!TryScreenToOverlayLocal(screenPos, out Vector2 localPointerPos))
                 return;
+
+            if (_clickCooldownRemaining > 0f)
+                _clickCooldownRemaining = Mathf.Max(0f, _clickCooldownRemaining - unscaledDeltaTime);
 
             if (pointerSample.PrimaryPressedThisFrame)
                 TriggerClick();
@@ -192,106 +250,92 @@ namespace ZeroEngine.Display.UI
             _hasPreviousPosition = true;
 
             bool isStationary = moveDistance < StationaryPixelThreshold;
-            if (isStationary)
+            if (!_animationsEnabled)
             {
-                _stationarySeconds += unscaledDeltaTime;
-            }
-            else
-            {
-                _stationarySeconds = 0f;
-                _idleBobPhase = 0f;
-            }
-
-            // Resolve motion state priority: Click > Idle > Active
-            CursorAccessoryMotionState nextState;
-            if (_clickRemainingSeconds > 0f)
-            {
-                _clickRemainingSeconds = Mathf.Max(0f, _clickRemainingSeconds - unscaledDeltaTime);
-                nextState = _clickRemainingSeconds > 0f
-                    ? CursorAccessoryMotionState.Click
-                    : (_stationarySeconds >= _profile.IdleDelaySeconds ? CursorAccessoryMotionState.Idle : CursorAccessoryMotionState.Active);
-            }
-            else
-            {
-                nextState = _stationarySeconds >= _profile.IdleDelaySeconds
-                    ? CursorAccessoryMotionState.Idle
-                    : CursorAccessoryMotionState.Active;
-            }
-
-            bool stateChanged = nextState != _motionState;
-            if (stateChanged)
-            {
-                _motionState = nextState;
+                _motionState = CursorAccessoryMotionState.Active;
                 _activeFrameIndex = 0;
                 _frameTimer = 0f;
-            }
-
-            // Advance frame loop for current motion state (display frame 0 cleanly on state entry)
-            Sprite[] frames = ResolveFramesForState(_motionState, out float interval);
-            if (!stateChanged && frames.Length > 1 && interval >= CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
-            {
-                _frameTimer += unscaledDeltaTime;
-                if (_frameTimer >= interval)
-                {
-                    int steps = (int)(_frameTimer / interval);
-                    _frameTimer -= steps * interval;
-                    _activeFrameIndex = (_activeFrameIndex + steps) % frames.Length;
-                }
-            }
-            else if (frames.Length <= 1 || interval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
-            {
-                _activeFrameIndex = 0;
-            }
-
-            ApplyVisualFrame(frames[_activeFrameIndex]);
-
-            // Spring-damped follow around target anchor offset (capped to MaxLagPixels)
-            Vector2 targetPos = localPointerPos + _profile.AnchorOffset;
-            if (!_hasFollowPosition || _profile.FollowSmoothTime <= 0.0001f || unscaledDeltaTime <= 0f)
-            {
-                _followLocalPosition = targetPos;
-                _followVelocity = Vector2.zero;
-                _hasFollowPosition = true;
+                _stationarySeconds = 0f;
+                _idleBobPhase = 0f;
+                _clickRemainingSeconds = 0f;
+                _pendingTetherClickImpulse = false;
+                ApplyVisualFrame(_activeFrames[0]);
             }
             else
             {
-                float alpha = 1f - Mathf.Exp(-unscaledDeltaTime / Mathf.Max(0.004f, _profile.FollowSmoothTime));
-                Vector2 nextPos = Vector2.Lerp(_followLocalPosition, targetPos, alpha);
-                Vector2 deltaFromTarget = nextPos - targetPos;
-                float maxLag = Mathf.Max(0f, _profile.MaxLagPixels);
-                if (maxLag > 0f && deltaFromTarget.sqrMagnitude > maxLag * maxLag)
-                    nextPos = targetPos + deltaFromTarget.normalized * maxLag;
-                _followVelocity = unscaledDeltaTime > 0.0001f ? (nextPos - _followLocalPosition) / unscaledDeltaTime : Vector2.zero;
-                _followLocalPosition = nextPos;
+                if (isStationary)
+                {
+                    _stationarySeconds += unscaledDeltaTime;
+                }
+                else
+                {
+                    _stationarySeconds = 0f;
+                    _idleBobPhase = 0f;
+                }
+
+                CursorAccessoryMotionState nextState;
+                if (_clickRemainingSeconds > 0f)
+                {
+                    _clickRemainingSeconds = Mathf.Max(0f, _clickRemainingSeconds - unscaledDeltaTime);
+                    nextState = _clickRemainingSeconds > 0f
+                        ? CursorAccessoryMotionState.Click
+                        : (_stationarySeconds >= _profile.IdleDelaySeconds ? CursorAccessoryMotionState.Idle : CursorAccessoryMotionState.Active);
+                }
+                else
+                {
+                    nextState = _stationarySeconds >= _profile.IdleDelaySeconds
+                        ? CursorAccessoryMotionState.Idle
+                        : CursorAccessoryMotionState.Active;
+                }
+
+                bool stateChanged = nextState != _motionState;
+                if (stateChanged)
+                {
+                    _motionState = nextState;
+                    _activeFrameIndex = 0;
+                    _frameTimer = 0f;
+                }
+
+                Sprite[] frames = ResolveFramesForState(_motionState, out float interval);
+                if (!stateChanged && frames.Length > 1 && interval >= CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
+                {
+                    _frameTimer += unscaledDeltaTime;
+                    if (_frameTimer >= interval)
+                    {
+                        int steps = (int)(_frameTimer / interval);
+                        _frameTimer -= steps * interval;
+                        _activeFrameIndex = (_activeFrameIndex + steps) % frames.Length;
+                    }
+                }
+                else if (frames.Length <= 1 || interval < CursorCatalogAsset.MinimumAnimationFrameIntervalSeconds)
+                {
+                    _activeFrameIndex = 0;
+                }
+
+                ApplyVisualFrame(frames[_activeFrameIndex]);
             }
 
-            // Idle breathing bob (when stationary in Idle state) & click bounce hop
-            float verticalOffset = 0f;
-            if (_motionState == CursorAccessoryMotionState.Idle && _profile.IdleBobAmplitude > 0f && _profile.IdleBobFrequency > 0f)
+            Vector2 finalPos;
+            if (_profile.TetherEnabled)
             {
-                _idleBobPhase += unscaledDeltaTime * _profile.IdleBobFrequency * Mathf.PI * 2f;
-                verticalOffset += Mathf.Sin(_idleBobPhase) * _profile.IdleBobAmplitude;
+                finalPos = StepTetheredPosition(localPointerPos, unscaledDeltaTime);
             }
-
-            if (_clickRemainingSeconds > 0f && _profile.ClickBouncePixels > 0f)
+            else
             {
-                float clickDuration = Mathf.Max(0.05f, _profile.ClickDurationSeconds);
-                float normalized = 1f - Mathf.Clamp01(_clickRemainingSeconds / clickDuration);
-                verticalOffset += Mathf.Sin(normalized * Mathf.PI) * _profile.ClickBouncePixels;
-            }
-
-            Vector2 finalPos = new Vector2(_followLocalPosition.x, _followLocalPosition.y + verticalOffset);
-            if (_profile.PixelSnapPosition)
-            {
-                finalPos.x = Mathf.Round(finalPos.x);
-                finalPos.y = Mathf.Round(finalPos.y);
+                if (_tetherGraphic != null)
+                {
+                    _tetherGraphic.ClearPath();
+                    _tetherGraphic.enabled = false;
+                }
+                _tetherInitialized = false;
+                _tetherActiveCount = 0;
+                finalPos = StepDirectFollowPosition(localPointerPos, unscaledDeltaTime);
             }
 
             _spriteRect.anchoredPosition = finalPos;
 
-            // Optional subtle keychain sway rotation (0 degrees by default for strict pixel-perfect alignment)
             float swayDeg = 0f;
-            if (_profile.SwayDegrees > 0.01f && !isStationary)
+            if (_animationsEnabled && !_profile.TetherEnabled && _profile.SwayDegrees > 0.01f && !isStationary)
             {
                 float horizSpeed = unscaledDeltaTime > 0.0001f ? dx / unscaledDeltaTime : 0f;
                 float swayT = Mathf.Clamp(horizSpeed / 900f, -1f, 1f);
@@ -303,6 +347,201 @@ namespace ZeroEngine.Display.UI
                 : Quaternion.identity;
             _spriteImage.color = _profile.Tint;
             _spriteImage.enabled = true;
+        }
+
+        private Vector2 StepTetheredPosition(Vector2 localPointerPos, float unscaledDeltaTime)
+        {
+            int scale = Mathf.Clamp(_profile.PixelScale, 1, 6);
+            int nodeCount = Mathf.Clamp(_profile.TetherSegments, 2, MaxTetherNodes);
+            float segLen = Mathf.Max(1f, _profile.TetherSegmentLength);
+            float totalLen = segLen * (nodeCount - 1);
+
+            Vector2 startPos = localPointerPos + _profile.TetherStartOffset;
+            if (_profile.PixelSnapPosition)
+                startPos = SnapToGrid(startPos, scale);
+
+            // Natural poised SE keychain resting hang relative to start anchor (Canvas Y-up: +x right, -y down)
+            Vector2 restDelta = new Vector2(totalLen * 0.78f, -totalLen * 0.62f);
+
+            if (!_tetherInitialized || _tetherActiveCount != nodeCount || !_animationsEnabled || unscaledDeltaTime <= 0f)
+            {
+                for (int i = 0; i < nodeCount; i++)
+                {
+                    float frac = i / (float)(nodeCount - 1);
+                    Vector2 p = startPos + restDelta * frac;
+                    _tetherNodes[i] = p;
+                    _tetherPrevNodes[i] = p;
+                }
+
+                _tetherInitialized = true;
+                _tetherActiveCount = nodeCount;
+                _pendingTetherClickImpulse = false;
+            }
+            else
+            {
+                float dt = Mathf.Min(unscaledDeltaTime, 0.05f);
+                float dtSq = dt * dt;
+                float damping = Mathf.Clamp(_profile.TetherDamping, 0.1f, 0.99f);
+                float restPull = Mathf.Max(0f, _profile.TetherRestPull);
+                float gravity = Mathf.Max(0f, _profile.TetherGravity);
+
+                // Slight gentle vertical idle breathing on resting target when parked in Idle
+                float idleBob = 0f;
+                if (_motionState == CursorAccessoryMotionState.Idle && _profile.IdleBobAmplitude > 0f && _profile.IdleBobFrequency > 0f)
+                {
+                    _idleBobPhase += dt * _profile.IdleBobFrequency * Mathf.PI * 2f;
+                    idleBob = Mathf.Sin(_idleBobPhase) * _profile.IdleBobAmplitude;
+                }
+
+                _tetherNodes[0] = startPos;
+                _tetherPrevNodes[0] = startPos;
+
+                for (int i = 1; i < nodeCount; i++)
+                {
+                    Vector2 cur = _tetherNodes[i];
+                    Vector2 vel = (cur - _tetherPrevNodes[i]) * damping;
+                    _tetherPrevNodes[i] = cur;
+
+                    float frac = i / (float)(nodeCount - 1);
+                    Vector2 restTarget = startPos + restDelta * frac;
+                    if (i == nodeCount - 1)
+                        restTarget.y += idleBob;
+
+                    float gWeight = i == nodeCount - 1 ? 0.55f : 0.35f;
+                    Vector2 force = (restTarget - cur) * restPull + new Vector2(0f, -gravity * gWeight);
+
+                    Vector2 next = cur + vel + force * dtSq;
+                    if (_pendingTetherClickImpulse && i == nodeCount - 1)
+                    {
+                        next.y += Mathf.Max(1.5f, _profile.ClickBouncePixels * 0.7f);
+                        _pendingTetherClickImpulse = false;
+                    }
+
+                    _tetherNodes[i] = next;
+                }
+
+                for (int iter = 0; iter < TetherConstraintIterations; iter++)
+                {
+                    _tetherNodes[0] = startPos;
+                    for (int i = 0; i < nodeCount - 1; i++)
+                    {
+                        Vector2 delta = _tetherNodes[i + 1] - _tetherNodes[i];
+                        float dist = delta.magnitude;
+                        if (dist < 0.0001f)
+                            continue;
+
+                        float diff = (dist - segLen) / dist;
+                        if (i == 0)
+                        {
+                            _tetherNodes[i + 1] -= delta * diff;
+                        }
+                        else
+                        {
+                            _tetherNodes[i] += delta * (diff * 0.5f);
+                            _tetherNodes[i + 1] -= delta * (diff * 0.5f);
+                        }
+                    }
+                }
+            }
+
+            // Lock the terminal node to exact integer art-pixel grid AND derive sprite position directly from it
+            // so the cord endpoint is mathematically guaranteed to plug dead-on into the accessory's hand pixel!
+            Vector2 handPos = _tetherNodes[nodeCount - 1];
+            Vector2 snappedHand = _profile.PixelSnapPosition ? SnapToGrid(handPos, scale) : handPos;
+            _tetherNodes[nodeCount - 1] = snappedHand;
+
+            Vector2 spritePos = snappedHand - _profile.TetherHandOffset;
+            if (_profile.PixelSnapPosition)
+            {
+                spritePos = SnapToGrid(spritePos, scale);
+                // Re-sync terminal rope node with exact snapped sprite fist pixel so zero rounding divergence is possible
+                _tetherNodes[nodeCount - 1] = spritePos + _profile.TetherHandOffset;
+            }
+
+            if (_tetherGraphic != null)
+            {
+                _tetherGraphic.enabled = true;
+                _tetherGraphic.SetPath(
+                    _tetherNodes,
+                    nodeCount,
+                    scale,
+                    _profile.TetherCoreColor,
+                    _profile.TetherHighlightColor,
+                    _profile.TetherOutlineColor);
+            }
+
+            return spritePos;
+        }
+
+        private Vector2 StepDirectFollowPosition(Vector2 localPointerPos, float unscaledDeltaTime)
+        {
+            Vector2 targetPos = localPointerPos + _profile.AnchorOffset;
+            if (!_hasFollowPosition || !_animationsEnabled || _profile.FollowSmoothTime <= 0.0001f || unscaledDeltaTime <= 0f)
+            {
+                _followLocalPosition = targetPos;
+                _hasFollowPosition = true;
+            }
+            else
+            {
+                float alpha = 1f - Mathf.Exp(-unscaledDeltaTime / Mathf.Max(0.004f, _profile.FollowSmoothTime));
+                Vector2 nextPos = Vector2.Lerp(_followLocalPosition, targetPos, alpha);
+                Vector2 deltaFromTarget = nextPos - targetPos;
+                float maxLag = Mathf.Max(0f, _profile.MaxLagPixels);
+                if (maxLag > 0f && deltaFromTarget.sqrMagnitude > maxLag * maxLag)
+                    nextPos = targetPos + deltaFromTarget.normalized * maxLag;
+                else if (deltaFromTarget.sqrMagnitude <= FollowDeadzonePixels * FollowDeadzonePixels)
+                    nextPos = targetPos;
+                _followLocalPosition = nextPos;
+            }
+
+            float verticalOffset = 0f;
+            if (_animationsEnabled)
+            {
+                if (_motionState == CursorAccessoryMotionState.Idle && _profile.IdleBobAmplitude > 0f && _profile.IdleBobFrequency > 0f)
+                {
+                    _idleBobPhase += unscaledDeltaTime * _profile.IdleBobFrequency * Mathf.PI * 2f;
+                    verticalOffset += Mathf.Sin(_idleBobPhase) * _profile.IdleBobAmplitude;
+                }
+
+                if (_clickRemainingSeconds > 0f && _profile.ClickBouncePixels > 0f)
+                {
+                    float clickDuration = Mathf.Max(0.05f, _profile.ClickDurationSeconds);
+                    float normalized = 1f - Mathf.Clamp01(_clickRemainingSeconds / clickDuration);
+                    verticalOffset += Mathf.Sin(normalized * Mathf.PI) * _profile.ClickBouncePixels;
+                }
+            }
+
+            Vector2 finalPos = new Vector2(_followLocalPosition.x, _followLocalPosition.y + verticalOffset);
+            if (_profile.PixelSnapPosition)
+            {
+                int scale = Mathf.Clamp(_profile.PixelScale, 1, 6);
+                finalPos = SnapToGrid(finalPos, scale);
+            }
+
+            return finalPos;
+        }
+
+        private void HideVisualsForInvalidSample()
+        {
+            _hasPreviousPosition = false;
+            _hasFollowPosition = false;
+            _tetherInitialized = false;
+            _tetherActiveCount = 0;
+            _spriteImage.enabled = false;
+            if (_tetherGraphic != null)
+            {
+                _tetherGraphic.ClearPath();
+                _tetherGraphic.enabled = false;
+            }
+        }
+
+        private static Vector2 SnapToGrid(Vector2 pos, int step)
+        {
+            if (step <= 1)
+                return new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
+            return new Vector2(
+                Mathf.Round(pos.x / step) * step,
+                Mathf.Round(pos.y / step) * step);
         }
 
         private Sprite[] ResolveFramesForState(CursorAccessoryMotionState state, out float interval)
@@ -401,6 +640,24 @@ namespace ZeroEngine.Display.UI
             CanvasGroup canvasGroup = overlayObject.GetComponent<CanvasGroup>();
             canvasGroup.blocksRaycasts = false;
             canvasGroup.interactable = false;
+
+            // Tether graphic sits directly behind the accessory sprite in sibling order
+            var tetherObject = new GameObject(
+                "CursorAccessoryTether",
+                typeof(RectTransform),
+                typeof(CanvasRenderer),
+                typeof(CursorPixelTetherGraphic));
+            tetherObject.transform.SetParent(_overlayRect, false);
+            var tetherRect = (RectTransform)tetherObject.transform;
+            tetherRect.anchorMin = new Vector2(0.5f, 0.5f);
+            tetherRect.anchorMax = new Vector2(0.5f, 0.5f);
+            tetherRect.pivot = new Vector2(0.5f, 0.5f);
+            tetherRect.anchoredPosition = Vector2.zero;
+            tetherRect.sizeDelta = Vector2.zero;
+
+            _tetherGraphic = tetherObject.GetComponent<CursorPixelTetherGraphic>();
+            _tetherGraphic.raycastTarget = false;
+            _tetherGraphic.enabled = false;
 
             var spriteObject = new GameObject(
                 "CursorAccessorySprite",

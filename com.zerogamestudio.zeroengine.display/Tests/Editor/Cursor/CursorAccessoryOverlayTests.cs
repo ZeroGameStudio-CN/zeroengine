@@ -247,6 +247,73 @@ namespace ZeroEngine.Display.Tests
             Assert.That(host.AccessoryOverlay.IsShowing, Is.False);
         }
 
+        [Test]
+        public void CursorAccessoryOverlay_PixelTetherLocksEndpointToExactHandPixelAcrossMotionAndStaticMode()
+        {
+            var host = new GameObject("CursorAccessoryTetherHost");
+            _createdObjects.Add(host);
+
+            Sprite activeSprite = CreatePointSprite(32, 32);
+            Sprite idleSprite = CreatePointSprite(32, 32);
+            var profile = new CursorAccessoryProfile
+            {
+                Enabled = true,
+                PixelScale = 2,
+                PixelSnapPosition = true,
+                IdleDelaySeconds = 0.8f,
+                IdleFrameInterval = 0.2f,
+                ClickDurationSeconds = 0.16f,
+                ClickCooldownSeconds = 0.3f,
+                TetherEnabled = true,
+                TetherStartOffset = new Vector2(16f, -16f),
+                TetherHandOffset = new Vector2(-22f, 4f),
+                TetherSegments = 5,
+                TetherSegmentLength = 2.7f,
+                TetherGravity = 165f,
+                TetherDamping = 0.76f,
+                TetherRestPull = 19f,
+            };
+
+            Assert.That(profile.Validate(out string reason), Is.True, reason);
+
+            var overlay = host.AddComponent<CursorAccessoryOverlay>();
+            overlay.Show(profile, new[] { activeSprite }, new[] { idleSprite });
+
+            Vector2 center = new Vector2(Mathf.Max(100f, Screen.width * 0.5f), Mathf.Max(100f, Screen.height * 0.5f));
+            overlay.Step(0.016f, new CursorPointerSample(true, center), true);
+
+            Assert.That(overlay.IsTetherVisible, Is.True);
+            Assert.That(overlay.TetherNodeCount, Is.EqualTo(5));
+            Assert.That(
+                Vector2.Distance(overlay.CurrentTetherEndPosition, overlay.CurrentAnchoredPosition + profile.TetherHandOffset),
+                Is.LessThan(0.001f),
+                "Terminal tether node must lock dead-on to the accessory fist pixel.");
+
+            // Move rapidly and trigger click -> tether remains strictly locked to exact hand pixel
+            for (int i = 1; i <= 10; i++)
+            {
+                Vector2 moved = center + new Vector2(i * 12f, Mathf.Sin(i) * 14f);
+                overlay.Step(0.016f, new CursorPointerSample(true, moved, primaryPressedThisFrame: i == 5), true);
+                Assert.That(
+                    Vector2.Distance(overlay.CurrentTetherEndPosition, overlay.CurrentAnchoredPosition + profile.TetherHandOffset),
+                    Is.LessThan(0.001f));
+            }
+
+            // Disable animations -> stays locked in Active frame 0 and calm tether still connects cleanly to hand pixel
+            overlay.SetAnimationsEnabled(false);
+            overlay.Step(1.2f, new CursorPointerSample(true, center), true);
+            Assert.That(overlay.AnimationsEnabled, Is.False);
+            Assert.That(overlay.CurrentMotionState, Is.EqualTo(CursorAccessoryMotionState.Active));
+            Assert.That(overlay.DisplayedSprite, Is.SameAs(activeSprite));
+            Assert.That(overlay.IsTetherVisible, Is.True);
+            Assert.That(
+                Vector2.Distance(overlay.CurrentTetherEndPosition, overlay.CurrentAnchoredPosition + profile.TetherHandOffset),
+                Is.LessThan(0.001f));
+
+            overlay.Hide();
+            Assert.That(overlay.IsTetherVisible, Is.False);
+        }
+
         private Sprite CreatePointSprite(int width, int height)
         {
             var tex = new Texture2D(width, height, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };

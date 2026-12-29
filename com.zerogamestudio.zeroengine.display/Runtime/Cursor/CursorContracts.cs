@@ -184,30 +184,38 @@ namespace ZeroEngine.Display
     }
 
     /// <summary>
-    /// Saved player cursor preferences (style, accessory, and particle preset are persisted independently).
+    /// Saved player cursor preferences (style, accessory, particle preset, and animations toggle are persisted independently).
     /// </summary>
     public readonly struct CursorPreferences : IEquatable<CursorPreferences>
     {
         public CursorPreferences(string styleId, string particlePresetId)
-            : this(styleId, particlePresetId, string.Empty)
+            : this(styleId, particlePresetId, string.Empty, true)
         {
         }
 
         public CursorPreferences(string styleId, string particlePresetId, string accessoryId)
+            : this(styleId, particlePresetId, accessoryId, true)
+        {
+        }
+
+        public CursorPreferences(string styleId, string particlePresetId, string accessoryId, bool animationsEnabled)
         {
             StyleId = styleId ?? string.Empty;
             ParticlePresetId = particlePresetId ?? string.Empty;
             AccessoryId = accessoryId ?? string.Empty;
+            AnimationsEnabled = animationsEnabled;
         }
 
         public string StyleId { get; }
         public string ParticlePresetId { get; }
         public string AccessoryId { get; }
+        public bool AnimationsEnabled { get; }
 
         public bool Equals(CursorPreferences other) =>
             string.Equals(StyleId, other.StyleId, StringComparison.Ordinal) &&
             string.Equals(ParticlePresetId, other.ParticlePresetId, StringComparison.Ordinal) &&
-            string.Equals(AccessoryId, other.AccessoryId, StringComparison.Ordinal);
+            string.Equals(AccessoryId, other.AccessoryId, StringComparison.Ordinal) &&
+            AnimationsEnabled == other.AnimationsEnabled;
 
         public override bool Equals(object obj) => obj is CursorPreferences other && Equals(other);
 
@@ -218,7 +226,8 @@ namespace ZeroEngine.Display
                 int h1 = StyleId != null ? StringComparer.Ordinal.GetHashCode(StyleId) : 0;
                 int h2 = ParticlePresetId != null ? StringComparer.Ordinal.GetHashCode(ParticlePresetId) : 0;
                 int h3 = AccessoryId != null ? StringComparer.Ordinal.GetHashCode(AccessoryId) : 0;
-                return (((h1 * 397) ^ h2) * 397) ^ h3;
+                int h4 = AnimationsEnabled.GetHashCode();
+                return (((((h1 * 397) ^ h2) * 397) ^ h3) * 397) ^ h4;
             }
         }
     }
@@ -265,15 +274,18 @@ namespace ZeroEngine.Display
         private readonly string _styleKey;
         private readonly string _particleKey;
         private readonly string _accessoryKey;
+        private readonly string _animationsKey;
 
         public PlayerPrefsCursorSettingsStore(
             string styleKey = "ZeroEngine.Display.Cursor.StyleId",
             string particleKey = "ZeroEngine.Display.Cursor.ParticlePresetId",
-            string accessoryKey = "ZeroEngine.Display.Cursor.AccessoryId")
+            string accessoryKey = "ZeroEngine.Display.Cursor.AccessoryId",
+            string animationsKey = "ZeroEngine.Display.Cursor.AnimationsEnabled")
         {
             _styleKey = string.IsNullOrWhiteSpace(styleKey) ? "ZeroEngine.Display.Cursor.StyleId" : styleKey;
             _particleKey = string.IsNullOrWhiteSpace(particleKey) ? "ZeroEngine.Display.Cursor.ParticlePresetId" : particleKey;
             _accessoryKey = string.IsNullOrWhiteSpace(accessoryKey) ? "ZeroEngine.Display.Cursor.AccessoryId" : accessoryKey;
+            _animationsKey = string.IsNullOrWhiteSpace(animationsKey) ? "ZeroEngine.Display.Cursor.AnimationsEnabled" : animationsKey;
         }
 
         public bool TryLoad(out CursorPreferences preferences)
@@ -281,7 +293,8 @@ namespace ZeroEngine.Display
             bool hasStyle = PlayerPrefs.HasKey(_styleKey);
             bool hasParticle = PlayerPrefs.HasKey(_particleKey);
             bool hasAccessory = PlayerPrefs.HasKey(_accessoryKey);
-            if (!hasStyle && !hasParticle && !hasAccessory)
+            bool hasAnimations = PlayerPrefs.HasKey(_animationsKey);
+            if (!hasStyle && !hasParticle && !hasAccessory && !hasAnimations)
             {
                 preferences = default;
                 return false;
@@ -290,7 +303,8 @@ namespace ZeroEngine.Display
             preferences = new CursorPreferences(
                 hasStyle ? PlayerPrefs.GetString(_styleKey, string.Empty) : string.Empty,
                 hasParticle ? PlayerPrefs.GetString(_particleKey, string.Empty) : string.Empty,
-                hasAccessory ? PlayerPrefs.GetString(_accessoryKey, string.Empty) : string.Empty);
+                hasAccessory ? PlayerPrefs.GetString(_accessoryKey, string.Empty) : string.Empty,
+                !hasAnimations || PlayerPrefs.GetInt(_animationsKey, 1) != 0);
             return true;
         }
 
@@ -299,6 +313,7 @@ namespace ZeroEngine.Display
             PlayerPrefs.SetString(_styleKey, preferences.StyleId ?? string.Empty);
             PlayerPrefs.SetString(_particleKey, preferences.ParticlePresetId ?? string.Empty);
             PlayerPrefs.SetString(_accessoryKey, preferences.AccessoryId ?? string.Empty);
+            PlayerPrefs.SetInt(_animationsKey, preferences.AnimationsEnabled ? 1 : 0);
             PlayerPrefs.Save();
         }
     }
@@ -548,5 +563,6 @@ namespace ZeroEngine.Display
 
         void TriggerClick();
         void Hide();
+        void SetAnimationsEnabled(bool enabled) { }
     }
 }

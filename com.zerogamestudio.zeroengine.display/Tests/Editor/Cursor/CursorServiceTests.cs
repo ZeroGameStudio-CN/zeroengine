@@ -639,6 +639,74 @@ namespace ZeroEngine.Display.Tests
             Assert.That(accessories.IsShowing, Is.False);
         }
 
+        [Test]
+        public void CursorService_AnimationsToggle_FreezesHardwareAndAccessoryAnimationsAndPersists()
+        {
+            Texture2D f0 = CreateTex(32, 32);
+            Texture2D f1 = CreateTex(32, 32);
+            Texture2D idle0 = CreateTex(32, 32);
+            Texture2D idle1 = CreateTex(32, 32);
+            Sprite charm = CreateSprite(32, 32);
+
+            var catalog = ScriptableObject.CreateInstance<CursorCatalogAsset>();
+            _createdObjects.Add(catalog);
+            catalog.ConfigureRuntime(
+                "Yue",
+                "",
+                "CharmV",
+                new[]
+                {
+                    new CursorStyleEntry(
+                        "Yue",
+                        new CursorLocalizedText("月"),
+                        directFrames: new[] { f0, f1 },
+                        frameInterval: 0.12f,
+                        directIdleFrames: new[] { idle0, idle1 },
+                        idleDelaySeconds: 1.0f,
+                        idleFrameInterval: 0.2f),
+                    new CursorStyleEntry(CursorBuiltInIds.SystemDefaultStyleId, new CursorLocalizedText("Sys"), useSystemCursor: true),
+                },
+                Array.Empty<CursorParticleEntry>(),
+                new[]
+                {
+                    new CursorAccessoryEntry(CursorBuiltInIds.AccessoryNoneId, new CursorLocalizedText("None"), isDisabledAccessory: true),
+                    new CursorAccessoryEntry("CharmV", new CursorLocalizedText("V"), directFrames: new[] { charm }),
+                });
+
+            var store = new InMemoryCursorSettingsStore();
+            var backend = new FakeHardwareCursorBackend(supported: true);
+            var accessories = new FakeAccessoryPresenter();
+
+            using (var service = new CursorService(backend, settingsStore: store, accessoryPresenter: accessories))
+            {
+                service.Initialize(catalog);
+                Assert.That(service.AnimationsEnabled, Is.True);
+                Assert.That(service.IsAnimating, Is.True);
+                Assert.That(accessories.LastAnimationsEnabled, Is.True);
+
+                // Disabling animations pins hardware cursor to base frame f0 and stops Tick progression
+                Assert.That(service.SetAnimationsEnabled(false, persist: true), Is.True);
+                Assert.That(service.AnimationsEnabled, Is.False);
+                Assert.That(service.IsAnimating, Is.False);
+                Assert.That(backend.LastTexture, Is.SameAs(f0));
+                Assert.That(accessories.LastAnimationsEnabled, Is.False);
+                Assert.That(store.TryLoad(out CursorPreferences saved) && !saved.AnimationsEnabled, Is.True);
+
+                service.Tick(0.2f, new CursorPointerSample(true, new Vector2(400f, 400f)));
+                service.Tick(1.5f, new CursorPointerSample(true, new Vector2(400f, 400f)));
+                Assert.That(backend.LastTexture, Is.SameAs(f0));
+                Assert.That(service.IsPointerIdle, Is.False);
+
+                // Re-enabling immediately resumes animation
+                Assert.That(service.SetAnimationsEnabled(true, persist: false), Is.True);
+                Assert.That(service.AnimationsEnabled, Is.True);
+                Assert.That(service.IsAnimating, Is.True);
+                Assert.That(accessories.LastAnimationsEnabled, Is.True);
+                service.Tick(0.15f, new CursorPointerSample(true, new Vector2(420f, 400f)));
+                Assert.That(backend.LastTexture, Is.SameAs(f1));
+            }
+        }
+
         private Texture2D CreateTex(int width, int height)
         {
             var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
@@ -815,6 +883,9 @@ namespace ZeroEngine.Display.Tests
             public Sprite[] LastIdleFrames { get; private set; }
             public Sprite[] LastClickFrames { get; private set; }
             public int ClickCount { get; private set; }
+            public bool LastAnimationsEnabled { get; private set; } = true;
+
+            public void SetAnimationsEnabled(bool enabled) => LastAnimationsEnabled = enabled;
 
             public void Show(
                 CursorAccessoryProfile profile,
