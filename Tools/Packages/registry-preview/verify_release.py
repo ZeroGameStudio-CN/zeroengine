@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -26,6 +28,14 @@ EDITOR_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+[a-z]\d+(?:c\d+)?$')
 SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 STRUCTURAL_SUFFIXES = frozenset({'.asmdef', '.asmref', '.dll', '.so', '.dylib', '.a', '.bundle', '.rsp', '.def'})
 UNITY_LAUNCHERS = ('auto', 'direct', 'cli')
+SSH_HOST_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$')
+REQUEST_NONCE_RE = re.compile(r'^[a-f0-9]{16,64}$')
+_REMOTE_VERIFY_TOOLS = (
+    'verify_release.py',
+    'publish_release.py',
+    'sign_release.py',
+    'VerifyReleaseSignatures.cs',
+)
 _COMPILE_OR_VERIFY_ERROR_RE = re.compile(
     r'(?:error CS\d{4}:|Compilation failed:|Scripts have compiler errors|executeMethod method VerifyReleaseSignatures\.|at VerifyReleaseSignatures\.)',
     re.I,
@@ -663,6 +673,7 @@ def _run_unity_once(
     release_id: str,
     catalog_packages: dict | None = None,
     launcher: str = 'auto',
+    request_nonce: str | None = None,
 ) -> tuple[dict, dict, dict]:
     t0 = time.monotonic()
     dependencies = dict(plan['resolved'])
@@ -711,7 +722,11 @@ def _run_unity_once(
         'scopedRegistries': [{'name': 'ZE Registry', 'url': PUBLIC, 'scopes': list(dependencies)}],
     }
     _prepare_project_layout(project, editor_version, manifest, warm=(verification_mode == 'warm'))
-    request_nonce = secrets.token_hex(16)
+    if request_nonce is not None:
+        if not REQUEST_NONCE_RE.fullmatch(request_nonce):
+            raise ValueError('Invalid request_nonce format')
+    else:
+        request_nonce = secrets.token_hex(16)
     inputs, proof = run_output / 'expected.tsv', run_output / 'unity-observation.json'
     inputs.write_text('\n'.join('\t'.join(row) for row in expected) + '\n', encoding='utf-8')
     prepare_seconds = round(time.monotonic() - t0, 3)
@@ -839,6 +854,7 @@ def verify(
     catalog_packages: dict | None = None,
     release_id: str | None = None,
     launcher: str = 'auto',
+    request_nonce: str | None = None,
 ):
     total_start = time.monotonic()
     plan_path = prepared / 'release-input.json'
@@ -883,6 +899,7 @@ def verify(
             release_id=eff_release_id,
             catalog_packages=catalog_packages,
             launcher=launcher,
+            request_nonce=request_nonce,
         )
 
     ran_warm = False
@@ -919,6 +936,7 @@ def verify(
                             release_id=eff_release_id,
                             catalog_packages=catalog_packages,
                             launcher=launcher,
+                            request_nonce=request_nonce,
                         )
                         state_path = warm_slot / 'warm-slot-state.json'
                         prev = json.loads(state_path.read_text(encoding='utf-8-sig')) if state_path.is_file() else {}
@@ -988,13 +1006,296 @@ def verify(
     }
 
 
+_REMOTE_RUNNER_BOOTSTRAP = r'''
+import base64, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile
+from pathlib import Path, PurePosixPath
+
+VER_RE = re.compile(r'^(\d+)\.(\d+)\.(\d+)([a-z])(\d+)(?:c(\d+))?$')
+def ver_key(v):
+    m = VER_RE.fullmatch(v)
+    if not m: return (0, 0, 0, '', 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5)), int(m.group(6) or 0))
+
+def discover_editor(explicit, preferred_version):
+    if explicit:
+        p = Path(explicit).expanduser()
+        if not p.is_file():
+            raise RuntimeError(f'Remote Unity Editor not found: {p}')
+        return str(p.resolve())
+    env_ed = os.environ.get('ZE_RELEASE_EDITOR', '').strip()
+    if env_ed and Path(env_ed).expanduser().is_file():
+        return str(Path(env_ed).expanduser().resolve())
+    candidates = []
+    roots = [
+        (Path('/Applications/Unity/Hub/Editor'), Path('Unity.app/Contents/MacOS/Unity')),
+        (Path.home() / 'Unity/Hub/Editor', Path('Editor/Unity')),
+        (Path('/opt/unity/Editor'), Path('Editor/Unity')),
+    ]
+    for base, rel in roots:
+        if not base.is_dir():
+            continue
+        for entry in base.iterdir():
+            exe = entry / rel
+            if exe.is_file() and VER_RE.fullmatch(entry.name):
+                candidates.append((entry.name, exe.resolve()))
+    if not candidates:
+        raise RuntimeError('No Unity Editor found on remote host; pass --verify-editor or set ZE_RELEASE_EDITOR')
+    if preferred_version:
+        for v, exe in candidates:
+            if v == preferred_version:
+                return str(exe)
+    candidates.sort(key=lambda item: ver_key(item[0]), reverse=True)
+    return str(candidates[0][1])
+
+raw_payload = sys.stdin.buffer.read()
+with tempfile.TemporaryDirectory(prefix='ze-rel-verify-') as tmp:
+    root = Path(tmp)
+    with tarfile.open(fileobj=io.BytesIO(raw_payload), mode='r:*') as tf:
+        for member in tf.getmembers():
+            rel = PurePosixPath(member.name)
+            if rel.is_absolute() or '..' in rel.parts or not rel.parts:
+                raise RuntimeError(f'Refused unsafe tar member: {member.name}')
+            if member.isdir():
+                (root / Path(*rel.parts)).mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                dst = root / Path(*rel.parts)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(member) as src:
+                    dst.write_bytes(src.read())
+            else:
+                raise RuntimeError(f'Refused non-regular tar member: {member.name}')
+    cfg = json.loads((root / 'remote-config.json').read_text(encoding='utf-8'))
+    editor = discover_editor(cfg.get('editor'), cfg.get('preferredEditorVersion'))
+    out_dir = root / 'output'
+    cmd = [
+        sys.executable, '-B', str(root / 'tools/verify_release.py'),
+        '--prepared', str(root / 'prepared'),
+        '--signed', str(root / 'signed'),
+        '--output', str(out_dir),
+        '--editor', editor,
+        '--seconds', str(int(cfg['seconds'])),
+        '--unity-launcher', str(cfg.get('launcher') or 'auto'),
+        '--release-id', str(cfg['releaseId']),
+        '--request-nonce', str(cfg['requestNonce']),
+    ]
+    if cfg.get('warmSlot'):
+        cmd.extend(['--warm-slot', str(cfg['warmSlot'])])
+    if cfg.get('forceCold'):
+        cmd.append('--force-cold')
+    if cfg.get('public'):
+        cmd.append('--public')
+    if (root / 'catalog/before.mjs').is_file():
+        cmd.extend(['--catalog', str(root / 'catalog/before.mjs')])
+    unity_cli = shutil.which('unity')
+    if unity_cli:
+        cmd.extend(['--unity', unity_cli])
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    files = {}
+    for rel_name in ('unity-trust-receipt.json', 'verify-timings.json', 'skill-receipt.json',
+                     'unity.log', 'warm-attempt/unity.log', 'cold-fallback/unity.log'):
+        fp = out_dir / rel_name
+        if fp.is_file():
+            files[rel_name] = base64.b64encode(fp.read_bytes()).decode('ascii')
+    envelope = {
+        'returncode': proc.returncode,
+        'editor': editor,
+        'stdout': proc.stdout[-4000:],
+        'stderr': proc.stderr[-4000:],
+        'files': files,
+    }
+    sys.stdout.write(json.dumps(envelope, separators=(',', ':')) + '\n')
+'''
+
+
+def _pack_remote_verify_bundle(
+    *,
+    prepared: Path,
+    signed: Path,
+    signed_release: dict,
+    catalog_path: Path | None,
+    config: dict,
+    tools_dir: Path | None = None,
+) -> bytes:
+    source_dir = tools_dir or Path(__file__).resolve().parent
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w') as tf:
+        def _add_bytes(arcname: str, data: bytes) -> None:
+            info = tarfile.TarInfo(arcname)
+            info.size = len(data)
+            info.mode = 0o644
+            tf.addfile(info, io.BytesIO(data))
+
+        _add_bytes('remote-config.json', json.dumps(config, separators=(',', ':')).encode('utf-8'))
+        for tool in _REMOTE_VERIFY_TOOLS:
+            _add_bytes(f'tools/{tool}', (source_dir / tool).read_bytes())
+        for fp in sorted(prepared.rglob('*')):
+            if fp.is_file():
+                rel = fp.relative_to(prepared).as_posix()
+                _add_bytes(f'prepared/{rel}', fp.read_bytes())
+        _add_bytes('signed/signed-release.json', (signed / 'signed-release.json').read_bytes())
+        for name, record in sorted(signed_release.get('packages', {}).items()):
+            asset = record['asset']
+            _add_bytes(f'signed/{name}/{asset}', (signed / name / asset).read_bytes())
+        if catalog_path is not None and catalog_path.is_file():
+            _add_bytes('catalog/before.mjs', catalog_path.read_bytes())
+    return buf.getvalue()
+
+
+def verify_remote(
+    prepared: Path,
+    signed: Path,
+    output: Path,
+    verify_host: str,
+    *,
+    verify_editor: str | None = None,
+    public: bool = False,
+    seconds: int = 300,
+    warm_slot_spec: str | None = 'auto',
+    force_cold: bool = False,
+    catalog_path: Path | None = None,
+    release_id: str | None = None,
+    launcher: str = 'auto',
+    preferred_editor_version: str | None = None,
+    ssh_runner=None,
+) -> dict:
+    """Run signed-archive Unity verification on a remote SSH host (e.g. M5) with local nonce & tree-hash verification."""
+    host = str(verify_host or '').strip()
+    if not SSH_HOST_RE.fullmatch(host):
+        raise ValueError(f'Invalid --verify-host SSH target: {verify_host!r}')
+    total_start = time.monotonic()
+    plan_path = prepared / 'release-input.json'
+    plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
+    signed_release = run(plan_path, signed, verify_only=True)
+    if signed_release.get('schemaVersion') not in (2, 3):
+        raise ValueError('Use a generic signed release cohort')
+    output.mkdir(parents=True, exist_ok=False)
+
+    eff_release_id = release_id or f"{plan['commit'][:12]}-{hashlib.sha256(plan_path.read_bytes()).hexdigest()[:12]}"
+    request_nonce = secrets.token_hex(16)
+    expected: list[tuple[str, str, str, str, str, str, str]] = []
+    for name, record in signed_release['packages'].items():
+        version = signed_release['versions'][name]
+        source = 'Registry' if public else 'LocalTarball'
+        archive = signed / name / record['asset']
+        tree_sha = delivered_tree_digest(archive)
+        expected.append((name, version, source, plan['organizationKey'], plan['commit'], record['sha256'], tree_sha))
+
+    cfg = {
+        'editor': str(verify_editor).strip() if verify_editor else None,
+        'preferredEditorVersion': (
+            preferred_editor_version
+            if preferred_editor_version and preferred_editor_version != UNKNOWN_EDITOR_VERSION
+            else None
+        ),
+        'seconds': int(seconds),
+        'launcher': _resolve_launcher_mode(launcher),
+        'warmSlot': None if force_cold else (str(warm_slot_spec).strip() if warm_slot_spec else None),
+        'forceCold': bool(force_cold),
+        'public': bool(public),
+        'releaseId': eff_release_id,
+        'requestNonce': request_nonce,
+    }
+    tar_bytes = _pack_remote_verify_bundle(
+        prepared=prepared,
+        signed=signed,
+        signed_release=signed_release,
+        catalog_path=catalog_path,
+        config=cfg,
+    )
+    ssh_cmd = [
+        'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+        '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3',
+        host, f'python3 -B -c {json.dumps(_REMOTE_RUNNER_BOOTSTRAP)}',
+    ]
+    if ssh_runner is not None:
+        proc = ssh_runner(ssh_cmd, tar_bytes, int(seconds) + 90)
+    else:
+        proc = subprocess.run(
+            ssh_cmd,
+            input=tar_bytes,
+            capture_output=True,
+            timeout=int(seconds) + 90,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    if proc.returncode != 0:
+        err_txt = (proc.stderr or b'').decode('utf-8', errors='replace').strip()
+        raise RuntimeError(f'Remote Unity verification SSH failed on {host} (exit {proc.returncode}): {err_txt[-500:]}')
+
+    stdout_lines = [ln for ln in (proc.stdout or b'').decode('utf-8', errors='replace').splitlines() if ln.strip()]
+    if not stdout_lines:
+        raise RuntimeError(f'Remote Unity verification on {host} returned empty output')
+    envelope = json.loads(stdout_lines[-1])
+    returned_files = envelope.get('files') or {}
+    for rel_name, b64_data in returned_files.items():
+        rel = PurePosixPath(rel_name)
+        if rel.is_absolute() or '..' in rel.parts:
+            raise ValueError(f'Refused unsafe returned artifact path: {rel_name}')
+        dst = output / Path(*rel.parts)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(base64.b64decode(b64_data))
+
+    if int(envelope.get('returncode', 1)) != 0:
+        detail = (envelope.get('stderr') or envelope.get('stdout') or '').strip()
+        raise RuntimeError(f'Remote Unity verification failed on {host} (exit {envelope.get("returncode")}): {detail[-600:]}')
+
+    accepted = output / 'unity-trust-receipt.json'
+    if not accepted.is_file():
+        raise RuntimeError(f'Remote Unity verification on {host} did not return unity-trust-receipt.json')
+    receipt = json.loads(accepted.read_text(encoding='utf-8'))
+    remote_editor = str(envelope.get('editor') or '')
+    remote_editor_ver = detect_editor_version(remote_editor) if remote_editor else UNKNOWN_EDITOR_VERSION
+    actual_mode = str(receipt.get('verificationMode') or '')
+    if actual_mode not in ('warm', 'cold'):
+        raise ValueError(f'Unexpected remote verificationMode: {actual_mode!r}')
+    if force_cold and actual_mode != 'cold':
+        raise ValueError('Remote Unity verification ignored --force-cold')
+
+    # Fail-closed local validation against our controller-generated nonce, releaseId, and local archive tree hashes!
+    sig_count = validate_receipt(
+        receipt,
+        expected,
+        request_nonce=request_nonce,
+        release_id=eff_release_id,
+        editor_version=remote_editor_ver,
+        verification_mode=actual_mode,
+    )
+    if not public:
+        blob_cache = default_blob_cache_dir()
+        for name, record in signed_release['packages'].items():
+            _cache_verified_archive(signed / name / record['asset'], record, blob_cache)
+
+    timings_path = output / 'verify-timings.json'
+    timings_report = json.loads(timings_path.read_text(encoding='utf-8')) if timings_path.is_file() else {}
+    timings_report.update({
+        'remoteHost': host,
+        'remoteEditor': remote_editor,
+        'remoteEditorVersion': remote_editor_ver,
+        'controllerTotalSeconds': round(time.monotonic() - total_start, 3),
+    })
+    _atomic_write_text(timings_path, json.dumps(timings_report, indent=2, ensure_ascii=False) + '\n')
+    return {
+        'signatureCount': sig_count,
+        'receipt': str(accepted),
+        'registry': public,
+        'verificationMode': actual_mode,
+        'fallbackUsed': bool(timings_report.get('fallbackUsed', False)),
+        'coldReasons': list(timings_report.get('coldReasons') or []),
+        'remoteHost': host,
+        'timings': timings_report,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepared', type=Path, required=True)
     parser.add_argument('--signed', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--unity', type=Path, help='Optional Unity CLI fallback binary (not required for direct-batchmode)')
-    parser.add_argument('--editor', type=Path, required=True)
+    parser.add_argument('--editor', type=Path, help='Local Unity Editor executable (required unless --verify-host is set)')
+    parser.add_argument('--verify-host', default=os.environ.get('ZE_RELEASE_VERIFY_HOST'),
+                        help='Optional remote SSH host (e.g. zgs-dev-macos-01) to run Unity verification off-box')
+    parser.add_argument('--verify-editor', default=os.environ.get('ZE_RELEASE_VERIFY_EDITOR'),
+                        help='Optional Unity Editor path on --verify-host (auto-discovered when omitted)')
     parser.add_argument('--unity-launcher', choices=UNITY_LAUNCHERS,
                         default=os.environ.get('ZE_RELEASE_UNITY_LAUNCHER', 'auto'),
                         help='Unity invocation launcher: auto (direct Editor batchmode with CLI fallback), direct, or cli')
@@ -1005,22 +1306,44 @@ def main():
     parser.add_argument('--force-cold', action='store_true', help='Force cold isolated Unity verification')
     parser.add_argument('--catalog', type=Path, help='Optional baseline catalog for high-risk cold-fallback classification')
     parser.add_argument('--release-id', help='Optional release identifier bound into the Unity trust receipt')
+    parser.add_argument('--request-nonce', help='Optional caller-bound nonce verified against the Unity trust receipt')
     args = parser.parse_args()
-    catalog_packages = catalog_json(args.catalog.resolve())['packages'] if args.catalog else None
-    result = verify(
-        args.prepared.resolve(),
-        args.signed.resolve(),
-        args.output.resolve(),
-        args.unity.resolve() if args.unity else None,
-        args.editor.resolve(),
-        args.public,
-        args.seconds,
-        warm_slot=resolve_warm_slot(args.warm_slot, args.editor),
-        force_cold=args.force_cold,
-        catalog_packages=catalog_packages,
-        release_id=args.release_id,
-        launcher=args.unity_launcher,
-    )
+    if args.verify_host:
+        pref_ver = detect_editor_version(args.editor) if args.editor else None
+        result = verify_remote(
+            args.prepared.resolve(),
+            args.signed.resolve(),
+            args.output.resolve(),
+            args.verify_host,
+            verify_editor=args.verify_editor,
+            public=args.public,
+            seconds=args.seconds,
+            warm_slot_spec=args.warm_slot or 'auto',
+            force_cold=args.force_cold,
+            catalog_path=args.catalog.resolve() if args.catalog else None,
+            release_id=args.release_id,
+            launcher=args.unity_launcher,
+            preferred_editor_version=pref_ver,
+        )
+    else:
+        if not args.editor:
+            parser.error('--editor is required when --verify-host is not set')
+        catalog_packages = catalog_json(args.catalog.resolve())['packages'] if args.catalog else None
+        result = verify(
+            args.prepared.resolve(),
+            args.signed.resolve(),
+            args.output.resolve(),
+            args.unity.resolve() if args.unity else None,
+            args.editor.resolve(),
+            args.public,
+            args.seconds,
+            warm_slot=resolve_warm_slot(args.warm_slot, args.editor),
+            force_cold=args.force_cold,
+            catalog_packages=catalog_packages,
+            release_id=args.release_id,
+            launcher=args.unity_launcher,
+            request_nonce=args.request_nonce,
+        )
     print(json.dumps(result))
 
 

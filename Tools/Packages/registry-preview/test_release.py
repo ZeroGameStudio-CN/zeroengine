@@ -166,6 +166,102 @@ class ReleaseBoundaries(unittest.TestCase):
             self.assertIsNone(resolve_warm_slot('none', Path('D:/Unity/6000.8.1f1/Editor/Unity.exe'), cache_root=cache))
             self.assertIsNone(resolve_warm_slot(None, Path('D:/Unity/6000.8.1f1/Editor/Unity.exe'), cache_root=cache))
 
+    def test_verify_remote_enforces_host_validation_nonce_and_tree_hash(self):
+        from sign_release import tree_digest
+        from verify_release import delivered_tree_digest, verify_remote
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared = root / 'prepared'
+            signed = root / 'signed'
+            pkg_src = prepared / 'source' / self.name
+            pkg_src.mkdir(parents=True)
+            (signed / self.name).mkdir(parents=True)
+            pkg_json = json.dumps({
+                'name': self.name, 'version': '1.1.0', 'displayName': 'ZeroEngine Activity',
+                'zgsPilot': {'sourceCommit': 'a' * 40, 'sourceTree': 'b' * 40},
+            }).encode('utf-8')
+            (pkg_src / 'package.json').write_bytes(pkg_json)
+            src_sha256 = tree_digest({'package.json': pkg_json})
+            asset = f'{self.name}-1.1.0.tgz'
+            archive_path = signed / self.name / asset
+            with tarfile.open(archive_path, 'w:gz') as tf:
+                for rel_name, data in (('package/package.json', pkg_json), ('package/.attestation.p7m', b'sig')):
+                    info = tarfile.TarInfo(rel_name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            raw_bytes = archive_path.read_bytes()
+            sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
+            sha512_b64 = 'sha512-' + base64.b64encode(hashlib.sha512(raw_bytes).digest()).decode()
+            (prepared / 'release-input.json').write_text(json.dumps({
+                'schemaVersion': 2, 'commit': 'a' * 40, 'organizationKey': '123',
+                'resolved': {self.name: '1.1.0'},
+                'packages': {self.name: {
+                    'version': '1.1.0',
+                    'sourceTree': 'b' * 40,
+                    'sourceSha256': src_sha256,
+                    'dependencies': {},
+                }},
+            }), encoding='utf-8')
+            (signed / 'signed-release.json').write_text(json.dumps({
+                'schemaVersion': 2, 'sourceCommit': 'a' * 40, 'organizationKey': '123',
+                'versions': {self.name: '1.1.0'},
+                'packages': {self.name: {
+                    'asset': asset, 'bytes': len(raw_bytes), 'sha256': sha256_hex, 'sha512': sha512_b64,
+                }},
+            }), encoding='utf-8')
+            tree_sha = delivered_tree_digest(archive_path)
+
+            with self.assertRaisesRegex(ValueError, 'Invalid --verify-host'):
+                verify_remote(prepared, signed, root / 'bad-host', '-oProxyCommand=evil')
+
+            def fake_ssh(cmd, payload, timeout, *, tamper_nonce=False):
+                with tarfile.open(fileobj=io.BytesIO(payload), mode='r:*') as tf:
+                    names = tf.getnames()
+                    self.assertIn(f'prepared/source/{self.name}/package.json', names)
+                    self.assertIn(f'signed/{self.name}/{asset}', names)
+                    cfg = json.loads(tf.extractfile('remote-config.json').read().decode('utf-8'))
+                nonce = ('0' * 32) if tamper_nonce else cfg['requestNonce']
+                receipt = {
+                    'requestNonce': nonce,
+                    'releaseId': cfg['releaseId'],
+                    'verificationMode': 'warm',
+                    'editorVersion': '6000.7.0f1',
+                    'resolvedGraphSha256': 'c' * 64,
+                    'packages': [{
+                        'name': self.name, 'version': '1.1.0', 'source': 'LocalTarball',
+                        'sha256': sha256_hex, 'signatureStatus': 'Valid',
+                        'installedTreeSha256': tree_sha,
+                    }],
+                }
+                timings = {'mode': 'warm', 'unitySeconds': 14.2, 'fallbackUsed': False, 'coldReasons': []}
+                env = {
+                    'returncode': 0,
+                    'editor': '/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/MacOS/Unity',
+                    'stdout': '', 'stderr': '',
+                    'files': {
+                        'unity-trust-receipt.json': base64.b64encode(json.dumps(receipt).encode()).decode(),
+                        'verify-timings.json': base64.b64encode(json.dumps(timings).encode()).decode(),
+                    },
+                }
+                return type('P', (), {'returncode': 0, 'stdout': json.dumps(env).encode(), 'stderr': b''})()
+
+            res = verify_remote(
+                prepared, signed, root / 'ok-out', 'zgs-dev-macos-01',
+                release_id='run-remote-1', ssh_runner=fake_ssh,
+            )
+            self.assertEqual(res['signatureCount'], 1)
+            self.assertEqual(res['remoteHost'], 'zgs-dev-macos-01')
+            self.assertEqual(res['verificationMode'], 'warm')
+            saved_timings = json.loads((root / 'ok-out/verify-timings.json').read_text(encoding='utf-8'))
+            self.assertEqual(saved_timings['remoteEditorVersion'], '6000.7.0f1')
+
+            with self.assertRaisesRegex(ValueError, 'requestNonce mismatch'):
+                verify_remote(
+                    prepared, signed, root / 'bad-nonce', 'zgs-dev-macos-01',
+                    release_id='run-remote-2',
+                    ssh_runner=lambda c, p, t: fake_ssh(c, p, t, tamper_nonce=True),
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -28,7 +28,9 @@ from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
 from publish_release import PUBLIC, dump, get, prepare_backup, verify_bytes
 from sign_release import DELIVERY_PROFILES, GIT_ID, PACKAGE, VERSION, catalog_json, plan_selected, prepare_selected
-from verify_release import UNITY_LAUNCHERS, resolve_warm_slot, verify
+from verify_release import (
+    UNITY_LAUNCHERS, detect_editor_version, resolve_warm_slot, verify, verify_remote,
+)
 from worker_release import TOOLS, require_trust, tool_digest, unpack_bundle, write_bundle
 
 
@@ -537,13 +539,28 @@ def release(args, selection, output):
         if not local_proof.exists():
             if local_proof.parent.exists():
                 raise RuntimeError('Resolve the original isolated Unity attempt before retrying')
-            parallel_tasks['unity'] = lambda: verify(
-                prepared, signed, local_proof.parent,
-                args.unity, args.editor, False, args.unity_seconds,
-                warm_slot=warm_slot, force_cold=force_cold,
-                catalog_packages=before_catalog_packages, release_id=intent['run'],
-                launcher=getattr(args, 'unity_launcher', 'auto'),
-            )
+            verify_host = (getattr(args, 'verify_host', None) or '').strip()
+            if verify_host:
+                pref_ver = detect_editor_version(args.editor) if getattr(args, 'editor', None) else None
+                parallel_tasks['unity'] = lambda: verify_remote(
+                    prepared, signed, local_proof.parent, verify_host,
+                    verify_editor=getattr(args, 'verify_editor', None),
+                    public=False, seconds=args.unity_seconds,
+                    warm_slot_spec=getattr(args, 'warm_slot', 'auto'),
+                    force_cold=force_cold,
+                    catalog_path=before,
+                    release_id=intent['run'],
+                    launcher=getattr(args, 'unity_launcher', 'auto'),
+                    preferred_editor_version=pref_ver,
+                )
+            else:
+                parallel_tasks['unity'] = lambda: verify(
+                    prepared, signed, local_proof.parent,
+                    args.unity, args.editor, False, args.unity_seconds,
+                    warm_slot=warm_slot, force_cold=force_cold,
+                    catalog_packages=before_catalog_packages, release_id=intent['run'],
+                    launcher=getattr(args, 'unity_launcher', 'auto'),
+                )
         if storage_mode == 'r2' and cas_backend is not None:
             parallel_tasks['r2_stage_blobs'] = lambda: stage_signed_blobs(cas_backend, signed, signature)
         run_post_sign_parallel(parallel_tasks, output=output)
@@ -796,6 +813,10 @@ def main():
     parser.add_argument('--output', type=Path, help='External release evidence directory')
     parser.add_argument('--project', type=Path, help='Check a consumer project using signed ZE archives')
     parser.add_argument('--editor', default=os.environ.get('ZE_RELEASE_EDITOR'))
+    parser.add_argument('--verify-host', default=os.environ.get('ZE_RELEASE_VERIFY_HOST'),
+                        help='Optional remote SSH host (e.g. zgs-dev-macos-01) for off-box Unity signature verification')
+    parser.add_argument('--verify-editor', default=os.environ.get('ZE_RELEASE_VERIFY_EDITOR'),
+                        help='Optional Unity Editor path on --verify-host (auto-discovered when omitted)')
     parser.add_argument('--wrangler', default=os.environ.get('ZE_RELEASE_WRANGLER'))
     parser.add_argument('--unity', default='unity')
     parser.add_argument('--unity-launcher', choices=UNITY_LAUNCHERS,
@@ -861,16 +882,20 @@ def main():
     need_wrangler = args.storage == 'embedded' or (
         args.storage == 'kv' and args.r2_local_root is None and not has_kv_api_creds
     )
-    if not args.output or not args.editor or (need_wrangler and not args.wrangler):
-        parser.error('Provide an evidence directory, Unity Editor and Wrangler JavaScript entry point')
-    required_tools = ['editor']
-    if args.unity_launcher == 'cli':
+    use_remote_verify = bool((args.verify_host or '').strip())
+    if not args.output or (not use_remote_verify and not args.editor) or (need_wrangler and not args.wrangler):
+        parser.error('Provide an evidence directory, Unity Editor (or --verify-host) and Wrangler JavaScript entry point')
+    required_tools = [] if use_remote_verify else ['editor']
+    if not use_remote_verify and args.unity_launcher == 'cli':
         required_tools.append('unity')
     if need_wrangler:
         required_tools.extend(('node', 'wrangler'))
     for name in required_tools:
         setattr(args, name, executable(parser, getattr(args, name), name))
-    if args.unity_launcher != 'cli':
+    if use_remote_verify and args.editor:
+        cand_ed = Path(args.editor).expanduser()
+        args.editor = cand_ed.resolve() if cand_ed.is_file() else cand_ed
+    if not use_remote_verify and args.unity_launcher != 'cli':
         if args.unity:
             cand = Path(args.unity).expanduser()
             found = cand if cand.is_file() else shutil.which(str(args.unity))

@@ -91,6 +91,8 @@ publisher.
 python -B Tools/Packages/registry-preview/release.py --commit <tested-commit> --package <changed-package-id> --delivery-matrix Tools/Packages/registry-preview/delivery-matrix.json --output <new-external-directory>
 ```
 
+To offload Unity signature verification from a loaded Windows workstation to a remote SSH host such as M5 (`zgs-dev-macos-01`), pass `--verify-host <ssh-host>` (or set `ZE_RELEASE_VERIFY_HOST`; optional `--verify-editor` / `ZE_RELEASE_VERIFY_EDITOR`, auto-discovered dynamically on the remote host when omitted). The controller generates a fresh `requestNonce`, streams only the exact signed archives and scripts into an auto-cleaned remote temp directory, uses the remote host's own version-keyed warm slot, and locally re-validates the returned `unity-trust-receipt.json` (`requestNonce`, `releaseId`, `editorVersion`, signature status, and `installedTreeSha256`) before Worker01 staging.
+
 By default, `release.py` auto-detects `--storage` from `wrangler.toml` (`kv` when
 `ZE_CATALOG_KV` is bound, `r2` when `ZE_CATALOG_R2` is bound, else `embedded`),
 defaults `--warm-slot` to `auto` (dynamic per-Editor-version cache under
