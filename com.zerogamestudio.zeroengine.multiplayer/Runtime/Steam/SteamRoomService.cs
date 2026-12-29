@@ -13,6 +13,7 @@ namespace ZeroEngine.Multiplayer.Steam
         IRoomStatePublisher,
         IRemoteConnectionAuthorizer,
         IRoomDirectory,
+        IRoomCodeDirectory,
         ILobbyReadinessService
     {
         private readonly ISteamRuntime _runtime;
@@ -22,6 +23,12 @@ namespace ZeroEngine.Multiplayer.Steam
         private readonly SteamLobbyOperationTimeouts _timeouts;
         private readonly string _readinessKey;
         private readonly SteamInviteRouter _inviteRouter;
+        private readonly ISteamPingApi _pingApi;
+        private readonly SteamPingLocationEstimator _latencyEstimator;
+        private readonly bool _ownsLatencyEstimator;
+        private readonly BuildMatchPolicy _buildMatchPolicy;
+        private readonly bool _publishRoomCodeOnCreate;
+        private readonly Func<string> _roomCodeGenerator;
 
         private OperationClaim<RoomSnapshot> _createOperation;
         private JoinOperation _joinOperation;
@@ -29,6 +36,7 @@ namespace ZeroEngine.Multiplayer.Steam
         private RoomSnapshot _currentRoom;
         private CSteamID _currentLobby = CSteamID.Nil;
         private (CSteamID Lobby, SessionId Session, PlatformUserId Member, bool Ready)? _acceptedLocalReadiness;
+        private bool _needsPingLocationRepublish;
         private bool _disposed;
 
         public SteamRoomService(ISteamRuntime runtime, string metadataPrefix)
@@ -42,6 +50,21 @@ namespace ZeroEngine.Multiplayer.Steam
             ISteamLobbyApi lobbyApi,
             IOperationTimer operationTimer = null,
             SteamLobbyOperationTimeouts? timeouts = null)
+            : this(runtime, metadataPrefix, lobbyApi, operationTimer, timeouts, null, BuildMatchPolicy.Exact, false, null, null)
+        {
+        }
+
+        public SteamRoomService(
+            ISteamRuntime runtime,
+            string metadataPrefix,
+            ISteamLobbyApi lobbyApi,
+            IOperationTimer operationTimer,
+            SteamLobbyOperationTimeouts? timeouts,
+            ISteamPingApi pingApi,
+            BuildMatchPolicy buildMatchPolicy = BuildMatchPolicy.Exact,
+            bool publishRoomCodeOnCreate = false,
+            Func<string> roomCodeGenerator = null,
+            SteamPingLocationEstimator latencyEstimator = null)
         {
             _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
             _metadataPrefix = SteamRoomMetadata.NormalizePrefix(metadataPrefix);
@@ -59,6 +82,25 @@ namespace ZeroEngine.Multiplayer.Steam
             _lobbyApi.LobbyDataUpdated += OnLobbyDataUpdated;
             _inviteRouter = new SteamInviteRouter(_runtime);
             _inviteRouter.JoinRequested += OnJoinRequested;
+            _pingApi = pingApi;
+            _buildMatchPolicy = buildMatchPolicy;
+            _publishRoomCodeOnCreate = publishRoomCodeOnCreate;
+            _roomCodeGenerator = roomCodeGenerator ?? (() => RoomCodeUtility.Generate(RoomCodeUtility.DefaultLength));
+            if (latencyEstimator != null)
+            {
+                _latencyEstimator = latencyEstimator;
+                _ownsLatencyEstimator = false;
+            }
+            else if (_pingApi != null)
+            {
+                _latencyEstimator = new SteamPingLocationEstimator(_runtime, _pingApi);
+                _ownsLatencyEstimator = true;
+            }
+
+            if (_pingApi != null)
+            {
+                _pingApi.RelayNetworkReadinessChanged += OnRelayNetworkReadinessChanged;
+            }
         }
 
         public bool IsAvailable => !_disposed && _runtime.IsAvailable;
@@ -118,7 +160,11 @@ namespace ZeroEngine.Multiplayer.Steam
 
             if (!snapshot.Succeeded)
             {
-                if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && _currentRoom != null)
+                if (snapshot.ErrorCode == MultiplayerErrorCode.RoomDisbanded && _currentRoom != null)
+                {
+                    ApplyDisbandedRoomAndRaiseClosed(_currentLobby, _currentRoom, _currentRoom.HostId);
+                }
+                else if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && _currentRoom != null)
                 {
                     Raise(RoomEventType.HostLeft, _currentRoom, _currentRoom.HostId);
                 }
@@ -137,8 +183,17 @@ namespace ZeroEngine.Multiplayer.Steam
             return snapshot;
         }
 
+        public Task<OperationResult<RoomSnapshot>> CreateAsync(
+            RoomCreateOptions options,
+            CancellationToken cancellationToken)
+        {
+            string roomCode = _publishRoomCodeOnCreate ? _roomCodeGenerator() : string.Empty;
+            return CreateAsync(options, roomCode, cancellationToken);
+        }
+
         public async Task<OperationResult<RoomSnapshot>> CreateAsync(
             RoomCreateOptions options,
+            string roomCode,
             CancellationToken cancellationToken)
         {
             ThrowIfDisposed();
@@ -160,12 +215,33 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.operation_busy");
             }
 
+            string initialPingLocation = string.Empty;
+            bool pendingPingLocation = false;
+            if (_pingApi != null)
+            {
+                _pingApi.InitRelayNetworkAccess();
+                if (_pingApi.IsRelayNetworkReady() &&
+                    _pingApi.TryGetLocalPingLocationString(out string rawPingLocation))
+                {
+                    if (SteamRoomMetadata.TrySanitizePingLocation(rawPingLocation, out string safePingLocation))
+                    {
+                        initialPingLocation = safePingLocation;
+                    }
+                }
+                else
+                {
+                    pendingPingLocation = true;
+                }
+            }
+
             OperationResult<IReadOnlyDictionary<string, string>> metadata = SteamRoomMetadata.TryCreate(
                 _metadataPrefix,
                 options,
                 new SessionId(Guid.NewGuid().ToString("N")),
                 1,
-                LocalUser.Id);
+                LocalUser.Id,
+                roomCode,
+                initialPingLocation);
             if (!metadata.Succeeded)
             {
                 return OperationResult<RoomSnapshot>.FromFailure(metadata.Result);
@@ -181,12 +257,22 @@ namespace ZeroEngine.Multiplayer.Steam
             _createOperation = claim;
             try
             {
-                return await RunLobbyOperationAsync(claim, () =>
+                OperationResult<RoomSnapshot> result = await RunLobbyOperationAsync(claim, () =>
                 {
                     _lobbyApi.CreateLobby(ToLobbyType(options.Visibility), options.MaxMembers,
                         (callback, ioFailure) => OnLobbyCreated(claim, metadata.Value, callback, ioFailure));
                     return null;
                 }, _timeouts.Create, "create", cancellationToken);
+                if (result.Succeeded)
+                {
+                    _needsPingLocationRepublish = pendingPingLocation;
+                    if (_needsPingLocationRepublish && _pingApi != null && _pingApi.IsRelayNetworkReady())
+                    {
+                        TryRepublishLocalPingLocation();
+                    }
+                }
+
+                return result;
             }
             finally
             {
@@ -308,6 +394,14 @@ namespace ZeroEngine.Multiplayer.Steam
                     closed = TryCloseStage(() => _lobbyApi.SetLobbyData(_currentLobby, Key("joinable"), "0"), "joinable_zero");
                     if (!closed.Succeeded)
                         return Task.FromResult(closed);
+                    string codeKey = Key(SteamRoomMetadata.RoomCodeKeySuffix);
+                    string existingCode = _lobbyApi.GetLobbyData(_currentLobby, codeKey);
+                    if (!string.IsNullOrEmpty(existingCode) || (previous != null && !string.IsNullOrEmpty(previous.RoomCode)))
+                    {
+                        closed = TryCloseStage(() => _lobbyApi.SetLobbyData(_currentLobby, codeKey, string.Empty), "clear_room_code");
+                        if (!closed.Succeeded)
+                            return Task.FromResult(closed);
+                    }
                 }
 
                 _lobbyApi.LeaveLobby(_currentLobby);
@@ -435,12 +529,15 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.state_update_requires_host");
             }
 
-            if ((!_currentRoom.IsJoinable || !room.IsJoinable) && !HasSameSeats(_currentRoom.Members, room.Members))
+            if ((!_currentRoom.IsJoinable || !room.IsJoinable) &&
+                !room.IsClosed &&
+                !IsSubsetOfAdmittedSeats(_currentRoom.Members, room.Members))
             {
                 return OperationResult.Failure(MultiplayerErrorCode.SeatClaimed, "multiplayer.steam.admission_roster_changed");
             }
 
-            string state = ToMetadataState(room.Phase);
+            string state = room.IsClosed ? "closed" : ToMetadataState(room.Phase);
+            bool effectiveJoinable = !room.IsClosed && room.IsJoinable;
             bool generationWritten = _lobbyApi.SetLobbyData(
                 _currentLobby,
                 Key("generation"),
@@ -449,10 +546,52 @@ namespace ZeroEngine.Multiplayer.Steam
             bool joinableWritten = _lobbyApi.SetLobbyData(
                 _currentLobby,
                 Key("joinable"),
-                room.IsJoinable ? "1" : "0");
+                effectiveJoinable ? "1" : "0");
+
+            bool extraMetadataWritten = true;
+            if (room.IsClosed)
+            {
+                string closeReasonValue = SteamRoomMetadata.CloseReasonToString(room.ClosedReason);
+                if (!string.IsNullOrEmpty(closeReasonValue))
+                {
+                    extraMetadataWritten &= _lobbyApi.SetLobbyData(
+                        _currentLobby,
+                        Key(SteamRoomMetadata.CloseReasonKeySuffix),
+                        closeReasonValue);
+                }
+
+                string existingCode = _lobbyApi.GetLobbyData(_currentLobby, Key(SteamRoomMetadata.RoomCodeKeySuffix));
+                if (!string.IsNullOrEmpty(existingCode) || !string.IsNullOrEmpty(_currentRoom.RoomCode))
+                {
+                    extraMetadataWritten &= _lobbyApi.SetLobbyData(
+                        _currentLobby,
+                        Key(SteamRoomMetadata.RoomCodeKeySuffix),
+                        string.Empty);
+                }
+
+                _needsPingLocationRepublish = false;
+            }
+            else if (!string.Equals(room.RoomCode, _currentRoom.RoomCode, StringComparison.Ordinal))
+            {
+                if (string.IsNullOrEmpty(room.RoomCode))
+                {
+                    extraMetadataWritten &= _lobbyApi.SetLobbyData(
+                        _currentLobby,
+                        Key(SteamRoomMetadata.RoomCodeKeySuffix),
+                        string.Empty);
+                }
+                else if (RoomCodeUtility.TryNormalize(room.RoomCode, out string normalizedCode))
+                {
+                    extraMetadataWritten &= _lobbyApi.SetLobbyData(
+                        _currentLobby,
+                        Key(SteamRoomMetadata.RoomCodeKeySuffix),
+                        normalizedCode);
+                }
+            }
+
             PublishHostSeatsIfChanged(_currentLobby, room);
-            bool lobbyUpdated = _lobbyApi.SetLobbyJoinable(_currentLobby, room.IsJoinable);
-            if (!generationWritten || !stateWritten || !joinableWritten || !lobbyUpdated)
+            bool lobbyUpdated = _lobbyApi.SetLobbyJoinable(_currentLobby, effectiveJoinable);
+            if (!generationWritten || !stateWritten || !joinableWritten || !extraMetadataWritten || !lobbyUpdated)
             {
                 return OperationResult.Failure(
                     MultiplayerErrorCode.CreateFailed,
@@ -461,6 +600,110 @@ namespace ZeroEngine.Multiplayer.Steam
 
             _currentRoom = room;
             return OperationResult.Success();
+        }
+
+        /// <summary>
+        /// Explicitly disbands the hosted Steam lobby: writes <c>state="closed"</c>, <c>joinable="0"</c>,
+        /// <c>close_reason_v1="disbanded"</c>, clears <c>code_v1</c>, and bumps <c>SessionGeneration</c>
+        /// so 0.17 clients converge to <c>HostLeft</c> while 0.18 clients detect <c>RoomDisbanded</c>.
+        /// </summary>
+        public Task<OperationResult> DisbandRoomAsync(string reasonKey, CancellationToken cancellationToken)
+        {
+            ThrowIfDisposed();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromResult(OperationResult.Failure(
+                    MultiplayerErrorCode.Cancelled,
+                    "multiplayer.error.cancelled"));
+            }
+
+            OperationResult available = EnsureAvailable();
+            if (!available.Succeeded)
+            {
+                return Task.FromResult(available);
+            }
+
+            if (!_currentLobby.IsValid() || _currentRoom == null || !_currentRoom.IsHost(LocalUser.Id))
+            {
+                return Task.FromResult(OperationResult.Failure(
+                    MultiplayerErrorCode.ModerationDenied,
+                    "multiplayer.steam.state_update_requires_host"));
+            }
+
+            RoomSnapshot disbanded = _currentRoom.WithClosed(
+                RoomClosedReason.HostDisbanded,
+                _currentRoom.SessionGeneration + 1,
+                clearRoomCode: true);
+            OperationResult published = PublishRoomState(disbanded);
+            if (!published.Succeeded)
+            {
+                return Task.FromResult(published);
+            }
+
+            Raise(RoomEventType.Closed, disbanded, default(PlatformUserId));
+            return Task.FromResult(OperationResult.Success());
+        }
+
+        /// <summary>
+        /// Re-publishes the host's local SDR ping location (<c>&lt;prefix&gt;ploc_v1</c>) once relay
+        /// network access reaches Current. Oversized (&gt;255 char) or missing locations are skipped safely.
+        /// </summary>
+        public bool TryRepublishLocalPingLocation()
+        {
+            if (_disposed || _pingApi == null || !IsAvailable ||
+                !_currentLobby.IsValid() || _currentRoom == null ||
+                _currentRoom.IsClosed || !_currentRoom.IsHost(LocalUser.Id))
+            {
+                return false;
+            }
+
+            if (_lobbyApi.GetLobbyOwner(_currentLobby).m_SteamID != ParseUserId(LocalUser.Id))
+            {
+                return false;
+            }
+
+            if (!_pingApi.IsRelayNetworkReady() ||
+                !_pingApi.TryGetLocalPingLocationString(out string rawPingLocation) ||
+                !SteamRoomMetadata.TrySanitizePingLocation(rawPingLocation, out string safePingLocation))
+            {
+                return false;
+            }
+
+            try
+            {
+                string key = Key(SteamRoomMetadata.PingLocationKeySuffix);
+                string existing = _lobbyApi.GetLobbyData(_currentLobby, key) ?? string.Empty;
+                if (string.Equals(existing, safePingLocation, StringComparison.Ordinal))
+                {
+                    _needsPingLocationRepublish = false;
+                    return true;
+                }
+
+                if (_lobbyApi.SetLobbyData(_currentLobby, key, safePingLocation))
+                {
+                    _needsPingLocationRepublish = false;
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // Best-effort metadata publish.
+            }
+
+            return false;
+        }
+
+        private void OnRelayNetworkReadinessChanged(bool ready)
+        {
+            if (!ready || _disposed)
+            {
+                return;
+            }
+
+            if (_needsPingLocationRepublish)
+            {
+                TryRepublishLocalPingLocation();
+            }
         }
 
         public OperationResult AuthorizeRemoteUser(PlatformUserId userId)
@@ -558,12 +801,23 @@ namespace ZeroEngine.Multiplayer.Steam
 
             _disposed = true;
             _searchOperation?.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
+            _codeSearchOperation?.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
             _createOperation?.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
             _joinOperation?.Claim.TryRetire(MultiplayerErrorCode.Cancelled, "multiplayer.error.cancelled");
             CompleteRefresh(_refreshOperation, CancelledRoom());
             _createOperation = null;
             _joinOperation = null;
             ClearCurrentLobby();
+            if (_pingApi != null)
+            {
+                _pingApi.RelayNetworkReadinessChanged -= OnRelayNetworkReadinessChanged;
+            }
+
+            if (_ownsLatencyEstimator && _latencyEstimator != null)
+            {
+                _latencyEstimator.Dispose();
+            }
+
             _inviteRouter.JoinRequested -= OnJoinRequested;
             _inviteRouter.Dispose();
             _lobbyApi.LobbyChatUpdated -= OnLobbyChatUpdated;
@@ -577,6 +831,7 @@ namespace ZeroEngine.Multiplayer.Steam
             _currentLobby = CSteamID.Nil;
             _currentRoom = null;
             _acceptedLocalReadiness = null;
+            _needsPingLocationRepublish = false;
         }
 
         private void LeaveDuringDisposal(CSteamID lobby)

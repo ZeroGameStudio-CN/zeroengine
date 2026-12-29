@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.18.0] - 2026-12-29
+### Added
+- **ZeroEngine.Multiplayer.Presence** (new engine-free assembly; references ONLY `Core` and `Replication`):
+  - **Pointer Presence**: `PointerPresenceModels`, `PointerWorldBounds`, `PointerQuantizer` (16-bit normalized and bounded World2D/World3D quantization rejecting `NaN`/`Inf`/zero-extent/OOB), `PointerPresenceBudgetConfig` (tiered 1–4P / 5–8P / 9–16P / 17–32P Hz and MTU-safe `<=1024B` budgets), `PointerPresenceAuthority` (ListenHost + DedicatedServer `localSeatIndex = -1`, monotonic `GateGeneration`, per-seat `MessageSequenceGate` ingress guard before `LatestPoseSlot[32]`, per-seat token-bucket rate limiter, fair round-robin MTU-safe batched pose pump), and `PointerPresenceMirror` (wrap-safe `uint` sequence skipping `0u`, cross-channel `Hide`/`GateGeneration`/`Baseline` watermarks, revoked-occupancy floor, first-frame snap, adaptive distance-boost exponential smoothing, Touch/VirtualCursor idle fade-out).
+  - **Chat & Danmaku**: `ChatModels`, `ChatTextSanitizer` (`netstandard2.1` `StringInfo` grapheme + UTF-8 dual truncation without `System.Text.Rune`, stripping BOM/C0/C1/Bidi/lone surrogates and capping Zalgo combining marks), `ChatCommandRegistry` (quoted args, `#seat` targets, non-leaking unknown `/cmd`, built-in `/help`, server-authoritative idempotent `/roll [NdM]`, `/kick` hook), `ChatAuthorityService` (sliding-window rate limit, sync/bounded-async fail-closed `ITextModerationFilter` with pending caps and `(Epoch, OccupancyGeneration)` re-checks, per-recipient `ICommunicationPrivilegePolicy` filtering, single authoritative `(Epoch, MessageId)` Chat + Danmaku source, server-originated system messages/danmaku), and `ChatClientStore` (count + UTF-8 byte-capped channel rings, dedup, unread tracking, `ClearChannel` `All` rebuild, Up/Down input history).
+  - **Focus & Diagnostics**: `SeatFocusRegistry` (keyed by `(ObserverSeat, ObserverOccGen, TargetSeat, TargetOccGen)`, bidirectional cleanup on observer/target revoke and seat reuse, multi-watcher `GetWatcherCount`/`GetWatchersOf`, visibility filter, monotonic baseline snapshots) and `PresenceDiagnostics` (thread-safe redacted numeric metrics).
+- **ZeroEngine.Multiplayer.Core** (engine-free):
+  - `PresenceCoreContracts` (`PresenceCapabilities` reserved bits 32–38, `PresenceCapabilityNegotiator`, `RoomSeatKind`, `RoomClosedReason`, `SessionTopology`, `AuthorityRole`, `ModerationActorKind`, `UserIdentityKey`, `RoomSnapshotMetadata`, `SeatCapacitySummary`, `KickTargetDescriptor`, `IRoomModerationService`, `IBotSeatController`).
+  - `RoomCodeUtility` (6–8 char `RandomNumberGenerator` codes excluding `0/O/1/I`, ASCII Turkish-`i`-safe normalization), `IRoomCodeDirectory`, `QuickJoinRoomSelector` + `DirectoryQueryGenerationGate`.
+  - `CommunicationPolicyContracts` (`ICommunicationPrivilegePolicy`, `ConfigurableCommunicationPrivilegePolicy`, `ITextModerationFilter`, `ICommunicationReportSink`).
+  - `LatencyAndAvatarContracts` (`IRoomLatencyEstimator`, `ISessionLatencyProvider`, `RoomLatencyEstimate`, `SessionPeerLatency`, `IPlayerAvatarProvider`, `AvatarImageData` with `checked(w*h*4)` <= `512x512` immutable copy & `TopDownRowOrder`).
+  - `DedicatedServerContracts` (`IDedicatedServerConnectionDriver`, `DedicatedServerConnectionOptions`) and `MultiplayerSessionCoordinator.StartDedicatedServerAsync` / `DisbandRoomAsync` / per-peer `RestorePeerAsync` cancellation / authoritative terminal `KickedByHost` & `RoomDisbanded` convergence across all session phases.
+- **ZeroEngine.Multiplayer.Protocol & Session** (engine-free):
+  - Tail-appended `HandshakeRejectionCode.KickedByHost` and `RoomDisbanded`.
+  - `AuthenticatedSeatRegistry` `OccupancyGeneration`, `TryBindBotSeat`/`TryReleaseBotSeat`, `TryRevokeSeat` (handling both `Connected` and `DisconnectedGrace`), and `GetCapacitySummary()`.
+  - `HostKickedPeerGuard`, `CompositeRemoteConnectionAuthorizer`, and `RoomModerationAuthority`.
+- **ZeroEngine.Multiplayer.Presentation** (engine-free):
+  - `SeatVisualPalette` (32 unique colors + 8 rotating `SeatSymbolShape` + `"P1".."P32"` badges), `OptimisticValueState` (Mode A `AckSequence` & Mode B `SingleInFlightRefresh`), `OptimisticPendingSet`, and bot/DedicatedServer/room-code/moderation extensions on `MultiplayerLobbyViewModel` & `MultiplayerViewState`.
+- **ZeroEngine.Multiplayer.Local** (engine-free):
+  - `ILocalRoomDirectoryStore`, cross-process atomic `FileLocalRoomDirectoryStore`, `LocalLatencySimulator`, and `IRoomCodeDirectory`/`IBotSeatController`/`IRoomModerationService` implementations on `LocalDevelopmentRoomService` (plus fixing `RebuildSnapshot` to preserve `PasswordAccess` and `RoomSnapshotMetadata`).
+- **ZeroEngine.Multiplayer.Steam**:
+  - Opt-in versioned lobby metadata (`<prefix>code_v1`, `<prefix>ploc_v1`, `<prefix>close_reason_v1`) with 255-char safety & 13+ guest `FormatSeats` pre-check, server-side `code_v1` search (`IRoomCodeDirectory`), `ISteamPingApi`/`SteamPingLocationEstimator` (`factor=1.0f`, relay-ready re-publish, self-host `0ms`), `ISteamAvatarApi`/`SteamAvatarProvider`, and `ISteamTextFilterApi`/`SteamTextModerationFilter` sharing the single `SteamRuntimeOwner`.
+- **ZeroEngine.Multiplayer.FishNet**:
+  - `FishNetPresenceChannel` (transport-neutral `RegisterBroadcast` bridge for Pointer/Chat/Danmaku/Focus/Kick/Disband with capability gating, ListenHost single-delivery, DedicatedServer support, and isolated pose pump), `FishNetLatencyProvider`, `PresenceSupportBundleExtensions`, `IFishNetRemoteIdentityResolver`, `IDedicatedServerConnectionDriver` support, and `HostKickedPeerGuard` wired into both `CompositeRemoteConnectionAuthorizer` and `ProtocolHandshakeAuthenticator.AdmitPeer`.
+- **ZeroEngine.Multiplayer.UI & ZeroEngine.Multiplayer.UI.InputSystem** (`ZE_MULTIPLAYER_HAS_UI_PRESENCE >= 2.17.0`):
+  - `MultiplayerPointerOverlayBinder`, `MultiplayerChatAndDanmakuBinder` (`richText = false` untrusted fields, IME/mobile submit guard, console free-text gating, single Chat+Danmaku stream), `MultiplayerAvatarCache` (ref-counted LRU + `SubsystemRegistration` reset), opt-in `MultiplayerHardwareCursorScope` (`#if UNITY_STANDALONE || UNITY_EDITOR`), `IPointerInputSampler` + `LegacyPointerInputSampler`, additive `IMultiplayerLobbyPresenceCommandHandler` / `BindPresenceCommands`, and isolated companion `ZeroEngine.Multiplayer.UI.InputSystem` assembly (`InputSystemPointerSampler`).
+### Fixed
+- **ZeroEngine.Multiplayer.Core**: Fix `RoomSnapshot.IsHost` empty-`HostId` bug on DedicatedServer (`!HostId.IsEmpty && HostId == userId`), prevent `OperationCanceledException` from clobbering terminal `KickedByHost`/`RoomDisbanded` reasons, and ensure `NeedsHostLeaveConfirmation` checks `HumanMemberCount > 1` (excluding Bots).
+- **ZeroEngine.Multiplayer.Steam**: Allow post-start authoritative seat removal and disband in `PublishRoomState` while rejecting newcomer swaps with `SeatClaimed`; preserve Bot seats in `ProjectSeats` instead of flipping them to `Disconnected`.
+### Compatibility
+- Zero new UPM `dependencies`; all legacy constructors (`RoomMember` 4p, `RoomListing` 5p, `RoomSnapshot` 17/18p, `SeatRecord` 10p / `With` 7p, `SteamRoomService` 5p, `MultiplayerSeatBadgeModel`, `IMultiplayerLobbyCommandHandler`, `MultiplayerLobbyViewBinder.Bind`) and enum numeric values are preserved strictly additive/append-only.
+
 ## [0.17.0] - 2026-12-29
 ### Added
 - **ZeroEngine.Multiplayer.Combat** (engine-free):

@@ -91,7 +91,7 @@ namespace ZeroEngine.Multiplayer
 
         private OperationResult PublishCurrentRoomState()
         {
-            if (_room == null || !_room.IsHost(_platform.LocalUser.Id))
+            if (_room == null || (!_isDedicatedServer && !_room.IsHost(_platform.LocalUser.Id)))
             {
                 return OperationResult.Success();
             }
@@ -150,21 +150,67 @@ namespace ZeroEngine.Multiplayer
 
         private bool MeetsReadyConditions()
         {
-            if (_room == null || !_driver.IsServer || !_room.IsHost(_platform.LocalUser.Id) ||
-                _room.Members.Count < _config.MinimumPlayersToStart)
+            bool isAuthority = _driver.IsServer &&
+                (_isDedicatedServer || (_room != null && _room.IsHost(_platform.LocalUser.Id)));
+            if (_room == null || !isAuthority)
             {
                 return false;
             }
 
-            for (int i = 0; i < _room.Members.Count; i++)
+            SeatCapacitySummary summary = _room.GetCapacitySummary();
+            int minimumHumans = ResolveMinimumHumanPlayers(_config, summary.BotCount);
+            return summary.MeetsStartConditions(_config.MinimumPlayersToStart, minimumHumans);
+        }
+
+        private static int ResolveMinimumHumanPlayers(IMultiplayerSessionSettings config, int botCount)
+        {
+            IMultiplayerSessionBotSettings botSettings = config as IMultiplayerSessionBotSettings;
+            if (botSettings != null)
             {
-                if (_room.Members[i].ConnectionPhase != MemberConnectionPhase.Ready)
-                {
-                    return false;
-                }
+                return botSettings.MinimumHumanPlayersToStart < 0 ? 0 : botSettings.MinimumHumanPlayersToStart;
             }
 
-            return true;
+            if (botCount > 0)
+            {
+                return 1;
+            }
+
+            return config.MinimumPlayersToStart < 1 ? 1 : config.MinimumPlayersToStart;
+        }
+
+        private void ResetSessionLifecycleState(bool isDedicatedServer)
+        {
+            _intentionalLeave = false;
+            _isDedicatedServer = isDedicatedServer;
+            _terminalEndReason = null;
+            _terminalError = default(OperationResult);
+            _sessionEndedNotified = false;
+            lock (_pendingPeerConnectionLock)
+            {
+                _revokedPeers.Clear();
+            }
+        }
+
+        private static bool IsTerminalErrorCode(MultiplayerErrorCode errorCode)
+        {
+            return errorCode == MultiplayerErrorCode.KickedByHost ||
+                   errorCode == MultiplayerErrorCode.RoomDisbanded ||
+                   errorCode == MultiplayerErrorCode.HostLeft;
+        }
+
+        private static SessionEndReason MapTerminalErrorCode(MultiplayerErrorCode errorCode)
+        {
+            switch (errorCode)
+            {
+                case MultiplayerErrorCode.KickedByHost:
+                    return SessionEndReason.KickedByHost;
+                case MultiplayerErrorCode.RoomDisbanded:
+                    return SessionEndReason.RoomDisbanded;
+                case MultiplayerErrorCode.HostLeft:
+                    return SessionEndReason.HostLeft;
+                default:
+                    return SessionEndReason.Failure;
+            }
         }
 
         private void OnPhaseChanged(SessionPhase previous, SessionPhase current)
@@ -187,8 +233,42 @@ namespace ZeroEngine.Multiplayer
 
         private void OnRoomEvent(PlatformRoomEvent roomEvent)
         {
-            if (_room == null || roomEvent.RoomId != _room.Id)
+            if (_intentionalLeave || Phase == SessionPhase.Leaving || _room == null || roomEvent.RoomId != _room.Id)
             {
+                return;
+            }
+
+            if (roomEvent.Snapshot != null && roomEvent.Snapshot.IsClosed &&
+                roomEvent.Snapshot.SessionId == _room.SessionId)
+            {
+                if (roomEvent.Snapshot.ClosedReason == RoomClosedReason.HostDisbanded ||
+                    roomEvent.Snapshot.ClosedReason == RoomClosedReason.AdminClosed)
+                {
+                    EnterTerminalRecovery(
+                        SessionEndReason.RoomDisbanded,
+                        OperationResult.Failure(
+                            MultiplayerErrorCode.RoomDisbanded,
+                            "multiplayer.error.room_disbanded"));
+                    return;
+                }
+
+                EnterHostLeftRecovery();
+                NotifyChanged();
+                return;
+            }
+
+            if (roomEvent.Type == RoomEventType.Closed)
+            {
+                if (roomEvent.Snapshot != null && roomEvent.Snapshot.SessionId != _room.SessionId)
+                {
+                    return;
+                }
+
+                EnterTerminalRecovery(
+                    SessionEndReason.RoomDisbanded,
+                    OperationResult.Failure(
+                        MultiplayerErrorCode.RoomDisbanded,
+                        "multiplayer.error.room_disbanded"));
                 return;
             }
 
@@ -217,6 +297,17 @@ namespace ZeroEngine.Multiplayer
 
             if (roomEvent.Type == RoomEventType.MemberLeft && Phase == SessionPhase.InGame)
             {
+                if (IsPeerRevoked(roomEvent.MemberId))
+                {
+                    if (roomEvent.Snapshot != null)
+                    {
+                        _room = MergeConnectionPhases(_room, roomEvent.Snapshot);
+                        NotifyChanged();
+                    }
+
+                    return;
+                }
+
                 MultiplayerPeer disconnectedPeer;
                 if (TryGetPeer(roomEvent.MemberId, out disconnectedPeer))
                 {
@@ -317,14 +408,45 @@ namespace ZeroEngine.Multiplayer
                     RoomMember previous = current.Members[j];
                     if (previous.User.Id == next.User.Id)
                     {
-                        next = next.WithConnectionPhase(
-                            SelectConnectionPhase(previous.ConnectionPhase, next.ConnectionPhase));
+                        MemberConnectionPhase mergedPhase = next.IsBot
+                            ? next.ConnectionPhase
+                            : SelectConnectionPhase(previous.ConnectionPhase, next.ConnectionPhase);
+                        RoomSeatKind mergedKind = next.IsBot || !previous.IsBot ? next.SeatKind : previous.SeatKind;
+                        string mergedBotProfile = !string.IsNullOrEmpty(next.BotProfileId)
+                            ? next.BotProfileId
+                            : previous.BotProfileId;
+                        next = new RoomMember(
+                            next.User,
+                            mergedPhase,
+                            next.IsHost,
+                            next.SeatIndex,
+                            mergedKind,
+                            mergedBotProfile);
                         break;
                     }
                 }
 
                 members.Add(next);
             }
+
+            RoomPasswordAccess passwordAccess = incoming.PasswordAccess.IsLocked
+                ? incoming.PasswordAccess
+                : current.PasswordAccess;
+            string mergedRoomCode = !string.IsNullOrEmpty(incoming.RoomCode)
+                ? incoming.RoomCode
+                : (incoming.IsClosed ? string.Empty : current.RoomCode);
+            RoomClosedReason mergedClosedReason = incoming.IsClosed
+                ? incoming.ClosedReason
+                : current.ClosedReason;
+            SessionTopology mergedTopology = incoming.Topology != SessionTopology.ListenHost
+                ? incoming.Topology
+                : current.Topology;
+            RoomSnapshotMetadata mergedMetadata = new RoomSnapshotMetadata(
+                mergedRoomCode,
+                mergedClosedReason,
+                mergedTopology,
+                incoming.Metadata.BotCount,
+                incoming.Metadata.GraceReservedCount);
 
             return new RoomSnapshot(
                 incoming.Id,
@@ -344,7 +466,8 @@ namespace ZeroEngine.Multiplayer
                 incoming.Phase,
                 incoming.HasStarted,
                 incoming.ConnectionAddress,
-                incoming.PasswordAccess);
+                passwordAccess,
+                mergedMetadata);
         }
 
         private static MemberConnectionPhase SelectConnectionPhase(
@@ -390,6 +513,30 @@ namespace ZeroEngine.Multiplayer
                 return;
             }
 
+            if (connectionEvent.ErrorCode == MultiplayerErrorCode.KickedByHost)
+            {
+                EnterTerminalRecovery(
+                    SessionEndReason.KickedByHost,
+                    OperationResult.Failure(
+                        MultiplayerErrorCode.KickedByHost,
+                        string.IsNullOrWhiteSpace(connectionEvent.MessageKey)
+                            ? "multiplayer.error.kicked_by_host"
+                            : connectionEvent.MessageKey));
+                return;
+            }
+
+            if (connectionEvent.ErrorCode == MultiplayerErrorCode.RoomDisbanded)
+            {
+                EnterTerminalRecovery(
+                    SessionEndReason.RoomDisbanded,
+                    OperationResult.Failure(
+                        MultiplayerErrorCode.RoomDisbanded,
+                        string.IsNullOrWhiteSpace(connectionEvent.MessageKey)
+                            ? "multiplayer.error.room_disbanded"
+                            : connectionEvent.MessageKey));
+                return;
+            }
+
             if (connectionEvent.ErrorCode == MultiplayerErrorCode.HostLeft)
             {
                 EnterHostLeftRecovery();
@@ -403,6 +550,11 @@ namespace ZeroEngine.Multiplayer
 
             if (connectionEvent.Type == ConnectionEventType.PeerConnected && _driver.IsServer)
             {
+                if (IsPeerRevoked(connectionEvent.UserId))
+                {
+                    return;
+                }
+
                 MultiplayerPeer connectedPeer;
                 if (TryGetPeer(connectionEvent.UserId, out connectedPeer))
                 {
@@ -416,11 +568,20 @@ namespace ZeroEngine.Multiplayer
             if (connectionEvent.Type == ConnectionEventType.PeerDisconnected)
             {
                 RemovePendingPeerConnection(connectionEvent.UserId);
+                if (IsPeerRevoked(connectionEvent.UserId))
+                {
+                    return;
+                }
             }
 
-            bool localIsHost = _room != null && _room.IsHost(_platform.LocalUser.Id);
+            if (_terminalEndReason.HasValue)
+            {
+                return;
+            }
+
+            bool localIsAuthority = _isDedicatedServer || (_room != null && _room.IsHost(_platform.LocalUser.Id));
             if (connectionEvent.Type == ConnectionEventType.LocalDisconnected &&
-                Phase == SessionPhase.InGame && _config.ReconnectEnabled && !localIsHost)
+                Phase == SessionPhase.InGame && _config.ReconnectEnabled && !localIsAuthority)
             {
                 _reconnectRemaining = _config.ReconnectHardDeadline;
                 _reconnectAttempt = 0;
@@ -431,9 +592,18 @@ namespace ZeroEngine.Multiplayer
                         ? "multiplayer.error.connection_lost"
                         : connectionEvent.MessageKey));
             }
+            else if (connectionEvent.Type == ConnectionEventType.LocalDisconnected && !localIsAuthority &&
+                     (Phase == SessionPhase.InRoom ||
+                      Phase == SessionPhase.Ready ||
+                      Phase == SessionPhase.Starting ||
+                      (Phase == SessionPhase.Synchronizing && _activeReconnectCancellation == null) ||
+                      (Phase == SessionPhase.InGame && !_config.ReconnectEnabled)))
+            {
+                EnterTransportRecovery(connectionEvent);
+            }
             else if ((connectionEvent.Type == ConnectionEventType.LocalDisconnected ||
                       connectionEvent.Type == ConnectionEventType.Failed) &&
-                     Phase == SessionPhase.InGame && localIsHost)
+                     Phase == SessionPhase.InGame && localIsAuthority)
             {
                 EnterTransportRecovery(connectionEvent);
             }

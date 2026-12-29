@@ -8,6 +8,9 @@ namespace ZeroEngine.Multiplayer.Steam
 {
     public readonly struct SteamRoomDescriptor
     {
+        private readonly string _roomCode;
+        private readonly string _pingLocation;
+
         public SteamRoomDescriptor(
             string productId,
             string protocolVersion,
@@ -63,6 +66,31 @@ namespace ZeroEngine.Multiplayer.Steam
             bool hasStarted,
             RoomPasswordAccess passwordAccess,
             IReadOnlyDictionary<ulong, int> publishedSeats)
+            : this(productId, protocolVersion, gameProtocolVersion, contentRevision, buildVersion, gameRoomId,
+                sessionId, sessionGeneration, phase, hostId, visibility, isJoinable, hasStarted, passwordAccess,
+                publishedSeats, string.Empty, string.Empty, RoomClosedReason.None)
+        {
+        }
+
+        public SteamRoomDescriptor(
+            string productId,
+            string protocolVersion,
+            string gameProtocolVersion,
+            string contentRevision,
+            string buildVersion,
+            string gameRoomId,
+            SessionId sessionId,
+            long sessionGeneration,
+            SessionPhase phase,
+            PlatformUserId hostId,
+            RoomVisibility visibility,
+            bool isJoinable,
+            bool hasStarted,
+            RoomPasswordAccess passwordAccess,
+            IReadOnlyDictionary<ulong, int> publishedSeats,
+            string roomCode,
+            string pingLocation = "",
+            RoomClosedReason closedReason = RoomClosedReason.None)
         {
             ProductId = productId;
             ProtocolVersion = protocolVersion;
@@ -79,6 +107,9 @@ namespace ZeroEngine.Multiplayer.Steam
             HasStarted = hasStarted;
             PasswordAccess = passwordAccess;
             PublishedSeats = publishedSeats;
+            _roomCode = roomCode == null ? string.Empty : roomCode.Trim();
+            _pingLocation = pingLocation ?? string.Empty;
+            ClosedReason = closedReason;
         }
 
         public string ProductId { get; }
@@ -96,45 +127,208 @@ namespace ZeroEngine.Multiplayer.Steam
         public bool HasStarted { get; }
         public RoomPasswordAccess PasswordAccess { get; }
         public IReadOnlyDictionary<ulong, int> PublishedSeats { get; }
+        public string RoomCode => _roomCode ?? string.Empty;
+        public string PingLocation => _pingLocation ?? string.Empty;
+        public RoomClosedReason ClosedReason { get; }
+        public bool IsClosed => ClosedReason != RoomClosedReason.None;
     }
 
     public static class SteamRoomMetadata
     {
-        private const int MaximumValueLength = 255;
+        public const int MaximumMetadataValueLength = 255;
+        private const int MaximumValueLength = MaximumMetadataValueLength;
         private const string Locked = "locked";
         private const string AccessSalt = "access_salt";
         private const string AccessVerifier = "access_verifier";
         private const string AccessIterations = "access_kdf_iterations";
         internal const string SeatsKeySuffix = "seats";
+        public const string RoomCodeKeySuffix = "code_v1";
+        public const string PingLocationKeySuffix = "ploc_v1";
+        public const string CloseReasonKeySuffix = "close_reason_v1";
+        public const string CloseReasonDisbandedValue = "disbanded";
+        public const string CloseReasonHostLeftValue = "host_left";
+        public const string CloseReasonSessionEndedValue = "session_ended";
+        public const string CloseReasonAdminClosedValue = "admin_closed";
+
         private static readonly string[] ReservedSuffixes =
         {
-            "session", "generation", "state", "host", SeatsKeySuffix, Locked, AccessSalt, AccessVerifier, AccessIterations
+            "session", "generation", "state", "host", SeatsKeySuffix, Locked, AccessSalt, AccessVerifier, AccessIterations,
+            RoomCodeKeySuffix, PingLocationKeySuffix, CloseReasonKeySuffix
         };
 
-        public static string FormatSeats(IReadOnlyList<RoomMember> members)
+        public static bool TrySanitizePingLocation(string pingLocation, out string sanitized)
         {
+            sanitized = string.Empty;
+            if (string.IsNullOrWhiteSpace(pingLocation))
+            {
+                return false;
+            }
+
+            string trimmed = pingLocation.Trim();
+            if (trimmed.Length > MaximumValueLength ||
+                trimmed.IndexOf('\0') >= 0 ||
+                Encoding.UTF8.GetByteCount(trimmed) > MaximumValueLength)
+            {
+                return false;
+            }
+
+            sanitized = trimmed;
+            return true;
+        }
+
+        public static string CloseReasonToString(RoomClosedReason reason)
+        {
+            switch (reason)
+            {
+                case RoomClosedReason.HostDisbanded:
+                    return CloseReasonDisbandedValue;
+                case RoomClosedReason.HostLeft:
+                    return CloseReasonHostLeftValue;
+                case RoomClosedReason.SessionEnded:
+                    return CloseReasonSessionEndedValue;
+                case RoomClosedReason.AdminClosed:
+                    return CloseReasonAdminClosedValue;
+                default:
+                    return string.Empty;
+            }
+        }
+
+        public static bool TryReadCloseReason(string value, out RoomClosedReason reason)
+        {
+            if (string.Equals(value, CloseReasonDisbandedValue, StringComparison.Ordinal))
+            {
+                reason = RoomClosedReason.HostDisbanded;
+                return true;
+            }
+
+            if (string.Equals(value, CloseReasonHostLeftValue, StringComparison.Ordinal))
+            {
+                reason = RoomClosedReason.HostLeft;
+                return true;
+            }
+
+            if (string.Equals(value, CloseReasonSessionEndedValue, StringComparison.Ordinal))
+            {
+                reason = RoomClosedReason.SessionEnded;
+                return true;
+            }
+
+            if (string.Equals(value, CloseReasonAdminClosedValue, StringComparison.Ordinal))
+            {
+                reason = RoomClosedReason.AdminClosed;
+                return true;
+            }
+
+            reason = RoomClosedReason.None;
+            return false;
+        }
+
+        /// <summary>
+        /// Pre-checks whether all non-host human guest seats can be serialized into the 255-character
+        /// Steam lobby metadata limit (approximately 12 guests with 17-digit SteamIDs).
+        /// </summary>
+        public static bool CanFormatSeatsWithinLimit(
+            IReadOnlyList<RoomMember> members,
+            out int requiredLength,
+            out int omittedCount)
+        {
+            requiredLength = 0;
+            omittedCount = 0;
             if (members == null || members.Count == 0)
-                return string.Empty;
+            {
+                return true;
+            }
+
+            int fitLength = 0;
+            for (int i = 0; i < members.Count; i++)
+            {
+                RoomMember member = members[i];
+                if (member.IsHost || member.IsBot || member.SeatIndex <= 0)
+                {
+                    continue;
+                }
+
+                if (!ulong.TryParse(member.User.Id.Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong steamId) ||
+                    steamId == 0)
+                {
+                    continue;
+                }
+
+                int tokenLength = steamId.ToString(CultureInfo.InvariantCulture).Length + 1 +
+                                  member.SeatIndex.ToString(CultureInfo.InvariantCulture).Length;
+                int totalNeeded = requiredLength > 0 ? tokenLength + 1 : tokenLength;
+                requiredLength += totalNeeded;
+
+                int fitNeeded = fitLength > 0 ? tokenLength + 1 : tokenLength;
+                if (fitLength + fitNeeded <= MaximumValueLength)
+                {
+                    fitLength += fitNeeded;
+                }
+                else
+                {
+                    omittedCount++;
+                }
+            }
+
+            return omittedCount == 0 && requiredLength <= MaximumValueLength;
+        }
+
+        /// <summary>
+        /// Formats non-host human guest seats while reporting whether any guests had to be omitted
+        /// due to Steam's 255-character lobby metadata limit.
+        /// </summary>
+        public static bool TryFormatSeats(
+            IReadOnlyList<RoomMember> members,
+            out string encoded,
+            out int omittedCount)
+        {
+            encoded = string.Empty;
+            omittedCount = 0;
+            if (members == null || members.Count == 0)
+            {
+                return true;
+            }
 
             var sb = new StringBuilder(64);
             for (int i = 0; i < members.Count; i++)
             {
                 RoomMember member = members[i];
-                if (member.IsHost || member.SeatIndex <= 0)
+                if (member.IsHost || member.IsBot || member.SeatIndex <= 0)
+                {
                     continue;
-                if (!ulong.TryParse(member.User.Id.Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong steamId) || steamId == 0)
+                }
+
+                if (!ulong.TryParse(member.User.Id.Value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong steamId) ||
+                    steamId == 0)
+                {
                     continue;
+                }
+
                 string token = steamId.ToString(CultureInfo.InvariantCulture) + ":" +
                                member.SeatIndex.ToString(CultureInfo.InvariantCulture);
                 int needed = sb.Length > 0 ? token.Length + 1 : token.Length;
                 if (sb.Length + needed > MaximumValueLength)
-                    break;
+                {
+                    omittedCount++;
+                    continue;
+                }
+
                 if (sb.Length > 0)
+                {
                     sb.Append(',');
+                }
+
                 sb.Append(token);
             }
 
-            return sb.ToString();
+            encoded = sb.ToString();
+            return omittedCount == 0;
+        }
+
+        public static string FormatSeats(IReadOnlyList<RoomMember> members)
+        {
+            TryFormatSeats(members, out string encoded, out _);
+            return encoded;
         }
 
         public static bool TryParseSeats(string value, out IReadOnlyDictionary<ulong, int> seats)
@@ -175,8 +369,20 @@ namespace ZeroEngine.Multiplayer.Steam
             long sessionGeneration,
             PlatformUserId hostId)
         {
+            return Create(prefix, options, sessionId, sessionGeneration, hostId, string.Empty, string.Empty);
+        }
+
+        public static IReadOnlyDictionary<string, string> Create(
+            string prefix,
+            RoomCreateOptions options,
+            SessionId sessionId,
+            long sessionGeneration,
+            PlatformUserId hostId,
+            string roomCode,
+            string pingLocation = "")
+        {
             OperationResult<IReadOnlyDictionary<string, string>> result =
-                TryCreate(prefix, options, sessionId, sessionGeneration, hostId);
+                TryCreate(prefix, options, sessionId, sessionGeneration, hostId, roomCode, pingLocation);
             if (!result.Succeeded)
             {
                 throw new ArgumentException(result.MessageKey + " (" + string.Join(", ", result.MessageArguments) + ")", nameof(options));
@@ -191,6 +397,18 @@ namespace ZeroEngine.Multiplayer.Steam
             SessionId sessionId,
             long sessionGeneration,
             PlatformUserId hostId)
+        {
+            return TryCreate(prefix, options, sessionId, sessionGeneration, hostId, string.Empty, string.Empty);
+        }
+
+        internal static OperationResult<IReadOnlyDictionary<string, string>> TryCreate(
+            string prefix,
+            RoomCreateOptions options,
+            SessionId sessionId,
+            long sessionGeneration,
+            PlatformUserId hostId,
+            string roomCode,
+            string pingLocation)
         {
             string normalizedPrefix = NormalizePrefix(prefix);
             Dictionary<string, string> values = CreateCompatibilityValues(
@@ -208,6 +426,25 @@ namespace ZeroEngine.Multiplayer.Steam
                 values[normalizedPrefix + AccessSalt] = access.Salt;
                 values[normalizedPrefix + AccessVerifier] = access.Verifier;
                 values[normalizedPrefix + AccessIterations] = access.Iterations.ToString(CultureInfo.InvariantCulture);
+            }
+
+            if (!string.IsNullOrWhiteSpace(roomCode))
+            {
+                if (!RoomCodeUtility.TryNormalize(roomCode, out string normalizedCode))
+                {
+                    return OperationResult<IReadOnlyDictionary<string, string>>.Failure(
+                        MultiplayerErrorCode.InvalidArgument,
+                        "multiplayer.steam.metadata_room_code_invalid",
+                        roomCode);
+                }
+
+                values[normalizedPrefix + RoomCodeKeySuffix] = normalizedCode;
+            }
+
+            // Oversized (>255 char) or missing ping location degrades gracefully to Unknown without failing create.
+            if (TrySanitizePingLocation(pingLocation, out string sanitizedPingLocation))
+            {
+                values[normalizedPrefix + PingLocationKeySuffix] = sanitizedPingLocation;
             }
 
             return AddCustomMetadata(normalizedPrefix, values, options.Policy.CustomMetadata);
@@ -238,6 +475,33 @@ namespace ZeroEngine.Multiplayer.Steam
 
             OperationResult valid = ValidateValues(values);
             return valid.Succeeded ? combined : OperationResult<IReadOnlyDictionary<string, string>>.FromFailure(valid);
+        }
+
+        /// <summary>
+        /// Builds minimal server-side search filters matching ONLY <c>&lt;prefix&gt;code_v1</c> so private,
+        /// full, 51st+, and BuildIgnore lobbies are returned and accurately classified on the client.
+        /// </summary>
+        internal static OperationResult<IReadOnlyDictionary<string, string>> CreateRoomCodeSearchFilters(
+            string prefix,
+            string roomCode)
+        {
+            if (!RoomCodeUtility.TryNormalize(roomCode, out string normalizedCode))
+            {
+                return OperationResult<IReadOnlyDictionary<string, string>>.Failure(
+                    MultiplayerErrorCode.InvalidArgument,
+                    "multiplayer.steam.room_code_invalid",
+                    roomCode ?? string.Empty);
+            }
+
+            string normalizedPrefix = NormalizePrefix(prefix);
+            var values = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [normalizedPrefix + RoomCodeKeySuffix] = normalizedCode
+            };
+            OperationResult valid = ValidateValues(values);
+            return valid.Succeeded
+                ? OperationResult<IReadOnlyDictionary<string, string>>.Success(values)
+                : OperationResult<IReadOnlyDictionary<string, string>>.FromFailure(valid);
         }
 
         private static Dictionary<string, string> CreateCompatibilityValues(
@@ -364,6 +628,19 @@ namespace ZeroEngine.Multiplayer.Steam
                     "multiplayer.steam.metadata_access_invalid");
             }
 
+            string rawCode = ReadRequired(normalizedPrefix, RoomCodeKeySuffix, readValue);
+            string normalizedRoomCode = RoomCodeUtility.TryNormalize(rawCode, out string validCode)
+                ? validCode
+                : string.Empty;
+
+            string rawPingLoc = ReadRequired(normalizedPrefix, PingLocationKeySuffix, readValue);
+            string sanitizedPingLoc = TrySanitizePingLocation(rawPingLoc, out string validPingLoc)
+                ? validPingLoc
+                : string.Empty;
+
+            string rawCloseReason = ReadRequired(normalizedPrefix, CloseReasonKeySuffix, readValue);
+            TryReadCloseReason(rawCloseReason, out RoomClosedReason closedReason);
+
             bool explicitJoinable = joinableValue == "1";
             TryParseSeats(ReadRequired(normalizedPrefix, SeatsKeySuffix, readValue), out IReadOnlyDictionary<ulong, int> publishedSeats);
             SteamRoomDescriptor descriptor = new SteamRoomDescriptor(
@@ -378,10 +655,13 @@ namespace ZeroEngine.Multiplayer.Steam
                 phase,
                 new PlatformUserId(host),
                 roomVisibility,
-                stateJoinable && explicitJoinable,
+                stateJoinable && explicitJoinable && closedReason == RoomClosedReason.None,
                 started,
                 access,
-                publishedSeats);
+                publishedSeats,
+                normalizedRoomCode,
+                sanitizedPingLoc,
+                closedReason);
             return OperationResult<SteamRoomDescriptor>.Success(descriptor);
         }
 

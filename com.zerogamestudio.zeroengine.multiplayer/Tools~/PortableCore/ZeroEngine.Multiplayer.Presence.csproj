@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>ZeroEngine.Multiplayer.Presence</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/Presence/ChatAuthorityService.cs" />
+    <Compile Include="../../Runtime/Presence/ChatClientStore.cs" />
+    <Compile Include="../../Runtime/Presence/ChatCommandRegistry.cs" />
+    <Compile Include="../../Runtime/Presence/ChatModels.cs" />
+    <Compile Include="../../Runtime/Presence/ChatTextSanitizer.cs" />
+    <Compile Include="../../Runtime/Presence/PointerPresenceAuthority.cs" />
+    <Compile Include="../../Runtime/Presence/PointerPresenceMirror.cs" />
+    <Compile Include="../../Runtime/Presence/PointerPresenceModels.cs" />
+    <Compile Include="../../Runtime/Presence/PresenceDiagnostics.cs" />
+    <Compile Include="../../Runtime/Presence/SeatFocusRegistry.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="ZeroEngine.Multiplayer.Core.csproj" />
+    <ProjectReference Include="ZeroEngine.Multiplayer.Replication.csproj" />
+  </ItemGroup>
+</Project>

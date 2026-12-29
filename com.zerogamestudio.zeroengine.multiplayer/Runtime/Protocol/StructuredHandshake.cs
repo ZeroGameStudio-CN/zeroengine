@@ -14,7 +14,9 @@ namespace ZeroEngine.Multiplayer.Protocol
         RecoverySchemaMismatch = 5,
         ContentFingerprintMismatch = 6,
         MissingRequiredContentDomain = 7,
-        BuildMismatch = 8
+        BuildMismatch = 8,
+        KickedByHost = 9,
+        RoomDisbanded = 10
     }
 
     public readonly struct ContentFingerprintEntry : IEquatable<ContentFingerprintEntry>

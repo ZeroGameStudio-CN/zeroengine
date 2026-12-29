@@ -215,14 +215,27 @@ namespace ZeroEngine.Multiplayer.Steam
                 _acceptedLocalReadiness = null;
             if (left && previous != null && changed == previous.HostId)
             {
-                Raise(RoomEventType.HostLeft, previous, changed);
+                RoomClosedReason disbandReason = ReadCurrentDisbandReason(_currentLobby, previous);
+                if (disbandReason != RoomClosedReason.None)
+                {
+                    ApplyDisbandedRoomAndRaiseClosed(_currentLobby, previous, changed, disbandReason);
+                }
+                else
+                {
+                    Raise(RoomEventType.HostLeft, previous, changed);
+                }
+
                 return;
             }
 
             OperationResult<RoomSnapshot> snapshot = BuildSnapshot(_currentLobby);
             if (!snapshot.Succeeded)
             {
-                if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && previous != null)
+                if (snapshot.ErrorCode == MultiplayerErrorCode.RoomDisbanded && previous != null)
+                {
+                    ApplyDisbandedRoomAndRaiseClosed(_currentLobby, previous, previous.HostId);
+                }
+                else if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && previous != null)
                 {
                     Raise(RoomEventType.HostLeft, previous, previous.HostId);
                 }
@@ -240,8 +253,12 @@ namespace ZeroEngine.Multiplayer.Steam
 
         private void OnLobbyDataUpdated(LobbyDataUpdate_t callback)
         {
-            if (callback.m_bSuccess != 0 && callback.m_ulSteamIDLobby != 0 &&
-                callback.m_ulSteamIDMember == callback.m_ulSteamIDLobby)
+            // Filter out member-level LobbyDataUpdate_t callbacks (memberId != Nil && memberId != lobbyId)
+            // so member data writes (such as ready_v1) never trigger lobby metadata refresh or directory updates.
+            bool isMemberDataUpdate = callback.m_ulSteamIDMember != 0 &&
+                                      callback.m_ulSteamIDMember != callback.m_ulSteamIDLobby;
+
+            if (!isMemberDataUpdate && callback.m_bSuccess != 0 && callback.m_ulSteamIDLobby != 0)
             {
                 LobbyMetadataUpdated?.Invoke(new RoomId(callback.m_ulSteamIDLobby.ToString(CultureInfo.InvariantCulture)));
             }
@@ -251,7 +268,7 @@ namespace ZeroEngine.Multiplayer.Steam
                 return;
             }
 
-            if (callback.m_ulSteamIDMember != callback.m_ulSteamIDLobby)
+            if (isMemberDataUpdate)
             {
                 if (callback.m_bSuccess != 0)
                 {
@@ -297,10 +314,83 @@ namespace ZeroEngine.Multiplayer.Steam
             {
                 Raise(RoomEventType.DataChanged, snapshot.Value, default);
             }
+            else if (snapshot.ErrorCode == MultiplayerErrorCode.RoomDisbanded && _currentRoom != null)
+            {
+                ApplyDisbandedRoomAndRaiseClosed(_currentLobby, _currentRoom, _currentRoom.HostId);
+            }
             else if (snapshot.ErrorCode == MultiplayerErrorCode.HostLeft && _currentRoom != null)
             {
                 Raise(RoomEventType.HostLeft, _currentRoom, _currentRoom.HostId);
             }
+        }
+
+        private RoomClosedReason ReadCurrentDisbandReason(CSteamID lobby, RoomSnapshot previous)
+        {
+            if (previous != null &&
+                (previous.ClosedReason == RoomClosedReason.HostDisbanded ||
+                 previous.ClosedReason == RoomClosedReason.AdminClosed))
+            {
+                return previous.ClosedReason;
+            }
+
+            if (lobby.IsValid())
+            {
+                try
+                {
+                    string rawReason = _lobbyApi.GetLobbyData(lobby, Key(SteamRoomMetadata.CloseReasonKeySuffix));
+                    if (SteamRoomMetadata.TryReadCloseReason(rawReason, out RoomClosedReason parsed) &&
+                        (parsed == RoomClosedReason.HostDisbanded || parsed == RoomClosedReason.AdminClosed))
+                    {
+                        return parsed;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Fall back to default handling when lobby metadata cannot be read.
+                }
+            }
+
+            return RoomClosedReason.None;
+        }
+
+        private void ApplyDisbandedRoomAndRaiseClosed(
+            CSteamID lobby,
+            RoomSnapshot previous,
+            PlatformUserId memberId,
+            RoomClosedReason? explicitReason = null)
+        {
+            if (previous == null)
+            {
+                return;
+            }
+
+            RoomClosedReason reason = explicitReason ?? ReadCurrentDisbandReason(lobby, previous);
+            if (reason == RoomClosedReason.None)
+            {
+                reason = RoomClosedReason.HostDisbanded;
+            }
+
+            long nextGeneration = previous.SessionGeneration + 1;
+            if (lobby.IsValid())
+            {
+                try
+                {
+                    string rawGen = _lobbyApi.GetLobbyData(lobby, Key("generation"));
+                    if (long.TryParse(rawGen, NumberStyles.None, CultureInfo.InvariantCulture, out long parsedGen) &&
+                        parsedGen > previous.SessionGeneration)
+                    {
+                        nextGeneration = parsedGen;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Keep incremented generation fallback.
+                }
+            }
+
+            RoomSnapshot closedSnapshot = previous.WithClosed(reason, nextGeneration, clearRoomCode: true);
+            _currentRoom = closedSnapshot;
+            Raise(RoomEventType.Closed, closedSnapshot, memberId);
         }
 
         private OperationResult<RoomSnapshot> BuildSnapshot(CSteamID lobby)
@@ -322,6 +412,14 @@ namespace ZeroEngine.Multiplayer.Steam
             CSteamID lobbyOwner = _lobbyApi.GetLobbyOwner(lobby);
             if (!lobbyOwner.IsValid() || lobbyOwner.m_SteamID.ToString() != descriptor.HostId.Value)
             {
+                if (descriptor.ClosedReason == RoomClosedReason.HostDisbanded ||
+                    descriptor.ClosedReason == RoomClosedReason.AdminClosed)
+                {
+                    return OperationResult<RoomSnapshot>.Failure(
+                        MultiplayerErrorCode.RoomDisbanded,
+                        "multiplayer.error.room_disbanded");
+                }
+
                 return OperationResult<RoomSnapshot>.Failure(
                     MultiplayerErrorCode.HostLeft,
                     "multiplayer.steam.host_identity_mismatch");
@@ -352,6 +450,26 @@ namespace ZeroEngine.Multiplayer.Steam
                 descriptor.IsJoinable,
                 descriptor.PublishedSeats,
                 isLocalHost);
+            int botCount = 0;
+            int graceCount = 0;
+            for (int i = 0; i < members.Count; i++)
+            {
+                if (members[i].IsBot)
+                {
+                    botCount++;
+                }
+                else if (members[i].ConnectionPhase == MemberConnectionPhase.Disconnected)
+                {
+                    graceCount++;
+                }
+            }
+
+            RoomSnapshotMetadata snapshotMetadata = new RoomSnapshotMetadata(
+                descriptor.RoomCode,
+                descriptor.ClosedReason,
+                previous != null ? previous.Topology : SessionTopology.ListenHost,
+                botCount,
+                graceCount);
             RoomSnapshot snapshot = new RoomSnapshot(
                 new RoomId(lobby.m_SteamID.ToString(CultureInfo.InvariantCulture)),
                 descriptor.HostId,
@@ -370,7 +488,8 @@ namespace ZeroEngine.Multiplayer.Steam
                 descriptor.Phase,
                 descriptor.HasStarted,
                 descriptor.HostId.Value,
-                descriptor.PasswordAccess);
+                descriptor.PasswordAccess,
+                snapshotMetadata);
             return OperationResult<RoomSnapshot>.Success(snapshot);
         }
 
@@ -385,19 +504,25 @@ namespace ZeroEngine.Multiplayer.Steam
             if (!joinable && previous != null)
             {
                 // Every locked update projects live presence onto the last admitted seats.
-                // A lobby callback may remove a member, but cannot give that seat to a newcomer.
+                // Bot seats have no Steam lobby membership and must keep their SeatKind/BotProfileId/Phase intact.
                 var frozen = new List<RoomMember>(previous.Members.Count);
                 foreach (RoomMember member in previous.Members)
                 {
+                    if (member.IsBot)
+                    {
+                        frozen.Add(member);
+                        continue;
+                    }
+
                     frozen.Add(live.TryGetValue(ParseUserId(member.User.Id), out PlatformUser present)
-                        ? new RoomMember(present, member.ConnectionPhase, member.IsHost, member.SeatIndex)
+                        ? member.WithUser(present)
                         : member.WithConnectionPhase(MemberConnectionPhase.Disconnected));
                 }
 
                 return frozen;
             }
 
-            var seats = new List<RoomMember>(live.Count);
+            var seats = new List<RoomMember>(live.Count + (previous != null ? previous.Members.Count : 0));
             var usedSeats = new HashSet<int>();
             var assignedUsers = new HashSet<ulong>();
 
@@ -422,6 +547,18 @@ namespace ZeroEngine.Multiplayer.Steam
                 assignedUsers.Add(hostId);
             }
 
+            // Preserve any Bot seats from the previous snapshot (bots are not present in Steam's member list).
+            if (previous != null)
+            {
+                foreach (RoomMember member in previous.Members)
+                {
+                    if (member.IsBot && member.SeatIndex > 0 && usedSeats.Add(member.SeatIndex))
+                    {
+                        seats.Add(member);
+                    }
+                }
+            }
+
             // Host-authoritative seat assignments replicated via Steam lobby metadata guarantee
             // that Host, existing guests, and late-joining guests (with previous == null) converge
             // on the exact same SeatIndex even when smaller SteamIDs join or earlier seats leave.
@@ -431,6 +568,11 @@ namespace ZeroEngine.Multiplayer.Steam
             {
                 foreach (RoomMember member in previous.Members)
                 {
+                    if (member.IsBot)
+                    {
+                        continue;
+                    }
+
                     ulong id = ParseUserId(member.User.Id);
                     if (id == 0 || id == hostId || assignedUsers.Contains(id) ||
                         !live.TryGetValue(id, out PlatformUser present))
@@ -440,7 +582,7 @@ namespace ZeroEngine.Multiplayer.Steam
 
                     if (member.SeatIndex > 0 && usedSeats.Add(member.SeatIndex))
                     {
-                        seats.Add(new RoomMember(present, member.ConnectionPhase, false, member.SeatIndex));
+                        seats.Add(member.WithUser(present));
                         assignedUsers.Add(id);
                     }
                 }
@@ -483,6 +625,11 @@ namespace ZeroEngine.Multiplayer.Steam
             {
                 foreach (RoomMember member in previous.Members)
                 {
+                    if (member.IsBot)
+                    {
+                        continue;
+                    }
+
                     ulong id = ParseUserId(member.User.Id);
                     if (id == 0 || id == hostId || assignedUsers.Contains(id) ||
                         !live.TryGetValue(id, out PlatformUser present))
@@ -492,7 +639,7 @@ namespace ZeroEngine.Multiplayer.Steam
 
                     if (member.SeatIndex > 0 && usedSeats.Add(member.SeatIndex))
                     {
-                        seats.Add(new RoomMember(present, member.ConnectionPhase, false, member.SeatIndex));
+                        seats.Add(member.WithUser(present));
                         assignedUsers.Add(id);
                     }
                 }
@@ -541,7 +688,7 @@ namespace ZeroEngine.Multiplayer.Steam
                 return;
 
             string seatsKey = Key(SteamRoomMetadata.SeatsKeySuffix);
-            string encoded = SteamRoomMetadata.FormatSeats(snapshot.Members);
+            SteamRoomMetadata.TryFormatSeats(snapshot.Members, out string encoded, out _);
             string existing = _lobbyApi.GetLobbyData(lobby, seatsKey) ?? string.Empty;
             if (!string.Equals(existing, encoded, StringComparison.Ordinal))
             {
@@ -554,6 +701,39 @@ namespace ZeroEngine.Multiplayer.Steam
                     // Best-effort replication; next room sync/publish retries cleanly.
                 }
             }
+        }
+
+        private static bool IsSubsetOfAdmittedSeats(IReadOnlyList<RoomMember> admitted, IReadOnlyList<RoomMember> proposed)
+        {
+            if (proposed.Count > admitted.Count)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < proposed.Count; i++)
+            {
+                RoomMember candidate = proposed[i];
+                bool matched = false;
+                for (int j = 0; j < admitted.Count; j++)
+                {
+                    RoomMember existing = admitted[j];
+                    if (existing.SeatIndex == candidate.SeatIndex &&
+                        existing.User.Id == candidate.User.Id &&
+                        existing.IsHost == candidate.IsHost &&
+                        existing.SeatKind == candidate.SeatKind)
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+
+                if (!matched)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static bool HasSameSeatsAndPhases(IReadOnlyList<RoomMember> admitted, IReadOnlyList<RoomMember> proposed)
@@ -580,7 +760,7 @@ namespace ZeroEngine.Multiplayer.Steam
             for (int i = 0; i < admitted.Count; i++)
             {
                 if (admitted[i].SeatIndex != proposed[i].SeatIndex || admitted[i].User.Id != proposed[i].User.Id ||
-                    admitted[i].IsHost != proposed[i].IsHost)
+                    admitted[i].IsHost != proposed[i].IsHost || admitted[i].SeatKind != proposed[i].SeatKind)
                 {
                     return false;
                 }
@@ -614,8 +794,8 @@ namespace ZeroEngine.Multiplayer.Steam
 
         private bool HasPendingOperation()
         {
-            return _searchOperation != null || _createOperation != null || _joinOperation != null ||
-                   _refreshOperation != null;
+            return _searchOperation != null || _codeSearchOperation != null || _createOperation != null ||
+                   _joinOperation != null || _refreshOperation != null;
         }
 
         /// <summary>Optional game-owned admission fields. Called before the platform join and when a snapshot is read.</summary>

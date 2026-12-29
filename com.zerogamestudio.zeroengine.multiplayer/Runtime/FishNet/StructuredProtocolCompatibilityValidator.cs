@@ -25,6 +25,24 @@ namespace ZeroEngine.Multiplayer.FishNet
             LastResult = result;
             return (byte)result.RejectionCode;
         }
+
+        /// <summary>
+        /// Computes exact negotiated engine PresenceCapabilities from the most recent accepted evaluation,
+        /// preserving bits required by both peers via <see cref="PresenceCapabilityNegotiator"/>.
+        /// </summary>
+        public PresenceCapabilities ResolveEffectivePresenceCapabilities(StructuredHandshakeDescriptor localDescriptor)
+        {
+            if (localDescriptor == null || !LastResult.Accepted)
+            {
+                return PresenceCapabilities.None;
+            }
+
+            PresenceCapabilities localRequired =
+                (PresenceCapabilities)(localDescriptor.RequiredCapabilities & (ulong)PresenceCapabilities.ReservedMask);
+            return PresenceCapabilityNegotiator.ResolveEffective(
+                localRequired,
+                LastResult.NegotiatedOptionalCapabilities);
+        }
     }
 }
 #endif

@@ -6,6 +6,18 @@ using UnityEngine;
 
 namespace ZeroEngine.Multiplayer.FishNet
 {
+    /// <summary>
+    /// Optional pluggable remote-identity resolver for non-Steam transports (LAN, Relay, EOS, DedicatedServer).
+    /// </summary>
+    public interface IFishNetRemoteIdentityResolver
+    {
+        bool IsPlatformAuthenticated { get; }
+
+        OperationResult<PlatformUserId> ResolveRemoteUser(
+            NetworkConnection connection,
+            Transport transport);
+    }
+
     public sealed class FishNetIdentityBridge : MonoBehaviour
     {
         [SerializeField] private TransportMode transportMode = TransportMode.LocalDirect;
@@ -14,9 +26,13 @@ namespace ZeroEngine.Multiplayer.FishNet
 
         private bool _loggedUntrustedIdentity;
         private Func<NetworkConnection, string> _localDevelopmentUserIdResolver;
+        private IFishNetRemoteIdentityResolver _remoteIdentityResolver;
 
         public TransportMode TransportMode => transportMode;
-        public bool IsPlatformAuthenticated => transportMode == TransportMode.SteamP2P;
+        public bool IsPlatformAuthenticated =>
+            _remoteIdentityResolver != null
+                ? _remoteIdentityResolver.IsPlatformAuthenticated
+                : transportMode == TransportMode.SteamP2P;
 
         public void Configure(TransportMode mode, string localRemoteUserId)
         {
@@ -39,6 +55,12 @@ namespace ZeroEngine.Multiplayer.FishNet
             _localDevelopmentUserIdResolver = resolver;
         }
 
+        public void SetRemoteIdentityResolver(IFishNetRemoteIdentityResolver resolver)
+        {
+            _remoteIdentityResolver = resolver;
+            _loggedUntrustedIdentity = false;
+        }
+
         public OperationResult<PlatformUserId> ResolveRemoteUser(
             NetworkConnection connection,
             Transport transport)
@@ -48,6 +70,35 @@ namespace ZeroEngine.Multiplayer.FishNet
                 return OperationResult<PlatformUserId>.Failure(
                     MultiplayerErrorCode.IdentityRejected,
                     "multiplayer.fishnet.identity_context_invalid");
+            }
+
+            if (_remoteIdentityResolver != null)
+            {
+                try
+                {
+                    OperationResult<PlatformUserId> custom = _remoteIdentityResolver.ResolveRemoteUser(connection, transport);
+                    if (!custom.Succeeded)
+                    {
+                        return custom;
+                    }
+
+                    string normalized = custom.Value.Value == null ? string.Empty : custom.Value.Value.Trim();
+                    if (string.IsNullOrEmpty(normalized))
+                    {
+                        return OperationResult<PlatformUserId>.Failure(
+                            MultiplayerErrorCode.IdentityRejected,
+                            "multiplayer.fishnet.custom_identity_missing");
+                    }
+
+                    return OperationResult<PlatformUserId>.Success(new PlatformUserId(normalized));
+                }
+                catch (Exception exception)
+                {
+                    return OperationResult<PlatformUserId>.Failure(
+                        MultiplayerErrorCode.IdentityRejected,
+                        "multiplayer.fishnet.custom_identity_resolver_failed",
+                        exception.GetType().Name);
+                }
             }
 
             string connectionAddress;

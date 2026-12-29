@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace ZeroEngine.Multiplayer.FishNet
 {
-    public sealed class FishNetConnectionDriver : MonoBehaviour, INetworkConnectionDriver
+    public sealed class FishNetConnectionDriver : MonoBehaviour, INetworkConnectionDriver, IDedicatedServerConnectionDriver
     {
         [SerializeField] private NetworkManager networkManager;
         [SerializeField] private Transport transport;
@@ -27,15 +27,21 @@ namespace ZeroEngine.Multiplayer.FishNet
         private bool _subscribed;
         private bool _intentionalStop;
         private bool _hostLocalClientStarting;
+        private bool _isDedicatedServerMode;
+        private bool _clientStartAborted;
         private bool _wasClientActive;
         private bool _wasServerActive;
         private PlatformUserId _activeHostId;
         private IRemoteConnectionAuthorizer _remoteAuthorizer;
+        private ProtocolHandshakeAuthenticator _handshakeAuthenticator;
+        private MultiplayerErrorCode _pendingClientRejectionCode = MultiplayerErrorCode.None;
+        private string _pendingClientRejectionKey = string.Empty;
         private int _multipassTransportIndex = -1;
 
         public ConnectionPhase Phase { get; private set; } = ConnectionPhase.Stopped;
         public bool IsServer => networkManager != null && networkManager.IsServerStarted;
         public bool IsClient => networkManager != null && networkManager.IsClientStarted;
+        public bool IsDedicatedServerMode => _isDedicatedServerMode;
         public TransportMode TransportMode => transportMode;
         public Transport ActiveTransport => transport;
         public Transport RoutedTransport => routedTransport;
@@ -55,6 +61,7 @@ namespace ZeroEngine.Multiplayer.FishNet
         {
             Unsubscribe();
             _hostLocalClientStarting = false;
+            _clientStartAborted = false;
             _deferredAuthenticatedConnections.Clear();
         }
 
@@ -101,6 +108,37 @@ namespace ZeroEngine.Multiplayer.FishNet
         public void ConfigureAuthorizer(IRemoteConnectionAuthorizer authorizer)
         {
             _remoteAuthorizer = authorizer;
+        }
+
+        public void AttachHandshakeAuthenticator(ProtocolHandshakeAuthenticator authenticator)
+        {
+            if (ReferenceEquals(_handshakeAuthenticator, authenticator))
+            {
+                return;
+            }
+
+            if (_handshakeAuthenticator != null)
+            {
+                _handshakeAuthenticator.ClientHandshakeEvaluated -= OnClientHandshakeEvaluated;
+            }
+
+            _handshakeAuthenticator = authenticator;
+            if (_handshakeAuthenticator != null)
+            {
+                _handshakeAuthenticator.ClientHandshakeEvaluated += OnClientHandshakeEvaluated;
+            }
+        }
+
+        public void NotifyClientHandshakeRejection(byte rejectionCode)
+        {
+            if (rejectionCode == 0)
+            {
+                return;
+            }
+
+            MultiplayerErrorCode mapped = ProtocolHandshakeAuthenticator.MapRejectionToErrorCode(rejectionCode);
+            _pendingClientRejectionCode = mapped;
+            _pendingClientRejectionKey = ResolveRejectionMessageKey(mapped);
         }
 
         public OperationResult ValidateSetup()
@@ -171,6 +209,9 @@ namespace ZeroEngine.Multiplayer.FishNet
             Phase = ConnectionPhase.StartingHost;
             _intentionalStop = false;
             _hostLocalClientStarting = false;
+            _isDedicatedServerMode = false;
+            _pendingClientRejectionCode = MultiplayerErrorCode.None;
+            _pendingClientRejectionKey = string.Empty;
             _remoteUsers.Clear();
             _deferredAuthenticatedConnections.Clear();
             ConfigureSelectedTransport(localAddress);
@@ -222,6 +263,75 @@ namespace ZeroEngine.Multiplayer.FishNet
             }
         }
 
+        public async Task<OperationResult> StartDedicatedServerAsync(
+            DedicatedServerConnectionOptions options,
+            CancellationToken cancellationToken)
+        {
+            if (options.Port > 0)
+            {
+                port = options.Port;
+            }
+
+            OperationResult setup = ValidateSetup();
+            if (!setup.Succeeded)
+            {
+                return setup;
+            }
+
+            if (_remoteAuthorizer == null)
+            {
+                return OperationResult.Failure(
+                    MultiplayerErrorCode.InvalidConfiguration,
+                    "multiplayer.fishnet.remote_authorizer_missing");
+            }
+
+            if (Phase != ConnectionPhase.Stopped && Phase != ConnectionPhase.Failed)
+            {
+                return OperationResult.Failure(
+                    MultiplayerErrorCode.Busy,
+                    "multiplayer.fishnet.driver_busy");
+            }
+
+            Phase = ConnectionPhase.StartingHost;
+            _intentionalStop = false;
+            _hostLocalClientStarting = false;
+            _isDedicatedServerMode = true;
+            _pendingClientRejectionCode = MultiplayerErrorCode.None;
+            _pendingClientRejectionKey = string.Empty;
+            _remoteUsers.Clear();
+            _deferredAuthenticatedConnections.Clear();
+            ConfigureSelectedTransport(string.IsNullOrWhiteSpace(options.BindAddress) ? localAddress : options.BindAddress);
+
+            try
+            {
+                if (!networkManager.IsServerStarted && !StartSelectedConnection(true))
+                {
+                    _isDedicatedServerMode = false;
+                    return Fail("multiplayer.fishnet.dedicated_start_rejected");
+                }
+
+                await WaitUntilAsync(() => networkManager.IsServerStarted, cancellationToken);
+                _wasServerActive = true;
+                _wasClientActive = false;
+                Phase = ConnectionPhase.Hosting;
+                Raise(ConnectionEventType.HostStarted, default(PlatformUserId));
+                return OperationResult.Success();
+            }
+            catch (OperationCanceledException)
+            {
+                _isDedicatedServerMode = false;
+                await StopStartedTransportsAsync();
+                Phase = ConnectionPhase.Stopped;
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _isDedicatedServerMode = false;
+                await StopStartedTransportsAsync();
+                return Fail("multiplayer.fishnet.dedicated_start_exception", exception.GetType().Name);
+            }
+        }
+
         public async Task<OperationResult> StartClientAsync(
             ClientConnectionOptions options,
             CancellationToken cancellationToken)
@@ -251,6 +361,10 @@ namespace ZeroEngine.Multiplayer.FishNet
 
             Phase = ConnectionPhase.StartingClient;
             _intentionalStop = false;
+            _isDedicatedServerMode = false;
+            _clientStartAborted = false;
+            _pendingClientRejectionCode = MultiplayerErrorCode.None;
+            _pendingClientRejectionKey = string.Empty;
             _activeHostId = options.HostId;
             ConfigureSelectedTransport(address);
 
@@ -261,7 +375,29 @@ namespace ZeroEngine.Multiplayer.FishNet
                     return Fail("multiplayer.fishnet.client_start_rejected");
                 }
 
-                await WaitUntilAsync(() => networkManager.IsClientStarted, cancellationToken);
+                await WaitUntilAsync(
+                    () => networkManager.IsClientStarted ||
+                          _pendingClientRejectionCode != MultiplayerErrorCode.None ||
+                          _clientStartAborted,
+                    cancellationToken);
+
+                if (_pendingClientRejectionCode != MultiplayerErrorCode.None || _clientStartAborted)
+                {
+                    MultiplayerErrorCode rejectedCode = _pendingClientRejectionCode != MultiplayerErrorCode.None
+                        ? _pendingClientRejectionCode
+                        : MultiplayerErrorCode.TransportFailed;
+                    string rejectedKey = !string.IsNullOrEmpty(_pendingClientRejectionKey)
+                        ? _pendingClientRejectionKey
+                        : "multiplayer.fishnet.client_disconnected";
+                    _pendingClientRejectionCode = MultiplayerErrorCode.None;
+                    _pendingClientRejectionKey = string.Empty;
+                    _clientStartAborted = false;
+                    await StopStartedTransportsAsync();
+                    Phase = ConnectionPhase.Failed;
+                    Raise(ConnectionEventType.LocalDisconnected, _activeHostId, rejectedCode, rejectedKey);
+                    return OperationResult.Failure(rejectedCode, rejectedKey);
+                }
+
                 _wasClientActive = true;
                 Phase = ConnectionPhase.Connected;
                 Raise(ConnectionEventType.ClientConnected, _activeHostId);
@@ -314,8 +450,12 @@ namespace ZeroEngine.Multiplayer.FishNet
                 _remoteUsers.Clear();
                 _deferredAuthenticatedConnections.Clear();
                 _hostLocalClientStarting = false;
+                _isDedicatedServerMode = false;
+                _clientStartAborted = false;
                 _wasClientActive = false;
                 _wasServerActive = false;
+                _pendingClientRejectionCode = MultiplayerErrorCode.None;
+                _pendingClientRejectionKey = string.Empty;
                 _activeHostId = default(PlatformUserId);
                 Phase = ConnectionPhase.Stopped;
                 Raise(ConnectionEventType.Stopped, default(PlatformUserId));
@@ -357,6 +497,15 @@ namespace ZeroEngine.Multiplayer.FishNet
             {
                 identityBridge = GetComponentInParent<FishNetIdentityBridge>();
             }
+
+            if (_handshakeAuthenticator == null && networkManager != null && networkManager.ServerManager != null)
+            {
+                ProtocolHandshakeAuthenticator found = networkManager.ServerManager.GetAuthenticator() as ProtocolHandshakeAuthenticator;
+                if (found != null)
+                {
+                    AttachHandshakeAuthenticator(found);
+                }
+            }
         }
 
         private void Subscribe()
@@ -370,6 +519,11 @@ namespace ZeroEngine.Multiplayer.FishNet
             networkManager.ServerManager.OnRemoteConnectionState += OnRemoteConnectionState;
             transport.OnClientConnectionState += OnClientConnectionState;
             transport.OnServerConnectionState += OnServerConnectionState;
+            if (_handshakeAuthenticator != null)
+            {
+                _handshakeAuthenticator.ClientHandshakeEvaluated -= OnClientHandshakeEvaluated;
+                _handshakeAuthenticator.ClientHandshakeEvaluated += OnClientHandshakeEvaluated;
+            }
             _subscribed = true;
         }
 
@@ -392,7 +546,39 @@ namespace ZeroEngine.Multiplayer.FishNet
                 transport.OnServerConnectionState -= OnServerConnectionState;
             }
 
+            if (_handshakeAuthenticator != null)
+            {
+                _handshakeAuthenticator.ClientHandshakeEvaluated -= OnClientHandshakeEvaluated;
+            }
+
             _subscribed = false;
+        }
+
+        private void OnClientHandshakeEvaluated(bool accepted, byte rejectionCode)
+        {
+            if (accepted)
+            {
+                _pendingClientRejectionCode = MultiplayerErrorCode.None;
+                _pendingClientRejectionKey = string.Empty;
+                return;
+            }
+
+            NotifyClientHandshakeRejection(rejectionCode);
+        }
+
+        private static string ResolveRejectionMessageKey(MultiplayerErrorCode code)
+        {
+            switch (code)
+            {
+                case MultiplayerErrorCode.KickedByHost:
+                    return "multiplayer.error.kicked_by_host";
+                case MultiplayerErrorCode.RoomDisbanded:
+                    return "multiplayer.error.room_disbanded";
+                case MultiplayerErrorCode.PresenceCapabilityMismatch:
+                    return "multiplayer.error.presence_capability_mismatch";
+                default:
+                    return "multiplayer.fishnet.handshake_rejected";
+            }
         }
 
         private void OnAuthenticationResult(NetworkConnection connection, bool authenticated)
@@ -517,16 +703,33 @@ namespace ZeroEngine.Multiplayer.FishNet
                 return;
             }
 
-            if (state.ConnectionState == LocalConnectionState.Stopped &&
-                _wasClientActive && !_intentionalStop)
+            if (state.ConnectionState == LocalConnectionState.Stopped && !_intentionalStop)
             {
-                _wasClientActive = false;
-                Phase = ConnectionPhase.Failed;
-                Raise(
-                    ConnectionEventType.LocalDisconnected,
-                    _activeHostId,
-                    MultiplayerErrorCode.TransportFailed,
-                    "multiplayer.fishnet.client_disconnected");
+                if (Phase == ConnectionPhase.StartingClient)
+                {
+                    _wasClientActive = false;
+                    _clientStartAborted = true;
+                    return;
+                }
+
+                if (_wasClientActive)
+                {
+                    _wasClientActive = false;
+                    Phase = ConnectionPhase.Failed;
+                    MultiplayerErrorCode code = _pendingClientRejectionCode != MultiplayerErrorCode.None
+                        ? _pendingClientRejectionCode
+                        : MultiplayerErrorCode.TransportFailed;
+                    string key = !string.IsNullOrEmpty(_pendingClientRejectionKey)
+                        ? _pendingClientRejectionKey
+                        : "multiplayer.fishnet.client_disconnected";
+                    _pendingClientRejectionCode = MultiplayerErrorCode.None;
+                    _pendingClientRejectionKey = string.Empty;
+                    Raise(
+                        ConnectionEventType.LocalDisconnected,
+                        _activeHostId,
+                        code,
+                        key);
+                }
             }
         }
 
@@ -553,8 +756,15 @@ namespace ZeroEngine.Multiplayer.FishNet
 
         private bool IsLocalHostConnection(NetworkConnection connection)
         {
+            if (_isDedicatedServerMode)
+            {
+                return false;
+            }
+
             return networkManager != null && networkManager.ClientManager != null &&
+                   networkManager.ClientManager.Started &&
                    networkManager.ClientManager.Connection != null &&
+                   networkManager.ClientManager.Connection.IsValid &&
                    networkManager.ClientManager.Connection.ClientId == connection.ClientId;
         }
 

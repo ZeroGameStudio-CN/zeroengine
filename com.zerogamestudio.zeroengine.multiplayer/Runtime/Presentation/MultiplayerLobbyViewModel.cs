@@ -81,6 +81,8 @@ namespace ZeroEngine.Multiplayer.Presentation
         private string _selectedModeId = string.Empty;
         private string _createPassword = string.Empty;
         private string _joinPassword = string.Empty;
+        private string _roomCodeInput = string.Empty;
+        private int _lastAppliedRoomQueryGeneration;
         private RoomId _selectedRoomId;
         private RoomId _hostLeaveConfirmRoomId;
         private MultiplayerPendingInvite _pendingInvite;
@@ -116,6 +118,8 @@ namespace ZeroEngine.Multiplayer.Presentation
         public string SelectedModeId => _selectedModeId;
         public string CreatePassword => _createPassword;
         public string JoinPassword => _joinPassword;
+        public string RoomCodeInput => _roomCodeInput;
+        public string RoomCode => _state.RoomCode;
         public MultiplayerPendingInvite PendingInvite => _pendingInvite;
         public bool HasPendingInvite => _pendingInvite.IsValid;
         public bool IsInRoom => _state.Room != null;
@@ -126,6 +130,11 @@ namespace ZeroEngine.Multiplayer.Presentation
 
         public int MemberCount => _state.Room != null ? _state.Room.Members.Count : 0;
         public int MaxMembers => _state.Room != null ? _state.Room.MaxMembers : _settings.MaxPlayers;
+        public int HumanMemberCount => _state.HumanMemberCount;
+        public int ReadyHumanCount => _state.ReadyHumanCount;
+        public int BotCount => _state.BotCount;
+        public int EffectiveOpenSlots => _state.EffectiveOpenSlots;
+        public SeatCapacitySummary Capacity => _state.Capacity;
 
         public int ReadyCount
         {
@@ -140,7 +149,7 @@ namespace ZeroEngine.Multiplayer.Presentation
                 IReadOnlyList<RoomMember> members = _state.Room.Members;
                 for (int i = 0; i < members.Count; i++)
                 {
-                    if (members[i].ConnectionPhase == MemberConnectionPhase.Ready)
+                    if (members[i].IsBot || members[i].ConnectionPhase == MemberConnectionPhase.Ready)
                     {
                         ready++;
                     }
@@ -154,12 +163,40 @@ namespace ZeroEngine.Multiplayer.Presentation
         public bool CanContinue => _state.CanCreate && _canContinueSavedSession;
         public bool CanRefresh => !IsInRoom && _state.Phase == SessionPhase.Idle;
         public bool CanJoinSelected => CanRefresh && !_selectedRoomId.IsEmpty;
+        public bool CanJoinByCode => CanRefresh && RoomCodeUtility.IsValid(_roomCodeInput);
+        public bool CanQuickJoin => CanRefresh && QuickJoinRoomSelector.SelectBest(_rooms).HasValue;
+        public RoomListing? SelectedQuickJoinRoom => QuickJoinRoomSelector.SelectBest(_rooms);
         public bool CanInvite => _state.CanInvite;
         public bool CanReady => IsInRoom && (_state.Phase == SessionPhase.InRoom || _state.Phase == SessionPhase.Ready);
         public bool CanStart => _state.CanStart;
         public bool CanRematch => IsInRoom && _canRematch && _state.Phase == SessionPhase.Ready;
         public bool CanLeave => _state.CanLeave;
         public bool CanRetry => _state.CanRetry;
+        public bool CanAddBot =>
+            IsInRoom && IsHost && EffectiveOpenSlots > 0 &&
+            (_state.Phase == SessionPhase.InRoom || _state.Phase == SessionPhase.Ready);
+        public bool CanRemoveBot =>
+            IsInRoom && IsHost && BotCount > 0 &&
+            (_state.Phase == SessionPhase.InRoom || _state.Phase == SessionPhase.Ready);
+
+        public bool CanKickMember(PlatformUserId memberId)
+        {
+            if (!IsInRoom || !IsHost || memberId.IsEmpty || memberId == _localUser.Id)
+            {
+                return false;
+            }
+
+            IReadOnlyList<RoomMember> members = _state.Room.Members;
+            for (int i = 0; i < members.Count; i++)
+            {
+                if (members[i].User.Id == memberId && !members[i].IsHost)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         public string TitleKey => IsInRoom
             ? MultiplayerLocalizationKeys.LobbyTitleRoom
@@ -288,6 +325,18 @@ namespace ZeroEngine.Multiplayer.Presentation
             RaiseChanged();
         }
 
+        public void SetRoomCodeInput(string value)
+        {
+            string normalized = value ?? string.Empty;
+            if (string.Equals(_roomCodeInput, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _roomCodeInput = normalized;
+            RaiseChanged();
+        }
+
         public void SetCapabilities(bool canContinueSavedSession, bool canRematch)
         {
             if (_canContinueSavedSession == canContinueSavedSession && _canRematch == canRematch)
@@ -329,6 +378,18 @@ namespace ZeroEngine.Multiplayer.Presentation
                 _lastNotifiedError = MultiplayerErrorCode.None;
                 _lastNotifiedErrorKey = string.Empty;
             }
+        }
+
+        public bool ApplyRoomListings(IReadOnlyList<RoomListing> rooms, int queryGeneration)
+        {
+            if (queryGeneration <= 0 || queryGeneration < _lastAppliedRoomQueryGeneration)
+            {
+                return false;
+            }
+
+            _lastAppliedRoomQueryGeneration = queryGeneration;
+            ApplyRoomListings(rooms);
+            return true;
         }
 
         public void ApplyRoomListings(IReadOnlyList<RoomListing> rooms)
@@ -414,7 +475,7 @@ namespace ZeroEngine.Multiplayer.Presentation
                 return LobbyLeaveDecision.None;
             }
 
-            if (IsHost && MemberCount > 1 && !NeedsHostLeaveConfirmation)
+            if (IsHost && HumanMemberCount > 1 && !NeedsHostLeaveConfirmation)
             {
                 _hostLeaveConfirmRoomId = _state.Room.Id;
                 RaiseChanged();

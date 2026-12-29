@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.16.0
+- **当前版本** 2.17.0
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -42,6 +42,15 @@ var result = await transition.RunAsync(
 action/动画异常和对象销毁都会清理动画、恢复透明状态并释放本次输入 lease。`SetCovered`
 与 `SetClear` 仅允许在空闲时调用。动画使用 unscaled time，默认不创建 runtime Material；
 `blockRaycasts=false` 的请求不会改变当前 raycast 状态。
+
+## 2.17.0 · 弹幕轨道引擎、通用微件与多面板输入护栏
+
+- **弹幕引擎（`ZeroEngine.UI.Danmaku`）**：`DanmakuTrackScheduler`（纯 C# 可测：TMP 实测宽自适应时长、正速度差防追尾、滚动/顶部固定/底部固定轨隔离、SafeArea/缩放越界轨回收、`PlaybackSpeed == 0` 暂停与零轨有界待发队列超时淘汰）、`DanmakuItemView`（默认 `richText = false` 与 `raycastTarget = false`，回池复位并清理动态 `TMP_SubMeshUI`）与 `DanmakuOverlay`（单 `Update` 批推进 + `UnityEngine.Pool.ObjectPool`，预热热路径零 GC，单机/离线可用，无第三方依赖）。
+- **通用微件（`ZeroEngine.UI`）**：
+  - `UnreadBadgeView`：未读红点与 `1..99` / `99+` 计数徽标、非缩放时间弹显/隐藏动效及面板打开抑制（`SetSuppressed`）。
+  - `DragThresholdButton`：基于 `EventSystem.pixelDragThreshold` / DPI 的防拖动误触按钮（`OnDrag`/`OnPointerMove` 即刻锁存，拖出再拖回仍取消点击），同时向父级 `ScrollRect` 透传拖动事件并保留键盘/手柄 `ISubmitHandler`。
+  - `SavingIndicatorView`：引用计数 `BeginSave()`/`EndSave()`（兼容 `SetSaving(bool)` 与 `TriggerPulse()`）+ 最短非缩放展示时长（默认 `0.25s`），消除快存闪烁并防止重叠保存提前隐藏。
+- **`UITextInputGuard` 多面板协同与 IME/移动端提交护栏**：新增引用计数归属作用域 `AcquireTextInputScope(EventSystem, owner)` 与 `SyncEventSystemNavigation(EventSystem, owner)` / `Release(EventSystem, owner)`（避免并存面板如大厅与聊天互抢导航锁），并提供 `IsComposingIme()` 与 `TextInputSubmitGuard`（屏蔽 IME 组词及提交帧回车、去重移动端软键盘 `Done`/`LostFocus` 并拦截 `Canceled`）。
 
 ## 可配置菜单（2.16.0）
 

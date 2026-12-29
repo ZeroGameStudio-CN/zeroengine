@@ -7,6 +7,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using ZeroEngine.Multiplayer.Presentation;
+using ZeroEngine.Multiplayer.Presence;
 using ZeroEngine.UI;
 using ZeroEngine.UI.Toast;
 
@@ -26,6 +27,21 @@ namespace ZeroEngine.Multiplayer.UI
         void OnDeclineInvite(RoomId roomId);
         void OnLeaveRoom();
         void OnCloseLobby();
+    }
+
+    /// <summary>
+    /// Opt-in additive lobby command handler for RoomCode join, QuickJoin, host moderation,
+    /// Bot seats, and seat focus inspection. Existing <see cref="IMultiplayerLobbyCommandHandler"/>
+    /// implementations remain 100% source- and binary-compatible without changes.
+    /// </summary>
+    public interface IMultiplayerLobbyPresenceCommandHandler
+    {
+        void OnJoinByRoomCode(string roomCode, string password);
+        void OnQuickJoin(RoomId bestRoomId, string password);
+        void OnKickSeat(KickTargetDescriptor target);
+        void OnAddBotSeat(string botProfileId);
+        void OnRemoveBotSeat(int seatIndex, ulong expectedOccupancyGeneration);
+        void OnSetFocusTarget(int targetSeatIndex);
     }
 
     /// <summary>
@@ -67,14 +83,49 @@ namespace ZeroEngine.Multiplayer.UI
         [SerializeField] private Button acceptInviteButton;
         [SerializeField] private Button declineInviteButton;
 
+        [Header("Presence & Discovery (Optional)")]
+        [SerializeField] private TMP_Text roomCodeDisplayText;
+        [SerializeField] private Button copyRoomCodeButton;
+        [SerializeField] private TMP_InputField roomCodeInput;
+        [SerializeField] private Button joinByCodeButton;
+        [SerializeField] private Button quickJoinButton;
+        [SerializeField] private TMP_Text selectedRoomLatencyText;
+        [SerializeField] private TMP_Dropdown emptySlotDropdown;
+        [SerializeField] private GameObject localWatchingIndicator;
+        [SerializeField] private GameObject remoteWatchingIndicator;
+
         private MultiplayerLobbyViewModel _viewModel;
         private IMultiplayerLobbyCommandHandler _commands;
+        private IMultiplayerLobbyPresenceCommandHandler _presenceCommands;
         private IMultiplayerTextResolver _textResolver = DelegateMultiplayerTextResolver.Identity;
         private UIFocusScope _focusScope;
+        private EventSystem _boundEventSystem;
         private bool _listenersBound;
+        private bool _suppressEmptySlotDropdownCallback;
+
+        private readonly List<string> _emptySlotBotProfiles = new List<string> { "bot_default" };
+        private readonly List<EmptySlotActionEntry> _emptySlotActions = new List<EmptySlotActionEntry>(8);
+
+        private readonly struct EmptySlotActionEntry
+        {
+            public readonly bool IsPlaceholder;
+            public readonly bool IsInvite;
+            public readonly string BotProfileId;
+
+            public EmptySlotActionEntry(bool isPlaceholder, bool isInvite, string botProfileId)
+            {
+                IsPlaceholder = isPlaceholder;
+                IsInvite = isInvite;
+                BotProfileId = botProfileId ?? string.Empty;
+            }
+        }
+
+        /// <summary>Optional test/platform clipboard hook for copying the active room code.</summary>
+        public Action<string> ClipboardCopyAction { get; set; }
 
         public MultiplayerLobbyViewModel ViewModel => _viewModel;
         public UIFocusScope FocusScope => _focusScope;
+        public IMultiplayerLobbyPresenceCommandHandler PresenceCommands => _presenceCommands;
 
         public void Bind(
             MultiplayerLobbyViewModel viewModel,
@@ -86,6 +137,7 @@ namespace ZeroEngine.Multiplayer.UI
 
             _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
             _commands = commands;
+            _presenceCommands = commands as IMultiplayerLobbyPresenceCommandHandler;
             _textResolver = textResolver ?? DelegateMultiplayerTextResolver.Identity;
 
             EnsureFocusScope(eventSystem);
@@ -94,6 +146,150 @@ namespace ZeroEngine.Multiplayer.UI
             _viewModel.Changed += HandleViewModelChanged;
             _viewModel.NotificationRaised += HandleNotification;
             HandleViewModelChanged();
+        }
+
+        public void BindPresenceCommands(IMultiplayerLobbyPresenceCommandHandler presenceCommands)
+        {
+            _presenceCommands = presenceCommands;
+            HandleViewModelChanged();
+        }
+
+        public void ConfigurePresenceControls(
+            TMP_Text targetRoomCodeDisplayText = null,
+            Button targetCopyRoomCodeButton = null,
+            TMP_InputField targetRoomCodeInput = null,
+            Button targetJoinByCodeButton = null,
+            Button targetQuickJoinButton = null,
+            TMP_Text targetSelectedRoomLatencyText = null,
+            TMP_Dropdown targetEmptySlotDropdown = null,
+            GameObject targetLocalWatchingIndicator = null,
+            GameObject targetRemoteWatchingIndicator = null)
+        {
+            bool wasBound = _listenersBound;
+            if (wasBound)
+            {
+                UnbindControlListeners();
+            }
+
+            if (targetRoomCodeDisplayText != null) roomCodeDisplayText = targetRoomCodeDisplayText;
+            if (targetCopyRoomCodeButton != null) copyRoomCodeButton = targetCopyRoomCodeButton;
+            if (targetRoomCodeInput != null) roomCodeInput = targetRoomCodeInput;
+            if (targetJoinByCodeButton != null) joinByCodeButton = targetJoinByCodeButton;
+            if (targetQuickJoinButton != null) quickJoinButton = targetQuickJoinButton;
+            if (targetSelectedRoomLatencyText != null) selectedRoomLatencyText = targetSelectedRoomLatencyText;
+            if (targetEmptySlotDropdown != null) emptySlotDropdown = targetEmptySlotDropdown;
+            if (targetLocalWatchingIndicator != null) localWatchingIndicator = targetLocalWatchingIndicator;
+            if (targetRemoteWatchingIndicator != null) remoteWatchingIndicator = targetRemoteWatchingIndicator;
+
+            if (wasBound)
+            {
+                BindControlListeners();
+                HandleViewModelChanged();
+            }
+        }
+
+        public void SetEmptySlotBotProfiles(IReadOnlyList<string> botProfileIds)
+        {
+            _emptySlotBotProfiles.Clear();
+            if (botProfileIds != null)
+            {
+                for (int i = 0; i < botProfileIds.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(botProfileIds[i]))
+                    {
+                        _emptySlotBotProfiles.Add(botProfileIds[i].Trim());
+                    }
+                }
+            }
+
+            if (_viewModel != null)
+            {
+                RefreshEmptySlotDropdown();
+            }
+        }
+
+        public bool RequestKickSeat(KickTargetDescriptor target)
+        {
+            if (_viewModel == null || !target.IsValid || !_viewModel.CanKickMember(target.TargetUserId))
+            {
+                return false;
+            }
+
+            _presenceCommands?.OnKickSeat(target);
+            return _presenceCommands != null;
+        }
+
+        public bool RequestRemoveBotSeat(int seatIndex, ulong expectedOccupancyGeneration)
+        {
+            if (_viewModel == null || !_viewModel.CanRemoveBot || seatIndex < 0 || expectedOccupancyGeneration == 0ul)
+            {
+                return false;
+            }
+
+            _presenceCommands?.OnRemoveBotSeat(seatIndex, expectedOccupancyGeneration);
+            return _presenceCommands != null;
+        }
+
+        public void RequestSetFocusTarget(int targetSeatIndex)
+        {
+            _presenceCommands?.OnSetFocusTarget(targetSeatIndex);
+        }
+
+        public void UpdateFocusIndicators(SeatFocusRegistry focusRegistry, int localSeatIndex, int inspectedSeatIndex)
+        {
+            ApplyFocusIndicators(
+                focusRegistry,
+                localSeatIndex,
+                inspectedSeatIndex,
+                localWatchingIndicator,
+                remoteWatchingIndicator);
+        }
+
+        /// <summary>
+        /// Distinguishes "local player is currently watching inspectedSeat" (<see cref="SeatFocusRegistry.IsWatching"/>)
+        /// from "one or more peers are watching inspectedSeat" (<see cref="SeatFocusRegistry.GetWatcherCount"/>).
+        /// </summary>
+        public static void ApplyFocusIndicators(
+            SeatFocusRegistry focusRegistry,
+            int localSeatIndex,
+            int inspectedSeatIndex,
+            GameObject localWatchingObject,
+            GameObject remoteWatchingObject)
+        {
+            bool localIsWatching = focusRegistry != null &&
+                                   localSeatIndex >= 0 &&
+                                   inspectedSeatIndex >= 0 &&
+                                   focusRegistry.IsWatching(localSeatIndex, inspectedSeatIndex);
+            int totalWatchers = focusRegistry != null && inspectedSeatIndex >= 0
+                ? focusRegistry.GetWatcherCount(inspectedSeatIndex)
+                : 0;
+            int remoteWatchers = totalWatchers - (localIsWatching ? 1 : 0);
+            bool anyRemoteWatching = remoteWatchers > 0;
+
+            if (localWatchingObject != null)
+            {
+                localWatchingObject.SetActive(localIsWatching);
+            }
+
+            if (remoteWatchingObject != null)
+            {
+                remoteWatchingObject.SetActive(anyRemoteWatching);
+            }
+        }
+
+        public static string FormatLatencyBadge(RoomLatencyEstimate estimate)
+        {
+            if (!estimate.HasValidRtt)
+            {
+                return "--";
+            }
+
+            if (estimate.QualityBand == LatencyQualityBand.Local)
+            {
+                return "Local";
+            }
+
+            return string.Format(CultureInfo.InvariantCulture, "{0} ms", estimate.RttMs.Value);
         }
 
         public void Unbind()
@@ -106,8 +302,14 @@ namespace ZeroEngine.Multiplayer.UI
             }
 
             _commands = null;
+            _presenceCommands = null;
             UnbindControlListeners();
-            UITextInputGuard.Release(EventSystem.current);
+#if ZE_MULTIPLAYER_HAS_UI_PRESENCE
+            UITextInputGuard.Release(_boundEventSystem, this);
+#else
+            UITextInputGuard.Release(_boundEventSystem != null ? _boundEventSystem : EventSystem.current);
+#endif
+            _boundEventSystem = null;
         }
 
         public void RevealSelectedControl(Selectable control, bool immediate = false)
@@ -122,7 +324,11 @@ namespace ZeroEngine.Multiplayer.UI
         {
             if (_viewModel != null)
             {
-                UITextInputGuard.SyncEventSystemNavigation();
+#if ZE_MULTIPLAYER_HAS_UI_PRESENCE
+                UITextInputGuard.SyncEventSystemNavigation(_boundEventSystem, this);
+#else
+                UITextInputGuard.SyncEventSystemNavigation(_boundEventSystem);
+#endif
             }
         }
 
@@ -133,8 +339,9 @@ namespace ZeroEngine.Multiplayer.UI
 
         private void EnsureFocusScope(EventSystem eventSystem)
         {
+            _boundEventSystem = eventSystem != null ? eventSystem : EventSystem.current;
             _focusScope = UIFocusScope.For(transform);
-            _focusScope.Configure(eventSystem != null ? eventSystem : EventSystem.current, wrap: true);
+            _focusScope.Configure(_boundEventSystem, wrap: true);
             if (roomListScrollRect != null)
             {
                 ScrollRect scroll = roomListScrollRect;
@@ -163,6 +370,11 @@ namespace ZeroEngine.Multiplayer.UI
             if (declineInviteButton != null) declineInviteButton.onClick.AddListener(HandleDeclineInviteClicked);
             if (createPasswordInput != null) createPasswordInput.onValueChanged.AddListener(HandleCreatePasswordChanged);
             if (joinPasswordInput != null) joinPasswordInput.onValueChanged.AddListener(HandleJoinPasswordChanged);
+            if (copyRoomCodeButton != null) copyRoomCodeButton.onClick.AddListener(HandleCopyRoomCodeClicked);
+            if (roomCodeInput != null) roomCodeInput.onValueChanged.AddListener(HandleRoomCodeInputChanged);
+            if (joinByCodeButton != null) joinByCodeButton.onClick.AddListener(HandleJoinByCodeClicked);
+            if (quickJoinButton != null) quickJoinButton.onClick.AddListener(HandleQuickJoinClicked);
+            if (emptySlotDropdown != null) emptySlotDropdown.onValueChanged.AddListener(HandleEmptySlotDropdownChanged);
         }
 
         private void UnbindControlListeners()
@@ -186,6 +398,11 @@ namespace ZeroEngine.Multiplayer.UI
             if (declineInviteButton != null) declineInviteButton.onClick.RemoveListener(HandleDeclineInviteClicked);
             if (createPasswordInput != null) createPasswordInput.onValueChanged.RemoveListener(HandleCreatePasswordChanged);
             if (joinPasswordInput != null) joinPasswordInput.onValueChanged.RemoveListener(HandleJoinPasswordChanged);
+            if (copyRoomCodeButton != null) copyRoomCodeButton.onClick.RemoveListener(HandleCopyRoomCodeClicked);
+            if (roomCodeInput != null) roomCodeInput.onValueChanged.RemoveListener(HandleRoomCodeInputChanged);
+            if (joinByCodeButton != null) joinByCodeButton.onClick.RemoveListener(HandleJoinByCodeClicked);
+            if (quickJoinButton != null) quickJoinButton.onClick.RemoveListener(HandleQuickJoinClicked);
+            if (emptySlotDropdown != null) emptySlotDropdown.onValueChanged.RemoveListener(HandleEmptySlotDropdownChanged);
         }
 
         private void HandleViewModelChanged()
@@ -224,6 +441,20 @@ namespace ZeroEngine.Multiplayer.UI
 
             SyncInput(createPasswordInput, _viewModel.CreatePassword);
             SyncInput(joinPasswordInput, _viewModel.JoinPassword);
+            SyncInput(roomCodeInput, _viewModel.RoomCodeInput);
+
+            if (roomCodeDisplayText != null)
+            {
+                roomCodeDisplayText.richText = false;
+                SetText(roomCodeDisplayText, _viewModel.RoomCode);
+            }
+
+            SetInteractable(copyRoomCodeButton, !string.IsNullOrEmpty(_viewModel.RoomCode));
+            SetInteractable(joinByCodeButton, _viewModel.CanJoinByCode);
+            SetInteractable(quickJoinButton, _viewModel.CanQuickJoin);
+
+            RefreshSelectedRoomLatency();
+            RefreshEmptySlotDropdown();
         }
 
         private void HandleNotification(MultiplayerUiNotification notification)
@@ -306,6 +537,163 @@ namespace ZeroEngine.Multiplayer.UI
 
         private void HandleCreatePasswordChanged(string value) => _viewModel?.SetCreatePassword(value);
         private void HandleJoinPasswordChanged(string value) => _viewModel?.SetJoinPassword(value);
+        private void HandleRoomCodeInputChanged(string value) => _viewModel?.SetRoomCodeInput(value);
+
+        private void HandleCopyRoomCodeClicked()
+        {
+            string code = _viewModel?.RoomCode;
+            if (string.IsNullOrEmpty(code))
+            {
+                return;
+            }
+
+            if (ClipboardCopyAction != null)
+            {
+                ClipboardCopyAction(code);
+            }
+            else
+            {
+                GUIUtility.systemCopyBuffer = code;
+            }
+        }
+
+        private void HandleJoinByCodeClicked()
+        {
+            if (_viewModel != null && _viewModel.CanJoinByCode)
+            {
+                _presenceCommands?.OnJoinByRoomCode(_viewModel.RoomCodeInput, _viewModel.JoinPassword);
+            }
+        }
+
+        private void HandleQuickJoinClicked()
+        {
+            if (_viewModel == null || !_viewModel.CanQuickJoin)
+            {
+                return;
+            }
+
+            RoomListing? best = _viewModel.SelectedQuickJoinRoom;
+            if (best.HasValue)
+            {
+                _presenceCommands?.OnQuickJoin(best.Value.RoomId, _viewModel.JoinPassword);
+            }
+        }
+
+        private void HandleEmptySlotDropdownChanged(int selectedIndex)
+        {
+            if (_suppressEmptySlotDropdownCallback || emptySlotDropdown == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (selectedIndex >= 0 && selectedIndex < _emptySlotActions.Count)
+                {
+                    EmptySlotActionEntry action = _emptySlotActions[selectedIndex];
+                    if (!action.IsPlaceholder)
+                    {
+                        if (action.IsInvite)
+                        {
+                            _commands?.OnOpenInviteOverlay();
+                        }
+                        else if (_viewModel != null && _viewModel.CanAddBot)
+                        {
+                            _presenceCommands?.OnAddBotSeat(action.BotProfileId);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _suppressEmptySlotDropdownCallback = true;
+                int resetValue = emptySlotDropdown.placeholder != null ? -1 : 0;
+                emptySlotDropdown.SetValueWithoutNotify(resetValue);
+                _suppressEmptySlotDropdownCallback = false;
+            }
+        }
+
+        private void RefreshSelectedRoomLatency()
+        {
+            if (selectedRoomLatencyText == null || _viewModel == null)
+            {
+                return;
+            }
+
+            RoomLatencyEstimate estimate = RoomLatencyEstimate.Unknown(_viewModel.SelectedRoomId);
+            IReadOnlyList<RoomListing> rooms = _viewModel.Rooms;
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                if (rooms[i].RoomId == _viewModel.SelectedRoomId)
+                {
+                    estimate = rooms[i].Latency;
+                    break;
+                }
+            }
+
+            SetText(selectedRoomLatencyText, FormatLatencyBadge(estimate));
+        }
+
+        private void RefreshEmptySlotDropdown()
+        {
+            if (emptySlotDropdown == null || _viewModel == null)
+            {
+                return;
+            }
+
+            _emptySlotActions.Clear();
+            List<TMP_Dropdown.OptionData> options = new List<TMP_Dropdown.OptionData>(5);
+            bool hasPlaceholder = emptySlotDropdown.placeholder != null;
+            int actionOptionCount = 0;
+
+            if (!hasPlaceholder)
+            {
+                // Unity's TMP_Dropdown clamps SetValueWithoutNotify(-1) to 0 when placeholder is null;
+                // prepend a no-op sentinel at index 0 so real options (1..N) always re-trigger onValueChanged.
+                _emptySlotActions.Add(new EmptySlotActionEntry(isPlaceholder: true, isInvite: false, botProfileId: string.Empty));
+                options.Add(new TMP_Dropdown.OptionData("+"));
+            }
+
+            if (_viewModel.CanInvite)
+            {
+                _emptySlotActions.Add(new EmptySlotActionEntry(isPlaceholder: false, isInvite: true, botProfileId: string.Empty));
+                options.Add(new TMP_Dropdown.OptionData(_textResolver.Resolve(MultiplayerLocalizationKeys.LobbyActionInvite)));
+                actionOptionCount++;
+            }
+
+            if (_viewModel.CanAddBot)
+            {
+                string addBotPrefix = _textResolver.Resolve(MultiplayerLocalizationKeys.LobbyActionAddBot);
+                for (int i = 0; i < _emptySlotBotProfiles.Count; i++)
+                {
+                    string profileId = _emptySlotBotProfiles[i];
+                    _emptySlotActions.Add(new EmptySlotActionEntry(isPlaceholder: false, isInvite: false, botProfileId: profileId));
+                    string label = _emptySlotBotProfiles.Count == 1
+                        ? addBotPrefix
+                        : string.Format(CultureInfo.InvariantCulture, "{0}: {1}", addBotPrefix, profileId);
+                    options.Add(new TMP_Dropdown.OptionData(label));
+                    actionOptionCount++;
+                }
+            }
+
+            _suppressEmptySlotDropdownCallback = true;
+            try
+            {
+                emptySlotDropdown.ClearOptions();
+                if (actionOptionCount > 0)
+                {
+                    emptySlotDropdown.AddOptions(options);
+                }
+
+                int resetValue = hasPlaceholder ? -1 : 0;
+                emptySlotDropdown.SetValueWithoutNotify(resetValue);
+                emptySlotDropdown.interactable = _viewModel.IsInRoom && _viewModel.EffectiveOpenSlots > 0 && actionOptionCount > 0;
+            }
+            finally
+            {
+                _suppressEmptySlotDropdownCallback = false;
+            }
+        }
 
         private static void SetText(TMP_Text target, string value)
         {

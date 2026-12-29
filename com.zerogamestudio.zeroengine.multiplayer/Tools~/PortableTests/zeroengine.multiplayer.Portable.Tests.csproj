@@ -16,6 +16,7 @@
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Local.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Motion.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Persistence.csproj" />
+    <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Presence.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Presentation.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Protocol.csproj" />
     <ProjectReference Include="../PortableCore/ZeroEngine.Multiplayer.Recovery.csproj" />
@@ -31,6 +32,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../Tests/Editor/Achievement/MultiplayerAchievementBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/BotSeatAndCompatTests.cs" />
     <Compile Include="../../Tests/Editor/CombatBridge/ArenaMatchRulesetTests.cs" />
     <Compile Include="../../Tests/Editor/CombatBridge/CombatBridgeTests.cs" />
     <Compile Include="../../Tests/Editor/CompatibilityValidatorTests.cs" />
@@ -40,6 +42,7 @@
     <Compile Include="../../Tests/Editor/FishNet/FishNetSessionChannelsTests.cs" />
     <Compile Include="../../Tests/Editor/FogOfWar/MultiplayerFogOfWarBridgeTests.cs" />
     <Compile Include="../../Tests/Editor/GameFeel/ReplicatedFeedbackGateTests.cs" />
+    <Compile Include="../../Tests/Editor/KickDisbandAndDedicatedTests.cs" />
     <Compile Include="../../Tests/Editor/LocalDevelopmentRoomServiceTests.cs" />
     <Compile Include="../../Tests/Editor/LocalMultiplayerLaunchArgumentsTests.cs" />
     <Compile Include="../../Tests/Editor/ModSystem/MultiplayerModSystemBridgeTests.cs" />
@@ -50,7 +53,11 @@
     <Compile Include="../../Tests/Editor/MultiplayerPresentationViewModelTests.cs" />
     <Compile Include="../../Tests/Editor/MultiplayerSessionCoordinatorTests.cs" />
     <Compile Include="../../Tests/Editor/MultiplayerViewStateTests.cs" />
+    <Compile Include="../../Tests/Editor/OptimisticStateAndPaletteTests.cs" />
     <Compile Include="../../Tests/Editor/Persistence/MultiplayerPersistenceBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/Presence/ChatAndSanitizerTests.cs" />
+    <Compile Include="../../Tests/Editor/Presence/PointerPresenceTests.cs" />
+    <Compile Include="../../Tests/Editor/Presence/SeatFocusAndDiagnosticsTests.cs" />
     <Compile Include="../../Tests/Editor/Preview/MultiplayerFeatureGatePolicyTests.cs" />
     <Compile Include="../../Tests/Editor/ProtocolAndSessionTests.cs" />
     <Compile Include="../../Tests/Editor/Recovery/IdempotentReceiptLedgerTests.cs" />
@@ -67,6 +74,7 @@
     <Compile Include="../../Tests/Editor/Replication/ReplicatedVisualAndAudioLedgerTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicationKernelTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicationWindowTests.cs" />
+    <Compile Include="../../Tests/Editor/RoomCodeAndQuickJoinTests.cs" />
     <Compile Include="../../Tests/Editor/SessionOperationQueueTests.cs" />
     <Compile Include="../../Tests/Editor/Steam/SteamRoomMetadataTests.cs" />
     <Compile Include="../../Tests/Editor/Steam/SteamRoomServiceTests.cs" />

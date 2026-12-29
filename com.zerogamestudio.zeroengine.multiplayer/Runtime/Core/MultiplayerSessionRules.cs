@@ -50,7 +50,7 @@ namespace ZeroEngine.Multiplayer
                 case SessionPhase.CreatingRoom:
                     return target == SessionPhase.Connecting || target == SessionPhase.Failed;
                 case SessionPhase.JoiningRoom:
-                    return target == SessionPhase.Connecting || target == SessionPhase.Failed;
+                    return target == SessionPhase.Connecting || target == SessionPhase.Recovery || target == SessionPhase.Failed;
                 case SessionPhase.Connecting:
                     return target == SessionPhase.InRoom || target == SessionPhase.Synchronizing ||
                            target == SessionPhase.Recovery || target == SessionPhase.Failed;

@@ -38,11 +38,18 @@ namespace ZeroEngine.Multiplayer
 
                 for (int attemptIndex = 0; attemptIndex < policy.MaxAttempts; attemptIndex++)
                 {
+                    if (_terminalEndReason.HasValue)
+                    {
+                        return _terminalError;
+                    }
+
                     if (!IsCurrent(generation) || Phase != SessionPhase.Reconnecting)
                     {
-                        return SetLastResult(OperationResult.Failure(
-                            MultiplayerErrorCode.Cancelled,
-                            "multiplayer.error.reconnect_cancelled"));
+                        return _terminalEndReason.HasValue
+                            ? _terminalError
+                            : SetLastResult(OperationResult.Failure(
+                                MultiplayerErrorCode.Cancelled,
+                                "multiplayer.error.reconnect_cancelled"));
                     }
 
                     ReconnectBlockReason block = policy.Evaluate(
@@ -66,9 +73,19 @@ namespace ZeroEngine.Multiplayer
                     }
                     catch (OperationCanceledException)
                     {
+                        if (_terminalEndReason.HasValue)
+                        {
+                            return _terminalError;
+                        }
+
                         return SetLastResult(OperationResult.Failure(
                             MultiplayerErrorCode.Cancelled,
                             "multiplayer.error.reconnect_cancelled"));
+                    }
+
+                    if (_terminalEndReason.HasValue)
+                    {
+                        return _terminalError;
                     }
 
                     UpdateReconnectElapsed(stopwatch.Elapsed);
@@ -78,9 +95,21 @@ namespace ZeroEngine.Multiplayer
                         reconnectCancellation.Token,
                         MultiplayerErrorCode.RoomNotFound,
                         "multiplayer.error.reconnect_refresh_failed");
+                    if (_terminalEndReason.HasValue)
+                    {
+                        return _terminalError;
+                    }
+
                     if (!refresh.Succeeded)
                     {
                         lastFailure = refresh.Result;
+                        if (refresh.ErrorCode == MultiplayerErrorCode.KickedByHost ||
+                            refresh.ErrorCode == MultiplayerErrorCode.RoomDisbanded)
+                        {
+                            EnterTerminalRecovery(MapTerminalErrorCode(refresh.ErrorCode), refresh.Result);
+                            return _terminalError;
+                        }
+
                         if (refresh.ErrorCode == MultiplayerErrorCode.HostLeft)
                         {
                             EnterHostLeftRecovery();
@@ -91,6 +120,25 @@ namespace ZeroEngine.Multiplayer
                     }
 
                     RoomSnapshot refreshedRoom = refresh.Value;
+                    if (refreshedRoom != null && refreshedRoom.IsClosed)
+                    {
+                        if (refreshedRoom.ClosedReason == RoomClosedReason.HostDisbanded ||
+                            refreshedRoom.ClosedReason == RoomClosedReason.AdminClosed)
+                        {
+                            EnterTerminalRecovery(
+                                SessionEndReason.RoomDisbanded,
+                                OperationResult.Failure(
+                                    MultiplayerErrorCode.RoomDisbanded,
+                                    "multiplayer.error.room_disbanded"));
+                            return _terminalError;
+                        }
+
+                        EnterHostLeftRecovery();
+                        return SetLastResult(OperationResult.Failure(
+                            MultiplayerErrorCode.HostLeft,
+                            "multiplayer.error.host_left"));
+                    }
+
                     if (refreshedRoom == null || refreshedRoom.HostId != reconnectRoom.HostId ||
                         refreshedRoom.SessionId != reconnectRoom.SessionId ||
                         refreshedRoom.SessionGeneration > reconnectRoom.SessionGeneration)
@@ -124,6 +172,11 @@ namespace ZeroEngine.Multiplayer
                         reconnectCancellation.Token,
                         MultiplayerErrorCode.SynchronizationFailed,
                         "multiplayer.error.reconnect_prepare_failed");
+                    if (_terminalEndReason.HasValue)
+                    {
+                        return _terminalError;
+                    }
+
                     if (!prepare.Succeeded)
                     {
                         lastFailure = prepare;
@@ -143,8 +196,19 @@ namespace ZeroEngine.Multiplayer
                         reconnectCancellation.Token,
                         MultiplayerErrorCode.TransportFailed,
                         "multiplayer.error.reconnect_transport_failed");
+                    if (_terminalEndReason.HasValue)
+                    {
+                        return _terminalError;
+                    }
+
                     if (!start.Succeeded)
                     {
+                        if (IsTerminalErrorCode(start.ErrorCode))
+                        {
+                            EnterTerminalRecovery(MapTerminalErrorCode(start.ErrorCode), start);
+                            return _terminalError;
+                        }
+
                         lastFailure = start;
                         continue;
                     }
@@ -160,6 +224,17 @@ namespace ZeroEngine.Multiplayer
                         reconnectCancellation.Token,
                         MultiplayerErrorCode.SynchronizationFailed,
                         "multiplayer.error.reconnect_sync_failed");
+                    if (_terminalEndReason.HasValue)
+                    {
+                        await RunWithTimeout(
+                            token => _driver.StopAsync(ResolveDisconnectIntent(_terminalEndReason.Value), token),
+                            _config.LeaveTimeout,
+                            CancellationToken.None,
+                            MultiplayerErrorCode.LeaveFailed,
+                            "multiplayer.error.reconnect_cleanup_failed");
+                        return _terminalError;
+                    }
+
                     if (synchronize.Succeeded)
                     {
                         _reconnectAttempt = 0;
@@ -174,10 +249,26 @@ namespace ZeroEngine.Multiplayer
                         CancellationToken.None,
                         MultiplayerErrorCode.LeaveFailed,
                         "multiplayer.error.reconnect_cleanup_failed");
+                    if (_terminalEndReason.HasValue)
+                    {
+                        return _terminalError;
+                    }
+
+                    if (IsTerminalErrorCode(synchronize.ErrorCode))
+                    {
+                        EnterTerminalRecovery(MapTerminalErrorCode(synchronize.ErrorCode), synchronize);
+                        return _terminalError;
+                    }
+
                     if (Phase == SessionPhase.Synchronizing)
                     {
                         Transition(SessionPhase.Reconnecting);
                     }
+                }
+
+                if (_terminalEndReason.HasValue)
+                {
+                    return _terminalError;
                 }
 
                 _reconnectAttempt = policy.MaxAttempts;
@@ -217,7 +308,14 @@ namespace ZeroEngine.Multiplayer
 
         public OperationResult CancelReconnect()
         {
-            if (Phase != SessionPhase.Reconnecting)
+            if (_terminalEndReason.HasValue)
+            {
+                return _terminalError;
+            }
+
+            bool canCancel = Phase == SessionPhase.Reconnecting ||
+                (Phase == SessionPhase.Synchronizing && _activeReconnectCancellation != null);
+            if (!canCancel)
             {
                 return SetLastResult(OperationResult.Failure(
                     MultiplayerErrorCode.InvalidState,
@@ -232,6 +330,111 @@ namespace ZeroEngine.Multiplayer
             return SetLastResult(OperationResult.Failure(
                 MultiplayerErrorCode.Cancelled,
                 "multiplayer.error.reconnect_cancelled"));
+        }
+
+        /// <summary>
+        /// Records an authoritative terminal session reason (such as KickedByHost or RoomDisbanded),
+        /// immediately cancelling any in-flight reconnect and preventing Cancelled/TransportFailed
+        /// from overwriting the authoritative error.
+        /// </summary>
+        public OperationResult NotifyAuthoritativeTerminalState(SessionEndReason reason, OperationResult error)
+        {
+            ThrowIfDisposed();
+            OperationResult resolvedError = !error.Succeeded
+                ? error
+                : OperationResult.Failure(
+                    reason == SessionEndReason.KickedByHost
+                        ? MultiplayerErrorCode.KickedByHost
+                        : (reason == SessionEndReason.RoomDisbanded
+                            ? MultiplayerErrorCode.RoomDisbanded
+                            : MultiplayerErrorCode.HostLeft),
+                    reason == SessionEndReason.KickedByHost
+                        ? "multiplayer.error.kicked_by_host"
+                        : (reason == SessionEndReason.RoomDisbanded
+                            ? "multiplayer.error.room_disbanded"
+                            : "multiplayer.error.host_left"));
+            EnterTerminalRecovery(reason, resolvedError);
+            return _terminalError;
+        }
+
+        public async Task<OperationResult> DisbandRoomAsync(CancellationToken cancellationToken)
+        {
+            ThrowIfDisposed();
+            if (_room == null || (!_isDedicatedServer && !_room.IsHost(_platform.LocalUser.Id)))
+            {
+                return SetLastResult(OperationResult.Failure(
+                    MultiplayerErrorCode.ModerationDenied,
+                    "multiplayer.error.disband_requires_authority"));
+            }
+
+            OperationResult busy;
+            if (!TryBeginOperation(out busy))
+            {
+                return busy;
+            }
+
+            try
+            {
+                _operationGeneration.Invalidate();
+                _intentionalLeave = true;
+                ClearPendingPeerConnections();
+                CancelAllPeerRecoveries();
+
+                // Freeze joinability, clear room code, bump generation, and publish explicit disband marker
+                // before disconnecting peers so legacy 0.17 clients see HostLeft and 0.18 clients see RoomDisbanded.
+                _room = _room.WithClosed(
+                    RoomClosedReason.HostDisbanded,
+                    _room.SessionGeneration + 1,
+                    clearRoomCode: true);
+                PublishCurrentRoomState();
+
+                if (!_terminalEndReason.HasValue)
+                {
+                    _terminalEndReason = SessionEndReason.RoomDisbanded;
+                    _terminalError = OperationResult.Failure(
+                        MultiplayerErrorCode.RoomDisbanded,
+                        "multiplayer.error.room_disbanded");
+                }
+
+                if (Phase != SessionPhase.Leaving && MultiplayerSessionStateMachine.CanTransition(Phase, SessionPhase.Leaving))
+                {
+                    Transition(SessionPhase.Leaving);
+                }
+                else if (Phase != SessionPhase.Leaving && MultiplayerSessionStateMachine.CanTransition(Phase, SessionPhase.Recovery))
+                {
+                    Transition(SessionPhase.Recovery);
+                    Transition(SessionPhase.Leaving);
+                }
+
+                OperationResult stop = await RunWithTimeout(
+                    token => _driver.StopAsync(DisconnectIntent.RoomDisbanded, token),
+                    _config.LeaveTimeout,
+                    cancellationToken,
+                    MultiplayerErrorCode.LeaveFailed,
+                    "multiplayer.error.stop_failed");
+
+                OperationResult leave = await RunWithTimeout(
+                    token => _platform.LeaveAsync(token),
+                    _config.LeaveTimeout,
+                    cancellationToken,
+                    MultiplayerErrorCode.LeaveFailed,
+                    "multiplayer.error.leave_failed");
+
+                OperationResult result = !stop.Succeeded ? stop : leave;
+                if (!result.Succeeded)
+                {
+                    _cleanupIncomplete = true;
+                    TransitionToFailedIfAllowed();
+                    return SetLastResult(result);
+                }
+
+                CompleteSessionCleanup(SessionEndReason.RoomDisbanded);
+                return SetLastResult(OperationResult.Success());
+            }
+            finally
+            {
+                EndOperation();
+            }
         }
 
         public OperationResult ExpireReconnect()
@@ -301,6 +504,7 @@ namespace ZeroEngine.Multiplayer
                 _operationGeneration.Invalidate();
                 _intentionalLeave = true;
                 ClearPendingPeerConnections();
+                CancelAllPeerRecoveries();
 
                 OperationResult transition = Transition(SessionPhase.Leaving);
                 if (!transition.Succeeded)
@@ -308,8 +512,11 @@ namespace ZeroEngine.Multiplayer
                     return SetLastResult(transition);
                 }
 
+                SessionEndReason endReason = ResolveSessionEndReason();
+                DisconnectIntent disconnectIntent = ResolveDisconnectIntent(endReason);
+
                 OperationResult stop = await RunWithTimeout(
-                    token => _driver.StopAsync(DisconnectIntent.IntentionalLeave, token),
+                    token => _driver.StopAsync(disconnectIntent, token),
                     _config.LeaveTimeout,
                     cancellationToken,
                     MultiplayerErrorCode.LeaveFailed,
@@ -330,15 +537,7 @@ namespace ZeroEngine.Multiplayer
                     return SetLastResult(result);
                 }
 
-                _cleanupIncomplete = false;
-                _game.OnSessionEnded(SessionEndReason.IntentionalLeave);
-                _room = null;
-                _retryOperation = RetryOperationKind.None;
-                _retryRoomId = default(RoomId);
-                _inviteRouter.Clear();
-                _reconnectRemaining = TimeSpan.Zero;
-                _reconnectAttempt = 0;
-                Transition(SessionPhase.Idle);
+                CompleteSessionCleanup(endReason);
                 return SetLastResult(result);
             }
             finally
@@ -358,12 +557,7 @@ namespace ZeroEngine.Multiplayer
             ClearPendingPeerConnections();
             _activeReconnectCancellation?.Cancel();
             _activeReconnectCancellation = null;
-            var expiries = new List<CancellationTokenSource>(_peerReconnectExpiry.Values);
-            _peerReconnectExpiry.Clear();
-            foreach (CancellationTokenSource expiry in expiries)
-            {
-                expiry.Cancel();
-            }
+            CancelAllPeerRecoveries();
             _stateMachine.PhaseChanged -= OnPhaseChanged;
             _platform.RoomEvent -= OnRoomEvent;
             _platform.JoinRequested -= OnJoinRequested;
@@ -425,7 +619,30 @@ namespace ZeroEngine.Multiplayer
 
         private void EnterHostLeftRecovery()
         {
-            if (Phase == SessionPhase.InGame)
+            EnterTerminalRecovery(
+                SessionEndReason.HostLeft,
+                OperationResult.Failure(
+                    MultiplayerErrorCode.HostLeft,
+                    "multiplayer.error.host_left"));
+        }
+
+        private void EnterTerminalRecovery(SessionEndReason reason, OperationResult error)
+        {
+            if (!_terminalEndReason.HasValue)
+            {
+                _terminalEndReason = reason;
+                _terminalError = error;
+            }
+
+            _retryOperation = RetryOperationKind.None;
+            _retryRoomId = default(RoomId);
+            _activeReconnectCancellation?.Cancel();
+            _operationGeneration.Invalidate();
+            _reconnectRemaining = TimeSpan.Zero;
+            _reconnectAttempt = 0;
+
+            if (Phase == SessionPhase.InGame &&
+                MultiplayerSessionStateMachine.CanTransition(Phase, SessionPhase.Reconnecting))
             {
                 Transition(SessionPhase.Reconnecting);
             }
@@ -433,12 +650,88 @@ namespace ZeroEngine.Multiplayer
             if (Phase == SessionPhase.Reconnecting ||
                 MultiplayerSessionStateMachine.CanTransition(Phase, SessionPhase.Recovery))
             {
-                _reconnectRemaining = TimeSpan.Zero;
-                _reconnectAttempt = 0;
                 Transition(SessionPhase.Recovery);
-                SetLastResult(OperationResult.Failure(
-                    MultiplayerErrorCode.HostLeft,
-                    "multiplayer.error.host_left"));
+            }
+
+            SetLastResult(_terminalError);
+        }
+
+        private SessionEndReason ResolveSessionEndReason()
+        {
+            if (_terminalEndReason.HasValue)
+            {
+                return _terminalEndReason.Value;
+            }
+
+            if (_lastResult.ErrorCode == MultiplayerErrorCode.KickedByHost)
+            {
+                return SessionEndReason.KickedByHost;
+            }
+
+            if (_lastResult.ErrorCode == MultiplayerErrorCode.RoomDisbanded)
+            {
+                return SessionEndReason.RoomDisbanded;
+            }
+
+            if (_lastResult.ErrorCode == MultiplayerErrorCode.HostLeft)
+            {
+                return SessionEndReason.HostLeft;
+            }
+
+            if (_lastResult.ErrorCode == MultiplayerErrorCode.ReconnectExpired)
+            {
+                return SessionEndReason.ReconnectExpired;
+            }
+
+            return SessionEndReason.IntentionalLeave;
+        }
+
+        private static DisconnectIntent ResolveDisconnectIntent(SessionEndReason reason)
+        {
+            switch (reason)
+            {
+                case SessionEndReason.KickedByHost:
+                    return DisconnectIntent.KickedByHost;
+                case SessionEndReason.RoomDisbanded:
+                    return DisconnectIntent.RoomDisbanded;
+                case SessionEndReason.HostLeft:
+                    return DisconnectIntent.HostLeft;
+                case SessionEndReason.Shutdown:
+                    return DisconnectIntent.Shutdown;
+                case SessionEndReason.Failure:
+                case SessionEndReason.ReconnectExpired:
+                    return DisconnectIntent.Failure;
+                default:
+                    return DisconnectIntent.IntentionalLeave;
+            }
+        }
+
+        private void CompleteSessionCleanup(SessionEndReason endReason)
+        {
+            _cleanupIncomplete = false;
+            if (!_sessionEndedNotified)
+            {
+                _sessionEndedNotified = true;
+                _game.OnSessionEnded(endReason);
+            }
+
+            _room = null;
+            _isDedicatedServer = false;
+            _terminalEndReason = null;
+            _terminalError = default(OperationResult);
+            _retryOperation = RetryOperationKind.None;
+            _retryRoomId = default(RoomId);
+            _inviteRouter.Clear();
+            _reconnectRemaining = TimeSpan.Zero;
+            _reconnectAttempt = 0;
+            lock (_pendingPeerConnectionLock)
+            {
+                _revokedPeers.Clear();
+            }
+
+            if (Phase != SessionPhase.Idle && MultiplayerSessionStateMachine.CanTransition(Phase, SessionPhase.Idle))
+            {
+                Transition(SessionPhase.Idle);
             }
         }
     }

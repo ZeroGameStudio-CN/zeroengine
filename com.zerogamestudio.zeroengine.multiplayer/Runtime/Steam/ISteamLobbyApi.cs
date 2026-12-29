@@ -32,6 +32,20 @@ namespace ZeroEngine.Multiplayer.Steam
         void ActivateInviteOverlay(CSteamID lobby);
     }
 
+    /// <summary>
+    /// Optional companion search interface allowing callers to query Steam lobbies by exact
+    /// server-side metadata filters without forcing <c>SlotsAvailable(1)</c> (used by room-code lookup).
+    /// Kept separate from <see cref="ISteamLobbyApi"/> so existing implementations remain binary-compatible.
+    /// </summary>
+    public interface ISteamRoomCodeLobbySearchApi
+    {
+        IDisposable RequestLobbyListByFilters(
+            IReadOnlyDictionary<string, string> filters,
+            int maxResults,
+            bool requireAvailableSlot,
+            Action<LobbyMatchList_t, bool> completion);
+    }
+
     public interface IOperationTimer
     {
         Task WaitAsync(TimeSpan duration, CancellationToken cancellationToken);
@@ -45,7 +59,7 @@ namespace ZeroEngine.Multiplayer.Steam
         }
     }
 
-    internal sealed class SteamworksLobbyApi : ISteamLobbyApi
+    internal sealed class SteamworksLobbyApi : ISteamLobbyApi, ISteamRoomCodeLobbySearchApi
     {
         private readonly List<IDisposable> _pending = new List<IDisposable>();
         private readonly Callback<LobbyChatUpdate_t> _chatUpdated;
@@ -73,13 +87,26 @@ namespace ZeroEngine.Multiplayer.Steam
         public IDisposable RequestPublicLobbyList(
             IReadOnlyDictionary<string, string> filters, int maxResults, Action<LobbyMatchList_t, bool> completion)
         {
+            return RequestLobbyListByFilters(filters, maxResults, true, completion);
+        }
+
+        public IDisposable RequestLobbyListByFilters(
+            IReadOnlyDictionary<string, string> filters,
+            int maxResults,
+            bool requireAvailableSlot,
+            Action<LobbyMatchList_t, bool> completion)
+        {
             foreach (KeyValuePair<string, string> filter in filters)
             {
                 SteamMatchmaking.AddRequestLobbyListStringFilter(
                     filter.Key, filter.Value, ELobbyComparison.k_ELobbyComparisonEqual);
             }
 
-            SteamMatchmaking.AddRequestLobbyListFilterSlotsAvailable(1);
+            if (requireAvailableSlot)
+            {
+                SteamMatchmaking.AddRequestLobbyListFilterSlotsAvailable(1);
+            }
+
             SteamMatchmaking.AddRequestLobbyListDistanceFilter(
                 ELobbyDistanceFilter.k_ELobbyDistanceFilterWorldwide);
             SteamMatchmaking.AddRequestLobbyListResultCountFilter(maxResults);

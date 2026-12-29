@@ -32,6 +32,15 @@ namespace ZeroEngine.Multiplayer
         IReadOnlyList<string> ValidateAdditionalSettings();
     }
 
+    /// <summary>
+    /// Optional extension interface for session settings that distinguish minimum human players
+    /// from total players when bot seats are enabled.
+    /// </summary>
+    public interface IMultiplayerSessionBotSettings
+    {
+        int MinimumHumanPlayersToStart { get; }
+    }
+
     public interface IPlatformRoomService : IAsyncDisposable
     {
         bool IsAvailable { get; }

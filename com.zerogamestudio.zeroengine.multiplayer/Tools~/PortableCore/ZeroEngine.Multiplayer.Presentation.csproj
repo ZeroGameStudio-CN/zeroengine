@@ -11,6 +11,9 @@
     <Compile Include="../../Runtime/Presentation/MultiplayerRunHudViewModel.cs" />
     <Compile Include="../../Runtime/Presentation/MultiplayerSeatBadgeModel.cs" />
     <Compile Include="../../Runtime/Presentation/MultiplayerViewState.cs" />
+    <Compile Include="../../Runtime/Presentation/OptimisticPendingSet.cs" />
+    <Compile Include="../../Runtime/Presentation/OptimisticValueState.cs" />
+    <Compile Include="../../Runtime/Presentation/SeatVisualPalette.cs" />
     <Compile Include="../../Runtime/Presentation/World/WorldPresentationContracts.cs" />
     <Compile Include="../../Runtime/Presentation/World/WorldPresentationDiagnostics.cs" />
     <Compile Include="../../Runtime/Presentation/World/WorldPresentationPredictionTracker.cs" />

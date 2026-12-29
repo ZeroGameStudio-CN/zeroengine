@@ -6,8 +6,11 @@
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/Local/FileLocalRoomDirectoryStore.cs" />
+    <Compile Include="../../Runtime/Local/ILocalRoomDirectoryStore.cs" />
     <Compile Include="../../Runtime/Local/LocalDevelopmentRoomOptions.cs" />
     <Compile Include="../../Runtime/Local/LocalDevelopmentRoomService.cs" />
+    <Compile Include="../../Runtime/Local/LocalLatencySimulator.cs" />
     <Compile Include="../../Runtime/Local/LocalMultiplayerLaunchArguments.cs" />
   </ItemGroup>
   <ItemGroup>

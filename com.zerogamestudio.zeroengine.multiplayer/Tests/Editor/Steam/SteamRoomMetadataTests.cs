@@ -177,6 +177,128 @@ namespace ZeroEngine.Multiplayer.Tests.Steam
             Assert.That(parsed.MessageKey, Is.EqualTo("multiplayer.steam.metadata_access_invalid"));
         }
 
+        [Test]
+        public void VersionedPresenceKeys_AreOptInAndNeverCollideWithLegacyCustomKeys()
+        {
+            var policy = new RoomCreatePolicy(new Dictionary<string, string> { ["pob_mode"] = "coop" });
+            IReadOnlyDictionary<string, string> legacyDefault = MakeMetadata(policy, "pob");
+            Assert.That(legacyDefault["pob_mode"], Is.EqualTo("coop"));
+            Assert.That(legacyDefault.ContainsKey("pob_code_v1"), Is.False);
+            Assert.That(legacyDefault.ContainsKey("pob_ploc_v1"), Is.False);
+            Assert.That(legacyDefault.ContainsKey("pob_close_reason_v1"), Is.False);
+
+            var options = new RoomCreateOptions(
+                RoomVisibility.Private, 4, false, "1",
+                new CompatibilityDescriptor("product", "game", "content", "build", "room"),
+                policy);
+            IReadOnlyDictionary<string, string> optIn = SteamRoomMetadata.Create(
+                "pob", options, new SessionId("session"), 1, new PlatformUserId("76561198000000000"),
+                "abc-234", "pop=sjc:12");
+            Assert.That(optIn["pob_mode"], Is.EqualTo("coop"));
+            Assert.That(optIn["pob_code_v1"], Is.EqualTo("ABC234"));
+            Assert.That(optIn["pob_ploc_v1"], Is.EqualTo("pop=sjc:12"));
+
+            OperationResult<SteamRoomDescriptor> read = SteamRoomMetadata.Read(
+                "pob", key => optIn.TryGetValue(key, out string v) ? v : string.Empty);
+            Assert.That(read.Succeeded, Is.True);
+            Assert.That(read.Value.RoomCode, Is.EqualTo("ABC234"));
+            Assert.That(read.Value.PingLocation, Is.EqualTo("pop=sjc:12"));
+            Assert.That(read.Value.ClosedReason, Is.EqualTo(RoomClosedReason.None));
+        }
+
+        [TestCase("pob_code_v1")]
+        [TestCase("pob_ploc_v1")]
+        [TestCase("pob_close_reason_v1")]
+        public void Create_RejectsCustomMetadataCollisionWithVersionedPresenceKeys(string reservedKey)
+        {
+            var policy = new RoomCreatePolicy(new Dictionary<string, string> { [reservedKey] = "spoof" });
+            var failure = Assert.Throws<ArgumentException>(() => MakeMetadata(policy, "pob"));
+            Assert.That(failure.Message, Does.Contain("multiplayer.steam.metadata_key_conflict"));
+        }
+
+        [TestCase(255, true)]
+        [TestCase(256, false)]
+        public void PingLocation_Enforces255CharLimitAndDegradesOversizedGracefullyToUnknown(int length, bool expectPublished)
+        {
+            string ploc = new string('p', length);
+            var options = new RoomCreateOptions(
+                RoomVisibility.Public, 2, false, "1",
+                new CompatibilityDescriptor("product", "game", "content", "build", "room"));
+
+            // Oversized 256-char ping location must NOT fail Create.
+            IReadOnlyDictionary<string, string> created = SteamRoomMetadata.Create(
+                "ze_", options, new SessionId("session"), 1, new PlatformUserId("76561198000000000"),
+                string.Empty, ploc);
+            Assert.That(created.ContainsKey("ze_ploc_v1"), Is.EqualTo(expectPublished));
+
+            // Read also degrades oversized ploc_v1 gracefully to empty string (Unknown).
+            var rawValues = new Dictionary<string, string>(created) { ["ze_ploc_v1"] = ploc };
+            OperationResult<SteamRoomDescriptor> read = SteamRoomMetadata.Read(
+                "ze_", key => rawValues.TryGetValue(key, out string v) ? v : string.Empty);
+            Assert.That(read.Succeeded, Is.True);
+            Assert.That(read.Value.PingLocation, Is.EqualTo(expectPublished ? ploc : string.Empty));
+        }
+
+        [Test]
+        public void FormatSeats_PreCheckEnforces255CharCapacityFor13PlusGuestsAndExcludesBots()
+        {
+            var members = new List<RoomMember>
+            {
+                new RoomMember(new PlatformUser(new PlatformUserId("76561198000000000"), "Host"), MemberConnectionPhase.Ready, true, 0),
+                new RoomMember(new PlatformUser(new PlatformUserId("bot:1:ai:1"), "Bot"), MemberConnectionPhase.Ready, false, 1, RoomSeatKind.Bot, "ai")
+            };
+            for (int i = 0; i < 12; i++)
+            {
+                members.Add(new RoomMember(
+                    new PlatformUser(new PlatformUserId((76561198000000001UL + (ulong)i).ToString(System.Globalization.CultureInfo.InvariantCulture)), "G" + i),
+                    MemberConnectionPhase.Ready,
+                    false,
+                    i + 2));
+            }
+
+            Assert.That(SteamRoomMetadata.CanFormatSeatsWithinLimit(members, out int len12, out int omitted12), Is.True);
+            Assert.That(len12, Is.LessThanOrEqualTo(255));
+            Assert.That(omitted12, Is.Zero);
+            Assert.That(SteamRoomMetadata.TryFormatSeats(members, out string encoded12, out int fmtOmitted12), Is.True);
+            Assert.That(fmtOmitted12, Is.Zero);
+            Assert.That(encoded12.Length, Is.LessThanOrEqualTo(255));
+            Assert.That(encoded12, Does.Not.Contain("bot:"));
+
+            // Adding 13th and 14th guest exceeds 255 chars -> pre-check detects overflow before truncation.
+            members.Add(new RoomMember(new PlatformUser(new PlatformUserId("76561198000000050"), "G13"), MemberConnectionPhase.Ready, false, 14));
+            members.Add(new RoomMember(new PlatformUser(new PlatformUserId("76561198000000051"), "G14"), MemberConnectionPhase.Ready, false, 15));
+
+            Assert.That(SteamRoomMetadata.CanFormatSeatsWithinLimit(members, out int len14, out int omitted14), Is.False);
+            Assert.That(len14, Is.GreaterThan(255));
+            Assert.That(omitted14, Is.GreaterThanOrEqualTo(2));
+            Assert.That(SteamRoomMetadata.TryFormatSeats(members, out string encoded14, out int fmtOmitted14), Is.False);
+            Assert.That(encoded14.Length, Is.LessThanOrEqualTo(255));
+            Assert.That(fmtOmitted14, Is.EqualTo(omitted14));
+        }
+
+        [Test]
+        public void Read_CloseReasonDisbandedMarksDescriptorClosedAndNotJoinable()
+        {
+            IReadOnlyDictionary<string, string> baseValues = MakeMetadata(default, "ze");
+            var values = new Dictionary<string, string>(baseValues)
+            {
+                ["ze_state"] = "closed",
+                ["ze_joinable"] = "0",
+                ["ze_generation"] = "2",
+                ["ze_close_reason_v1"] = SteamRoomMetadata.CloseReasonDisbandedValue,
+                ["ze_code_v1"] = string.Empty
+            };
+
+            OperationResult<SteamRoomDescriptor> read = SteamRoomMetadata.Read(
+                "ze", key => values.TryGetValue(key, out string v) ? v : string.Empty);
+            Assert.That(read.Succeeded, Is.True);
+            Assert.That(read.Value.IsClosed, Is.True);
+            Assert.That(read.Value.ClosedReason, Is.EqualTo(RoomClosedReason.HostDisbanded));
+            Assert.That(read.Value.IsJoinable, Is.False);
+            Assert.That(read.Value.RoomCode, Is.Empty);
+            Assert.That(read.Value.SessionGeneration, Is.EqualTo(2));
+        }
+
         private static IReadOnlyDictionary<string, string> MakeMetadata(RoomCreatePolicy policy, string prefix)
         {
             var options = new RoomCreateOptions(

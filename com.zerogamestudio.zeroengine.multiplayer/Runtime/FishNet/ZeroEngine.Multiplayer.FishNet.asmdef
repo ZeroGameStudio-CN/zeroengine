@@ -8,6 +8,7 @@
     "ZeroEngine.Multiplayer.Recovery",
     "ZeroEngine.Multiplayer.Replication",
     "ZeroEngine.Multiplayer.Session",
+    "ZeroEngine.Multiplayer.Presence",
     "FishNet.Runtime"
   ],
   "includePlatforms": [],

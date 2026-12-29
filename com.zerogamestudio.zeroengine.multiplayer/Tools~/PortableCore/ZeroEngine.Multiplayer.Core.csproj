@@ -6,7 +6,10 @@
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/Core/CommunicationPolicyContracts.cs" />
+    <Compile Include="../../Runtime/Core/DedicatedServerContracts.cs" />
     <Compile Include="../../Runtime/Core/IProtocolReconnectTickets.cs" />
+    <Compile Include="../../Runtime/Core/LatencyAndAvatarContracts.cs" />
     <Compile Include="../../Runtime/Core/MultiplayerContracts.cs" />
     <Compile Include="../../Runtime/Core/MultiplayerModels.cs" />
     <Compile Include="../../Runtime/Core/MultiplayerSessionCoordinator.cs" />
@@ -16,6 +19,9 @@
     <Compile Include="../../Runtime/Core/MultiplayerSessionRules.cs" />
     <Compile Include="../../Runtime/Core/MultiplayerSessionSettings.cs" />
     <Compile Include="../../Runtime/Core/OperationResult.cs" />
+    <Compile Include="../../Runtime/Core/PresenceCoreContracts.cs" />
+    <Compile Include="../../Runtime/Core/QuickJoinRoomSelector.cs" />
+    <Compile Include="../../Runtime/Core/RoomCodeUtility.cs" />
     <Compile Include="../../Runtime/Core/RoomPasswordAccess.cs" />
     <Compile Include="../../Runtime/Core/SessionOperationQueue.cs" />
   </ItemGroup>

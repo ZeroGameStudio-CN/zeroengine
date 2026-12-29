@@ -18,10 +18,14 @@ namespace ZeroEngine.Multiplayer
         private readonly SemaphoreSlim _operationLock = new SemaphoreSlim(1, 1);
         private readonly Dictionary<PlatformUserId, CancellationTokenSource> _peerReconnectExpiry =
             new Dictionary<PlatformUserId, CancellationTokenSource>();
+        private readonly Dictionary<PlatformUserId, CancellationTokenSource> _peerRestoreCancellations =
+            new Dictionary<PlatformUserId, CancellationTokenSource>();
         private readonly object _pendingPeerConnectionLock = new object();
         private readonly HashSet<PlatformUserId> _pendingPeerConnections =
             new HashSet<PlatformUserId>();
         private readonly HashSet<PlatformUserId> _activePeerRestores =
+            new HashSet<PlatformUserId>();
+        private readonly HashSet<PlatformUserId> _revokedPeers =
             new HashSet<PlatformUserId>();
         private const int MaxConcurrentPeerRestores = 8;
 
@@ -34,6 +38,11 @@ namespace ZeroEngine.Multiplayer
         private bool _intentionalLeave;
         private bool _cleanupIncomplete;
         private bool _disposed;
+        private bool _isDedicatedServer;
+        private bool _sessionEndedNotified;
+        private SessionEndReason? _terminalEndReason;
+        private OperationResult _terminalError;
+        private Func<PlatformUserId, int, bool> _peerOccupancyValidator;
         private TimeSpan _reconnectRemaining;
         private int _reconnectAttempt;
         private CancellationTokenSource _activeReconnectCancellation;
@@ -60,6 +69,19 @@ namespace ZeroEngine.Multiplayer
         public RoomSnapshot CurrentRoom => _room;
         public int OperationGeneration => _operationGeneration.Current;
         public bool HasPendingInvite => _inviteRouter.HasPending;
+        public SessionEndReason? TerminalEndReason => _terminalEndReason;
+        public bool IsDedicatedServer => _isDedicatedServer;
+        public AuthorityRole AuthorityRole =>
+            _isDedicatedServer
+                ? AuthorityRole.DedicatedServer
+                : (_room != null && _room.IsHost(_platform.LocalUser.Id)
+                    ? AuthorityRole.ListenHost
+                    : (_room != null ? AuthorityRole.Client : AuthorityRole.None));
+
+        public void SetPeerOccupancyValidator(Func<PlatformUserId, int, bool> validator)
+        {
+            _peerOccupancyValidator = validator;
+        }
 
         public event Action Changed;
         public event Action<JoinRequest, InviteRouteAction> JoinRequestRouted;
@@ -121,7 +143,7 @@ namespace ZeroEngine.Multiplayer
             try
             {
                 int generation = _operationGeneration.Begin();
-                _intentionalLeave = false;
+                ResetSessionLifecycleState(isDedicatedServer: false);
 
                 OperationResult transition = Transition(SessionPhase.CreatingRoom);
                 if (!transition.Succeeded)
@@ -280,6 +302,223 @@ namespace ZeroEngine.Multiplayer
             }
         }
 
+        public Task<OperationResult<RoomSnapshot>> StartDedicatedServerAsync(CancellationToken cancellationToken)
+        {
+            return StartDedicatedServerAsync(default, cancellationToken);
+        }
+
+        public async Task<OperationResult<RoomSnapshot>> StartDedicatedServerAsync(
+            RoomCreatePolicy policy,
+            CancellationToken cancellationToken,
+            string bindAddress = "0.0.0.0",
+            ushort port = 0)
+        {
+            if (_cleanupIncomplete)
+            {
+                return OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.InvalidState,
+                    "multiplayer.error.cleanup_required");
+            }
+
+            IDedicatedServerConnectionDriver dedicatedDriver = _driver as IDedicatedServerConnectionDriver;
+            if (dedicatedDriver == null)
+            {
+                return OperationResult<RoomSnapshot>.Failure(
+                    MultiplayerErrorCode.InvalidConfiguration,
+                    "multiplayer.error.dedicated_driver_unavailable");
+            }
+
+            OperationResult busy;
+            if (!TryBeginOperation(out busy))
+            {
+                return OperationResult<RoomSnapshot>.FromFailure(busy);
+            }
+
+            try
+            {
+                int generation = _operationGeneration.Begin();
+                ResetSessionLifecycleState(isDedicatedServer: true);
+
+                OperationResult transition = Transition(SessionPhase.CreatingRoom);
+                if (!transition.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return OperationResult<RoomSnapshot>.FromFailure(SetLastResult(transition));
+                }
+
+                _room = null;
+                _retryOperation = RetryOperationKind.None;
+                _retryRoomId = default(RoomId);
+                _retryCreatePolicy = policy;
+                CompatibilityDescriptor compatibility;
+                try
+                {
+                    compatibility = _game.GetCompatibility();
+                }
+                catch (Exception exception)
+                {
+                    _isDedicatedServer = false;
+                    return FailRoomOperation(OperationResult.Failure(
+                        MultiplayerErrorCode.InvalidConfiguration,
+                        "multiplayer.error.compatibility_provider_failed",
+                        exception.GetType().Name));
+                }
+
+                OperationResult descriptor = CompatibilityValidator.ValidateDescriptor(
+                    compatibility,
+                    _config.ProtocolVersion);
+                if (!descriptor.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return FailRoomOperation(descriptor);
+                }
+
+                RoomCreateOptions options = new RoomCreateOptions(
+                    _config.DefaultVisibility,
+                    _config.MaxPlayers,
+                    _config.AllowJoinInProgress,
+                    _config.ProtocolVersion,
+                    compatibility,
+                    policy);
+
+                OperationResult<RoomSnapshot> create = await RunWithTimeout(
+                    token => _platform.CreateAsync(options, token),
+                    _config.CreateTimeout,
+                    cancellationToken,
+                    MultiplayerErrorCode.CreateFailed,
+                    "multiplayer.error.create_failed");
+
+                if (!IsCurrent(generation))
+                {
+                    return StaleRoomResult();
+                }
+
+                if (!create.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return FailRoomOperation(create.Result);
+                }
+
+                if (create.Value == null)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(OperationResult.Failure(
+                        MultiplayerErrorCode.CreateFailed,
+                        "multiplayer.error.create_returned_no_room"));
+                }
+
+                _room = create.Value.IsDedicatedServer
+                    ? create.Value
+                    : create.Value.WithMetadata(create.Value.Metadata.WithTopology(SessionTopology.DedicatedServer));
+
+                var dedicatedContext = new MultiplayerSessionContext(
+                    _room,
+                    default(PlatformUser),
+                    true,
+                    AuthorityRole.DedicatedServer);
+
+                OperationResult prepare = await RunWithTimeout(
+                    token => _game.PrepareSessionAsync(dedicatedContext, token),
+                    _config.InitialSyncTimeout,
+                    cancellationToken,
+                    MultiplayerErrorCode.SynchronizationFailed,
+                    "multiplayer.error.host_prepare_failed");
+
+                if (!IsCurrent(generation))
+                {
+                    return StaleRoomResult();
+                }
+
+                if (!prepare.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(prepare);
+                }
+
+                transition = Transition(SessionPhase.Connecting);
+                if (!transition.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(transition);
+                }
+
+                OperationResult start = await RunWithTimeout(
+                    token => dedicatedDriver.StartDedicatedServerAsync(
+                        new DedicatedServerConnectionOptions(
+                            _room.Id,
+                            _room.SessionId,
+                            _room.SessionGeneration,
+                            bindAddress,
+                            port,
+                            _config.MaxPlayers),
+                        token),
+                    _config.ConnectionTimeout,
+                    cancellationToken,
+                    MultiplayerErrorCode.TransportFailed,
+                    "multiplayer.error.dedicated_start_failed");
+
+                if (!IsCurrent(generation))
+                {
+                    return StaleRoomResult();
+                }
+
+                if (!start.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(start);
+                }
+
+                transition = Transition(SessionPhase.Synchronizing);
+                if (!transition.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(transition);
+                }
+
+                OperationResult synchronize = await RunWithTimeout(
+                    token => _game.SynchronizeLocalAsync(dedicatedContext, token),
+                    _config.InitialSyncTimeout,
+                    cancellationToken,
+                    MultiplayerErrorCode.SynchronizationFailed,
+                    "multiplayer.error.host_sync_failed");
+
+                if (!IsCurrent(generation))
+                {
+                    return StaleRoomResult();
+                }
+
+                if (!synchronize.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(synchronize);
+                }
+
+                SessionPhase targetPhase = MeetsReadyConditions() ? SessionPhase.Ready : SessionPhase.InRoom;
+                _room = _room.WithSession(_room.SessionGeneration, targetPhase, false, true);
+                OperationResult publish = PublishCurrentRoomState();
+                if (!publish.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(publish);
+                }
+
+                transition = Transition(targetPhase);
+                if (!transition.Succeeded)
+                {
+                    _isDedicatedServer = false;
+                    return await FailAfterCleanupAsync(transition);
+                }
+
+                _retryOperation = RetryOperationKind.None;
+                SetLastResult(OperationResult.Success());
+                return OperationResult<RoomSnapshot>.Success(_room);
+            }
+            finally
+            {
+                EndOperation();
+            }
+        }
+
         public async Task<OperationResult<RoomSnapshot>> JoinRoomAsync(
             RoomId roomId,
             CancellationToken cancellationToken)
@@ -307,7 +546,7 @@ namespace ZeroEngine.Multiplayer
             try
             {
                 int generation = _operationGeneration.Begin();
-                _intentionalLeave = false;
+                ResetSessionLifecycleState(isDedicatedServer: false);
 
                 OperationResult transition = Transition(SessionPhase.JoiningRoom);
                 if (!transition.Succeeded)
@@ -325,6 +564,16 @@ namespace ZeroEngine.Multiplayer
                     cancellationToken,
                     MultiplayerErrorCode.JoinFailed,
                     "multiplayer.error.join_failed");
+
+                if (_terminalEndReason.HasValue)
+                {
+                    if (join.Succeeded && join.Value != null)
+                    {
+                        _room ??= join.Value;
+                    }
+
+                    return OperationResult<RoomSnapshot>.FromFailure(_terminalError);
+                }
 
                 if (!IsCurrent(generation))
                 {
@@ -344,6 +593,20 @@ namespace ZeroEngine.Multiplayer
                 }
 
                 _room = join.Value;
+                if (_room.IsClosed)
+                {
+                    MultiplayerErrorCode closedCode =
+                        _room.ClosedReason == RoomClosedReason.HostDisbanded ||
+                        _room.ClosedReason == RoomClosedReason.AdminClosed
+                            ? MultiplayerErrorCode.RoomDisbanded
+                            : MultiplayerErrorCode.HostLeft;
+                    return await FailAfterCleanupAsync(OperationResult.Failure(
+                        closedCode,
+                        closedCode == MultiplayerErrorCode.RoomDisbanded
+                            ? "multiplayer.error.room_disbanded"
+                            : "multiplayer.error.host_left"));
+                }
+
                 if (!_room.IsJoinable)
                 {
                     return await FailAfterCleanupAsync(OperationResult.Failure(
@@ -386,6 +649,11 @@ namespace ZeroEngine.Multiplayer
                     MultiplayerErrorCode.SynchronizationFailed,
                     "multiplayer.error.client_prepare_failed");
 
+                if (_terminalEndReason.HasValue)
+                {
+                    return OperationResult<RoomSnapshot>.FromFailure(_terminalError);
+                }
+
                 if (!IsCurrent(generation))
                 {
                     return StaleRoomResult();
@@ -416,6 +684,11 @@ namespace ZeroEngine.Multiplayer
                     MultiplayerErrorCode.TransportFailed,
                     "multiplayer.error.client_start_failed");
 
+                if (_terminalEndReason.HasValue)
+                {
+                    return OperationResult<RoomSnapshot>.FromFailure(_terminalError);
+                }
+
                 if (!IsCurrent(generation))
                 {
                     return StaleRoomResult();
@@ -423,6 +696,11 @@ namespace ZeroEngine.Multiplayer
 
                 if (!start.Succeeded)
                 {
+                    if (IsTerminalErrorCode(start.ErrorCode))
+                    {
+                        _retryOperation = RetryOperationKind.None;
+                    }
+
                     return await FailAfterCleanupAsync(start);
                 }
 
@@ -440,6 +718,11 @@ namespace ZeroEngine.Multiplayer
                     cancellationToken,
                     MultiplayerErrorCode.SynchronizationFailed,
                     "multiplayer.error.client_sync_failed");
+
+                if (_terminalEndReason.HasValue)
+                {
+                    return OperationResult<RoomSnapshot>.FromFailure(_terminalError);
+                }
 
                 if (!IsCurrent(generation))
                 {

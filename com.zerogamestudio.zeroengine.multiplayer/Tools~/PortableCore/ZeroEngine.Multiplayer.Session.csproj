@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Runtime/Session/AuthenticatedSeatRegistry.cs" />
+    <Compile Include="../../Runtime/Session/CompositeRemoteConnectionAuthorizer.cs" />
+    <Compile Include="../../Runtime/Session/HostKickedPeerGuard.cs" />
+    <Compile Include="../../Runtime/Session/RoomModerationAuthority.cs" />
     <Compile Include="../../Runtime/Session/RoomTransitionSessionController.cs" />
   </ItemGroup>
   <ItemGroup>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace ZeroEngine.Multiplayer.Session
 {
@@ -25,11 +26,18 @@ namespace ZeroEngine.Multiplayer.Session
         ConnectionAlreadyBound = 6,
         UserAlreadyConnected = 7,
         NotFound = 8,
-        InvalidEpoch = 9
+        InvalidEpoch = 9,
+        OccupancyMismatch = 10,
+        SeatKindMismatch = 11,
+        InvalidBotProfile = 12,
+        UnauthorizedActor = 13,
+        CannotKickHost = 14
     }
 
     public readonly struct SeatRecord
     {
+        private readonly string _botProfileId;
+
         public SeatRecord(
             int seatIndex,
             int connectionId,
@@ -41,6 +49,37 @@ namespace ZeroEngine.Multiplayer.Session
             uint stateEpoch,
             double disconnectedAtSeconds,
             ulong revision)
+            : this(
+                seatIndex,
+                connectionId,
+                userId,
+                playerKey,
+                isHost,
+                isReady,
+                status,
+                stateEpoch,
+                disconnectedAtSeconds,
+                revision,
+                0ul,
+                RoomSeatKind.Human,
+                string.Empty)
+        {
+        }
+
+        public SeatRecord(
+            int seatIndex,
+            int connectionId,
+            PlatformUserId userId,
+            string playerKey,
+            bool isHost,
+            bool isReady,
+            SeatLifecycleStatus status,
+            uint stateEpoch,
+            double disconnectedAtSeconds,
+            ulong revision,
+            ulong occupancyGeneration,
+            RoomSeatKind seatKind = RoomSeatKind.Human,
+            string botProfileId = "")
         {
             SeatIndex = seatIndex;
             ConnectionId = connectionId;
@@ -52,6 +91,9 @@ namespace ZeroEngine.Multiplayer.Session
             StateEpoch = stateEpoch;
             DisconnectedAtSeconds = disconnectedAtSeconds;
             Revision = revision;
+            OccupancyGeneration = occupancyGeneration;
+            SeatKind = seatKind;
+            _botProfileId = botProfileId == null ? string.Empty : botProfileId.Trim();
         }
 
         public int SeatIndex { get; }
@@ -64,6 +106,14 @@ namespace ZeroEngine.Multiplayer.Session
         public uint StateEpoch { get; }
         public double DisconnectedAtSeconds { get; }
         public ulong Revision { get; }
+        public ulong OccupancyGeneration { get; }
+        public RoomSeatKind SeatKind { get; }
+        public string BotProfileId => _botProfileId ?? string.Empty;
+        public bool IsBot => SeatKind == RoomSeatKind.Bot;
+        public bool IsHuman => SeatKind == RoomSeatKind.Human;
+        public bool IsOccupied =>
+            Status != SeatLifecycleStatus.Unassigned &&
+            Status != SeatLifecycleStatus.Abandoned;
 
         public bool IsConnected => ConnectionId >= 0 &&
             Status != SeatLifecycleStatus.Unassigned &&
@@ -88,7 +138,29 @@ namespace ZeroEngine.Multiplayer.Session
                 status ?? Status,
                 stateEpoch ?? StateEpoch,
                 disconnectedAtSeconds ?? DisconnectedAtSeconds,
-                revision ?? Revision);
+                revision ?? Revision,
+                OccupancyGeneration,
+                SeatKind,
+                BotProfileId);
+
+        public SeatRecord WithOccupancy(
+            ulong occupancyGeneration,
+            RoomSeatKind seatKind,
+            string botProfileId = "") =>
+            new(
+                SeatIndex,
+                ConnectionId,
+                UserId,
+                PlayerKey,
+                IsHost,
+                IsReady,
+                Status,
+                StateEpoch,
+                DisconnectedAtSeconds,
+                Revision,
+                occupancyGeneration,
+                seatKind,
+                botProfileId);
     }
 
     /// <summary>
@@ -101,6 +173,7 @@ namespace ZeroEngine.Multiplayer.Session
         private readonly Dictionary<int, int> _connectionToSeat = new();
         private readonly Dictionary<string, int> _userToSeat = new(StringComparer.Ordinal);
         private ulong _revision;
+        private ulong _occupancyGeneration;
 
         public AuthenticatedSeatRegistry(int maxSeats, uint initialEpoch = 1u)
         {
@@ -118,8 +191,75 @@ namespace ZeroEngine.Multiplayer.Session
         public int MaxSeats { get; }
         public uint StateEpoch { get; private set; }
         public ulong Revision => _revision;
+        public ulong CurrentOccupancyGeneration => _occupancyGeneration;
 
         public int ConnectedCount => _connectionToSeat.Count;
+
+        public int BotCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < MaxSeats; i++)
+                {
+                    if (_seats[i].IsOccupied && _seats[i].IsBot)
+                        count++;
+                }
+
+                return count;
+            }
+        }
+
+        public int GraceReservedCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < MaxSeats; i++)
+                {
+                    if (_seats[i].Status == SeatLifecycleStatus.DisconnectedGrace)
+                        count++;
+                }
+
+                return count;
+            }
+        }
+
+        public SeatCapacitySummary GetCapacitySummary()
+        {
+            int humanConnected = 0;
+            int humanReady = 0;
+            int botCount = 0;
+            int graceCount = 0;
+
+            for (int i = 0; i < MaxSeats; i++)
+            {
+                SeatRecord seat = _seats[i];
+                if (!seat.IsOccupied)
+                    continue;
+
+                if (seat.IsBot)
+                {
+                    botCount++;
+                    continue;
+                }
+
+                if (seat.Status == SeatLifecycleStatus.DisconnectedGrace)
+                {
+                    graceCount++;
+                    continue;
+                }
+
+                if (seat.IsConnected)
+                {
+                    humanConnected++;
+                    if (seat.IsReady)
+                        humanReady++;
+                }
+            }
+
+            return new SeatCapacitySummary(MaxSeats, humanConnected, humanReady, botCount, graceCount);
+        }
 
         public bool TryBindSeat(
             int connectionId,
@@ -156,15 +296,17 @@ namespace ZeroEngine.Multiplayer.Session
             if (_userToSeat.TryGetValue(userKey, out int existingSeatIndex))
             {
                 SeatRecord existing = _seats[existingSeatIndex];
-                if (existing.Status == SeatLifecycleStatus.DisconnectedGrace)
+                if (existing.Status == SeatLifecycleStatus.DisconnectedGrace && existing.IsHuman)
                 {
-                    SeatRecord rebound = existing.With(
-                        connectionId: connectionId,
-                        isHost: isHost || existing.IsHost,
-                        status: SeatLifecycleStatus.Connected,
-                        stateEpoch: StateEpoch,
-                        disconnectedAtSeconds: 0d,
-                        revision: NextRevision());
+                    SeatRecord rebound = existing
+                        .With(
+                            connectionId: connectionId,
+                            isHost: isHost || existing.IsHost,
+                            status: SeatLifecycleStatus.Connected,
+                            stateEpoch: StateEpoch,
+                            disconnectedAtSeconds: 0d,
+                            revision: NextRevision())
+                        .WithOccupancy(NextOccupancyGeneration(), RoomSeatKind.Human, string.Empty);
                     _seats[existingSeatIndex] = rebound;
                     _connectionToSeat[connectionId] = existingSeatIndex;
                     seat = rebound;
@@ -172,7 +314,7 @@ namespace ZeroEngine.Multiplayer.Session
                     return true;
                 }
 
-                if (existing.IsConnected)
+                if (existing.IsConnected || existing.IsBot)
                     return Reject(SeatRegistryError.UserAlreadyConnected, out error);
 
                 // Abandoned seat can be freshly reclaimed below.
@@ -206,11 +348,152 @@ namespace ZeroEngine.Multiplayer.Session
                 status: SeatLifecycleStatus.Connected,
                 stateEpoch: StateEpoch,
                 disconnectedAtSeconds: 0d,
-                revision: NextRevision());
+                revision: NextRevision(),
+                occupancyGeneration: NextOccupancyGeneration(),
+                seatKind: RoomSeatKind.Human,
+                botProfileId: string.Empty);
             _seats[targetSeat] = created;
             _connectionToSeat[connectionId] = targetSeat;
             _userToSeat[userKey] = targetSeat;
             seat = created;
+            error = SeatRegistryError.None;
+            return true;
+        }
+
+        /// <summary>
+        /// Binds a connectionless Bot seat (ConnectionId = -1) in the shared 1–32 seat table.
+        /// Never enters the connection map and never collides with authenticated human seats.
+        /// </summary>
+        public bool TryBindBotSeat(
+            string botProfileId,
+            string displayName,
+            out SeatRecord seat,
+            out SeatRegistryError error,
+            int requestedSeatIndex = -1)
+        {
+            seat = default;
+            string trimmedProfile = botProfileId == null ? string.Empty : botProfileId.Trim();
+            if (string.IsNullOrWhiteSpace(trimmedProfile))
+                return Reject(SeatRegistryError.InvalidBotProfile, out error);
+
+            int targetSeat = requestedSeatIndex;
+            if (targetSeat >= 0)
+            {
+                if (targetSeat >= MaxSeats)
+                    return Reject(SeatRegistryError.SeatOutOfRange, out error);
+                if (_seats[targetSeat].Status != SeatLifecycleStatus.Unassigned &&
+                    _seats[targetSeat].Status != SeatLifecycleStatus.Abandoned)
+                    return Reject(SeatRegistryError.SeatOccupied, out error);
+            }
+            else
+            {
+                targetSeat = FindFirstOpenSeat();
+                if (targetSeat < 0)
+                    return Reject(SeatRegistryError.RoomFull, out error);
+            }
+
+            ulong occGen = NextOccupancyGeneration();
+            string botUserKey = "bot:" +
+                targetSeat.ToString(CultureInfo.InvariantCulture) + ":" +
+                trimmedProfile + ":" +
+                occGen.ToString(CultureInfo.InvariantCulture);
+            string resolvedPlayerKey = string.IsNullOrWhiteSpace(displayName) ? botUserKey : displayName.Trim();
+
+            var created = new SeatRecord(
+                targetSeat,
+                connectionId: -1,
+                new PlatformUserId(botUserKey),
+                resolvedPlayerKey,
+                isHost: false,
+                isReady: true,
+                status: SeatLifecycleStatus.Connected,
+                stateEpoch: StateEpoch,
+                disconnectedAtSeconds: 0d,
+                revision: NextRevision(),
+                occupancyGeneration: occGen,
+                seatKind: RoomSeatKind.Bot,
+                botProfileId: trimmedProfile);
+            _seats[targetSeat] = created;
+            _userToSeat[botUserKey] = targetSeat;
+            seat = created;
+            error = SeatRegistryError.None;
+            return true;
+        }
+
+        public bool TryReleaseBotSeat(
+            int seatIndex,
+            ulong expectedOccupancyGeneration,
+            out SeatRecord released,
+            out SeatRegistryError error)
+        {
+            released = default;
+            if (seatIndex < 0 || seatIndex >= MaxSeats)
+                return Reject(SeatRegistryError.SeatOutOfRange, out error);
+
+            SeatRecord current = _seats[seatIndex];
+            if (!current.IsOccupied)
+                return Reject(SeatRegistryError.NotFound, out error);
+            if (!current.IsBot)
+                return Reject(SeatRegistryError.SeatKindMismatch, out error);
+            if (expectedOccupancyGeneration == 0ul || current.OccupancyGeneration != expectedOccupancyGeneration)
+                return Reject(SeatRegistryError.OccupancyMismatch, out error);
+
+            _userToSeat.Remove(current.UserId.Value);
+            NextOccupancyGeneration();
+            released = current.With(
+                connectionId: -1,
+                isReady: false,
+                status: SeatLifecycleStatus.Abandoned,
+                revision: NextRevision());
+            _seats[seatIndex] = CreateEmptySeat(seatIndex);
+            error = SeatRegistryError.None;
+            return true;
+        }
+
+        /// <summary>
+        /// Authoritatively revokes a seat occupancy matching (seatIndex, expectedUserId, expectedOccupancyGeneration).
+        /// Supports both actively connected seats and DisconnectedGrace seats (ConnectionId == -1).
+        /// </summary>
+        public bool TryRevokeSeat(
+            int seatIndex,
+            PlatformUserId expectedUserId,
+            ulong expectedOccupancyGeneration,
+            out SeatRecord revoked,
+            out SeatRegistryError error,
+            bool allowRevokingHost = false)
+        {
+            revoked = default;
+            if (seatIndex < 0 || seatIndex >= MaxSeats)
+                return Reject(SeatRegistryError.SeatOutOfRange, out error);
+
+            string expectedKey = expectedUserId.Value == null ? string.Empty : expectedUserId.Value.Trim();
+            if (string.IsNullOrWhiteSpace(expectedKey))
+                return Reject(SeatRegistryError.InvalidIdentity, out error);
+
+            SeatRecord current = _seats[seatIndex];
+            if (!current.IsOccupied)
+                return Reject(SeatRegistryError.NotFound, out error);
+
+            if (!string.Equals(current.UserId.Value, expectedKey, StringComparison.Ordinal) ||
+                expectedOccupancyGeneration == 0ul ||
+                current.OccupancyGeneration != expectedOccupancyGeneration)
+            {
+                return Reject(SeatRegistryError.OccupancyMismatch, out error);
+            }
+
+            if (current.IsHost && !allowRevokingHost)
+                return Reject(SeatRegistryError.CannotKickHost, out error);
+
+            if (current.ConnectionId >= 0)
+                _connectionToSeat.Remove(current.ConnectionId);
+            _userToSeat.Remove(current.UserId.Value);
+            NextOccupancyGeneration();
+            revoked = current.With(
+                connectionId: -1,
+                isReady: false,
+                status: SeatLifecycleStatus.Abandoned,
+                revision: NextRevision());
+            _seats[seatIndex] = CreateEmptySeat(seatIndex);
             error = SeatRegistryError.None;
             return true;
         }
@@ -305,6 +588,7 @@ namespace ZeroEngine.Multiplayer.Session
             if (!allowGraceReuse)
             {
                 _userToSeat.Remove(current.UserId.Value);
+                NextOccupancyGeneration();
                 updated = current.With(
                     connectionId: -1,
                     isReady: false,
@@ -341,6 +625,7 @@ namespace ZeroEngine.Multiplayer.Session
                     continue;
 
                 _userToSeat.Remove(seat.UserId.Value);
+                NextOccupancyGeneration();
                 SeatRecord abandoned = seat.With(
                     connectionId: -1,
                     isReady: false,
@@ -386,6 +671,7 @@ namespace ZeroEngine.Multiplayer.Session
             StateEpoch = nextEpoch;
             _connectionToSeat.Clear();
             _userToSeat.Clear();
+            NextOccupancyGeneration();
             ClearSeats();
             NextRevision();
             error = SeatRegistryError.None;
@@ -411,9 +697,10 @@ namespace ZeroEngine.Multiplayer.Session
         }
 
         private SeatRecord CreateEmptySeat(int index) =>
-            new(index, -1, default, string.Empty, false, false, SeatLifecycleStatus.Unassigned, StateEpoch, 0d, _revision);
+            new(index, -1, default, string.Empty, false, false, SeatLifecycleStatus.Unassigned, StateEpoch, 0d, _revision, 0ul, RoomSeatKind.Human, string.Empty);
 
         private ulong NextRevision() => ++_revision;
+        private ulong NextOccupancyGeneration() => ++_occupancyGeneration;
 
         private static bool Reject(SeatRegistryError reason, out SeatRegistryError error)
         {

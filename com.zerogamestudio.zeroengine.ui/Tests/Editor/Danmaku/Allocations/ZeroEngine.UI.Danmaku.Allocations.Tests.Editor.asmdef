@@ -1,0 +1,34 @@
+{
+  "name": "ZeroEngine.UI.Danmaku.Allocations.Tests.Editor",
+  "rootNamespace": "ZeroEngine.UI.Tests.Editor.Danmaku.Allocations",
+  "references": [
+    "ZeroEngine.UI",
+    "ZeroEngine.Testing.Allocations",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
+    "UnityEditor.TestRunner",
+    "UnityEngine.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS",
+    "ZE_HAS_ALLOCATION_TESTING"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.core",
+      "expression": "2.22.0",
+      "define": "ZE_HAS_ALLOCATION_TESTING"
+    }
+  ],
+  "noEngineReferences": false
+}

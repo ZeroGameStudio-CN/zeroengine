@@ -147,7 +147,9 @@ namespace ZeroEngine.Multiplayer
         Retry,
         Shutdown,
         HostLeft,
-        Failure
+        Failure,
+        KickedByHost,
+        RoomDisbanded
     }
 
     public enum SessionEndReason
@@ -156,13 +158,19 @@ namespace ZeroEngine.Multiplayer
         HostLeft,
         ReconnectExpired,
         Failure,
-        Shutdown
+        Shutdown,
+        KickedByHost,
+        RoomDisbanded
     }
 
     public enum TransportMode
     {
         SteamP2P,
-        LocalDirect
+        LocalDirect,
+        LanDirect,
+        Relay,
+        DedicatedServer,
+        Custom
     }
 
     public enum BuildMatchPolicy
@@ -213,7 +221,13 @@ namespace ZeroEngine.Multiplayer
         SessionMismatch,
         HostLeft,
         ReconnectExpired,
-        Unknown
+        Unknown,
+        KickedByHost,
+        RoomDisbanded,
+        RoomCodeAmbiguous,
+        PresenceCapabilityMismatch,
+        ModerationDenied,
+        CommunicationRestricted
     }
 
     public enum InviteRouteAction
@@ -254,22 +268,46 @@ namespace ZeroEngine.Multiplayer
 
     public readonly struct RoomMember
     {
+        private readonly string _botProfileId;
+
         public RoomMember(PlatformUser user, MemberConnectionPhase connectionPhase, bool isHost, int seatIndex)
+            : this(user, connectionPhase, isHost, seatIndex, RoomSeatKind.Human, string.Empty)
+        {
+        }
+
+        public RoomMember(
+            PlatformUser user,
+            MemberConnectionPhase connectionPhase,
+            bool isHost,
+            int seatIndex,
+            RoomSeatKind seatKind,
+            string botProfileId = "")
         {
             User = user;
             ConnectionPhase = connectionPhase;
             IsHost = isHost;
             SeatIndex = seatIndex;
+            SeatKind = seatKind;
+            _botProfileId = botProfileId == null ? string.Empty : botProfileId.Trim();
         }
 
         public PlatformUser User { get; }
         public MemberConnectionPhase ConnectionPhase { get; }
         public bool IsHost { get; }
         public int SeatIndex { get; }
+        public RoomSeatKind SeatKind { get; }
+        public string BotProfileId => _botProfileId ?? string.Empty;
+        public bool IsBot => SeatKind == RoomSeatKind.Bot;
+        public bool IsHuman => SeatKind == RoomSeatKind.Human;
 
         public RoomMember WithConnectionPhase(MemberConnectionPhase phase)
         {
-            return new RoomMember(User, phase, IsHost, SeatIndex);
+            return new RoomMember(User, phase, IsHost, SeatIndex, SeatKind, BotProfileId);
+        }
+
+        public RoomMember WithUser(PlatformUser user)
+        {
+            return new RoomMember(user, ConnectionPhase, IsHost, SeatIndex, SeatKind, BotProfileId);
         }
     }
 
@@ -356,13 +394,35 @@ namespace ZeroEngine.Multiplayer
 
     public readonly struct RoomListing
     {
+        private readonly string _roomCode;
+
         public RoomListing(RoomId roomId, PlatformUser host, int memberCount, int maxMembers, bool isLocked)
+            : this(roomId, host, memberCount, maxMembers, isLocked, string.Empty, RoomLatencyEstimate.Unknown(roomId), 0L, SessionTopology.ListenHost, 0)
+        {
+        }
+
+        public RoomListing(
+            RoomId roomId,
+            PlatformUser host,
+            int memberCount,
+            int maxMembers,
+            bool isLocked,
+            string roomCode,
+            RoomLatencyEstimate latency,
+            long createdAtUnixMs = 0L,
+            SessionTopology topology = SessionTopology.ListenHost,
+            int botCount = 0)
         {
             RoomId = roomId;
             Host = host;
-            MemberCount = memberCount;
-            MaxMembers = maxMembers;
+            MemberCount = memberCount < 0 ? 0 : memberCount;
+            MaxMembers = maxMembers < 0 ? 0 : maxMembers;
             IsLocked = isLocked;
+            _roomCode = roomCode == null ? string.Empty : roomCode.Trim();
+            Latency = latency;
+            CreatedAtUnixMs = createdAtUnixMs < 0L ? 0L : createdAtUnixMs;
+            Topology = topology;
+            BotCount = botCount < 0 ? 0 : botCount;
         }
 
         public RoomId RoomId { get; }
@@ -370,6 +430,12 @@ namespace ZeroEngine.Multiplayer
         public int MemberCount { get; }
         public int MaxMembers { get; }
         public bool IsLocked { get; }
+        public string RoomCode => _roomCode ?? string.Empty;
+        public RoomLatencyEstimate Latency { get; }
+        public long CreatedAtUnixMs { get; }
+        public SessionTopology Topology { get; }
+        public int BotCount { get; }
+        public int OpenSlots => MaxMembers > MemberCount ? MaxMembers - MemberCount : 0;
     }
 
     public sealed class RoomSnapshot
@@ -396,7 +462,7 @@ namespace ZeroEngine.Multiplayer
             string connectionAddress = "")
             : this(id, hostId, members, maxMembers, visibility, isJoinable, productId, protocolVersion,
                 gameProtocolVersion, contentRevision, buildVersion, gameRoomId, sessionId,
-                sessionGeneration, phase, hasStarted, connectionAddress, default)
+                sessionGeneration, phase, hasStarted, connectionAddress, default, default)
         {
         }
 
@@ -419,6 +485,32 @@ namespace ZeroEngine.Multiplayer
             bool hasStarted,
             string connectionAddress,
             RoomPasswordAccess passwordAccess)
+            : this(id, hostId, members, maxMembers, visibility, isJoinable, productId, protocolVersion,
+                gameProtocolVersion, contentRevision, buildVersion, gameRoomId, sessionId,
+                sessionGeneration, phase, hasStarted, connectionAddress, passwordAccess, default)
+        {
+        }
+
+        public RoomSnapshot(
+            RoomId id,
+            PlatformUserId hostId,
+            IEnumerable<RoomMember> members,
+            int maxMembers,
+            RoomVisibility visibility,
+            bool isJoinable,
+            string productId,
+            string protocolVersion,
+            string gameProtocolVersion,
+            string contentRevision,
+            string buildVersion,
+            string gameRoomId,
+            SessionId sessionId,
+            long sessionGeneration,
+            SessionPhase phase,
+            bool hasStarted,
+            string connectionAddress,
+            RoomPasswordAccess passwordAccess,
+            RoomSnapshotMetadata metadata)
         {
             Id = id;
             HostId = hostId;
@@ -438,6 +530,7 @@ namespace ZeroEngine.Multiplayer
             HasStarted = hasStarted;
             ConnectionAddress = connectionAddress ?? string.Empty;
             PasswordAccess = passwordAccess;
+            Metadata = metadata;
         }
 
         public RoomId Id { get; }
@@ -458,10 +551,52 @@ namespace ZeroEngine.Multiplayer
         public bool HasStarted { get; }
         public string ConnectionAddress { get; }
         public RoomPasswordAccess PasswordAccess { get; }
+        public RoomSnapshotMetadata Metadata { get; }
+        public string RoomCode => Metadata.RoomCode;
+        public RoomClosedReason ClosedReason => Metadata.ClosedReason;
+        public SessionTopology Topology => Metadata.Topology;
+        public bool IsClosed => Metadata.IsClosed;
+        public bool IsDedicatedServer => Metadata.Topology == SessionTopology.DedicatedServer;
 
         public bool IsHost(PlatformUserId userId)
         {
-            return HostId == userId;
+            return !HostId.IsEmpty && HostId == userId;
+        }
+
+        public SeatCapacitySummary GetCapacitySummary()
+        {
+            int humanConnected = 0;
+            int humanReady = 0;
+            int botCount = 0;
+            int disconnectedHumans = 0;
+
+            for (int i = 0; i < _members.Count; i++)
+            {
+                RoomMember member = _members[i];
+                if (member.IsBot)
+                {
+                    botCount++;
+                    continue;
+                }
+
+                if (member.ConnectionPhase == MemberConnectionPhase.Disconnected)
+                {
+                    disconnectedHumans++;
+                    continue;
+                }
+
+                humanConnected++;
+                if (member.ConnectionPhase == MemberConnectionPhase.Ready)
+                {
+                    humanReady++;
+                }
+            }
+
+            int effectiveBots = botCount > Metadata.BotCount ? botCount : Metadata.BotCount;
+            int effectiveGrace = disconnectedHumans > Metadata.GraceReservedCount
+                ? disconnectedHumans
+                : Metadata.GraceReservedCount;
+            return new SeatCapacitySummary(MaxMembers, humanConnected, humanReady, effectiveBots, effectiveGrace);
         }
 
         public RoomSnapshot WithSession(long generation, SessionPhase phase, bool hasStarted, bool isJoinable)
@@ -484,7 +619,8 @@ namespace ZeroEngine.Multiplayer
                 phase,
                 hasStarted,
                 ConnectionAddress,
-                PasswordAccess);
+                PasswordAccess,
+                Metadata);
         }
 
         public RoomSnapshot WithMemberPhase(PlatformUserId userId, MemberConnectionPhase phase)
@@ -514,7 +650,89 @@ namespace ZeroEngine.Multiplayer
                 Phase,
                 HasStarted,
                 ConnectionAddress,
-                PasswordAccess);
+                PasswordAccess,
+                Metadata);
+        }
+
+        public RoomSnapshot WithMembers(IEnumerable<RoomMember> members)
+        {
+            return new RoomSnapshot(
+                Id,
+                HostId,
+                members,
+                MaxMembers,
+                Visibility,
+                IsJoinable,
+                ProductId,
+                ProtocolVersion,
+                GameProtocolVersion,
+                ContentRevision,
+                BuildVersion,
+                GameRoomId,
+                SessionId,
+                SessionGeneration,
+                Phase,
+                HasStarted,
+                ConnectionAddress,
+                PasswordAccess,
+                Metadata);
+        }
+
+        public RoomSnapshot WithMetadata(RoomSnapshotMetadata metadata)
+        {
+            return new RoomSnapshot(
+                Id,
+                HostId,
+                _members,
+                MaxMembers,
+                Visibility,
+                IsJoinable,
+                ProductId,
+                ProtocolVersion,
+                GameProtocolVersion,
+                ContentRevision,
+                BuildVersion,
+                GameRoomId,
+                SessionId,
+                SessionGeneration,
+                Phase,
+                HasStarted,
+                ConnectionAddress,
+                PasswordAccess,
+                metadata);
+        }
+
+        public RoomSnapshot WithRoomCode(string roomCode)
+        {
+            return WithMetadata(Metadata.WithRoomCode(roomCode));
+        }
+
+        public RoomSnapshot WithClosed(
+            RoomClosedReason closedReason,
+            long? nextGeneration = null,
+            bool clearRoomCode = true)
+        {
+            RoomSnapshotMetadata nextMetadata = Metadata.WithClosedReason(closedReason, clearRoomCode);
+            return new RoomSnapshot(
+                Id,
+                HostId,
+                _members,
+                MaxMembers,
+                Visibility,
+                false,
+                ProductId,
+                ProtocolVersion,
+                GameProtocolVersion,
+                ContentRevision,
+                BuildVersion,
+                GameRoomId,
+                SessionId,
+                nextGeneration ?? SessionGeneration,
+                SessionPhase.Recovery,
+                HasStarted,
+                ConnectionAddress,
+                PasswordAccess,
+                nextMetadata);
         }
     }
 
@@ -613,15 +831,33 @@ namespace ZeroEngine.Multiplayer
     public readonly struct MultiplayerSessionContext
     {
         public MultiplayerSessionContext(RoomSnapshot room, PlatformUser localUser, bool isHost)
+            : this(
+                room,
+                localUser,
+                isHost,
+                isHost
+                    ? (room != null && room.IsDedicatedServer ? AuthorityRole.DedicatedServer : AuthorityRole.ListenHost)
+                    : AuthorityRole.Client)
+        {
+        }
+
+        public MultiplayerSessionContext(
+            RoomSnapshot room,
+            PlatformUser localUser,
+            bool isHost,
+            AuthorityRole authorityRole)
         {
             Room = room;
             LocalUser = localUser;
             IsHost = isHost;
+            AuthorityRole = authorityRole;
         }
 
         public RoomSnapshot Room { get; }
         public PlatformUser LocalUser { get; }
         public bool IsHost { get; }
+        public AuthorityRole AuthorityRole { get; }
+        public bool IsDedicatedServer => AuthorityRole == AuthorityRole.DedicatedServer;
     }
 
     public readonly struct MultiplayerPeer

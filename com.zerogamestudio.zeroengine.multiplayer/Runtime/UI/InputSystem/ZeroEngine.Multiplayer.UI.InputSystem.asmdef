@@ -1,0 +1,41 @@
+{
+  "name": "ZeroEngine.Multiplayer.UI.InputSystem",
+  "rootNamespace": "ZeroEngine.Multiplayer.UI.InputSystem",
+  "references": [
+    "ZeroEngine.Multiplayer.Core",
+    "ZeroEngine.Multiplayer.Presence",
+    "ZeroEngine.Multiplayer.UI",
+    "ZeroEngine.UI",
+    "UnityEngine.UI",
+    "Unity.InputSystem"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "ZE_MULTIPLAYER_HAS_UI",
+    "ZE_MULTIPLAYER_HAS_INPUT_SYSTEM",
+    "ENABLE_INPUT_SYSTEM"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.zerogamestudio.zeroengine.ui",
+      "expression": "2.10.0",
+      "define": "ZE_MULTIPLAYER_HAS_UI"
+    },
+    {
+      "name": "com.zerogamestudio.zeroengine.ui",
+      "expression": "2.17.0",
+      "define": "ZE_MULTIPLAYER_HAS_UI_PRESENCE"
+    },
+    {
+      "name": "com.unity.inputsystem",
+      "expression": "",
+      "define": "ZE_MULTIPLAYER_HAS_INPUT_SYSTEM"
+    }
+  ],
+  "noEngineReferences": false
+}

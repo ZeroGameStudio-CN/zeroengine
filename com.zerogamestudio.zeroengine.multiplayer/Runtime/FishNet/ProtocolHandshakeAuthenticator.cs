@@ -7,6 +7,8 @@ using FishNet.Connection;
 using FishNet.Managing;
 using FishNet.Transporting;
 using UnityEngine;
+using ZeroEngine.Multiplayer.Protocol;
+using ZeroEngine.Multiplayer.Session;
 
 namespace ZeroEngine.Multiplayer.FishNet
 {
@@ -73,15 +75,92 @@ namespace ZeroEngine.Multiplayer.FishNet
     public abstract class ProtocolHandshakeAuthenticator : Authenticator
     {
         private readonly Dictionary<int, float> _helloDeadlines = new();
+        private readonly Dictionary<int, PresenceCapabilities> _connectionPresenceCapabilities = new();
         private Action _sendHello;
         private Action _unbindBroadcasts;
         private string _cachedReconnectTicket = string.Empty;
+        private Func<NetworkConnection, OperationResult<PlatformUserId>> _peerUserResolver;
 
         protected RoomPasswordAccess HostPasswordAccess { get; set; }
+        protected HostKickedPeerGuard KickedPeerGuard { get; private set; }
         protected virtual float HelloTimeoutSeconds => 8f;
         protected virtual float Realtime => Time.realtimeSinceStartup;
 
+        public byte LastClientRejectionCode { get; private set; }
+        public PresenceCapabilities LocalNegotiatedPresenceCapabilities { get; private set; }
+
         public override event Action<NetworkConnection, bool> OnAuthenticationResult;
+        public event Action<bool, byte> ClientHandshakeEvaluated;
+        public event Action<int, PresenceCapabilities> ConnectionPresenceCapabilitiesNegotiated;
+        public event Action<PresenceCapabilities> LocalPresenceCapabilitiesNegotiated;
+
+        public void ConfigureKickedPeerGuard(
+            HostKickedPeerGuard guard,
+            Func<NetworkConnection, OperationResult<PlatformUserId>> peerUserResolver = null)
+        {
+            KickedPeerGuard = guard;
+            _peerUserResolver = peerUserResolver;
+        }
+
+        public bool TryGetNegotiatedPresenceCapabilities(int clientId, out PresenceCapabilities capabilities)
+        {
+            return _connectionPresenceCapabilities.TryGetValue(clientId, out capabilities);
+        }
+
+        public static bool EvaluateGuardAdmission(
+            HostKickedPeerGuard guard,
+            PlatformUserId userId,
+            out byte rejectionCode)
+        {
+            rejectionCode = 0;
+            if (guard == null)
+            {
+                return true;
+            }
+
+            HandshakeRejectionCode code = guard.EvaluateHandshakeRejection(userId);
+            if (code == HandshakeRejectionCode.None)
+            {
+                return true;
+            }
+
+            rejectionCode = (byte)code;
+            return false;
+        }
+
+        public static bool ShouldBypassGuardForLocalClient(
+            bool clientManagerStarted,
+            bool localConnectionValid,
+            int localClientId,
+            int candidateClientId)
+        {
+            return clientManagerStarted && localConnectionValid &&
+                   localClientId >= 0 && localClientId == candidateClientId;
+        }
+
+        public static MultiplayerErrorCode MapRejectionToErrorCode(byte rejectionCode)
+        {
+            switch ((HandshakeRejectionCode)rejectionCode)
+            {
+                case HandshakeRejectionCode.None:
+                    return MultiplayerErrorCode.None;
+                case HandshakeRejectionCode.KickedByHost:
+                    return MultiplayerErrorCode.KickedByHost;
+                case HandshakeRejectionCode.RoomDisbanded:
+                    return MultiplayerErrorCode.RoomDisbanded;
+                case HandshakeRejectionCode.MissingRequiredCapability:
+                    return MultiplayerErrorCode.PresenceCapabilityMismatch;
+                case HandshakeRejectionCode.ProtocolMajorMismatch:
+                    return MultiplayerErrorCode.ProtocolMismatch;
+                case HandshakeRejectionCode.BuildMismatch:
+                    return MultiplayerErrorCode.BuildMismatch;
+                case HandshakeRejectionCode.ContentFingerprintMismatch:
+                case HandshakeRejectionCode.MissingRequiredContentDomain:
+                    return MultiplayerErrorCode.ContentMismatch;
+                default:
+                    return MultiplayerErrorCode.IdentityRejected;
+            }
+        }
 
         public sealed override void InitializeOnce(NetworkManager networkManager)
         {
@@ -114,7 +193,10 @@ namespace ZeroEngine.Multiplayer.FishNet
                     return;
                 }
 
-                byte rejection = compatibility.Validate(wire.DescribeHello(hello), wire.LocalDescriptor);
+                byte guardRejection = EvaluateServerGuardRejection(connection);
+                byte rejection = guardRejection != 0
+                    ? guardRejection
+                    : compatibility.Validate(wire.DescribeHello(hello), wire.LocalDescriptor);
                 var admission = rejection == 0
                     ? wire.AdmitPeer(connection, hello)
                     : ProtocolHandshakeAdmission.Reject(rejection);
@@ -122,6 +204,17 @@ namespace ZeroEngine.Multiplayer.FishNet
                 {
                     connection.Disconnect(immediately: true);
                     return;
+                }
+
+                if (admission.Accepted)
+                {
+                    PresenceCapabilities negotiated = ResolvePresenceCapabilities(compatibility, wire.LocalDescriptor);
+                    _connectionPresenceCapabilities[connection.ClientId] = negotiated;
+                    ConnectionPresenceCapabilitiesNegotiated?.Invoke(connection.ClientId, negotiated);
+                }
+                else
+                {
+                    _connectionPresenceCapabilities.Remove(connection.ClientId);
                 }
 
                 TReply response = wire.CreateReply(admission.RejectionCode, admission.ReconnectTicket);
@@ -138,8 +231,20 @@ namespace ZeroEngine.Multiplayer.FishNet
                 if (rejection == 0)
                     rejection = compatibility.Validate(wire.LocalDescriptor, reply.Descriptor);
                 bool accepted = reply.Accepted && rejection == 0;
-                if (accepted && !string.IsNullOrWhiteSpace(reply.ReconnectTicket))
-                    _cachedReconnectTicket = reply.ReconnectTicket;
+                LastClientRejectionCode = accepted ? (byte)0 : rejection;
+                if (accepted)
+                {
+                    if (!string.IsNullOrWhiteSpace(reply.ReconnectTicket))
+                        _cachedReconnectTicket = reply.ReconnectTicket;
+                    LocalNegotiatedPresenceCapabilities = ResolvePresenceCapabilities(compatibility, wire.LocalDescriptor);
+                    LocalPresenceCapabilitiesNegotiated?.Invoke(LocalNegotiatedPresenceCapabilities);
+                }
+                else
+                {
+                    ResetLocalNegotiatedPresenceCapabilities();
+                }
+
+                ClientHandshakeEvaluated?.Invoke(accepted, rejection);
                 ReportClientResult(accepted, rejection);
             }
 
@@ -171,13 +276,30 @@ namespace ZeroEngine.Multiplayer.FishNet
 
         protected void ClearCachedReconnectTicket() => _cachedReconnectTicket = string.Empty;
 
+        protected void ResetLocalNegotiatedPresenceCapabilities()
+        {
+            if (LocalNegotiatedPresenceCapabilities != PresenceCapabilities.None)
+            {
+                LocalNegotiatedPresenceCapabilities = PresenceCapabilities.None;
+                LocalPresenceCapabilitiesNegotiated?.Invoke(PresenceCapabilities.None);
+            }
+        }
+
         protected virtual bool PrepareAdmission(NetworkConnection connection) => true;
         protected virtual void OnClientStarted() { }
         protected abstract void ReportClientResult(bool accepted, byte rejectionCode);
 
         private void HandleClientConnectionState(ClientConnectionStateArgs args)
         {
+            if (args.ConnectionState == LocalConnectionState.Stopping ||
+                args.ConnectionState == LocalConnectionState.Stopped)
+            {
+                ResetLocalNegotiatedPresenceCapabilities();
+                return;
+            }
+
             if (args.ConnectionState != LocalConnectionState.Started) return;
+            ResetLocalNegotiatedPresenceCapabilities();
             OnClientStarted();
             _sendHello();
         }
@@ -185,7 +307,73 @@ namespace ZeroEngine.Multiplayer.FishNet
         private void HandleRemoteConnectionState(NetworkConnection connection, RemoteConnectionStateArgs args)
         {
             if (args.ConnectionState == RemoteConnectionState.Stopped && connection != null)
+            {
                 _helloDeadlines.Remove(connection.ClientId);
+                _connectionPresenceCapabilities.Remove(connection.ClientId);
+            }
+        }
+
+        private byte EvaluateServerGuardRejection(NetworkConnection connection)
+        {
+            if (KickedPeerGuard == null)
+            {
+                return 0;
+            }
+
+            // Never kick the ListenHost local client connection via the remote guard.
+            // Require ClientManager.Started && Connection.IsValid so DedicatedServer never exempts
+            // a remote peer matching an unstarted/default ClientManager.Connection.
+            if (NetworkManager != null && NetworkManager.ClientManager != null &&
+                NetworkManager.ClientManager.Connection != null &&
+                ShouldBypassGuardForLocalClient(
+                    NetworkManager.ClientManager.Started,
+                    NetworkManager.ClientManager.Connection.IsValid,
+                    NetworkManager.ClientManager.Connection.ClientId,
+                    connection.ClientId))
+            {
+                return 0;
+            }
+
+            if (KickedPeerGuard.IsSessionDisbanded)
+            {
+                return (byte)HandshakeRejectionCode.RoomDisbanded;
+            }
+
+            if (_peerUserResolver == null)
+            {
+                return 0;
+            }
+
+            OperationResult<PlatformUserId> resolved;
+            try
+            {
+                resolved = _peerUserResolver(connection);
+            }
+            catch
+            {
+                return 0;
+            }
+
+            if (!resolved.Succeeded || resolved.Value.IsEmpty)
+            {
+                return 0;
+            }
+
+            EvaluateGuardAdmission(KickedPeerGuard, resolved.Value, out byte rejection);
+            return rejection;
+        }
+
+        private static PresenceCapabilities ResolvePresenceCapabilities<TDescriptor>(
+            IProtocolCompatibilityValidator<TDescriptor> compatibility,
+            TDescriptor localDescriptor)
+        {
+            if (compatibility is StructuredProtocolCompatibilityValidator structuredValidator &&
+                localDescriptor is StructuredHandshakeDescriptor structuredLocal)
+            {
+                return structuredValidator.ResolveEffectivePresenceCapabilities(structuredLocal);
+            }
+
+            return PresenceCapabilities.None;
         }
 
         protected virtual void Update()
@@ -215,6 +403,9 @@ namespace ZeroEngine.Multiplayer.FishNet
                 _unbindBroadcasts?.Invoke();
             }
             _helloDeadlines.Clear();
+            _connectionPresenceCapabilities.Clear();
+            ResetLocalNegotiatedPresenceCapabilities();
+            LastClientRejectionCode = 0;
             ClearCachedReconnectTicket();
             HostPasswordAccess = default;
             _sendHello = null;

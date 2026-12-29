@@ -18,7 +18,8 @@ namespace ZeroEngine.Multiplayer.Presentation
             IReadOnlyList<string> errorArguments,
             string progressMessageKey,
             TimeSpan reconnectRemaining,
-            int reconnectAttempt)
+            int reconnectAttempt,
+            SeatCapacitySummary capacity)
         {
             Phase = phase;
             Room = room;
@@ -33,6 +34,7 @@ namespace ZeroEngine.Multiplayer.Presentation
             ProgressMessageKey = progressMessageKey ?? string.Empty;
             ReconnectRemaining = reconnectRemaining;
             ReconnectAttempt = reconnectAttempt;
+            Capacity = capacity;
         }
 
         public SessionPhase Phase { get; }
@@ -48,6 +50,13 @@ namespace ZeroEngine.Multiplayer.Presentation
         public string ProgressMessageKey { get; }
         public TimeSpan ReconnectRemaining { get; }
         public int ReconnectAttempt { get; }
+        public SeatCapacitySummary Capacity { get; }
+        public int HumanMemberCount => Capacity.HumanConnectedCount + Capacity.GraceReservedCount;
+        public int ReadyHumanCount => Capacity.HumanReadyCount;
+        public int BotCount => Capacity.BotCount;
+        public int EffectiveOpenSlots => Capacity.EffectiveOpenSlots;
+        public string RoomCode => Room != null ? Room.RoomCode : string.Empty;
+        public bool IsDedicatedServer => Room != null && Room.IsDedicatedServer;
 
         public static MultiplayerViewState Create(
             MultiplayerSessionSnapshot snapshot,
@@ -59,10 +68,15 @@ namespace ZeroEngine.Multiplayer.Presentation
             }
 
             RoomSnapshot room = snapshot.Room;
+            SeatCapacitySummary capacity = room != null
+                ? room.GetCapacitySummary()
+                : new SeatCapacitySummary(config.MaxPlayers, 0, 0, 0, 0);
             bool localIsHost = room != null && room.IsHost(snapshot.LocalUser.Id);
-            bool roomHasCapacity = room != null && room.Members.Count < room.MaxMembers;
+            bool isDedicatedAuthority = room != null && room.IsDedicatedServer && snapshot.IsServer;
+            bool isAuthority = (localIsHost || isDedicatedAuthority) && snapshot.IsServer;
+            bool roomHasCapacity = room != null && capacity.EffectiveOpenSlots > 0;
             bool canStart = !snapshot.OperationInProgress && snapshot.Phase == SessionPhase.Ready &&
-                            localIsHost && snapshot.IsServer && MeetsReadyConditions(room, config.MinimumPlayersToStart);
+                            isAuthority && MeetsReadyConditions(room, capacity, config);
 
             return new MultiplayerViewState(
                 snapshot.Phase,
@@ -79,30 +93,30 @@ namespace ZeroEngine.Multiplayer.Presentation
                 snapshot.LastResult.Succeeded ? Array.Empty<string>() : snapshot.LastResult.MessageArguments,
                 GetProgressMessageKey(snapshot.Phase),
                 snapshot.ReconnectRemaining,
-                snapshot.ReconnectAttempt);
+                snapshot.ReconnectAttempt,
+                capacity);
         }
 
-        private static bool MeetsReadyConditions(RoomSnapshot room, int minimumPlayers)
+        private static bool MeetsReadyConditions(
+            RoomSnapshot room,
+            SeatCapacitySummary capacity,
+            IMultiplayerSessionSettings config)
         {
-            if (room == null || room.Members.Count < minimumPlayers)
+            if (room == null)
             {
                 return false;
             }
 
-            for (int i = 0; i < room.Members.Count; i++)
-            {
-                if (room.Members[i].ConnectionPhase != MemberConnectionPhase.Ready)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            IMultiplayerSessionBotSettings botSettings = config as IMultiplayerSessionBotSettings;
+            int minimumHumans = botSettings != null
+                ? (botSettings.MinimumHumanPlayersToStart < 0 ? 0 : botSettings.MinimumHumanPlayersToStart)
+                : (capacity.BotCount > 0 ? 1 : (config.MinimumPlayersToStart < 1 ? 1 : config.MinimumPlayersToStart));
+            return capacity.MeetsStartConditions(config.MinimumPlayersToStart, minimumHumans);
         }
 
         private static bool IsLeaveAvailable(SessionPhase phase, RoomSnapshot room)
         {
-            if (room == null && phase != SessionPhase.Failed)
+            if (room == null && phase != SessionPhase.Failed && phase != SessionPhase.Recovery)
             {
                 return false;
             }

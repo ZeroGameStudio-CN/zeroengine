@@ -234,7 +234,11 @@ namespace ZeroEngine.Multiplayer
 
                 OperationResult prepare = await RunWithTimeout(
                     token => _game.PrepareSessionAsync(
-                        new MultiplayerSessionContext(_room, _platform.LocalUser, true),
+                        new MultiplayerSessionContext(
+                            _room,
+                            _isDedicatedServer ? default(PlatformUser) : _platform.LocalUser,
+                            true,
+                            _isDedicatedServer ? AuthorityRole.DedicatedServer : AuthorityRole.ListenHost),
                         token),
                     _config.StartTimeout,
                     cancellationToken,
@@ -300,7 +304,8 @@ namespace ZeroEngine.Multiplayer
             MultiplayerPeer peer,
             CancellationToken cancellationToken)
         {
-            if (peer.User.Id.IsEmpty)
+            PlatformUserId normalizedPeerId = NormalizePeerId(peer.User.Id);
+            if (normalizedPeerId.IsEmpty)
             {
                 return SetLastResult(OperationResult.Failure(
                     MultiplayerErrorCode.InvalidArgument,
@@ -308,10 +313,18 @@ namespace ZeroEngine.Multiplayer
             }
 
             int generation;
+            CancellationTokenSource peerCancellation;
             lock (_pendingPeerConnectionLock)
             {
+                if (_revokedPeers.Contains(normalizedPeerId))
+                {
+                    return OperationResult.Failure(
+                        MultiplayerErrorCode.KickedByHost,
+                        "multiplayer.error.peer_revoked");
+                }
+
                 if (_disposed || _operationInProgress ||
-                    _activePeerRestores.Contains(peer.User.Id) ||
+                    _activePeerRestores.Contains(normalizedPeerId) ||
                     _activePeerRestores.Count >= MaxConcurrentPeerRestores)
                 {
                     return OperationResult.Failure(
@@ -327,7 +340,9 @@ namespace ZeroEngine.Multiplayer
                 }
 
                 generation = _operationGeneration.Current;
-                _activePeerRestores.Add(peer.User.Id);
+                _activePeerRestores.Add(normalizedPeerId);
+                peerCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                _peerRestoreCancellations[normalizedPeerId] = peerCancellation;
             }
 
             try
@@ -335,9 +350,16 @@ namespace ZeroEngine.Multiplayer
                 OperationResult restore = await RunWithTimeout(
                     token => _game.RestorePeerAsync(peer, token),
                     _config.InitialSyncTimeout,
-                    cancellationToken,
+                    peerCancellation.Token,
                     MultiplayerErrorCode.SynchronizationFailed,
                     "multiplayer.error.restore_failed");
+
+                if (IsPeerRevoked(normalizedPeerId))
+                {
+                    return OperationResult.Failure(
+                        MultiplayerErrorCode.KickedByHost,
+                        "multiplayer.error.peer_revoked");
+                }
 
                 if (!IsCurrent(generation) || !_driver.IsServer || Phase != SessionPhase.InGame)
                 {
@@ -352,8 +374,16 @@ namespace ZeroEngine.Multiplayer
                 bool lockAcquired = false;
                 try
                 {
-                    await _operationLock.WaitAsync(cancellationToken);
+                    await _operationLock.WaitAsync(peerCancellation.Token);
                     lockAcquired = true;
+                    if (IsPeerRevoked(normalizedPeerId) ||
+                        (_peerOccupancyValidator != null && !_peerOccupancyValidator(normalizedPeerId, peer.SeatIndex)))
+                    {
+                        return OperationResult.Failure(
+                            MultiplayerErrorCode.KickedByHost,
+                            "multiplayer.error.peer_revoked");
+                    }
+
                     if (!IsCurrent(generation) || !_driver.IsServer || Phase != SessionPhase.InGame)
                     {
                         return SetLastResult(StaleResult());
@@ -361,7 +391,14 @@ namespace ZeroEngine.Multiplayer
 
                     if (_room != null)
                     {
-                        _room = _room.WithMemberPhase(peer.User.Id, MemberConnectionPhase.Ready);
+                        if (!TryGetPeer(normalizedPeerId, out MultiplayerPeer activeMember))
+                        {
+                            return OperationResult.Failure(
+                                MultiplayerErrorCode.KickedByHost,
+                                "multiplayer.error.peer_revoked");
+                        }
+
+                        _room = _room.WithMemberPhase(activeMember.User.Id, MemberConnectionPhase.Ready);
                         OperationResult publish = PublishCurrentRoomState();
                         if (!publish.Succeeded)
                         {
@@ -371,6 +408,13 @@ namespace ZeroEngine.Multiplayer
                 }
                 catch (OperationCanceledException)
                 {
+                    if (IsPeerRevoked(normalizedPeerId))
+                    {
+                        return OperationResult.Failure(
+                            MultiplayerErrorCode.KickedByHost,
+                            "multiplayer.error.peer_revoked");
+                    }
+
                     return SetLastResult(OperationResult.Failure(
                         MultiplayerErrorCode.Cancelled,
                         "multiplayer.error.restore_failed"));
@@ -393,28 +437,132 @@ namespace ZeroEngine.Multiplayer
             {
                 lock (_pendingPeerConnectionLock)
                 {
-                    _activePeerRestores.Remove(peer.User.Id);
+                    _activePeerRestores.Remove(normalizedPeerId);
+                    if (_peerRestoreCancellations.TryGetValue(normalizedPeerId, out CancellationTokenSource current) &&
+                        ReferenceEquals(current, peerCancellation))
+                    {
+                        _peerRestoreCancellations.Remove(normalizedPeerId);
+                    }
                 }
 
+                peerCancellation.Dispose();
                 TryStartPendingPeerSynchronization();
+            }
+        }
+
+        /// <summary>
+        /// Atomically revokes a kicked peer on the server: suppresses future grace timers,
+        /// cancels only that peer's in-flight RestorePeerAsync without disturbing other peers,
+        /// and optionally strips the peer from the current RoomSnapshot.
+        /// </summary>
+        public void CancelPeerRecoveryForRevocation(PlatformUserId userId, bool removeFromSnapshot = true)
+        {
+            PlatformUserId normalizedId = NormalizePeerId(userId);
+            if (normalizedId.IsEmpty)
+            {
+                return;
+            }
+
+            CancellationTokenSource restoreCts = null;
+            lock (_pendingPeerConnectionLock)
+            {
+                _revokedPeers.Add(normalizedId);
+                _pendingPeerConnections.Remove(normalizedId);
+                if (_peerRestoreCancellations.TryGetValue(normalizedId, out restoreCts))
+                {
+                    _peerRestoreCancellations.Remove(normalizedId);
+                }
+            }
+
+            if (restoreCts != null)
+            {
+                try { restoreCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+
+            CancelPeerReconnectExpiry(normalizedId);
+
+            if (removeFromSnapshot && _room != null)
+            {
+                List<RoomMember> remaining = new List<RoomMember>(_room.Members.Count);
+                bool removed = false;
+                for (int i = 0; i < _room.Members.Count; i++)
+                {
+                    RoomMember member = _room.Members[i];
+                    if (NormalizePeerId(member.User.Id) == normalizedId)
+                    {
+                        removed = true;
+                        continue;
+                    }
+
+                    remaining.Add(member);
+                }
+
+                if (removed)
+                {
+                    _room = _room.WithMembers(remaining);
+                    PublishCurrentRoomState();
+                    NotifyChanged();
+                }
+            }
+        }
+
+        private bool IsPeerRevoked(PlatformUserId userId)
+        {
+            PlatformUserId normalizedId = NormalizePeerId(userId);
+            if (normalizedId.IsEmpty)
+            {
+                return false;
+            }
+
+            lock (_pendingPeerConnectionLock)
+            {
+                return _revokedPeers.Contains(normalizedId);
+            }
+        }
+
+        private static PlatformUserId NormalizePeerId(PlatformUserId userId)
+        {
+            return new PlatformUserId(userId.Value == null ? string.Empty : userId.Value.Trim());
+        }
+
+        private void CancelAllPeerRecoveries()
+        {
+            List<CancellationTokenSource> restores;
+            lock (_pendingPeerConnectionLock)
+            {
+                restores = new List<CancellationTokenSource>(_peerRestoreCancellations.Values);
+                _peerRestoreCancellations.Clear();
+            }
+
+            for (int i = 0; i < restores.Count; i++)
+            {
+                try { restores[i].Cancel(); } catch (ObjectDisposedException) { }
+            }
+
+            var expiries = new List<CancellationTokenSource>(_peerReconnectExpiry.Values);
+            _peerReconnectExpiry.Clear();
+            for (int i = 0; i < expiries.Count; i++)
+            {
+                try { expiries[i].Cancel(); } catch (ObjectDisposedException) { }
             }
         }
 
         private void QueuePendingPeerConnection(PlatformUserId userId)
         {
-            if (userId.IsEmpty || userId == _platform.LocalUser.Id)
+            PlatformUserId normalizedId = NormalizePeerId(userId);
+            if (normalizedId.IsEmpty || normalizedId == NormalizePeerId(_platform.LocalUser.Id))
             {
                 return;
             }
 
             lock (_pendingPeerConnectionLock)
             {
-                if (_disposed || _intentionalLeave)
+                if (_disposed || _intentionalLeave || _revokedPeers.Contains(normalizedId))
                 {
                     return;
                 }
 
-                _pendingPeerConnections.Add(userId);
+                _pendingPeerConnections.Add(normalizedId);
             }
 
             TryStartPendingPeerSynchronization();
@@ -422,9 +570,15 @@ namespace ZeroEngine.Multiplayer
 
         private void RemovePendingPeerConnection(PlatformUserId userId)
         {
+            PlatformUserId normalizedId = NormalizePeerId(userId);
+            if (normalizedId.IsEmpty)
+            {
+                return;
+            }
+
             lock (_pendingPeerConnectionLock)
             {
-                _pendingPeerConnections.Remove(userId);
+                _pendingPeerConnections.Remove(normalizedId);
             }
         }
 
@@ -568,19 +722,25 @@ namespace ZeroEngine.Multiplayer
 
         private async Task RunConcurrentPeerRestoreAsync(MultiplayerPeer peer)
         {
+            PlatformUserId normalizedId = NormalizePeerId(peer.User.Id);
             OperationResult result = await SynchronizeConnectedPeerAsync(peer, true);
             if (!result.Succeeded && result.ErrorCode == MultiplayerErrorCode.Busy)
             {
+                bool requeued = false;
                 lock (_pendingPeerConnectionLock)
                 {
-                    if (!_disposed && !_intentionalLeave)
+                    if (!_disposed && !_intentionalLeave && !normalizedId.IsEmpty && !_revokedPeers.Contains(normalizedId))
                     {
-                        _pendingPeerConnections.Add(peer.User.Id);
+                        _pendingPeerConnections.Add(normalizedId);
+                        requeued = true;
                     }
                 }
 
-                await Task.Yield();
-                TryStartPendingPeerSynchronization();
+                if (requeued)
+                {
+                    await Task.Yield();
+                    TryStartPendingPeerSynchronization();
+                }
             }
         }
 
@@ -608,7 +768,7 @@ namespace ZeroEngine.Multiplayer
 
         private void MarkPeerDisconnected(MultiplayerPeer peer)
         {
-            if (_room == null || Phase != SessionPhase.InGame)
+            if (_room == null || Phase != SessionPhase.InGame || IsPeerRevoked(peer.User.Id))
             {
                 return;
             }
@@ -627,11 +787,13 @@ namespace ZeroEngine.Multiplayer
 
         private void SchedulePeerReconnectExpiry(MultiplayerPeer peer)
         {
-            CancelPeerReconnectExpiry(peer.User.Id);
+            PlatformUserId normalizedId = NormalizePeerId(peer.User.Id);
+            CancelPeerReconnectExpiry(normalizedId);
             var cancellation = new CancellationTokenSource();
-            _peerReconnectExpiry[peer.User.Id] = cancellation;
+            _peerReconnectExpiry[normalizedId] = cancellation;
             _ = ExpirePeerReconnectAfterDelayAsync(
                 peer,
+                normalizedId,
                 _room == null ? default(SessionId) : _room.SessionId,
                 _room == null ? 0 : _room.SessionGeneration,
                 cancellation);
@@ -639,6 +801,7 @@ namespace ZeroEngine.Multiplayer
 
         private async Task ExpirePeerReconnectAfterDelayAsync(
             MultiplayerPeer peer,
+            PlatformUserId normalizedId,
             SessionId sessionId,
             long sessionGeneration,
             CancellationTokenSource cancellation)
@@ -648,7 +811,7 @@ namespace ZeroEngine.Multiplayer
                 await Task.Delay(_config.ReconnectGracePeriod, cancellation.Token);
                 if (!cancellation.IsCancellationRequested && _room != null &&
                     _room.SessionId == sessionId && _room.SessionGeneration == sessionGeneration &&
-                    Phase == SessionPhase.InGame)
+                    Phase == SessionPhase.InGame && !IsPeerRevoked(normalizedId))
                 {
                     ExpirePeerReconnect(peer);
                 }
@@ -658,10 +821,10 @@ namespace ZeroEngine.Multiplayer
             }
             finally
             {
-                if (_peerReconnectExpiry.TryGetValue(peer.User.Id, out CancellationTokenSource current) &&
+                if (_peerReconnectExpiry.TryGetValue(normalizedId, out CancellationTokenSource current) &&
                     ReferenceEquals(current, cancellation))
                 {
-                    _peerReconnectExpiry.Remove(peer.User.Id);
+                    _peerReconnectExpiry.Remove(normalizedId);
                 }
 
                 cancellation.Dispose();
@@ -670,21 +833,23 @@ namespace ZeroEngine.Multiplayer
 
         private void CancelPeerReconnectExpiry(PlatformUserId userId)
         {
-            if (_peerReconnectExpiry.TryGetValue(userId, out CancellationTokenSource cancellation))
+            PlatformUserId normalizedId = NormalizePeerId(userId);
+            if (_peerReconnectExpiry.TryGetValue(normalizedId, out CancellationTokenSource cancellation))
             {
-                _peerReconnectExpiry.Remove(userId);
+                _peerReconnectExpiry.Remove(normalizedId);
                 cancellation.Cancel();
             }
         }
 
         private bool TryGetPeer(PlatformUserId userId, out MultiplayerPeer peer)
         {
-            if (_room != null)
+            PlatformUserId normalizedId = NormalizePeerId(userId);
+            if (_room != null && !normalizedId.IsEmpty)
             {
                 for (int i = 0; i < _room.Members.Count; i++)
                 {
                     RoomMember member = _room.Members[i];
-                    if (member.User.Id == userId)
+                    if (NormalizePeerId(member.User.Id) == normalizedId)
                     {
                         peer = new MultiplayerPeer(member.User, member.SeatIndex);
                         return true;

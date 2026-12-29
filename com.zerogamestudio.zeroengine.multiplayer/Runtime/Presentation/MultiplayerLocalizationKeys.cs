@@ -43,6 +43,20 @@ namespace ZeroEngine.Multiplayer.Presentation
         public const string RunRescueBeingAssisted = "multiplayer.run.rescue.being_assisted";
 
         public const string SeatBadgeFormat = "multiplayer.seat.badge";
+
+        public const string LobbyActionQuickJoin = "multiplayer.lobby.action.quick_join";
+        public const string LobbyActionJoinByCode = "multiplayer.lobby.action.join_by_code";
+        public const string LobbyActionKick = "multiplayer.lobby.action.kick";
+        public const string LobbyActionAddBot = "multiplayer.lobby.action.add_bot";
+        public const string LobbyActionRemoveBot = "multiplayer.lobby.action.remove_bot";
+        public const string LobbyActionDisband = "multiplayer.lobby.action.disband";
+        public const string LobbyRoomCodePlaceholder = "multiplayer.lobby.room_code.placeholder";
+        public const string LobbyStatusKickedByHost = "multiplayer.lobby.status.kicked_by_host";
+        public const string LobbyStatusRoomDisbanded = "multiplayer.lobby.status.room_disbanded";
+        public const string LobbyStatusRoomCodeInvalid = "multiplayer.lobby.status.room_code_invalid";
+        public const string LobbyStatusRoomCodeNotFound = "multiplayer.lobby.status.room_code_not_found";
+        public const string LobbyStatusRoomCodeAmbiguous = "multiplayer.lobby.status.room_code_ambiguous";
+        public const string LobbyStatusCommunicationRestricted = "multiplayer.lobby.status.communication_restricted";
     }
 
     public interface IMultiplayerTextResolver
