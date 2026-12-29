@@ -32,6 +32,35 @@ namespace ZeroEngine.UI
             }
 
             var container = GetLayerContainer(config.layer);
+            if (config.runtimeBuilder != null)
+            {
+                if (!CanContinueViewOperation(config, requestSessionViewGeneration)) return null;
+                var root = UIRuntimeObjectFactory.CreateFallbackRectChild(viewName, container);
+                root.gameObject.SetActive(false);
+                root.gameObject.layer = container.gameObject.layer;
+                root.anchorMin = Vector2.zero;
+                root.anchorMax = Vector2.one;
+                root.offsetMin = root.offsetMax = Vector2.zero;
+                try
+                {
+                    var built = config.runtimeBuilder(this, root);
+                    if (!built || built.transform != root || built.ViewName != viewName)
+                        throw new InvalidOperationException($"View factory did not bind the requested root '{viewName}'.");
+                    if (!CanContinueViewOperation(config, requestSessionViewGeneration))
+                    {
+                        DestroyRuntimeGameObject(root.gameObject);
+                        return null;
+                    }
+                    built.InternalInit(config);
+                    _viewInstances.Add(viewName, built);
+                    return built;
+                }
+                catch
+                {
+                    DestroyRuntimeGameObject(root.gameObject);
+                    throw;
+                }
+            }
             GameObject prefab = null;
 
 #if ZEROENGINE_ADDRESSABLES
@@ -80,9 +109,25 @@ namespace ZeroEngine.UI
                 return null;
             }
 
-            view.InternalInit(config);
-            _viewInstances[viewName] = view;
-            return view;
+            try
+            {
+                view.InternalInit(config);
+                config.preparePrefab?.Invoke(this, view);
+                if (!CanContinueViewOperation(config, requestSessionViewGeneration))
+                {
+                    DestroyRuntimeGameObject(go);
+                    ReleasePrefabHandleForView(viewName);
+                    return null;
+                }
+                _viewInstances[viewName] = view;
+                return view;
+            }
+            catch
+            {
+                DestroyRuntimeGameObject(go);
+                ReleasePrefabHandleForView(viewName);
+                throw;
+            }
         }
 
         private Task<GameObject> LoadViewPrefabFromResourcesAsync(string assetPath)
@@ -456,6 +501,7 @@ namespace ZeroEngine.UI
 
         private async Task HandleShowMode(UIViewBase view, UIViewConfig config)
         {
+            if (config.passiveOverlay) return;
             var decision = UIManagerShowActionPolicy.Resolve(config.showMode);
             if (decision.PauseVisibleLayerSiblings)
             {
@@ -565,6 +611,17 @@ namespace ZeroEngine.UI
                 if (_layerStacks.TryGetValue(layer, out var stack) && stack.Count > 0)
                 {
                     _topView = stack.Peek();
+                    if (_topView && _topView.Config?.passiveOverlay == true)
+                    {
+                        _topView = null;
+                        foreach (var candidate in stack)
+                        {
+                            if (!candidate || candidate.Config?.passiveOverlay == true) continue;
+                            _topView = candidate;
+                            break;
+                        }
+                        if (!_topView) continue;
+                    }
                     return;
                 }
             }

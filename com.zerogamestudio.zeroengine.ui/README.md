@@ -3,7 +3,7 @@
 工业级、项目无关的 UI 框架包。
 
 ## 版本
-- **当前版本** 2.15.1
+- **当前版本** 2.16.0
 - **依赖** ZeroEngine.Core、ZeroEngine.Editor UI、TextMeshPro
 
 2.1.0 在保持既有 UIManager/UIViewBase API 兼容的基础上，提供并发 open/close 请求串行化、
@@ -42,6 +42,34 @@ var result = await transition.RunAsync(
 action/动画异常和对象销毁都会清理动画、恢复透明状态并释放本次输入 lease。`SetCovered`
 与 `SetClear` 仅允许在空闲时调用。动画使用 unscaled time，默认不创建 runtime Material；
 `blockRaycasts=false` 的请求不会改变当前 raycast 状态。
+
+## 可配置菜单（2.16.0）
+
+在宿主的启动会话中读取一次 `MenuCatalog.Read(json)`。向新建的 `UIViewConfig` 调用
+`catalog.Bind<MyView>(config, "screenId", resources, (view, page) => view.Bind(page))`，
+再交给原有 `UIManager.RegisterView`。保留类型、层、生命周期、输入策略与栈。该配置只走
+运行时构造，不再加载原 Prefab。已有注册默认没有构造委托。
+
+- 已有 Addressables 入口可用 `BindPrefab<MyView>`。它保留原始地址、加载方式和资源归属，
+  在实例第一次创建时绑定页面。可通过 `labels` 的 `id` 和 `path` 重用宿主的文字节点，
+  `reuseButton` 同时保留与该 ID 同名的直接父按钮及其事件。
+  缺少、重复或未消费的引用会使创建失败。两种绑定互斥。
+- `panel` 通过 `panelPath` 定位保留交互的布局，提供边框、焦点和字体处理。
+  当前项由 `MenuPage.SetCurrent` 标识。已实例化的业务行可交给 `CreateRecord` 填充，
+  调用前需将空行放在当前列表内容下并停用。
+- `notice` 提示不接管焦点。`summary` 按可见按钮数量排布，支持键盘与手柄。
+  `splash` 显示标题与继续提示。可选的 `MenuTypefaces` 统一拥有和释放临时动态字库。
+- `title`、`list` 接受有序的 `rows`（id、key、separate），提供上下循环、禁用项跳过与提示。
+- `form` 接受 `tabs`、`onKey` 和 `offKey`。原生控件按 tab 分列，-1 为底部操作，-2 为独立编辑层。
+  通过 `Control<T>` 与 `Label` 绑定设置会话。控件只表达用户意图，不承担持久化。
+- `records` 使用 `CreateRecord` 返回尚未激活的行，宿主写入快照后调用 `BindRecordNavigation`，
+  保持移除按钮独立。弹窗每次使用 `ArrangeDialog(cancel, alternate)` 更新操作和方向导航。
+  `loading` 使用非缩放时钟，不自行推算加载进度。
+- `IMenuResources` 由宿主提供语言、字体、背景、焦点纹理和输入提示。语言或绑定切换后发出
+  `Changed`。资源由当前会话持有，视图停用时取消订阅。包不包含具体游戏内容。
+- 启动早于 UIManager 的宿主可以调用 `CreateCover`，用 `BindText` 更新同一个加载状态。
+  仅对不带模态遮罩、暂停请求和交互控件的通知页显式设置 `passiveOverlay`，让提示显示时
+  不夺取选择、返回或射线目标。按层查询仍能取得提示，默认视图行为不变。
 
 ## 包含模块
 

@@ -156,7 +156,7 @@ namespace ZeroEngine.UI
                     RequestPause(true);
                 }
 
-                if (_topView && _topView != view) _topView.Focus.Remember();
+                if (!config.passiveOverlay && _topView && _topView != view) _topView.Focus.Remember();
                 view.Focus.UsePointer(pointerInput);
                 await view.InternalOpenAsync(args);
                 if (view == null
@@ -172,7 +172,7 @@ namespace ZeroEngine.UI
                     _layerStacks[config.layer].Push(view);
                 }
 
-                _topView = view;
+                if (!config.passiveOverlay) _topView = view;
                 view.Focus.UsePointer(pointerInput);
                 OnViewOpened?.Invoke(viewName);
                 LogInfo($"Opened: {viewName}");

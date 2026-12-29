@@ -104,6 +104,13 @@ namespace ZeroEngine.UI
         [Tooltip("直接引用 Prefab（编辑器/小项目用）")]
         public GameObject prefab;
 
+        // Session-scoped builders are deliberately absent from the serialized asset.
+        [NonSerialized] internal Func<UIManager, RectTransform, UIViewBase> runtimeBuilder;
+        [NonSerialized] internal Action<UIManager, UIViewBase> preparePrefab;
+
+        public bool HasRuntimeBuilder => runtimeBuilder != null;
+        public bool HasPrefabBinding => preparePrefab != null;
+
         public UILayer layer = UILayer.Screen;
         public UIShowMode showMode = UIShowMode.Normal;
         public UICloseMode closeMode = UICloseMode.Hide;
@@ -116,6 +123,8 @@ namespace ZeroEngine.UI
 
         [Header("交互设置")]
         public bool blockInput = true;
+        /// <summary>Passive overlays are drawn, but do not become the navigation/cancel target.</summary>
+        [NonSerialized] public bool passiveOverlay;
         public bool pauseGame = false;
         public bool allowESCClose = true;
 

@@ -908,6 +908,26 @@
       ],
       "verificationScope": "Unity 6000.7.0f1 原生测试结果为时钟 30 项、节日 19 项通过。POB 合并候选在 EditMode 通过 69 项。",
       "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-e56d63d6-d075fd6ae460"
+    },
+    {
+      "id": "ze.ui.configured-menu",
+      "title": "配置式通用菜单",
+      "stage": "Playable",
+      "availability": "DevelopmentOnly",
+      "targetReleaseId": "",
+      "responsibleChat": "01a2bc52-5ad5-78a2-8a3d-4d560bec4944",
+      "chatUrl": "",
+      "entrance": "宿主在 UIManager 注册前对 UIViewConfig 调用 MenuCatalog.Bind 或 BindPrefab，按需选择动态页面或保留现有业务资源。",
+      "resourcePath": "com.zerogamestudio.zeroengine.ui/Runtime/UI/Menus/MenuCatalog.cs",
+      "revision": "支持菜单、设置、滚动记录、选择弹窗、加载、独立通知和结束页。保留预制体业务引用与生命周期，提供焦点和外观绑定。",
+      "candidatePackageVersion": "2.16.0",
+      "nextAction": "完成受管验证和签名发布后由项目按精确版本采纳。",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.ui/Tests/Editor/ConfiguredMenuTests.cs",
+        "com.zerogamestudio.zeroengine.ui/Tests/Runtime/ConfiguredMenuLifetimeTests.cs"
+      ],
+      "releaseEvidence": "",
+      "verificationScope": "Unity 6000.7.0f1 同版本 消费者内经用户批准替代共享槽检查。UI 模块 EditMode 102 项和 PlayMode 4 项通过。28 个配套包均为原锁定版本，Unity 签名及签发组织校验通过。"
     }
   ]
 }

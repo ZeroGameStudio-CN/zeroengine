@@ -99,9 +99,9 @@ namespace ZeroEngine.UI
 
                 token.ThrowIfCancellationRequested();
                 State = UIViewState.Opened;
-                Focus.Resume();
+                if (!Config.passiveOverlay) Focus.Resume();
                 OnOpen();
-                RestoreFocus();
+                if (!Config.passiveOverlay) RestoreFocus();
                 args.OnOpened?.Invoke();
             }
             catch (OperationCanceledException)
@@ -182,15 +182,15 @@ namespace ZeroEngine.UI
             }
 
             State = UIViewState.Opened;
-            Focus.Resume();
+            if (!Config.passiveOverlay) Focus.Resume();
             OnResume();
             if (CanvasGroup != null)
             {
-                CanvasGroup.interactable = true;
-                CanvasGroup.blocksRaycasts = Config != null && Config.blockInput;
+                CanvasGroup.interactable = !Config.passiveOverlay;
+                CanvasGroup.blocksRaycasts = Config.blockInput && !Config.passiveOverlay;
             }
 
-            RestoreFocus();
+            if (!Config.passiveOverlay) RestoreFocus();
         }
 
         internal void InternalDestroy()
@@ -387,8 +387,8 @@ namespace ZeroEngine.UI
                 CanvasGroup.alpha = visible ? 1f : 0f;
             }
 
-            CanvasGroup.interactable = visible;
-            CanvasGroup.blocksRaycasts = visible && (Config == null || Config.blockInput);
+            CanvasGroup.interactable = visible && Config?.passiveOverlay != true;
+            CanvasGroup.blocksRaycasts = visible && (Config == null || (Config.blockInput && !Config.passiveOverlay));
         }
 
         public virtual void RestoreFocus()
