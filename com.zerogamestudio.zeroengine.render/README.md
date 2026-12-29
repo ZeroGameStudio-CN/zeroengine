@@ -2,10 +2,11 @@
 
 The package includes Render, GameFeel, Haptics and FloatingText.
 
-## 1.3.0 · Exposure sampling and FloatingText prewarm telemetry
+## 1.3.0 · Exposure sampling, FloatingText prewarm telemetry, and converged body blood stains
 
 - `SurfaceWeatherExposureFrame.Sample(in SurfaceWeatherProjection, float[], Vector3)` exposes allocation-free CPU depth exposure sampling shared by `SurfaceWeatherExposureFrame` and the URP capture backend.
 - `FloatingTextRenderer` adds `EnsureCapacity(int, bool)` prewarming plus `GeometryHashSkips` and `CapacityGrowths` counters; `FloatingTextSystem` exposes `Prewarm(int)` and matching telemetry properties.
+- `BloodStainMask.AccelerateFade(float)` exits remaining hold without a visual pop and accelerates fade within the target remaining budget (auto-resetting on new `Deposit`/`ResetForPool`). `BloodSurface` adds `DisplayFade`, `LookupTexture`, `AccelerateFade(float)`, and static per-renderer convergence helpers (`TryGetActiveStain`, `AccelerateActiveFadeForRenderer`, `SetOverlaySuppressionPredicate`) so post-process visibility/highlight passes can composite active body stains in a single pass across local and replicated actors while suppressing redundant overlays.
 
 ## 1.2.2 · Dynamic meshes and ribbons
 

@@ -11,7 +11,7 @@ namespace ZeroEngine.Render
         private readonly float[] pendingGroups=new float[8];
         private readonly uint patternSeed;
         private uint splashSequence;
-        private float strength,age,fold=1;
+        private float strength,age,fold=1,fadeRate=1;
         private float holdSeconds=3f,fadeSeconds=5f;
         private int pendingEvents;
         public float HoldSeconds=>holdSeconds;
@@ -42,7 +42,7 @@ namespace ZeroEngine.Render
         public void ResetForPool()
         {
             Array.Clear(Pixels,0,Pixels.Length);Array.Clear(pendingGroups,0,pendingGroups.Length);
-            strength=age=0;fold=1;pendingEvents=0;Revision=LastUpdatedColours=Deposits=0;
+            strength=age=0;fold=1;fadeRate=1;pendingEvents=0;Revision=LastUpdatedColours=Deposits=0;
             splashSequence=(splashSequence+1u)&~1u;
         }
         public void Deposit(float amount)
@@ -56,7 +56,7 @@ namespace ZeroEngine.Render
                 splashSequence=(splashSequence+1u)&~1u;
             }
             float current=Intensity;
-            fold*=Fade;strength=Mathf.Clamp01(current+amount);age=0;
+            fold*=Fade;strength=Mathf.Clamp01(current+amount);age=0;fadeRate=1;
             // Four small deposits per splash. Each pair visits all eight groups once, in seeded order.
             uint shot=splashSequence++;
             uint order=Hash(unchecked((int)(shot>>1)),0,0,patternSeed);
@@ -69,7 +69,22 @@ namespace ZeroEngine.Render
             pendingEvents=Mathf.Min(8,pendingEvents+1);
             Deposits++;
         }
-        public void Advance(float delta){if(float.IsFinite(delta)&&delta>0)age+=delta;}
+        public void Advance(float delta){if(float.IsFinite(delta)&&delta>0)age+=delta*fadeRate;}
+        /// <summary>
+        /// Immediately exits any remaining hold window without changing current visible opacity,
+        /// and accelerates fade so remaining stain clears within <paramref name="maxRemainingFadeSeconds"/>.
+        /// Never slows an already-faster fade; automatically resets on the next <see cref="Deposit"/> or <see cref="ResetForPool"/>.
+        /// </summary>
+        public void AccelerateFade(float maxRemainingFadeSeconds)
+        {
+            if(!float.IsFinite(maxRemainingFadeSeconds)||maxRemainingFadeSeconds<0f||Intensity<=0f)return;
+            if(maxRemainingFadeSeconds<=0.001f){age=holdSeconds+fadeSeconds;fadeRate=1f;return;}
+            if(age<holdSeconds)age=holdSeconds;
+            float remainingAge=(holdSeconds+fadeSeconds)-age;
+            if(remainingAge<=0f)return;
+            float neededRate=remainingAge/maxRemainingFadeSeconds;
+            if(neededRate>fadeRate)fadeRate=neededRate;
+        }
         public bool Flush()
         {
             if(pendingEvents==0)return false;

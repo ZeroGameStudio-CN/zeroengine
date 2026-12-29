@@ -110,5 +110,50 @@ namespace ZeroEngine.Render.Tests.Editor
             mask.Advance(5f);
             Assert.That(mask.Intensity,Is.Zero);
         }
+        [Test] public void AccelerateFade_ExitsHoldWithoutVisualPop_NeverSlowsExistingFade_AndResetsOnNewDeposit()
+        {
+            var mask=Canvas();
+            mask.ConfigureRetention(4f,6f);
+            mask.Deposit(.8f);
+            mask.Advance(1f);
+            float beforeIntensity=mask.Intensity;
+            float beforeDisplayFade=mask.DisplayFade;
+
+            mask.AccelerateFade(2.5f);
+            Assert.That(mask.Intensity,Is.EqualTo(beforeIntensity).Within(.0001),"Exiting hold must not cause an immediate opacity pop.");
+            Assert.That(mask.DisplayFade,Is.EqualTo(beforeDisplayFade).Within(.0001));
+            Assert.That(mask.HoldSeconds,Is.EqualTo(4f),"Retention configuration must remain immutable.");
+            Assert.That(mask.FadeSeconds,Is.EqualTo(6f));
+
+            mask.Advance(1.25f);
+            Assert.That(mask.Intensity,Is.EqualTo(.4f).Within(.001));
+            // Calling AccelerateFade again with a longer remaining budget must not slow down the active fade.
+            mask.AccelerateFade(2.5f);
+            mask.Advance(1.25f);
+            Assert.That(mask.Intensity,Is.Zero);
+
+            // A fresh deposit restores full normal retention speed.
+            mask.Deposit(.6f);
+            mask.Advance(4f);
+            Assert.That(mask.Intensity,Is.EqualTo(.6f).Within(.0001));
+            mask.Advance(3f);
+            Assert.That(mask.Intensity,Is.EqualTo(.3f).Within(.0001));
+            // When less than 2.5s remains already, AccelerateFade(2.5f) keeps the natural shorter tail.
+            mask.Advance(2f);
+            float nearEnd=mask.Intensity;
+            mask.AccelerateFade(2.5f);
+            Assert.That(mask.Intensity,Is.EqualTo(nearEnd).Within(.0001));
+            mask.Advance(1f);
+            Assert.That(mask.Intensity,Is.Zero);
+
+            // Invalid inputs are ignored; 0 expires immediately.
+            mask.Deposit(.5f);
+            mask.AccelerateFade(-1f);
+            mask.AccelerateFade(float.NaN);
+            mask.AccelerateFade(float.PositiveInfinity);
+            Assert.That(mask.Intensity,Is.EqualTo(.5f).Within(.0001));
+            mask.AccelerateFade(0f);
+            Assert.That(mask.Intensity,Is.Zero);
+        }
     }
 }

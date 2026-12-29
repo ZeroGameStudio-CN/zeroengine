@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -5,8 +6,90 @@ using Unity.Profiling;
 
 namespace ZeroEngine.Render
 {
+    public readonly struct ActiveBloodSurfaceStain
+    {
+        public readonly Texture2D LookupTexture;
+        public readonly Color BloodColor;
+        public readonly float Opacity;
+        public readonly float Load;
+
+        public bool IsActive => LookupTexture && Opacity > 0.001f && Load > 0.001f;
+
+        public ActiveBloodSurfaceStain(Texture2D lookupTexture, Color bloodColor, float opacity, float load)
+        {
+            LookupTexture = lookupTexture;
+            BloodColor = bloodColor;
+            Opacity = opacity;
+            Load = load;
+        }
+    }
+
     public sealed class BloodSurface : System.IDisposable
     {
+        private readonly struct ActiveSurfaceEntry
+        {
+            public readonly BloodSurface Owner;
+            public readonly Renderer Source;
+            public readonly ActiveBloodSurfaceStain Stain;
+
+            public ActiveSurfaceEntry(BloodSurface owner, Renderer source, ActiveBloodSurfaceStain stain)
+            {
+                Owner = owner;
+                Source = source;
+                Stain = stain;
+            }
+        }
+
+        private static readonly Dictionary<ulong, ActiveSurfaceEntry> ActiveByRendererId = new(32);
+        private static Func<Renderer, bool> overlaySuppressionPredicate;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticRegistry()
+        {
+            ActiveByRendererId.Clear();
+            overlaySuppressionPredicate = null;
+        }
+
+        public static void SetOverlaySuppressionPredicate(Func<Renderer, bool> predicate) =>
+            overlaySuppressionPredicate = predicate;
+
+        public static bool TryGetActiveStain(Renderer source, out ActiveBloodSurfaceStain stain)
+        {
+            stain = default;
+            if (!source) return false;
+            ulong id = EntityId.ToULong(source.GetEntityId());
+            if (!ActiveByRendererId.TryGetValue(id, out var entry))
+                return false;
+            if (!entry.Source || entry.Source != source || entry.Owner == null ||
+                entry.Owner.Intensity <= 0f || !entry.Owner.LookupTexture)
+            {
+                ActiveByRendererId.Remove(id);
+                return false;
+            }
+            var live = new ActiveBloodSurfaceStain(
+                entry.Owner.LookupTexture,
+                entry.Stain.BloodColor,
+                entry.Owner.DisplayFade,
+                entry.Owner.Intensity);
+            if (!live.IsActive)
+            {
+                ActiveByRendererId.Remove(id);
+                return false;
+            }
+            stain = live;
+            return true;
+        }
+
+        public static bool AccelerateActiveFadeForRenderer(Renderer source, float maxRemainingFadeSeconds)
+        {
+            if (!source) return false;
+            ulong id = EntityId.ToULong(source.GetEntityId());
+            if (!ActiveByRendererId.TryGetValue(id, out var entry) || entry.Owner == null || entry.Source != source)
+                return false;
+            entry.Owner.AccelerateFade(maxRemainingFadeSeconds);
+            return true;
+        }
+
         private sealed class Layer
         {
             public Renderer Source,Overlay;
@@ -24,6 +107,7 @@ namespace ZeroEngine.Render
         private readonly MaterialPropertyBlock slotProperties = new();
         private Shader dissolveSource, alternateDissolveSource;
         private readonly List<Layer> layers=new();
+        private readonly List<ulong> registeredRendererIds=new(8);
         private MaterialPropertyBlock block;
         private Material material;
         private static readonly ProfilerMarker UpdateMarker=new("ZeroEngine.BloodSurface.Update");
@@ -31,6 +115,8 @@ namespace ZeroEngine.Render
         private Texture2D bloodMask;
         public float Intensity=>mask.Intensity;
         public float Coverage=>Intensity*.72f;
+        public float DisplayFade=>mask.DisplayFade;
+        public Texture2D LookupTexture=>bloodMask;
         public int Tier=>mask.Tier;
         public int Deposits=>mask.Deposits;
         public float HoldSeconds=>mask.HoldSeconds;
@@ -42,6 +128,7 @@ namespace ZeroEngine.Render
         public BloodSurface(BloodVisualResources resources,uint seed)
         {this.resources=resources??throw new System.ArgumentNullException(nameof(resources));mask=new BloodStainMask(seed);block=new MaterialPropertyBlock();}
         public void ConfigureRetention(float holdSeconds,float fadeSeconds)=>mask.ConfigureRetention(holdSeconds,fadeSeconds);
+        public void AccelerateFade(float maxRemainingFadeSeconds)=>mask.AccelerateFade(maxRemainingFadeSeconds);
         public void Bind()
         {
             material = resources.SurfaceMaterial;
@@ -84,8 +171,19 @@ namespace ZeroEngine.Render
         {
             if(bloodMask && mask.Flush()){bloodMask.SetPixels32(mask.Pixels);bloodMask.Apply(false,false);MaskUploads++;}
         }
+        private void UnregisterActiveRenderers()
+        {
+            for(int i=0;i<registeredRendererIds.Count;i++)
+            {
+                ulong id=registeredRendererIds[i];
+                if(ActiveByRendererId.TryGetValue(id,out var entry) && ReferenceEquals(entry.Owner,this))
+                    ActiveByRendererId.Remove(id);
+            }
+            registeredRendererIds.Clear();
+        }
         public void ResetForPool()
         {
+            UnregisterActiveRenderers();
             Generation++;UploadQueued=false;mask.ResetForPool();MaskUploads=0;
             foreach(var layer in layers)if(layer.Overlay)layer.Overlay.enabled=false;
             if(bloodMask)resources.ReturnLookup(bloodMask);bloodMask=null;material=null;
@@ -93,6 +191,7 @@ namespace ZeroEngine.Render
         public void Render(IReadOnlyList<Renderer> sources,Color bloodColor,BloodArtDirection artDirection=BloodArtDirection.Baseline,float hitDirBias=0f)
         {
             using var sample=UpdateMarker.Auto();
+            UnregisterActiveRenderers();
             for(int i=layers.Count-1;i>=0;i--)
                 if(!layers[i].Source)
                 {
@@ -101,7 +200,8 @@ namespace ZeroEngine.Render
                     layers.RemoveAt(i);
                 }
             foreach(var layer in layers)if(layer.Overlay)layer.Overlay.enabled=false;
-            if(Intensity<=0 || sources==null || MaskUploads==0)return;
+            if(Intensity<=0 || sources==null || MaskUploads==0 || !bloodMask)return;
+            var activeStain=new ActiveBloodSurfaceStain(bloodMask,bloodColor,mask.DisplayFade,mask.Intensity);
             bool isUpgraded=artDirection!=BloodArtDirection.Baseline;
             Vector4 artParams=Vector4.zero;
             if(isUpgraded)
@@ -116,6 +216,17 @@ namespace ZeroEngine.Render
                 Layer layer=null;bool isOverlay=false;
                 foreach(var existing in layers){if(existing.Overlay==renderer)isOverlay=true;if(existing.Source==renderer)layer=existing;}
                 if(isOverlay)continue;
+                ulong sourceId=EntityId.ToULong(renderer.GetEntityId());
+                if(activeStain.IsActive)
+                {
+                    ActiveByRendererId[sourceId]=new ActiveSurfaceEntry(this,renderer,activeStain);
+                    registeredRendererIds.Add(sourceId);
+                }
+                if(overlaySuppressionPredicate!=null && overlaySuppressionPredicate(renderer))
+                {
+                    if(layer!=null && layer.Overlay)layer.Overlay.enabled=false;
+                    continue;
+                }
                 if(layer==null)
                 {
                     if(layers.Count>=16)continue;
