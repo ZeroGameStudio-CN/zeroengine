@@ -189,7 +189,9 @@ namespace ZeroEngine.Console.Pipeline
             }
 
             var priorSnapshot = host.Session.GetOutputSnapshot();
-            var result = await host.ExecuteAsync(line, readOnlyOnly, cmd.CancellationToken, TimeSpan.FromSeconds(timeout));
+            var result = readOnlyOnly
+                ? await host.ExecuteReadOnlyAsync(line, cmd.CancellationToken, TimeSpan.FromSeconds(timeout))
+                : await host.ExecuteAsync(line, cmd.CancellationToken, TimeSpan.FromSeconds(timeout));
 
             var postSession = host.Session;
             var emitted = postSession != null
@@ -263,12 +265,9 @@ namespace ZeroEngine.Console.Pipeline
                 return ExitCode.Failed;
             }
 
-            var batchResult = await host.ExecuteBatchAsync(
-                lines,
-                stopOnError,
-                readOnlyOnly,
-                cmd.CancellationToken,
-                TimeSpan.FromSeconds(timeout));
+            var batchResult = readOnlyOnly
+                ? await host.ExecuteBatchReadOnlyAsync(lines, stopOnError, cmd.CancellationToken, TimeSpan.FromSeconds(timeout))
+                : await host.ExecuteBatchAsync(lines, stopOnError, cmd.CancellationToken, TimeSpan.FromSeconds(timeout));
 
             var formatter = host.Session?.ResultFormatter;
             var steps = batchResult.Steps.Select(step =>

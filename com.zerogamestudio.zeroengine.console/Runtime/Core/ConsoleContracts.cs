@@ -207,14 +207,12 @@ namespace ZeroEngine.Console
                     (string.IsNullOrEmpty(args[i].Description) ? "" : " · " + args[i].Description);
         }
 
-        public ConsoleCommand(string id, string name, string module, string description,
-            ConsoleCommandEffect effect,
+        public static ConsoleCommand Create(string id, string name, string module, string description,
+            ConsoleCommandEffect effect = ConsoleCommandEffect.Unspecified,
             IEnumerable<ConsoleParameter> parameters = null, IEnumerable<string> aliases = null,
             ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null,
-            IEnumerable<string> examples = null, string version = "1")
-            : this(id, name, module, description, parameters, aliases, environments, capabilities, examples, version, effect)
-        {
-        }
+            IEnumerable<string> examples = null, string version = "1") =>
+            new ConsoleCommand(id, name, module, description, parameters, aliases, environments, capabilities, examples, version, effect);
 
         private static void RequireIdentifier(string value, string parameter)
         {

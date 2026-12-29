@@ -25,6 +25,7 @@ namespace ZeroEngine.Console.UI
         private ConsoleIcon stateIcon, cancelIcon, followIcon, pinIcon, maximizeIcon;
         private ConsoleActionHint stateHint, followHint, pinHint, filterHint, maximizeHint;
         private bool compactToolbar;
+        private bool compactVertical;
         private bool pinnedBarVisible;
         private RectTransform actionHint, actionHintTarget;
         private Text actionHintLabel;
@@ -92,15 +93,15 @@ namespace ZeroEngine.Console.UI
             var terminal = Icon("Terminal", panel, ConsoleGlyph.Terminal);
             Stretch(terminal.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(14, -34), new Vector2(36, -12));
             var title = Chrome("Title", panel, "ZE Console", 14); title.fontStyle = FontStyle.Bold;
-            Stretch(title.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(44, -38), new Vector2(138, -8));
+            Stretch(title.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(44, -38), new Vector2(130, -8));
 
             titleBadge = Chrome("TitleBadge", panel, string.Empty, 11);
             titleBadge.color = new Color(.62f, .80f, 1f);
-            Stretch(titleBadge.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(136, -37), new Vector2(266, -9));
+            Stretch(titleBadge.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(128, -37), new Vector2(224, -9));
             titleBadge.gameObject.SetActive(false);
 
             statusToast = Rect("StatusToast", panel);
-            Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(160, -34), new Vector2(-120, -10));
+            Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(226, -34), new Vector2(-120, -10));
             statusToastLabel = Chrome("ToastText", statusToast, string.Empty, 12);
             statusToastLabel.alignment = TextAnchor.MiddleRight;
             statusToastLabel.color = new Color(.56f, .88f, .72f);
@@ -279,6 +280,7 @@ namespace ZeroEngine.Console.UI
             stateIcon = cancelIcon = followIcon = pinIcon = maximizeIcon = null;
             stateHint = followHint = copyHint = pinHint = filterHint = maximizeHint = null;
             compactToolbar = false;
+            compactVertical = false;
             pinnedBarVisible = false;
             viewCanvas = null;
             viewScaler = null;
@@ -345,7 +347,7 @@ namespace ZeroEngine.Console.UI
             if (panel.anchoredPosition != position) panel.anchoredPosition = position;
             bool sizeChanged = panel.sizeDelta != size;
             if (sizeChanged) panel.sizeDelta = size;
-            LayoutToolbar(size.x);
+            LayoutToolbar(size.x, size.y);
             RefreshTitleBadge();
             if (sizeChanged || force)
             {
@@ -356,12 +358,31 @@ namespace ZeroEngine.Console.UI
             }
         }
 
-        private void LayoutToolbar(float panelWidth)
+        private void LayoutToolbar(float panelWidth, float panelHeight)
         {
             if (!clearButton || !followButton || !filterButton) return;
+            bool hideToolbar = panelHeight < 248f;
+            compactVertical = hideToolbar;
+            clearButton.gameObject.SetActive(!hideToolbar);
+            copyButton.gameObject.SetActive(!hideToolbar);
+            fontSmallerButton.gameObject.SetActive(!hideToolbar);
+            fontLargerButton.gameObject.SetActive(!hideToolbar);
+            searchButton.gameObject.SetActive(!hideToolbar);
+            pinButton.gameObject.SetActive(!hideToolbar);
+            filterButton.gameObject.SetActive(!hideToolbar);
+            followButton.gameObject.SetActive(!hideToolbar);
+
             bool compact = panelWidth < 460f;
             bool modeChanged = compact != compactToolbar;
             compactToolbar = compact;
+
+            if (hideToolbar)
+            {
+                if (fontSizeLabel) fontSizeLabel.gameObject.SetActive(false);
+                if (searchRow && searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(false);
+                return;
+            }
+            if (searchRow && searchVisible && !searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(true);
 
             if (compact)
             {
@@ -396,29 +417,38 @@ namespace ZeroEngine.Console.UI
         private void RefreshTitleBadge()
         {
             if (!titleBadge) return;
-            var snap = ConsoleAccess.Current?.Current;
+            var gate = host ? host.AccessGate : null;
+            var snap = gate != null ? gate.Current : ConsoleAccess.Current?.Current;
             if (snap == null || snap.Source == ConsoleAccessSource.Editor || snap.Source == ConsoleAccessSource.DevelopmentBuild)
             {
                 if (titleBadge.gameObject.activeSelf) titleBadge.gameObject.SetActive(false);
                 return;
             }
+            bool narrow = panel && panel.sizeDelta.x < 420f;
             string text = string.Empty;
             Color color = new Color(.62f, .80f, 1f);
             if (snap.IsTainted)
             {
-                text = "· 已禁榜/成就";
+                text = narrow ? "· 禁榜" : "· 已禁榜/成就";
                 color = new Color(1f, .74f, .38f);
             }
             else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && !string.IsNullOrEmpty(snap.ChannelName))
             {
-                text = "· " + snap.ChannelName;
+                text = narrow ? "· QA" : "· " + snap.ChannelName;
             }
-            bool visible = !string.IsNullOrEmpty(text) && (!panel || panel.sizeDelta.x >= 420f);
+            bool visible = !string.IsNullOrEmpty(text);
             if (titleBadge.gameObject.activeSelf != visible) titleBadge.gameObject.SetActive(visible);
             if (visible)
             {
                 titleBadge.text = text;
                 titleBadge.color = color;
+                Stretch(titleBadge.rectTransform, new Vector2(0, 1), new Vector2(0, 1),
+                    new Vector2(128, -37), new Vector2(narrow ? 178 : 224, -9));
+            }
+            if (statusToast)
+            {
+                float toastLeft = visible ? (narrow ? 182f : 226f) : 136f;
+                Stretch(statusToast, new Vector2(0, 1), new Vector2(1, 1), new Vector2(toastLeft, -34), new Vector2(-120, -10));
             }
         }
 
@@ -568,8 +598,15 @@ namespace ZeroEngine.Console.UI
             pinnedChipButtons.Clear();
 
             float panelHeight = panel ? panel.sizeDelta.y : preferredSize.y;
-            float minHeightForPins = (searchVisible ? 126f : 86f) + 36f + 90f + HintHeight + 48f;
-            bool show = pinnedEntries.Count > 0 && panelHeight >= minHeightForPins;
+            bool hasPopupChoices = (shownPrompt != null && shownPrompt.Options.Count > 0) ||
+                (currentCompletions != null && currentCompletions.Items.Count > 0);
+            int choiceCount = shownPrompt != null && shownPrompt.Options.Count > 0
+                ? shownPrompt.Options.Count
+                : (currentCompletions?.Items.Count ?? 0);
+            float popupReserve = hasPopupChoices ? ((choiceCount > 1 ? 32f : 8f) + (fontSize + 10) + 12f) : 48f;
+            float baseChromeTop = compactVertical ? 42f : (searchVisible ? 126f : 86f);
+            float minHeightForPins = baseChromeTop + 36f + 94f + HintHeight + popupReserve;
+            bool show = !compactVertical && pinnedEntries.Count > 0 && panelHeight >= minHeightForPins;
             pinnedBarVisible = show;
             pinnedBar.gameObject.SetActive(show);
             if (show)
@@ -660,10 +697,12 @@ namespace ZeroEngine.Console.UI
 
         private float GetOutputTopInset()
         {
-            float baseTop = (searchVisible ? 126f : 86f) + PinnedBarOffset;
+            float baseTop = compactVertical ? 42f : ((searchVisible ? 126f : 86f) + PinnedBarOffset);
             if (!panel) return baseTop;
-            float maxTop = Mathf.Max(86f, panel.sizeDelta.y - (90f + HintHeight) - 48f);
-            return Mathf.Min(baseTop, maxTop);
+            float available = panel.sizeDelta.y - (90f + HintHeight);
+            if (available <= 0f) return Mathf.Max(0f, panel.sizeDelta.y - (90f + HintHeight));
+            float maxTop = Mathf.Max(42f, available - 12f);
+            return Mathf.Min(baseTop, Mathf.Min(maxTop, available));
         }
 
         private void UpdateTopScrollOffsets()
@@ -672,19 +711,22 @@ namespace ZeroEngine.Console.UI
             if (searchRow)
                 Stretch(searchRow, new Vector2(0, 1), Vector2.one, new Vector2(12, -118 - pinOffset), new Vector2(-12, -86 - pinOffset));
             if (scroll)
-                scroll.GetComponent<RectTransform>().offsetMax = new Vector2(-12, -GetOutputTopInset());
+            {
+                var rt = scroll.GetComponent<RectTransform>();
+                float bottomInset = 90f + HintHeight;
+                float topInset = GetOutputTopInset();
+                if (panel && bottomInset + topInset > panel.sizeDelta.y)
+                    topInset = Mathf.Max(0f, panel.sizeDelta.y - bottomInset);
+                rt.offsetMin = new Vector2(12, bottomInset);
+                rt.offsetMax = new Vector2(-12, -topInset);
+            }
         }
 
         private void UpdateHintLayout()
         {
             if (commandHint == null) return;
             commandHint.Root.offsetMax = new Vector2(-12, 84 + commandHint.Height);
-            if (scroll)
-            {
-                var rt = scroll.GetComponent<RectTransform>();
-                rt.offsetMin = new Vector2(12, 90 + HintHeight);
-                rt.offsetMax = new Vector2(-12, -GetOutputTopInset());
-            }
+            UpdateTopScrollOffsets();
             if (completions) completions.offsetMin = new Vector2(12, 90 + HintHeight);
         }
 

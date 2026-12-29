@@ -135,6 +135,31 @@ namespace ZeroEngine.Console
             }
         }
 
+        /// <summary>
+        /// Replaces session history atomically (used when switching persistence profiles so prior
+        /// profile history does not bleed into the new profile).
+        /// </summary>
+        public void ReplaceHistory(IEnumerable<string> entries)
+        {
+            lock (sync)
+            {
+                if (disposed) return;
+                history.Clear();
+                if (entries == null) return;
+                string previous = null;
+                foreach (string raw in entries)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string line = raw.Trim();
+                    if (line.Length > ConsoleLexer.MaximumLineLength) continue;
+                    if (string.Equals(previous, line, StringComparison.Ordinal)) continue;
+                    previous = line;
+                    while (history.Count >= historyCapacity) history.Dequeue();
+                    history.Enqueue(line);
+                }
+            }
+        }
+
         public void ClearOutput() { lock (sync) { output.Clear(); outputRevision++; clearRevision = outputRevision; } }
 
         public ConsoleCommand[] GetCommands(ConsoleCaller caller)
@@ -146,9 +171,12 @@ namespace ZeroEngine.Console
         }
 
         public Task<ConsoleResult> ExecuteLineAsync(string line, ConsoleCaller caller, CancellationToken cancellation = default, TimeSpan? timeout = null) =>
-            ExecuteLineAsync(line, caller, readOnlyOnly: false, cancellation, timeout);
+            ExecuteLineCoreAsync(line, caller, readOnlyOnly: false, cancellation, timeout);
 
-        public Task<ConsoleResult> ExecuteLineAsync(string line, ConsoleCaller caller, bool readOnlyOnly, CancellationToken cancellation = default, TimeSpan? timeout = null)
+        public Task<ConsoleResult> ExecuteLineReadOnlyAsync(string line, ConsoleCaller caller, CancellationToken cancellation = default, TimeSpan? timeout = null) =>
+            ExecuteLineCoreAsync(line, caller, readOnlyOnly: true, cancellation, timeout);
+
+        private Task<ConsoleResult> ExecuteLineCoreAsync(string line, ConsoleCaller caller, bool readOnlyOnly, CancellationToken cancellation, TimeSpan? timeout)
         {
             if (caller == null) throw new ArgumentNullException(nameof(caller));
             line ??= string.Empty;
@@ -175,10 +203,14 @@ namespace ZeroEngine.Console
 
         public Task<ConsoleResult> ExecuteAsync(string idOrName, object[] arguments, ConsoleCaller caller,
             CancellationToken cancellation = default, TimeSpan? timeout = null) =>
-            ExecuteAsync(idOrName, arguments, caller, readOnlyOnly: false, cancellation, timeout);
+            ExecuteCoreAsync(idOrName, arguments, caller, readOnlyOnly: false, cancellation, timeout);
 
-        public Task<ConsoleResult> ExecuteAsync(string idOrName, object[] arguments, ConsoleCaller caller,
-            bool readOnlyOnly, CancellationToken cancellation = default, TimeSpan? timeout = null)
+        public Task<ConsoleResult> ExecuteReadOnlyAsync(string idOrName, object[] arguments, ConsoleCaller caller,
+            CancellationToken cancellation = default, TimeSpan? timeout = null) =>
+            ExecuteCoreAsync(idOrName, arguments, caller, readOnlyOnly: true, cancellation, timeout);
+
+        private Task<ConsoleResult> ExecuteCoreAsync(string idOrName, object[] arguments, ConsoleCaller caller,
+            bool readOnlyOnly, CancellationToken cancellation, TimeSpan? timeout)
         {
             if (caller == null) throw new ArgumentNullException(nameof(caller));
             object[] captured = arguments == null ? Array.Empty<object>() : (object[])arguments.Clone();
@@ -576,6 +608,7 @@ namespace ZeroEngine.Console
                         int topCap = Math.Max(limit, 1);
                         var best = new List<ConsoleCompletionItem>(Math.Min(topCap, 64));
                         var bestScores = new List<int>(Math.Min(topCap, 64));
+                        var bestByValue = variants != null ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
                         int worstIdx = -1;
                         int scanned = 0;
                         foreach (var candidate in supplied)
@@ -586,17 +619,38 @@ namespace ZeroEngine.Console
                             if (score == ConsoleFuzzyMatcher.NoMatch) continue;
                             if (suppliedIds != null && !suppliedIds.Add(candidate.Id)) continue;
 
+                            if (bestByValue != null && bestByValue.TryGetValue(candidate.Value, out int existingIdx))
+                            {
+                                if (CompareCandidate(score, candidate, bestScores[existingIdx], best[existingIdx]) < 0)
+                                {
+                                    best[existingIdx] = candidate;
+                                    bestScores[existingIdx] = score;
+                                    if (existingIdx == worstIdx)
+                                    {
+                                        worstIdx = 0;
+                                        for (int k = 1; k < best.Count; k++)
+                                            if (CompareCandidate(bestScores[k], best[k], bestScores[worstIdx], best[worstIdx]) > 0)
+                                                worstIdx = k;
+                                    }
+                                }
+                                continue;
+                            }
+
                             if (best.Count < topCap)
                             {
+                                int addedIdx = best.Count;
                                 best.Add(candidate);
                                 bestScores.Add(score);
+                                if (bestByValue != null) bestByValue[candidate.Value] = addedIdx;
                                 if (worstIdx < 0 || CompareCandidate(score, candidate, bestScores[worstIdx], best[worstIdx]) > 0)
-                                    worstIdx = best.Count - 1;
+                                    worstIdx = addedIdx;
                             }
                             else if (CompareCandidate(score, candidate, bestScores[worstIdx], best[worstIdx]) < 0)
                             {
+                                if (bestByValue != null) bestByValue.Remove(best[worstIdx].Value);
                                 best[worstIdx] = candidate;
                                 bestScores[worstIdx] = score;
+                                if (bestByValue != null) bestByValue[candidate.Value] = worstIdx;
                                 worstIdx = 0;
                                 for (int k = 1; k < best.Count; k++)
                                     if (CompareCandidate(bestScores[k], best[k], bestScores[worstIdx], best[worstIdx]) > 0)

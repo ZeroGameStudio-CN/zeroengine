@@ -79,6 +79,40 @@ namespace ZeroEngine.Console
             return true;
         }
 
+        /// <summary>
+        /// Conservatively migrates legacy v1 user-saved <c>PinnedCommands</c> entries:
+        /// only splits <c>label|command</c> when the left side is a short, whitespace-free, quote-free,
+        /// non-hyphenated label (e.g. <c>"快照|ze-snapshot"</c>); ambiguous inputs containing spaces or
+        /// command-like tokens (e.g. <c>"ze-help a|ze-clear"</c>) are preserved verbatim as raw commands.
+        /// </summary>
+        public static bool TryMigrateLegacyEntry(string raw, out ConsolePinnedCommand entry)
+        {
+            entry = null;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string trimmed = raw.Trim();
+            if (trimmed.Length > ConsoleLexer.MaximumLineLength) return false;
+            int sep = trimmed.IndexOf('|');
+            if (sep > 0 && sep < trimmed.Length - 1)
+            {
+                string left = trimmed.Substring(0, sep).Trim();
+                string right = trimmed.Substring(sep + 1).Trim();
+                bool looksLikeLabel = left.Length > 0 && left.Length <= 16 && !string.IsNullOrEmpty(right);
+                for (int i = 0; looksLikeLabel && i < left.Length; i++)
+                {
+                    char c = left[i];
+                    if (char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '-' || c == '/' || c == '\\' || c == '|')
+                        looksLikeLabel = false;
+                }
+                if (looksLikeLabel)
+                {
+                    entry = new ConsolePinnedCommand(left, right);
+                    return true;
+                }
+            }
+            entry = new ConsolePinnedCommand(string.Empty, trimmed);
+            return true;
+        }
+
         public string ToLegacyString()
         {
             string lbl = (Label ?? string.Empty).Trim();
@@ -177,11 +211,11 @@ namespace ZeroEngine.Console
             {
                 for (int i = 0; i < PinnedCommands.Count; i++)
                 {
-                    if (!ConsolePinnedCommand.TryParseDefaultEntry(PinnedCommands[i], out var parsed)) continue;
+                    if (!ConsolePinnedCommand.TryMigrateLegacyEntry(PinnedCommands[i], out var parsed)) continue;
                     if (!seenCommands.Add(parsed.Command)) continue;
                     normalizedEntries.Add(parsed);
                 }
-                if (normalizedEntries.Count > 0 && originalSchema < CurrentSchemaVersion)
+                if (normalizedEntries.Count > 0)
                     HasCustomizedPins = true;
             }
 

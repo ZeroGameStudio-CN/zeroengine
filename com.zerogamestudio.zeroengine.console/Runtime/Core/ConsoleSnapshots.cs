@@ -252,7 +252,8 @@ namespace ZeroEngine.Console
 
         private static bool CanAccess(RegisteredEntry entry, ConsoleCaller caller)
         {
-            if (caller == null || entry.CanAccess == null) return true;
+            if (entry.CanAccess == null) return true;
+            if (caller == null) return false;
             try { return entry.CanAccess(caller); }
             catch (Exception) { return false; }
         }

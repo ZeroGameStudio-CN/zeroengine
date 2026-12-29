@@ -13,9 +13,9 @@ namespace ZeroEngine.Console
         public static ConsoleBinding CreateGeneric(string id, string name, string module, MethodInfo definition,
             Type[] typeArguments, object target = null, string description = "",
             ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null) =>
-            CreateGeneric(id, name, module, definition, typeArguments, ConsoleCommandEffect.Unspecified, target, description, environments, capabilities);
+            CreateGenericWithEffect(id, name, module, definition, typeArguments, ConsoleCommandEffect.Unspecified, target, description, environments, capabilities);
 
-        public static ConsoleBinding CreateGeneric(string id, string name, string module, MethodInfo definition,
+        public static ConsoleBinding CreateGenericWithEffect(string id, string name, string module, MethodInfo definition,
             Type[] typeArguments, ConsoleCommandEffect effect, object target = null, string description = "",
             ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null)
         {
@@ -24,15 +24,15 @@ namespace ZeroEngine.Console
             if (typeArguments == null) throw new ArgumentNullException(nameof(typeArguments));
             foreach (var type in typeArguments)
                 if (type == null || type.ContainsGenericParameters) throw new ArgumentException("Use closed type arguments.", nameof(typeArguments));
-            return Create(id, name, module, definition.MakeGenericMethod(typeArguments), effect, target, description, environments, capabilities);
+            return CreateWithEffect(id, name, module, definition.MakeGenericMethod(typeArguments), effect, target, description, environments, capabilities);
         }
 
         public static ConsoleBinding Create(string id, string name, string module, MethodInfo method,
             object target = null, string description = "", ConsoleEnvironment environments = ConsoleEnvironment.Development,
             IEnumerable<string> capabilities = null) =>
-            Create(id, name, module, method, ConsoleCommandEffect.Unspecified, target, description, environments, capabilities);
+            CreateWithEffect(id, name, module, method, ConsoleCommandEffect.Unspecified, target, description, environments, capabilities);
 
-        public static ConsoleBinding Create(string id, string name, string module, MethodInfo method,
+        public static ConsoleBinding CreateWithEffect(string id, string name, string module, MethodInfo method,
             ConsoleCommandEffect effect, object target = null, string description = "",
             ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null)
         {
@@ -63,7 +63,7 @@ namespace ZeroEngine.Console
             Type taskType = asTask?.ReturnType ?? method.ReturnType;
             PropertyInfo taskResult = typeof(Task).IsAssignableFrom(taskType)
                 ? taskType.GetProperty("Result", BindingFlags.Instance | BindingFlags.Public) : null;
-            var command = new ConsoleCommand(id, name, module, description, effect, visible, environments: environments, capabilities: capabilities);
+            var command = ConsoleCommand.Create(id, name, module, description, effect, visible, environments: environments, capabilities: capabilities);
             return new ConsoleBinding(command, async (context, arguments, cancellation) =>
             {
                 cancellation.ThrowIfCancellationRequested();

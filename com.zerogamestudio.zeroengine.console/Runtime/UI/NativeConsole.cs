@@ -74,6 +74,11 @@ namespace ZeroEngine.Console.UI
         private bool completionNavigated;
         private bool browsingHistory;
         private bool applyingHistoryDraft;
+        private string preClickDraft = string.Empty;
+        private int preClickCaret;
+        private long preClickSequence = -1L;
+        private float preClickTime = -10f;
+        private ConsoleSession lastRenderedSession;
         private int totalWarningCount;
         private int totalErrorCount;
         private KeyCode alternateToggleKey = KeyCode.None;
@@ -146,6 +151,9 @@ namespace ZeroEngine.Console.UI
             historySeededForSession = false;
             seededSession = null;
             pendingPersistedHistory = null;
+            historyIndex = -1;
+            draftInput = string.Empty;
+            browsingHistory = false;
             fontSize = 16;
             preferredSize = new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight);
             hasCustomPosition = false;
@@ -155,7 +163,7 @@ namespace ZeroEngine.Console.UI
             userModifiedPins = false;
             pinnedEntries.Clear();
             SyncPinnedCommandsView();
-            LoadPreferencesIfNeeded();
+            LoadPreferencesIfNeeded(replaceSessionHistory: true);
             if (view)
             {
                 ApplyFontSizeToView();
@@ -168,7 +176,7 @@ namespace ZeroEngine.Console.UI
             }
         }
 
-        public void SetDefaultPinnedCommands(IEnumerable<ConsolePinnedCommand> entries)
+        public void SetDefaultPinnedEntries(IEnumerable<ConsolePinnedCommand> entries)
         {
             defaultPinnedEntries.Clear();
             if (entries != null)
@@ -377,17 +385,43 @@ namespace ZeroEngine.Console.UI
             if (entry.IsCommandEcho)
             {
                 string commandLine = entry.ReplayCommand;
+                bool blocked = IsComposing || shownPrompt != null || interaction?.PendingPrompt != null ||
+                    (host && host.Session != null && host.Session.IsRunning);
+                if (blocked)
+                {
+                    ShowToast("请先完成当前输入/确认或等待命令执行完毕");
+                    return;
+                }
                 if (doubleClick)
                 {
+                    if (input && preClickSequence == entry.Sequence && Time.unscaledTime - preClickTime <= 0.45f)
+                    {
+                        input.SetTextWithoutNotify(preClickDraft ?? string.Empty);
+                        int restoredCaret = Mathf.Clamp(preClickCaret, 0, input.text.Length);
+                        input.caretPosition = restoredCaret;
+                        observedCaret = restoredCaret;
+                        CancelCompletion(clearHint: true);
+                        RefreshPinButton();
+                    }
+                    preClickSequence = -1L;
+                    preClickTime = -10f;
                     _ = TryInteractiveSubmit(commandLine, clearDraft: false);
                     return;
                 }
                 if (input)
                 {
+                    string savedDraft = input.text ?? string.Empty;
+                    int savedCaret = input.caretPosition;
                     browsingHistory = false;
+                    historyIndex = -1;
+                    draftInput = string.Empty;
                     input.text = commandLine;
                     input.caretPosition = commandLine.Length;
                     observedCaret = commandLine.Length;
+                    preClickDraft = savedDraft;
+                    preClickCaret = savedCaret;
+                    preClickSequence = entry.Sequence;
+                    preClickTime = Time.unscaledTime;
                     input.Select();
                     input.ActivateInputField();
                 }
@@ -423,12 +457,13 @@ namespace ZeroEngine.Console.UI
                 pinnedCommandsView.Add(pinnedEntries[i].ToLegacyString());
         }
 
-        private void LoadPreferencesIfNeeded()
+        private void LoadPreferencesIfNeeded(bool replaceSessionHistory = false)
         {
             if (preferencesStore == null) return;
             if (!preferencesLoaded)
             {
                 preferencesLoaded = true;
+                List<string> loadedHistory = null;
                 if (preferencesStore.TryLoad(out var data) && data != null)
                 {
                     fontSize = Mathf.Clamp(data.FontSize, 12, 28);
@@ -437,7 +472,7 @@ namespace ZeroEngine.Console.UI
                     customPosition = new Vector2(data.PanelX, data.PanelY);
                     isMaximized = data.IsMaximized;
                     outputLevelFilter = (ConsoleOutputLevelFilter)data.OutputLevelFilter;
-                    if (data.HasCustomizedPins || (data.PinnedEntries != null && data.PinnedEntries.Count > 0))
+                    if (data.HasCustomizedPins)
                     {
                         pinnedEntries.Clear();
                         if (data.PinnedEntries != null)
@@ -449,16 +484,21 @@ namespace ZeroEngine.Console.UI
                         userModifiedPins = true;
                     }
                     if (data.History != null && data.History.Count > 0)
-                    {
-                        pendingPersistedHistory = new List<string>(data.History);
-                        if (host && host.Session != null)
-                        {
-                            host.Session.SeedHistory(pendingPersistedHistory);
-                            pendingPersistedHistory = null;
-                            historySeededForSession = true;
-                            seededSession = host.Session;
-                        }
-                    }
+                        loadedHistory = new List<string>(data.History);
+                }
+                if (host && host.Session != null)
+                {
+                    if (replaceSessionHistory)
+                        host.Session.ReplaceHistory(loadedHistory);
+                    else if (loadedHistory != null && loadedHistory.Count > 0)
+                        host.Session.SeedHistory(loadedHistory);
+                    pendingPersistedHistory = null;
+                    historySeededForSession = true;
+                    seededSession = host.Session;
+                }
+                else
+                {
+                    pendingPersistedHistory = loadedHistory ?? new List<string>();
                 }
                 ApplyDefaultPinsIfUnmodified();
                 return;
@@ -466,9 +506,10 @@ namespace ZeroEngine.Console.UI
 
             if (host && host.Session != null && (!historySeededForSession || !ReferenceEquals(seededSession, host.Session)))
             {
-                if (pendingPersistedHistory != null && pendingPersistedHistory.Count > 0)
+                if (pendingPersistedHistory != null)
                 {
-                    host.Session.SeedHistory(pendingPersistedHistory);
+                    if (pendingPersistedHistory.Count > 0)
+                        host.Session.SeedHistory(pendingPersistedHistory);
                     pendingPersistedHistory = null;
                 }
                 else if (preferencesStore.TryLoad(out var data) && data?.History != null && data.History.Count > 0)
@@ -501,9 +542,12 @@ namespace ZeroEngine.Console.UI
                 historyToSave = new List<string>();
             }
 
-            var clonedEntries = new List<ConsolePinnedCommand>(pinnedEntries.Count);
-            for (int i = 0; i < pinnedEntries.Count; i++)
-                clonedEntries.Add(pinnedEntries[i].Clone());
+            var clonedEntries = new List<ConsolePinnedCommand>();
+            if (userModifiedPins)
+            {
+                for (int i = 0; i < pinnedEntries.Count; i++)
+                    clonedEntries.Add(pinnedEntries[i].Clone());
+            }
 
             var data = new ConsolePreferencesData
             {
@@ -544,6 +588,13 @@ namespace ZeroEngine.Console.UI
 
         private void HandleHostStopping(ConsoleHost _)
         {
+            if (preferencesStore != null && host && host.Session != null &&
+                historySeededForSession && ReferenceEquals(seededSession, host.Session))
+            {
+                pendingPersistedHistory = new List<string>(host.Session.GetHistory());
+            }
+            historySeededForSession = false;
+            seededSession = null;
             if (IsOpen) Close();
         }
 
@@ -599,6 +650,11 @@ namespace ZeroEngine.Console.UI
             reopenCaret = -1;
             completionNavigated = false;
             browsingHistory = false;
+            preClickSequence = -1L;
+            preClickTime = -10f;
+            if (outputRowInteractables != null)
+                for (int i = 0; i < outputRowInteractables.Count; i++)
+                    outputRowInteractables[i]?.ResetClickState();
             try
             {
                 try { interaction?.Dispose(); } catch (Exception) { }
@@ -831,8 +887,7 @@ namespace ZeroEngine.Console.UI
             {
                 if (shownPrompt == null)
                 {
-                    if (completionNavigated && completions && completions.gameObject.activeSelf &&
-                        currentCompletions != null && currentCompletions.Items.Count > 0)
+                    if (completionNavigated && currentCompletions != null && currentCompletions.Items.Count > 0)
                     {
                         ApplyCompletion(selectedCompletion);
                         return;
@@ -849,7 +904,14 @@ namespace ZeroEngine.Console.UI
             restoreCaret = -1;
             reopenCaret = -1;
             completionNavigated = false;
-            if (!applyingHistoryDraft) browsingHistory = false;
+            preClickSequence = -1L;
+            preClickTime = -10f;
+            if (!applyingHistoryDraft)
+            {
+                browsingHistory = false;
+                historyIndex = -1;
+                draftInput = string.Empty;
+            }
             RefreshPinButton();
             if (shownPrompt != null) return;
             bool hasDraft = !string.IsNullOrWhiteSpace(value);
@@ -881,6 +943,7 @@ namespace ZeroEngine.Console.UI
             ShowCommandHint(result.Hint);
             selectedCompletion = 0;
             completionNavigated = false;
+            RefreshPinnedBar();
             RefreshCompletions();
         }
 
@@ -916,6 +979,12 @@ namespace ZeroEngine.Console.UI
             float topInset = GetOutputTopInset();
             float availablePopupHeight = panel.sizeDelta.y - topInset - (94f + HintHeight);
             int maxFitRows = Mathf.FloorToInt((availablePopupHeight - navChrome) / rowHeight);
+            if (maxFitRows <= 0)
+            {
+                float fallbackTop = compactVertical ? 42f : 86f;
+                availablePopupHeight = panel.sizeDelta.y - Mathf.Min(topInset, fallbackTop) - (94f + HintHeight);
+                maxFitRows = Mathf.FloorToInt((availablePopupHeight - navChrome) / rowHeight);
+            }
             if (maxFitRows <= 0)
             {
                 completions.gameObject.SetActive(false);
@@ -1001,6 +1070,7 @@ namespace ZeroEngine.Console.UI
             currentCompletions = null;
             if (completions) completions.gameObject.SetActive(false);
             if (clearHint && commandHint != null) ShowCommandHint(null);
+            if (view) RefreshPinnedBar();
         }
 
         private static string FormatCompletionRowText(ConsoleCompletionItem item, float availablePixels, int size)
@@ -1056,6 +1126,15 @@ namespace ZeroEngine.Console.UI
 
         private void RenderOutput()
         {
+            if (!ReferenceEquals(lastRenderedSession, host.Session))
+            {
+                lastRenderedSession = host.Session;
+                preClickSequence = -1L;
+                preClickTime = -10f;
+                if (outputRowInteractables != null)
+                    for (int i = 0; i < outputRowInteractables.Count; i++)
+                        outputRowInteractables[i]?.ResetClickState();
+            }
             int count = host.Session.CopyOutputTo(ref visibleOutput, out long revision);
             int warnings = 0;
             int errors = 0;

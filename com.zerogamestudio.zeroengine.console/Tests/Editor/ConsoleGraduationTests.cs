@@ -18,12 +18,15 @@ namespace ZeroEngine.Console.Tests
             Assert.That(defaultCmd.Effect, Is.EqualTo(ConsoleCommandEffect.Unspecified));
             Assert.That(defaultCmd.IsReadOnly, Is.False);
 
-            var readOnlyCmd = new ConsoleCommand("demo.read", "demo-read", "demo", "Read state",
+            var readOnlyCmd = ConsoleCommand.Create("demo.read", "demo-read", "demo", "Read state",
                 effect: ConsoleCommandEffect.ReadOnly);
             Assert.That(readOnlyCmd.Effect, Is.EqualTo(ConsoleCommandEffect.ReadOnly));
             Assert.That(readOnlyCmd.IsReadOnly, Is.True);
 
-            // M14: Verify original 1.3.0 10-arg constructor and ConsoleMethodBinding.Create/CreateGeneric overloads remain intact.
+            // R2-M4: Verify 1.3.0 source call idioms compile unambiguously (no CS0121) AND 1.3.0 binary signatures remain intact.
+            var defaultParamCall = new ConsoleCommand("m.c", "m-c", "m", "desc", default);
+            Assert.That(defaultParamCall.Parameters, Is.Empty);
+
             var legacyCtor = typeof(ConsoleCommand).GetConstructor(new[]
             {
                 typeof(string), typeof(string), typeof(string), typeof(string),
@@ -39,6 +42,13 @@ namespace ZeroEngine.Console.Tests
                 typeof(object), typeof(string), typeof(ConsoleEnvironment), typeof(IEnumerable<string>)
             });
             Assert.That(legacyCreate, Is.Not.Null, "1.3.0 ConsoleMethodBinding.Create overload must remain binary-compatible.");
+
+            var legacyCreateGeneric = typeof(ConsoleMethodBinding).GetMethod(nameof(ConsoleMethodBinding.CreateGeneric), new[]
+            {
+                typeof(string), typeof(string), typeof(string), typeof(MethodInfo), typeof(Type[]),
+                typeof(object), typeof(string), typeof(ConsoleEnvironment), typeof(IEnumerable<string>)
+            });
+            Assert.That(legacyCreateGeneric, Is.Not.Null, "1.3.0 ConsoleMethodBinding.CreateGeneric overload must remain binary-compatible.");
 
             using var registry = new ConsoleRegistry();
             using var session = new ConsoleSession(registry);
@@ -59,25 +69,30 @@ namespace ZeroEngine.Console.Tests
             using var lease = registry.RegisterOverloads("demo", new[]
             {
                 new ConsoleBinding(
-                    new ConsoleCommand("demo.mixed.mutate", "demo-mixed", "demo", "Zero-arg mutator", ConsoleCommandEffect.MutatesSession),
+                    ConsoleCommand.Create("demo.mixed.mutate", "demo-mixed", "demo", "Zero-arg mutator", ConsoleCommandEffect.MutatesSession),
                     (_, _, _) => { mutatingCalls++; return Task.FromResult(ConsoleResult.Success("mutated")); }),
                 new ConsoleBinding(
-                    new ConsoleCommand("demo.mixed.read", "demo-mixed", "demo", "One-arg reader", ConsoleCommandEffect.ReadOnly,
+                    ConsoleCommand.Create("demo.mixed.read", "demo-mixed", "demo", "One-arg reader", ConsoleCommandEffect.ReadOnly,
                         new[] { new ConsoleParameter("key", typeof(string), optional: true, defaultValue: "all") }),
                     (_, args, _) => { readOnlyCalls++; return Task.FromResult(ConsoleResult.Success("read:" + args.Get<string>(0))); })
             });
 
             using var session = new ConsoleSession(registry);
-            // Bare name selects fixed zero-arg mutating overload; readOnlyOnly must block it before invoking handler.
-            var blocked = await session.ExecuteLineAsync("demo-mixed", Editor, readOnlyOnly: true);
+            // R2-M4: Verify default CancellationToken call compiles without CS0121.
+            var normalCall = await session.ExecuteLineAsync("demo-mixed hp", Editor, default);
+            Assert.That(normalCall.IsSuccess, Is.True);
+            Assert.That(readOnlyCalls, Is.EqualTo(1));
+
+            // Bare name selects fixed zero-arg mutating overload; ExecuteLineReadOnlyAsync must block it before invoking handler.
+            var blocked = await session.ExecuteLineReadOnlyAsync("demo-mixed", Editor);
             Assert.That(blocked.IsSuccess, Is.False);
             Assert.That(blocked.Code, Is.EqualTo("read-only-only"));
             Assert.That(mutatingCalls, Is.Zero);
 
-            // Explicit arg selects read-only overload and succeeds under readOnlyOnly.
-            var allowed = await session.ExecuteLineAsync("demo-mixed hp", Editor, readOnlyOnly: true);
+            // Explicit arg selects read-only overload and succeeds under ExecuteLineReadOnlyAsync.
+            var allowed = await session.ExecuteLineReadOnlyAsync("demo-mixed hp", Editor);
             Assert.That(allowed.IsSuccess, Is.True);
-            Assert.That(readOnlyCalls, Is.EqualTo(1));
+            Assert.That(readOnlyCalls, Is.EqualTo(2));
         }
 
         [Test]
@@ -139,10 +154,20 @@ namespace ZeroEngine.Console.Tests
                 _ => throw new InvalidOperationException("simulated failure"),
                 "故障探针");
 
+            // R2-M8: Parameterless GetSections() hides restricted providers (fail-closed).
+            Assert.That(session.Snapshots.GetSections(), Is.EqualTo(new[] { "broken", "gameplay" }));
             // M1: Caller without qa.readonly cannot discover, complete, or capture 'secret'.
             Assert.That(session.Snapshots.GetSections(Editor), Is.EqualTo(new[] { "broken", "gameplay" }));
             var completions = await session.CompleteAsync("ze-snapshot ", 12, Editor);
             Assert.That(completions.Items.Select(i => i.Value), Is.EqualTo(new[] { "broken", "gameplay" }));
+
+            // R2-M10: Null single section emits explicit diagnostic output rather than silent empty success.
+            using var nullLease = session.Snapshots.Register("empty", _ => null, "空探针");
+            session.ClearOutput();
+            var nullSingle = await session.ExecuteLineAsync("ze-snapshot empty", Editor);
+            Assert.That(nullSingle.IsSuccess, Is.True);
+            Assert.That(string.Join("\n", session.GetOutput().Select(o => o.Message)), Does.Contain("snapshot[empty]: (null)"));
+            nullLease.Dispose();
 
             var denied = await session.ExecuteLineAsync("ze-snapshot secret", Editor);
             Assert.That(denied.IsSuccess, Is.False);
@@ -250,6 +275,26 @@ namespace ZeroEngine.Console.Tests
             // M12: Prefix match "FireBow" at index 512 must rank #1 even with limit=32.
             var topK = await session.CompleteAsync("pob-big-arg fire", "pob-big-arg fire".Length, Editor, limit: 32);
             Assert.That(topK.Items[0].Value, Is.EqualTo("FireBow"));
+
+            // R2-M7: Overloaded completion deduplicates by Value before Top-K cap so duplicate values never evict distinct items.
+            using var overloadLease = registry.RegisterOverloads("dup", new[]
+            {
+                new ConsoleBinding(
+                    new ConsoleCommand("dup.a", "dup-arg", "dup", "Overload A", new[] { new ConsoleParameter("v", typeof(string)) }),
+                    (_, _, _) => Task.FromResult(ConsoleResult.Success()),
+                    (_, _) => Task.FromResult<IReadOnlyList<ConsoleCompletionItem>>(new[]
+                    {
+                        new ConsoleCompletionItem("id1", "Alpha", "Alpha"),
+                        new ConsoleCompletionItem("id2", "Alpha", "Alpha"),
+                        new ConsoleCompletionItem("id3", "Beta", "Beta")
+                    })),
+                new ConsoleBinding(
+                    new ConsoleCommand("dup.b", "dup-arg", "dup", "Overload B", new[] { new ConsoleParameter("v", typeof(string)), new ConsoleParameter("n", typeof(int)) }),
+                    (_, _, _) => Task.FromResult(ConsoleResult.Success()),
+                    (_, _) => Task.FromResult<IReadOnlyList<ConsoleCompletionItem>>(Array.Empty<ConsoleCompletionItem>()))
+            });
+            var dedupTopK = await session.CompleteAsync("dup-arg ", "dup-arg ".Length, Editor, limit: 2);
+            Assert.That(dedupTopK.Items.Select(i => i.Value), Is.EqualTo(new[] { "Alpha", "Beta" }));
         }
 
         [Test]
@@ -268,7 +313,7 @@ namespace ZeroEngine.Console.Tests
                 IsMaximized = true,
                 OutputLevelFilter = (int)ConsoleOutputLevelFilter.WarningsAndErrors,
                 History = new List<string> { "ze-help", "ze-help", "  ze-snapshot  ", "", "ze-session" },
-                PinnedCommands = new List<string> { "快照|ze-snapshot", "快照|ze-snapshot", "ze-help \"a|b\"" }
+                PinnedCommands = new List<string> { "快照|ze-snapshot", "快照|ze-snapshot", "ze-help \"a|b\"", "ze-help a|ze-clear" }
             });
 
             Assert.That(store.TryLoad(out var loaded), Is.True);
@@ -278,9 +323,11 @@ namespace ZeroEngine.Console.Tests
             Assert.That(loaded.IsMaximized, Is.True);
             Assert.That(loaded.HasCustomizedPins, Is.True);
             Assert.That(loaded.History, Is.EqualTo(new[] { "ze-help", "ze-snapshot", "ze-session" }));
-            Assert.That(loaded.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-snapshot", "ze-help \"a|b\"" }));
+            // R2-I4: Unquoted pipe command "ze-help a|ze-clear" must stay verbatim as Command, not split into label+command.
+            Assert.That(loaded.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-snapshot", "ze-help \"a|b\"", "ze-help a|ze-clear" }));
             Assert.That(loaded.PinnedEntries[0].Label, Is.EqualTo("快照"));
             Assert.That(loaded.PinnedEntries[1].Label, Is.Empty);
+            Assert.That(loaded.PinnedEntries[2].Label, Is.Empty);
 
             using var registry = new ConsoleRegistry();
             using var session = new ConsoleSession(registry, historyCapacity: 4);

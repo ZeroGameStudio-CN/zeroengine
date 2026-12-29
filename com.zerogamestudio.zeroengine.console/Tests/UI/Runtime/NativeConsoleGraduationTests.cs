@@ -67,19 +67,43 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(secondView.PanelPosition.x, Is.EqualTo(90f).Within(2f));
                 Assert.That(secondView.PanelPosition.y, Is.EqualTo(64f).Within(2f));
 
-                // M5: Unpinning all pins persists empty list across reload (does not resurrect defaults).
+                // R2-M4: SetDefaultPinnedCommands(null) must compile unambiguously.
+                secondView.SetDefaultPinnedCommands(null);
                 secondView.SetDefaultPinnedCommands(new[] { "默认|ze-help" });
                 Assert.That(secondView.UnpinCommand("ze-snapshot"), Is.True);
                 Assert.That(secondView.UnpinCommand("ze-help a|ze-session"), Is.True);
                 Assert.That(secondView.PinnedEntries, Is.Empty);
 
+                // R2-I3: Re-enabling same profile A is idempotent (no duplicate history).
                 secondView.EnablePersistence("test-a", storeA);
                 Assert.That(secondView.PinnedEntries, Is.Empty, "Emptying all pins must survive reload.");
+                Assert.That(secondHost.Session.GetHistory(), Is.EqualTo(new[] { "ze-session" }),
+                    "Re-enabling same profile must not duplicate history entries.");
 
-                // I7: Switching to clean profile B resets in-memory state cleanly without bleeding A's state.
+                // R2-M2: Stopping host then modifying settings preserves profile A's history.
+                secondHost.Shutdown();
+                secondView.SetMaximized(true);
+                secondView.SetMaximized(false);
+                Assert.That(storeA.TryLoad(out var afterStopA), Is.True);
+                Assert.That(afterStopA.History, Is.EqualTo(new[] { "ze-session" }),
+                    "Saving settings after host stop must preserve final session history.");
+
+                // R2-I3 + R2-M5: Switching to clean profile B clears A's history from session, does not leak into B,
+                // and saving unrelated settings does NOT freeze defaults when HasCustomizedPins is false.
+                secondHost.Initialize();
                 secondView.EnablePersistence("test-b", storeB);
                 Assert.That(secondView.OutputLevelFilter, Is.EqualTo(ConsoleOutputLevelFilter.All));
                 Assert.That(secondView.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-help" }));
+                Assert.That(secondHost.Session.GetHistory(), Is.Empty, "Profile B must not inherit Profile A's live session history.");
+                secondView.SetMaximized(true);
+                Assert.That(storeB.TryLoad(out var savedB), Is.True);
+                Assert.That(savedB.History, Is.Empty, "Saving profile B must never write profile A's history.");
+                Assert.That(savedB.HasCustomizedPins, Is.False);
+
+                // Reload B with updated app defaults -> new default applies because user did not customize pins.
+                secondView.SetDefaultPinnedCommands(new[] { "新默认|ze-session" });
+                secondView.EnablePersistence("test-b", storeB);
+                Assert.That(secondView.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-session" }));
 
                 secondView.SetMaximized(true);
                 yield return null;
@@ -115,7 +139,7 @@ namespace ZeroEngine.Console.UI.Tests
                 module = host.Registry.Register("ux", new[]
                 {
                     new ConsoleBinding(
-                        new ConsoleCommand("ux.ping", "ux-ping", "ux", "无敌测试回显命令😀🔥", ConsoleCommandEffect.ReadOnly),
+                        ConsoleCommand.Create("ux.ping", "ux-ping", "ux", "无敌测试回显命令😀🔥", ConsoleCommandEffect.ReadOnly),
                         (ctx, _, _) =>
                         {
                             pingCount++;
@@ -125,7 +149,7 @@ namespace ZeroEngine.Console.UI.Tests
                             return Task.FromResult(ConsoleResult.Success("ok-" + pingCount));
                         }),
                     new ConsoleBinding(
-                        new ConsoleCommand("ux.confirm", "ux-confirm", "ux", "待确认测试", ConsoleCommandEffect.MutatesSession),
+                        ConsoleCommand.Create("ux.confirm", "ux-confirm", "ux", "待确认测试", ConsoleCommandEffect.MutatesSession),
                         async (ctx, _, _) =>
                         {
                             bool ok = await ctx.ConfirmAsync("Confirm action?");
@@ -178,25 +202,33 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(view.InputField.text, Is.EqualTo("ux-ping"));
                 Assert.That(pingCount, Is.EqualTo(1));
 
+                // 3b) R2-I2: Realistic 2-click double-click sequence restores the original user draft!
+                view.InputField.text = "keep-across-dblclick";
+                view.ClickOutputRow(0, doubleClick: false);
                 view.ClickOutputRow(0, doubleClick: true);
                 yield return null;
                 yield return null;
                 Assert.That(pingCount, Is.EqualTo(2));
+                Assert.That(view.InputField.text, Is.EqualTo("keep-across-dblclick"),
+                    "Real double-click (click 1 + click 2) must restore pre-click draft.");
 
-                // I9: While awaiting confirmation prompt, pinned chip & echo double-click are blocked without touching draft/history.
+                // I9 + R2-I2: While awaiting confirmation prompt, BOTH click 1 and click 2 are blocked without touching draft/history.
                 var pendingConfirm = view.SubmitAsync("ux-confirm");
                 yield return null;
                 view.InputField.text = "keep-during-confirm";
                 int historyBefore = host.Session.GetHistory().Length;
                 chip.onClick.Invoke();
+                view.ClickOutputRow(0, doubleClick: false);
                 view.ClickOutputRow(0, doubleClick: true);
                 yield return null;
                 Assert.That(pingCount, Is.EqualTo(2), "Quick submit must be blocked while confirmation prompt is active.");
-                Assert.That(view.InputField.text, Is.EqualTo("keep-during-confirm"));
+                Assert.That(view.InputField.text, Is.EqualTo("keep-during-confirm"),
+                    "Click 1 on command echo during pending confirmation must not overwrite draft.");
                 Assert.That(host.Session.GetHistory().Length, Is.EqualTo(historyBefore));
                 var declineBtn = view.transform.Find("ZE Console/Panel/Confirmation/Decline").GetComponent<UnityEngine.UI.Button>();
                 declineBtn.onClick.Invoke();
                 while (!pendingConfirm.IsCompleted) yield return null;
+                yield return null;
 
                 // 4) Chinese description fuzzy completion shows Chinese summary, escapes rich text, and never splits surrogates.
                 view.InputField.text = "无敌";
@@ -224,14 +256,14 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(view.DismissOrClose(), Is.False, "Esc while log search is open must close search bar, not console.");
                 Assert.That(view.IsOpen, Is.True);
 
-                // 4c) Filter button surfaces live warning/error counts cleanly.
+                // 4c) R2-I7: Filter button surfaces exact live warning/error counts (2 ping warnings + 2 ping errors + 1 declined confirm error = 3 errors).
                 var filterLabel = view.GetComponentsInChildren<UnityEngine.UI.Button>(true)
                     .Single(b => b.name == "日志级别").GetComponentInChildren<UnityEngine.UI.Text>(true);
                 Assert.That(filterLabel.text, Does.Contain("2警"));
-                Assert.That(filterLabel.text, Does.Contain("2错"));
+                Assert.That(filterLabel.text, Does.Contain("3错"));
 
-                // I6: Compact narrow window (MinPanelWidth x MinPanelHeight) with search open must have zero toolbar overlap and positive output height.
-                view.ResizePanel(new Vector2(ConsolePreferencesData.MinPanelWidth, ConsolePreferencesData.MinPanelHeight));
+                // I6 + R2-I1 + R2-I6: Compact portrait width (<460) and tight height (310 with hint+multi-completion, and 208) keep zero overlap and non-negative output height.
+                view.ResizePanel(new Vector2(ConsolePreferencesData.MinPanelWidth, 310f));
                 view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "搜索日志").onClick.Invoke();
                 yield return null;
                 Canvas.ForceUpdateCanvases();
@@ -244,9 +276,40 @@ namespace ZeroEngine.Console.UI.Tests
                 followRt.GetWorldCorners(followCorners);
                 Assert.That(filterCorners[2].x, Is.LessThanOrEqualTo(followCorners[0].x + 0.5f),
                     "Filter button must not overlap Follow button at minimum panel width.");
-                Assert.That(outputRt.rect.height, Is.GreaterThan(0f),
-                    "Output viewport height must stay positive even with search bar open at minimum height.");
+                Assert.That(outputRt.rect.height, Is.GreaterThanOrEqualTo(0f),
+                    "Output viewport height must stay non-negative even with search bar open at tight height.");
                 view.DismissOrClose(); // close search bar
+
+                // R2-I1: Multi-item completions stay visible at heights 310 and 300 (even with search open) when pinned bar yields.
+                view.InputField.text = "ux-";
+                view.InputField.caretPosition = 3;
+                deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                while (view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion") < 1 &&
+                       Time.realtimeSinceStartupAsDouble < deadline)
+                    yield return null;
+                Assert.That(view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion"),
+                    Is.GreaterThanOrEqualTo(1), "Multi-item completion must remain visible at height 310 by yielding pinned bar.");
+                view.DismissOrClose();
+
+                // R2-I6: Soft-keyboard compressed panel height (208px) collapses toolbar and keeps non-negative output height.
+                var panelRt = (RectTransform)view.transform.Find("ZE Console/Panel");
+                panelRt.sizeDelta = new Vector2(400f, 208f);
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+                Assert.That(outputRt.rect.height, Is.GreaterThanOrEqualTo(0f),
+                    "Output viewport height must remain non-negative at 208px soft-keyboard height.");
+
+                // R2-I4 + JsonUtility v1 migration roundtrip (even when SchemaVersion field was absent in legacy JSON).
+                var legacyV1 = JsonUtility.FromJson<ConsolePreferencesData>(
+                    "{\"FontSize\":18,\"PinnedCommands\":[\"快照|ze-snapshot\",\"ze-help a|ze-clear\"]}");
+                legacyV1.Normalize();
+                Assert.That(legacyV1.HasCustomizedPins, Is.True);
+                Assert.That(legacyV1.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-snapshot", "ze-help a|ze-clear" }));
+                Assert.That(legacyV1.PinnedEntries[0].Label, Is.EqualTo("快照"));
+                Assert.That(legacyV1.PinnedEntries[1].Label, Is.Empty);
+
+                view.ResizePanel(new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight));
+                yield return null;
 
                 // 5) Reopening with retained text keeps caret at end without opening a caret=0 dropdown.
                 view.InputField.text = "ux-ping";

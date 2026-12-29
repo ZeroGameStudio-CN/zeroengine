@@ -13,7 +13,7 @@ namespace ZeroEngine.Console
             const string module = "ze.console";
             return session.Registry.Register(module, new[]
             {
-                new ConsoleBinding(new ConsoleCommand("ze.console.help", "ze-help", module,
+                new ConsoleBinding(ConsoleCommand.Create("ze.console.help", "ze-help", module,
                     "List available commands or filter their names and descriptions (支持中文描述搜索).",
                     ConsoleCommandEffect.ReadOnly,
                     new[] { new ConsoleParameter("filter", typeof(string), optional: true, defaultValue: "") },
@@ -34,12 +34,12 @@ namespace ZeroEngine.Console
                         }
                         return Task.FromResult(ConsoleResult.Success(commands.Length + " commands", commands));
                     }),
-                new ConsoleBinding(new ConsoleCommand("ze.console.clear", "ze-clear", module,
+                new ConsoleBinding(ConsoleCommand.Create("ze.console.clear", "ze-clear", module,
                     "Clear the bounded session output (清空控制台输出).",
                     ConsoleCommandEffect.MutatesSession,
                     environments: ConsoleEnvironment.All),
                     (context, args, token) => { session.ClearOutput(); return Task.FromResult(ConsoleResult.Success()); }),
-                new ConsoleBinding(new ConsoleCommand("ze.console.session", "ze-session", module,
+                new ConsoleBinding(ConsoleCommand.Create("ze.console.session", "ze-session", module,
                     "Read this console session's environment and installed command modules (查看当前会话环境与模块).",
                     ConsoleCommandEffect.ReadOnly,
                     environments: ConsoleEnvironment.All),
@@ -51,7 +51,7 @@ namespace ZeroEngine.Console
                         context.Write("modules=" + string.Join(", ", modules));
                         return Task.FromResult(ConsoleResult.Success(data: modules));
                     }),
-                new ConsoleBinding(new ConsoleCommand("ze.console.snapshot", "ze-snapshot", module,
+                new ConsoleBinding(ConsoleCommand.Create("ze.console.snapshot", "ze-snapshot", module,
                     "Capture a unified read-only runtime state snapshot from all registered providers (获取运行态结构化状态快照).",
                     ConsoleCommandEffect.ReadOnly,
                     new[] { new ConsoleParameter("section", typeof(string), "Optional snapshot section name.", optional: true, defaultValue: "") },
@@ -69,6 +69,8 @@ namespace ZeroEngine.Console
                                 return Task.FromResult(ConsoleResult.Failure("snapshot-access-denied", single.Error));
                             if (single.Status == ConsoleSnapshotSectionStatus.Failed)
                                 return Task.FromResult(ConsoleResult.Failure("snapshot-provider-failed", single.Error));
+                            if (single.Data == null)
+                                context.Write("snapshot[" + single.Section + "]: (null)");
                             return Task.FromResult(ConsoleResult.Success(data: single.Data));
                         }
 

@@ -91,6 +91,12 @@ namespace ZeroEngine.Console.UI
         private float lastClickTime = -10f;
         private long lastClickSequence = -1L;
 
+        internal void ResetClickState()
+        {
+            lastClickTime = -10f;
+            lastClickSequence = -1L;
+        }
+
         public void OnPointerClick(PointerEventData eventData)
         {
             if (eventData.button != PointerEventData.InputButton.Left) return;
