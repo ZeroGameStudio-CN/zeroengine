@@ -930,6 +930,30 @@
       "packageVersions": {
         "ui": "2.16.0"
       }
+    },
+    {
+      "id": "ze.world.minimap",
+      "title": "小地图导航与目标提示",
+      "stage": "Ready",
+      "availability": "Released",
+      "targetReleaseId": "",
+      "responsibleChat": "01a2bbf1-f138-7380-80c1-7ecd8b1c7bec",
+      "chatUrl": "",
+      "entrance": "在同一 MinimapSurface 上使用 MinimapNavigation 管理目标与手动显隐。MinimapDial 提供圆形命中和坐标逆投影。",
+      "resourcePath": "com.zerogamestudio.zeroengine.world/Runtime/Map/MinimapNavigation.cs",
+      "revision": "提供按会话管理的临时标点、到达清除、可见目标筛选、远近提示切换，以及由调用方计时的平滑缩放。缩放时长默认保持即时。",
+      "nextAction": "消费项目提供地图数据、任务排序、输入和界面资源，并验证交互与切场景时的释放。",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapNavigationTests.cs",
+        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapControllerTests.cs",
+        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapAdapterTests.cs",
+        "com.zerogamestudio.zeroengine.world/Tests/Editor/MinimapPresentationTests.cs"
+      ],
+      "releaseEvidence": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-159c42e0-95d816254f91",
+      "verificationScope": "Unity 6000.7.0f1 原生小地图测试 17 项通过。P5 隔离联调通过 32 项 EditMode、9 项 PlayMode 及 1 项录制。签名归档通过 Unity 校验，Registry 与 GitHub 备份摘要一致。",
+      "packageVersions": {
+        "world": "2.5.0"
+      }
     }
   ]
 }
