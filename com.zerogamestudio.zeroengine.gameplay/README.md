@@ -91,3 +91,21 @@ compounding while keeping zero-luck late-game progression responsive and strictl
 `TierProgressionCurve.ComputeStrictOrderCeiling` computes the exact upper bound on `C`
 (`min_r ln(a_r / a_{r+1})`) that guarantees descending rarity order for all finite positive luck.
 Do not stack `TierLuckCurve.Apply` on top of `TierProgressionCurve.ApplyWeight`.
+
+### Decoupled anchor tier progression and soft-capped luck (2.8)
+
+`AnchorTierLuckCurve` decouples run progression from luck using designer-authored start/late
+anchor tables and a rank-count-invariant Michaelis-Menten Softmax luck tilt:
+`u_r = 2 * r / (R - 1) - 1` (`[-1, +1]`), `w_base,r = interpolate(w_start,r, w_late,r, p)`
+(`TierAnchorInterpolationMode.Geometric` by default, with a zero-anchor unlock ramp so tiers
+starting at `0` can open cleanly, or `Linear`), `theta(L) = MaxLuckTilt * L / (|L| + HalfLuck)`,
+and `w_r = w_base,r * exp(u_r * theta(L))`.
+
+Progression establishes the zero-luck baseline without consuming luck headroom; luck requires
+only two orthogonal parameters (`HalfLuck` and `MaxLuckTilt`), works consistently across any
+tier count `R`, supports negative luck symmetrically, keeps zero-weighted tiers disabled, and
+caps extreme luck without extinguishing lower/middle synergy tiers. Use
+`AnchorTierLuckCurve.SolveMaxTiltForTopTierCap` and
+`AnchorTierLuckCurve.SolveHalfLuckForTargetShare` to calibrate `MaxLuckTilt` and `HalfLuck`
+directly from human-readable top-tier probability targets. Do not stack `TierLuckCurve.Apply`
+on top of `AnchorTierLuckCurve.ApplyWeight`.

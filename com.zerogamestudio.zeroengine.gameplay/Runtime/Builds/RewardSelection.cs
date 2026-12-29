@@ -171,6 +171,328 @@ namespace ZeroEngine.Builds
         }
     }
 
+    /// <summary>Interpolation mode between start and late anchor tier weights.</summary>
+    public enum TierAnchorInterpolationMode
+    {
+        /// <summary>
+        /// Log-space (geometric) interpolation w_start^(1-p) * w_late^p for positive anchors,
+        /// falling back to a linear ramp when exactly one anchor is zero so tiers can cleanly unlock.
+        /// </summary>
+        Geometric = 0,
+
+        /// <summary>Direct linear interpolation (1-p) * w_start + p * w_late.</summary>
+        Linear = 1
+    }
+
+    /// <summary>
+    /// Decoupled anchor tier progression with rank-count-invariant Michaelis-Menten Softmax luck tilt:
+    ///   u_r      = 2 * r / (R - 1) - 1   in [-1, +1]   (0 when R == 1)
+    ///   w_base,r = interpolate(w_start,r, w_late,r, clamp(progress01, 0, 1))
+    ///   theta(L) = MaxLuckTilt * L / (|L| + HalfLuck)
+    ///   w_r      = w_base,r * exp(u_r * theta(L))
+    /// Keeps run progression and luck orthogonal (progression never steals luck headroom), reproduces exact
+    /// designer-authored start/late distributions at luck = 0, scales consistently across any tier count R,
+    /// supports negative luck symmetrically, preserves zero-weight disabled tiers, and asymptotically caps
+    /// extreme luck without extinguishing lower/middle synergy tiers.
+    /// </summary>
+    public readonly struct AnchorTierLuckCurve
+    {
+        public double HalfLuck { get; }
+        public double MaxLuckTilt { get; }
+        public TierAnchorInterpolationMode InterpolationMode { get; }
+
+        public AnchorTierLuckCurve(
+            double halfLuck,
+            double maxLuckTilt,
+            TierAnchorInterpolationMode interpolationMode = TierAnchorInterpolationMode.Geometric)
+        {
+            HalfLuck = halfLuck;
+            MaxLuckTilt = maxLuckTilt;
+            InterpolationMode = interpolationMode;
+        }
+
+        public bool IsValid =>
+            WeightedSelection.IsFinite(HalfLuck) && HalfLuck > 0d
+            && WeightedSelection.IsFinite(MaxLuckTilt) && MaxLuckTilt >= 0d
+            && (InterpolationMode == TierAnchorInterpolationMode.Geometric
+                || InterpolationMode == TierAnchorInterpolationMode.Linear);
+
+        /// <summary>Maps zero-based rank in [0, rankCount - 1] onto rank-count-invariant [-1, +1] (0 when rankCount == 1).</summary>
+        public static double NormalizeRank(int rank, int rankCount)
+        {
+            if (rankCount < 1 || rank < 0 || rank >= rankCount)
+                return double.NaN;
+            return rankCount == 1 ? 0d : (2d * rank) / (rankCount - 1) - 1d;
+        }
+
+        /// <summary>Evaluates the bounded, odd-symmetric hyperbolic luck tilt in (-MaxLuckTilt, +MaxLuckTilt). Returns NaN on invalid input.</summary>
+        public double EvaluateLuckTilt(double luck)
+        {
+            if (!IsValid || !WeightedSelection.IsFinite(luck))
+                return double.NaN;
+            if (luck == 0d || MaxLuckTilt == 0d)
+                return 0d;
+
+            double absLuck = Math.Abs(luck);
+            // Overflow-safe ratio absLuck / (absLuck + HalfLuck) even near double.MaxValue.
+            double ratio = absLuck > HalfLuck
+                ? 1d / (1d + HalfLuck / absLuck)
+                : absLuck / (absLuck + HalfLuck);
+            double theta = Math.Sign(luck) * MaxLuckTilt * ratio;
+            return WeightedSelection.IsFinite(theta) ? theta : double.NaN;
+        }
+
+        /// <summary>Evaluates the zero-luck base weight between startWeight and lateWeight at clamped progress01.</summary>
+        public double EvaluateBaseWeight(double startWeight, double lateWeight, double progress01)
+        {
+            if (!IsValid || !WeightedSelection.IsFinite(startWeight) || startWeight < 0d
+                || !WeightedSelection.IsFinite(lateWeight) || lateWeight < 0d
+                || !WeightedSelection.IsFinite(progress01))
+                return double.NaN;
+
+            double p = progress01 <= 0d ? 0d : (progress01 >= 1d ? 1d : progress01);
+            if (p == 0d) return startWeight;
+            if (p == 1d) return lateWeight;
+            if (startWeight == 0d && lateWeight == 0d) return 0d;
+
+            if (InterpolationMode == TierAnchorInterpolationMode.Linear || startWeight == 0d || lateWeight == 0d)
+            {
+                double linear = startWeight + (lateWeight - startWeight) * p;
+                return WeightedSelection.IsFinite(linear) && linear >= 0d ? linear : double.NaN;
+            }
+
+            double logWeight = (1d - p) * Math.Log(startWeight) + p * Math.Log(lateWeight);
+            double geometric = Math.Exp(logWeight);
+            return WeightedSelection.IsFinite(geometric) && geometric >= 0d ? geometric : double.NaN;
+        }
+
+        /// <summary>Applies decoupled anchor interpolation and bounded luck tilt for a single tier; keeps zero weights disabled.</summary>
+        public double ApplyWeight(
+            double startWeight,
+            double lateWeight,
+            int rank,
+            int rankCount,
+            double progress01,
+            double luck)
+        {
+            double baseWeight = EvaluateBaseWeight(startWeight, lateWeight, progress01);
+            if (!WeightedSelection.IsFinite(baseWeight))
+                return double.NaN;
+            return ApplyWeight(baseWeight, rank, rankCount, luck);
+        }
+
+        /// <summary>Applies the normalized bounded luck tilt to a precomputed base weight; keeps zero weights disabled.</summary>
+        public double ApplyWeight(double baseWeight, int rank, int rankCount, double luck)
+        {
+            if (!WeightedSelection.IsFinite(baseWeight) || baseWeight < 0d)
+                return double.NaN;
+
+            double u = NormalizeRank(rank, rankCount);
+            double theta = EvaluateLuckTilt(luck);
+            if (!WeightedSelection.IsFinite(u) || !WeightedSelection.IsFinite(theta))
+                return double.NaN;
+
+            if (baseWeight == 0d)
+                return 0d;
+            if (rankCount == 1 || theta == 0d || u == 0d)
+                return baseWeight;
+
+            double scaled = baseWeight * Math.Exp(u * theta);
+            return WeightedSelection.IsFinite(scaled) && scaled >= 0d ? scaled : double.NaN;
+        }
+
+        /// <summary>
+        /// Evaluates normalized tier probabilities across all ranks using log-sum-exp stabilization.
+        /// Returns an empty array on invalid input or zero total weight.
+        /// </summary>
+        public double[] EvaluateProbabilities(
+            IReadOnlyList<double> startWeights,
+            IReadOnlyList<double> lateWeights,
+            double progress01,
+            double luck)
+        {
+            if (!IsValid || startWeights == null || lateWeights == null
+                || startWeights.Count == 0 || startWeights.Count != lateWeights.Count)
+                return Array.Empty<double>();
+
+            double theta = EvaluateLuckTilt(luck);
+            if (!WeightedSelection.IsFinite(theta))
+                return Array.Empty<double>();
+
+            int count = startWeights.Count;
+            var baseWeights = new double[count];
+            var exponents = new double[count];
+            double maxExponent = double.NegativeInfinity;
+
+            for (int r = 0; r < count; r++)
+            {
+                double bw = EvaluateBaseWeight(startWeights[r], lateWeights[r], progress01);
+                if (!WeightedSelection.IsFinite(bw) || bw < 0d)
+                    return Array.Empty<double>();
+                baseWeights[r] = bw;
+                if (bw == 0d)
+                    continue;
+
+                double expArg = count == 1 ? 0d : NormalizeRank(r, count) * theta;
+                exponents[r] = expArg;
+                if (expArg > maxExponent)
+                    maxExponent = expArg;
+            }
+
+            if (double.IsNegativeInfinity(maxExponent))
+                return Array.Empty<double>();
+
+            var probs = new double[count];
+            double total = 0d;
+            for (int r = 0; r < count; r++)
+            {
+                double bw = baseWeights[r];
+                if (bw == 0d)
+                    continue;
+
+                double w = bw * Math.Exp(exponents[r] - maxExponent);
+                if (!WeightedSelection.IsFinite(w) || w < 0d)
+                    return Array.Empty<double>();
+                probs[r] = w;
+                total += w;
+            }
+
+            if (!WeightedSelection.IsFinite(total) || total <= 0d)
+                return Array.Empty<double>();
+
+            for (int r = 0; r < count; r++)
+                probs[r] /= total;
+
+            return probs;
+        }
+
+        /// <summary>Evaluates expected zero-based tier rank E[r] at (progress01, luck). Returns NaN on invalid input.</summary>
+        public double EvaluateExpectedRank(
+            IReadOnlyList<double> startWeights,
+            IReadOnlyList<double> lateWeights,
+            double progress01,
+            double luck)
+        {
+            double[] probs = EvaluateProbabilities(startWeights, lateWeights, progress01, luck);
+            if (probs.Length == 0)
+                return double.NaN;
+
+            double mean = 0d;
+            for (int r = 0; r < probs.Length; r++)
+                mean += r * probs[r];
+            return mean;
+        }
+
+        /// <summary>
+        /// Solves for the exact MaxLuckTilt U_max &gt;= 0 such that the asymptotic combined probability of ranks
+        /// [minTopRank .. anchorWeights.Count - 1] equals targetTopShare in (baseShare, 1).
+        /// Fails closed with NaN when inputs are invalid or the target share cannot be reached by positive luck.
+        /// </summary>
+        public static double SolveMaxTiltForTopTierCap(
+            IReadOnlyList<double> anchorWeights,
+            int minTopRank,
+            double targetTopShare)
+        {
+            if (anchorWeights == null || anchorWeights.Count < 2
+                || minTopRank < 1 || minTopRank >= anchorWeights.Count
+                || !WeightedSelection.IsFinite(targetTopShare)
+                || targetTopShare <= 0d || targetTopShare >= 1d)
+                return double.NaN;
+
+            int count = anchorWeights.Count;
+            double lowSum = 0d;
+            double topSum = 0d;
+            for (int r = 0; r < count; r++)
+            {
+                double w = anchorWeights[r];
+                if (!WeightedSelection.IsFinite(w) || w < 0d)
+                    return double.NaN;
+                if (r < minTopRank) lowSum += w;
+                else topSum += w;
+            }
+
+            if (lowSum <= 0d || topSum <= 0d)
+                return double.NaN;
+
+            double baseShare = topSum / (lowSum + topSum);
+            if (targetTopShare < baseShare - 1e-12)
+                return double.NaN;
+            if (targetTopShare <= baseShare + 1e-12)
+                return 0d;
+
+            double EvalTopShare(double tilt)
+            {
+                double maxExp = double.NegativeInfinity;
+                for (int r = 0; r < count; r++)
+                {
+                    if (anchorWeights[r] <= 0d) continue;
+                    double e = NormalizeRank(r, count) * tilt;
+                    if (e > maxExp) maxExp = e;
+                }
+
+                double weightedLow = 0d;
+                double weightedTop = 0d;
+                for (int r = 0; r < count; r++)
+                {
+                    double bw = anchorWeights[r];
+                    if (bw <= 0d) continue;
+                    double w = bw * Math.Exp(NormalizeRank(r, count) * tilt - maxExp);
+                    if (r < minTopRank) weightedLow += w;
+                    else weightedTop += w;
+                }
+
+                double total = weightedLow + weightedTop;
+                return total > 0d ? weightedTop / total : double.NaN;
+            }
+
+            double lo = 0d;
+            double hi = 1d;
+            while (EvalTopShare(hi) < targetTopShare)
+            {
+                hi *= 2d;
+                if (hi > 1e6)
+                    return double.NaN;
+            }
+
+            for (int iter = 0; iter < 64; iter++)
+            {
+                double mid = 0.5d * (lo + hi);
+                double share = EvalTopShare(mid);
+                if (!WeightedSelection.IsFinite(share))
+                    return double.NaN;
+                if (share < targetTopShare)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+
+            return 0.5d * (lo + hi);
+        }
+
+        /// <summary>
+        /// Solves for the exact HalfLuck K &gt; 0 such that at luck = referenceLuck (&gt; 0) with the given
+        /// maxLuckTilt, the combined probability of ranks [minTopRank .. Count - 1] equals targetShareAtReferenceLuck.
+        /// </summary>
+        public static double SolveHalfLuckForTargetShare(
+            IReadOnlyList<double> anchorWeights,
+            int minTopRank,
+            double maxLuckTilt,
+            double referenceLuck,
+            double targetShareAtReferenceLuck)
+        {
+            if (!WeightedSelection.IsFinite(maxLuckTilt) || maxLuckTilt <= 0d
+                || !WeightedSelection.IsFinite(referenceLuck) || referenceLuck <= 0d)
+                return double.NaN;
+
+            double thetaRef = SolveMaxTiltForTopTierCap(anchorWeights, minTopRank, targetShareAtReferenceLuck);
+            if (!WeightedSelection.IsFinite(thetaRef) || thetaRef <= 0d || thetaRef >= maxLuckTilt)
+                return double.NaN;
+
+            double halfLuck = referenceLuck * (maxLuckTilt / thetaRef - 1d);
+            return WeightedSelection.IsFinite(halfLuck) && halfLuck > 0d ? halfLuck : double.NaN;
+        }
+    }
+
     /// <summary>Optional multi-slot constraints for two-stage tiered offer selection.</summary>
     public sealed class TieredOfferOptions<T, TTier>
     {

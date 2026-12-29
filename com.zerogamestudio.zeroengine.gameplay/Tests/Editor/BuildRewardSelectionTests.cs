@@ -450,6 +450,123 @@ namespace ZeroEngine.Gameplay.Tests.Editor
             Assert.That(curve.EvaluateProbabilities(new[] { 10d, -1d }, 0.5d, 0d), Is.Empty);
         }
 
+        [Test]
+        public void AnchorTierLuckCurve_ReproducesAnchorsIsMonotonicAndCapsExtremeLuck()
+        {
+            double[] start = { 73d, 20d, 5.5d, 1.1d, 0.4d };
+            double[] late = { 50d, 27d, 15d, 5.5d, 2.5d };
+
+            var curve = new AnchorTierLuckCurve(halfLuck: 100d, maxLuckTilt: 3.10d);
+            Assert.That(curve.IsValid, Is.True);
+            Assert.That(curve.InterpolationMode, Is.EqualTo(TierAnchorInterpolationMode.Geometric));
+
+            // Exact anchor reproduction at luck = 0.
+            double[] pStart0 = curve.EvaluateProbabilities(start, late, 0d, 0d);
+            double[] pLate0 = curve.EvaluateProbabilities(start, late, 1d, 0d);
+            Assert.That(pStart0, Is.EqualTo(new[] { 0.73d, 0.20d, 0.055d, 0.011d, 0.004d }).Within(1e-9));
+            Assert.That(pLate0, Is.EqualTo(new[] { 0.50d, 0.27d, 0.15d, 0.055d, 0.025d }).Within(1e-9));
+
+            // Geometric midpoint differs from linear midpoint while staying strictly between anchors.
+            double geomMid = curve.EvaluateBaseWeight(73d, 50d, 0.5d);
+            Assert.That(geomMid, Is.EqualTo(Math.Sqrt(73d * 50d)).Within(1e-9));
+            var linearCurve = new AnchorTierLuckCurve(100d, 3.10d, TierAnchorInterpolationMode.Linear);
+            Assert.That(linearCurve.EvaluateBaseWeight(73d, 50d, 0.5d), Is.EqualTo(61.5d).Within(1e-9));
+
+            // Rank-count invariant normalization across R = 1..6.
+            Assert.That(AnchorTierLuckCurve.NormalizeRank(0, 1), Is.EqualTo(0d));
+            Assert.That(AnchorTierLuckCurve.NormalizeRank(0, 4), Is.EqualTo(-1d).Within(1e-12));
+            Assert.That(AnchorTierLuckCurve.NormalizeRank(3, 4), Is.EqualTo(1d).Within(1e-12));
+            Assert.That(AnchorTierLuckCurve.NormalizeRank(2, 5), Is.EqualTo(0d).Within(1e-12));
+            Assert.That(AnchorTierLuckCurve.NormalizeRank(5, 6), Is.EqualTo(1d).Within(1e-12));
+
+            // Odd-symmetric luck tilt and overflow safety near double.MaxValue.
+            Assert.That(curve.EvaluateLuckTilt(-60d), Is.EqualTo(-curve.EvaluateLuckTilt(60d)).Within(1e-12));
+            Assert.That(curve.EvaluateLuckTilt(100d), Is.EqualTo(1.55d).Within(1e-12));
+            Assert.That(curve.EvaluateLuckTilt(double.MaxValue), Is.EqualTo(3.10d).Within(1e-12));
+            Assert.That(curve.EvaluateLuckTilt(-double.MaxValue), Is.EqualTo(-3.10d).Within(1e-12));
+
+            // Expected tier rank increases monotonically across luck (including negative luck) and progress.
+            double prevLuckMean = double.NegativeInfinity;
+            foreach (double luck in new[] { -200d, -30d, 0d, 15d, 30d, 60d, 100d, 200d, 500d, 2000d })
+            {
+                double mean = curve.EvaluateExpectedRank(start, late, 1d, luck);
+                Assert.That(mean, Is.GreaterThan(prevLuckMean));
+                prevLuckMean = mean;
+            }
+
+            double prevProgMean = double.NegativeInfinity;
+            foreach (double prog in new[] { 0d, 0.25d, 0.5d, 0.75d, 1d })
+            {
+                double mean = curve.EvaluateExpectedRank(start, late, prog, 30d);
+                Assert.That(mean, Is.GreaterThan(prevProgMean));
+                prevProgMean = mean;
+            }
+
+            // High-luck calibration matches healthy target band and preserves lower/middle tiers at infinite luck.
+            double[] pLate30 = curve.EvaluateProbabilities(start, late, 1d, 30d);
+            double[] pLate100 = curve.EvaluateProbabilities(start, late, 1d, 100d);
+            double[] pLateInf = curve.EvaluateProbabilities(start, late, 1d, 1e9d);
+            Assert.That(pLate30[3] + pLate30[4], Is.EqualTo(0.182d).Within(0.002d));
+            Assert.That(pLate100[3] + pLate100[4], Is.EqualTo(0.384d).Within(0.002d));
+            Assert.That(pLateInf[3] + pLateInf[4], Is.EqualTo(0.780d).Within(0.002d));
+            Assert.That(pLateInf[0] + pLateInf[1] + pLateInf[2], Is.GreaterThan(0.20d));
+            Assert.That(pLateInf.Sum(), Is.EqualTo(1d).Within(1e-9));
+
+            // Progression does not steal luck headroom: late high-luck strictly exceeds start high-luck.
+            double[] pStartInf = curve.EvaluateProbabilities(start, late, 0d, 1e9d);
+            Assert.That(pLateInf[3] + pLateInf[4], Is.GreaterThan(pStartInf[3] + pStartInf[4] + 0.20d));
+        }
+
+        [Test]
+        public void AnchorTierLuckCurve_ZeroAnchorsSolversAndFailClosedGuards()
+        {
+            var curve = new AnchorTierLuckCurve(halfLuck: 100d, maxLuckTilt: 3.10d);
+
+            // Both zero stays disabled; zero-to-positive unlocks cleanly in Geometric mode.
+            Assert.That(curve.ApplyWeight(0d, 0d, 4, 5, 0.5d, 100d), Is.EqualTo(0d));
+            Assert.That(curve.EvaluateBaseWeight(0d, 4d, 0d), Is.EqualTo(0d));
+            Assert.That(curve.EvaluateBaseWeight(0d, 4d, 0.5d), Is.EqualTo(2d).Within(1e-9));
+            Assert.That(curve.EvaluateBaseWeight(0d, 4d, 1d), Is.EqualTo(4d).Within(1e-9));
+
+            // Inverse calibration solvers round-trip accurately across different tier counts.
+            double[] late5 = { 50d, 27d, 15d, 5.5d, 2.5d };
+            double solvedCap = AnchorTierLuckCurve.SolveMaxTiltForTopTierCap(late5, minTopRank: 3, targetTopShare: 0.78d);
+            Assert.That(solvedCap, Is.EqualTo(3.10d).Within(0.01d));
+
+            double solvedHalfLuck = AnchorTierLuckCurve.SolveHalfLuckForTargetShare(
+                late5, minTopRank: 3, maxLuckTilt: solvedCap, referenceLuck: 100d, targetShareAtReferenceLuck: 0.384d);
+            Assert.That(solvedHalfLuck, Is.GreaterThan(0d));
+
+            var calibrated = new AnchorTierLuckCurve(solvedHalfLuck, solvedCap);
+            double[] atRef = calibrated.EvaluateProbabilities(late5, late5, 1d, 100d);
+            double[] atInf = calibrated.EvaluateProbabilities(late5, late5, 1d, 1e12d);
+            Assert.That(atRef[3] + atRef[4], Is.EqualTo(0.384d).Within(1e-6));
+            Assert.That(atInf[3] + atInf[4], Is.EqualTo(0.780d).Within(1e-6));
+
+            // Zero tilt returns base share; impossible or invalid targets fail closed with NaN.
+            Assert.That(AnchorTierLuckCurve.SolveMaxTiltForTopTierCap(late5, 3, 0.08d), Is.EqualTo(0d).Within(1e-12));
+            Assert.That(double.IsNaN(AnchorTierLuckCurve.SolveMaxTiltForTopTierCap(late5, 3, 0.05d)), Is.True);
+            Assert.That(double.IsNaN(AnchorTierLuckCurve.SolveMaxTiltForTopTierCap(late5, 3, 1.0d)), Is.True);
+            Assert.That(double.IsNaN(AnchorTierLuckCurve.SolveMaxTiltForTopTierCap(new[] { 10d, 0d }, 1, 0.5d)), Is.True);
+            Assert.That(double.IsNaN(AnchorTierLuckCurve.SolveHalfLuckForTargetShare(late5, 3, solvedCap, 100d, 0.85d)), Is.True);
+
+            // Invalid curve parameters and negative/NaN weights fail closed.
+            Assert.That(new AnchorTierLuckCurve(0d, 3d).IsValid, Is.False);
+            Assert.That(new AnchorTierLuckCurve(100d, -1d).IsValid, Is.False);
+            Assert.That(double.IsNaN(new AnchorTierLuckCurve(0d, 3d).EvaluateLuckTilt(30d)), Is.True);
+            Assert.That(double.IsNaN(curve.ApplyWeight(-1d, 10d, 0, 5, 0.5d, 0d)), Is.True);
+            Assert.That(double.IsNaN(curve.ApplyWeight(10d, 10d, 5, 5, 0.5d, 0d)), Is.True);
+            Assert.That(curve.EvaluateProbabilities(new[] { 10d, -1d }, new[] { 10d, 1d }, 0.5d, 0d), Is.Empty);
+            Assert.That(curve.EvaluateProbabilities(new[] { 10d }, new[] { 10d, 5d }, 0.5d, 0d), Is.Empty);
+            Assert.That(double.IsNaN(curve.EvaluateExpectedRank(new[] { 0d, 0d }, new[] { 0d, 0d }, 0.5d, 0d)), Is.True);
+
+            // MaxLuckTilt = 0 cleanly disables luck while preserving progression.
+            var noLuckCurve = new AnchorTierLuckCurve(100d, 0d);
+            Assert.That(noLuckCurve.IsValid, Is.True);
+            Assert.That(noLuckCurve.EvaluateProbabilities(late5, late5, 1d, 500d),
+                Is.EqualTo(new[] { 0.50d, 0.27d, 0.15d, 0.055d, 0.025d }).Within(1e-9));
+        }
+
         private sealed class FixedRandom : Random
         {
             public int WeightedDraws { get; private set; }
