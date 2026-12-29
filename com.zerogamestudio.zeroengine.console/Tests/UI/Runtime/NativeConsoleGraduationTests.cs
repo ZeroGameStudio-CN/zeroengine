@@ -81,7 +81,7 @@ namespace ZeroEngine.Console.UI.Tests
                     "Re-enabling same profile must not duplicate history entries.");
 
                 // R2-M2: Stopping host then modifying settings preserves profile A's history.
-                secondHost.Shutdown();
+                secondHost.enabled = false;
                 secondView.SetMaximized(true);
                 secondView.SetMaximized(false);
                 Assert.That(storeA.TryLoad(out var afterStopA), Is.True);
@@ -90,6 +90,7 @@ namespace ZeroEngine.Console.UI.Tests
 
                 // R2-I3 + R2-M5: Switching to clean profile B clears A's history from session, does not leak into B,
                 // and saving unrelated settings does NOT freeze defaults when HasCustomizedPins is false.
+                secondHost.enabled = true;
                 secondHost.Initialize();
                 secondView.EnablePersistence("test-b", storeB);
                 Assert.That(secondView.OutputLevelFilter, Is.EqualTo(ConsoleOutputLevelFilter.All));
