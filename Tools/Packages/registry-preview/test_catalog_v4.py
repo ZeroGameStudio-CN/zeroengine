@@ -649,6 +649,29 @@ class CatalogV4AndPipelineTests(unittest.TestCase):
             self.assertEqual(mode_dep, 'cold')
             self.assertIn(f'structural-asmdef-or-plugin-changed:{dep_pkg}', reasons_dep)
 
+            # 8. Direct KvApiBackend credential auto-loading from local cf-kv-api.json (env override + no wrangler required)
+            creds_root = root / 'cf-local-app'
+            creds_dir = creds_root / 'ZgsZeRegistry'
+            creds_dir.mkdir(parents=True)
+            creds_file = creds_dir / 'cf-kv-api.json'
+            creds_file.write_text(json.dumps({'accountId': 'a' * 32, 'apiToken': 'tok_file_123'}), encoding='utf-8')
+            with mock.patch.dict(os.environ, {'CF_ACCOUNT_ID': '', 'CF_API_TOKEN': '', 'ZE_CF_KV_CREDS_FILE': '', 'LOCALAPPDATA': str(creds_root)}):
+                loaded = cs.load_cf_kv_credentials()
+                self.assertEqual(loaded, ('a' * 32, 'tok_file_123'))
+                ns_args = argparse.Namespace(r2_local_root=None, kv_namespace_id='9e98fff603ab4549b3bb3c9d19b5ed24', cf_creds_file=None, node='node', wrangler=None)
+                backend = rel._open_cas_backend(ns_args, 'kv')
+                self.assertIsInstance(backend, cs.KvApiBackend)
+                self.assertEqual(backend.account_id, 'a' * 32)
+                self.assertEqual(backend.api_token, 'tok_file_123')
+            with mock.patch.dict(os.environ, {'CF_ACCOUNT_ID': 'b' * 32, 'CF_API_TOKEN': 'tok_env_456', 'LOCALAPPDATA': str(creds_root)}):
+                self.assertEqual(cs.load_cf_kv_credentials(), ('b' * 32, 'tok_env_456'))
+            # Explicit bad/missing file does not crash and returns None when env & defaults empty
+            empty_app = root / 'empty-app'
+            empty_app.mkdir()
+            with mock.patch.dict(os.environ, {'CF_ACCOUNT_ID': '', 'CF_API_TOKEN': '', 'ZE_CF_KV_CREDS_FILE': '', 'LOCALAPPDATA': str(empty_app)}), \
+                    mock.patch.object(Path, 'home', return_value=empty_app):
+                self.assertIsNone(cs.load_cf_kv_credentials(creds_file=root / 'missing.json'))
+
 
 if __name__ == '__main__':
     unittest.main()

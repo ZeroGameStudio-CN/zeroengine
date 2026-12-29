@@ -239,7 +239,10 @@ class R2ApiBackend:
         return f'{self.base_url}/accounts/{self.account_id}/r2/buckets/{self.bucket}/objects/{encoded}'
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {'Authorization': f'Bearer {self.api_token}'}
+        headers = {
+            'Authorization': f'Bearer {self.api_token}',
+            'User-Agent': 'ZE-registry-operator/1.0',
+        }
         if extra:
             headers.update(extra)
         return headers
@@ -314,11 +317,55 @@ def load_hmac_key(*, key_file: Path | None = None, env_var: str = 'ZE_CATALOG_HM
     if local_app:
         candidates.append(Path(local_app) / 'ZgsZeRegistry' / 'catalog-hmac.key')
     candidates.append(Path.home() / '.config' / 'zgs-ze-registry' / 'catalog-hmac.key')
+    if os.name != 'nt':
+        candidates.append(Path('/etc/zgs-ze-upm-preview/catalog-hmac.key'))
     for path in candidates:
-        if path.is_file() and not path.is_symlink():
-            text = path.read_text(encoding='utf-8').strip()
-            if text:
-                return text
+        try:
+            if path.is_file() and not path.is_symlink():
+                text = path.read_text(encoding='utf-8').strip()
+                if text:
+                    return text
+        except OSError:
+            continue
+    return None
+
+
+def load_cf_kv_credentials(
+    *,
+    creds_file: Path | None = None,
+    account_env: str = 'CF_ACCOUNT_ID',
+    token_env: str = 'CF_API_TOKEN',
+) -> tuple[str, str] | None:
+    """Resolve (account_id, api_token) for Cloudflare KV/R2 REST API from env vars or restricted JSON file."""
+    env_acc = os.environ.get(account_env, '').strip()
+    env_tok = os.environ.get(token_env, '').strip()
+    if env_acc and env_tok:
+        return env_acc, env_tok
+    candidates: list[Path] = []
+    if creds_file is not None:
+        candidates.append(Path(creds_file))
+    env_file = os.environ.get('ZE_CF_KV_CREDS_FILE', '').strip()
+    if env_file:
+        candidates.append(Path(env_file).expanduser())
+    local_app = os.environ.get('LOCALAPPDATA', '').strip()
+    if local_app:
+        candidates.append(Path(local_app) / 'ZgsZeRegistry' / 'cf-kv-api.json')
+    candidates.append(Path.home() / '.config' / 'zgs-ze-registry' / 'cf-kv-api.json')
+    if os.name != 'nt':
+        candidates.append(Path('/etc/zgs-ze-upm-preview/cf-kv-api.json'))
+    for path in candidates:
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        acc = env_acc or str(data.get('accountId') or data.get('account_id') or '').strip()
+        tok = env_tok or str(data.get('apiToken') or data.get('api_token') or '').strip()
+        if acc and tok:
+            return acc, tok
     return None
 
 
@@ -551,7 +598,10 @@ class KvApiBackend:
         return f'{self.base_url}/accounts/{self.account_id}/storage/kv/namespaces/{self.namespace_id}/bulk'
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {'Authorization': f'Bearer {self.api_token}'}
+        headers = {
+            'Authorization': f'Bearer {self.api_token}',
+            'User-Agent': 'ZE-registry-operator/1.0',
+        }
         if extra:
             headers.update(extra)
         return headers
@@ -1303,14 +1353,19 @@ def main():
         p.add_argument('--wrangler', default=os.environ.get('ZE_RELEASE_WRANGLER'))
         p.add_argument('--hmac-key-env', default='ZE_CATALOG_HMAC_KEY')
         p.add_argument('--hmac-key-file', type=Path)
+        p.add_argument('--cf-creds-file', type=Path)
         if name == 'migrate':
             p.add_argument('--manifest', type=Path, required=True)
             p.add_argument('--release-id', default='migrate-v3-to-v4')
     args = parser.parse_args()
     if args.kv_namespace_id:
-        if not args.wrangler:
-            parser.error('--kv-namespace-id requires --wrangler or ZE_RELEASE_WRANGLER')
-        backend = WranglerKvBackend(args.kv_namespace_id, args.node, args.wrangler)
+        creds = load_cf_kv_credentials(creds_file=args.cf_creds_file)
+        if creds is not None:
+            backend = KvApiBackend(creds[0], args.kv_namespace_id, creds[1])
+        else:
+            if not args.wrangler:
+                parser.error('--kv-namespace-id requires CF_ACCOUNT_ID+CF_API_TOKEN / cf-kv-api.json or --wrangler')
+            backend = WranglerKvBackend(args.kv_namespace_id, args.node, args.wrangler)
     elif args.store_dir:
         backend = LocalCasBackend(args.store_dir)
     else:

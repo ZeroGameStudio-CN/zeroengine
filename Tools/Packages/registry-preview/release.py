@@ -21,8 +21,8 @@ import uuid
 from activate_release import INDEX_LIMIT, active_version, activate, check_public_index, sha
 from catalog_store import (
     KvApiBackend, LocalCasBackend, R2ApiBackend, WranglerKvBackend,
-    commit_release_v4, flip_pointer_v4, load_hmac_key, read_current,
-    read_package_metadata_batch, read_snapshot, stage_release_v4, stage_signed_blobs,
+    commit_release_v4, flip_pointer_v4, load_cf_kv_credentials, load_hmac_key,
+    read_current, read_package_metadata_batch, read_snapshot, stage_release_v4, stage_signed_blobs,
 )
 from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
@@ -371,14 +371,14 @@ def _open_cas_backend(args, storage_mode: str):
                 m = re.search(r'binding\s*=\s*"ZE_CATALOG_KV"[\s\S]*?id\s*=\s*"([a-f0-9]{32})"', wrangler_toml.read_text(encoding='utf-8'))
                 if m:
                     ns_id = m.group(1)
-        account_id = os.environ.get('CF_ACCOUNT_ID', '').strip()
-        api_token = os.environ.get('CF_API_TOKEN', '').strip()
-        if account_id and api_token and ns_id:
-            return KvApiBackend(account_id, ns_id, api_token)
+        creds = load_cf_kv_credentials(creds_file=getattr(args, 'cf_creds_file', None))
+        if creds is not None and ns_id:
+            return KvApiBackend(creds[0], ns_id, creds[1])
         return WranglerKvBackend(ns_id, args.node, args.wrangler)
-    account_id = os.environ.get('CF_ACCOUNT_ID', '').strip()
+    creds = load_cf_kv_credentials(creds_file=getattr(args, 'cf_creds_file', None))
+    account_id = creds[0] if creds is not None else os.environ.get('CF_ACCOUNT_ID', '').strip()
     bucket = os.environ.get('ZE_R2_BUCKET', '').strip()
-    api_token = os.environ.get('CF_API_TOKEN', '').strip()
+    api_token = creds[1] if creds is not None else os.environ.get('CF_API_TOKEN', '').strip()
     return R2ApiBackend(account_id, bucket, api_token)
 
 
@@ -782,7 +782,9 @@ def main():
     parser.add_argument('--kv-namespace-id',
                         help='Cloudflare Workers KV namespace ID for --storage kv (auto-detected from wrangler.toml when omitted)')
     parser.add_argument('--hmac-key-file', type=Path,
-                        help='Optional path to local CATALOG_HMAC_KEY file (falls back to ZE_CATALOG_HMAC_KEY or %%LOCALAPPDATA%%/ZgsZeRegistry/catalog-hmac.key)')
+                        help='Optional path to local CATALOG_HMAC_KEY file (falls back to ZE_CATALOG_HMAC_KEY, %%LOCALAPPDATA%%/ZgsZeRegistry/catalog-hmac.key, ~/.config/zgs-ze-registry/catalog-hmac.key, or /etc/zgs-ze-upm-preview/catalog-hmac.key)')
+    parser.add_argument('--cf-creds-file', type=Path,
+                        help='Optional path to Cloudflare KV API credentials JSON (falls back to CF_ACCOUNT_ID+CF_API_TOKEN, ZE_CF_KV_CREDS_FILE, or local cf-kv-api.json)')
     parser.add_argument('--r2-local-root', type=Path,
                         help='Swap only the CAS storage backend to a local directory (WARNING: still uses live Worker01/GitHub unless mocked; for isolated CAS testing prefer catalog_store.py / unit tests)')
     parser.add_argument('--async-github-backup', type=Path,
@@ -855,8 +857,9 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
+    has_kv_api_creds = load_cf_kv_credentials(creds_file=args.cf_creds_file) is not None
     need_wrangler = args.storage == 'embedded' or (
-        args.storage == 'kv' and args.r2_local_root is None and not (os.environ.get('CF_ACCOUNT_ID') and os.environ.get('CF_API_TOKEN'))
+        args.storage == 'kv' and args.r2_local_root is None and not has_kv_api_creds
     )
     if not args.output or not args.editor or (need_wrangler and not args.wrangler):
         parser.error('Provide an evidence directory, Unity Editor and Wrangler JavaScript entry point')

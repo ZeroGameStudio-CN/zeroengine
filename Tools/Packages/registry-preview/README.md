@@ -74,10 +74,15 @@ to the active validated Unity Editor executable (`verify_release.py` dynamically
 detects the Editor version from `--editor` and isolates warm sign-verify caches
 per Editor version — no hardcoded Unity version or drive path) and
 `ZE_RELEASE_WRANGLER` to the installed Wrangler JavaScript entry point (optional
-when `CF_ACCOUNT_ID` + `CF_API_TOKEN` are set). The controller uses `node`,
-`ssh zgs-worker-linux-01`, `gh`, Wrangler OAuth (or KV API token), and the
-required local HMAC signing key (`ZE_CATALOG_HMAC_KEY`, `--hmac-key-file`, or
-`%LOCALAPPDATA%/ZgsZeRegistry/catalog-hmac.key`); the `unity` CLI is optional
+when `CF_ACCOUNT_ID` + `CF_API_TOKEN` or a restricted `cf-kv-api.json` file is
+configured under `%LOCALAPPDATA%/ZgsZeRegistry/`, `~/.config/zgs-ze-registry/`,
+or `/etc/zgs-ze-upm-preview/`). When KV API credentials are present, `release.py`
+automatically uses direct HTTPS `KvApiBackend` with zero Wrangler/Node subprocess
+overhead; otherwise it falls back to Wrangler OAuth. The controller also uses
+`ssh zgs-worker-linux-01`, `gh`, and the required local HMAC signing key
+(`ZE_CATALOG_HMAC_KEY`, `--hmac-key-file`, `%LOCALAPPDATA%/ZgsZeRegistry/catalog-hmac.key`,
+`~/.config/zgs-ze-registry/catalog-hmac.key`, or `/etc/zgs-ze-upm-preview/catalog-hmac.key`);
+the `unity` CLI is optional
 and used only as an automatic fallback when direct Editor `-batchmode` lacks
 local licensing. The signing credentials stay with the installed Worker01
 publisher.
