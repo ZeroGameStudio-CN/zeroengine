@@ -152,13 +152,14 @@ namespace ZeroEngine.GameFeel.Tests
         public void WarmFrameSamplingAndRootCounters_DoNotAllocate()
         {
             var run = new Run(); run.Frames(300);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 2000; i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                run.Budget.EffectStarted(); run.Budget.EffectStopped();
-                run.Now += 1d / 60d; run.Budget.ObserveFrame(run.Now, 1d / 60d, 1d / 60d, true);
-            }
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+                for (int i = 0; i < 2000; i++)
+                {
+                    run.Budget.EffectStarted(); run.Budget.EffectStopped();
+                    run.Now += 1d / 60d; run.Budget.ObserveFrame(run.Now, 1d / 60d, 1d / 60d, true);
+                }
+            });
         }
     }
 }

@@ -277,9 +277,10 @@ namespace ZeroEngine.GameFeel.Tests
             for (int i = 0; i < 16; i++)
                 pipeline.SubmitText(new Spec { X = 100f * i, Y = 300f, W = 80f, H = 30f }, new FloatingTextLayoutKey((ulong)(i % 4 + 1)), 0d);
             pipeline.Tick(.01, .01, Screen);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int frame = 0; frame < 10; frame++) pipeline.Tick(.02 + frame * .016, .02 + frame * .016, Screen);
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+            GameFeelAllocationAssert.Zero(() =>
+            {
+                for (int frame = 0; frame < 10; frame++) pipeline.Tick(.02 + frame * .016, .02 + frame * .016, Screen);
+            });
             pipeline.Clear();
             Assert.That(pipeline.ActiveCount, Is.Zero);
             Assert.That(sink.Released, Is.EqualTo(16));

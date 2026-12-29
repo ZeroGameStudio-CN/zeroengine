@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using NUnit.Framework;
 using UnityEngine.TestTools.Constraints;
 using ZeroEngine.Entity;
+using ZeroEngine.Testing.Allocations;
 using Is = NUnit.Framework.Is;
 using AllocIs = UnityEngine.TestTools.Constraints.Is;
 
@@ -537,15 +538,14 @@ namespace ZeroEngine.Tests.Core
                 AliveAfterCheck = _ => true
             };
             host.TryActivate(out _);
-            host.ExecuteDeath(host, host, true, true, recoverCallbacks); // Warm JIT
-            long beforeThread = GC.GetAllocatedBytesForCurrentThread();
-            long beforeMono = UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong();
-            var outcome = host.ExecuteDeath(host, host, true, true, recoverCallbacks);
-            long allocatedThread = GC.GetAllocatedBytesForCurrentThread() - beforeThread;
-            long allocatedMono = UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong() - beforeMono;
+            DeathLifecycleOutcome outcome = default;
+            AllocationAssert.AtMost(
+                () => outcome = host.ExecuteDeath(host, host, true, true, recoverCallbacks),
+                maxBytes: 64L,
+                operations: 1,
+                warmupIterations: 2,
+                message: "Must allocate at most one DeathRecoveryToken (no extra delegate/closure).");
             Assert.That(outcome, Is.EqualTo(DeathLifecycleOutcome.RecoveredBeforeDeath));
-            Assert.That(allocatedThread, Is.LessThanOrEqualTo(64L), "Must allocate at most one DeathRecoveryToken (no extra delegate/closure).");
-            Assert.That(allocatedMono, Is.LessThanOrEqualTo(64L), "Must allocate at most one DeathRecoveryToken on Mono heap.");
         }
 
         [Test]

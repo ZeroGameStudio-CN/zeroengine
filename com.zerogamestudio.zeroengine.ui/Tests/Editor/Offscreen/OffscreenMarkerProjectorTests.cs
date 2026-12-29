@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools.Constraints;
 using ZeroEngine.UI.Offscreen;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 
 namespace ZeroEngine.UI.Tests.Editor.Offscreen
 {
@@ -1286,13 +1289,18 @@ namespace ZeroEngine.UI.Tests.Editor.Offscreen
                 RunBatch(0);
                 RunBatch(1);
 
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 2; f < 22; f++)
-                    RunBatch(f);
-                long after = GC.GetAllocatedBytesForCurrentThread();
+                Assert.That(() =>
+                {
+                    var probe = new byte[256];
+                    GC.KeepAlive(probe);
+                }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
 
-                Assert.AreEqual(0L, after - before,
-                    $"R3A-#5 ResolveCoEdgeLayout allocated {after - before} bytes across 20 steady-state {entryCount}-entry calls.");
+                Assert.That(() =>
+                {
+                    for (int f = 2; f < 22; f++)
+                        RunBatch(f);
+                }, AllocIs.Not.AllocatingGCMemory(),
+                    $"R3A-#5 ResolveCoEdgeLayout must allocate 0 managed bytes across 20 steady-state {entryCount}-entry calls.");
             }
         }
 

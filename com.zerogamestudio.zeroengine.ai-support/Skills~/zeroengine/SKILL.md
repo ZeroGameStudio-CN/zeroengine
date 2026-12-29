@@ -14,6 +14,9 @@ Unity's Packages view or in `Packages/` and `Library/PackageCache/`.
 Refresh copied guidance only through [Skill lifecycle](#skill-lifecycle).
 Default to ZE Console for new Unity projects. For existing projects, follow
 their documented entry and commands. See [the Console contract](references/console.md).
+For per-frame/per-hit zero-allocation hot paths, Rules 1.3 stack views, non-pooled
+public contexts, and calibrated allocation assertions, follow
+[the Zero-Allocation Hot-Path contract](references/zero-alloc-hotpath.md).
 
 ## Feature Gates & Staged Mainline Delivery (Default-Off)
 

@@ -2,7 +2,10 @@ using System;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.TestTools.Constraints;
 using ZeroEngine.Render.Urp;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Render.Tests
@@ -177,10 +180,15 @@ namespace ZeroEngine.Render.Tests
                 Assert.That(CharacterHighlightGuardRegistry.RegisteredCount, Is.EqualTo(1));
 
                 for (int i = 0; i < 3; i++) binding.Refresh();
-                long beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 100; i++) binding.Refresh();
-                long allocated = GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
-                Assert.That(allocated, Is.Zero, "Steady-state binding refresh must allocate zero managed bytes.");
+                Assert.That(() =>
+                {
+                    var probe = new byte[256];
+                    GC.KeepAlive(probe);
+                }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+                Assert.That(() =>
+                {
+                    for (int i = 0; i < 100; i++) binding.Refresh();
+                }, AllocIs.Not.AllocatingGCMemory(), "Steady-state binding refresh must allocate zero managed bytes.");
             }
             finally
             {

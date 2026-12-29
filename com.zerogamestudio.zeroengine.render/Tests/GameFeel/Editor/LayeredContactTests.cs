@@ -57,17 +57,17 @@ namespace ZeroEngine.GameFeel.Tests
             for (int i = 1; i <= 512; ++i) gate.TryBegin(new FeedbackKey(i, i), 0, out _);
             gate.Reset();
             bool ok = true;
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int n = 1; n <= 32; n++)
-                for (int i = 1; i <= 512; ++i)
-                {
-                    var key = new FeedbackKey(i, n);
-                    ok &= gate.TryBegin(key, n, out _);
-                    ok &= !gate.TryBegin(key, n, out _);
-                }
-            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            GameFeelAllocationAssert.Zero(() =>
+            {
+                for (int n = 1; n <= 32; n++)
+                    for (int i = 1; i <= 512; ++i)
+                    {
+                        var key = new FeedbackKey(i, n);
+                        ok &= gate.TryBegin(key, n, out _);
+                        ok &= !gate.TryBegin(key, n, out _);
+                    }
+            });
             Assert.IsTrue(ok);
-            Assert.That(bytes, Is.Zero);
         }
 
         [Test]

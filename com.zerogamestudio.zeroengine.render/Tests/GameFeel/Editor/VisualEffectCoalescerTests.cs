@@ -84,14 +84,15 @@ namespace ZeroEngine.GameFeel.Tests
             var groups = new VisualEffectCoalescer<int, object>(4); var item = new object();
             for (int i = 0; i < 32; i++) { groups.TryAcquire(1, item, out var a, out _); groups.Release(a, out _); }
             groups.ConfigureMaximum(2); groups.ConfigureMaximum(1);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 2000; i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                groups.TryAcquire(1, item, out var a, out _); groups.TryAcquire(1, item, out var b, out _);
-                groups.ConfigureMaximum(2); groups.ConfigureMaximum(1);
-                groups.Release(a, out _); groups.Release(b, out _);
-            }
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+                for (int i = 0; i < 2000; i++)
+                {
+                    groups.TryAcquire(1, item, out var a, out _); groups.TryAcquire(1, item, out var b, out _);
+                    groups.ConfigureMaximum(2); groups.ConfigureMaximum(1);
+                    groups.Release(a, out _); groups.Release(b, out _);
+                }
+            });
         }
     }
 }

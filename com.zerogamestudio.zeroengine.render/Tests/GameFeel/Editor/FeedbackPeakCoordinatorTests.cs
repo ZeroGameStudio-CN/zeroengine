@@ -75,18 +75,18 @@ namespace ZeroEngine.GameFeel.Tests
             var state = new FeedbackPeakCoordinator();
             state.TryBegin(new FeedbackKey(1,1), 1, 1, 1, 0, out var warm);
             state.TryResolve(1, 1, 0, out _); state.End(warm.Group, .01); state.Reset();
-            long before = GC.GetAllocatedBytesForCurrentThread();
             bool success = true;
-            for (int i = 1; i <= 1000; i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                success &= state.TryBegin(new FeedbackKey(i,1), 1, 1, i, i, out var request);
-                success &= state.TryResolve(i, 1.2, i, out _);
-                success &= state.End(request.Group, i + .01);
-                state.Reset();
-            }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                for (int i = 1; i <= 1000; i++)
+                {
+                    success &= state.TryBegin(new FeedbackKey(i,1), 1, 1, i, i, out var request);
+                    success &= state.TryResolve(i, 1.2, i, out _);
+                    success &= state.End(request.Group, i + .01);
+                    state.Reset();
+                }
+            });
             Assert.That(success, Is.True);
-            Assert.That(allocated, Is.Zero);
         }
     }
 }

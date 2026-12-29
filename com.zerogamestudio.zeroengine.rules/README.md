@@ -7,6 +7,7 @@ Consolidated rules and simulation suite: Formula, TCE, Clock, Festival, and Dire
 - Additive, 100% backward-compatible with `1.2.x` sealed contexts, public constructors, `ITceTrigger`/`ITceCondition`/`ITceEffect`, and `SerializeReference` identities.
 - Adds stack-only `readonly ref struct` views and scopes (`TceEventView`, `TceEventView<TFacts>`, `TceExecutionScope`, `TceExecutionScope<TFacts>`), `TceCheckResult`, optional sync interfaces (`ITceViewTrigger`, `ITceViewCondition`, `ITceViewCondition<TFacts>`, `ITceSyncEffect`, `ITceSyncEffect<TFacts>`, `ITceViewExecutionAcceptedObserver`, `ITceViewExecutionObserver`), install-time `TceDispatchPlan`, and single-shot lazy `Materialize()` preserving exact `Id`/`RootId`/`CauseId`/`ParentExecutionId` without re-evaluating earlier conditions.
 - Upgrades built-in TCE conditions (`CooldownCondition`, `ChanceCondition`, `ExecutionCountCondition`, `FlagCondition`, `NumericSourceCondition`) and `DebugLogEffect` to the zero-allocation view/sync path, removes LINQ from `TceRuntime.Install` via stable stack-indexed sorting, caches `TceExecutionContext` commit deferral delegates, and avoids temporary list allocation for 0/1-entry `TceContributionBatch.Complete`.
+- **Non-pooling invariant & verification**: Publicly exposed mutable contexts (`TceEventContext`, `TceExecutionContext`) are intentionally never pooled so retained references/async continuations cannot alias; achieve 0 B hot paths through `TceEventView`/`TceExecutionScope` and verify with calibrated `ZeroEngine.Testing.Allocations.AllocationAssert.Zero`.
 
 ---
 

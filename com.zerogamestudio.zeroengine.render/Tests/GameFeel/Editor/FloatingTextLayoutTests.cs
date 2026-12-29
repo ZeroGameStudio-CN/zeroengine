@@ -332,9 +332,7 @@ namespace ZeroEngine.GameFeel.Tests
             float lockedX = items[1].LockedOffsetX, lockedY = items[1].LockedOffsetY;
             // Next frame: natural position drifts slightly; locked offset stays identical so the display never jumps slots.
             items[1].Bounds = items[1].Bounds.Offset(0f, 12f);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            layout.Solve(items, items.Length, Screen);
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+            GameFeelAllocationAssert.Zero(() => layout.Solve(items, items.Length, Screen));
             Assert.That(items[1].OffsetX, Is.EqualTo(lockedX).Within(1e-3f));
             Assert.That(items[1].OffsetY, Is.EqualTo(lockedY).Within(1e-3f));
         }
@@ -353,16 +351,13 @@ namespace ZeroEngine.GameFeel.Tests
             layout.Solve(items, items.Length, Screen);
             var first = (FloatingTextLayoutItem[])items.Clone();
             Fill();
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            layout.Solve(items, items.Length, Screen);
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            GameFeelAllocationAssert.Zero(() => layout.Solve(items, items.Length, Screen));
             for (int i = 0; i < items.Length; i++)
             {
                 Assert.That(items[i].OffsetX, Is.EqualTo(first[i].OffsetX));
                 Assert.That(items[i].OffsetY, Is.EqualTo(first[i].OffsetY));
                 Assert.That(items[i].RetireRequested, Is.EqualTo(first[i].RetireRequested));
             }
-            Assert.That(allocated, Is.Zero);
         }
     }
 }

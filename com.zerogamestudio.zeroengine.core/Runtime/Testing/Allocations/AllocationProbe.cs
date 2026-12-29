@@ -283,12 +283,38 @@ namespace ZeroEngine.Testing.Allocations
             }
         }
 
+        private const ProfilerRecorderOptions CurrentThreadGcAllocOptions =
+            ProfilerRecorderOptions.SumAllSamplesInFrame | ProfilerRecorderOptions.CollectOnlyOnCurrentThread;
+
         private static long SampleRecorderDelta(ref ProfilerRecorder recorder, Action action)
         {
+            using var gcAlloc = new ProfilerRecorder("GC.Alloc", 1, CurrentThreadGcAllocOptions);
+            bool trackThreadAllocs = gcAlloc.Valid;
+            if (trackThreadAllocs)
+                gcAlloc.Start();
+
             long before = recorder.CurrentValue;
-            action();
+            try
+            {
+                action();
+            }
+            finally
+            {
+                if (trackThreadAllocs)
+                    gcAlloc.Stop();
+            }
+
             long after = recorder.CurrentValue;
-            return after - before;
+            long delta = after - before;
+            if (trackThreadAllocs)
+            {
+                long threadAllocCount = gcAlloc.Count == 1 ? gcAlloc.GetSample(0).Count : 0;
+                if (threadAllocCount == 0)
+                    return 0;
+                if (delta <= 0)
+                    return threadAllocCount;
+            }
+            return delta;
         }
 
         private static long MeasureWithThreadCounter(Action action)

@@ -68,17 +68,17 @@ namespace ZeroEngine.GameFeel.Tests
             var state = new FeedbackReservationCoordinator<Variant>(1,8,2,.1);
             state.TryBegin(new Variant(1),new FeedbackKey(1,1),1,0,0,0,false,out var warm);
             state.Complete(warm,true,0); state.Reset();
-            long before = GC.GetAllocatedBytesForCurrentThread();
             bool success = true;
-            for (int i=1;i<=500;i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                success &= state.TryBegin(new Variant(i),new FeedbackKey(i,1),1,i,i,0,false,out var request);
-                success &= state.Complete(request,true,i) == FeedbackReservationCommitResult.Committed;
-                if (i%2==0) state.Reset();
-            }
-            long allocated = GC.GetAllocatedBytesForCurrentThread()-before;
+                for (int i=1;i<=500;i++)
+                {
+                    success &= state.TryBegin(new Variant(i),new FeedbackKey(i,1),1,i,i,0,false,out var request);
+                    success &= state.Complete(request,true,i) == FeedbackReservationCommitResult.Committed;
+                    if (i%2==0) state.Reset();
+                }
+            });
             Assert.That(success, Is.True);
-            Assert.That(allocated, Is.Zero);
         }
     }
 }

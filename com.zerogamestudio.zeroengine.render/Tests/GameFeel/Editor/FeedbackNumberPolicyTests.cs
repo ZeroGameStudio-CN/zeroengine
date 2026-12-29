@@ -170,9 +170,10 @@ namespace ZeroEngine.GameFeel.Tests
         {
             var n = Numbers(2); var t = new Target(); var d = new Display();
             for (int i = 1; i <= 100; i++) Add(n, t, Context(FeedbackNumberMode.Action, i), i, display: d);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 101; i <= 1100; i++) Add(n, t, Context(FeedbackNumberMode.Action, i), i, display: d);
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+            GameFeelAllocationAssert.Zero(() =>
+            {
+                for (int i = 101; i <= 1100; i++) Add(n, t, Context(FeedbackNumberMode.Action, i), i, display: d);
+            });
         }
 
         [Test]
@@ -254,13 +255,14 @@ namespace ZeroEngine.GameFeel.Tests
                 var request = n.Prepare(t, 0, c, 10, i * .01, .25, false);
                 if (request.ShouldCreate) n.Commit(request, d, 1);
             }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 100; i < 1100; i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                var request = n.Prepare(t, 0, c, 10, i * .01, .25, false);
-                if (request.ShouldCreate) n.Commit(request, d, 1);
-            }
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+                for (int i = 100; i < 1100; i++)
+                {
+                    var request = n.Prepare(t, 0, c, 10, i * .01, .25, false);
+                    if (request.ShouldCreate) n.Commit(request, d, 1);
+                }
+            });
         }
     }
 }

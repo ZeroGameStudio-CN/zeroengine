@@ -175,10 +175,11 @@ namespace ZeroEngine.GameFeel.Tests
         {
             var coordinator = Create();
             Complete(coordinator, Begin(coordinator, Effect(), Key()));
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 256; i++)
-                coordinator.TryBegin(Effect(), Key(), 1, 1, 1, 0, false, out _);
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+            GameFeelAllocationAssert.Zero(() =>
+            {
+                for (int i = 0; i < 256; i++)
+                    coordinator.TryBegin(Effect(), Key(), 1, 1, 1, 0, false, out _);
+            });
         }
     }
 }

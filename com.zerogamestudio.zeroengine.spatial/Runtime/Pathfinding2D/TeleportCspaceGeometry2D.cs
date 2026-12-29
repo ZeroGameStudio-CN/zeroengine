@@ -1344,7 +1344,7 @@ namespace ZeroEngine.Pathfinding2D
                 if (eventCount >= eventsX.Length)
                 {
                     // Buffer is full of unique events; accept without overflow if clamped already matches an existing event.
-                    int idx = Array.BinarySearch(eventsX, 0, eventCount, clamped);
+                    int idx = BinarySearchDoubles(eventsX, eventCount, clamped);
                     if (idx >= 0) return true;
                     int ins = ~idx;
                     if ((ins > 0 && clamped - eventsX[ins - 1] <= 1e-7) ||
@@ -1362,7 +1362,7 @@ namespace ZeroEngine.Pathfinding2D
         public static int SortAndDeduplicate(double[] values, int count, double mergeEps = 1e-7)
         {
             if (count <= 1) return count;
-            Array.Sort(values, 0, count);
+            SortDoubles(values, count);
             int unique = 1;
             for (int i = 1; i < count; i++)
             {
@@ -1370,6 +1370,67 @@ namespace ZeroEngine.Pathfinding2D
                     values[unique++] = values[i];
             }
             return unique;
+        }
+
+        // Zero-allocation in-place sort (avoids Unity Mono Array.Sort<double> Comparison<double> delegate allocation).
+        private static void SortDoubles(double[] values, int count)
+        {
+            if (count <= 32)
+            {
+                for (int i = 1; i < count; i++)
+                {
+                    double key = values[i];
+                    int j = i - 1;
+                    while (j >= 0 && values[j] > key)
+                    {
+                        values[j + 1] = values[j];
+                        j--;
+                    }
+                    values[j + 1] = key;
+                }
+                return;
+            }
+
+            for (int start = (count >> 1) - 1; start >= 0; start--)
+                SiftDown(values, start, count);
+            for (int end = count - 1; end > 0; end--)
+            {
+                double tmp = values[0];
+                values[0] = values[end];
+                values[end] = tmp;
+                SiftDown(values, 0, end);
+            }
+        }
+
+        private static void SiftDown(double[] values, int root, int count)
+        {
+            double val = values[root];
+            int half = count >> 1;
+            while (root < half)
+            {
+                int child = (root << 1) + 1;
+                int right = child + 1;
+                if (right < count && values[right] > values[child])
+                    child = right;
+                if (val >= values[child]) break;
+                values[root] = values[child];
+                root = child;
+            }
+            values[root] = val;
+        }
+
+        private static int BinarySearchDoubles(double[] values, int count, double target)
+        {
+            int lo = 0, hi = count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                double mv = values[mid];
+                if (mv < target) lo = mid + 1;
+                else if (mv > target) hi = mid - 1;
+                else return mid;
+            }
+            return ~lo;
         }
     }
 }

@@ -1,5 +1,10 @@
 using System;
 using NUnit.Framework;
+#if UNITY_5_3_OR_NEWER
+using UnityEngine.TestTools.Constraints;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
+#endif
 
 namespace ZeroEngine.FogOfWar.Tests
 {
@@ -142,10 +147,27 @@ namespace ZeroEngine.FogOfWar.Tests
             using var world = new VisibilityWorld(256); var query = new Query();
             for (int i = 0; i < 256; i++) world.Register(new Target { Position = new FogPosition(i - 128, i) });
             for (int i = 0; i < 8; i++) world.Evaluate(query);
+#if UNITY_5_3_OR_NEWER
+            Assert.That(() =>
+            {
+                var probe = new byte[256];
+                GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 32; i++) world.Evaluate(query);
+            }, AllocIs.Not.AllocatingGCMemory(), "Warm VisibilityWorld.Evaluate must allocate zero managed bytes.");
+#else
+            long probeBefore = GC.GetAllocatedBytesForCurrentThread();
+            var probe = new byte[256];
+            GC.KeepAlive(probe);
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - probeBefore, Is.GreaterThan(0L),
+                ".NET runtime must actively measure per-thread managed allocations.");
             long before = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < 32; i++) world.Evaluate(query);
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.Zero);
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero,
+                "Warm VisibilityWorld.Evaluate must allocate zero managed bytes.");
+#endif
         }
     }
 }

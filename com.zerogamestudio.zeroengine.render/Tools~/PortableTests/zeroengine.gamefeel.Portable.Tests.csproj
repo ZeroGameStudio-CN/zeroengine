@@ -22,6 +22,7 @@
     <Compile Include="../../Tests/GameFeel/Editor/FeedbackReservationCoordinatorTests.cs" />
     <Compile Include="../../Tests/GameFeel/Editor/FloatingTextLayoutTests.cs" />
     <Compile Include="../../Tests/GameFeel/Editor/FloatingTextPipelineTests.cs" />
+    <Compile Include="../../Tests/GameFeel/Editor/GameFeelAllocationAssert.cs" />
     <Compile Include="../../Tests/GameFeel/Editor/ImpactEnvelopesTests.cs" />
     <Compile Include="../../Tests/GameFeel/Editor/LayeredContactTests.cs" />
     <Compile Include="../../Tests/GameFeel/Editor/SecondaryFeedbackTests.cs" />

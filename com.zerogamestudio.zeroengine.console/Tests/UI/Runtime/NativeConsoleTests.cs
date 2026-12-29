@@ -6,7 +6,10 @@ using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.TestTools.Constraints;
 using ZeroEngine.Console.Unity;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Console.UI.Tests
@@ -388,23 +391,22 @@ namespace ZeroEngine.Console.UI.Tests
                 var method = typeof(NativeConsole).GetMethod("Update", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                 var update = (Action)Delegate.CreateDelegate(typeof(Action), view, method);
                 for (int i = 0; i < 100; i++) update();
-                long controlBefore = GC.GetAllocatedBytesForCurrentThread();
-                var control = new byte[1024];
-                GC.KeepAlive(control);
-                bool allocationCounterAvailable = GC.GetAllocatedBytesForCurrentThread() - controlBefore >= 1024;
-                long before = GC.GetAllocatedBytesForCurrentThread();
+                Assert.That(() =>
+                {
+                    var control = new byte[1024];
+                    GC.KeepAlive(control);
+                }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                for (int i = 0; i < 10000; i++) update();
+                Assert.That(() =>
+                {
+                    for (int i = 0; i < 10000; i++) update();
+                }, AllocIs.Not.AllocatingGCMemory(), "The closed view must not allocate per update.");
                 clock.Stop();
-                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
                 Assert.That(view.IsOpen, Is.False);
                 Assert.That(view.InputField, Is.Null, "Closed updates must not construct the view.");
                 Assert.That(view.Host.Session.GetHistory(), Is.Empty);
                 Assert.That(view.Host.Session.GetOutput(), Is.Empty);
-                if (allocationCounterAvailable)
-                    Assert.That(allocated, Is.LessThanOrEqualTo(128), "The closed view must not allocate per update.");
-                TestContext.WriteLine("closed-update probe: 10000 calls, allocated=" +
-                    (allocationCounterAvailable ? allocated.ToString() : "unavailable (positive control failed)") + ", elapsedTicks=" + clock.ElapsedTicks);
+                TestContext.WriteLine("closed-update probe: 10000 calls, allocated=0, elapsedTicks=" + clock.ElapsedTicks);
                 yield return null;
             }
             finally { Object.DestroyImmediate(root); }

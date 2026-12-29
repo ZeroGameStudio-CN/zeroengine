@@ -411,17 +411,17 @@ namespace ZeroEngine.GameFeel.Tests
                 gcMixer.Advance(0.016f);
                 _ = gcMixer.Sample();
             }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 64; i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                var s = new CameraShakeSpec(0.008f, 24f, 0.05f, 0.05f, CameraShakeAxes.XY, CameraShakeStackingMode.Additive);
-                var r = new CameraShakeRequest(s, CameraShakeLayer.Impact, CameraShakeRole.Normal, 1f, 0f);
-                gcMixer.Submit(in r);
-                gcMixer.Advance(0.016f);
-                _ = gcMixer.Sample();
-            }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.Zero, "Hot-path Spec/Request/Submit/Advance/Sample must be allocation-free.");
+                for (int i = 0; i < 64; i++)
+                {
+                    var s = new CameraShakeSpec(0.008f, 24f, 0.05f, 0.05f, CameraShakeAxes.XY, CameraShakeStackingMode.Additive);
+                    var r = new CameraShakeRequest(s, CameraShakeLayer.Impact, CameraShakeRole.Normal, 1f, 0f);
+                    gcMixer.Submit(in r);
+                    gcMixer.Advance(0.016f);
+                    _ = gcMixer.Sample();
+                }
+            }, "Hot-path Spec/Request/Submit/Advance/Sample must be allocation-free.");
         }
     }
 }

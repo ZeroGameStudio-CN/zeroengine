@@ -1,0 +1,33 @@
+# ZeroEngine scoped EditorConfig (Unity 6 built-in analyzers + C# compiler)
+# Strictly scoped to ZeroEngine packages; third-party/external assets untouched.
+root = true
+
+[{com.zerogamestudio.*,Packages/com.zerogamestudio.*}/{*.cs,**/*.cs}]
+charset = utf-8
+# Field name conflicts with FormerlySerializedAs argument
+dotnet_diagnostic.UAC1018.severity = error
+# Enum type exceeds 32-bit size limit (Unity serialization breaks)
+dotnet_diagnostic.UAC1011.severity = error
+# [Obsolete] BinaryFormatter usage (security & IL2CPP hazard)
+dotnet_diagnostic.UAC0023.severity = error
+
+# Hot-path convention ("encode rules in filenames") + single source of truth (zgs_hot_path = true)
+# consumed directly by Unity's compiler (UAC2000-UAC2015) and L0 ze_lint.py.
+[{com.zerogamestudio.*,Packages/com.zerogamestudio.*}/{*.Hot.cs,**/*.Hot.cs}]
+zgs_hot_path = true
+dotnet_diagnostic.UAC2000.severity = error
+dotnet_diagnostic.UAC2001.severity = error
+dotnet_diagnostic.UAC2002.severity = error
+dotnet_diagnostic.UAC2003.severity = error
+dotnet_diagnostic.UAC2004.severity = error
+dotnet_diagnostic.UAC2005.severity = error
+dotnet_diagnostic.UAC2006.severity = error
+dotnet_diagnostic.UAC2007.severity = error
+dotnet_diagnostic.UAC2008.severity = error
+dotnet_diagnostic.UAC2009.severity = error
+dotnet_diagnostic.UAC2010.severity = error
+dotnet_diagnostic.UAC2011.severity = error
+dotnet_diagnostic.UAC2012.severity = error
+dotnet_diagnostic.UAC2013.severity = error
+dotnet_diagnostic.UAC2014.severity = error
+dotnet_diagnostic.UAC2015.severity = error

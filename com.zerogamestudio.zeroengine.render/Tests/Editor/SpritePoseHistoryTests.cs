@@ -1,6 +1,9 @@
 using System;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools.Constraints;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Render.Tests.Editor
@@ -146,10 +149,15 @@ namespace ZeroEngine.Render.Tests.Editor
         public void WarmedCaptureAndAdvanceDoNotAllocateManagedMemory()
         {
             for (int i = 0; i < 20; i++) { history.TryCapture(source, 0.2f, Color.white, true); history.Advance(0.01f); }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 100; i++) { history.TryCapture(source, 0.2f, Color.white, true); history.Advance(0.01f); }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.Zero);
+            Assert.That(() =>
+            {
+                var probe = new byte[256];
+                GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 100; i++) { history.TryCapture(source, 0.2f, Color.white, true); history.Advance(0.01f); }
+            }, AllocIs.Not.AllocatingGCMemory(), "Warmed SpritePoseHistory capture and advance must allocate zero managed bytes.");
         }
 
         private SpriteRenderer Child(string name)

@@ -2,8 +2,11 @@ using System.Collections;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.TestTools.Constraints;
 using UnityEngine.UI;
 using ZeroEngine.UI.Offscreen;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 
 namespace ZeroEngine.UI.Tests.Runtime.Offscreen
 {
@@ -689,18 +692,21 @@ namespace ZeroEngine.UI.Tests.Runtime.Offscreen
                 yield return null;
             }
 
-            long totalAllocated = 0L;
+            Assert.That(() =>
+            {
+                var probe = new byte[256];
+                System.GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+
+            int currentFrame = 0;
+            TestDelegate runRenderStep = () => RenderStep(currentFrame);
             for (int f = 10; f < 40; f++)
             {
-                long before = System.GC.GetAllocatedBytesForCurrentThread();
-                RenderStep(f);
-                long after = System.GC.GetAllocatedBytesForCurrentThread();
-                totalAllocated += after - before;
+                currentFrame = f;
+                Assert.That(runRenderStep, AllocIs.Not.AllocatingGCMemory(),
+                    $"Warm offscreen render loop allocated on PlayMode frame {f} (20 reserved rects + ID rotation).");
                 yield return null;
             }
-
-            Assert.AreEqual(0L, totalAllocated,
-                $"Warm offscreen render loop allocated {totalAllocated} bytes across 30 real PlayMode frames (20 reserved rects + ID rotation).");
         }
 
         [UnityTest]
@@ -769,19 +775,22 @@ namespace ZeroEngine.UI.Tests.Runtime.Offscreen
             Assert.LessOrEqual(trackedStatesCollection.Count, 64, "TrackedStateCount exceeded 64 on first mixed churn frame (expected <= 64, not 68).");
             yield return null;
 
-            long totalAllocated = 0L;
+            Assert.That(() =>
+            {
+                var probe = new byte[256];
+                System.GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+
+            int currentChurnStep = 0;
+            TestDelegate runMixedChurn = () => SubmitMixedChurn(currentChurnStep);
             for (int f = 1; f <= 20; f++)
             {
-                long before = System.GC.GetAllocatedBytesForCurrentThread();
-                SubmitMixedChurn(f);
-                long after = System.GC.GetAllocatedBytesForCurrentThread();
-                totalAllocated += after - before;
+                currentChurnStep = f;
+                Assert.That(runMixedChurn, AllocIs.Not.AllocatingGCMemory(),
+                    $"Mixed active/new ID budget churn allocated on PlayMode frame {f}.");
                 Assert.LessOrEqual(trackedStatesCollection.Count, 64, $"TrackedStateCount exceeded 64 on churn frame {f}.");
                 yield return null;
             }
-
-            Assert.AreEqual(0L, totalAllocated,
-                $"Mixed active/new ID budget churn allocated {totalAllocated} bytes across 20 real PlayMode frames.");
         }
 
         [UnityTest]

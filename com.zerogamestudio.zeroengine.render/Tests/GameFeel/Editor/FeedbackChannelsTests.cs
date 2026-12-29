@@ -148,14 +148,14 @@ namespace ZeroEngine.GameFeel.Tests
                 particles.TryBegin(target, 1, key, 1, i, i, 1, false, out var ticket);
                 particles.Complete(ticket, true, i); particles.Reset(target);
             }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 100; i < 1100; i++)
+            GameFeelAllocationAssert.Zero(() =>
             {
-                particles.TryBegin(target, 1, key, 1, i, i, 1, false, out var ticket);
-                particles.Complete(ticket, true, i); particles.Reset(target);
-            }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.Zero);
+                for (int i = 100; i < 1100; i++)
+                {
+                    particles.TryBegin(target, 1, key, 1, i, i, 1, false, out var ticket);
+                    particles.Complete(ticket, true, i); particles.Reset(target);
+                }
+            });
         }
 
         [Test]
@@ -164,11 +164,11 @@ namespace ZeroEngine.GameFeel.Tests
             var cadence = Cadence(); var numbers = Numbers(); var target = new Target(); var display = new Display();
             for (int i = 0; i < 100; i++)
             { cadence.TryAcquire(target, i, .2); numbers.Add(target, 0, display, 1, 1, i, .2, false); }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 100; i < 1100; i++)
-            { cadence.TryAcquire(target, i, .2); numbers.Add(target, 0, display, 1, 1, i, .2, false); }
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.That(allocated, Is.Zero, "Expired windows reuse warmed target/style state.");
+            GameFeelAllocationAssert.Zero(() =>
+            {
+                for (int i = 100; i < 1100; i++)
+                { cadence.TryAcquire(target, i, .2); numbers.Add(target, 0, display, 1, 1, i, .2, false); }
+            }, "Expired windows reuse warmed target/style state.");
         }
     }
 }

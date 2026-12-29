@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools.Constraints;
 using UnityEngine.Tilemaps;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 using Object = UnityEngine.Object;
 
 namespace ZeroEngine.Pathfinding2D.Tests.Editor
@@ -355,29 +358,39 @@ namespace ZeroEngine.Pathfinding2D.Tests.Editor
             body.transform.position = startPos;
             Physics2D.SyncTransforms();
 
+            // Positive control: prove Unity's native GC allocation constraint actively detects managed allocations.
+            Assert.That(() =>
+            {
+                var probe = new byte[256];
+                System.GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(),
+                "Unity GC allocation constraint must actively detect managed allocations.");
+
             // Measure pure solver calls without NUnit constraint allocations inside the timed loop.
             bool allOk = true;
-            long before = System.GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 10; i++)
-                allOk &= TeleportLandingModel2D.TryResolve(body.transform, body, in query, out _);
-            long allocated = System.GC.GetAllocatedBytesForCurrentThread() - before;
+            var bodyTransform = body.transform;
+            Assert.That(() =>
+            {
+                for (int i = 0; i < 10; i++)
+                    allOk &= TeleportLandingModel2D.TryResolve(bodyTransform, body, in query, out _);
+            }, AllocIs.Not.AllocatingGCMemory(),
+                "Expected 0 managed bytes allocated across 10 TryResolve calls.");
 
             Assert.That(allOk, Is.True);
-            Assert.That(allocated, Is.EqualTo(0L), $"Expected 0 managed bytes allocated across 10 TryResolve calls, got {allocated} bytes.");
 
             // Also verify TryResolveAndSet (including live post-commit geometric clearance check) allocates 0 managed bytes.
             bool commitAllOk = true;
-            long commitBefore = System.GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 5; i++)
+            Assert.That(() =>
             {
-                body.transform.position = startPos;
-                commitAllOk &= TeleportLandingModel2D.TryResolveAndSet(body.transform, body, in query, out _);
-            }
-            long commitAllocated = System.GC.GetAllocatedBytesForCurrentThread() - commitBefore;
+                for (int i = 0; i < 5; i++)
+                {
+                    bodyTransform.position = startPos;
+                    commitAllOk &= TeleportLandingModel2D.TryResolveAndSet(bodyTransform, body, in query, out _);
+                }
+            }, AllocIs.Not.AllocatingGCMemory(),
+                "Expected 0 managed bytes allocated across 5 TryResolveAndSet calls.");
 
             Assert.That(commitAllOk, Is.True);
-            Assert.That(commitAllocated, Is.EqualTo(0L),
-                $"Expected 0 managed bytes allocated across 5 TryResolveAndSet calls, got {commitAllocated} bytes.");
 
             // Forced skin-overlap + active boundary check: place a static Box (edgeRadius=0) 0.002u away from a Solid circle
             // (< 0.005u Box2D polygon skin so Physics2D.Distance reports isOverlapped=true and forces HasLiveGeometricClearance
@@ -416,20 +429,21 @@ namespace ZeroEngine.Pathfinding2D.Tests.Editor
             Physics2D.SyncTransforms();
 
             bool skinAllOk = true;
+            var skinTransform = skinBody.transform;
             int skinCallsBefore = TeleportLanding2D.LiveGeometricClearanceCallCount;
-            long skinBefore = System.GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 5; i++)
+            Assert.That(() =>
             {
-                skinBody.transform.position = skinStart;
-                skinAllOk &= TeleportLandingModel2D.TryResolveAndSet(skinBody.transform, skinBody, in skinQuery, out _);
-            }
-            long skinAllocated = System.GC.GetAllocatedBytesForCurrentThread() - skinBefore;
+                for (int i = 0; i < 5; i++)
+                {
+                    skinTransform.position = skinStart;
+                    skinAllOk &= TeleportLandingModel2D.TryResolveAndSet(skinTransform, skinBody, in skinQuery, out _);
+                }
+            }, AllocIs.Not.AllocatingGCMemory(),
+                "Expected 0 managed bytes in forced HasLiveGeometricClearance + IsLiveBodyInsideBoundaryDouble path.");
             int skinCallsExecuted = TeleportLanding2D.LiveGeometricClearanceCallCount - skinCallsBefore;
             Assert.That(skinAllOk, Is.True);
             Assert.That(skinCallsExecuted, Is.EqualTo(5),
                 $"Expected HasLiveGeometricClearance to execute on all 5 measured iterations, got {skinCallsExecuted}.");
-            Assert.That(skinAllocated, Is.EqualTo(0L),
-                $"Expected 0 managed bytes in forced HasLiveGeometricClearance + IsLiveBodyInsideBoundaryDouble path, got {skinAllocated} bytes.");
         }
 
         // =========================================================================

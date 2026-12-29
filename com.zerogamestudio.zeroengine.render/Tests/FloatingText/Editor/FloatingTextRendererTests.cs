@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using TMPro;
 using UnityEngine;
+using UnityEngine.TestTools.Constraints;
 using ZeroEngine.GameFeel;
+using Is = NUnit.Framework.Is;
+using AllocIs = UnityEngine.TestTools.Constraints.Is;
 
 namespace ZeroEngine.FloatingText.Tests
 {
@@ -149,13 +152,19 @@ namespace ZeroEngine.FloatingText.Tests
             var target = new NullTarget();
             renderer.SetClock(.3d, .3d);
             renderer.Draw(target);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int frame = 0; frame < 10; frame++)
+            Assert.That(() =>
             {
-                renderer.SetClock(.3d + frame * .016d, .3d + frame * .016d);
-                renderer.Draw(target);
-            }
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+                var probe = new byte[256];
+                GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+            Assert.That(() =>
+            {
+                for (int frame = 0; frame < 10; frame++)
+                {
+                    renderer.SetClock(.3d + frame * .016d, .3d + frame * .016d);
+                    renderer.Draw(target);
+                }
+            }, AllocIs.Not.AllocatingGCMemory(), "Steady FloatingTextRenderer.Draw must allocate zero managed bytes.");
         }
 
         [Test]
@@ -405,13 +414,19 @@ namespace ZeroEngine.FloatingText.Tests
 
             // Warmup done; steady flash frames allocate 0 bytes.
             var nullTarget = new NullTarget();
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int f = 0; f < 10; f++)
+            Assert.That(() =>
             {
-                renderer.SetClock(.01d + f * .005d, .01d + f * .005d);
-                renderer.Draw(nullTarget);
-            }
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+                var probe = new byte[256];
+                GC.KeepAlive(probe);
+            }, AllocIs.AllocatingGCMemory(), "Unity GC allocation constraint must detect positive control allocations.");
+            Assert.That(() =>
+            {
+                for (int f = 0; f < 10; f++)
+                {
+                    renderer.SetClock(.01d + f * .005d, .01d + f * .005d);
+                    renderer.Draw(nullTarget);
+                }
+            }, AllocIs.Not.AllocatingGCMemory(), "Steady flash FloatingTextRenderer.Draw frames must allocate zero managed bytes.");
         }
 
         private sealed class NullTarget : IFloatingTextDrawTarget
