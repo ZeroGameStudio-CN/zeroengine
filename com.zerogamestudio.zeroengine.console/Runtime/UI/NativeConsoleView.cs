@@ -27,6 +27,8 @@ namespace ZeroEngine.Console.UI
         private bool compactToolbar;
         private bool compactVertical;
         private bool pinnedBarVisible;
+        private bool searchRowYielded;
+        internal float? TestKeyboardHeightOverride;
         private RectTransform actionHint, actionHintTarget;
         private Text actionHintLabel;
         private Vector3[] hintCorners;
@@ -230,7 +232,7 @@ namespace ZeroEngine.Console.UI
             Hint(resizeGrip.gameObject, "拖动调整窗口大小");
 
             RefreshMaximizeButton();
-            RefreshPinnedBar();
+            RebuildPinnedChips();
             RefreshPinButton();
             UpdateCopyHintMessage();
         }
@@ -282,6 +284,7 @@ namespace ZeroEngine.Console.UI
             compactToolbar = false;
             compactVertical = false;
             pinnedBarVisible = false;
+            searchRowYielded = false;
             viewCanvas = null;
             viewScaler = null;
             commandHint = null;
@@ -316,7 +319,9 @@ namespace ZeroEngine.Console.UI
             float scale = touch && area.y > area.x ? 1.2f : 1;
             var localScale = new Vector3(scale, scale, 1);
             if (panel.localScale != localScale) panel.localScale = localScale;
-            float keyboard = touch && TouchScreenKeyboard.visible ? TouchScreenKeyboard.area.height / viewCanvas.scaleFactor : 0;
+            float keyboard = TestKeyboardHeightOverride.HasValue
+                ? Mathf.Max(0f, TestKeyboardHeightOverride.Value)
+                : (touch && TouchScreenKeyboard.visible ? TouchScreenKeyboard.area.height / viewCanvas.scaleFactor : 0);
             Vector2 size;
             Vector2 position;
             if (isMaximized && !touch)
@@ -349,9 +354,10 @@ namespace ZeroEngine.Console.UI
             if (sizeChanged) panel.sizeDelta = size;
             LayoutToolbar(size.x, size.y);
             RefreshTitleBadge();
+            if (!IsOpen || !view || !panel) return;
             if (sizeChanged || force)
             {
-                RefreshPinnedBar();
+                UpdatePinnedBarVisibility();
                 UpdateTopScrollOffsets();
                 UpdateHintLayout();
                 RefreshCompletions();
@@ -382,7 +388,8 @@ namespace ZeroEngine.Console.UI
                 if (searchRow && searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(false);
                 return;
             }
-            if (searchRow && searchVisible && !searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(true);
+            bool showSearch = searchVisible && !searchRowYielded;
+            if (searchRow && searchRow.gameObject.activeSelf != showSearch) searchRow.gameObject.SetActive(showSearch);
 
             if (compact)
             {
@@ -419,6 +426,7 @@ namespace ZeroEngine.Console.UI
             if (!titleBadge) return;
             var gate = host ? host.AccessGate : null;
             var snap = gate != null ? gate.Current : ConsoleAccess.Current?.Current;
+            if (!IsOpen || !view || !titleBadge || !panel) return;
             if (snap == null || snap.Source == ConsoleAccessSource.Editor || snap.Source == ConsoleAccessSource.DevelopmentBuild)
             {
                 if (titleBadge.gameObject.activeSelf) titleBadge.gameObject.SetActive(false);
@@ -528,7 +536,7 @@ namespace ZeroEngine.Console.UI
             var interactable = text.gameObject.AddComponent<ConsoleOutputRowInteractable>();
             interactable.Label = text;
             interactable.BaseColor = text.color;
-            interactable.Clicked = HandleOutputRowClick;
+            interactable.Clicked = (idx, seq, dbl) => HandleOutputRowClick(idx, seq, dbl, requirePriorClick: true);
             interactable.HoverEnter = OnOutputRowHoverEnter;
             interactable.HoverExit = HideActionHint;
             outputRows.Add(text);
@@ -590,52 +598,69 @@ namespace ZeroEngine.Console.UI
             pinHint.Message = pinned ? "取消收藏当前命令" : "收藏当前或最近命令";
         }
 
-        private void RefreshPinnedBar()
+        private void RebuildPinnedChips()
         {
             if (!pinnedBar || !pinnedContent) return;
             for (int i = 0; i < pinnedChipButtons.Count; i++)
                 if (pinnedChipButtons[i]) Destroy(pinnedChipButtons[i].gameObject);
             pinnedChipButtons.Clear();
 
+            float cursorX = 0f;
+            const float chipHeight = 26f;
+            const float spacing = 6f;
+            for (int i = 0; i < pinnedEntries.Count; i++)
+            {
+                var entry = pinnedEntries[i];
+                string text = "★ " + entry.DisplayLabel;
+                float width = Mathf.Clamp(EstimateChipWidth(text), 62f, 184f);
+
+                string capturedCmd = entry.Command;
+                var chip = MakeButton(pinnedContent, "PinnedChip_" + i, text, new Vector2(0, 0.5f),
+                    new Vector2(cursorX, -chipHeight * 0.5f), new Vector2(cursorX + width, chipHeight * 0.5f),
+                    () => _ = TryInteractiveSubmit(capturedCmd, clearDraft: false), 12);
+                chip.targetGraphic.color = new Color(.14f, .18f, .25f, .92f);
+                var chipText = chip.GetComponentInChildren<Text>(true);
+                chipText.color = new Color(.84f, .91f, 1f);
+                Hint(chip.gameObject, capturedCmd + " · 点击执行 · 右键取消收藏");
+                var rightClick = chip.gameObject.AddComponent<ConsolePinChipRightClick>();
+                rightClick.RightClicked = () => UnpinCommand(capturedCmd);
+                pinnedChipButtons.Add(chip);
+                cursorX += width + spacing;
+            }
+            pinnedContent.sizeDelta = new Vector2(Mathf.Max(0f, cursorX - spacing), 0f);
+            UpdatePinnedBarVisibility();
+        }
+
+        private void UpdatePinnedBarVisibility()
+        {
+            if (!pinnedBar || !pinnedContent) return;
             float panelHeight = panel ? panel.sizeDelta.y : preferredSize.y;
             bool hasPopupChoices = (shownPrompt != null && shownPrompt.Options.Count > 0) ||
                 (currentCompletions != null && currentCompletions.Items.Count > 0);
             int choiceCount = shownPrompt != null && shownPrompt.Options.Count > 0
                 ? shownPrompt.Options.Count
                 : (currentCompletions?.Items.Count ?? 0);
-            float popupReserve = hasPopupChoices ? ((choiceCount > 1 ? 32f : 8f) + (fontSize + 10) + 12f) : 48f;
-            float baseChromeTop = compactVertical ? 42f : (searchVisible ? 126f : 86f);
+            float navChrome = choiceCount > 1 ? 32f : 8f;
+            float rowHeight = fontSize + 10;
+            float popupReserve = hasPopupChoices ? (navChrome + rowHeight + 12f) : 48f;
+
+            // R3-I1: When popup choices cannot fit below an open search row, yield searchRow cleanly so
+            // completion navigation never overlaps the search input.
+            bool yieldSearch = !compactVertical && searchVisible && hasPopupChoices &&
+                (panelHeight - 126f - (94f + HintHeight) < navChrome + rowHeight);
+            searchRowYielded = yieldSearch;
+            if (searchRow)
+            {
+                bool showSearch = !compactVertical && searchVisible && !yieldSearch;
+                if (searchRow.gameObject.activeSelf != showSearch) searchRow.gameObject.SetActive(showSearch);
+            }
+
+            bool effectiveSearch = !compactVertical && searchVisible && !yieldSearch;
+            float baseChromeTop = compactVertical ? 42f : (effectiveSearch ? 126f : 86f);
             float minHeightForPins = baseChromeTop + 36f + 94f + HintHeight + popupReserve;
             bool show = !compactVertical && pinnedEntries.Count > 0 && panelHeight >= minHeightForPins;
             pinnedBarVisible = show;
-            pinnedBar.gameObject.SetActive(show);
-            if (show)
-            {
-                float cursorX = 0f;
-                const float chipHeight = 26f;
-                const float spacing = 6f;
-                for (int i = 0; i < pinnedEntries.Count; i++)
-                {
-                    var entry = pinnedEntries[i];
-                    string text = "★ " + entry.DisplayLabel;
-                    float width = Mathf.Clamp(EstimateChipWidth(text), 62f, 184f);
-
-                    string capturedCmd = entry.Command;
-                    var chip = MakeButton(pinnedContent, "PinnedChip_" + i, text, new Vector2(0, 0.5f),
-                        new Vector2(cursorX, -chipHeight * 0.5f), new Vector2(cursorX + width, chipHeight * 0.5f),
-                        () => _ = TryInteractiveSubmit(capturedCmd, clearDraft: false), 12);
-                    chip.targetGraphic.color = new Color(.14f, .18f, .25f, .92f);
-                    var chipText = chip.GetComponentInChildren<Text>(true);
-                    chipText.color = new Color(.84f, .91f, 1f);
-                    Hint(chip.gameObject, capturedCmd + " · 点击执行 · 右键取消收藏");
-                    var rightClick = chip.gameObject.AddComponent<ConsolePinChipRightClick>();
-                    rightClick.RightClicked = () => UnpinCommand(capturedCmd);
-                    pinnedChipButtons.Add(chip);
-                    cursorX += width + spacing;
-                }
-                pinnedContent.sizeDelta = new Vector2(Mathf.Max(0f, cursorX - spacing), 0f);
-            }
-
+            if (pinnedBar.gameObject.activeSelf != show) pinnedBar.gameObject.SetActive(show);
             UpdateTopScrollOffsets();
         }
 
@@ -697,10 +722,11 @@ namespace ZeroEngine.Console.UI
 
         private float GetOutputTopInset()
         {
-            float baseTop = compactVertical ? 42f : ((searchVisible ? 126f : 86f) + PinnedBarOffset);
+            bool effectiveSearch = !compactVertical && searchVisible && !searchRowYielded;
+            float baseTop = compactVertical ? 42f : ((effectiveSearch ? 126f : 86f) + PinnedBarOffset);
             if (!panel) return baseTop;
             float available = panel.sizeDelta.y - (90f + HintHeight);
-            if (available <= 0f) return Mathf.Max(0f, panel.sizeDelta.y - (90f + HintHeight));
+            if (available <= 0f) return 0f;
             float maxTop = Mathf.Max(42f, available - 12f);
             return Mathf.Min(baseTop, Mathf.Min(maxTop, available));
         }
@@ -713,12 +739,15 @@ namespace ZeroEngine.Console.UI
             if (scroll)
             {
                 var rt = scroll.GetComponent<RectTransform>();
-                float bottomInset = 90f + HintHeight;
+                float panelH = panel ? panel.sizeDelta.y : preferredSize.y;
+                float bottomInset = Mathf.Min(90f + HintHeight, Mathf.Max(0f, panelH));
                 float topInset = GetOutputTopInset();
-                if (panel && bottomInset + topInset > panel.sizeDelta.y)
-                    topInset = Mathf.Max(0f, panel.sizeDelta.y - bottomInset);
+                if (bottomInset + topInset > panelH)
+                    topInset = Mathf.Max(0f, panelH - bottomInset);
                 rt.offsetMin = new Vector2(12, bottomInset);
                 rt.offsetMax = new Vector2(-12, -topInset);
+                bool showScroll = (panelH - bottomInset - topInset) > 1f;
+                if (scroll.gameObject.activeSelf != showScroll) scroll.gameObject.SetActive(showScroll);
             }
         }
 
@@ -737,7 +766,7 @@ namespace ZeroEngine.Console.UI
             commandHint.Show(hint);
             if (wasVisible != commandHint.IsVisible)
             {
-                RefreshPinnedBar();
+                UpdatePinnedBarVisibility();
                 UpdateHintLayout();
             }
         }
@@ -906,7 +935,7 @@ namespace ZeroEngine.Console.UI
         {
             ApplyLogSearchVisibility(!searchVisible);
             CancelCompletion();
-            if (searchVisible) { logSearch.Select(); logSearch.ActivateInputField(); }
+            if (searchVisible && searchRow && searchRow.gameObject.activeSelf) { logSearch.Select(); logSearch.ActivateInputField(); }
             else
             {
                 logSearch.SetTextWithoutNotify(string.Empty);
@@ -932,9 +961,9 @@ namespace ZeroEngine.Console.UI
                 logSearch.SetTextWithoutNotify(outputQuery);
                 SetOutputQuery(outputQuery);
             }
-            if (searchRow) searchRow.gameObject.SetActive(visible);
+            if (searchRow) searchRow.gameObject.SetActive(visible && !compactVertical && !searchRowYielded);
             searchButton.targetGraphic.color = visible ? SelectedColor : SurfaceColor;
-            RefreshPinnedBar();
+            UpdatePinnedBarVisibility();
             UpdateTopScrollOffsets();
         }
 

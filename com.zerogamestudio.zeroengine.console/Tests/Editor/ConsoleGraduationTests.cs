@@ -313,7 +313,7 @@ namespace ZeroEngine.Console.Tests
                 IsMaximized = true,
                 OutputLevelFilter = (int)ConsoleOutputLevelFilter.WarningsAndErrors,
                 History = new List<string> { "ze-help", "ze-help", "  ze-snapshot  ", "", "ze-session" },
-                PinnedCommands = new List<string> { "快照|ze-snapshot", "快照|ze-snapshot", "ze-help \"a|b\"", "ze-help a|ze-clear" }
+                PinnedCommands = new List<string> { "快照|ze-snapshot", "快照|ze-snapshot", "ze-help \"a|b\"", "ze-help a|ze-clear", "echo |ze-clear" }
             });
 
             Assert.That(store.TryLoad(out var loaded), Is.True);
@@ -323,11 +323,12 @@ namespace ZeroEngine.Console.Tests
             Assert.That(loaded.IsMaximized, Is.True);
             Assert.That(loaded.HasCustomizedPins, Is.True);
             Assert.That(loaded.History, Is.EqualTo(new[] { "ze-help", "ze-snapshot", "ze-session" }));
-            // R2-I4: Unquoted pipe command "ze-help a|ze-clear" must stay verbatim as Command, not split into label+command.
-            Assert.That(loaded.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-snapshot", "ze-help \"a|b\"", "ze-help a|ze-clear" }));
+            // R2-I4 + R3-M1: Unquoted pipe commands ("ze-help a|ze-clear" & "echo |ze-clear") must stay verbatim as Command.
+            Assert.That(loaded.PinnedEntries.Select(p => p.Command), Is.EqualTo(new[] { "ze-snapshot", "ze-help \"a|b\"", "ze-help a|ze-clear", "echo |ze-clear" }));
             Assert.That(loaded.PinnedEntries[0].Label, Is.EqualTo("快照"));
             Assert.That(loaded.PinnedEntries[1].Label, Is.Empty);
             Assert.That(loaded.PinnedEntries[2].Label, Is.Empty);
+            Assert.That(loaded.PinnedEntries[3].Label, Is.Empty);
 
             using var registry = new ConsoleRegistry();
             using var session = new ConsoleSession(registry, historyCapacity: 4);

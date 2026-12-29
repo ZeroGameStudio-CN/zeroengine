@@ -94,18 +94,18 @@ namespace ZeroEngine.Console
             int sep = trimmed.IndexOf('|');
             if (sep > 0 && sep < trimmed.Length - 1)
             {
-                string left = trimmed.Substring(0, sep).Trim();
+                string rawLeft = trimmed.Substring(0, sep);
                 string right = trimmed.Substring(sep + 1).Trim();
-                bool looksLikeLabel = left.Length > 0 && left.Length <= 16 && !string.IsNullOrEmpty(right);
-                for (int i = 0; looksLikeLabel && i < left.Length; i++)
+                bool looksLikeLabel = rawLeft.Length > 0 && rawLeft.Length <= 16 && !string.IsNullOrEmpty(right);
+                for (int i = 0; looksLikeLabel && i < rawLeft.Length; i++)
                 {
-                    char c = left[i];
+                    char c = rawLeft[i];
                     if (char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '-' || c == '/' || c == '\\' || c == '|')
                         looksLikeLabel = false;
                 }
                 if (looksLikeLabel)
                 {
-                    entry = new ConsolePinnedCommand(left, right);
+                    entry = new ConsolePinnedCommand(rawLeft, right);
                     return true;
                 }
             }

@@ -85,7 +85,7 @@ namespace ZeroEngine.Console.UI
         internal long RowSequence;
         internal Text Label;
         internal Color BaseColor;
-        internal Action<int, long, bool> Clicked;
+        internal Func<int, long, bool, bool> Clicked;
         internal Action<RectTransform, int> HoverEnter;
         internal Action<RectTransform> HoverExit;
         private float lastClickTime = -10f;
@@ -103,9 +103,17 @@ namespace ZeroEngine.Console.UI
             float now = Time.unscaledTime;
             bool sameEntry = RowSequence > 0L && lastClickSequence == RowSequence;
             bool isDouble = sameEntry && (eventData.clickCount >= 2 || (now - lastClickTime <= 0.32f));
-            lastClickTime = isDouble ? -10f : now;
-            lastClickSequence = isDouble ? -1L : RowSequence;
-            Clicked?.Invoke(RowIndex, RowSequence, isDouble);
+            bool accepted = Clicked != null && Clicked(RowIndex, RowSequence, isDouble);
+            if (!accepted || isDouble)
+            {
+                lastClickTime = -10f;
+                lastClickSequence = -1L;
+            }
+            else
+            {
+                lastClickTime = now;
+                lastClickSequence = RowSequence;
+            }
         }
 
         public void OnPointerEnter(PointerEventData eventData)

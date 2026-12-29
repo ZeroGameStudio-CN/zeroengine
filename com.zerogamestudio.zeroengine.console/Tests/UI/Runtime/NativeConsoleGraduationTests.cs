@@ -74,19 +74,23 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(secondView.UnpinCommand("ze-help a|ze-session"), Is.True);
                 Assert.That(secondView.PinnedEntries, Is.Empty);
 
-                // R2-I3: Re-enabling same profile A is idempotent (no duplicate history).
+                // R2-I3 + R3-I3: Re-enabling same profile A is idempotent AND preserves unpersisted live history.
+                var unpersistedRun = secondHost.ExecuteAsync("ze-help");
+                while (!unpersistedRun.IsCompleted) yield return null;
                 secondView.EnablePersistence("test-a", storeA);
                 Assert.That(secondView.PinnedEntries, Is.Empty, "Emptying all pins must survive reload.");
-                Assert.That(secondHost.Session.GetHistory(), Is.EqualTo(new[] { "ze-session" }),
-                    "Re-enabling same profile must not duplicate history entries.");
+                Assert.That(secondHost.Session.GetHistory(), Is.EqualTo(new[] { "ze-session", "ze-help" }),
+                    "Re-enabling same profile must preserve unpersisted live history without duplication.");
 
-                // R2-M2: Stopping host then modifying settings preserves profile A's history.
+                // R2-M2 + R3-M3: Stopping host (including native-disable-before-host-disable order) preserves history on setting saves.
+                secondView.enabled = false;
                 secondHost.enabled = false;
+                secondView.enabled = true;
                 secondView.SetMaximized(true);
                 secondView.SetMaximized(false);
                 Assert.That(storeA.TryLoad(out var afterStopA), Is.True);
-                Assert.That(afterStopA.History, Is.EqualTo(new[] { "ze-session" }),
-                    "Saving settings after host stop must preserve final session history.");
+                Assert.That(afterStopA.History, Is.EqualTo(new[] { "ze-session", "ze-help" }),
+                    "Saving settings after native-then-host disable must preserve final session history.");
 
                 // R2-I3 + R2-M5: Switching to clean profile B clears A's history from session, does not leak into B,
                 // and saving unrelated settings does NOT freeze defaults when HasCustomizedPins is false.
@@ -213,12 +217,21 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(view.InputField.text, Is.EqualTo("keep-across-dblclick"),
                     "Real double-click (click 1 + click 2) must restore pre-click draft.");
 
-                // I9 + R2-I2: While awaiting confirmation prompt, BOTH click 1 and click 2 are blocked without touching draft/history.
+                // I9 + R2-I2 + R3-I2: While awaiting confirmation prompt, BOTH click 1 and click 2 (including real PointerEventData)
+                // are blocked without touching draft/history, AND a rejected first pointer click must NEVER prime a double-click rerun!
                 var pendingConfirm = view.SubmitAsync("ux-confirm");
                 yield return null;
                 view.InputField.text = "keep-during-confirm";
                 int historyBefore = host.Session.GetHistory().Length;
                 chip.onClick.Invoke();
+                var row0Interactable = view.transform.Find("ZE Console/Panel/Output/Viewport/Content")
+                    .GetComponentInChildren<ConsoleOutputRowInteractable>(false);
+                var ptrClick = new UnityEngine.EventSystems.PointerEventData(UnityEngine.EventSystems.EventSystem.current)
+                {
+                    button = UnityEngine.EventSystems.PointerEventData.InputButton.Left,
+                    clickCount = 1
+                };
+                row0Interactable.OnPointerClick(ptrClick);
                 view.ClickOutputRow(0, doubleClick: false);
                 view.ClickOutputRow(0, doubleClick: true);
                 yield return null;
@@ -230,6 +243,11 @@ namespace ZeroEngine.Console.UI.Tests
                 declineBtn.onClick.Invoke();
                 while (!pendingConfirm.IsCompleted) yield return null;
                 yield return null;
+                // Immediately click row 0 via real PointerEventData (<0.32s after rejected click): must refill ONLY, never rerun!
+                row0Interactable.OnPointerClick(ptrClick);
+                yield return null;
+                Assert.That(pingCount, Is.EqualTo(2), "Rejected pointer click 1 must not prime a subsequent double-click rerun.");
+                Assert.That(view.InputField.text, Is.EqualTo("ux-ping"));
 
                 // 4) Chinese description fuzzy completion shows Chinese summary, escapes rich text, and never splits surrogates.
                 view.InputField.text = "无敌";
@@ -263,7 +281,14 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(filterLabel.text, Does.Contain("2警"));
                 Assert.That(filterLabel.text, Does.Contain("3错"));
 
-                // I6 + R2-I1 + R2-I6: Compact portrait width (<460) and tight height (310 with hint+multi-completion, and 208) keep zero overlap and non-negative output height.
+                // I6 + R3-I1 + R3-I6 + R3-M8: Tight 310px height WITH open search + real Hint + 4 snapshot sections yields searchRow
+                // cleanly (zero overlap) AND typing reuses existing pinned chip button instances without recreating them.
+                using var s1 = host.RegisterSnapshot("alpha", _ => new Dictionary<string, object> { ["v"] = 1 }, "A");
+                using var s2 = host.RegisterSnapshot("beta", _ => new Dictionary<string, object> { ["v"] = 2 }, "B");
+                using var s3 = host.RegisterSnapshot("gamma", _ => new Dictionary<string, object> { ["v"] = 3 }, "C");
+                using var s4 = host.RegisterSnapshot("delta", _ => new Dictionary<string, object> { ["v"] = 4 }, "D");
+
+                var chipBeforeTyping = view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "PinnedChip_0");
                 view.ResizePanel(new Vector2(ConsolePreferencesData.MinPanelWidth, 310f));
                 view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "搜索日志").onClick.Invoke();
                 yield return null;
@@ -271,6 +296,7 @@ namespace ZeroEngine.Console.UI.Tests
                 var filterRt = (RectTransform)view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "日志级别").transform;
                 var followRt = (RectTransform)view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "跟随").transform;
                 var outputRt = (RectTransform)view.transform.Find("ZE Console/Panel/Output");
+                var searchRowGo = view.transform.Find("ZE Console/Panel/LogSearchRow").gameObject;
                 var filterCorners = new Vector3[4];
                 var followCorners = new Vector3[4];
                 filterRt.GetWorldCorners(filterCorners);
@@ -279,26 +305,43 @@ namespace ZeroEngine.Console.UI.Tests
                     "Filter button must not overlap Follow button at minimum panel width.");
                 Assert.That(outputRt.rect.height, Is.GreaterThanOrEqualTo(0f),
                     "Output viewport height must stay non-negative even with search bar open at tight height.");
-                view.DismissOrClose(); // close search bar
 
-                // R2-I1: Multi-item completions stay visible at heights 310 and 300 (even with search open) when pinned bar yields.
-                view.InputField.text = "ux-";
-                view.InputField.caretPosition = 3;
+                // Keep search open and query multi-section snapshot completions with real Hint visible!
+                view.InputField.text = "ze-snapshot ";
+                view.InputField.caretPosition = "ze-snapshot ".Length;
                 deadline = Time.realtimeSinceStartupAsDouble + 3d;
                 while (view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion") < 1 &&
                        Time.realtimeSinceStartupAsDouble < deadline)
                     yield return null;
                 Assert.That(view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion"),
-                    Is.GreaterThanOrEqualTo(1), "Multi-item completion must remain visible at height 310 by yielding pinned bar.");
-                view.DismissOrClose();
+                    Is.GreaterThanOrEqualTo(1), "Multi-item snapshot completion must remain visible at height 310 even with search open.");
+                Assert.That(searchRowGo.activeSelf, Is.False,
+                    "Search row must cleanly yield while popup needs vertical space at 310px height (zero overlap).");
+                var chipAfterTyping = view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "PinnedChip_0");
+                Assert.That(ReferenceEquals(chipBeforeTyping, chipAfterTyping), Is.True,
+                    "Completion refresh must reuse existing pinned chip buttons without destroying/recreating them.");
+                view.DismissOrClose(); // dismiss completions -> searchRow restores
+                Assert.That(searchRowGo.activeSelf, Is.True, "Search row must restore once completions dismiss.");
+                view.DismissOrClose(); // close search bar
 
-                // R2-I6: Soft-keyboard compressed panel height (208px) collapses toolbar and keeps non-negative output height.
+                // R2-I6 + R3-M2: Drive real UpdateViewLayout via TestKeyboardHeightOverride to hit 208px (compactVertical) and 132px.
+                var canvasRt = (RectTransform)view.transform.Find("ZE Console");
                 var panelRt = (RectTransform)view.transform.Find("ZE Console/Panel");
-                panelRt.sizeDelta = new Vector2(400f, 208f);
+                view.TestKeyboardHeightOverride = Mathf.Max(0f, canvasRt.rect.height - 32f - 208f);
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+                Assert.That(panelRt.rect.height, Is.EqualTo(208f).Within(2f));
+                Assert.That(view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "清空").gameObject.activeSelf,
+                    Is.False, "Toolbar must collapse under compactVertical at 208px height.");
+                Assert.That(outputRt.rect.height, Is.GreaterThanOrEqualTo(0f));
+
+                view.TestKeyboardHeightOverride = Mathf.Max(0f, canvasRt.rect.height - 32f - 132f);
                 yield return null;
                 Canvas.ForceUpdateCanvases();
                 Assert.That(outputRt.rect.height, Is.GreaterThanOrEqualTo(0f),
-                    "Output viewport height must remain non-negative at 208px soft-keyboard height.");
+                    "Output viewport height must stay non-negative even at extreme 132px height.");
+                view.TestKeyboardHeightOverride = null;
+                yield return null;
 
                 // R2-I4 + JsonUtility v1 migration roundtrip (even when SchemaVersion field was absent in legacy JSON).
                 var legacyV1 = JsonUtility.FromJson<ConsolePreferencesData>(
