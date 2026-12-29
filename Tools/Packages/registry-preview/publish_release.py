@@ -122,6 +122,15 @@ def stage_origin(cohorts, output):
     return {'verifiedOriginVersions': len(entries)}
 
 
+def _semver_key(ver: str) -> tuple:
+    core, _, pre = ver.partition('-')
+    nums = tuple(int(p) for p in core.split('.'))
+    if not pre:
+        return (nums, 1, ())
+    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split('.'))
+    return (nums, 0, parts)
+
+
 def build_candidate(previous, entries, release_base, metadata):
     catalog = deepcopy(previous)
     catalog['updatedAt'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
@@ -158,7 +167,7 @@ def build_candidate(previous, entries, release_base, metadata):
         product['summary'] = {key: item[key] for key in SUMMARY if key in item}
         channel = 'preview' if '-' in version else 'latest'
         old = product['tags'].get(channel)
-        if channel == 'preview' or old is None or tuple(map(int, old.split('.'))) < tuple(map(int, version.split('.'))):
+        if old is None or _semver_key(old) < _semver_key(version):
             product['tags'][channel] = version
     for name, product in catalog['packages'].items():
         for version, value in product['versions'].items():

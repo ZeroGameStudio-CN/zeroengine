@@ -49,6 +49,53 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def atomic_dump(path: Path, value) -> None:
+    """Atomically write JSON receipt/intent so crashes never leave half-written files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')
+    try:
+        tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _archive_partial_promotion(output: Path, promotion: Path) -> None:
+    if promotion.exists() and not (promotion / 'promotion-receipt.json').is_file():
+        promotion.rename(output / ('partial-promotion-' + uuid.uuid4().hex))
+
+
+def _validate_promotion_receipt(receipt: dict, before: Path, tag: str) -> dict:
+    if not isinstance(receipt, dict) or not receipt.get('admissionReady'):
+        raise ValueError('Existing promotion-receipt.json is not admissionReady')
+    if receipt.get('previousCatalogSha256') != sha(before):
+        raise ValueError('Existing promotion-receipt.json does not match baseline catalog SHA-256')
+    gh_url = str(receipt.get('githubRelease') or '')
+    if not gh_url.endswith('/' + tag):
+        raise ValueError(f'Existing promotion-receipt.json tag differs from expected {tag}')
+    return receipt
+
+
+def _verify_public_kv_readback(entries: list[dict], *, public_base: str = PUBLIC, attempts: int = 4) -> bool:
+    """Bounded cache-bypassing readback of one newly admitted version on the live edge."""
+    if not entries or not public_base.startswith('https://'):
+        return False
+    probe = entries[0]
+    name, ver, record = probe['name'], probe['version'], probe['record']
+    url = f'{public_base.rstrip("/")}/{name}/{ver}'
+    from publish_release import check_version
+    for attempt in range(attempts):
+        try:
+            raw = get(url, 512 * 1024)
+            doc = json.loads(raw.decode('utf-8'))
+            check_version(name, ver, doc, record)
+            return True
+        except Exception:
+            if attempt + 1 < attempts:
+                time.sleep(min(1.5 * (attempt + 1), 4.0))
+    return False
+
+
 def resolve_delivery_matrix(
     matrix_path: Path | None,
     selection: dict[str, str | None],
@@ -392,6 +439,12 @@ def release(args, selection, output):
     control_sources = {name: sha(SOURCE / name) for name in ('edge-router.mjs', 'wrangler.toml')}
     cas_backend = _open_cas_backend(args, storage_mode) if storage_mode in ('r2', 'kv') else None
     cas_hmac_key = load_hmac_key(key_file=getattr(args, 'hmac_key_file', None))
+    if storage_mode in ('r2', 'kv') and getattr(args, 'r2_local_root', None) is None and not cas_hmac_key:
+        raise ValueError(
+            f'Production {storage_mode.upper()} Catalog v4 requires CATALOG_HMAC_KEY '
+            '(set ZE_CATALOG_HMAC_KEY, --hmac-key-file, or %LOCALAPPDATA%/ZgsZeRegistry/catalog-hmac.key); '
+            'refusing to publish an unsigned current pointer'
+        )
 
     with release_lock() as lock:
         if not args.resume:
@@ -410,14 +463,20 @@ def release(args, selection, output):
                 control.mkdir()
                 shutil.copyfile(SOURCE / 'wrangler.toml', control / 'wrangler.toml')
                 cas_snapshot = None
+                cas_baseline_root_sha = None
+                cas_baseline_gen = None
                 if storage_mode in ('r2', 'kv') and cas_backend is not None:
                     cas_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
                     if cas_ptr is not None:
+                        cas_baseline_root_sha = cas_ptr.get('rootSha256')
+                        cas_baseline_gen = cas_ptr.get('generation')
                         cas_snapshot = read_snapshot(cas_backend, cas_ptr)
                         catalog = cas_snapshot
                         # Persist exact pre-commit CAS snapshot (stripped to v3 schema) as baseline catalog.
                         before.write_text('export default ' + json.dumps(_strip_cas_metadata(catalog), indent=2) + ';\n', encoding='utf-8')
                     else:
+                        if getattr(args, 'r2_local_root', None) is None:
+                            raise ValueError(f'Production {storage_mode.upper()} Catalog v4 current pointer is missing; run explicit migration/recovery before publishing')
                         catalog = catalog_json(before)
                 else:
                     catalog = catalog_json(before)
@@ -433,9 +492,9 @@ def release(args, selection, output):
                             pkg_name: dict(doc.get('versions') or {})
                             for pkg_name, doc in prev_docs.items()
                         }
-                        dump(output / 'r2-previous-metadata.json', prev_meta_map)
+                        atomic_dump(output / 'r2-previous-metadata.json', prev_meta_map)
                     else:
-                        dump(output / 'r2-previous-metadata.json', {})
+                        atomic_dump(output / 'r2-previous-metadata.json', {})
                 audit_delivery(prepared, signed=None, testables=testable_packages,
                                catalog_packages=catalog['packages'],
                                output_file=output / 'delivery-audit-prepared.json')
@@ -447,7 +506,10 @@ def release(args, selection, output):
                            'controlSources': control_sources, 'workerTools': worker_tools,
                            'beforeVersion': version, 'planSha256': plan_sha,
                            'tag': f'ze-upm-{args.commit[:8]}-{plan_sha[:12]}'}
-                dump(intent_file, details)
+                if cas_baseline_root_sha is not None:
+                    details['baselineRootSha256'] = cas_baseline_root_sha
+                    details['baselineGeneration'] = cas_baseline_gen
+                atomic_dump(intent_file, details)
                 return details
 
             intent = timed(output, 'prepare', prepare)
@@ -497,22 +559,52 @@ def release(args, selection, output):
             github_base = f"https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/{intent['tag']}/"
             backup_report = None
             cas_commit_receipt = output / 'r2-commit-receipt.json'
+            cas_commit_intent = output / 'kv-commit-intent.json'
+            expected_base_root = intent.get('baselineRootSha256')
+
+            # Idempotent crash recovery: if a pre-flip commit intent exists and live `current`
+            # already matches our exact run + rootSha256, materialize the commit receipt safely.
+            if not cas_commit_receipt.is_file() and cas_commit_intent.is_file():
+                saved_intent = read(cas_commit_intent)
+                saved_ptr = saved_intent.get('pointer') or {}
+                live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                if (live_ptr is not None
+                        and live_ptr.get('releaseId') == intent['run']
+                        and live_ptr.get('rootSha256') == saved_ptr.get('rootSha256')):
+                    atomic_dump(cas_commit_receipt, saved_ptr)
+
+            # Fail closed on --resume if another release advanced live `current` since prepare()!
+            if not cas_commit_receipt.is_file() and expected_base_root is not None:
+                live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
+                if live_ptr is None or live_ptr.get('rootSha256') != expected_base_root:
+                    raise ValueError(
+                        f'{storage_mode.upper()} Catalog v4 baseline drifted since prepare() '
+                        f'(expected {expected_base_root}, live {live_ptr.get("rootSha256") if live_ptr else None}); '
+                        'start a fresh release from the latest catalog'
+                    )
+
+            public_verified = None
             if storage_mode == 'kv':
                 # KV stores metadata/indexes only; overlap immutable KV object staging with GitHub
                 # backup upload, and flip the single `current` pointer ONLY after BOTH succeed!
                 promoted = promotion / 'promotion-receipt.json'
                 if cas_commit_receipt.is_file():
                     if not promoted.exists():
+                        _archive_partial_promotion(output, promotion)
                         timed(output, 'github', lambda: prepare_backup(
                             before, [export], intent['tag'], promotion, local_proof,
                             previous_metadata=prev_meta_obj,
                         ))
-                    backup_report = read(promoted)
+                    backup_report = _validate_promotion_receipt(read(promoted), before, intent['tag'])
                     pointer = read(cas_commit_receipt)
                     live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
-                    if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
+                    if (live_ptr is None
+                            or live_ptr.get('rootSha256') != pointer.get('rootSha256')
+                            or live_ptr.get('releaseId') != intent['run']):
                         raise ValueError('Resumed KV Catalog v4 commit receipt no longer matches active pointer')
                 else:
+                    # Do NOT pass unverified prepare-time prev_meta_obj into stage_release_v4;
+                    # cas_backend._cache + LocalSha256Cache provide 0ms SHA-256-verified metadata hits.
                     publish_tasks: dict[str, callable] = {
                         'kv_stage': lambda: stage_release_v4(
                             cas_backend,
@@ -523,28 +615,39 @@ def release(args, selection, output):
                             hmac_key=cas_hmac_key,
                             store_blobs=False,
                             github_base=github_base,
-                            preloaded_metadata=prev_meta_obj,
                         ),
                     }
                     if not promoted.exists():
+                        _archive_partial_promotion(output, promotion)
                         publish_tasks['github'] = lambda: prepare_backup(
                             before, [export], intent['tag'], promotion, local_proof,
                             previous_metadata=prev_meta_obj,
                         )
                     publish_results = run_post_sign_parallel(publish_tasks, output=output)
-                    backup_report = read(promoted)
+                    backup_report = _validate_promotion_receipt(read(promoted), before, intent['tag'])
                     if lock.poll() is not None:
                         raise RuntimeError('The Worker01 release lock was lost')
-                    pointer = timed(output, 'kv_commit', lambda: flip_pointer_v4(cas_backend, publish_results['kv_stage']))
-                    dump(cas_commit_receipt, pointer)
+                    staged_v4 = publish_results['kv_stage']
+                    atomic_dump(cas_commit_intent, {
+                        'run': intent['run'],
+                        'tag': intent['tag'],
+                        'baselineRootSha256': expected_base_root,
+                        'pointer': staged_v4['pointer'],
+                    })
+                    pointer = timed(output, 'kv_commit', lambda: flip_pointer_v4(cas_backend, staged_v4))
+                    atomic_dump(cas_commit_receipt, pointer)
+                if getattr(args, 'r2_local_root', None) is None:
+                    public_verified = timed(output, 'public_verify', lambda: _verify_public_kv_readback(origin_receipt['entries']))
             else:
                 if cas_commit_receipt.is_file():
                     pointer = read(cas_commit_receipt)
                     live_ptr, _ = read_current(cas_backend, hmac_key=cas_hmac_key)
-                    if live_ptr is None or live_ptr.get('rootSha256') != pointer.get('rootSha256'):
+                    if (live_ptr is None
+                            or live_ptr.get('rootSha256') != pointer.get('rootSha256')
+                            or live_ptr.get('releaseId') != intent['run']):
                         raise ValueError(f'Resumed {storage_mode.upper()} Catalog v4 commit receipt no longer matches active pointer')
                 else:
-                    pointer = timed(output, f'{storage_mode}_commit', lambda: commit_release_v4(
+                    staged_r2 = stage_release_v4(
                         cas_backend,
                         entries=origin_receipt['entries'],
                         release_id=intent['run'],
@@ -553,9 +656,15 @@ def release(args, selection, output):
                         hmac_key=cas_hmac_key,
                         store_blobs=True,
                         github_base=github_base,
-                        preloaded_metadata=prev_meta_obj,
-                    ))
-                    dump(cas_commit_receipt, pointer)
+                    )
+                    atomic_dump(cas_commit_intent, {
+                        'run': intent['run'],
+                        'tag': intent['tag'],
+                        'baselineRootSha256': expected_base_root,
+                        'pointer': staged_r2['pointer'],
+                    })
+                    pointer = timed(output, f'{storage_mode}_commit', lambda: flip_pointer_v4(cas_backend, staged_r2))
+                    atomic_dump(cas_commit_receipt, pointer)
                 if async_queue is not None:
                     backup_report = timed(output, 'github_enqueue', lambda: enqueue_backup(
                         Path(async_queue),
@@ -571,17 +680,22 @@ def release(args, selection, output):
                 else:
                     promoted = promotion / 'promotion-receipt.json'
                     if not promoted.exists():
+                        _archive_partial_promotion(output, promotion)
                         timed(output, 'github', lambda: prepare_backup(
                             before, [export], intent['tag'], promotion, local_proof,
                             previous_metadata=prev_meta_obj,
                         ))
-                    backup_report = read(promoted)
+                    backup_report = _validate_promotion_receipt(read(promoted), before, intent['tag'])
             digest = None
+            mirror_synced = False
+            mirror_error = None
             if storage_mode == 'kv' and candidate.is_file() and manifest_before.is_file():
                 try:
                     digest = finish_catalog(manifest_before, candidate)
-                except ValueError:
+                    mirror_synced = True
+                except ValueError as exc:
                     digest = None
+                    mirror_error = str(exc)
             report = {
                 'commit': args.commit,
                 'packages': signature['versions'],
@@ -589,7 +703,12 @@ def release(args, selection, output):
                 'catalogPointer': pointer,
                 'githubBackup': backup_report,
                 'unityProof': str(local_proof),
+                'mirrorSynced': mirror_synced,
             }
+            if public_verified is not None:
+                report['publicVerified'] = public_verified
+            if mirror_error is not None:
+                report['mirrorError'] = mirror_error
             if digest is not None:
                 report['catalogSha256'] = digest
         else:
@@ -628,7 +747,7 @@ def release(args, selection, output):
         except (RuntimeError, subprocess.TimeoutExpired):
             report['workerStagingRetained'] = intent['run']
         report['seconds'] = round(time.monotonic() - start, 3)
-        dump(completed_file, report)
+        atomic_dump(completed_file, report)
         return report
 
 
@@ -659,7 +778,7 @@ def main():
     parser.add_argument('--hmac-key-file', type=Path,
                         help='Optional path to local CATALOG_HMAC_KEY file (falls back to ZE_CATALOG_HMAC_KEY or %%LOCALAPPDATA%%/ZgsZeRegistry/catalog-hmac.key)')
     parser.add_argument('--r2-local-root', type=Path,
-                        help='Local CAS directory backend for testing --storage r2|kv without network credentials')
+                        help='Swap only the CAS storage backend to a local directory (WARNING: still uses live Worker01/GitHub unless mocked; for isolated CAS testing prefer catalog_store.py / unit tests)')
     parser.add_argument('--async-github-backup', type=Path,
                         help='Durable async GitHub backup queue directory (requires --storage r2)')
     parser.add_argument('--warm-slot', default=os.environ.get('ZE_RELEASE_WARM_SLOT', 'auto'),

@@ -73,26 +73,37 @@ Use the ZE main checkout and a tested full source commit. Set `ZE_RELEASE_EDITOR
 to the active validated Unity Editor executable (`verify_release.py` dynamically
 detects the Editor version from `--editor` and isolates warm sign-verify caches
 per Editor version — no hardcoded Unity version or drive path) and
-`ZE_RELEASE_WRANGLER` to the installed Wrangler JavaScript entry point. The
-controller also uses the existing `unity`, `node`, `ssh zgs-worker-linux-01`, `gh`
-and Wrangler operator sessions, plus the local HMAC signing key
-(`ZE_CATALOG_HMAC_KEY` or `%LOCALAPPDATA%/ZgsZeRegistry/catalog-hmac.key`). The
-signing credentials stay with the installed Worker01 publisher.
+`ZE_RELEASE_WRANGLER` to the installed Wrangler JavaScript entry point (optional
+when `CF_ACCOUNT_ID` + `CF_API_TOKEN` are set). The controller uses `node`,
+`ssh zgs-worker-linux-01`, `gh`, Wrangler OAuth (or KV API token), and the
+required local HMAC signing key (`ZE_CATALOG_HMAC_KEY`, `--hmac-key-file`, or
+`%LOCALAPPDATA%/ZgsZeRegistry/catalog-hmac.key`); the `unity` CLI is optional
+and used only as an automatic fallback when direct Editor `-batchmode` lacks
+local licensing. The signing credentials stay with the installed Worker01
+publisher.
 
 ```text
 python -B Tools/Packages/registry-preview/release.py --commit <tested-commit> --package <changed-package-id> --delivery-matrix Tools/Packages/registry-preview/delivery-matrix.json --output <new-external-directory>
 ```
 
 By default, `release.py` auto-detects `--storage` from `wrangler.toml` (`kv` when
-`ZE_CATALOG_KV` is bound, `r2` when `ZE_CATALOG_R2` is bound, else `embedded`)
-and defaults `--warm-slot` to `auto` (dynamic per-Editor-version cache under
-`ZgsZeRegistry/warm-slots/unity-<detected-version>/`, with automatic cold
-fallback on new packages, dependency/asmdef/plugin/Editor-version changes, Agent
-releases, or `--force-cold`). In `kv` mode, post-sign delivery audit and Unity
-verification run in parallel, Worker01 + GitHub Release backups publish before
-flipping the HMAC-signed KV `current` pointer (~3 seconds, zero Worker
-redeploy), and `release-manifest.mjs` is mirrored for offline `--check` and
-emergency rollback parity.
+`ZE_CATALOG_KV` is bound, `r2` when `ZE_CATALOG_R2` is bound, else `embedded`),
+defaults `--warm-slot` to `auto` (dynamic per-Editor-version cache under
+`ZgsZeRegistry/warm-slots/unity-<detected-version>/`, treating routine internal
+`com.zerogamestudio.*` version bumps on identical dependency edges as warm-safe
+while failing closed to cold on new packages, added/removed dependency edges,
+non-ZE dependency pins, `.asmdef`/plugin/Editor-version/delivery-profile changes,
+Agent releases, or `--force-cold`, and auto-self-healing stale slots), and
+defaults `--unity-launcher` to `auto` (direct `Editor/Unity -batchmode -quit
+-nographics` with automatic `unity` CLI fallback). In `kv` mode:
+- `prepare` fetches previous metadata only for touched packages via local
+  SHA-256 `cas-cache` -> verified edge HTTPS fast-read -> CAS backend fallback;
+- post-sign `delivery_audit` and `unity` verification run in parallel (sharing
+  verified `.tgz` archives via `ZgsZeRegistry/blobs/sha256/`);
+- `kv_stage` (immutable single-batch KV upload) overlaps in parallel with
+  4-way parallel GitHub Release asset backup before flipping the HMAC-signed KV
+  `current` pointer (~3s, zero Worker redeploy) and running live edge readback;
+- `release-manifest.mjs` is mirrored for offline `--check` and emergency rollback.
 
 Repeat `--package` for a related cohort. The command reuses admitted dependencies
 when their pins, source tree and signer agree. A changed package needs a new
@@ -105,7 +116,7 @@ receipt before Unity verification. Pass `--project <consumer-project>` to also
 check that project's `Packages/ZEArchives` inventory, pins, files and SHA-256 values.
 
 ```text
-python -B Tools/Packages/registry-preview/release.py --check --commit <tested-commit> --package <changed-package-id>
+python -B Tools/Packages/registry-preview/release.py --check --commit <tested-commit> --package <changed-package-id> --delivery-matrix Tools/Packages/registry-preview/delivery-matrix.json
 python -B Tools/Packages/registry-preview/release.py --check --project <consumer-project>
 ```
 
@@ -124,13 +135,13 @@ candidate catalog. A verified promotion updates the checked-out admission
 catalog. Commit that catalog on ZE main before the next release. A consumer
 adopts an updated version through its own manifest, lock and Skill submission.
 
-The cold Agent `0.2.1` reference run reached verified public delivery in
-71.9 seconds. Unity verification and Skill generation took 35.7 seconds.
-Signing took 2.5 seconds, Worker01 and GitHub synchronization took 8.4 seconds,
-and activation with public readback took 19.3 seconds. The catalog read checks
-all 43 package names. The affected Agent package and one retained package also
-receive live metadata probes. Agent `0.2.0` and `0.2.1` both served their verified
-archives after activation.
+Recent KV v4 production reference runs on Windows 9950 (`prepare` 8.8–9.8s,
+`sign` 3.2–9.4s, `worker01` 1.4–3.2s, overlapped `kv_stage` 4.6–6.6s ||
+`github` 10.8–13.5s, `kv_commit` 2.8s) combined with direct `-batchmode`
+warm-slot verification (measured 16.1s for 1 package and 19.7s for a 4-package
+cohort, vs 87.9–100.0s with `unity` CLI) bring end-to-end release time to ~44s
+(1 package) / ~59s (4-package cohort). Historical embedded-Worker Agent `0.2.1`
+cold reference took 71.9s (19.3s Worker activation).
 
 For a known partial release, run the same command with `--resume` and the same
 commit, package arguments and output. This reuses the verified signed bytes and
@@ -194,7 +205,7 @@ whitespace and omission of Git control files are reported by the archive
 verifier. Runtime files and GUIDs still match the signed source bytes exactly.
 
 ```text
-python -B verify_release.py --prepared <prepared-directory> --signed <signed-directory> --output <new-probe-directory> --unity <unity-cli> --editor <editor-executable>
+python -B verify_release.py --prepared <prepared-directory> --signed <signed-directory> --output <new-probe-directory> --editor <editor-executable> --warm-slot auto
 ```
 
 The Worker01 publisher stages those exact archives over loopback and exports

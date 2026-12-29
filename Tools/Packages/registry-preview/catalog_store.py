@@ -486,19 +486,22 @@ class WranglerKvBackend:
     def cas_put_current(self, data: bytes, expected_etag: str | None) -> str:
         # Always upload all referenced immutable objects BEFORE flipping `current` pointer!
         self.flush_immutables()
-        live = self.get('current')
-        live_etag = live[1] if live is not None else None
-        if expected_etag is None:
-            if live_etag is not None:
-                raise CasConflictError('KV CAS conflict: current pointer already exists')
-        elif live_etag != expected_etag:
-            raise CasConflictError(f'KV CAS conflict: expected current etag {expected_etag}, found {live_etag}')
         with tempfile.TemporaryDirectory(prefix='ze-kv-ptr-') as td:
             ptr_file = Path(td) / 'current.json'
             ptr_file.write_bytes(data)
             last_err = ''
             last_rc = 1
             for attempt in range(3):
+                # Re-verify live current ETag before every attempt (never blind-retry over a concurrent commit!).
+                live = self.get('current')
+                live_etag = live[1] if live is not None else None
+                if attempt > 0 and live is not None and live[0] == data:
+                    return sha256_bytes(data)
+                if expected_etag is None:
+                    if live_etag is not None:
+                        raise CasConflictError('KV CAS conflict: current pointer already exists')
+                elif live_etag != expected_etag:
+                    raise CasConflictError(f'KV CAS conflict: expected current etag {expected_etag}, found {live_etag}')
                 res = self._run(
                     ['kv', 'key', 'put', 'current', '--path', str(ptr_file), '--namespace-id', self.namespace_id, '--remote'],
                     timeout=60,
@@ -553,6 +556,28 @@ class KvApiBackend:
             headers.update(extra)
         return headers
 
+    def _urlopen_retry(self, req: urllib.request.Request, *, timeout: int = 30) -> bytes:
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    raise
+                last_exc = exc
+                if attempt < 2 and exc.code in (429, 500, 502, 503, 504):
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
+
     def get(self, key: str, *, expected_sha256: str | None = None) -> tuple[bytes, str] | None:
         safe = _safe_key(key)
         if safe != 'current':
@@ -568,14 +593,13 @@ class KvApiBackend:
                     return disk, expected_sha256
         req = urllib.request.Request(self._value_url(safe), headers=self._headers(), method='GET')
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = resp.read()
-                if safe != 'current':
-                    with self._lock:
-                        self._cache[safe] = data
-                    if self.cas_cache is not None:
-                        self.cas_cache.put_verified(data)
-                return data, sha256_bytes(data)
+            data = self._urlopen_retry(req, timeout=30)
+            if safe != 'current':
+                with self._lock:
+                    self._cache[safe] = data
+                if self.cas_cache is not None:
+                    self.cas_cache.put_verified(data)
+            return data, sha256_bytes(data)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
@@ -601,34 +625,80 @@ class KvApiBackend:
             self.cas_cache.put_verified(data, expected_sha256=digest)
         return digest
 
+    def _flush_api_batch(self, batch: list[dict]) -> None:
+        payload = json.dumps(batch, ensure_ascii=False).encode('utf-8')
+        req = urllib.request.Request(
+            self._bulk_url(), data=payload,
+            headers=self._headers({'Content-Type': 'application/json'}), method='PUT',
+        )
+        raw = self._urlopen_retry(req, timeout=90)
+        body = json.loads(raw.decode('utf-8'))
+        if not body.get('success', False):
+            raise RuntimeError('Cloudflare KV bulk API failed: ' + str(body.get('errors')))
+        result_obj = body.get('result')
+        if isinstance(result_obj, dict) and result_obj.get('unsuccessful_keys'):
+            raise RuntimeError('Cloudflare KV bulk API partial failure: ' + str(result_obj.get('unsuccessful_keys')))
+
     def flush_immutables(self) -> int:
         with self._lock:
             if not self._pending_bulk:
                 return 0
             items = [{'key': k, 'value': v} for k, v in sorted(self._pending_bulk.items())]
-        payload = json.dumps(items, ensure_ascii=False).encode('utf-8')
-        req = urllib.request.Request(self._bulk_url(), data=payload, headers=self._headers({'Content-Type': 'application/json'}), method='PUT')
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            body = json.loads(resp.read().decode('utf-8'))
-            if not body.get('success', False):
-                raise RuntimeError('Cloudflare KV bulk API failed: ' + str(body.get('errors')))
-        with self._lock:
-            for done in items:
-                self._pending_bulk.pop(done['key'], None)
+        batch: list[dict] = []
+        batch_bytes = 0
+        for item in items:
+            est = len(item['key'].encode('utf-8')) + len(item['value'].encode('utf-8')) + 64
+            if batch and (len(batch) >= 500 or batch_bytes + est > 12_000_000):
+                self._flush_api_batch(batch)
+                with self._lock:
+                    for done in batch:
+                        self._pending_bulk.pop(done['key'], None)
+                batch = []
+                batch_bytes = 0
+            batch.append(item)
+            batch_bytes += est
+        if batch:
+            self._flush_api_batch(batch)
+            with self._lock:
+                for done in batch:
+                    self._pending_bulk.pop(done['key'], None)
         return len(items)
 
     def cas_put_current(self, data: bytes, expected_etag: str | None) -> str:
         self.flush_immutables()
-        live = self.get('current')
-        live_etag = live[1] if live is not None else None
-        if expected_etag is None:
-            if live_etag is not None:
-                raise CasConflictError('KV CAS conflict: current pointer already exists')
-        elif live_etag != expected_etag:
-            raise CasConflictError(f'KV CAS conflict: expected current etag {expected_etag}, found {live_etag}')
-        req = urllib.request.Request(self._value_url('current'), data=data, headers=self._headers({'Content-Type': 'application/json'}), method='PUT')
-        with urllib.request.urlopen(req, timeout=30):
-            return sha256_bytes(data)
+        for attempt in range(3):
+            live = self.get('current')
+            live_etag = live[1] if live is not None else None
+            if attempt > 0 and live is not None and live[0] == data:
+                return sha256_bytes(data)
+            if expected_etag is None:
+                if live_etag is not None:
+                    raise CasConflictError('KV CAS conflict: current pointer already exists')
+            elif live_etag != expected_etag:
+                raise CasConflictError(f'KV CAS conflict: expected current etag {expected_etag}, found {live_etag}')
+            req = urllib.request.Request(
+                self._value_url('current'), data=data,
+                headers=self._headers({'Content-Type': 'application/json'}), method='PUT',
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw = resp.read()
+                if raw:
+                    body = json.loads(raw.decode('utf-8'))
+                    if isinstance(body, dict) and body.get('success') is False:
+                        raise RuntimeError('Cloudflare KV current pointer API failed: ' + str(body.get('errors')))
+                return sha256_bytes(data)
+            except urllib.error.HTTPError as exc:
+                if attempt < 2 and exc.code in (429, 500, 502, 503, 504):
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+            except (urllib.error.URLError, OSError, TimeoutError):
+                if attempt < 2:
+                    time.sleep(1.0 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError('Cloudflare KV current pointer API failed after retries')
 
 
 def _version_semver_key(ver: str) -> tuple:
@@ -859,10 +929,29 @@ def stage_release_v4(
     snapshot['updatedAt'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
     # Pre-fetch previous full package metadata ONLY for touched packages (in parallel / cache / edge-verified).
+    # Any caller-supplied preloaded_metadata MUST match the live prev_snapshot version inventory & records
+    # (fail closed on stale/partial preloaded metadata rather than silently dropping intervening releases!).
     entry_names = sorted({e['name'] for e in entries})
+    validated_preloaded: dict[str, dict] = {}
+    if preloaded_metadata is not None:
+        for name in entry_names:
+            prev_pkg = (prev_snapshot.get('packages') or {}).get(name)
+            if not prev_pkg or not prev_pkg.get('metaKey') or name not in preloaded_metadata:
+                continue
+            cand_versions = preloaded_metadata[name]
+            expected_versions = prev_pkg.get('versions') or {}
+            if not isinstance(cand_versions, dict) or set(cand_versions.keys()) != set(expected_versions.keys()):
+                raise ValueError(
+                    f'Stale or mismatched preloaded metadata for {name}: '
+                    f'expected {len(expected_versions)} version(s), got {len(cand_versions) if isinstance(cand_versions, dict) else "invalid"}'
+                )
+            for old_ver, old_rec in expected_versions.items():
+                check_version(name, old_ver, cand_versions[old_ver], old_rec, strict_v3_provenance=False)
+            validated_preloaded[name] = deepcopy(cand_versions)
+
     missing_prev_names = [
         name for name in entry_names
-        if (preloaded_metadata is None or name not in preloaded_metadata)
+        if name not in validated_preloaded
         and (prev_snapshot.get('packages', {}).get(name) or {}).get('metaKey')
     ]
     fetched_prev_docs = read_package_metadata_batch(
@@ -922,12 +1011,15 @@ def stage_release_v4(
             existing_versions = {}
             prev_pkg = prev_snapshot.get('packages', {}).get(name)
             if prev_pkg and prev_pkg.get('metaKey'):
-                if preloaded_metadata is not None and name in preloaded_metadata:
-                    existing_versions = deepcopy(preloaded_metadata[name])
+                if name in validated_preloaded:
+                    existing_versions = deepcopy(validated_preloaded[name])
                 elif name in fetched_prev_docs:
                     existing_versions = dict(fetched_prev_docs[name].get('versions') or {})
                 else:
                     raise ValueError(f'Previous immutable metadata missing or corrupt for {name}')
+                expected_prev = set((prev_pkg.get('versions') or {}).keys())
+                if set(existing_versions.keys()) != expected_prev:
+                    raise ValueError(f'Previous immutable metadata version inventory mismatch for {name}')
             touched_packages[name] = {
                 'name': name,
                 **product['summary'],
@@ -955,8 +1047,11 @@ def stage_release_v4(
             if new_rec != old_rec:
                 raise ValueError(f'Previously admitted version altered: {name}@{ver}')
 
-    # 4. Write updated immutable per-package metadata documents
+    # 4. Write updated immutable per-package metadata documents (asserting full parity with snapshot!)
     for name, doc in touched_packages.items():
+        snap_versions = set((snapshot['packages'][name].get('versions') or {}).keys())
+        if set((doc.get('versions') or {}).keys()) != snap_versions:
+            raise ValueError(f'Per-package metadata version inventory diverged from snapshot for {name}')
         pkg_bytes = canonical_json_bytes(doc)
         pkg_sha = sha256_bytes(pkg_bytes)
         pkg_key = f'packages/{name}/{pkg_sha}.json'
@@ -1058,6 +1153,13 @@ def rollback_pointer(
     if all_got is None or search_got is None:
         raise ValueError('Target rollback indexes are missing')
     snap = json.loads(got[0].decode('utf-8'))
+    expected_all_doc, expected_search_doc = build_index_documents(snap)
+    expected_all_sha = sha256_bytes(canonical_json_bytes(expected_all_doc))
+    expected_search_sha = sha256_bytes(canonical_json_bytes(expected_search_doc))
+    actual_all_sha = sha256_bytes(all_got[0])
+    actual_search_sha = sha256_bytes(search_got[0])
+    if actual_all_sha != expected_all_sha or actual_search_sha != expected_search_sha:
+        raise ValueError('Target rollback indexes do not match the verified target catalog snapshot')
     next_gen = int(current_ptr['generation']) + 1
     pointer = {
         'schemaVersion': SCHEMA_VERSION,
@@ -1071,9 +1173,9 @@ def rollback_pointer(
         'publicBase': snap['publicBase'],
         'indexes': {
             'allKey': all_key,
-            'allSha256': sha256_bytes(all_got[0]),
+            'allSha256': actual_all_sha,
             'searchKey': search_key,
-            'searchSha256': sha256_bytes(search_got[0]),
+            'searchSha256': actual_search_sha,
         },
     }
     if hmac_key is not None:

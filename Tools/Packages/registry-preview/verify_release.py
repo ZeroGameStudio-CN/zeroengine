@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -26,12 +27,24 @@ SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 STRUCTURAL_SUFFIXES = frozenset({'.asmdef', '.asmref', '.dll', '.so', '.dylib', '.a', '.bundle', '.rsp', '.def'})
 UNITY_LAUNCHERS = ('auto', 'direct', 'cli')
 _COMPILE_OR_VERIFY_ERROR_RE = re.compile(
-    r'(?:error CS\d{4}:|Compilation failed:|Scripts have compiler errors|VerifyReleaseSignatures\.)',
+    r'(?:error CS\d{4}:|Compilation failed:|Scripts have compiler errors|executeMethod method VerifyReleaseSignatures\.|at VerifyReleaseSignatures\.)',
     re.I,
 )
 _LICENSE_OR_AUTH_ERROR_RE = re.compile(
-    r'(?:No valid Unity Editor license|License check failed|Failed to activate|Entitlement.*failed|Access token|sign in to Unity)',
+    r'(?:No valid Unity Editor license|License check failed|Failed to activate|Entitlement.*failed|'
+    r'(?:invalid|expired|missing|failed[^\r\n]{0,40})\s+access.?token|access.?token[^\r\n]{0,40}(?:invalid|expired|missing|failed)|'
+    r'Error connecting to[^\r\n]{0,40}Licensing|sign in to Unity)',
     re.I,
+)
+_STRIPPED_CHILD_ENV_VARS = (
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy',
+    'CF_API_TOKEN', 'CF_ACCOUNT_ID', 'ZE_CATALOG_HMAC_KEY', 'GH_TOKEN', 'GITHUB_TOKEN',
+)
+_RESETTABLE_WARM_COLD_PREFIXES = (
+    'untracked-warm-slot-residue',
+    'corrupt-warm-slot-state',
+    'editor-version-changed',
+    'structural-asmdef-or-plugin-changed:',
 )
 
 
@@ -65,6 +78,9 @@ def detect_editor_version(editor):
 
 def _default_registry_cache_root() -> Path:
     if os.name == 'nt':
+        local_app = os.environ.get('LOCALAPPDATA', '').strip()
+        if local_app:
+            return Path(local_app) / 'ZgsZeRegistry'
         try:
             import ctypes
             buf = ctypes.create_unicode_buffer(32768)
@@ -72,9 +88,6 @@ def _default_registry_cache_root() -> Path:
                 return Path(buf.value) / 'ZgsZeRegistry'
         except Exception:
             pass
-        local_app = os.environ.get('LOCALAPPDATA', '').strip()
-        if local_app:
-            return Path(local_app) / 'ZgsZeRegistry'
         return Path.home() / 'AppData' / 'Local' / 'ZgsZeRegistry'
     xdg_cache = os.environ.get('XDG_CACHE_HOME', '').strip()
     if xdg_cache:
@@ -361,34 +374,51 @@ def _atomic_write_text(path: Path, text: str):
         tmp.unlink(missing_ok=True)
 
 
+class _WarmSlotBusyError(RuntimeError):
+    """Raised when another active process holds the warm sign-verify slot lock."""
+
+
 @contextmanager
 def _warm_slot_lock(warm_slot: Path, timeout_seconds: float = 120.0):
     warm_slot.mkdir(parents=True, exist_ok=True)
     lock_path = warm_slot / 'warm-slot.lock'
+    owner_token = secrets.token_hex(12)
     deadline = time.monotonic() + timeout_seconds
     while True:
         try:
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, json.dumps({'pid': os.getpid(), 'acquiredAt': time.time()}).encode('utf-8'))
+            os.write(fd, json.dumps({'pid': os.getpid(), 'token': owner_token, 'acquiredAt': time.time()}).encode('utf-8'))
             os.close(fd)
             break
         except FileExistsError:
             try:
-                info = json.loads(lock_path.read_text(encoding='utf-8'))
-                owner_pid = int(info.get('pid') or 0)
-                age = time.time() - float(info.get('acquiredAt') or 0.0)
-                if age > 5.0 and not _pid_alive(owner_pid):
-                    lock_path.unlink(missing_ok=True)
-                    continue
+                raw_text = lock_path.read_text(encoding='utf-8').strip()
+                if not raw_text:
+                    if time.time() - lock_path.stat().st_mtime > 5.0:
+                        lock_path.unlink(missing_ok=True)
+                        continue
+                else:
+                    info = json.loads(raw_text)
+                    owner_pid = int(info.get('pid') or 0)
+                    age = time.time() - float(info.get('acquiredAt') or 0.0)
+                    if age > 5.0 and not _pid_alive(owner_pid):
+                        lock_path.unlink(missing_ok=True)
+                        continue
             except (OSError, ValueError):
                 pass
             if time.monotonic() >= deadline:
-                raise RuntimeError(f'Warm sign-verify slot lock busy: {lock_path}')
+                raise _WarmSlotBusyError(f'Warm sign-verify slot lock busy: {lock_path}')
             time.sleep(0.5)
     try:
         yield
     finally:
-        lock_path.unlink(missing_ok=True)
+        try:
+            if lock_path.is_file():
+                cur = json.loads(lock_path.read_text(encoding='utf-8'))
+                if cur.get('token') == owner_token:
+                    lock_path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
 
 
 def _prepare_project_layout(project: Path, editor_version: str, manifest: dict, *, warm: bool):
@@ -433,8 +463,8 @@ def validate_receipt(
         raise ValueError('Unity signature receipt releaseId mismatch')
     if receipt.get('verificationMode', '') != verification_mode:
         raise ValueError('Unity signature receipt verificationMode mismatch')
-    if editor_version and editor_version != UNKNOWN_EDITOR_VERSION and receipt.get('editorVersion') and receipt['editorVersion'] != editor_version:
-        raise ValueError(f"Unity signature receipt editorVersion differs: {receipt['editorVersion']} != {editor_version}")
+    if editor_version and editor_version != UNKNOWN_EDITOR_VERSION and receipt.get('editorVersion') != editor_version:
+        raise ValueError(f"Unity signature receipt editorVersion differs: {receipt.get('editorVersion')} != {editor_version}")
     graph_sha = str(receipt.get('resolvedGraphSha256') or '')
     if not SHA256_RE.fullmatch(graph_sha):
         raise ValueError('Unity signature receipt missing valid resolvedGraphSha256')
@@ -462,50 +492,79 @@ def _redact_unity_log(log: Path) -> None:
     log.write_text(data, encoding='utf-8')
 
 
-def _run_bounded_process(command: list[str], *, env: dict[str, str], timeout: int) -> int:
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
     cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    proc = subprocess.Popen(
-        command,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        creationflags=cflags,
-    )
+    if os.name == 'nt':
+        killed = False
+        try:
+            tk = subprocess.run(
+                ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=15,
+                creationflags=cflags,
+            )
+            killed = (tk.returncode == 0)
+        except (OSError, subprocess.SubprocessError):
+            killed = False
+        if not killed:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    try:
+        proc.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _run_bounded_process(command: list[str], *, env: dict[str, str], timeout: int) -> int:
+    popen_kwargs: dict = {
+        'env': env,
+        'stdin': subprocess.DEVNULL,
+        'stdout': subprocess.PIPE,
+        'stderr': subprocess.PIPE,
+    }
+    if os.name == 'nt':
+        popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    else:
+        popen_kwargs['start_new_session'] = True
+    proc = subprocess.Popen(command, **popen_kwargs)
     try:
         proc.communicate(timeout=timeout)
         return int(proc.returncode or 0)
-    except subprocess.TimeoutExpired:
-        if os.name == 'nt':
-            try:
-                subprocess.run(
-                    ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    timeout=15,
-                    creationflags=cflags,
-                )
-            except (OSError, subprocess.SubprocessError):
-                proc.kill()
-        else:
-            proc.kill()
-        try:
-            proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        _terminate_process_tree(proc)
         raise
 
 
-def _should_fallback_to_unity_cli(log: Path, proof: Path) -> bool:
+def _strip_unity_cmdline_banner(text: str) -> str:
+    """Remove Unity's `COMMAND LINE ARGUMENTS:` echo block so argument names do not look like errors."""
+    return re.sub(
+        r'(?ms)^COMMAND LINE ARGUMENTS:\r?\n.*?(?=^Successfully changed project path to:|\r?\n\r?\n|\Z)',
+        '',
+        text,
+    )
+
+
+def _should_fallback_to_unity_cli(raw_log_text: str | None, proof: Path) -> bool:
     """Return True when direct Editor batchmode failed before completing package verification."""
     if proof.is_file():
         return False
-    if not log.is_file():
+    if raw_log_text is None:
         return True
-    text = log.read_text(encoding='utf-8', errors='replace')
-    if _LICENSE_OR_AUTH_ERROR_RE.search(text):
+    cleaned = _strip_unity_cmdline_banner(raw_log_text)
+    if _LICENSE_OR_AUTH_ERROR_RE.search(cleaned):
         return True
-    if _COMPILE_OR_VERIFY_ERROR_RE.search(text):
+    if _COMPILE_OR_VERIFY_ERROR_RE.search(cleaned):
         return False
     return True
 
@@ -624,7 +683,7 @@ def _run_unity_once(
         environment['ZE_RELEASE_SKILL_SNAPSHOT'] = str(skill_snapshot)
     else:
         environment.pop('ZE_RELEASE_SKILL_SNAPSHOT', None)
-    for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
+    for key in _STRIPPED_CHILD_ENV_VARS:
         environment.pop(key, None)
     environment['NO_PROXY'] = '127.0.0.1,localhost,packages-preview.zerogamestudio.com'
     log = run_output / 'unity.log'
@@ -639,11 +698,14 @@ def _run_unity_once(
 
     if launcher_mode in ('auto', 'direct'):
         direct_cmd = _build_direct_unity_command(editor, project, log)
+        raw_direct_log: str | None = None
         try:
             rc = _run_bounded_process(direct_cmd, env=environment, timeout=seconds + 15)
         finally:
+            if log.is_file():
+                raw_direct_log = log.read_text(encoding='utf-8', errors='replace')
             _redact_unity_log(log)
-        if (rc != 0 or not proof.is_file()) and launcher_mode == 'auto' and has_cli and _should_fallback_to_unity_cli(log, proof):
+        if (rc != 0 or not proof.is_file()) and launcher_mode == 'auto' and has_cli and _should_fallback_to_unity_cli(raw_direct_log, proof):
             if log.is_file():
                 try:
                     shutil.copyfile(log, run_output / 'unity-direct.log')
@@ -693,8 +755,9 @@ def _run_unity_once(
         arguments = [sys.executable, '-B', str(tool), '--project', str(project), '--snapshot', str(skill_snapshot)]
         if not public:
             arguments.append('--include-local-trials')
+        skill_env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_CHILD_ENV_VARS}
         for operation in ('--apply', '--check'):
-            sres = subprocess.run([*arguments, operation], capture_output=True, timeout=20,
+            sres = subprocess.run([*arguments, operation], env=skill_env, capture_output=True, timeout=20,
                                   stdin=subprocess.DEVNULL,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             if sres.returncode:
@@ -755,74 +818,12 @@ def verify(
     fallback_error = None
     actual_mode = chosen_mode
 
-    if chosen_mode == 'warm' and warm_slot is not None:
-        try:
-            with _warm_slot_lock(warm_slot):
-                warm_run_dir = output / 'warm-attempt'
-                warm_run_dir.mkdir(parents=True, exist_ok=False)
-                receipt, skill_receipt, sub_timings = _run_unity_once(
-                    project=warm_slot / 'Project',
-                    upm_cache=warm_slot / 'upm-cache',
-                    run_output=warm_run_dir,
-                    plan=plan,
-                    signed_release=signed_release,
-                    signed=signed,
-                    unity=unity,
-                    editor=editor,
-                    editor_version=editor_version,
-                    public=public,
-                    seconds=seconds,
-                    verification_mode='warm',
-                    release_id=eff_release_id,
-                    catalog_packages=catalog_packages,
-                    launcher=launcher,
-                )
-                state_path = warm_slot / 'warm-slot-state.json'
-                prev = json.loads(state_path.read_text(encoding='utf-8-sig')) if state_path.is_file() else {}
-                merged_structural = dict(prev.get('structuralHashes') or {})
-                merged_structural.update(structural_hashes)
-                _atomic_write_text(state_path, json.dumps({
-                    'editorVersion': editor_version,
-                    'lastReleaseId': eff_release_id,
-                    'structuralHashes': merged_structural,
-                }, indent=2, sort_keys=True) + '\n')
-        except Exception as exc:
-            # Invalidate warm-slot state AND clear failed Project/ residue so subsequent runs
-            # self-heal cleanly instead of getting stuck on `untracked-warm-slot-residue`.
-            try:
-                with _warm_slot_lock(warm_slot, timeout_seconds=15.0):
-                    (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
-                    shutil.rmtree(warm_slot / 'Project', ignore_errors=True)
-            except Exception:
-                (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
-            fallback_used = True
-            fallback_error = str(exc)
-            actual_mode = 'cold'
-            cold_reasons = [*cold_reasons, f'warm-failed:{type(exc).__name__}']
-            cold_dir = output / 'cold-fallback'
-            cold_dir.mkdir(parents=True, exist_ok=False)
-            receipt, skill_receipt, sub_timings = _run_unity_once(
-                project=cold_dir / 'Project',
-                upm_cache=cold_dir / 'cache',
-                run_output=cold_dir,
-                plan=plan,
-                signed_release=signed_release,
-                signed=signed,
-                unity=unity,
-                editor=editor,
-                editor_version=editor_version,
-                public=public,
-                seconds=seconds,
-                verification_mode='cold',
-                release_id=eff_release_id,
-                catalog_packages=catalog_packages,
-                launcher=launcher,
-            )
-    else:
-        receipt, skill_receipt, sub_timings = _run_unity_once(
-            project=output / 'Project',
-            upm_cache=output / 'cache',
-            run_output=output,
+    def _run_cold_isolated(cold_dir: Path) -> tuple[dict, dict, dict]:
+        cold_dir.mkdir(parents=True, exist_ok=True)
+        return _run_unity_once(
+            project=cold_dir / 'Project',
+            upm_cache=cold_dir / 'cache',
+            run_output=cold_dir,
             plan=plan,
             signed_release=signed_release,
             signed=signed,
@@ -836,6 +837,83 @@ def verify(
             catalog_packages=catalog_packages,
             launcher=launcher,
         )
+
+    ran_warm = False
+    if chosen_mode == 'warm' and warm_slot is not None:
+        try:
+            with _warm_slot_lock(warm_slot, timeout_seconds=15.0):
+                # Re-classify under lock so concurrent warm-slot updates never race classification.
+                locked_mode, locked_reasons, locked_structural = classify_verification_mode(
+                    plan, signed_release, signed,
+                    warm_slot=warm_slot, public=public, force_cold=force_cold,
+                    catalog_packages=catalog_packages, editor_version=editor_version,
+                )
+                if locked_mode != 'warm':
+                    chosen_mode = locked_mode
+                    cold_reasons = locked_reasons
+                    actual_mode = 'cold'
+                else:
+                    try:
+                        warm_run_dir = output / 'warm-attempt'
+                        warm_run_dir.mkdir(parents=True, exist_ok=False)
+                        receipt, skill_receipt, sub_timings = _run_unity_once(
+                            project=warm_slot / 'Project',
+                            upm_cache=warm_slot / 'upm-cache',
+                            run_output=warm_run_dir,
+                            plan=plan,
+                            signed_release=signed_release,
+                            signed=signed,
+                            unity=unity,
+                            editor=editor,
+                            editor_version=editor_version,
+                            public=public,
+                            seconds=seconds,
+                            verification_mode='warm',
+                            release_id=eff_release_id,
+                            catalog_packages=catalog_packages,
+                            launcher=launcher,
+                        )
+                        state_path = warm_slot / 'warm-slot-state.json'
+                        prev = json.loads(state_path.read_text(encoding='utf-8-sig')) if state_path.is_file() else {}
+                        merged_structural = dict(prev.get('structuralHashes') or {})
+                        merged_structural.update(locked_structural)
+                        _atomic_write_text(state_path, json.dumps({
+                            'editorVersion': editor_version,
+                            'lastReleaseId': eff_release_id,
+                            'structuralHashes': merged_structural,
+                        }, indent=2, sort_keys=True) + '\n')
+                        ran_warm = True
+                    except Exception as exc:
+                        # Clean failed state + Project/ INSIDE the same held lock so we never race another owner!
+                        (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
+                        shutil.rmtree(warm_slot / 'Project', ignore_errors=True)
+                        fallback_used = True
+                        fallback_error = str(exc)
+                        actual_mode = 'cold'
+                        cold_reasons = [*cold_reasons, f'warm-failed:{type(exc).__name__}']
+        except _WarmSlotBusyError as exc:
+            # Another healthy run owns the warm slot: fall back to cold WITHOUT touching warm_slot!
+            fallback_used = True
+            fallback_error = str(exc)
+            actual_mode = 'cold'
+            cold_reasons = [*cold_reasons, 'warm-slot-busy']
+
+    if not ran_warm:
+        cold_dir = (output / 'cold-fallback') if fallback_used else output
+        receipt, skill_receipt, sub_timings = _run_cold_isolated(cold_dir)
+        # Best-effort self-heal stale/corrupt/structural-drift warm slots after cold succeeds so the
+        # next routine release re-enters warm mode instead of stalling in cold forever.
+        if (warm_slot is not None
+                and not fallback_used
+                and not force_cold
+                and not public
+                and any(r.startswith(_RESETTABLE_WARM_COLD_PREFIXES) for r in cold_reasons)):
+            try:
+                with _warm_slot_lock(warm_slot, timeout_seconds=5.0):
+                    (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
+                    shutil.rmtree(warm_slot / 'Project', ignore_errors=True)
+            except _WarmSlotBusyError:
+                pass
 
     if skill_receipt is not None:
         dump(output / 'skill-receipt.json', skill_receipt)

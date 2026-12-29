@@ -124,6 +124,15 @@ class PromotionContract(unittest.TestCase):
             self.assertEqual(url, 'https://github.com/ZeroGameStudio-CN/zeroengine/releases/tag/ze-upm-test-tag')
             self.assertEqual(set(state['uploaded']), {f.name for f in files})
 
+    def test_build_candidate_preview_tag_respects_semver_order(self):
+        p10 = self.entry('2.0.0-preview.10')
+        base1 = self.base + 'p10/'
+        prev, _ = build_candidate({'publicBase': PUBLIC, 'packages': {}}, [p10], base1, {})
+        p9 = self.entry('2.0.0-preview.9')
+        nxt, meta = build_candidate(prev, [p9], self.base + 'p9/', {self.name: {'2.0.0-preview.10': p10['metadata']}})
+        self.assertEqual(nxt['packages'][self.name]['tags']['preview'], '2.0.0-preview.10')
+        self.assertEqual(meta[self.name]['dist-tags']['preview'], '2.0.0-preview.10')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -534,6 +534,85 @@ class CatalogV4AndPipelineTests(unittest.TestCase):
                     )
             self.assertEqual(len(calls3), 1)
 
+    def test_dual_review_regressions_hmac_preloaded_cli_banner_rollback_and_warm_lock(self):
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            backend = cs.LocalCasBackend(root / 'cas')
+            hmac_key = 'reg-hmac-key'
+
+            # 1. C2: Stale preloaded_metadata MUST fail closed instead of dropping intervening version!
+            e1 = self._entry(root, '1.0.0')
+            p1 = cs.commit_release_v4(backend, entries=[e1], release_id='r1', hmac_key=hmac_key)
+            e2 = self._entry(root, '1.0.1')
+            p2 = cs.commit_release_v4(backend, entries=[e2], release_id='r2', hmac_key=hmac_key)
+            e3 = self._entry(root, '1.0.2')
+            with self.assertRaisesRegex(ValueError, 'Stale or mismatched preloaded metadata'):
+                cs.stage_release_v4(
+                    backend, entries=[e3], release_id='r3', hmac_key=hmac_key,
+                    preloaded_metadata={self.pkg: {'1.0.0': e1['metadata']}},
+                )
+
+            # 2. M08: rollback_pointer MUST reject tampered index that doesn't match target snapshot!
+            all_path = backend._path(p1['indexes']['allKey'])
+            orig_all = all_path.read_bytes()
+            all_path.write_bytes(b'{"tampered":true}\n')
+            with self.assertRaisesRegex(ValueError, 'do not match the verified target catalog snapshot'):
+                cs.rollback_pointer(
+                    backend, target_root_key=p1['rootKey'], target_root_sha256=p1['rootSha256'],
+                    release_id='rb-tamper', hmac_key=hmac_key,
+                )
+            all_path.write_bytes(orig_all)
+
+            # 3. I1: Real Unity COMMAND LINE ARGUMENTS banner + pre-redaction Access token error triggers fallback;
+            # real compile error after banner does NOT trigger fallback!
+            banner = (
+                'COMMAND LINE ARGUMENTS:\nD:\\Unity.exe\n-batchmode\n-executeMethod\n'
+                'VerifyReleaseSignatures.Verify\nSuccessfully changed project path to: C:/Proj\n'
+            )
+            proof_missing = root / 'no-proof.json'
+            self.assertTrue(vr._should_fallback_to_unity_cli(banner + 'Failed to refresh Access token\n', proof_missing))
+            self.assertTrue(vr._should_fallback_to_unity_cli(banner + 'Error connecting to Unity Licensing Client\n', proof_missing))
+            self.assertFalse(vr._should_fallback_to_unity_cli(banner + 'Assets/A.cs(1,1): error CS1002: ; expected\n', proof_missing))
+            self.assertFalse(vr._should_fallback_to_unity_cli(banner + 'at VerifyReleaseSignatures.Verify ()\n', proof_missing))
+
+            # 4. I10: validate_receipt rejects missing editorVersion when editor_version is known
+            with self.assertRaisesRegex(ValueError, 'editorVersion differs'):
+                vr.validate_receipt(
+                    {
+                        'requestNonce': 'n1', 'releaseId': 'r1', 'verificationMode': 'warm',
+                        'resolvedGraphSha256': 'c' * 64, 'packages': [],
+                    },
+                    [], request_nonce='n1', release_id='r1', editor_version='6000.7.0f1', verification_mode='warm',
+                )
+
+            # 5. I3: _warm_slot_lock held by live PID -> _WarmSlotBusyError leaves warm-slot untouched!
+            warm = root / 'busy-warm'
+            (warm / 'Project').mkdir(parents=True)
+            state_f = warm / 'warm-slot-state.json'
+            state_f.write_text(json.dumps({'editorVersion': '6000.7.0f1', 'structuralHashes': {}}), encoding='utf-8')
+            lock_f = warm / 'warm-slot.lock'
+            lock_f.write_text(json.dumps({'pid': os.getpid(), 'token': 'other-owner', 'acquiredAt': time.time()}), encoding='utf-8')
+            with self.assertRaises(vr._WarmSlotBusyError):
+                with vr._warm_slot_lock(warm, timeout_seconds=0.1):
+                    pass
+            self.assertTrue(state_f.is_file())
+            self.assertTrue(lock_f.is_file())
+
+            # 6. C1: release() fails closed in production KV mode when HMAC key is absent!
+            import argparse
+            fake_args = argparse.Namespace(
+                commit='a' * 40, storage='kv', r2_local_root=None, hmac_key_file=None,
+                delivery_matrix=None, delivery_profile=None, full_package=[], testable=[],
+                async_github_backup=None, force_cold=False, warm_slot='none', editor='D:/Unity/6000.7.0f1/Editor/Unity.exe',
+                resume=False, kv_namespace_id='9e98fff603ab4549b3bb3c9d19b5ed24', node='node', wrangler='wrangler.js',
+            )
+            with mock.patch.object(rel, 'load_hmac_key', return_value=None):
+                with self.assertRaisesRegex(ValueError, 'requires CATALOG_HMAC_KEY'):
+                    rel.release(fake_args, {self.pkg: '1.0.0'}, root / 'out-no-hmac')
+
 
 if __name__ == '__main__':
     unittest.main()
