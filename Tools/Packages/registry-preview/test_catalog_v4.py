@@ -422,6 +422,118 @@ class CatalogV4AndPipelineTests(unittest.TestCase):
             self.assertTrue(cached_path.is_file())
             self.assertEqual(vr._read_or_fetch_reused_tarball(self.pkg, rec1, blob_cache), tgz1.read_bytes())
 
+    def test_unity_direct_batchmode_launcher_and_smart_cli_fallback(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            signed = root / 'signed'
+            rec = _make_signed_tgz(signed / self.pkg / f'{self.pkg}-1.0.1.tgz', self.pkg, '1.0.1', 'a' * 40)
+            tree_sha = vr.delivered_tree_digest(signed / self.pkg / f'{self.pkg}-1.0.1.tgz')
+            plan = {
+                'commit': 'a' * 40, 'organizationKey': '123',
+                'resolved': {self.pkg: '1.0.1'},
+                'packages': {self.pkg: {'version': '1.0.1', 'dependencies': {}}},
+            }
+            sr = {'versions': {self.pkg: '1.0.1'}, 'packages': {self.pkg: rec}}
+            fake_editor = root / '6000.7.0f1' / 'Editor' / 'Unity.exe'
+            fake_editor.parent.mkdir(parents=True)
+            fake_editor.write_bytes(b'editor')
+            fake_cli = root / 'unity.exe'
+            fake_cli.write_bytes(b'cli')
+
+            # 1. Direct batchmode succeeds on first try -> 0 CLI invocations!
+            calls1 = []
+            def fake_proc_ok(cmd, *, env, timeout):
+                calls1.append(list(cmd))
+                Path(env['ZE_RELEASE_VERIFICATION_PROOF']).write_text(json.dumps({
+                    'schemaVersion': 2,
+                    'requestNonce': env['ZE_RELEASE_REQUEST_NONCE'],
+                    'releaseId': env['ZE_RELEASE_RELEASE_ID'],
+                    'verificationMode': env['ZE_RELEASE_VERIFICATION_MODE'],
+                    'editorVersion': '6000.7.0f1',
+                    'resolvedGraphSha256': 'c' * 64,
+                    'packages': [{
+                        'name': self.pkg, 'version': '1.0.1', 'source': 'LocalTarball',
+                        'signatureStatus': 'Valid', 'sha256': rec['sha256'], 'installedTreeSha256': tree_sha,
+                    }],
+                }), encoding='utf-8')
+                Path(cmd[cmd.index('-logFile') + 1]).write_text('ok\n-accessToken\nSECRET_TOKEN\n', encoding='utf-8')
+                return 0
+
+            out1 = root / 'run1'
+            out1.mkdir()
+            with mock.patch.object(vr, '_run_bounded_process', side_effect=fake_proc_ok):
+                _, _, timings1 = vr._run_unity_once(
+                    project=out1 / 'Project', upm_cache=out1 / 'cache', run_output=out1,
+                    plan=plan, signed_release=sr, signed=signed, unity=fake_cli, editor=fake_editor,
+                    editor_version='6000.7.0f1', public=False, seconds=60, verification_mode='warm',
+                    release_id='rel-direct-ok', launcher='auto',
+                )
+            self.assertEqual(len(calls1), 1)
+            self.assertEqual(calls1[0][0], str(fake_editor))
+            self.assertIn('-batchmode', calls1[0])
+            self.assertEqual(timings1['launcher'], 'direct-batchmode')
+            self.assertFalse(timings1['cliFallbackUsed'])
+            self.assertNotIn('SECRET_TOKEN', (out1 / 'unity.log').read_text(encoding='utf-8'))
+
+            # 2. Direct fails with license error -> auto-falls back to unity CLI and succeeds!
+            calls2 = []
+            def fake_proc_license_fallback(cmd, *, env, timeout):
+                calls2.append(list(cmd))
+                if cmd[0] == str(fake_editor):
+                    Path(cmd[cmd.index('-logFile') + 1]).write_text('No valid Unity Editor license found\n', encoding='utf-8')
+                    return 1
+                Path(env['ZE_RELEASE_VERIFICATION_PROOF']).write_text(json.dumps({
+                    'schemaVersion': 2,
+                    'requestNonce': env['ZE_RELEASE_REQUEST_NONCE'],
+                    'releaseId': env['ZE_RELEASE_RELEASE_ID'],
+                    'verificationMode': env['ZE_RELEASE_VERIFICATION_MODE'],
+                    'editorVersion': '6000.7.0f1',
+                    'resolvedGraphSha256': 'c' * 64,
+                    'packages': [{
+                        'name': self.pkg, 'version': '1.0.1', 'source': 'LocalTarball',
+                        'signatureStatus': 'Valid', 'sha256': rec['sha256'], 'installedTreeSha256': tree_sha,
+                    }],
+                }), encoding='utf-8')
+                Path(cmd[cmd.index('--log-file') + 1]).write_text('cli ok\n', encoding='utf-8')
+                return 0
+
+            out2 = root / 'run2'
+            out2.mkdir()
+            with mock.patch.object(vr, '_run_bounded_process', side_effect=fake_proc_license_fallback):
+                _, _, timings2 = vr._run_unity_once(
+                    project=out2 / 'Project', upm_cache=out2 / 'cache', run_output=out2,
+                    plan=plan, signed_release=sr, signed=signed, unity=fake_cli, editor=fake_editor,
+                    editor_version='6000.7.0f1', public=False, seconds=60, verification_mode='warm',
+                    release_id='rel-fallback', launcher='auto',
+                )
+            self.assertEqual(len(calls2), 2)
+            self.assertEqual(calls2[0][0], str(fake_editor))
+            self.assertEqual(calls2[1][0], str(fake_cli))
+            self.assertEqual(timings2['launcher'], 'unity-cli')
+            self.assertTrue(timings2['cliFallbackUsed'])
+            self.assertTrue((out2 / 'unity-direct.log').is_file())
+
+            # 3. Direct fails with real C# compile error -> fail fast, NEVER waste time calling unity CLI!
+            calls3 = []
+            def fake_proc_compile_err(cmd, *, env, timeout):
+                calls3.append(list(cmd))
+                Path(cmd[cmd.index('-logFile') + 1]).write_text('Assets/Foo.cs(1,1): error CS0246: missing type\n', encoding='utf-8')
+                return 1
+
+            out3 = root / 'run3'
+            out3.mkdir()
+            with mock.patch.object(vr, '_run_bounded_process', side_effect=fake_proc_compile_err):
+                with self.assertRaisesRegex(RuntimeError, 'direct-batchmode'):
+                    vr._run_unity_once(
+                        project=out3 / 'Project', upm_cache=out3 / 'cache', run_output=out3,
+                        plan=plan, signed_release=sr, signed=signed, unity=fake_cli, editor=fake_editor,
+                        editor_version='6000.7.0f1', public=False, seconds=60, verification_mode='warm',
+                        release_id='rel-compile-err', launcher='auto',
+                    )
+            self.assertEqual(len(calls3), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

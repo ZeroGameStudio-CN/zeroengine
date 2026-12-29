@@ -24,6 +24,15 @@ UNKNOWN_EDITOR_VERSION = 'unknown'
 EDITOR_VERSION_RE = re.compile(r'^\d+\.\d+\.\d+[a-z]\d+(?:c\d+)?$')
 SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 STRUCTURAL_SUFFIXES = frozenset({'.asmdef', '.asmref', '.dll', '.so', '.dylib', '.a', '.bundle', '.rsp', '.def'})
+UNITY_LAUNCHERS = ('auto', 'direct', 'cli')
+_COMPILE_OR_VERIFY_ERROR_RE = re.compile(
+    r'(?:error CS\d{4}:|Compilation failed:|Scripts have compiler errors|VerifyReleaseSignatures\.)',
+    re.I,
+)
+_LICENSE_OR_AUTH_ERROR_RE = re.compile(
+    r'(?:No valid Unity Editor license|License check failed|Failed to activate|Entitlement.*failed|Access token|sign in to Unity)',
+    re.I,
+)
 
 
 def detect_editor_version(editor):
@@ -444,6 +453,93 @@ def validate_receipt(
     return len(observed)
 
 
+def _redact_unity_log(log: Path) -> None:
+    if not log.is_file():
+        return
+    data = log.read_text(encoding='utf-8', errors='replace')
+    data = re.sub(r'(?im)^\s*-accessToken\s*\n[^\r\n]+', '[authentication argument redacted]', data)
+    data = re.sub(r'(?im)^.*(?:access.?token|Bearer\s+|password|credential).*$', '[authentication diagnostic redacted]', data)
+    log.write_text(data, encoding='utf-8')
+
+
+def _run_bounded_process(command: list[str], *, env: dict[str, str], timeout: int) -> int:
+    cflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    proc = subprocess.Popen(
+        command,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=cflags,
+    )
+    try:
+        proc.communicate(timeout=timeout)
+        return int(proc.returncode or 0)
+    except subprocess.TimeoutExpired:
+        if os.name == 'nt':
+            try:
+                subprocess.run(
+                    ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=15,
+                    creationflags=cflags,
+                )
+            except (OSError, subprocess.SubprocessError):
+                proc.kill()
+        else:
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+
+
+def _should_fallback_to_unity_cli(log: Path, proof: Path) -> bool:
+    """Return True when direct Editor batchmode failed before completing package verification."""
+    if proof.is_file():
+        return False
+    if not log.is_file():
+        return True
+    text = log.read_text(encoding='utf-8', errors='replace')
+    if _LICENSE_OR_AUTH_ERROR_RE.search(text):
+        return True
+    if _COMPILE_OR_VERIFY_ERROR_RE.search(text):
+        return False
+    return True
+
+
+def _build_direct_unity_command(editor: Path, project: Path, log: Path) -> list[str]:
+    return [
+        str(editor),
+        '-batchmode',
+        '-quit',
+        '-nographics',
+        '-projectPath', project.as_posix(),
+        '-logFile', log.as_posix(),
+        '-executeMethod', 'VerifyReleaseSignatures.Verify',
+    ]
+
+
+def _build_cli_unity_command(unity: Path, editor: Path, project: Path, log: Path, seconds: int) -> list[str]:
+    return [
+        str(unity), 'run', project.as_posix(),
+        '--editor-path', str(editor),
+        '--timeout', str(seconds),
+        '--log-file', log.as_posix(),
+        '--no-tail', '--non-interactive', '--proxy-disable', '--format', 'json',
+        '--', '-nographics', '-executeMethod', 'VerifyReleaseSignatures.Verify',
+    ]
+
+
+def _resolve_launcher_mode(raw: str | None) -> str:
+    val = (raw or os.environ.get('ZE_RELEASE_UNITY_LAUNCHER') or 'auto').strip().lower()
+    if val not in UNITY_LAUNCHERS:
+        raise ValueError(f'Unsupported Unity launcher mode {val!r}; expected one of {", ".join(UNITY_LAUNCHERS)}')
+    return val
+
+
 def _run_unity_once(
     *,
     project: Path,
@@ -452,7 +548,7 @@ def _run_unity_once(
     plan: dict,
     signed_release: dict,
     signed: Path,
-    unity: Path,
+    unity: Path | None,
     editor: Path,
     editor_version: str,
     public: bool,
@@ -460,6 +556,7 @@ def _run_unity_once(
     verification_mode: str,
     release_id: str,
     catalog_packages: dict | None = None,
+    launcher: str = 'auto',
 ) -> tuple[dict, dict, dict]:
     t0 = time.monotonic()
     dependencies = dict(plan['resolved'])
@@ -531,23 +628,45 @@ def _run_unity_once(
         environment.pop(key, None)
     environment['NO_PROXY'] = '127.0.0.1,localhost,packages-preview.zerogamestudio.com'
     log = run_output / 'unity.log'
-    command = [str(unity), 'run', project.as_posix(), '--editor-path', str(editor), '--timeout', str(seconds),
-               '--log-file', log.as_posix(), '--no-tail', '--non-interactive', '--proxy-disable', '--format', 'json',
-               '--', '-nographics', '-executeMethod', 'VerifyReleaseSignatures.Verify']
+    launcher_mode = _resolve_launcher_mode(launcher)
+    has_cli = unity is not None and Path(unity).is_file()
+    if launcher_mode == 'cli' and not has_cli:
+        raise RuntimeError('Unity CLI launcher requested (--unity-launcher cli) but unity executable was not found')
+
+    used_launcher = 'unity-cli' if launcher_mode == 'cli' else 'direct-batchmode'
+    cli_fallback_used = False
     t_unity = time.monotonic()
-    try:
-        result = subprocess.run(command, env=environment, capture_output=True, timeout=seconds + 15,
-                                stdin=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    finally:
-        if log.is_file():
-            data = log.read_text(encoding='utf-8', errors='replace')
-            data = re.sub(r'(?im)^\s*-accessToken\s*\n[^\r\n]+', '[authentication argument redacted]', data)
-            data = re.sub(r'(?im)^.*(?:access.?token|Bearer\s+|password|credential).*$', '[authentication diagnostic redacted]', data)
-            log.write_text(data, encoding='utf-8')
+
+    if launcher_mode in ('auto', 'direct'):
+        direct_cmd = _build_direct_unity_command(editor, project, log)
+        try:
+            rc = _run_bounded_process(direct_cmd, env=environment, timeout=seconds + 15)
+        finally:
+            _redact_unity_log(log)
+        if (rc != 0 or not proof.is_file()) and launcher_mode == 'auto' and has_cli and _should_fallback_to_unity_cli(log, proof):
+            if log.is_file():
+                try:
+                    shutil.copyfile(log, run_output / 'unity-direct.log')
+                except OSError:
+                    pass
+                log.unlink(missing_ok=True)
+            cli_fallback_used = True
+            used_launcher = 'unity-cli'
+            cli_cmd = _build_cli_unity_command(Path(unity), editor, project, log, seconds)
+            try:
+                rc = _run_bounded_process(cli_cmd, env=environment, timeout=seconds + 15)
+            finally:
+                _redact_unity_log(log)
+    else:
+        cli_cmd = _build_cli_unity_command(Path(unity), editor, project, log, seconds)
+        try:
+            rc = _run_bounded_process(cli_cmd, env=environment, timeout=seconds + 15)
+        finally:
+            _redact_unity_log(log)
+
     unity_seconds = round(time.monotonic() - t_unity, 3)
-    if result.returncode or not proof.is_file():
-        raise RuntimeError(f'Unity did not verify the release cohort (exit {result.returncode})')
+    if rc or not proof.is_file():
+        raise RuntimeError(f'Unity did not verify the release cohort (launcher={used_launcher}, exit {rc})')
 
     t_check = time.monotonic()
     receipt = json.loads(proof.read_text(encoding='utf-8'))
@@ -585,6 +704,8 @@ def _run_unity_once(
 
     timings = {
         'mode': verification_mode,
+        'launcher': used_launcher,
+        'cliFallbackUsed': cli_fallback_used,
         'prepareSeconds': prepare_seconds,
         'unitySeconds': unity_seconds,
         'receiptVerifySeconds': receipt_seconds,
@@ -607,6 +728,7 @@ def verify(
     force_cold: bool = False,
     catalog_packages: dict | None = None,
     release_id: str | None = None,
+    launcher: str = 'auto',
 ):
     total_start = time.monotonic()
     plan_path = prepared / 'release-input.json'
@@ -653,6 +775,7 @@ def verify(
                     verification_mode='warm',
                     release_id=eff_release_id,
                     catalog_packages=catalog_packages,
+                    launcher=launcher,
                 )
                 state_path = warm_slot / 'warm-slot-state.json'
                 prev = json.loads(state_path.read_text(encoding='utf-8-sig')) if state_path.is_file() else {}
@@ -664,8 +787,14 @@ def verify(
                     'structuralHashes': merged_structural,
                 }, indent=2, sort_keys=True) + '\n')
         except Exception as exc:
-            # Invalidate warm-slot state receipt on failure so failed compile residue is never trusted later.
-            (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
+            # Invalidate warm-slot state AND clear failed Project/ residue so subsequent runs
+            # self-heal cleanly instead of getting stuck on `untracked-warm-slot-residue`.
+            try:
+                with _warm_slot_lock(warm_slot, timeout_seconds=15.0):
+                    (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
+                    shutil.rmtree(warm_slot / 'Project', ignore_errors=True)
+            except Exception:
+                (warm_slot / 'warm-slot-state.json').unlink(missing_ok=True)
             fallback_used = True
             fallback_error = str(exc)
             actual_mode = 'cold'
@@ -687,6 +816,7 @@ def verify(
                 verification_mode='cold',
                 release_id=eff_release_id,
                 catalog_packages=catalog_packages,
+                launcher=launcher,
             )
     else:
         receipt, skill_receipt, sub_timings = _run_unity_once(
@@ -704,6 +834,7 @@ def verify(
             verification_mode='cold',
             release_id=eff_release_id,
             catalog_packages=catalog_packages,
+            launcher=launcher,
         )
 
     if skill_receipt is not None:
@@ -737,8 +868,11 @@ def main():
     parser.add_argument('--prepared', type=Path, required=True)
     parser.add_argument('--signed', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--unity', type=Path, required=True)
+    parser.add_argument('--unity', type=Path, help='Optional Unity CLI fallback binary (not required for direct-batchmode)')
     parser.add_argument('--editor', type=Path, required=True)
+    parser.add_argument('--unity-launcher', choices=UNITY_LAUNCHERS,
+                        default=os.environ.get('ZE_RELEASE_UNITY_LAUNCHER', 'auto'),
+                        help='Unity invocation launcher: auto (direct Editor batchmode with CLI fallback), direct, or cli')
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--public', action='store_true', help='Verify the public HTTPS registry instead of local tarballs')
     parser.add_argument('--warm-slot',
@@ -752,7 +886,7 @@ def main():
         args.prepared.resolve(),
         args.signed.resolve(),
         args.output.resolve(),
-        args.unity.resolve(),
+        args.unity.resolve() if args.unity else None,
         args.editor.resolve(),
         args.public,
         args.seconds,
@@ -760,6 +894,7 @@ def main():
         force_cold=args.force_cold,
         catalog_packages=catalog_packages,
         release_id=args.release_id,
+        launcher=args.unity_launcher,
     )
     print(json.dumps(result))
 

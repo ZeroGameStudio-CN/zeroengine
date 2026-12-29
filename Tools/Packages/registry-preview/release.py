@@ -28,7 +28,7 @@ from github_backup_queue import check_admission_allowed, enqueue_backup
 from prepare_pob_core import git
 from publish_release import PUBLIC, dump, get, prepare_backup, verify_bytes
 from sign_release import DELIVERY_PROFILES, GIT_ID, PACKAGE, VERSION, catalog_json, plan_selected, prepare_selected
-from verify_release import resolve_warm_slot, verify
+from verify_release import UNITY_LAUNCHERS, resolve_warm_slot, verify
 from worker_release import TOOLS, require_trust, tool_digest, unpack_bundle, write_bundle
 
 
@@ -477,6 +477,7 @@ def release(args, selection, output):
                 args.unity, args.editor, False, args.unity_seconds,
                 warm_slot=warm_slot, force_cold=force_cold,
                 catalog_packages=before_catalog_packages, release_id=intent['run'],
+                launcher=getattr(args, 'unity_launcher', 'auto'),
             )
         if storage_mode == 'r2' and cas_backend is not None:
             parallel_tasks['r2_stage_blobs'] = lambda: stage_signed_blobs(cas_backend, signed, signature)
@@ -670,6 +671,9 @@ def main():
     parser.add_argument('--editor', default=os.environ.get('ZE_RELEASE_EDITOR'))
     parser.add_argument('--wrangler', default=os.environ.get('ZE_RELEASE_WRANGLER'))
     parser.add_argument('--unity', default='unity')
+    parser.add_argument('--unity-launcher', choices=UNITY_LAUNCHERS,
+                        default=os.environ.get('ZE_RELEASE_UNITY_LAUNCHER', 'auto'),
+                        help='Unity verification launcher: auto (direct Editor batchmode with CLI fallback), direct, or cli')
     parser.add_argument('--node', default='node')
     parser.add_argument('--unity-seconds', type=int, default=300)
     mode = parser.add_mutually_exclusive_group()
@@ -731,9 +735,20 @@ def main():
     )
     if not args.output or not args.editor or (need_wrangler and not args.wrangler):
         parser.error('Provide an evidence directory, Unity Editor and Wrangler JavaScript entry point')
-    required_tools = ('unity', 'editor', 'node', 'wrangler') if need_wrangler else ('unity', 'editor')
+    required_tools = ['editor']
+    if args.unity_launcher == 'cli':
+        required_tools.append('unity')
+    if need_wrangler:
+        required_tools.extend(('node', 'wrangler'))
     for name in required_tools:
         setattr(args, name, executable(parser, getattr(args, name), name))
+    if args.unity_launcher != 'cli':
+        if args.unity:
+            cand = Path(args.unity).expanduser()
+            found = cand if cand.is_file() else shutil.which(str(args.unity))
+            args.unity = Path(found).resolve() if found else None
+        else:
+            args.unity = None
     output = args.output.resolve()
     if output.is_relative_to(REPOSITORY) or any((path / 'Packages/manifest.json').is_file()
                                                 for path in (output, *output.parents)):
