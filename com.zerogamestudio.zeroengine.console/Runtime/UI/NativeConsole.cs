@@ -17,7 +17,7 @@ namespace ZeroEngine.Console.UI
         [SerializeField] private bool releaseViewOnClose;
         [SerializeField, Range(12, 28)] private int fontSize = 16;
         [SerializeField, Tooltip("Preferred panel size in Canvas reference units; fitted to the available screen and keyboard area.")]
-        private Vector2 preferredSize = new Vector2(880, 480);
+        private Vector2 preferredSize = new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight);
         private GameObject view;
         private ConsoleFontResolver fonts;
         private Font viewFont;
@@ -68,6 +68,10 @@ namespace ZeroEngine.Console.UI
         private ConsoleOutputLevelFilter outputLevelFilter = ConsoleOutputLevelFilter.All;
         private bool hasCustomPosition;
         private Vector2 customPosition = new Vector2(16f, 16f);
+        private bool isMaximized;
+        private bool completionNavigated;
+        private int totalWarningCount;
+        private int totalErrorCount;
         private KeyCode alternateToggleKey = KeyCode.None;
         private bool threeFingerTapEnabled = true;
         private bool threeFingerLatch;
@@ -87,6 +91,7 @@ namespace ZeroEngine.Console.UI
             set => preferredSize = ClampPreferredSize(value);
         }
         public Vector2 PanelPosition => panel ? panel.anchoredPosition : (hasCustomPosition ? customPosition : new Vector2(16f, 16f));
+        public bool IsMaximized => isMaximized;
         public ConsoleOutputLevelFilter OutputLevelFilter
         {
             get => outputLevelFilter;
@@ -116,8 +121,8 @@ namespace ZeroEngine.Console.UI
         private void Reset() => releaseViewOnClose = true;
 
         private static Vector2 ClampPreferredSize(Vector2 value) => new Vector2(
-            float.IsNaN(value.x) || float.IsInfinity(value.x) ? 880 : Mathf.Max(320, value.x),
-            float.IsNaN(value.y) || float.IsInfinity(value.y) ? 480 : Mathf.Max(240, value.y));
+            float.IsNaN(value.x) || float.IsInfinity(value.x) ? ConsolePreferencesData.DefaultPanelWidth : Mathf.Max(320, value.x),
+            float.IsNaN(value.y) || float.IsInfinity(value.y) ? ConsolePreferencesData.DefaultPanelHeight : Mathf.Max(240, value.y));
 
         public bool TryInitialize(ConsoleHost owner, out string reason)
         {
@@ -138,6 +143,7 @@ namespace ZeroEngine.Console.UI
             if (view)
             {
                 ApplyFontSizeToView();
+                RefreshMaximizeButton();
                 RefreshPinnedBar();
                 RefreshFilterButton();
                 UpdateViewLayout(true);
@@ -238,30 +244,74 @@ namespace ZeroEngine.Console.UI
             if (float.IsNaN(anchoredPosition.x) || float.IsInfinity(anchoredPosition.x) ||
                 float.IsNaN(anchoredPosition.y) || float.IsInfinity(anchoredPosition.y))
                 return;
+            isMaximized = false;
             hasCustomPosition = true;
             customPosition = anchoredPosition;
-            if (view) UpdateViewLayout(true);
+            if (view)
+            {
+                RefreshMaximizeButton();
+                UpdateViewLayout(true);
+            }
             SavePreferences();
         }
 
         public void ResizePanel(Vector2 newSize)
         {
+            isMaximized = false;
             preferredSize = ClampPreferredSize(newSize);
-            if (view) UpdateViewLayout(true);
+            if (view)
+            {
+                RefreshMaximizeButton();
+                UpdateViewLayout(true);
+            }
             SavePreferences();
         }
 
-        public void ResetPanelLayout()
+        public void SetMaximized(bool maximized)
         {
-            hasCustomPosition = false;
-            customPosition = new Vector2(16f, 16f);
-            preferredSize = new Vector2(880f, 480f);
+            if (isMaximized == maximized) return;
+            isMaximized = maximized;
             if (view)
             {
+                RefreshMaximizeButton();
+                UpdateViewLayout(true);
+                ShowToast(isMaximized ? "已最大化窗口" : "已还原窗口大小");
+            }
+            SavePreferences();
+        }
+
+        public void ToggleMaximized() => SetMaximized(!isMaximized);
+
+        public void ResetPanelLayout()
+        {
+            isMaximized = false;
+            hasCustomPosition = false;
+            customPosition = new Vector2(16f, 16f);
+            preferredSize = new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight);
+            if (view)
+            {
+                RefreshMaximizeButton();
                 UpdateViewLayout(true);
                 ShowToast("已重置窗口布局");
             }
             SavePreferences();
+        }
+
+        public bool DismissOrClose()
+        {
+            if (!IsOpen) return false;
+            if (completions && completions.gameObject.activeSelf && shownPrompt == null)
+            {
+                CancelCompletion(false);
+                return false;
+            }
+            if (searchVisible)
+            {
+                ToggleLogSearch();
+                return false;
+            }
+            Close();
+            return true;
         }
 
         public void ClickOutputRow(int visibleIndex, bool doubleClick = false)
@@ -338,6 +388,7 @@ namespace ZeroEngine.Console.UI
                     preferredSize = ClampPreferredSize(new Vector2(data.PanelWidth, data.PanelHeight));
                     hasCustomPosition = data.HasCustomPosition;
                     customPosition = new Vector2(data.PanelX, data.PanelY);
+                    isMaximized = data.IsMaximized;
                     outputLevelFilter = (ConsoleOutputLevelFilter)data.OutputLevelFilter;
                     if (data.PinnedCommands != null && data.PinnedCommands.Count > 0)
                     {
@@ -377,6 +428,7 @@ namespace ZeroEngine.Console.UI
                 HasCustomPosition = hasCustomPosition,
                 PanelX = customPosition.x,
                 PanelY = customPosition.y,
+                IsMaximized = isMaximized,
                 OutputLevelFilter = (int)outputLevelFilter,
                 History = host && host.Session != null
                     ? new List<string>(host.Session.GetHistory())
@@ -431,6 +483,7 @@ namespace ZeroEngine.Console.UI
             interaction = host.Session.TryAcquireInteraction();
             IsOpen = true;
             view.SetActive(true);
+            RefreshMaximizeButton();
             UpdateViewLayout(true);
             if (ConsoleInputBackend.NeedsInputOverride)
             {
@@ -460,6 +513,7 @@ namespace ZeroEngine.Console.UI
             if (!IsOpen) return;
             IsOpen = false;
             reopenCaret = -1;
+            completionNavigated = false;
             interaction?.Dispose();
             interaction = null;
             RefreshPrompt(null);
@@ -508,7 +562,7 @@ namespace ZeroEngine.Console.UI
                     (alternateToggleKey != KeyCode.None && ConsoleKeyboard.Pressed(alternateToggleKey));
                 if (!toggled && threeFingerTapEnabled && Application.isMobilePlatform)
                 {
-                    int touches = Input.touchCount;
+                    int touches = ConsoleKeyboard.ActiveTouchCount;
                     if (touches == 3 && !threeFingerLatch)
                     {
                         threeFingerLatch = true;
@@ -552,7 +606,21 @@ namespace ZeroEngine.Console.UI
                 observedCaret = input.caretPosition;
                 if (!completionDirty) InputChanged(input.text);
             }
-            if (!composing && ConsoleKeyboard.Pressed(KeyCode.Escape)) { Close(); return; }
+            if (!composing && ConsoleKeyboard.Pressed(KeyCode.Escape)) { DismissOrClose(); return; }
+            if (!composing && ConsoleKeyboard.CtrlOrCommandHeld)
+            {
+                if (ConsoleKeyboard.Pressed(KeyCode.L))
+                {
+                    host.Session.ClearOutput();
+                    ShowToast("已清空日志");
+                    return;
+                }
+                if (ConsoleKeyboard.Pressed(KeyCode.F))
+                {
+                    ToggleLogSearch();
+                    return;
+                }
+            }
             if (!composing && input.isFocused)
             {
                 if (shownPrompt != null)
@@ -562,9 +630,38 @@ namespace ZeroEngine.Console.UI
                 }
                 else
                 {
-                    if (ConsoleKeyboard.Pressed(KeyCode.Tab) && currentCompletions != null && currentCompletions.Items.Count > 0) ApplyCompletion(selectedCompletion);
-                    else if (ConsoleKeyboard.Pressed(KeyCode.UpArrow)) NavigateHistory(-1);
-                    else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow)) NavigateHistory(1);
+                    bool hasOpenCompletions = completions && completions.gameObject.activeSelf &&
+                        currentCompletions != null && currentCompletions.Items.Count > 0;
+                    if (ConsoleKeyboard.Pressed(KeyCode.Tab) && hasOpenCompletions)
+                    {
+                        if (ConsoleKeyboard.ShiftHeld && currentCompletions.Items.Count > 1)
+                        {
+                            NavigateCompletion(-1);
+                            completionNavigated = true;
+                        }
+                        else
+                        {
+                            ApplyCompletion(selectedCompletion);
+                        }
+                    }
+                    else if (ConsoleKeyboard.Pressed(KeyCode.UpArrow))
+                    {
+                        if (hasOpenCompletions && currentCompletions.Items.Count > 1)
+                        {
+                            NavigateCompletion(-1);
+                            completionNavigated = true;
+                        }
+                        else NavigateHistory(-1);
+                    }
+                    else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow))
+                    {
+                        if (hasOpenCompletions && currentCompletions.Items.Count > 1)
+                        {
+                            NavigateCompletion(1);
+                            completionNavigated = true;
+                        }
+                        else NavigateHistory(1);
+                    }
                 }
             }
             if (!composing && completionDirty && Time.unscaledTime >= completionAt)
@@ -627,7 +724,16 @@ namespace ZeroEngine.Console.UI
             var request = interaction?.PendingPrompt;
             if (request == null)
             {
-                if (shownPrompt == null) _ = SubmitAsync(line);
+                if (shownPrompt == null)
+                {
+                    if (completionNavigated && completions && completions.gameObject.activeSelf &&
+                        currentCompletions != null && currentCompletions.Items.Count > 0)
+                    {
+                        ApplyCompletion(selectedCompletion);
+                        return;
+                    }
+                    _ = SubmitAsync(line);
+                }
                 return;
             }
             if (ReferenceEquals(request, shownPrompt) && request.TryGetNumberedChoice(line, out string choice))
@@ -637,6 +743,7 @@ namespace ZeroEngine.Console.UI
         {
             restoreCaret = -1;
             reopenCaret = -1;
+            completionNavigated = false;
             RefreshPinButton();
             if (shownPrompt != null) return;
             bool hasDraft = !string.IsNullOrWhiteSpace(value);
@@ -660,6 +767,7 @@ namespace ZeroEngine.Console.UI
             currentCompletions = result;
             ShowCommandHint(result.Hint);
             selectedCompletion = 0;
+            completionNavigated = false;
             RefreshCompletions();
         }
 
@@ -740,6 +848,7 @@ namespace ZeroEngine.Console.UI
         private void CancelCompletion(bool clearHint = true)
         {
             completionDirty = false;
+            completionNavigated = false;
             completionCancellation?.Cancel();
             completionCancellation?.Dispose();
             completionCancellation = null;
@@ -758,24 +867,35 @@ namespace ZeroEngine.Console.UI
             if (item == null) return string.Empty;
             if (string.IsNullOrWhiteSpace(item.Description)) return item.Label;
             string desc = item.Description.Replace('\r', ' ').Replace('\n', ' ').Trim();
-            string prefix = item.Label + "  —  ";
+            string prefixPlain = item.Label + "  —  ";
             float budget = Mathf.Max(140f, availablePixels);
-            float used = EstimateTextPixels(prefix, size);
+            float used = EstimateTextPixels(prefixPlain, size);
+            string finalDesc;
             if (used + EstimateTextPixels(desc, size) <= budget)
-                return prefix + desc;
-            float remaining = budget - used - size * 0.9f;
-            if (remaining <= size * 2f) return item.Label;
-            int fit = 0;
-            float acc = 0f;
-            while (fit < desc.Length)
             {
-                float chWidth = desc[fit] > 0x7F ? size * 1.02f : size * 0.56f;
-                if (acc + chWidth > remaining) break;
-                acc += chWidth;
-                fit++;
+                finalDesc = desc;
             }
-            return fit > 0 ? prefix + desc.Substring(0, fit) + "…" : item.Label;
+            else
+            {
+                float remaining = budget - used - size * 0.9f;
+                if (remaining <= size * 2f) return EscapeRichText(item.Label);
+                int fit = 0;
+                float acc = 0f;
+                while (fit < desc.Length)
+                {
+                    float chWidth = desc[fit] > 0x7F ? size * 1.02f : size * 0.56f;
+                    if (acc + chWidth > remaining) break;
+                    acc += chWidth;
+                    fit++;
+                }
+                if (fit <= 0) return EscapeRichText(item.Label);
+                finalDesc = desc.Substring(0, fit) + "…";
+            }
+            return EscapeRichText(item.Label) + "<color=#8FA4C2>  —  " + EscapeRichText(finalDesc) + "</color>";
         }
+
+        private static string EscapeRichText(string value) =>
+            string.IsNullOrEmpty(value) ? string.Empty : value.Replace('<', '‹').Replace('>', '›');
 
         private static float EstimateTextPixels(string text, int size)
         {
@@ -789,6 +909,19 @@ namespace ZeroEngine.Console.UI
         private void RenderOutput()
         {
             int count = host.Session.CopyOutputTo(ref visibleOutput, out long revision);
+            int warnings = 0;
+            int errors = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (visibleOutput[i].Level == ConsoleOutputLevel.Warning) warnings++;
+                else if (visibleOutput[i].Level == ConsoleOutputLevel.Error) errors++;
+            }
+            if (warnings != totalWarningCount || errors != totalErrorCount)
+            {
+                totalWarningCount = warnings;
+                totalErrorCount = errors;
+                RefreshFilterButton();
+            }
             bool hasFilter = !string.IsNullOrEmpty(outputQuery) || outputLevelFilter != ConsoleOutputLevelFilter.All;
             if (hasFilter)
             {
@@ -823,10 +956,10 @@ namespace ZeroEngine.Console.UI
                 if (text.gameObject.activeSelf != visible) text.gameObject.SetActive(visible);
                 if (!visible) { text.text = string.Empty; continue; }
                 text.text = visibleOutput[i].Message;
-                var rowColor = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(1f, .48f, .48f)
-                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(1f, .8f, .4f)
-                    : visibleOutput[i].Message.StartsWith("> ", StringComparison.Ordinal) ? AccentColor
-                    : new Color(.88f, .91f, .96f);
+                var rowColor = visibleOutput[i].Level == ConsoleOutputLevel.Error ? new Color(1f, .44f, .44f)
+                    : visibleOutput[i].Level == ConsoleOutputLevel.Warning ? new Color(1f, .82f, .40f)
+                    : visibleOutput[i].Message.StartsWith("> ", StringComparison.Ordinal) ? new Color(.47f, .74f, 1f)
+                    : new Color(.91f, .93f, .97f);
                 text.color = rowColor;
                 var interactable = outputRowInteractables[i];
                 interactable.RowIndex = i;

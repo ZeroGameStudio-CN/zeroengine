@@ -13,8 +13,9 @@ namespace ZeroEngine.Console.UI
         {
             Root = new GameObject("CommandHint", typeof(RectTransform)).GetComponent<RectTransform>();
             Root.SetParent(parent, false);
-            signature = Label("Signature", font, new Color(.71f, .75f, .82f));
-            parameter = Label("Parameter", font, new Color(.61f, .72f, .88f));
+            Root.gameObject.AddComponent<UnityEngine.UI.RectMask2D>();
+            signature = Label("Signature", font, new Color(.84f, .89f, .95f));
+            parameter = Label("Parameter", font, new Color(.58f, .76f, .98f));
             SetFontSize(fontSize);
             Root.gameObject.SetActive(false);
         }
@@ -24,7 +25,9 @@ namespace ZeroEngine.Console.UI
             var label = new GameObject(name, typeof(RectTransform), typeof(UnityEngine.UI.Text)).GetComponent<UnityEngine.UI.Text>();
             label.transform.SetParent(Root, false);
             label.font = font; label.color = color; label.raycastTarget = false; label.supportRichText = false;
-            label.alignment = TextAnchor.MiddleLeft; label.verticalOverflow = VerticalWrapMode.Truncate;
+            label.alignment = TextAnchor.MiddleLeft;
+            label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            label.verticalOverflow = VerticalWrapMode.Truncate;
             label.rectTransform.anchorMin = Vector2.zero; label.rectTransform.anchorMax = Vector2.one;
             return label;
         }

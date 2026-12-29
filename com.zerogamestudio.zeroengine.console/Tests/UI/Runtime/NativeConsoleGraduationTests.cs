@@ -53,9 +53,13 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(secondView.PanelPosition.x, Is.EqualTo(90f).Within(2f));
                 Assert.That(secondView.PanelPosition.y, Is.EqualTo(64f).Within(2f));
 
+                secondView.SetMaximized(true);
+                yield return null;
+                Assert.That(secondView.IsMaximized, Is.True);
                 secondView.ResetPanelLayout();
                 yield return null;
-                Assert.That(secondView.PreferredSize, Is.EqualTo(new Vector2(880f, 480f)));
+                Assert.That(secondView.IsMaximized, Is.False);
+                Assert.That(secondView.PreferredSize, Is.EqualTo(new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight)));
                 Assert.That(secondView.PanelPosition.x, Is.EqualTo(16f).Within(2f));
                 Assert.That(secondView.PanelPosition.y, Is.EqualTo(16f).Within(2f));
             }
@@ -146,7 +150,37 @@ namespace ZeroEngine.Console.UI.Tests
                 var suggestionLabel = suggestion.GetComponentInChildren<UnityEngine.UI.Text>();
                 Assert.That(suggestionLabel.horizontalOverflow, Is.EqualTo(HorizontalWrapMode.Overflow),
                     "Completion row label must use HorizontalWrapMode.Overflow so unbroken CJK descriptions never wrap onto a clipped line.");
+                Assert.That(suggestionLabel.supportRichText, Is.True);
                 Assert.That(suggestionLabel.text, Does.Contain("无敌测试回显命令"));
+
+                // 4b) Layered Esc dismisses open completion menu first without closing the console,
+                // then closes log search bar, and only then closes the console.
+                Assert.That(view.DismissOrClose(), Is.False, "First Esc must close completion popup, not console.");
+                Assert.That(view.IsOpen, Is.True);
+                view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "搜索日志").onClick.Invoke();
+                Assert.That(view.DismissOrClose(), Is.False, "Esc while log search is open must close search bar, not console.");
+                Assert.That(view.IsOpen, Is.True);
+
+                // 4c) Filter button surfaces live warning/error counts cleanly.
+                var filterLabel = view.GetComponentsInChildren<UnityEngine.UI.Button>(true)
+                    .Single(b => b.name == "日志级别").GetComponentInChildren<UnityEngine.UI.Text>(true);
+                Assert.That(filterLabel.text, Does.Contain("2警"));
+                Assert.That(filterLabel.text, Does.Contain("2错"));
+
+                // Re-trigger completion and click to apply.
+                view.InputField.text = "无";
+                view.InputField.text = "无敌";
+                view.InputField.caretPosition = 2;
+                deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                suggestion = null;
+                while (!suggestion && Time.realtimeSinceStartupAsDouble < deadline)
+                {
+                    suggestion = view.GetComponentsInChildren<UnityEngine.UI.Button>()
+                        .FirstOrDefault(b => b.name == "Completion" &&
+                            b.GetComponentInChildren<UnityEngine.UI.Text>().text.Contains("ux-ping"));
+                    yield return null;
+                }
+                Assert.That(suggestion, Is.Not.Null);
                 suggestion.onClick.Invoke();
                 Assert.That(view.InputField.text, Is.EqualTo("ux-ping"));
 
@@ -163,6 +197,19 @@ namespace ZeroEngine.Console.UI.Tests
                     .ToArray();
                 Assert.That(reopenCompletions, Is.Empty,
                     "Reopening the console with retained text must not trigger a spurious caret=0 completion menu.");
+
+                // 6) Maximize / restore expands panel across canvas and persists cleanly.
+                var panelRect = (RectTransform)view.transform.Find("ZE Console/Panel");
+                float normalWidth = panelRect.sizeDelta.x;
+                view.ToggleMaximized();
+                yield return null;
+                Assert.That(view.IsMaximized, Is.True);
+                Assert.That(panelRect.sizeDelta.x, Is.GreaterThanOrEqualTo(normalWidth));
+                view.ToggleMaximized();
+                yield return null;
+                Assert.That(view.IsMaximized, Is.False);
+                Assert.That(view.DismissOrClose(), Is.True, "Esc with no popup/search must close console.");
+                Assert.That(view.IsOpen, Is.False);
             }
             finally
             {

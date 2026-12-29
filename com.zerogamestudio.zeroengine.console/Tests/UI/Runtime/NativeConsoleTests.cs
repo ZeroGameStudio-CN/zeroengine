@@ -346,7 +346,7 @@ namespace ZeroEngine.Console.UI.Tests
             try
             {
                 var view = root.AddComponent<NativeConsole>();
-                Assert.That(view.PreferredSize, Is.EqualTo(new Vector2(880, 480)));
+                Assert.That(view.PreferredSize, Is.EqualTo(new Vector2(ConsolePreferencesData.DefaultPanelWidth, ConsolePreferencesData.DefaultPanelHeight)));
                 view.Open();
                 yield return null;
                 var canvas = view.GetComponentInChildren<Canvas>();

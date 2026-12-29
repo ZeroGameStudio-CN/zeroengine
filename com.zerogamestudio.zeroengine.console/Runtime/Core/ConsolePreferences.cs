@@ -23,14 +23,17 @@ namespace ZeroEngine.Console
         public const int CurrentSchemaVersion = 1;
         public const int MaxPersistedHistory = 64;
         public const int MaxPinnedCommands = 16;
+        public const float DefaultPanelWidth = 980f;
+        public const float DefaultPanelHeight = 540f;
 
         public int SchemaVersion = CurrentSchemaVersion;
         public int FontSize = 16;
-        public float PanelWidth = 880f;
-        public float PanelHeight = 480f;
+        public float PanelWidth = DefaultPanelWidth;
+        public float PanelHeight = DefaultPanelHeight;
         public bool HasCustomPosition;
         public float PanelX = 16f;
         public float PanelY = 16f;
+        public bool IsMaximized;
         public int OutputLevelFilter;
         public List<string> History = new List<string>();
         public List<string> PinnedCommands = new List<string>();
@@ -46,6 +49,7 @@ namespace ZeroEngine.Console
                 HasCustomPosition = HasCustomPosition,
                 PanelX = PanelX,
                 PanelY = PanelY,
+                IsMaximized = IsMaximized,
                 OutputLevelFilter = OutputLevelFilter,
                 History = History != null ? new List<string>(History) : new List<string>(),
                 PinnedCommands = PinnedCommands != null ? new List<string>(PinnedCommands) : new List<string>()
@@ -56,8 +60,8 @@ namespace ZeroEngine.Console
         {
             SchemaVersion = CurrentSchemaVersion;
             FontSize = Math.Max(12, Math.Min(28, FontSize <= 0 ? 16 : FontSize));
-            if (float.IsNaN(PanelWidth) || float.IsInfinity(PanelWidth) || PanelWidth < 320f) PanelWidth = 880f;
-            if (float.IsNaN(PanelHeight) || float.IsInfinity(PanelHeight) || PanelHeight < 240f) PanelHeight = 480f;
+            if (float.IsNaN(PanelWidth) || float.IsInfinity(PanelWidth) || PanelWidth < 320f) PanelWidth = DefaultPanelWidth;
+            if (float.IsNaN(PanelHeight) || float.IsInfinity(PanelHeight) || PanelHeight < 240f) PanelHeight = DefaultPanelHeight;
             if (float.IsNaN(PanelX) || float.IsInfinity(PanelX)) { HasCustomPosition = false; PanelX = 16f; }
             if (float.IsNaN(PanelY) || float.IsInfinity(PanelY)) { HasCustomPosition = false; PanelY = 16f; }
             if (OutputLevelFilter < 0 || OutputLevelFilter > (int)ConsoleOutputLevelFilter.ErrorsOnly)

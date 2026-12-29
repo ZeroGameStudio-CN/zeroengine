@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace ZeroEngine.Console.UI
 {
-    internal enum ConsoleGlyph { Terminal, Clear, Copy, FontSmaller, FontLarger, Follow, FollowPaused, Run, Stop, Close, Up, Down, Ready, Running, Search, Pin, Pinned, Filter, Resize }
+    internal enum ConsoleGlyph { Terminal, Clear, Copy, FontSmaller, FontLarger, Follow, FollowPaused, Run, Stop, Close, Up, Down, Ready, Running, Search, Pin, Pinned, Filter, Resize, Maximize, Restore }
 
     [DisallowMultipleComponent, RequireComponent(typeof(CanvasRenderer))]
     internal sealed class ConsoleIcon : UnityEngine.UI.MaskableGraphic
@@ -73,6 +73,12 @@ namespace ZeroEngine.Console.UI
                     Line(mesh, 10, 12, 10, 6); Line(mesh, 14, 12, 14, 8); Line(mesh, 10, 6, 14, 8); break;
                 case ConsoleGlyph.Resize:
                     Line(mesh, 9, 5, 19, 15); Line(mesh, 14, 5, 19, 10); break;
+                case ConsoleGlyph.Maximize:
+                    Box(mesh, 6, 6, 18, 18); Line(mesh, 6, 15, 18, 15); break;
+                case ConsoleGlyph.Restore:
+                    Box(mesh, 6, 6, 15, 15);
+                    Line(mesh, 9, 15, 9, 18); Line(mesh, 9, 18, 18, 18);
+                    Line(mesh, 18, 18, 18, 9); Line(mesh, 18, 9, 15, 9); break;
             }
         }
 

@@ -9,6 +9,8 @@ namespace ZeroEngine.Console.UI
     public static class ConsoleInputBackend
     {
         private static Func<KeyCode, bool> pressed;
+        private static Func<KeyCode, bool> held;
+        private static Func<int> activeTouchCount;
         private static Action<GameObject> addModule;
         private static Func<GameObject, BaseInput> createInput;
         private static Func<string> activationText;
@@ -24,11 +26,31 @@ namespace ZeroEngine.Console.UI
             NeedsInputOverride = needsInputOverride;
         }
 
+        public static void ConfigureModifiers(Func<KeyCode, bool> readHeld, Func<int> readActiveTouchCount = null)
+        {
+            held = readHeld;
+            activeTouchCount = readActiveTouchCount;
+        }
+
         internal static bool Pressed(KeyCode key)
         {
             if (pressed != null) return pressed(key);
             try { return Input.GetKeyDown(key); }
             catch (InvalidOperationException) { return false; }
+        }
+
+        internal static bool Held(KeyCode key)
+        {
+            if (held != null) return held(key);
+            try { return Input.GetKey(key); }
+            catch (InvalidOperationException) { return false; }
+        }
+
+        internal static int ReadActiveTouchCount()
+        {
+            if (activeTouchCount != null) return Math.Max(0, activeTouchCount());
+            try { return Input.touchCount; }
+            catch (InvalidOperationException) { return 0; }
         }
         internal static void AddInputModule(GameObject owner)
         {

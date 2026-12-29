@@ -133,6 +133,7 @@ namespace ZeroEngine.Console.Tests
                 HasCustomPosition = true,
                 PanelX = 120f,
                 PanelY = 80f,
+                IsMaximized = true,
                 OutputLevelFilter = (int)ConsoleOutputLevelFilter.WarningsAndErrors,
                 History = new List<string> { "ze-help", "ze-help", "  ze-snapshot  ", "", "ze-session" },
                 PinnedCommands = new List<string> { "快照|ze-snapshot", "快照|ze-snapshot", "ze-help" }
@@ -140,8 +141,9 @@ namespace ZeroEngine.Console.Tests
 
             Assert.That(store.TryLoad(out var loaded), Is.True);
             Assert.That(loaded.FontSize, Is.EqualTo(28));
-            Assert.That(loaded.PanelWidth, Is.EqualTo(880f));
+            Assert.That(loaded.PanelWidth, Is.EqualTo(ConsolePreferencesData.DefaultPanelWidth));
             Assert.That(loaded.PanelHeight, Is.EqualTo(900f));
+            Assert.That(loaded.IsMaximized, Is.True);
             Assert.That(loaded.History, Is.EqualTo(new[] { "ze-help", "ze-snapshot", "ze-session" }));
             Assert.That(loaded.PinnedCommands, Is.EqualTo(new[] { "快照|ze-snapshot", "ze-help" }));
 
