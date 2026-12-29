@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-29T15:02:34Z",
+  "updatedAt": "2026-12-29T15:07:28Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -2762,11 +2762,11 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.console": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-9f670e63-8987a61b9643/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-448a34be-93cc9f8aa390/",
       "metadataAsset": "com.zerogamestudio.zeroengine.console-registry.json",
       "summary": {
-        "displayName": "ZeroEngine Console",
         "description": "Consolidated developer console suite: AI-friendly CLI/schema/snapshot protocol, fuzzy & Chinese completion, draggable/resizable uGUI console with persistent history & pinned quick commands, Quantum adapter, and test session helpers.",
+        "displayName": "ZeroEngine Console",
         "unity": "6000.6"
       },
       "tags": {
@@ -2956,26 +2956,27 @@ export default {
         "1.4.1": {
           "asset": "com.zerogamestudio.zeroengine.console-1.4.1.tgz",
           "bytes": 163054,
-          "sha256": "043330b2dd2888d4bfc41c645bbccc89b7c269b8f4effbddb48a1488b9263610",
-          "sha512": "sha512-OXnPEW/dUtV/sgB/p2QusdauM2Z0tsxxAT/q/VSPfeartqlCCrcvErpv46gyI7bJVvttta0jgSWOU6oOFAkTwQ==",
-          "sourceCommit": "9f670e6357768fee2341934493c7777838efa573",
-          "sourceTree": "ce6b84bfe1f6b864999b0ec1f3ed8fd9a553d7ad",
-          "matchedSourceFiles": 153,
-          "sourceBytesUnchanged": true,
-          "runtimeBytesUnchanged": true,
-          "packageJsonReformatted": false,
-          "omittedGitIgnore": [],
-          "signingOrganizationId": "16767998560366",
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
           "dependencies": {
             "com.unity.modules.imgui": "1.0.0",
             "com.unity.modules.jsonserialize": "1.0.0",
             "com.unity.modules.ui": "1.0.0"
           },
-          "deliveryProfile": "consumer-v1",
-          "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "c3887e82232c0805fdb34b197655b61c4d939d0a6779395491910584e2608bee",
           "excludedFileCount": 61,
-          "excludedFilesSha256": "be739a104413ce034223d47b9c619d8911ec4002d3179ad204a5eb1e69919ef9"
+          "excludedFilesSha256": "be739a104413ce034223d47b9c619d8911ec4002d3179ad204a5eb1e69919ef9",
+          "fullSourceSha256": "c3887e82232c0805fdb34b197655b61c4d939d0a6779395491910584e2608bee",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-9f670e63-8987a61b9643/",
+          "matchedSourceFiles": 153,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
+          "sha256": "043330b2dd2888d4bfc41c645bbccc89b7c269b8f4effbddb48a1488b9263610",
+          "sha512": "sha512-OXnPEW/dUtV/sgB/p2QusdauM2Z0tsxxAT/q/VSPfeartqlCCrcvErpv46gyI7bJVvttta0jgSWOU6oOFAkTwQ==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
+          "sourceCommit": "9f670e6357768fee2341934493c7777838efa573",
+          "sourceTree": "ce6b84bfe1f6b864999b0ec1f3ed8fd9a553d7ad"
         }
       }
     },
@@ -7759,16 +7760,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.multiplayer": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-c4db2afb-d0f7bc39bc4e/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-fbbaa7b0-c516e772cd82/",
       "metadataAsset": "com.zerogamestudio.zeroengine.multiplayer-registry.json",
       "summary": {
-        "description": "SDK-neutral multiplayer session orchestration with optional FishNet, Steam, and LocalDirect adapters for ZeroEngine projects.",
         "displayName": "ZeroEngine Multiplayer",
+        "description": "SDK-neutral multiplayer session orchestration with optional FishNet, Steam, and LocalDirect adapters for ZeroEngine projects.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "0.17.0",
+        "latest": "0.18.0",
         "preview": "0.5.2-ze-pob.create-menus.1"
       },
       "versions": {
@@ -8223,6 +8224,31 @@ export default {
           "sourceBytesUnchanged": false,
           "sourceCommit": "5307811d6505ab24161f7f7ef9c73784a62fb9a5",
           "sourceTree": "ae734e675e1fff2479a87ace1d2c0b9e8f880171"
+        },
+        "0.18.0": {
+          "asset": "com.zerogamestudio.zeroengine.multiplayer-0.18.0.tgz",
+          "bytes": 403181,
+          "sha256": "095660ac9c17f494084dae726d59ca52d236f04a44d999efedb69c506e666b50",
+          "sha512": "sha512-qGKG+qzciIULC1DdP589exPAqxJZNtDIu2XgEnW0BQMjko2+0324buzfydY0o7M9U4HlmD8Op7U7TZTIUqPO4g==",
+          "sourceCommit": "fbbaa7b0edebbb1db149fe7680d46892548a6ea3",
+          "sourceTree": "9b042b4479e6ef370b8047f1520f0710a8441e2a",
+          "matchedSourceFiles": 440,
+          "sourceBytesUnchanged": false,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [
+            "Tools~/Motion.Tests/.gitignore"
+          ],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "dbec99a72258b1e3aaa67114e3c3da525bc3a09552d0b7722b85e7bce3ccbc1c",
+          "excludedFileCount": 197,
+          "excludedFilesSha256": "2d1cd35d99e94d2b09c8e24bfb8094f7b83a0f84dd90e8f00ac952b332c2dd35"
         }
       }
     },
@@ -11837,16 +11863,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.ui": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-fbbaa7b0-c516e772cd82/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ui-registry.json",
       "summary": {
-        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), inline rich-text chrome (pills, dividers, scoped sprite sheets, overflow indicators), unified off-screen navigation and directional edge-glow threat alerts, decoupled editorial HUD toasts, live-radio comms banners, multi-stage emergency banners, NodeGraph UI, and optional MVVM framework.",
         "displayName": "ZeroEngine UI",
+        "description": "Industrial-grade UI framework for ZeroEngine. Includes UIManager (layers, stacks, masks), UIViewBase (lifecycle, animations, focus), inline rich-text chrome (pills, dividers, scoped sprite sheets, overflow indicators), unified off-screen navigation and directional edge-glow threat alerts, decoupled editorial HUD toasts, live-radio comms banners, multi-stage emergency banners, NodeGraph UI, and optional MVVM framework.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "2.16.0",
+        "latest": "2.17.0",
         "preview": "2.9.1-ze-core.251.1"
       },
       "versions": {
@@ -12475,6 +12501,31 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "2144f66890478eb09eb03646384a75fe27183ba7",
           "sourceTree": "8f58649a6054e38de56e7b6670fc1b204cae61d9"
+        },
+        "2.17.0": {
+          "asset": "com.zerogamestudio.zeroengine.ui-2.17.0.tgz",
+          "bytes": 309442,
+          "sha256": "1d21b20f061476d1aa648cf1a04359eefb7575a72dead94ac5453abc3e1b5a92",
+          "sha512": "sha512-ggPdoSMUuBsDyzjT82G2JOhzfQdHIxZrC5CmYdx27GavT8fjiSM+QLjr5XNlJxHHnzdryFN4eTzjLYUf+0sOYA==",
+          "sourceCommit": "fbbaa7b0edebbb1db149fe7680d46892548a6ea3",
+          "sourceTree": "9639e452c50b76c362f79234e155bcbf4a34d223",
+          "matchedSourceFiles": 299,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.22.2",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9",
+            "com.unity.textmeshpro": "3.0.6",
+            "com.unity.modules.jsonserialize": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "8f6dd29cee3acd9432bf1486be7326b2ac95aca53c39dda89a6cd522a55e83f4",
+          "excludedFileCount": 129,
+          "excludedFilesSha256": "b59664b8dc4e6fa7992f052799657b35882dfce4ce16613c966d1d391665b872"
         }
       }
     },
