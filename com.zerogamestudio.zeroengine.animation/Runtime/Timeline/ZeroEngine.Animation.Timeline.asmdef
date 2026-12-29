@@ -1,0 +1,26 @@
+{
+    "name": "ZeroEngine.Animation.Timeline",
+    "rootNamespace": "ZeroEngine.Animation.Timeline",
+    "references": [
+        "ZeroEngine.Animation",
+        "ZeroEngine.Animation.Core",
+        "Unity.Timeline"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "ZEROENGINE_TIMELINE"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.timeline",
+            "expression": "1.0.0",
+            "define": "ZEROENGINE_TIMELINE"
+        }
+    ],
+    "noEngineReferences": false
+}
