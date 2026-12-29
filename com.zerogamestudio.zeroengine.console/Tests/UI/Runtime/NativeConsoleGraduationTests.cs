@@ -268,12 +268,14 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(suggestionLabel.supportRichText, Is.True);
                 Assert.That(suggestionLabel.text, Does.Contain("无敌测试回显命令"));
 
-                // 4b) Layered Esc dismisses completion popup first, then search bar, and only then closes console.
-                Assert.That(view.DismissOrClose(), Is.False, "First Esc must close completion popup, not console.");
-                Assert.That(view.IsOpen, Is.True);
+                // 4b) Esc with log search open closes search bar first; without search open, Esc closes console in 1 hit (QFSW parity).
                 view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "搜索日志").onClick.Invoke();
                 Assert.That(view.DismissOrClose(), Is.False, "Esc while log search is open must close search bar, not console.");
                 Assert.That(view.IsOpen, Is.True);
+                Assert.That(view.DismissOrClose(), Is.True, "Esc with only completions open must close console in one keypress.");
+                Assert.That(view.IsOpen, Is.False);
+                view.Open();
+                yield return null;
 
                 // 4c) R2-I7: Filter button surfaces exact live warning/error counts (2 ping warnings + 2 ping errors + 1 declined confirm error = 3 errors).
                 var filterLabel = view.GetComponentsInChildren<UnityEngine.UI.Button>(true)
@@ -320,7 +322,8 @@ namespace ZeroEngine.Console.UI.Tests
                 var chipAfterTyping = view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "PinnedChip_0");
                 Assert.That(ReferenceEquals(chipBeforeTyping, chipAfterTyping), Is.True,
                     "Completion refresh must reuse existing pinned chip buttons without destroying/recreating them.");
-                view.DismissOrClose(); // dismiss completions -> searchRow restores
+                view.InputField.text = string.Empty; // clearing draft dismisses completions -> searchRow restores
+                yield return null;
                 Assert.That(searchRowGo.activeSelf, Is.True, "Search row must restore once completions dismiss.");
                 view.DismissOrClose(); // close search bar
 
@@ -383,6 +386,104 @@ namespace ZeroEngine.Console.UI.Tests
                 Assert.That(view.IsMaximized, Is.False);
                 Assert.That(view.DismissOrClose(), Is.True, "Esc with no popup/search must close console.");
                 Assert.That(view.IsOpen, Is.False);
+            }
+            finally
+            {
+                module?.Dispose();
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator CompletionInlineCycling_SingleEnterSubmit_AndDeleteWord_MatchQfswErgonomics()
+        {
+            var root = new GameObject("NativeConsole141KeyboardUx");
+            IDisposable module = null;
+            int alphaCalls = 0;
+            int betaCalls = 0;
+            int gammaCalls = 0;
+            try
+            {
+                var host = root.AddComponent<ConsoleHost>();
+                var view = root.AddComponent<NativeConsole>();
+                view.KeyboardShortcutEnabled = false;
+                module = host.Registry.Register("kbd", new[]
+                {
+                    new ConsoleBinding(new ConsoleCommand("kbd.alpha", "kbd-alpha", "kbd", "Alpha command."),
+                        (_, _, _) => { alphaCalls++; return Task.FromResult(ConsoleResult.Success("alpha-ok")); }),
+                    new ConsoleBinding(new ConsoleCommand("kbd.beta", "kbd-beta", "kbd", "Beta command."),
+                        (_, _, _) => { betaCalls++; return Task.FromResult(ConsoleResult.Success("beta-ok")); }),
+                    new ConsoleBinding(new ConsoleCommand("kbd.gamma", "kbd-gamma", "kbd", "Gamma command."),
+                        (_, _, _) => { gammaCalls++; return Task.FromResult(ConsoleResult.Success("gamma-ok")); }),
+                });
+
+                view.Open();
+                yield return null;
+
+                // Type shared prefix -> completions popup lists kbd-alpha, kbd-beta, kbd-gamma.
+                view.InputField.text = "kbd-";
+                view.InputField.caretPosition = "kbd-".Length;
+                double deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                while (view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion") < 3 &&
+                       Time.realtimeSinceStartupAsDouble < deadline)
+                    yield return null;
+                Assert.That(view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion"), Is.EqualTo(3));
+
+                // 1st Tab/Down writes candidate 0 directly into input and keeps all 3 candidates open for cycling.
+                Assert.That(view.CycleCompletionForTests(1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-alpha"));
+                Assert.That(view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion"), Is.EqualTo(3));
+
+                // 2nd Tab/Down cycles directly to candidate 1, 3rd to candidate 2, 4th wraps to candidate 0.
+                Assert.That(view.CycleCompletionForTests(1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-beta"));
+                Assert.That(view.CycleCompletionForTests(1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-gamma"));
+                Assert.That(view.CycleCompletionForTests(1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-alpha"));
+
+                // Shift+Tab / Up wraps backward from 0 to last (kbd-gamma), then back to kbd-beta.
+                Assert.That(view.CycleCompletionForTests(-1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-gamma"));
+                Assert.That(view.CycleCompletionForTests(-1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-beta"));
+
+                // Single Enter (onSubmit) executes immediately without requiring a second Enter.
+                view.InputField.onSubmit.Invoke(view.InputField.text);
+                while (host.Session.IsRunning) yield return null;
+                yield return null;
+                Assert.That(betaCalls, Is.EqualTo(1), "Enter after inline Tab/UpDown cycling must execute in one keypress.");
+                Assert.That(alphaCalls, Is.Zero);
+                Assert.That(gammaCalls, Is.Zero);
+
+                // Mouse click after inline cycling applies cleanly against the original completion prefix (no text corruption).
+                view.InputField.text = "kbd-";
+                view.InputField.caretPosition = "kbd-".Length;
+                deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                while (view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion") < 3 &&
+                       Time.realtimeSinceStartupAsDouble < deadline)
+                    yield return null;
+                Assert.That(view.CycleCompletionForTests(1), Is.True);
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-alpha"));
+                var gammaRow = view.GetComponentsInChildren<UnityEngine.UI.Button>(false)
+                    .Single(b => b.name == "Completion" && b.GetComponentInChildren<UnityEngine.UI.Text>().text.Contains("kbd-gamma"));
+                gammaRow.onClick.Invoke();
+                Assert.That(view.InputField.text, Is.EqualTo("kbd-gamma"));
+
+                // Ctrl+Backspace word deletion pure helper checks.
+                Assert.That(NativeConsole.TryComputeDeleteWordBeforeCursor("pob-yue-god-mode true", 21, out string step1, out int c1), Is.True);
+                Assert.That(step1, Is.EqualTo("pob-yue-god-mode "));
+                Assert.That(c1, Is.EqualTo(17));
+                Assert.That(NativeConsole.TryComputeDeleteWordBeforeCursor(step1, c1, out string step2, out int c2), Is.True);
+                Assert.That(step2, Is.EqualTo("pob-yue-god-"));
+                Assert.That(c2, Is.EqualTo(12));
+                Assert.That(NativeConsole.TryComputeDeleteWordBeforeCursor(step2, c2, out string step3, out int c3), Is.True);
+                Assert.That(step3, Is.EqualTo("pob-yue-god"));
+                Assert.That(c3, Is.EqualTo(11));
+                Assert.That(NativeConsole.TryComputeDeleteWordBeforeCursor("abc def", 3, out string mid, out int cm), Is.True);
+                Assert.That(mid, Is.EqualTo(" def"));
+                Assert.That(cm, Is.EqualTo(0));
+                Assert.That(NativeConsole.TryComputeDeleteWordBeforeCursor("", 0, out _, out _), Is.False);
             }
             finally
             {

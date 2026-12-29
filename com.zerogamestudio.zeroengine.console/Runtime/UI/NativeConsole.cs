@@ -72,7 +72,11 @@ namespace ZeroEngine.Console.UI
         private bool hasCustomPosition;
         private Vector2 customPosition = new Vector2(16f, 16f);
         private bool isMaximized;
-        private bool completionNavigated;
+        private bool completionCycled;
+        private bool applyingCompletionCycle;
+        private string completionCycleOriginText = string.Empty;
+        private string previousFrameInputText = string.Empty;
+        private int previousFrameCaret;
         private bool browsingHistory;
         private bool applyingHistoryDraft;
         private string preClickDraft = string.Empty;
@@ -366,11 +370,6 @@ namespace ZeroEngine.Console.UI
         public bool DismissOrClose()
         {
             if (!IsOpen) return false;
-            if (completions && completions.gameObject.activeSelf && shownPrompt == null)
-            {
-                CancelCompletion(false);
-                return false;
-            }
             if (searchVisible)
             {
                 ToggleLogSearch();
@@ -665,6 +664,8 @@ namespace ZeroEngine.Console.UI
             input.Select();
             input.caretPosition = restoredEnd;
             observedCaret = restoredEnd;
+            previousFrameInputText = input.text ?? string.Empty;
+            previousFrameCaret = restoredEnd;
             OpenChanged?.Invoke(true);
         }
 
@@ -673,7 +674,11 @@ namespace ZeroEngine.Console.UI
             if (!IsOpen) return;
             IsOpen = false;
             reopenCaret = -1;
-            completionNavigated = false;
+            completionCycled = false;
+            applyingCompletionCycle = false;
+            completionCycleOriginText = string.Empty;
+            previousFrameInputText = string.Empty;
+            previousFrameCaret = 0;
             browsingHistory = false;
             preClickSequence = -1L;
             preClickTime = -10f;
@@ -768,11 +773,6 @@ namespace ZeroEngine.Console.UI
                 completionRevision = host.Registry.Revision;
                 if (!string.IsNullOrWhiteSpace(input.text)) RequestCompletionRefresh(input.text);
             }
-            if (input.isFocused && input.caretPosition != observedCaret)
-            {
-                observedCaret = input.caretPosition;
-                if (!completionDirty) RequestCompletionRefresh(input.text);
-            }
             if (!composing && ConsoleKeyboard.Pressed(KeyCode.Escape)) { DismissOrClose(); return; }
             if (!composing && ConsoleKeyboard.CtrlOrCommandHeld)
             {
@@ -785,6 +785,11 @@ namespace ZeroEngine.Console.UI
                 if (ConsoleKeyboard.Pressed(KeyCode.F))
                 {
                     ToggleLogSearch();
+                    return;
+                }
+                if (input.isFocused && ConsoleKeyboard.Pressed(KeyCode.Backspace))
+                {
+                    HandleDeleteWordBeforeCursor();
                     return;
                 }
             }
@@ -801,30 +806,30 @@ namespace ZeroEngine.Console.UI
                         currentCompletions != null && currentCompletions.Items.Count > 0;
                     if (ConsoleKeyboard.Pressed(KeyCode.Tab) && hasOpenCompletions)
                     {
-                        if (currentCompletions.Items.Count == 1)
-                        {
-                            ApplyCompletion(0);
-                        }
-                        else
-                        {
-                            NavigateCompletionByUser(ConsoleKeyboard.ShiftHeld ? -1 : 1);
-                        }
+                        CycleCompletion(ConsoleKeyboard.ShiftHeld ? -1 : 1);
                     }
                     else if (ConsoleKeyboard.Pressed(KeyCode.UpArrow))
                     {
                         if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1)
-                            NavigateCompletionByUser(-1);
+                            CycleCompletion(-1);
                         else
                             NavigateHistory(-1);
                     }
                     else if (ConsoleKeyboard.Pressed(KeyCode.DownArrow))
                     {
                         if (!browsingHistory && hasOpenCompletions && currentCompletions.Items.Count > 1)
-                            NavigateCompletionByUser(1);
+                            CycleCompletion(1);
                         else
                             NavigateHistory(1);
                     }
                 }
+            }
+            // Check manual caret moves (Left/Right/mouse click) after Up/Down/Tab/Ctrl+Backspace so
+            // Unity InputField's default UpArrow->caret=0 move never cancels open completions first.
+            if (input.isFocused && input.caretPosition != observedCaret)
+            {
+                observedCaret = input.caretPosition;
+                if (!completionDirty) RequestCompletionRefresh(input.text);
             }
             if (!composing && completionDirty && Time.unscaledTime >= completionAt)
             {
@@ -866,6 +871,11 @@ namespace ZeroEngine.Console.UI
             {
                 wasRunning = host.Session.IsRunning;
                 RefreshActivityState();
+            }
+            if (input)
+            {
+                previousFrameInputText = input.text ?? string.Empty;
+                previousFrameCaret = input.caretPosition;
             }
         }
 
@@ -912,14 +922,7 @@ namespace ZeroEngine.Console.UI
             if (request == null)
             {
                 if (shownPrompt == null)
-                {
-                    if (completionNavigated && currentCompletions != null && currentCompletions.Items.Count > 0)
-                    {
-                        ApplyCompletion(selectedCompletion);
-                        return;
-                    }
                     _ = TryInteractiveSubmit(line, clearDraft: true);
-                }
                 return;
             }
             if (ReferenceEquals(request, shownPrompt) && request.TryGetNumberedChoice(line, out string choice))
@@ -927,9 +930,11 @@ namespace ZeroEngine.Console.UI
         }
         private void InputChanged(string value)
         {
+            if (applyingCompletionCycle)
+                return;
             restoreCaret = -1;
             reopenCaret = -1;
-            completionNavigated = false;
+            completionCycled = false;
             preClickSequence = -1L;
             preClickTime = -10f;
             if (!applyingHistoryDraft)
@@ -940,6 +945,69 @@ namespace ZeroEngine.Console.UI
             }
             RequestCompletionRefresh(value);
         }
+
+        private void HandleDeleteWordBeforeCursor()
+        {
+            if (!input) return;
+            if (input.selectionAnchorPosition != input.selectionFocusPosition) return;
+
+            string currentText = input.text ?? string.Empty;
+            int currentCaret = input.caretPosition;
+            // Unity's InputField may already have deleted 1 character for Backspace before Update runs.
+            bool singleCharAlreadyDeleted = !string.IsNullOrEmpty(previousFrameInputText) &&
+                currentText.Length == previousFrameInputText.Length - 1 &&
+                previousFrameCaret > 0 &&
+                currentCaret == previousFrameCaret - 1 &&
+                string.Equals(previousFrameInputText.Remove(previousFrameCaret - 1, 1), currentText, StringComparison.Ordinal);
+
+            string sourceText = singleCharAlreadyDeleted ? previousFrameInputText : currentText;
+            int sourceCaret = singleCharAlreadyDeleted ? previousFrameCaret : currentCaret;
+
+            if (!TryComputeDeleteWordBeforeCursor(sourceText, sourceCaret, out string updated, out int newCaret))
+                return;
+
+            browsingHistory = false;
+            historyIndex = -1;
+            draftInput = string.Empty;
+            completionCycled = false;
+            input.SetTextWithoutNotify(updated);
+            input.caretPosition = newCaret;
+            input.selectionAnchorPosition = newCaret;
+            input.selectionFocusPosition = newCaret;
+            observedCaret = newCaret;
+            previousFrameInputText = updated;
+            previousFrameCaret = newCaret;
+            input.ActivateInputField();
+            RequestCompletionRefresh(updated);
+        }
+
+        internal static bool TryComputeDeleteWordBeforeCursor(string text, int caret, out string updated, out int newCaret)
+        {
+            text ??= string.Empty;
+            caret = Mathf.Clamp(caret, 0, text.Length);
+            if (caret <= 0)
+            {
+                updated = text;
+                newCaret = 0;
+                return false;
+            }
+
+            int pos = caret;
+            while (pos > 0 && char.IsWhiteSpace(text[pos - 1]))
+                pos--;
+            if (pos > 0)
+            {
+                bool word = IsWordChar(text[pos - 1]);
+                while (pos > 0 && !char.IsWhiteSpace(text[pos - 1]) && IsWordChar(text[pos - 1]) == word)
+                    pos--;
+            }
+
+            updated = text.Remove(pos, caret - pos);
+            newCaret = pos;
+            return pos != caret;
+        }
+
+        private static bool IsWordChar(char ch) => char.IsLetterOrDigit(ch) || ch == '_';
 
         private void RequestCompletionRefresh(string value)
         {
@@ -971,17 +1039,98 @@ namespace ZeroEngine.Console.UI
         private void ShowCompletions(ConsoleCompletions result)
         {
             currentCompletions = result;
+            completionCycleOriginText = completionInput ?? (input ? input.text ?? string.Empty : string.Empty);
             ShowCommandHint(result.Hint);
             selectedCompletion = 0;
-            completionNavigated = false;
+            completionCycled = false;
             UpdatePinnedBarVisibility();
             RefreshCompletions();
+        }
+
+        internal bool CycleCompletionForTests(int direction) => CycleCompletion(direction);
+
+        private bool CycleCompletion(int direction)
+        {
+            if (IsComposing || currentCompletions == null || currentCompletions.Items.Count == 0 || !input)
+                return false;
+
+            int count = currentCompletions.Items.Count;
+            if (count == 1)
+            {
+                ApplyCompletion(0);
+                return true;
+            }
+
+            browsingHistory = false;
+            string origin = completionCycleOriginText ?? string.Empty;
+            int targetIndex;
+            if (!completionCycled)
+            {
+                if (direction >= 0)
+                {
+                    targetIndex = 0;
+                    try
+                    {
+                        string firstApplied = currentCompletions.Apply(origin, 0, out _);
+                        if (string.Equals(firstApplied, input.text, StringComparison.Ordinal))
+                            targetIndex = 1 % count;
+                    }
+                    catch (InvalidOperationException) { }
+                }
+                else
+                {
+                    targetIndex = count - 1;
+                }
+            }
+            else
+            {
+                targetIndex = (selectedCompletion + direction + count) % count;
+            }
+
+            string updated;
+            int caret;
+            try
+            {
+                updated = currentCompletions.Apply(origin, targetIndex, out caret);
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+
+            selectedCompletion = targetIndex;
+            completionCycled = true;
+            applyingCompletionCycle = true;
+            try
+            {
+                input.SetTextWithoutNotify(updated);
+                input.caretPosition = caret;
+                input.selectionAnchorPosition = caret;
+                input.selectionFocusPosition = caret;
+                observedCaret = caret;
+                previousFrameInputText = updated;
+                previousFrameCaret = caret;
+                input.ActivateInputField();
+            }
+            finally
+            {
+                applyingCompletionCycle = false;
+            }
+
+            RefreshPinButton();
+            if (host && host.Session != null)
+            {
+                var caller = host.CreateCaller();
+                if (IsOpen && view && host.Session != null)
+                    ShowCommandHint(host.Session.GetHint(updated, caret, caller));
+            }
+            RefreshCompletions();
+            return true;
         }
 
         private void NavigateCompletionByUser(int direction)
         {
             browsingHistory = false;
-            completionNavigated = true;
             NavigateCompletion(direction);
         }
 
@@ -1037,7 +1186,7 @@ namespace ZeroEngine.Console.UI
             {
                 EnsureCompletionNavigation();
                 completionCaption.text = (selectedCompletion + 1) + " / " + choices.Count +
-                    (choosing ? "   ·   输入编号" : usingTouchLayout ? "" : "   ·   Tab/↑↓ 切 · Enter 填");
+                    (choosing ? "   ·   输入编号" : usingTouchLayout ? "" : "   ·   Tab/↑↓ 切并填入 · Enter 执行");
             }
             if (completionCaption && completionCaption.gameObject.activeSelf != showNavigation)
                 completionCaption.gameObject.SetActive(showNavigation);
@@ -1057,10 +1206,17 @@ namespace ZeroEngine.Console.UI
             try
             {
                 browsingHistory = false;
-                string updated = currentCompletions.Apply(input.text, index, out int caret);
+                string origin = !string.IsNullOrEmpty(completionCycleOriginText)
+                    ? completionCycleOriginText
+                    : (input ? input.text ?? string.Empty : string.Empty);
+                string updated = currentCompletions.Apply(origin, index, out int caret);
                 input.text = updated;
                 input.caretPosition = caret;
+                input.selectionAnchorPosition = caret;
+                input.selectionFocusPosition = caret;
                 observedCaret = caret;
+                previousFrameInputText = updated;
+                previousFrameCaret = caret;
                 input.ActivateInputField();
                 if (host && host.Session != null)
                 {
@@ -1078,7 +1234,8 @@ namespace ZeroEngine.Console.UI
         private void CancelCompletion(bool clearHint = true)
         {
             completionDirty = false;
-            completionNavigated = false;
+            completionCycled = false;
+            completionCycleOriginText = string.Empty;
             var cts = completionCancellation;
             completionCancellation = null;
             if (cts != null)
