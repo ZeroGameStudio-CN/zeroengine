@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using ZeroEngine.Console.Security;
 using ZeroEngine.Console.Unity;
@@ -7,8 +8,10 @@ namespace ZeroEngine.Console.UI
 {
     /// <summary>
     /// Shared Editor/Development console access and Release QA activation controller.
-    /// In Release builds, hidden gestures NEVER bypass authentication: when locked they open
-    /// the standalone masked ConsoleTicketActivationDialog instead of granting direct access.
+    /// In Release builds, hidden gestures NEVER bypass retail authentication: when locked on retail
+    /// they open the standalone masked ConsoleTicketActivationDialog instead of granting direct access.
+    /// On a verified Tier 2 trusted private channel configured with RequirePasscodeOnPrivateChannel,
+    /// an explicit project-supplied passcode can unlock that channel cleanly without hardcoding secrets.
     /// </summary>
     [DisallowMultipleComponent, RequireComponent(typeof(ConsoleHost), typeof(NativeConsole))]
     [AddComponentMenu("ZeroEngine/ZE Console Access")]
@@ -21,8 +24,14 @@ namespace ZeroEngine.Console.UI
         private NativeConsole view;
         private ConsoleTicketActivationDialog activationDialog;
         private IConsoleAccessGate subscribedGate;
-        private int sequencePosition, cornerTaps;
-        private int[] sequencePrefixes = Array.Empty<int>();
+        private ConsoleSequenceMatcher<char> editorUnlockMatcher;
+        private ConsoleSequenceMatcher<char> privateChannelTextMatcher;
+        private ConsoleSequenceMatcher<KeyCode> privateChannelKeyMatcher;
+        private Func<bool> privateChannelCanListen;
+        private Action privateChannelOnUnlocked;
+        private bool privateChannelTaintOnUnlock = true;
+        private bool privateChannelOpenOnUnlock;
+        private int cornerTaps;
         private float lastInput;
         private bool previousShortcut;
         private bool lastKnownAuthorized;
@@ -53,40 +62,141 @@ namespace ZeroEngine.Console.UI
 
         public void ConfigureHiddenPath(string sequence, int cornerTapCount = 7)
         {
-            if ((sequence?.Length ?? 0) > 128 || cornerTapCount < 0 || cornerTapCount > 12)
+            if ((sequence?.Length ?? 0) > ConsoleSequenceMatcher.DefaultMaxSequenceLength || cornerTapCount < 0 || cornerTapCount > 12)
                 throw new ArgumentOutOfRangeException(nameof(sequence));
-            // In Release builds, plaintext unlock sequences are ignored; only tap-count configures the activation modal trigger.
+            // In Release builds, Editor/Dev plaintext unlock sequences are ignored; only tap-count configures the activation modal trigger.
             unlockSequence = IsEditorOrDevelopmentEnvironment() ? (sequence ?? string.Empty) : string.Empty;
             hiddenCornerTaps = cornerTapCount;
-            sequencePosition = cornerTaps = 0;
+            cornerTaps = 0;
             PrepareSequence();
+        }
+
+        /// <summary>
+        /// Configures a project-supplied text passcode for verified Tier 2 private QA channels
+        /// (only active when the bound IConsoleAccessGate reports IsPrivateChannelPasscodeRequired == true).
+        /// Retail/public/beta/demo/unverified builds always remain strictly fail-closed and ignore this passcode.
+        /// </summary>
+        public void ConfigurePrivateChannelPasscode(
+            string sequence,
+            Func<bool> canListen = null,
+            Action onUnlocked = null,
+            bool taintOnUnlock = true,
+            bool openConsoleOnUnlock = false,
+            bool ignoreCase = false)
+        {
+            if ((sequence?.Length ?? 0) > ConsoleSequenceMatcher.DefaultMaxSequenceLength)
+                throw new ArgumentOutOfRangeException(nameof(sequence));
+
+            privateChannelTextMatcher = string.IsNullOrEmpty(sequence)
+                ? null
+                : ConsoleSequenceMatcher.ForString(sequence, ignoreCase);
+            privateChannelKeyMatcher = null;
+            privateChannelCanListen = canListen;
+            privateChannelOnUnlocked = onUnlocked;
+            privateChannelTaintOnUnlock = taintOnUnlock;
+            privateChannelOpenOnUnlock = openConsoleOnUnlock;
+        }
+
+        /// <summary>
+        /// Configures a project-supplied key sequence (supporting arrows/function keys as well as letters/digits)
+        /// for verified Tier 2 private QA channels when RequirePasscodeOnPrivateChannel is enabled.
+        /// Retail/public/beta/demo/unverified builds always remain strictly fail-closed and ignore this passcode.
+        /// </summary>
+        public void ConfigurePrivateChannelKeyPasscode(
+            IReadOnlyList<KeyCode> keySequence,
+            Func<bool> canListen = null,
+            Action onUnlocked = null,
+            bool taintOnUnlock = true,
+            bool openConsoleOnUnlock = false)
+        {
+            if (keySequence != null && keySequence.Count > ConsoleSequenceMatcher.DefaultMaxSequenceLength)
+                throw new ArgumentOutOfRangeException(nameof(keySequence));
+
+            privateChannelKeyMatcher = keySequence == null || keySequence.Count == 0
+                ? null
+                : new ConsoleSequenceMatcher<KeyCode>(keySequence);
+            privateChannelTextMatcher = null;
+            privateChannelCanListen = canListen;
+            privateChannelOnUnlocked = onUnlocked;
+            privateChannelTaintOnUnlock = taintOnUnlock;
+            privateChannelOpenOnUnlock = openConsoleOnUnlock;
+        }
+
+        public void ClearPrivateChannelPasscode()
+        {
+            privateChannelTextMatcher = null;
+            privateChannelKeyMatcher = null;
+            privateChannelCanListen = null;
+            privateChannelOnUnlocked = null;
         }
 
         private void PrepareSequence()
         {
-            if (unlockSequence.Length > 128) throw new InvalidOperationException("Unlock sequence exceeds its bound.");
-            sequencePrefixes = new int[unlockSequence.Length];
-            for (int i = 1; i < unlockSequence.Length; i++)
-            {
-                int prefix = sequencePrefixes[i - 1];
-                while (prefix > 0 && unlockSequence[i] != unlockSequence[prefix]) prefix = sequencePrefixes[prefix - 1];
-                if (unlockSequence[i] == unlockSequence[prefix]) prefix++;
-                sequencePrefixes[i] = prefix;
-            }
+            if (unlockSequence.Length > ConsoleSequenceMatcher.DefaultMaxSequenceLength)
+                throw new InvalidOperationException("Unlock sequence exceeds its bound.");
+            editorUnlockMatcher = string.IsNullOrEmpty(unlockSequence)
+                ? null
+                : ConsoleSequenceMatcher.ForString(unlockSequence);
         }
 
         public bool FeedHiddenInput(string text)
         {
-            if (!IsEditorOrDevelopmentEnvironment()) return false;
-            if (string.IsNullOrEmpty(unlockSequence) || string.IsNullOrEmpty(text)) return false;
+            if (string.IsNullOrEmpty(text)) return false;
+
+            if (IsEditorOrDevelopmentEnvironment())
+            {
+                if (editorUnlockMatcher == null) return false;
+                foreach (char character in text)
+                {
+                    if (!editorUnlockMatcher.Advance(character)) continue;
+                    Unlock();
+                    return true;
+                }
+                return false;
+            }
+
+            // Release build: strictly gated to verified Tier 2 private channel awaiting passcode.
+            if (!CanAcceptPrivateChannelPasscode(out var gate) || privateChannelTextMatcher == null)
+                return false;
+
             foreach (char character in text)
             {
-                while (sequencePosition > 0 && character != unlockSequence[sequencePosition]) sequencePosition = sequencePrefixes[sequencePosition - 1];
-                if (character == unlockSequence[sequencePosition]) sequencePosition++;
-                if (sequencePosition != unlockSequence.Length) continue;
-                sequencePosition = 0; Unlock(); return true;
+                if (!privateChannelTextMatcher.Advance(character)) continue;
+                return CompletePrivateChannelPasscodeUnlock(gate);
             }
             return false;
+        }
+
+        public bool FeedPrivateChannelKey(KeyCode key)
+        {
+            if (key == KeyCode.None || IsEditorOrDevelopmentEnvironment())
+                return false;
+            if (!CanAcceptPrivateChannelPasscode(out var gate) || privateChannelKeyMatcher == null)
+                return false;
+            if (!privateChannelKeyMatcher.Advance(key))
+                return false;
+            return CompletePrivateChannelPasscodeUnlock(gate);
+        }
+
+        private bool CanAcceptPrivateChannelPasscode(out IConsoleAccessGate gate)
+        {
+            gate = ResolveGate();
+            if (gate == null || !gate.Current.IsPrivateChannelPasscodeRequired)
+                return false;
+            return privateChannelCanListen == null || privateChannelCanListen();
+        }
+
+        private bool CompletePrivateChannelPasscodeUnlock(IConsoleAccessGate gate)
+        {
+            if (gate == null || !gate.UnlockPrivateChannelWithPasscode(privateChannelTaintOnUnlock))
+                return false;
+            privateChannelTextMatcher?.Reset();
+            privateChannelKeyMatcher?.Reset();
+            NotifyIfAccessChanged();
+            privateChannelOnUnlocked?.Invoke();
+            if (privateChannelOpenOnUnlock && CanOpen && view)
+                view.Open();
+            return true;
         }
 
         public bool TryUnlock(string sequence)
@@ -147,7 +257,10 @@ namespace ZeroEngine.Console.UI
         {
             if (view) view.Close();
             if (activationDialog && activationDialog.IsOpen) activationDialog.Close();
-            sequencePosition = cornerTaps = 0;
+            editorUnlockMatcher?.Reset();
+            privateChannelTextMatcher?.Reset();
+            privateChannelKeyMatcher?.Reset();
+            cornerTaps = 0;
             ResolveGate()?.Lock();
             if (host) host.SetReleaseAccessForSession(false);
             NotifyIfAccessChanged();
@@ -182,16 +295,32 @@ namespace ZeroEngine.Console.UI
                 return;
             }
 
-            if (Time.unscaledTime - lastInput > 3f) sequencePosition = cornerTaps = 0;
+            if (Time.unscaledTime - lastInput > 3f)
+            {
+                editorUnlockMatcher?.Reset();
+                cornerTaps = 0;
+            }
 
-            // Plaintext activation sequences are strictly Editor/Development-only.
-            if (IsEditorOrDevelopmentEnvironment() && !string.IsNullOrEmpty(unlockSequence))
+            // Plaintext Editor/Dev activation sequences are strictly Editor/Development-only.
+            if (IsEditorOrDevelopmentEnvironment() && editorUnlockMatcher != null)
             {
                 string text = ConsoleInputBackend.ReadActivationText();
                 if (!string.IsNullOrEmpty(text))
                 {
                     lastInput = Time.unscaledTime;
                     if (FeedHiddenInput(text)) { Toggle(); return; }
+                }
+            }
+            else if (CanAcceptPrivateChannelPasscode(out _))
+            {
+                if (privateChannelKeyMatcher != null && ConsoleInputBackend.TryReadActivationKey(out KeyCode key))
+                {
+                    if (FeedPrivateChannelKey(key)) return;
+                }
+                else if (privateChannelTextMatcher != null)
+                {
+                    string text = ConsoleInputBackend.ReadActivationText();
+                    if (!string.IsNullOrEmpty(text) && FeedHiddenInput(text)) return;
                 }
             }
             ReadHiddenCorner();
@@ -226,6 +355,11 @@ namespace ZeroEngine.Console.UI
             if (!IsEditorOrDevelopmentEnvironment() && (snapshot == null || !snapshot.CanOpenConsole))
             {
                 if (view && view.IsOpen) view.Close();
+                if (snapshot == null || !snapshot.IsPrivateChannelPasscodeRequired)
+                {
+                    privateChannelTextMatcher?.Reset();
+                    privateChannelKeyMatcher?.Reset();
+                }
             }
             NotifyIfAccessChanged();
         }
@@ -255,7 +389,10 @@ namespace ZeroEngine.Console.UI
             if (activationDialog && activationDialog.IsOpen) activationDialog.Close();
             if (view) { view.Close(); view.KeyboardShortcutEnabled = previousShortcut; }
             if (host) host.SetReleaseAccessForSession(false);
-            sequencePosition = cornerTaps = 0;
+            editorUnlockMatcher?.Reset();
+            privateChannelTextMatcher?.Reset();
+            privateChannelKeyMatcher?.Reset();
+            cornerTaps = 0;
         }
     }
 }

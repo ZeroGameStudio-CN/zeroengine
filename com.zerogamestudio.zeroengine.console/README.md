@@ -2,6 +2,12 @@
 
 Consolidated developer console suite: core parser/registry, uGUI console view, Quantum Console adapter, test session helpers, and optional Unity Pipeline CLI bridge.
 
+## Private-channel passcode gate & sequence matcher (1.5.0+)
+
+- **`ConsoleAccessOptions(..., requirePasscodeOnPrivateChannel: true)`** (`ZeroEngine.Console.Core`): keeps verified Tier 2 trusted private channels (e.g. Steam `pobtest`/`pobtest2`/`pobsmoke`) locked and untainted by default (`CanOpenConsole == false`, `IsPrivateChannelPasscodeRequired == true`, `IsTainted == false`) until unlocked via `gate.UnlockPrivateChannelWithPasscode(taintGameplay: true)`. Retail/public/beta/demo/unverified channels remain strictly fail-closed and never set `IsPrivateChannelPasscodeRequired`. Ending the channel session (`UpdateChannel(None)`) or calling `Lock()` automatically revokes access and resets the passcode requirement.
+- **`ConsoleSequenceMatcher<T>` / `ConsoleSequenceMatcher.Advance<T>`** (`ZeroEngine.Console.Core`): reusable pure-C# KMP / sliding-window sequence matcher for project-supplied passcodes and key combos (`char`, `KeyCode`, `UnityEngine.InputSystem.Key`, or custom tokens) without embedding any secrets in ZeroEngine.
+- **`ConsoleAccessController.ConfigurePrivateChannelPasscode` / `ConfigurePrivateChannelKeyPasscode`** (`ZeroEngine.Console.UI`): optional zero-glue passcode listener on verified private channels (`IsPrivateChannelPasscodeRequired`), supporting optional UI-state predicates, unlock callbacks, taint latching, and both text and non-printable key sequences across Legacy Input and Unity Input System.
+
 ## Test helpers & AI-native Unity Pipeline CLI bridge (1.2.0 / 1.3.0+)
 
 - **`ConsoleLeases.Combine(...)`** (`ZeroEngine.Console.Core`): combines multiple module or converter `IDisposable` handles into one idempotent handle that disposes in reverse order and preserves all failures.

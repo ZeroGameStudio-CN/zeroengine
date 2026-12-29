@@ -318,5 +318,171 @@ namespace ZeroEngine.Console.Tests
             var caller = gate.CreateCaller(ConsoleEnvironment.Player);
             Assert.That(caller.HasCapability("pob.qa.god"), Is.True);
         }
+
+        [Test]
+        public void Tier2PrivateChannel_WithRequirePasscode_StaysLockedAndCleanUntilUnlocked_AndRevokesOnSessionEnd()
+        {
+            var effects = new FakeEffects();
+            var opts = new ConsoleAccessOptions(
+                expectedApp: "pob",
+                keyring: UnitKeyring(),
+                privateChannels: new[] { "pobtest", "pobtest2", "pobsmoke" },
+                requirePrivateBuildMarker: false,
+                enforceReleaseSaveIsolation: true,
+                requirePasscodeOnPrivateChannel: true);
+
+            var gate = new ConsoleAccessGate(
+                opts,
+                isEditor: false,
+                isDevelopmentBuild: false,
+                effects: effects,
+                utcNowProvider: () => Year2099Now);
+
+            int changedEvents = 0;
+            gate.Changed += _ => changedEvents++;
+
+            // Before Steam private branch evidence: strictly locked, no passcode listening.
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(gate.UnlockPrivateChannelWithPasscode(), Is.False);
+
+            // Entering verified private branch keeps console closed & untainted while requesting passcode.
+            gate.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+            Assert.That(gate.Current.Source, Is.EqualTo(ConsoleAccessSource.TrustedPrivateChannel));
+            Assert.That(gate.Current.State, Is.EqualTo(ConsoleAccessState.Locked));
+            Assert.That(gate.Current.ChannelName, Is.EqualTo("pobtest"));
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.True);
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.CanExecuteGameplay, Is.False);
+            Assert.That(gate.Current.IsTainted, Is.False);
+            Assert.That(effects.GameplayTaintCalls, Is.Zero);
+
+            // Core ConsoleSession must reject commands before passcode unlock.
+            using var registry = new ConsoleRegistry();
+            using var session = new ConsoleSession(registry, policy: new ConsoleAccessExecutionPolicy(gate));
+            using var mod = registry.Register("pob", new[]
+            {
+                new ConsoleBinding(
+                    new ConsoleCommand("pob.status", "pob-status", "pob", "Readonly status.",
+                        environments: ConsoleEnvironment.All, capabilities: new[] { ConsoleAccessScopes.Readonly }),
+                    (inv, args, ct) => Task.FromResult(ConsoleResult.Success("ok"))),
+                new ConsoleBinding(
+                    new ConsoleCommand("pob.cheat", "pob-cheat", "pob", "Mutate state.",
+                        environments: ConsoleEnvironment.All, capabilities: new[] { ConsoleAccessScopes.Gameplay }),
+                    (inv, args, ct) => Task.FromResult(ConsoleResult.Success("cheated")))
+            });
+
+            var lockedCaller = gate.CreateCaller(ConsoleEnvironment.Player);
+            var blocked = session.ExecuteLineAsync("pob-status", lockedCaller).GetAwaiter().GetResult();
+            Assert.That(blocked.IsSuccess, Is.False);
+            Assert.That(blocked.Code, Is.EqualTo("access-denied"));
+
+            // Unlocking with passcode opens console, latches taint once, and emits Changed.
+            int eventsBeforeUnlock = changedEvents;
+            Assert.That(gate.UnlockPrivateChannelWithPasscode(taintGameplay: true), Is.True);
+            Assert.That(gate.Current.State, Is.EqualTo(ConsoleAccessState.Authorized));
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(gate.Current.CanOpenConsole, Is.True);
+            Assert.That(gate.Current.CanExecuteGameplay, Is.True);
+            Assert.That(gate.Current.IsTainted, Is.True);
+            Assert.That(effects.GameplayTaintCalls, Is.EqualTo(1));
+            Assert.That(changedEvents, Is.GreaterThan(eventsBeforeUnlock));
+
+            // Idempotent repeat unlock does not double-taint or spam Changed.
+            int eventsAfterUnlock = changedEvents;
+            Assert.That(gate.UnlockPrivateChannelWithPasscode(taintGameplay: true), Is.True);
+            Assert.That(effects.GameplayTaintCalls, Is.EqualTo(1));
+            Assert.That(changedEvents, Is.EqualTo(eventsAfterUnlock));
+
+            // Redundant UpdateChannel for the same trusted branch preserves unlock state.
+            gate.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+            Assert.That(gate.Current.CanOpenConsole, Is.True);
+
+            var unlockedCaller = gate.CreateCaller(ConsoleEnvironment.Player);
+            var ok = session.ExecuteLineAsync("pob-status", unlockedCaller).GetAwaiter().GetResult();
+            Assert.That(ok.IsSuccess, Is.True, ok.Message);
+
+            // Ending channel session revokes access and resets passcode requirement.
+            gate.UpdateChannel(RuntimeChannelEvidence.None);
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(gate.UnlockPrivateChannelWithPasscode(), Is.False);
+
+            // Re-entering trusted branch requires passcode again.
+            gate.UpdateChannel(new RuntimeChannelEvidence("pobtest2", true, true, true));
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.True);
+
+            // Lock() revokes and blocks further passcode unlock for the session.
+            gate.Lock();
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(gate.UnlockPrivateChannelWithPasscode(), Is.False);
+        }
+
+        [TestCase("", true, true, true)]
+        [TestCase("public", true, true, true)]
+        [TestCase("default", true, true, true)]
+        [TestCase("beta", true, true, true)]
+        [TestCase("demo", true, true, true)]
+        [TestCase("pobtest", false, true, true)]
+        [TestCase("pobtest", true, false, true)]
+        [TestCase("pobtest", true, true, false)]
+        public void RequirePasscodeOnPrivateChannel_RetailAndUnverifiedChannels_AlwaysFailClosed(
+            string channel, bool verifiedPlatform, bool appIdVerified, bool identityVerified)
+        {
+            var opts = new ConsoleAccessOptions(
+                expectedApp: "pob",
+                keyring: UnitKeyring(),
+                privateChannels: new[] { "pobtest", "public", "beta", "demo" },
+                requirePasscodeOnPrivateChannel: true);
+            var gate = new ConsoleAccessGate(opts, isEditor: false, isDevelopmentBuild: false, utcNowProvider: () => Year2099Now);
+
+            gate.UpdateChannel(new RuntimeChannelEvidence(channel, verifiedPlatform, appIdVerified, identityVerified));
+            Assert.That(gate.Current.IsPrivateChannelPasscodeRequired, Is.False);
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.UnlockPrivateChannelWithPasscode(), Is.False);
+            Assert.That(gate.Current.CanOpenConsole, Is.False);
+            Assert.That(gate.Current.IsTainted, Is.False);
+        }
+
+        [Test]
+        public void ConsoleSequenceMatcher_HandlesOverlapsRepeatedPrefixesAndResets()
+        {
+            var kmp = new ConsoleSequenceMatcher<int>(new[] { 1, 1, 2, 1, 2 });
+            Assert.That(kmp.IsConfigured, Is.True);
+            int[] stream = { 1, 1, 1, 2, 1, 1, 2, 1, 2 };
+            int matches = 0;
+            for (int i = 0; i < stream.Length; i++)
+            {
+                if (kmp.Advance(stream[i]))
+                    matches++;
+            }
+            Assert.That(matches, Is.EqualTo(1));
+            Assert.That(kmp.MatchedLength, Is.Zero);
+
+            // Buffer-backed API matches identical overlapping semantics (e.g. "ababc" in "abababc").
+            var target = new[] { 'a', 'b', 'a', 'b', 'c' };
+            var buffer = new List<char>(8);
+            string input = "abababc";
+            bool matched = false;
+            for (int i = 0; i < input.Length; i++)
+            {
+                bool hit = ConsoleSequenceMatcher.Advance(target, buffer, input[i]);
+                if (i < input.Length - 1)
+                    Assert.That(hit, Is.False);
+                else
+                    matched = hit;
+            }
+            Assert.That(matched, Is.True);
+            Assert.That(buffer, Is.Empty);
+
+            // Case-insensitive string helper.
+            var ci = ConsoleSequenceMatcher.ForString("UpUp", ignoreCase: true);
+            Assert.That(ci.Advance('u'), Is.False);
+            Assert.That(ci.Advance('P'), Is.False);
+            Assert.That(ci.Advance('u'), Is.False);
+            Assert.That(ci.Advance('p'), Is.True);
+        }
     }
 }

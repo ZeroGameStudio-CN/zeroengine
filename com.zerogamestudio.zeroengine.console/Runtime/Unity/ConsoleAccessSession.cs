@@ -202,6 +202,9 @@ namespace ZeroEngine.Console.Unity
                 ? Task.FromResult(new ConsoleAccessActivationResult(ConsoleAccessActivationStatus.Denied, gate.Current, "Access session has been disposed."))
                 : gate.TryAuthorizeAutomationRunnerAsync(cancellation);
 
+        public bool UnlockPrivateChannelWithPasscode(bool taintGameplay = true) =>
+            !disposed && gate.UnlockPrivateChannelWithPasscode(taintGameplay);
+
         public void Lock()
         {
             if (!disposed) gate.Lock();

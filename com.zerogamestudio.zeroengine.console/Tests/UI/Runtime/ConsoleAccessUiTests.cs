@@ -273,6 +273,101 @@ namespace ZeroEngine.Console.UI.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator PrivateChannelPasscode_RequiresVerifiedPrivateChannel_AndRetailRemainsFailClosed()
+        {
+            var root = new GameObject("Private channel passcode UI test");
+            root.SetActive(false);
+            try
+            {
+                ConsoleAccessSession.SimulateReleaseBuildForTests = true;
+                ConsoleAccessSession.UtcNowProviderForTests = () => TestNow;
+
+                var effects = new FakeEffects();
+                var core = new ConsoleAccessOptions(
+                    expectedApp: "pob",
+                    keyring: QaTicketKeyring.Single(UnitKeyId, UnitPublicKeyHex),
+                    privateChannels: new[] { "pobtest", "pobtest2", "pobsmoke" },
+                    requirePrivateBuildMarker: false,
+                    enforceReleaseSaveIsolation: true,
+                    requirePasscodeOnPrivateChannel: true);
+                var session = ConsoleAccess.Install(new ConsoleAccessUnityOptions(core, enableDiskDiscovery: false), effects);
+                var host = root.AddComponent<ConsoleHost>();
+                var view = root.AddComponent<NativeConsole>();
+                var access = root.AddComponent<ConsoleAccessController>();
+                var watermark = root.AddComponent<ConsoleQaStatusWatermark>();
+
+                bool inMenuUi = false;
+                int unlockCallbacks = 0;
+                access.ConfigurePrivateChannelKeyPasscode(
+                    new[] { KeyCode.UpArrow, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.B },
+                    canListen: () => inMenuUi,
+                    onUnlocked: () => unlockCallbacks++,
+                    taintOnUnlock: true,
+                    openConsoleOnUnlock: false);
+
+                root.SetActive(true);
+                yield return null;
+
+                // 1. Retail public branch MUST reject passcode even when UI predicate is true.
+                inMenuUi = true;
+                session.UpdateChannel(new RuntimeChannelEvidence("public", true, true, true));
+                yield return null;
+                Assert.That(session.Current.IsPrivateChannelPasscodeRequired, Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.DownArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.B), Is.False);
+                Assert.That(access.CanOpen, Is.False);
+                Assert.That(unlockCallbacks, Is.Zero);
+                Assert.That(effects.TaintCalls, Is.Zero);
+
+                // 2. Verified private branch stays locked & clean before passcode; respects canListen predicate.
+                inMenuUi = false;
+                session.UpdateChannel(new RuntimeChannelEvidence("pobtest", true, true, true));
+                yield return null;
+                Assert.That(session.Current.IsPrivateChannelPasscodeRequired, Is.True);
+                Assert.That(access.CanOpen, Is.False);
+                Assert.That(host.Session, Is.Null);
+                Assert.That(root.GetComponentsInChildren<Text>(true).Any(t => t.gameObject.activeInHierarchy && t.text.Contains("pobtest")), Is.False);
+
+                // Ignored while canListen() == false.
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.DownArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.B), Is.False);
+                Assert.That(access.CanOpen, Is.False);
+
+                // 3. Matching key sequence when canListen() == true unlocks, taints, and invokes callback without forcing panel open.
+                inMenuUi = true;
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.UpArrow), Is.False); // overlap recovery
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.DownArrow), Is.False);
+                Assert.That(access.FeedPrivateChannelKey(KeyCode.B), Is.True);
+                yield return null;
+
+                Assert.That(access.CanOpen, Is.True);
+                Assert.That(session.Current.IsPrivateChannelPasscodeRequired, Is.False);
+                Assert.That(session.Current.IsTainted, Is.True);
+                Assert.That(effects.TaintCalls, Is.EqualTo(1));
+                Assert.That(unlockCallbacks, Is.EqualTo(1));
+                Assert.That(view.IsOpen, Is.False, "openConsoleOnUnlock=false should leave panel closed until hotkey toggle.");
+
+                // 4. Ending Steam channel session immediately revokes access and requires passcode again.
+                session.UpdateChannel(RuntimeChannelEvidence.None);
+                yield return null;
+                Assert.That(access.CanOpen, Is.False);
+                Assert.That(host.Session, Is.Null);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+                ConsoleAccess.Clear();
+                ConsoleAccessSession.ResetStaticTestHooks();
+            }
+        }
+
         private static IEnumerator Wait(Task task)
         {
             double end = Time.realtimeSinceStartupAsDouble + 10;

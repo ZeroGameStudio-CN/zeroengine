@@ -15,6 +15,7 @@ namespace ZeroEngine.Console.Security
         public IReadOnlyCollection<string> PrivateChannels { get; }
         public bool RequirePrivateBuildMarker { get; }
         public bool EnforceReleaseSaveIsolation { get; }
+        public bool RequirePasscodeOnPrivateChannel { get; }
         public ConsoleCapabilityMapping CapabilityMapping { get; }
         public QaTicketValidationOptions ValidationOptions { get; }
 
@@ -26,12 +27,14 @@ namespace ZeroEngine.Console.Security
             bool enforceReleaseSaveIsolation = true,
             IEnumerable<string> acceptedPrefixes = null,
             IEnumerable<string> allowedCustomScopes = null,
-            ConsoleCapabilityMapping capabilityMapping = null)
+            ConsoleCapabilityMapping capabilityMapping = null,
+            bool requirePasscodeOnPrivateChannel = false)
         {
             ExpectedApp = (expectedApp ?? string.Empty).Trim();
             Keyring = keyring ?? QaTicketKeyring.Empty;
             RequirePrivateBuildMarker = requirePrivateBuildMarker;
             EnforceReleaseSaveIsolation = enforceReleaseSaveIsolation;
+            RequirePasscodeOnPrivateChannel = requirePasscodeOnPrivateChannel;
 
             var channels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (privateChannels != null)
@@ -114,6 +117,7 @@ namespace ZeroEngine.Console.Security
         private string explicitCliError = string.Empty;
         private VerifiedCandidate manualCandidate;
         private VerifiedCandidate passiveCandidate;
+        private bool privateChannelPasscodeUnlocked;
         private bool lockedByUser;
         private bool revokedByExpiryOrIdentity;
         private string lastRevocationReason = string.Empty;
@@ -279,12 +283,59 @@ namespace ZeroEngine.Console.Security
             ConsoleAccessSnapshot changedTo;
             lock (sync)
             {
+                bool wasTrusted = ConsoleAccessChannelRules.IsTrustedPrivateChannel(
+                    channelEvidence, options.PrivateChannels, options.RequirePrivateBuildMarker);
+                bool nowTrusted = ConsoleAccessChannelRules.IsTrustedPrivateChannel(
+                    evidence, options.PrivateChannels, options.RequirePrivateBuildMarker);
+                if (!nowTrusted || !wasTrusted || !string.Equals(channelEvidence.ChannelName, evidence.ChannelName, StringComparison.OrdinalIgnoreCase))
+                    privateChannelPasscodeUnlocked = false;
+
                 channelEvidence = evidence;
                 changedTo = RefreshSnapshotIfChangedLocked(utcNowProvider(), out _, out _);
             }
             if (changedTo != null)
                 Changed?.Invoke(changedTo);
             lock (sync) return currentSnapshot;
+        }
+
+        /// <summary>
+        /// Unlocks a verified Tier 2 trusted private channel when RequirePasscodeOnPrivateChannel is enabled.
+        /// Strictly fail-closed: retail/public/beta/demo/unverified channels always return false and never unlock.
+        /// </summary>
+        public bool UnlockPrivateChannelWithPasscode(bool taintGameplay = true)
+        {
+            if (IsEditorOrDevelopmentBuild)
+                return true;
+
+            ConsoleAccessSnapshot changedTo = null;
+            bool newlyTainted = false;
+            bool unlocked = false;
+
+            lock (sync)
+            {
+                if (lockedByUser || !options.RequirePasscodeOnPrivateChannel)
+                    return false;
+
+                if (!ConsoleAccessChannelRules.IsTrustedPrivateChannel(
+                    channelEvidence, options.PrivateChannels, options.RequirePrivateBuildMarker))
+                    return false;
+
+                unlocked = true;
+                privateChannelPasscodeUnlocked = true;
+                if (taintGameplay)
+                {
+                    newlyTainted = !isTainted;
+                    isTainted = true;
+                }
+                changedTo = RefreshSnapshotIfChangedLocked(utcNowProvider(), out _, out _);
+            }
+
+            if (newlyTainted)
+                effects?.MarkGameplayUse();
+            if (changedTo != null)
+                Changed?.Invoke(changedTo);
+
+            return unlocked;
         }
 
         public ConsoleAccessSnapshot UpdateIdentity(string steamId64)
@@ -517,6 +568,7 @@ namespace ZeroEngine.Console.Security
             lock (sync)
             {
                 lockedByUser = true;
+                privateChannelPasscodeUnlocked = false;
                 manualCandidate = null;
                 pendingSteamCandidates.Clear();
                 changedTo = RefreshSnapshotIfChangedLocked(utcNowProvider(), out _, out _);
@@ -755,7 +807,8 @@ namespace ZeroEngine.Console.Security
                 next.IsTainted,
                 next.IsSaveIsolated,
                 revision,
-                next.Diagnostic);
+                next.Diagnostic,
+                next.IsPrivateChannelPasscodeRequired);
             currentSnapshot = next;
 
             var active = SelectActiveTicketLocked(now);
@@ -846,6 +899,24 @@ namespace ZeroEngine.Console.Security
             if (ConsoleAccessChannelRules.IsTrustedPrivateChannel(channelEvidence, options.PrivateChannels, options.RequirePrivateBuildMarker))
             {
                 revokedByExpiryOrIdentity = false;
+                if (options.RequirePasscodeOnPrivateChannel && !privateChannelPasscodeUnlocked)
+                {
+                    return new ConsoleAccessSnapshot(
+                        ConsoleAccessSource.TrustedPrivateChannel,
+                        ConsoleAccessState.Locked,
+                        QaTicketScopeFlags.None,
+                        null,
+                        string.Empty,
+                        channelEvidence.ChannelName,
+                        0L,
+                        false,
+                        isTainted,
+                        isSaveIsolated,
+                        revision,
+                        "Trusted private channel '" + channelEvidence.ChannelName + "' requires passcode unlock.",
+                        isPrivateChannelPasscodeRequired: true);
+                }
+
                 return new ConsoleAccessSnapshot(
                     ConsoleAccessSource.TrustedPrivateChannel,
                     ConsoleAccessState.Authorized,
@@ -929,6 +1000,7 @@ namespace ZeroEngine.Console.Security
                    a.GrantedScopes == b.GrantedScopes &&
                    a.IsTainted == b.IsTainted &&
                    a.IsSaveIsolated == b.IsSaveIsolated &&
+                   a.IsPrivateChannelPasscodeRequired == b.IsPrivateChannelPasscodeRequired &&
                    a.IsPermanent == b.IsPermanent &&
                    a.ExpiresAtUnixSeconds == b.ExpiresAtUnixSeconds &&
                    string.Equals(a.TicketId, b.TicketId, StringComparison.Ordinal) &&

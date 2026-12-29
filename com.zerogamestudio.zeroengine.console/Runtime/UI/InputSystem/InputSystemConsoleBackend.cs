@@ -28,6 +28,7 @@ namespace ZeroEngine.Console.UI
             );
             ConsoleInputBackend.ConfigureModifiers(Held, ReadActiveTouchCount);
             ConsoleInputBackend.ConfigureActivationInput(ReadText, PointerDown);
+            ConsoleInputBackend.ConfigureActivationKeyInput(ReadPressedActivationKey);
         }
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
@@ -154,6 +155,92 @@ namespace ZeroEngine.Console.UI
                 case KeyCode.Alpha8: return keyboard.digit8Key;
                 case KeyCode.Alpha9: return keyboard.digit9Key;
                 default: return null;
+            }
+        }
+
+        private static KeyCode? ReadPressedActivationKey()
+        {
+            var keyboard = Keyboard.current;
+            if (keyboard == null || !keyboard.anyKey.wasPressedThisFrame)
+                return null;
+
+            var allKeys = keyboard.allKeys;
+            for (int i = 0; i < allKeys.Count; i++)
+            {
+                var control = allKeys[i];
+                if (control == null || !control.wasPressedThisFrame)
+                    continue;
+                KeyCode mapped = MapToKeyCode(control.keyCode);
+                if (mapped != KeyCode.None)
+                    return mapped;
+            }
+            return null;
+        }
+
+        private static KeyCode MapToKeyCode(Key key)
+        {
+            switch (key)
+            {
+                case Key.UpArrow: return KeyCode.UpArrow;
+                case Key.DownArrow: return KeyCode.DownArrow;
+                case Key.LeftArrow: return KeyCode.LeftArrow;
+                case Key.RightArrow: return KeyCode.RightArrow;
+                case Key.Space: return KeyCode.Space;
+                case Key.Enter: return KeyCode.Return;
+                case Key.NumpadEnter: return KeyCode.KeypadEnter;
+                case Key.Tab: return KeyCode.Tab;
+                case Key.Backspace: return KeyCode.Backspace;
+                case Key.Escape: return KeyCode.Escape;
+                case Key.Backquote: return KeyCode.BackQuote;
+                case Key.A: return KeyCode.A;
+                case Key.B: return KeyCode.B;
+                case Key.C: return KeyCode.C;
+                case Key.D: return KeyCode.D;
+                case Key.E: return KeyCode.E;
+                case Key.F: return KeyCode.F;
+                case Key.G: return KeyCode.G;
+                case Key.H: return KeyCode.H;
+                case Key.I: return KeyCode.I;
+                case Key.J: return KeyCode.J;
+                case Key.K: return KeyCode.K;
+                case Key.L: return KeyCode.L;
+                case Key.M: return KeyCode.M;
+                case Key.N: return KeyCode.N;
+                case Key.O: return KeyCode.O;
+                case Key.P: return KeyCode.P;
+                case Key.Q: return KeyCode.Q;
+                case Key.R: return KeyCode.R;
+                case Key.S: return KeyCode.S;
+                case Key.T: return KeyCode.T;
+                case Key.U: return KeyCode.U;
+                case Key.V: return KeyCode.V;
+                case Key.W: return KeyCode.W;
+                case Key.X: return KeyCode.X;
+                case Key.Y: return KeyCode.Y;
+                case Key.Z: return KeyCode.Z;
+                case Key.Digit0: return KeyCode.Alpha0;
+                case Key.Digit1: return KeyCode.Alpha1;
+                case Key.Digit2: return KeyCode.Alpha2;
+                case Key.Digit3: return KeyCode.Alpha3;
+                case Key.Digit4: return KeyCode.Alpha4;
+                case Key.Digit5: return KeyCode.Alpha5;
+                case Key.Digit6: return KeyCode.Alpha6;
+                case Key.Digit7: return KeyCode.Alpha7;
+                case Key.Digit8: return KeyCode.Alpha8;
+                case Key.Digit9: return KeyCode.Alpha9;
+                case Key.F1: return KeyCode.F1;
+                case Key.F2: return KeyCode.F2;
+                case Key.F3: return KeyCode.F3;
+                case Key.F4: return KeyCode.F4;
+                case Key.F5: return KeyCode.F5;
+                case Key.F6: return KeyCode.F6;
+                case Key.F7: return KeyCode.F7;
+                case Key.F8: return KeyCode.F8;
+                case Key.F9: return KeyCode.F9;
+                case Key.F10: return KeyCode.F10;
+                case Key.F11: return KeyCode.F11;
+                case Key.F12: return KeyCode.F12;
+                default: return KeyCode.None;
             }
         }
 

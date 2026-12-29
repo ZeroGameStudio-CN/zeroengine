@@ -193,6 +193,7 @@ namespace ZeroEngine.Console.Security
         public bool IsPermanent { get; }
         public bool IsTainted { get; }
         public bool IsSaveIsolated { get; }
+        public bool IsPrivateChannelPasscodeRequired { get; }
         public long Revision { get; }
         public string Diagnostic { get; }
 
@@ -216,7 +217,8 @@ namespace ZeroEngine.Console.Security
             bool isTainted,
             bool isSaveIsolated,
             long revision,
-            string diagnostic)
+            string diagnostic,
+            bool isPrivateChannelPasscodeRequired = false)
         {
             Source = source;
             State = state;
@@ -228,6 +230,7 @@ namespace ZeroEngine.Console.Security
             IsPermanent = isPermanent;
             IsTainted = isTainted;
             IsSaveIsolated = isSaveIsolated;
+            IsPrivateChannelPasscodeRequired = isPrivateChannelPasscodeRequired;
             Revision = revision;
             Diagnostic = diagnostic ?? string.Empty;
         }
@@ -396,8 +399,183 @@ namespace ZeroEngine.Console.Security
         ConsoleCaller CreateCaller(ConsoleEnvironment runtimeEnvironment);
         ConsoleResult Check(ConsoleCommand command, ConsoleCaller caller);
         Task<ConsoleResult> PrepareExecutionAsync(ConsoleCommand command, ConsoleCaller caller, CancellationToken cancellation);
+        bool UnlockPrivateChannelWithPasscode(bool taintGameplay = true);
         void Lock();
         event Action<ConsoleAccessSnapshot> Changed;
+    }
+
+    /// <summary>
+    /// Reusable Knuth-Morris-Pratt (KMP) streaming sequence matcher for project-supplied
+    /// hidden debug/QA passcodes and key combos (chars, legacy KeyCode, InputSystem Key, or any token).
+    /// Zero allocations during matching; never hardcodes secrets inside ZeroEngine.
+    /// </summary>
+    public sealed class ConsoleSequenceMatcher<T>
+    {
+        private readonly T[] sequence;
+        private readonly int[] prefixes;
+        private readonly IEqualityComparer<T> comparer;
+        private int position;
+
+        public int Length => sequence.Length;
+        public int MatchedLength => position;
+        public bool IsConfigured => sequence.Length > 0;
+
+        public ConsoleSequenceMatcher(
+            IReadOnlyList<T> sequence,
+            IEqualityComparer<T> comparer = null,
+            int maxLength = ConsoleSequenceMatcher.DefaultMaxSequenceLength)
+        {
+            if (maxLength <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            this.comparer = comparer ?? EqualityComparer<T>.Default;
+
+            if (sequence == null || sequence.Count == 0)
+            {
+                this.sequence = Array.Empty<T>();
+                prefixes = Array.Empty<int>();
+                return;
+            }
+
+            if (sequence.Count > maxLength)
+                throw new ArgumentOutOfRangeException(nameof(sequence), $"Sequence length {sequence.Count} exceeds maximum {maxLength}.");
+
+            this.sequence = new T[sequence.Count];
+            for (int i = 0; i < sequence.Count; i++)
+                this.sequence[i] = sequence[i];
+
+            prefixes = new int[this.sequence.Length];
+            for (int i = 1; i < this.sequence.Length; i++)
+            {
+                int prefix = prefixes[i - 1];
+                while (prefix > 0 && !this.comparer.Equals(this.sequence[i], this.sequence[prefix]))
+                    prefix = prefixes[prefix - 1];
+                if (this.comparer.Equals(this.sequence[i], this.sequence[prefix]))
+                    prefix++;
+                prefixes[i] = prefix;
+            }
+        }
+
+        public bool Advance(T token)
+        {
+            if (sequence.Length == 0)
+                return false;
+
+            while (position > 0 && !comparer.Equals(token, sequence[position]))
+                position = prefixes[position - 1];
+
+            if (comparer.Equals(token, sequence[position]))
+                position++;
+
+            if (position < sequence.Length)
+                return false;
+
+            position = 0;
+            return true;
+        }
+
+        public void Reset() => position = 0;
+    }
+
+    public static class ConsoleSequenceMatcher
+    {
+        public const int DefaultMaxSequenceLength = 128;
+
+        public static ConsoleSequenceMatcher<char> ForString(string sequence, bool ignoreCase = false, int maxLength = DefaultMaxSequenceLength)
+        {
+            if (string.IsNullOrEmpty(sequence))
+                return new ConsoleSequenceMatcher<char>(Array.Empty<char>(), null, maxLength);
+            if (sequence.Length > maxLength)
+                throw new ArgumentOutOfRangeException(nameof(sequence), $"Sequence length {sequence.Length} exceeds maximum {maxLength}.");
+
+            var chars = new char[sequence.Length];
+            for (int i = 0; i < sequence.Length; i++)
+                chars[i] = ignoreCase ? char.ToLowerInvariant(sequence[i]) : sequence[i];
+
+            return new ConsoleSequenceMatcher<char>(
+                chars,
+                ignoreCase ? CaseInsensitiveCharComparer.Instance : EqualityComparer<char>.Default,
+                maxLength);
+        }
+
+        /// <summary>
+        /// Buffer-backed sequence advancement retaining the longest matching prefix on mismatch.
+        /// Handy when callers keep a serialized/inspector-visible buffer alongside project asset sequences.
+        /// </summary>
+        public static bool Advance<T>(
+            IReadOnlyList<T> sequence,
+            List<T> buffer,
+            T token,
+            IEqualityComparer<T> comparer = null)
+        {
+            if (sequence == null || sequence.Count == 0 || buffer == null)
+            {
+                buffer?.Clear();
+                return false;
+            }
+
+            comparer ??= EqualityComparer<T>.Default;
+            if (buffer.Capacity < sequence.Count)
+                buffer.Capacity = sequence.Count;
+
+            buffer.Add(token);
+            if (buffer.Count > sequence.Count || !IsPrefixMatch(sequence, buffer, comparer))
+                TrimToLongestMatchingSuffix(sequence, buffer, comparer);
+
+            if (buffer.Count == sequence.Count)
+            {
+                buffer.Clear();
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsPrefixMatch<T>(IReadOnlyList<T> sequence, List<T> buffer, IEqualityComparer<T> comparer)
+        {
+            for (int i = 0; i < buffer.Count; i++)
+            {
+                if (!comparer.Equals(sequence[i], buffer[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        private static void TrimToLongestMatchingSuffix<T>(IReadOnlyList<T> sequence, List<T> buffer, IEqualityComparer<T> comparer)
+        {
+            int count = buffer.Count;
+            int maxKeep = Math.Min(count - 1, sequence.Count);
+            for (int keep = maxKeep; keep > 0; keep--)
+            {
+                int start = count - keep;
+                bool matches = true;
+                for (int i = 0; i < keep; i++)
+                {
+                    if (!comparer.Equals(sequence[i], buffer[start + i]))
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+
+                if (matches)
+                {
+                    for (int i = 0; i < keep; i++)
+                        buffer[i] = buffer[start + i];
+                    buffer.RemoveRange(keep, count - keep);
+                    return;
+                }
+            }
+
+            buffer.Clear();
+        }
+
+        private sealed class CaseInsensitiveCharComparer : IEqualityComparer<char>
+        {
+            public static readonly CaseInsensitiveCharComparer Instance = new CaseInsensitiveCharComparer();
+            public bool Equals(char x, char y) => char.ToLowerInvariant(x) == char.ToLowerInvariant(y);
+            public int GetHashCode(char obj) => char.ToLowerInvariant(obj).GetHashCode();
+        }
     }
 
     /// <summary>

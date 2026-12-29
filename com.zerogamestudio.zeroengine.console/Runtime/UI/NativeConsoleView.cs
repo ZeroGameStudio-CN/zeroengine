@@ -459,7 +459,7 @@ namespace ZeroEngine.Console.UI
                     text = narrow ? "· 禁榜" : "· 已禁榜/成就";
                     color = new Color(1f, .74f, .38f);
                 }
-                else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && !string.IsNullOrEmpty(snap.ChannelName))
+                else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && snap.CanOpenConsole && !string.IsNullOrEmpty(snap.ChannelName))
                 {
                     text = narrow ? "· QA" : "· " + snap.ChannelName;
                 }

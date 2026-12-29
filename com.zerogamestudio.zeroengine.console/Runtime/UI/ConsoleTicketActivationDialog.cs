@@ -168,7 +168,9 @@ namespace ZeroEngine.Console.UI
                 ? DateTimeOffset.FromUnixTimeSeconds(snap.ExpiresAtUnixSeconds).UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'")
                 : "-");
             string sourceLabel = snap.Source == ConsoleAccessSource.TrustedPrivateChannel
-                ? $"Private Channel ({snap.ChannelName})"
+                ? (snap.IsPrivateChannelPasscodeRequired
+                    ? $"Private Channel ({snap.ChannelName}, Passcode Required)"
+                    : $"Private Channel ({snap.ChannelName})")
                 : (!string.IsNullOrEmpty(snap.TicketId) ? $"{snap.Source} ({snap.TicketId})" : snap.Source.ToString());
 
             if (statusText)
