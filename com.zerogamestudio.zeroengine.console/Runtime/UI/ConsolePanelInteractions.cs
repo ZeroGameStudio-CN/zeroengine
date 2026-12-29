@@ -82,20 +82,24 @@ namespace ZeroEngine.Console.UI
     internal sealed class ConsoleOutputRowInteractable : MonoBehaviour, IPointerClickHandler, IPointerEnterHandler, IPointerExitHandler
     {
         internal int RowIndex;
+        internal long RowSequence;
         internal Text Label;
         internal Color BaseColor;
-        internal Action<int, bool> Clicked;
+        internal Action<int, long, bool> Clicked;
         internal Action<RectTransform, int> HoverEnter;
         internal Action<RectTransform> HoverExit;
         private float lastClickTime = -10f;
+        private long lastClickSequence = -1L;
 
         public void OnPointerClick(PointerEventData eventData)
         {
             if (eventData.button != PointerEventData.InputButton.Left) return;
             float now = Time.unscaledTime;
-            bool isDouble = eventData.clickCount >= 2 || (now - lastClickTime <= 0.32f);
+            bool sameEntry = RowSequence > 0L && lastClickSequence == RowSequence;
+            bool isDouble = sameEntry && (eventData.clickCount >= 2 || (now - lastClickTime <= 0.32f));
             lastClickTime = isDouble ? -10f : now;
-            Clicked?.Invoke(RowIndex, isDouble);
+            lastClickSequence = isDouble ? -1L : RowSequence;
+            Clicked?.Invoke(RowIndex, RowSequence, isDouble);
         }
 
         public void OnPointerEnter(PointerEventData eventData)

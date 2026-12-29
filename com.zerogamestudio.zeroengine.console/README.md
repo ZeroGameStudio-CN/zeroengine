@@ -290,17 +290,16 @@ bounded output/history and cancellation. Switching closes the previous view
 and releases its EventSystem/input state before opening the next; it does not
 cancel or replay an already started business command.
 
-The desktop window opens at the lower left, defaulting to 880 × 480 reference
-units. Adjust **Preferred Size** in the Inspector or `NativeConsole.PreferredSize`
+The desktop window opens at the lower left, defaulting to 980 × 540 reference
+units (minimum 460 × 300, compact toolbar auto-adapts on narrow/portrait touch layouts). Adjust **Preferred Size** in the Inspector or `NativeConsole.PreferredSize`
 at runtime; it fits inside the available Canvas and soft-keyboard area. The
-toolbar supplies Clear, Copy, font size (12–28) and an explicit
+toolbar supplies Clear, Copy, font size (12–28), log search, pin, severity filter with live warning/error counts, and an explicit
 follow-output switch. Turning follow off keeps the current reading position
 when messages arrive; turning it on returns to the newest output. The scrollable
 view retains up to the last 256 session entries and displays each message up to
 the session's own limit, without an additional 1,024-character UI truncation.
 
-Use Up/Down for history, Tab to insert a completion, Enter to execute, and Escape
-to close. Choose other completions with their rows or arrow buttons. Touch layouts
+Use `Tab` / `Shift+Tab` (or `↑`/`↓`) to cycle multi-item completions (`Tab` inserts immediately when only one candidate matches), `Enter` to apply a navigated completion or execute, `↑`/`↓` for history when browsing history or when suggestions are closed, `Ctrl+F` to search logs, `Ctrl+L` to clear output, and `Esc` to dismiss suggestions/search first before closing the console. Touch layouts
 hide the keyboard-shortcut footer.
 Completion selection never executes a command. Its visible rows adjust to the
 window and font size; submitting clears the stale suggestions. Projects that
@@ -505,8 +504,8 @@ EventSystem input override; OS input-method acceptance remains unverified.
 
 1.4.0 completes the full QFSW-free native console experience for both AI agents and human developers/QA:
 
-- **Command Side-Effect Metadata (`ConsoleCommandEffect`)**: Commands declare `Unspecified`, `ReadOnly`, `MutatesSession`, or `MutatesSave`. Built-in `ze-help`, `ze-session`, and `ze-snapshot` are `ReadOnly`; `ze.console list` exposes `effect` and `readOnly` plus `--read-only-only` filtering so AI agents can probe state safely.
-- **Unified Snapshot Protocol (`IConsoleSnapshotProvider` / `ConsoleSnapshotRegistry`)**: Register project read-only snapshot sections on `session.Snapshots` or `host.RegisterSnapshot(section, capture, description)`. Accessible everywhere via `ze-snapshot [section]` (with live section completion) and `ze.console snapshot [--section <name>]` (ReadOnly Pipeline CLI).
-- **Fuzzy & Chinese Description Completion (`ConsoleFuzzyMatcher`)**: Command completion ranks exact > prefix > substring > segment acronym > compact subsequence > description match (including Chinese), and `NativeConsole` displays `label — description` on candidate rows. Argument completion ranks prefix > substring > acronym > description match.
-- **Cross-Session Persistence & Pinned Quick Bar**: Call `native.EnablePersistence(profileKey, store)` (defaults to `UnityConsolePreferencesStore` backed by scoped `PlayerPrefs`, or inject `InMemoryConsolePreferencesStore` in tests) to persist command history (`ConsoleSession.SeedHistory`), pinned quick-command chips (`SetDefaultPinnedCommands` / `PinCommand` / `UnpinCommand`, supports `"标签|command"` display labels), font size, panel geometry, and log level filter.
-- **Interactive Native Window**: Header drag handle moves the panel within viewport bounds (double-click resets layout); bottom-right resize grip adjusts size; toolbar adds Pin (`收藏`) and log severity filter (`全部` / `警告+` / `错误`); clicking any output row copies it to clipboard, clicking a `> cmd` echo refills the input, and double-clicking reruns it. Optional `AlternateToggleKey` and `ThreeFingerTapEnabled` support friendly activation.
+- **Command Side-Effect Metadata (`ConsoleCommandEffect`)**: Commands declare `Unspecified`, `ReadOnly`, `MutatesSession`, or `MutatesSave` (preserving 1.3.0 binary-compatible `ConsoleCommand` / `ConsoleMethodBinding` overloads). Built-in `ze-help`, `ze-session`, and `ze-snapshot` are `ReadOnly`; `ze.console list`, `ze.console exec`, and `ze.console batch` all support `--read-only-only` so AI agents can enforce read-only execution even across overloaded command families.
+- **Unified Snapshot Protocol (`IConsoleSnapshotProvider` / `ConsoleSnapshotRegistry`)**: Register project read-only snapshot sections on `session.Snapshots` or `host.RegisterSnapshot(...)` with optional caller access policies (`canAccess`). Accessible everywhere via `ze-snapshot [section]` (data-only single section for readable formatting in Native Console) and `ze.console snapshot [--section <name>]` (distinguishing `unknown-snapshot-section`, `snapshot-access-denied`, `snapshot-provider-failed`, partial capture counts, and `truncated` projection status with aligned exit codes).
+- **Fuzzy & Chinese Description Completion (`ConsoleFuzzyMatcher`)**: Command completion ranks exact > prefix > substring > segment acronym > compact subsequence > description match (including Chinese), and `NativeConsole` displays two-tone `label — description` rows with single-line clipping and UTF-16 surrogate-safe truncation. Argument completion uses bounded Top-K ranking so exact/prefix matches beat large sets of weak description matches.
+- **Cross-Session Persistence & Pinned Quick Bar**: Call `native.EnablePersistence(profileKey, store)` (defaults to `UnityConsolePreferencesStore` backed by scoped `PlayerPrefs`, or inject `InMemoryConsolePreferencesStore` in tests) to persist command history (`ConsoleSession.SeedHistory`, preserved even if settings change before `OnDemand` host startup), structured pinned quick-command entries (`ConsolePinnedCommand` with separate `Label` & `Command` + `HasCustomizedPins` so emptying pins persists cleanly, horizontally scrollable), font size, panel geometry/maximized state, and log level filter—isolated per profile.
+- **Interactive Native Window**: Default `980 × 540` desktop layout with 1-click Maximize/Restore button in the title bar (double-click title bar toggles maximize/restore; drag moves; bottom-right grip resizes; compact responsive toolbar prevents overlap on narrow/portrait screens). Toolbar adds Pin (`收藏`) and log severity filter (`全部` / `警告+` / `错误` with live counts); structured command echoes (`ConsoleOutput.CommandEcho` with monotonic `Sequence` and untruncated `ReplayCommand`) support safe click-to-refill and double-click-to-rerun under unified IME/confirmation/busy guards while ordinary logs remain strictly copy-only. Release QA channel/taint status appears concisely inline in the title bar with zero persistent screen watermark overlap; `ConsoleQaStatusWatermark` remains an opt-in component with configurable anchor/offset.

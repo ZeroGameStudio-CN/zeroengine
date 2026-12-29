@@ -27,7 +27,7 @@ namespace ZeroEngine.Console.Pipeline
             var session = host != null ? host.Session : null;
             int commandCount = session != null ? session.GetCommands(host.CreateCaller()).Length : 0;
             int outputCount = session != null ? session.GetOutput().Length : 0;
-            string[] snapshotSections = session != null ? session.Snapshots.GetSections() : Array.Empty<string>();
+            string[] snapshotSections = session != null ? session.Snapshots.GetSections(host.CreateCaller()) : Array.Empty<string>();
 
             cmd.Result.Write(new
             {
@@ -161,7 +161,8 @@ namespace ZeroEngine.Console.Pipeline
         internal static async Task<ExitCode> Exec(CommandContext cmd,
             [CliArg("line", "Command line to execute (same syntax as NativeConsole input).", Required = true)] string line,
             [CliArg("timeout", "Execution timeout in seconds (0.1 to 300, default 30).")] double timeout = 30d,
-            [CliArg("require-play-mode", "Fail closed if Application.isPlaying is false (default false).")] bool requirePlayMode = false)
+            [CliArg("require-play-mode", "Fail closed if Application.isPlaying is false (default false).")] bool requirePlayMode = false,
+            [CliArg("read-only-only", "Enforce at execution time that the resolved command binding is declared ReadOnly (default false).")] bool readOnlyOnly = false)
         {
             if (string.IsNullOrWhiteSpace(line))
             {
@@ -188,12 +189,13 @@ namespace ZeroEngine.Console.Pipeline
             }
 
             var priorSnapshot = host.Session.GetOutputSnapshot();
-            var result = await host.ExecuteAsync(line, cmd.CancellationToken, TimeSpan.FromSeconds(timeout));
+            var result = await host.ExecuteAsync(line, readOnlyOnly, cmd.CancellationToken, TimeSpan.FromSeconds(timeout));
 
             var postSession = host.Session;
             var emitted = postSession != null
                 ? ConsoleBatch.SliceDeltaOutputs(priorSnapshot, postSession.GetOutputSnapshot())
                 : Array.Empty<ConsoleOutput>();
+            var projectedData = ConsoleDataProjection.ToSerializable(result.Data, out bool truncated);
 
             cmd.Result.Write(new
             {
@@ -201,7 +203,8 @@ namespace ZeroEngine.Console.Pipeline
                 status = result.Status.ToString(),
                 code = result.Code,
                 message = result.Message,
-                data = ConsoleDataProjection.ToSerializable(result.Data),
+                data = projectedData,
+                truncated,
                 formattedData = FormatResultData(result.Data, postSession?.ResultFormatter),
                 position = result.Position,
                 outputs = FormatOutputs(emitted)
@@ -216,7 +219,8 @@ namespace ZeroEngine.Console.Pipeline
             [CliArg("script", "Newline-separated ZE Console command lines (blank lines and // comments are ignored).", Required = true)] string script,
             [CliArg("stop-on-error", "Stop executing remaining steps after the first failure (default true).")] bool stopOnError = true,
             [CliArg("timeout", "Per-step execution timeout in seconds (0.1 to 300, default 30).")] double timeout = 30d,
-            [CliArg("require-play-mode", "Fail closed if Application.isPlaying is false (default false).")] bool requirePlayMode = false)
+            [CliArg("require-play-mode", "Fail closed if Application.isPlaying is false (default false).")] bool requirePlayMode = false,
+            [CliArg("read-only-only", "Enforce at execution time that every resolved command binding is declared ReadOnly (default false).")] bool readOnlyOnly = false)
         {
             var lines = ConsoleBatch.ParseScript(script);
             if (lines.Length == 0)
@@ -262,22 +266,28 @@ namespace ZeroEngine.Console.Pipeline
             var batchResult = await host.ExecuteBatchAsync(
                 lines,
                 stopOnError,
+                readOnlyOnly,
                 cmd.CancellationToken,
                 TimeSpan.FromSeconds(timeout));
 
             var formatter = host.Session?.ResultFormatter;
-            var steps = batchResult.Steps.Select(step => new
+            var steps = batchResult.Steps.Select(step =>
             {
-                index = step.Index,
-                line = step.Line,
-                succeeded = step.Result.IsSuccess,
-                status = step.Result.Status.ToString(),
-                code = step.Result.Code,
-                message = step.Result.Message,
-                data = ConsoleDataProjection.ToSerializable(step.Result.Data),
-                formattedData = FormatResultData(step.Result.Data, formatter),
-                position = step.Result.Position,
-                outputs = FormatOutputs(step.Outputs)
+                var stepData = ConsoleDataProjection.ToSerializable(step.Result.Data, out bool stepTruncated);
+                return new
+                {
+                    index = step.Index,
+                    line = step.Line,
+                    succeeded = step.Result.IsSuccess,
+                    status = step.Result.Status.ToString(),
+                    code = step.Result.Code,
+                    message = step.Result.Message,
+                    data = stepData,
+                    truncated = stepTruncated,
+                    formattedData = FormatResultData(step.Result.Data, formatter),
+                    position = step.Result.Position,
+                    outputs = FormatOutputs(step.Outputs)
+                };
             }).ToArray();
 
             cmd.Result.Write(new
@@ -352,6 +362,10 @@ namespace ZeroEngine.Console.Pipeline
                     succeeded = false,
                     code,
                     message,
+                    partial = false,
+                    capturedCount = 0,
+                    errorCount = 0,
+                    truncated = false,
                     sections = Array.Empty<string>(),
                     data = (object)null,
                     errors = new Dictionary<string, string>()
@@ -363,40 +377,61 @@ namespace ZeroEngine.Console.Pipeline
             string trimmed = (section ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(trimmed))
             {
-                if (!host.Session.Snapshots.TryCaptureSection(trimmed, caller, out object sectionData, out string error))
+                var single = host.Session.Snapshots.CaptureSection(trimmed, caller);
+                if (!single.IsFound)
                 {
+                    string errCode = single.Status == ConsoleSnapshotSectionStatus.AccessDenied
+                        ? "snapshot-access-denied"
+                        : single.Status == ConsoleSnapshotSectionStatus.Failed
+                            ? "snapshot-provider-failed"
+                            : "unknown-snapshot-section";
                     cmd.Result.Write(new
                     {
                         succeeded = false,
-                        code = "unknown-snapshot-section",
-                        message = error,
-                        sections = host.Session.Snapshots.GetSections(),
+                        code = errCode,
+                        message = single.Error,
+                        partial = false,
+                        capturedCount = 0,
+                        errorCount = 1,
+                        truncated = false,
+                        sections = host.Session.Snapshots.GetSections(caller),
                         data = (object)null,
-                        errors = new Dictionary<string, string> { [trimmed] = error }
+                        errors = new Dictionary<string, string> { [trimmed] = single.Error }
                     });
                     return ExitCode.Failed;
                 }
 
+                var projectedSingle = ConsoleDataProjection.ToSerializable(single.Data, out bool singleTruncated);
                 cmd.Result.Write(new
                 {
                     succeeded = true,
-                    section = trimmed,
-                    sections = host.Session.Snapshots.GetSections(),
-                    data = ConsoleDataProjection.ToSerializable(sectionData),
+                    section = single.Section,
+                    partial = false,
+                    capturedCount = 1,
+                    errorCount = 0,
+                    truncated = singleTruncated,
+                    sections = host.Session.Snapshots.GetSections(caller),
+                    data = projectedSingle,
                     errors = new Dictionary<string, string>()
                 });
                 return ExitCode.Success;
             }
 
-            var captured = host.Session.Snapshots.CaptureAll(caller, out var errors);
+            var batch = host.Session.Snapshots.CaptureAllDetailed(caller);
+            var projectedBatch = ConsoleDataProjection.ToSerializable(batch.Data, out bool batchTruncated);
             cmd.Result.Write(new
             {
-                succeeded = errors.Count == 0,
-                sections = host.Session.Snapshots.GetSections(),
-                data = ConsoleDataProjection.ToSerializable(captured),
-                errors
+                succeeded = batch.Succeeded,
+                code = batch.Succeeded ? string.Empty : (batch.Partial ? "snapshot-partial-failure" : "snapshot-capture-failed"),
+                partial = batch.Partial,
+                capturedCount = batch.CapturedCount,
+                errorCount = batch.ErrorCount,
+                truncated = batchTruncated,
+                sections = batch.Sections,
+                data = projectedBatch,
+                errors = batch.Errors
             });
-            return ExitCode.Success;
+            return batch.Succeeded ? ExitCode.Success : ExitCode.Failed;
         }
 
         [CliGroupCommand(Group, "Clear output history on the active ConsoleHost session.",

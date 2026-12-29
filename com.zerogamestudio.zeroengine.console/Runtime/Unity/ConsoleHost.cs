@@ -262,14 +262,17 @@ namespace ZeroEngine.Console.Unity
             return new ConsoleCaller(environment, capabilities: capabilities);
         }
 
-        public Task<ConsoleResult> ExecuteAsync(string line, CancellationToken cancellation = default, TimeSpan? timeout = null)
+        public Task<ConsoleResult> ExecuteAsync(string line, CancellationToken cancellation = default, TimeSpan? timeout = null) =>
+            ExecuteAsync(line, readOnlyOnly: false, cancellation, timeout);
+
+        public Task<ConsoleResult> ExecuteAsync(string line, bool readOnlyOnly, CancellationToken cancellation = default, TimeSpan? timeout = null)
         {
             if (!IsReleaseAccessAuthorized) return Task.FromResult(ConsoleResult.Failure("access-denied", "Console access is locked in Release."));
             if (!cancellation.IsCancellationRequested) InitializeOnOwnerThread();
             var session = Session;
             var target = dispatcher;
             return session == null || target == null ? Unavailable(cancellation)
-                : DispatchExecutionAsync(target, () => session.ExecuteLineAsync(line, CreateCaller(), cancellation, timeout), cancellation);
+                : DispatchExecutionAsync(target, () => session.ExecuteLineAsync(line, CreateCaller(), readOnlyOnly, cancellation, timeout), cancellation);
         }
 
         public Task<ConsoleResult> ExecuteAsync(string idOrName, object[] arguments, CancellationToken cancellation = default, TimeSpan? timeout = null)
@@ -293,9 +296,17 @@ namespace ZeroEngine.Console.Unity
             return await session.CompleteAsync(source, position, CreateCaller(), cancellation, limit);
         }
 
-        public async Task<ConsoleBatchResult> ExecuteBatchAsync(
+        public Task<ConsoleBatchResult> ExecuteBatchAsync(
             IReadOnlyList<string> lines,
             bool stopOnError = true,
+            CancellationToken cancellation = default,
+            TimeSpan? perStepTimeout = null) =>
+            ExecuteBatchAsync(lines, stopOnError, readOnlyOnly: false, cancellation, perStepTimeout);
+
+        public async Task<ConsoleBatchResult> ExecuteBatchAsync(
+            IReadOnlyList<string> lines,
+            bool stopOnError,
+            bool readOnlyOnly,
             CancellationToken cancellation = default,
             TimeSpan? perStepTimeout = null)
         {
@@ -355,7 +366,7 @@ namespace ZeroEngine.Console.Unity
                 var prior = activeSession.GetOutputSnapshot();
                 var result = await DispatchExecutionAsync(
                     activeDispatcher,
-                    () => activeSession.ExecuteLineAsync(line, CreateCaller(), cancellation, perStepTimeout),
+                    () => activeSession.ExecuteLineAsync(line, CreateCaller(), readOnlyOnly, cancellation, perStepTimeout),
                     cancellation);
                 var postSession = Session;
                 var emitted = postSession != null

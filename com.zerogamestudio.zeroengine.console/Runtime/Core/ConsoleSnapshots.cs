@@ -16,31 +16,88 @@ namespace ZeroEngine.Console
         object Capture(ConsoleCaller caller);
     }
 
+    public enum ConsoleSnapshotSectionStatus
+    {
+        Found = 0,
+        NotFound = 1,
+        AccessDenied = 2,
+        Failed = 3
+    }
+
+    public sealed class ConsoleSnapshotSectionResult
+    {
+        public ConsoleSnapshotSectionStatus Status { get; }
+        public string Section { get; }
+        public object Data { get; }
+        public string Error { get; }
+        public bool IsFound => Status == ConsoleSnapshotSectionStatus.Found;
+
+        public ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus status, string section, object data, string error)
+        {
+            Status = status;
+            Section = section ?? string.Empty;
+            Data = data;
+            Error = error ?? string.Empty;
+        }
+    }
+
+    public sealed class ConsoleSnapshotBatchResult
+    {
+        public string[] Sections { get; }
+        public Dictionary<string, object> Data { get; }
+        public Dictionary<string, string> Errors { get; }
+        public int CapturedCount { get; }
+        public int ErrorCount => Errors.Count;
+        public bool Partial => CapturedCount > 0 && ErrorCount > 0;
+        public bool Succeeded => ErrorCount == 0;
+
+        public ConsoleSnapshotBatchResult(string[] sections, Dictionary<string, object> data, Dictionary<string, string> errors, int capturedCount)
+        {
+            Sections = sections ?? Array.Empty<string>();
+            Data = data ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            Errors = errors ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            CapturedCount = capturedCount;
+        }
+    }
+
     /// <summary>
     /// Thread-safe registry of named read-only state snapshot providers attached to a <see cref="ConsoleSession"/>.
     /// </summary>
     public sealed class ConsoleSnapshotRegistry : IDisposable
     {
+        private static readonly HashSet<string> ReservedSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "_meta",
+            "_errors"
+        };
+
         private readonly object sync = new object();
-        private readonly Dictionary<string, IConsoleSnapshotProvider> providers =
-            new Dictionary<string, IConsoleSnapshotProvider>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, RegisteredEntry> providers =
+            new Dictionary<string, RegisteredEntry>(StringComparer.OrdinalIgnoreCase);
         private bool disposed;
 
-        public IDisposable Register(string section, Func<ConsoleCaller, object> capture, string description = "")
+        public IDisposable Register(string section, Func<ConsoleCaller, object> capture, string description = "") =>
+            Register(section, capture, description, canAccess: null);
+
+        public IDisposable Register(string section, Func<ConsoleCaller, object> capture, string description, Func<ConsoleCaller, bool> canAccess)
         {
             if (string.IsNullOrWhiteSpace(section))
                 throw new ArgumentException("A snapshot section name is required.", nameof(section));
             if (capture == null)
                 throw new ArgumentNullException(nameof(capture));
-            return Register(new DelegateSnapshotProvider(section.Trim(), description ?? string.Empty, capture));
+            return Register(new DelegateSnapshotProvider(section.Trim(), description ?? string.Empty, capture), canAccess);
         }
 
-        public IDisposable Register(IConsoleSnapshotProvider provider)
+        public IDisposable Register(IConsoleSnapshotProvider provider) => Register(provider, canAccess: null);
+
+        public IDisposable Register(IConsoleSnapshotProvider provider, Func<ConsoleCaller, bool> canAccess)
         {
             if (provider == null) throw new ArgumentNullException(nameof(provider));
             string section = provider.Section?.Trim();
             if (string.IsNullOrWhiteSpace(section))
                 throw new ArgumentException("Snapshot provider section name must be non-empty.", nameof(provider));
+            if (ReservedSections.Contains(section))
+                throw new ArgumentException("Snapshot section name is reserved by the protocol: " + section, nameof(provider));
             for (int i = 0; i < section.Length; i++)
             {
                 char c = section[i];
@@ -48,117 +105,165 @@ namespace ZeroEngine.Console
                     throw new ArgumentException("Snapshot section name must not contain whitespace, quotes, or escapes.", nameof(provider));
             }
 
+            var entry = new RegisteredEntry(section, provider.Description ?? string.Empty, provider, canAccess);
             lock (sync)
             {
                 if (disposed) throw new ObjectDisposedException(nameof(ConsoleSnapshotRegistry));
                 if (providers.ContainsKey(section))
                     throw new InvalidOperationException("Duplicate snapshot section: " + section);
-                providers.Add(section, provider);
+                providers.Add(section, entry);
             }
 
-            return new RegistrationLease(this, section, provider);
+            return new RegistrationLease(this, entry);
         }
 
-        public string[] GetSections()
+        public string[] GetSections() => GetSections(caller: null);
+
+        public string[] GetSections(ConsoleCaller caller)
         {
+            RegisteredEntry[] snapshot;
             lock (sync)
             {
                 if (disposed || providers.Count == 0) return Array.Empty<string>();
-                return providers.Keys.OrderBy(key => key, StringComparer.OrdinalIgnoreCase).ToArray();
+                snapshot = providers.Values.OrderBy(e => e.Section, StringComparer.OrdinalIgnoreCase).ToArray();
             }
+
+            var visible = new List<string>(snapshot.Length);
+            for (int i = 0; i < snapshot.Length; i++)
+                if (CanAccess(snapshot[i], caller)) visible.Add(snapshot[i].Section);
+            return visible.ToArray();
         }
 
-        public IReadOnlyList<ConsoleCompletionItem> GetSectionCompletions()
+        public IReadOnlyList<ConsoleCompletionItem> GetSectionCompletions() => GetSectionCompletions(caller: null);
+
+        public IReadOnlyList<ConsoleCompletionItem> GetSectionCompletions(ConsoleCaller caller)
         {
-            IConsoleSnapshotProvider[] snapshot;
+            RegisteredEntry[] snapshot;
             lock (sync)
             {
                 if (disposed || providers.Count == 0) return Array.Empty<ConsoleCompletionItem>();
                 snapshot = providers.Values
-                    .OrderBy(p => p.Section, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(e => e.Section, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
             }
 
-            var items = new ConsoleCompletionItem[snapshot.Length];
+            var items = new List<ConsoleCompletionItem>(snapshot.Length);
             for (int i = 0; i < snapshot.Length; i++)
             {
-                items[i] = new ConsoleCompletionItem(
-                    "snapshot:" + snapshot[i].Section,
-                    snapshot[i].Section,
-                    snapshot[i].Section,
-                    snapshot[i].Description);
+                var entry = snapshot[i];
+                if (!CanAccess(entry, caller)) continue;
+                items.Add(new ConsoleCompletionItem(
+                    "snapshot:" + entry.Section,
+                    entry.Section,
+                    entry.Section,
+                    entry.Description));
             }
             return items;
         }
 
-        public bool TryCaptureSection(string section, ConsoleCaller caller, out object data, out string error)
+        public ConsoleSnapshotSectionResult CaptureSection(string section, ConsoleCaller caller)
         {
             if (caller == null) throw new ArgumentNullException(nameof(caller));
-            data = null;
-            error = string.Empty;
             if (string.IsNullOrWhiteSpace(section))
-            {
-                error = "A snapshot section name is required.";
-                return false;
-            }
+                return new ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus.NotFound, string.Empty, null, "A snapshot section name is required.");
 
-            IConsoleSnapshotProvider provider;
+            string normalized = section.Trim();
+            RegisteredEntry entry;
             lock (sync)
             {
-                if (disposed || !providers.TryGetValue(section.Trim(), out provider))
-                {
-                    error = "Unknown snapshot section: " + section;
-                    return false;
-                }
+                if (disposed || !providers.TryGetValue(normalized, out entry) || entry.Disposed)
+                    return new ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus.NotFound, normalized, null, "Unknown snapshot section: " + normalized);
+            }
+
+            if (!CanAccess(entry, caller))
+                return new ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus.AccessDenied, entry.Section, null, "Caller lacks permission for snapshot section: " + entry.Section);
+
+            lock (sync)
+            {
+                if (disposed || entry.Disposed || !providers.TryGetValue(entry.Section, out var current) || !ReferenceEquals(current, entry))
+                    return new ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus.NotFound, entry.Section, null, "Unknown snapshot section: " + entry.Section);
             }
 
             try
             {
-                data = provider.Capture(caller);
-                return true;
+                return new ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus.Found, entry.Section, entry.Provider.Capture(caller), string.Empty);
             }
             catch (Exception ex)
             {
-                error = ex.Message;
-                return false;
+                return new ConsoleSnapshotSectionResult(ConsoleSnapshotSectionStatus.Failed, entry.Section, null, ex.Message);
             }
+        }
+
+        public bool TryCaptureSection(string section, ConsoleCaller caller, out object data, out string error)
+        {
+            var res = CaptureSection(section, caller);
+            data = res.Data;
+            error = res.Error;
+            return res.IsFound;
+        }
+
+        public ConsoleSnapshotBatchResult CaptureAllDetailed(ConsoleCaller caller)
+        {
+            if (caller == null) throw new ArgumentNullException(nameof(caller));
+            RegisteredEntry[] ordered;
+            lock (sync)
+            {
+                ordered = disposed
+                    ? Array.Empty<RegisteredEntry>()
+                    : providers.Values.OrderBy(e => e.Section, StringComparer.OrdinalIgnoreCase).ToArray();
+            }
+
+            var capturedSections = new List<string>(ordered.Length);
+            var data = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            var errors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            int capturedCount = 0;
+
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                var entry = ordered[i];
+                if (!CanAccess(entry, caller)) continue;
+                lock (sync)
+                {
+                    if (disposed || entry.Disposed || !providers.TryGetValue(entry.Section, out var current) || !ReferenceEquals(current, entry))
+                        continue;
+                }
+
+                capturedSections.Add(entry.Section);
+                try
+                {
+                    data[entry.Section] = entry.Provider.Capture(caller);
+                    capturedCount++;
+                }
+                catch (Exception ex)
+                {
+                    errors[entry.Section] = ex.Message;
+                }
+            }
+
+            return new ConsoleSnapshotBatchResult(capturedSections.ToArray(), data, errors, capturedCount);
         }
 
         public Dictionary<string, object> CaptureAll(ConsoleCaller caller, out Dictionary<string, string> errors)
         {
-            if (caller == null) throw new ArgumentNullException(nameof(caller));
-            IConsoleSnapshotProvider[] ordered;
-            lock (sync)
-            {
-                ordered = disposed
-                    ? Array.Empty<IConsoleSnapshotProvider>()
-                    : providers.Values.OrderBy(p => p.Section, StringComparer.OrdinalIgnoreCase).ToArray();
-            }
-
-            var result = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            errors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < ordered.Length; i++)
-            {
-                var provider = ordered[i];
-                try
-                {
-                    result[provider.Section] = provider.Capture(caller);
-                }
-                catch (Exception ex)
-                {
-                    errors[provider.Section] = ex.Message;
-                    result[provider.Section] = null;
-                }
-            }
-            return result;
+            var batch = CaptureAllDetailed(caller);
+            errors = batch.Errors;
+            return batch.Data;
         }
 
-        private void Unregister(string section, IConsoleSnapshotProvider provider)
+        private static bool CanAccess(RegisteredEntry entry, ConsoleCaller caller)
+        {
+            if (caller == null || entry.CanAccess == null) return true;
+            try { return entry.CanAccess(caller); }
+            catch (Exception) { return false; }
+        }
+
+        private void Unregister(RegisteredEntry entry)
         {
             lock (sync)
             {
-                if (providers.TryGetValue(section, out var current) && ReferenceEquals(current, provider))
-                    providers.Remove(section);
+                entry.Disposed = true;
+                if (providers.TryGetValue(entry.Section, out var current) && ReferenceEquals(current, entry))
+                    providers.Remove(entry.Section);
             }
         }
 
@@ -168,7 +273,25 @@ namespace ZeroEngine.Console
             {
                 if (disposed) return;
                 disposed = true;
+                foreach (var entry in providers.Values) entry.Disposed = true;
                 providers.Clear();
+            }
+        }
+
+        private sealed class RegisteredEntry
+        {
+            public readonly string Section;
+            public readonly string Description;
+            public readonly IConsoleSnapshotProvider Provider;
+            public readonly Func<ConsoleCaller, bool> CanAccess;
+            public bool Disposed;
+
+            public RegisteredEntry(string section, string description, IConsoleSnapshotProvider provider, Func<ConsoleCaller, bool> canAccess)
+            {
+                Section = section;
+                Description = description;
+                Provider = provider;
+                CanAccess = canAccess;
             }
         }
 
@@ -191,17 +314,15 @@ namespace ZeroEngine.Console
         private sealed class RegistrationLease : IDisposable
         {
             private ConsoleSnapshotRegistry owner;
-            private readonly string section;
-            private readonly IConsoleSnapshotProvider provider;
+            private readonly RegisteredEntry entry;
 
-            public RegistrationLease(ConsoleSnapshotRegistry owner, string section, IConsoleSnapshotProvider provider)
+            public RegistrationLease(ConsoleSnapshotRegistry owner, RegisteredEntry entry)
             {
                 this.owner = owner;
-                this.section = section;
-                this.provider = provider;
+                this.entry = entry;
             }
 
-            public void Dispose() => Interlocked.Exchange(ref owner, null)?.Unregister(section, provider);
+            public void Dispose() => Interlocked.Exchange(ref owner, null)?.Unregister(entry);
         }
     }
 }

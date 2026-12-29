@@ -15,21 +15,28 @@ namespace ZeroEngine.Console.Unity
         private const int MaxDepth = 8;
         private const int MaxCollectionItems = 256;
 
-        public static object ToSerializable(object value)
+        public static object ToSerializable(object value) => ToSerializable(value, out _);
+
+        public static object ToSerializable(object value, out bool truncated)
         {
+            truncated = false;
             if (value == null)
             {
                 return null;
             }
 
             var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
-            return Project(value, 0, visited);
+            return Project(value, 0, visited, ref truncated);
         }
 
-        private static object Project(object value, int depth, HashSet<object> visited)
+        private static object Project(object value, int depth, HashSet<object> visited, ref bool truncated)
         {
             if (value == null) return null;
-            if (depth > MaxDepth) return value.ToString();
+            if (depth > MaxDepth)
+            {
+                truncated = true;
+                return value.ToString();
+            }
 
             switch (value)
             {
@@ -76,8 +83,8 @@ namespace ZeroEngine.Console.Unity
                 case Bounds bounds:
                     return new Dictionary<string, object>(2)
                     {
-                        ["center"] = Project(bounds.center, depth + 1, visited),
-                        ["size"] = Project(bounds.size, depth + 1, visited)
+                        ["center"] = Project(bounds.center, depth + 1, visited, ref truncated),
+                        ["size"] = Project(bounds.size, depth + 1, visited, ref truncated)
                     };
                 case UnityEngine.Object unityObject:
                     return unityObject == null
@@ -103,9 +110,9 @@ namespace ZeroEngine.Console.Unity
                     int count = 0;
                     foreach (DictionaryEntry entry in dictionary)
                     {
-                        if (count++ >= MaxCollectionItems) break;
+                        if (count++ >= MaxCollectionItems) { truncated = true; break; }
                         var key = entry.Key?.ToString() ?? string.Empty;
-                        map[key] = Project(entry.Value, depth + 1, visited);
+                        map[key] = Project(entry.Value, depth + 1, visited, ref truncated);
                     }
 
                     return map;
@@ -117,8 +124,8 @@ namespace ZeroEngine.Console.Unity
                     int count = 0;
                     foreach (var item in enumerable)
                     {
-                        if (count++ >= MaxCollectionItems) break;
-                        list.Add(Project(item, depth + 1, visited));
+                        if (count++ >= MaxCollectionItems) { truncated = true; break; }
+                        list.Add(Project(item, depth + 1, visited, ref truncated));
                     }
 
                     return list;
@@ -130,7 +137,7 @@ namespace ZeroEngine.Console.Unity
                 {
                     var field = fields[i];
                     if (field.IsStatic || field.IsNotSerialized) continue;
-                    result[field.Name] = Project(field.GetValue(value), depth + 1, visited);
+                    result[field.Name] = Project(field.GetValue(value), depth + 1, visited, ref truncated);
                 }
 
                 var props = type.GetProperties(BindingFlags.Instance | BindingFlags.Public);
@@ -141,7 +148,7 @@ namespace ZeroEngine.Console.Unity
                     if (result.ContainsKey(prop.Name)) continue;
                     try
                     {
-                        result[prop.Name] = Project(prop.GetValue(value, null), depth + 1, visited);
+                        result[prop.Name] = Project(prop.GetValue(value, null), depth + 1, visited, ref truncated);
                     }
                     catch (Exception)
                     {

@@ -15,9 +15,9 @@ namespace ZeroEngine.Console
             {
                 new ConsoleBinding(new ConsoleCommand("ze.console.help", "ze-help", module,
                     "List available commands or filter their names and descriptions (支持中文描述搜索).",
+                    ConsoleCommandEffect.ReadOnly,
                     new[] { new ConsoleParameter("filter", typeof(string), optional: true, defaultValue: "") },
-                    environments: ConsoleEnvironment.All, examples: new[] { "ze-help", "ze-help session" },
-                    effect: ConsoleCommandEffect.ReadOnly),
+                    environments: ConsoleEnvironment.All, examples: new[] { "ze-help", "ze-help session" }),
                     (context, args, token) =>
                     {
                         string filter = args.Get<string>(0) ?? string.Empty;
@@ -35,13 +35,14 @@ namespace ZeroEngine.Console
                         return Task.FromResult(ConsoleResult.Success(commands.Length + " commands", commands));
                     }),
                 new ConsoleBinding(new ConsoleCommand("ze.console.clear", "ze-clear", module,
-                    "Clear the bounded session output (清空控制台输出).", environments: ConsoleEnvironment.All,
-                    effect: ConsoleCommandEffect.MutatesSession),
+                    "Clear the bounded session output (清空控制台输出).",
+                    ConsoleCommandEffect.MutatesSession,
+                    environments: ConsoleEnvironment.All),
                     (context, args, token) => { session.ClearOutput(); return Task.FromResult(ConsoleResult.Success()); }),
                 new ConsoleBinding(new ConsoleCommand("ze.console.session", "ze-session", module,
                     "Read this console session's environment and installed command modules (查看当前会话环境与模块).",
-                    environments: ConsoleEnvironment.All,
-                    effect: ConsoleCommandEffect.ReadOnly),
+                    ConsoleCommandEffect.ReadOnly,
+                    environments: ConsoleEnvironment.All),
                     (context, args, token) =>
                     {
                         string[] modules = session.GetCommands(context.Caller).Select(command => command.Module).Distinct(StringComparer.Ordinal)
@@ -52,42 +53,56 @@ namespace ZeroEngine.Console
                     }),
                 new ConsoleBinding(new ConsoleCommand("ze.console.snapshot", "ze-snapshot", module,
                     "Capture a unified read-only runtime state snapshot from all registered providers (获取运行态结构化状态快照).",
+                    ConsoleCommandEffect.ReadOnly,
                     new[] { new ConsoleParameter("section", typeof(string), "Optional snapshot section name.", optional: true, defaultValue: "") },
                     environments: ConsoleEnvironment.All,
-                    examples: new[] { "ze-snapshot", "ze-snapshot gameplay" },
-                    effect: ConsoleCommandEffect.ReadOnly),
+                    examples: new[] { "ze-snapshot", "ze-snapshot gameplay" }),
                     (context, args, token) =>
                     {
                         string section = (args.Get<string>(0) ?? string.Empty).Trim();
                         if (!string.IsNullOrEmpty(section))
                         {
-                            if (!session.Snapshots.TryCaptureSection(section, context.Caller, out object sectionData, out string error))
-                                return Task.FromResult(ConsoleResult.Failure("unknown-snapshot-section", error));
-                            return Task.FromResult(ConsoleResult.Success("snapshot[" + section + "]", sectionData));
+                            var single = session.Snapshots.CaptureSection(section, context.Caller);
+                            if (single.Status == ConsoleSnapshotSectionStatus.NotFound)
+                                return Task.FromResult(ConsoleResult.Failure("unknown-snapshot-section", single.Error));
+                            if (single.Status == ConsoleSnapshotSectionStatus.AccessDenied)
+                                return Task.FromResult(ConsoleResult.Failure("snapshot-access-denied", single.Error));
+                            if (single.Status == ConsoleSnapshotSectionStatus.Failed)
+                                return Task.FromResult(ConsoleResult.Failure("snapshot-provider-failed", single.Error));
+                            return Task.FromResult(ConsoleResult.Success(data: single.Data));
                         }
 
-                        var captured = session.Snapshots.CaptureAll(context.Caller, out var errors);
+                        var batch = session.Snapshots.CaptureAllDetailed(context.Caller);
                         var payload = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
                         {
                             ["_meta"] = new Dictionary<string, object>
                             {
                                 ["environment"] = context.Caller.Environment.ToString(),
                                 ["caller"] = context.Caller.Identity,
-                                ["sections"] = session.Snapshots.GetSections(),
-                                ["errorCount"] = errors.Count
+                                ["sections"] = batch.Sections,
+                                ["capturedCount"] = batch.CapturedCount,
+                                ["errorCount"] = batch.ErrorCount,
+                                ["partial"] = batch.Partial
                             }
                         };
-                        foreach (var pair in captured) payload[pair.Key] = pair.Value;
-                        if (errors.Count > 0) payload["_errors"] = errors;
+                        foreach (var pair in batch.Data) payload[pair.Key] = pair.Value;
+                        if (batch.ErrorCount > 0) payload["_errors"] = batch.Errors;
 
-                        string summary = captured.Count == 0
+                        if (batch.ErrorCount > 0)
+                            context.Write("snapshot errors: " + string.Join("; ", batch.Errors.Select(e => e.Key + "=" + e.Value)), ConsoleOutputLevel.Warning);
+
+                        if (batch.ErrorCount > 0 && batch.CapturedCount == 0)
+                            return Task.FromResult(ConsoleResult.Failure("snapshot-capture-failed",
+                                "All snapshot sections failed (" + batch.ErrorCount + "): " + string.Join(", ", batch.Errors.Keys)));
+
+                        string summary = batch.Sections.Length == 0
                             ? "snapshot: 0 sections registered"
-                            : "snapshot(" + captured.Count + "): " + string.Join(", ", captured.Keys);
-                        if (errors.Count > 0)
-                            context.Write("snapshot errors: " + string.Join("; ", errors.Select(e => e.Key + "=" + e.Value)), ConsoleOutputLevel.Warning);
+                            : batch.Partial
+                                ? "snapshot(partial " + batch.CapturedCount + "/" + batch.Sections.Length + "): " + string.Join(", ", batch.Data.Keys)
+                                : "snapshot(" + batch.CapturedCount + "): " + string.Join(", ", batch.Data.Keys);
                         return Task.FromResult(ConsoleResult.Success(summary, payload));
                     },
-                    (context, token) => Task.FromResult<IReadOnlyList<ConsoleCompletionItem>>(session.Snapshots.GetSectionCompletions()))
+                    (context, token) => Task.FromResult(session.Snapshots.GetSectionCompletions(context.Caller)))
             });
         }
     }

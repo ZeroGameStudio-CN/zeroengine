@@ -160,8 +160,16 @@ namespace ZeroEngine.Console
         public ConsoleCommand(string id, string name, string module, string description,
             IEnumerable<ConsoleParameter> parameters = null, IEnumerable<string> aliases = null,
             ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null,
-            IEnumerable<string> examples = null, string version = "1",
-            ConsoleCommandEffect effect = ConsoleCommandEffect.Unspecified)
+            IEnumerable<string> examples = null, string version = "1")
+            : this(id, name, module, description, parameters, aliases, environments, capabilities, examples, version, ConsoleCommandEffect.Unspecified)
+        {
+        }
+
+        public ConsoleCommand(string id, string name, string module, string description,
+            IEnumerable<ConsoleParameter> parameters, IEnumerable<string> aliases,
+            ConsoleEnvironment environments, IEnumerable<string> capabilities,
+            IEnumerable<string> examples, string version,
+            ConsoleCommandEffect effect)
         {
             RequireIdentifier(id, nameof(id));
             RequireIdentifier(name, nameof(name));
@@ -199,6 +207,15 @@ namespace ZeroEngine.Console
                     (string.IsNullOrEmpty(args[i].Description) ? "" : " · " + args[i].Description);
         }
 
+        public ConsoleCommand(string id, string name, string module, string description,
+            ConsoleCommandEffect effect,
+            IEnumerable<ConsoleParameter> parameters = null, IEnumerable<string> aliases = null,
+            ConsoleEnvironment environments = ConsoleEnvironment.Development, IEnumerable<string> capabilities = null,
+            IEnumerable<string> examples = null, string version = "1")
+            : this(id, name, module, description, parameters, aliases, environments, capabilities, examples, version, effect)
+        {
+        }
+
         private static void RequireIdentifier(string value, string parameter)
         {
             if (string.IsNullOrWhiteSpace(value) || value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '"' || c == '\'' || c == '\\'))
@@ -220,8 +237,39 @@ namespace ZeroEngine.Console
         public string InvocationId { get; }
         public ConsoleOutputLevel Level { get; }
         public string Message { get; }
+        /// <summary>
+        /// Untruncated original command line when this entry is a console command echo; null for ordinary logs.
+        /// </summary>
+        public string ReplayCommand { get; }
+        /// <summary>
+        /// Monotonic session-assigned sequence number uniquely identifying this output entry.
+        /// </summary>
+        public long Sequence { get; }
+        public bool IsCommandEcho => !string.IsNullOrEmpty(ReplayCommand);
+
         public ConsoleOutput(string invocationId, ConsoleOutputLevel level, string message)
-        { InvocationId = invocationId; Level = level; Message = message ?? string.Empty; }
+            : this(invocationId, level, message, replayCommand: null, sequence: 0L)
+        {
+        }
+
+        private ConsoleOutput(string invocationId, ConsoleOutputLevel level, string message, string replayCommand, long sequence)
+        {
+            InvocationId = invocationId;
+            Level = level;
+            Message = message ?? string.Empty;
+            ReplayCommand = replayCommand;
+            Sequence = sequence;
+        }
+
+        public static ConsoleOutput CommandEcho(string rawCommandLine, string invocationId = "")
+        {
+            string normalized = (rawCommandLine ?? string.Empty).Trim();
+            return new ConsoleOutput(invocationId ?? string.Empty, ConsoleOutputLevel.Info, "> " + normalized,
+                replayCommand: normalized.Length > 0 ? normalized : null, sequence: 0L);
+        }
+
+        internal ConsoleOutput With(string normalizedMessage, long sequence) =>
+            new ConsoleOutput(InvocationId, Level, normalizedMessage ?? string.Empty, ReplayCommand, sequence);
     }
 
     public interface IConsoleOutput { void Write(ConsoleOutput output); }

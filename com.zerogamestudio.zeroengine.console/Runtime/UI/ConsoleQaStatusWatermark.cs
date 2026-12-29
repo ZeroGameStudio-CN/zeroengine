@@ -12,10 +12,32 @@ namespace ZeroEngine.Console.UI
     [DisallowMultipleComponent]
     public sealed class ConsoleQaStatusWatermark : MonoBehaviour
     {
+        [SerializeField] private Vector2 anchor = new Vector2(0.5f, 1f);
+        [SerializeField] private Vector2 anchoredOffset = new Vector2(0f, -8f);
+        [SerializeField] private bool showOnlyWhenTainted;
         private GameObject canvasRoot;
         private Text label;
+        private RectTransform labelRect;
         private ConsoleFontResolver fontResolver;
         private IConsoleAccessGate subscribed;
+
+        public Vector2 Anchor
+        {
+            get => anchor;
+            set { anchor = value; ApplyPlacement(); }
+        }
+
+        public Vector2 AnchoredOffset
+        {
+            get => anchoredOffset;
+            set { anchoredOffset = value; ApplyPlacement(); }
+        }
+
+        public bool ShowOnlyWhenTainted
+        {
+            get => showOnlyWhenTainted;
+            set { showOnlyWhenTainted = value; Refresh(subscribed?.Current); }
+        }
 
         private void OnEnable()
         {
@@ -69,7 +91,7 @@ namespace ZeroEngine.Console.UI
                     : (!string.IsNullOrEmpty(snap.TicketId) ? snap.TicketId : "QA");
                 text = $"QA ({tag}) · Leaderboards & Achievements Disabled";
             }
-            else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && snap.CanOpenConsole)
+            else if (!showOnlyWhenTainted && snap.Source == ConsoleAccessSource.TrustedPrivateChannel && snap.CanOpenConsole)
             {
                 text = $"QA Private Channel: {snap.ChannelName}";
             }
@@ -102,20 +124,30 @@ namespace ZeroEngine.Console.UI
 
             var labelGo = new GameObject("Label", typeof(RectTransform));
             labelGo.transform.SetParent(canvasRoot.transform, false);
-            var rt = labelGo.GetComponent<RectTransform>();
-            rt.anchorMin = new Vector2(0f, 1f);
-            rt.anchorMax = new Vector2(0f, 1f);
-            rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = new Vector2(12f, -8f);
-            rt.sizeDelta = new Vector2(520f, 24f);
+            labelRect = labelGo.GetComponent<RectTransform>();
+            labelRect.sizeDelta = new Vector2(520f, 24f);
 
             label = labelGo.AddComponent<Text>();
             label.font = font;
             label.fontSize = 12;
             label.fontStyle = FontStyle.Bold;
             label.raycastTarget = false;
-            label.alignment = TextAnchor.UpperLeft;
             label.horizontalOverflow = HorizontalWrapMode.Overflow;
+            ApplyPlacement();
+        }
+
+        private void ApplyPlacement()
+        {
+            if (!labelRect || !label) return;
+            labelRect.anchorMin = anchor;
+            labelRect.anchorMax = anchor;
+            labelRect.pivot = anchor;
+            labelRect.anchoredPosition = anchoredOffset;
+            label.alignment = anchor.x > 0.66f
+                ? (anchor.y < 0.33f ? TextAnchor.LowerRight : TextAnchor.UpperRight)
+                : anchor.x < 0.33f
+                    ? (anchor.y < 0.33f ? TextAnchor.LowerLeft : TextAnchor.UpperLeft)
+                    : (anchor.y < 0.33f ? TextAnchor.LowerCenter : TextAnchor.UpperCenter);
         }
     }
 }

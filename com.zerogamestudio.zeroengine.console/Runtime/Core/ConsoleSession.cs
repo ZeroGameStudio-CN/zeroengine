@@ -34,6 +34,7 @@ namespace ZeroEngine.Console
         private bool disposed;
         private long outputRevision;
         private long clearRevision;
+        private long outputSequence;
         public ConsoleRegistry Registry { get; }
         public ConsoleValues Values { get; }
         public ConsoleSnapshotRegistry Snapshots { get; }
@@ -65,11 +66,12 @@ namespace ZeroEngine.Console
                 int length = messageLimit;
                 if (char.IsHighSurrogate(message[length - 1])) length--;
                 message = message.Substring(0, length) + "…";
-                entry = new ConsoleOutput(entry.InvocationId, entry.Level, message);
             }
             lock (sync)
             {
                 if (disposed) return;
+                long seq = ++outputSequence;
+                entry = entry.With(message, seq);
                 while (output.Count >= outputCapacity) output.Dequeue();
                 output.Enqueue(entry);
                 outputRevision++;
@@ -143,7 +145,10 @@ namespace ZeroEngine.Console
                 .Select(entry => entry.Binding.Command).ToArray();
         }
 
-        public Task<ConsoleResult> ExecuteLineAsync(string line, ConsoleCaller caller, CancellationToken cancellation = default, TimeSpan? timeout = null)
+        public Task<ConsoleResult> ExecuteLineAsync(string line, ConsoleCaller caller, CancellationToken cancellation = default, TimeSpan? timeout = null) =>
+            ExecuteLineAsync(line, caller, readOnlyOnly: false, cancellation, timeout);
+
+        public Task<ConsoleResult> ExecuteLineAsync(string line, ConsoleCaller caller, bool readOnlyOnly, CancellationToken cancellation = default, TimeSpan? timeout = null)
         {
             if (caller == null) throw new ArgumentNullException(nameof(caller));
             line ??= string.Empty;
@@ -163,25 +168,29 @@ namespace ZeroEngine.Console
             if (tokens.Count == 0) return Task.FromResult(ConsoleResult.Success());
             if (!Registry.TryResolve(tokens[0].Text, out var entry))
                 return Registry.TryResolveOverloads(tokens[0].Text, out var family)
-                    ? ExecuteOverloadsAsync(family, caller, tokens, null, cancellation, timeout)
+                    ? ExecuteOverloadsAsync(family, caller, tokens, null, cancellation, timeout, readOnlyOnly)
                     : Report(ConsoleResult.Failure("unknown-command", "Unknown command: " + tokens[0].Text, tokens[0].Start));
-            return ExecuteEntryAsync(entry, caller, tokens, null, cancellation, timeout);
+            return ExecuteEntryAsync(entry, caller, tokens, null, cancellation, timeout, readOnlyOnly: readOnlyOnly);
         }
 
         public Task<ConsoleResult> ExecuteAsync(string idOrName, object[] arguments, ConsoleCaller caller,
-            CancellationToken cancellation = default, TimeSpan? timeout = null)
+            CancellationToken cancellation = default, TimeSpan? timeout = null) =>
+            ExecuteAsync(idOrName, arguments, caller, readOnlyOnly: false, cancellation, timeout);
+
+        public Task<ConsoleResult> ExecuteAsync(string idOrName, object[] arguments, ConsoleCaller caller,
+            bool readOnlyOnly, CancellationToken cancellation = default, TimeSpan? timeout = null)
         {
             if (caller == null) throw new ArgumentNullException(nameof(caller));
             object[] captured = arguments == null ? Array.Empty<object>() : (object[])arguments.Clone();
             if (!Registry.TryResolve(idOrName, out var entry))
                 return Registry.TryResolveOverloads(idOrName, out var family)
-                    ? ExecuteOverloadsAsync(family, caller, null, captured, cancellation, timeout)
+                    ? ExecuteOverloadsAsync(family, caller, null, captured, cancellation, timeout, readOnlyOnly)
                     : Report(ConsoleResult.Failure("unknown-command", "Unknown command: " + idOrName));
-            return ExecuteEntryAsync(entry, caller, null, captured, cancellation, timeout);
+            return ExecuteEntryAsync(entry, caller, null, captured, cancellation, timeout, readOnlyOnly: readOnlyOnly);
         }
 
         private Task<ConsoleResult> ExecuteOverloadsAsync(ConsoleEntry[] entries, ConsoleCaller caller,
-            IReadOnlyList<ConsoleToken> tokens, object[] supplied, CancellationToken cancellation, TimeSpan? timeout)
+            IReadOnlyList<ConsoleToken> tokens, object[] supplied, CancellationToken cancellation, TimeSpan? timeout, bool readOnlyOnly = false)
         {
             if (cancellation.IsCancellationRequested) return Report(ConsoleResult.Cancelled());
             if (timeout.HasValue && (timeout.Value <= TimeSpan.Zero || timeout.Value.TotalMilliseconds > int.MaxValue))
@@ -192,15 +201,18 @@ namespace ZeroEngine.Console
                 if (current != null) return Report(ConsoleResult.Failure("busy", "Another command is still running."));
             }
             var selected = ConsoleOverloads.Select(entries, Values, policy, caller, tokens, supplied, out var entry, out var arguments);
-            return selected.IsSuccess ? ExecuteEntryAsync(entry, caller, tokens, supplied, cancellation, timeout, arguments) : Report(selected);
+            return selected.IsSuccess ? ExecuteEntryAsync(entry, caller, tokens, supplied, cancellation, timeout, arguments, readOnlyOnly) : Report(selected);
         }
 
         private async Task<ConsoleResult> ExecuteEntryAsync(ConsoleEntry entry, ConsoleCaller caller,
             IReadOnlyList<ConsoleToken> tokens, object[] supplied, CancellationToken cancellation, TimeSpan? timeout,
-            ConsoleArguments prepared = null)
+            ConsoleArguments prepared = null, bool readOnlyOnly = false)
         {
             if (timeout.HasValue && (timeout.Value <= TimeSpan.Zero || timeout.Value.TotalMilliseconds > int.MaxValue))
                 return await Report(ConsoleResult.Failure("invalid-deadline", "A positive bounded deadline is required.")).ConfigureAwait(false);
+            if (readOnlyOnly && !entry.Binding.Command.IsReadOnly)
+                return await Report(ConsoleResult.Failure("read-only-only",
+                    "Command '" + entry.Binding.Command.Name + "' (" + entry.Binding.Command.Id + ") is not declared ReadOnly.")).ConfigureAwait(false);
             ConsoleResult allowed = policy.Check(entry.Binding.Command, caller);
             if (!allowed.IsSuccess) return await Report(allowed).ConfigureAwait(false);
             if (!entry.TryAcquire(out var ownerToken))
@@ -560,18 +572,41 @@ namespace ZeroEngine.Console
                         bool suppliedByProvider = supplied != null;
                         if (supplied == null) supplied = entry.DefaultCompletions[parameterIndex];
                         var suppliedIds = suppliedByProvider ? new HashSet<string>(StringComparer.Ordinal) : null;
-                        int scanCap = suppliedByProvider ? Math.Max(limit * 8, 512) : int.MaxValue;
-                        int accepted = 0;
+                        int workBudget = suppliedByProvider ? Math.Max(limit * 64, 4096) : int.MaxValue;
+                        int topCap = Math.Max(limit, 1);
+                        var best = new List<ConsoleCompletionItem>(Math.Min(topCap, 64));
+                        var bestScores = new List<int>(Math.Min(topCap, 64));
+                        int worstIdx = -1;
+                        int scanned = 0;
                         foreach (var candidate in supplied)
                         {
+                            if (++scanned > workBudget) break;
                             if (candidate == null) continue;
                             int score = ConsoleFuzzyMatcher.ScoreArgument(prefix, candidate.Value, candidate.Label, candidate.Description);
-                            if (score != ConsoleFuzzyMatcher.NoMatch && (suppliedIds == null || suppliedIds.Add(candidate.Id)))
+                            if (score == ConsoleFuzzyMatcher.NoMatch) continue;
+                            if (suppliedIds != null && !suppliedIds.Add(candidate.Id)) continue;
+
+                            if (best.Count < topCap)
                             {
-                                candidates.Add(candidate);
-                                candidateScores.Add(score);
-                                if (++accepted >= scanCap) break;
+                                best.Add(candidate);
+                                bestScores.Add(score);
+                                if (worstIdx < 0 || CompareCandidate(score, candidate, bestScores[worstIdx], best[worstIdx]) > 0)
+                                    worstIdx = best.Count - 1;
                             }
+                            else if (CompareCandidate(score, candidate, bestScores[worstIdx], best[worstIdx]) < 0)
+                            {
+                                best[worstIdx] = candidate;
+                                bestScores[worstIdx] = score;
+                                worstIdx = 0;
+                                for (int k = 1; k < best.Count; k++)
+                                    if (CompareCandidate(bestScores[k], best[k], bestScores[worstIdx], best[worstIdx]) > 0)
+                                        worstIdx = k;
+                            }
+                        }
+                        for (int k = 0; k < best.Count; k++)
+                        {
+                            candidates.Add(best[k]);
+                            candidateScores.Add(bestScores[k]);
                         }
                     }
                     finally { entry.Release(); }
@@ -579,15 +614,7 @@ namespace ZeroEngine.Console
             }
             var order = new int[candidates.Count];
             for (int i = 0; i < order.Length; i++) order[i] = i;
-            Array.Sort(order, (ia, ib) =>
-            {
-                int scoreOrder = candidateScores[ia].CompareTo(candidateScores[ib]);
-                if (scoreOrder != 0) return scoreOrder;
-                var a = candidates[ia];
-                var b = candidates[ib];
-                int value = StringComparer.Ordinal.Compare(a.Value, b.Value);
-                return value != 0 ? value : StringComparer.Ordinal.Compare(a.Id, b.Id);
-            });
+            Array.Sort(order, (ia, ib) => CompareCandidate(candidateScores[ia], candidates[ia], candidateScores[ib], candidates[ib]));
             var orderedCandidates = new List<ConsoleCompletionItem>(order.Length);
             for (int i = 0; i < order.Length; i++) orderedCandidates.Add(candidates[order[i]]);
             if (variants != null)
@@ -603,6 +630,14 @@ namespace ZeroEngine.Console
                 foreach (var token in completeTokens)
                     if (token.Start == start) { end = token.Start + token.Length; break; }
             return new ConsoleCompletions(start, end - start, items, line, hint);
+        }
+
+        private static int CompareCandidate(int scoreA, ConsoleCompletionItem a, int scoreB, ConsoleCompletionItem b)
+        {
+            int scoreOrder = scoreA.CompareTo(scoreB);
+            if (scoreOrder != 0) return scoreOrder;
+            int value = StringComparer.Ordinal.Compare(a.Value, b.Value);
+            return value != 0 ? value : StringComparer.Ordinal.Compare(a.Id, b.Id);
         }
 
         public void Dispose()
