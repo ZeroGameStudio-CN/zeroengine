@@ -26,6 +26,7 @@ namespace ZeroEngine.Console.UI
         private float lastInput;
         private bool previousShortcut;
         private bool lastKnownAuthorized;
+        private bool threeFingerLatch;
 
         public bool IsReleaseUnlocked
         {
@@ -158,7 +159,25 @@ namespace ZeroEngine.Console.UI
 
             if (CanOpen)
             {
-                if (!view.IsComposing && ConsoleKeyboard.Pressed(KeyCode.BackQuote)) Toggle();
+                if (!view.IsComposing)
+                {
+                    bool toggled = ConsoleKeyboard.Pressed(KeyCode.BackQuote) ||
+                        (view.AlternateToggleKey != KeyCode.None && ConsoleKeyboard.Pressed(view.AlternateToggleKey));
+                    if (!toggled && view.ThreeFingerTapEnabled && Application.isMobilePlatform)
+                    {
+                        int touches = ConsoleKeyboard.ActiveTouchCount;
+                        if (touches == 3 && !threeFingerLatch)
+                        {
+                            threeFingerLatch = true;
+                            toggled = true;
+                        }
+                        else if (touches < 3)
+                        {
+                            threeFingerLatch = false;
+                        }
+                    }
+                    if (toggled) Toggle();
+                }
                 ReadHiddenCorner();
                 return;
             }

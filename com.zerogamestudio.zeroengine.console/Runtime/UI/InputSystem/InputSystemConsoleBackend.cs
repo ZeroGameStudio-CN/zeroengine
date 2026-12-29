@@ -11,6 +11,12 @@ namespace ZeroEngine.Console.UI
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void Initialize()
         {
+            if (activationKeyboard != null)
+            {
+                activationKeyboard.onTextInput -= ReceiveText;
+                activationKeyboard = null;
+            }
+            activationText.Clear();
             ConsoleInputBackend.Configure(Pressed,
                 owner => owner.AddComponent<InputSystemUIInputModule>().AssignDefaultActions(),
                 owner => owner.AddComponent<InputSystemConsoleInput>(),

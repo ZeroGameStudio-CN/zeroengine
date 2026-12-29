@@ -491,5 +491,99 @@ namespace ZeroEngine.Console.UI.Tests
                 Object.DestroyImmediate(root);
             }
         }
+
+        [UnityTest]
+        public IEnumerator ConsoleInputField_SwallowsSpecialKeysAndFixesAuditRegressions_AcrossEventSystemOrder()
+        {
+            var root = new GameObject("NativeConsole142Audit");
+            GameObject lateEventSystemObj = null;
+            IDisposable module = null;
+            try
+            {
+                // Create NativeConsole BEFORE EventSystem to reproduce DontDestroyOnLoad scene-transition order.
+                var host = root.AddComponent<ConsoleHost>();
+                var view = root.AddComponent<NativeConsole>();
+                view.KeyboardShortcutEnabled = false;
+                module = host.Registry.Register("audit", new[]
+                {
+                    new ConsoleBinding(new ConsoleCommand("audit.one", "audit-one", "audit", "First audit command."),
+                        (_, _, _) => Task.FromResult(ConsoleResult.Success("one"))),
+                    new ConsoleBinding(new ConsoleCommand("audit.two", "audit-two", "audit", "Second audit command."),
+                        (_, _, _) => Task.FromResult(ConsoleResult.Success("two"))),
+                });
+
+                lateEventSystemObj = new GameObject("LateEventSystem", typeof(UnityEngine.EventSystems.EventSystem));
+                view.Open();
+                yield return null;
+
+                var consoleInput = view.InputField as ConsoleInputField;
+                Assert.That(consoleInput, Is.Not.Null, "NativeConsole must use ConsoleInputField to intercept special keys before InputField.KeyPressed.");
+                Assert.That(view.CloseOnFocusLost, Is.False, "Desktop console should default to staying open on Alt+Tab.");
+
+                // 1. UpArrow / DownArrow / Tab / Ctrl+Backspace / BackQuote / Escape must be swallowed without mutating InputField caret/text.
+                consoleInput.text = "audit-one arg";
+                consoleInput.caretPosition = consoleInput.text.Length;
+                consoleInput.selectionAnchorPosition = consoleInput.text.Length;
+                consoleInput.selectionFocusPosition = consoleInput.text.Length;
+
+                Assert.That(consoleInput.ProcessInterceptedEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.UpArrow }), Is.True);
+                Assert.That(consoleInput.caretPosition, Is.EqualTo("audit-one arg".Length), "UpArrow must not snap InputField caret to 0.");
+
+                Assert.That(consoleInput.ProcessInterceptedEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.BackQuote, character = '`' }), Is.True);
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one arg"), "BackQuote toggle must not leak literal backtick into input.");
+
+                Assert.That(consoleInput.ProcessInterceptedEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.Backspace, modifiers = EventModifiers.Control }), Is.True);
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one arg"), "InputField must not pre-delete 1 char on Ctrl+Backspace.");
+                view.HandleDeleteWordBeforeCursorForTests();
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one "), "HandleDeleteWordBeforeCursor must delete strictly one word.");
+                Assert.That(consoleInput.ProcessInterceptedEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.Backspace, modifiers = EventModifiers.Control }), Is.True);
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one "), "Late EventSystem Backspace event must not delete an extra char after HandleDeleteWordBeforeCursor.");
+
+                Assert.That(consoleInput.ProcessInterceptedEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.Escape }), Is.True);
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one "), "Escape must not revert InputField text.");
+
+                // 2. Popup header Next button inline-fills input so 1-Enter executes the chosen item (Minor #5).
+                consoleInput.text = "audit-";
+                consoleInput.caretPosition = "audit-".Length;
+                double deadline = Time.realtimeSinceStartupAsDouble + 3d;
+                while (view.GetComponentsInChildren<UnityEngine.UI.Button>(false).Count(b => b.name == "Completion") < 2 &&
+                       Time.realtimeSinceStartupAsDouble < deadline)
+                    yield return null;
+                var nextBtn = view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "下一项");
+                nextBtn.onClick.Invoke();
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one").Or.EqualTo("audit-two"), "Header Next button must inline-fill candidate into input.");
+
+                // 3. Consecutive duplicate history entries are deduplicated in UpArrow navigation (Minor #8).
+                var exec1 = view.SubmitAsync("audit-one");
+                while (!exec1.IsCompleted) yield return null;
+                var exec2 = view.SubmitAsync("audit-two");
+                while (!exec2.IsCompleted) yield return null;
+                var exec3 = view.SubmitAsync("audit-two");
+                while (!exec3.IsCompleted) yield return null;
+                yield return null;
+                view.NavigateHistoryForTests(-1);
+                Assert.That(consoleInput.text, Is.EqualTo("audit-two"));
+                view.NavigateHistoryForTests(-1);
+                Assert.That(consoleInput.text, Is.EqualTo("audit-one"), "Consecutive identical commands must not require multiple UpArrow presses.");
+
+                // 4. Compact vertical height prevents Ctrl+F from latching hidden searchVisible (Minor #7).
+                var canvasRt = (RectTransform)view.transform.Find("ZE Console");
+                view.TestKeyboardHeightOverride = Mathf.Max(0f, canvasRt.rect.height - 32f - 208f);
+                yield return null;
+                Canvas.ForceUpdateCanvases();
+                var searchBtn = view.GetComponentsInChildren<UnityEngine.UI.Button>(true).Single(b => b.name == "搜索日志");
+                Assert.That(searchBtn.gameObject.activeSelf, Is.False, "Compact vertical layout must hide toolbar.");
+                searchBtn.onClick.Invoke();
+                yield return null;
+                view.DismissOrClose();
+                Assert.That(view.IsOpen, Is.False, "Single Esc in compactVertical must close console directly.");
+            }
+            finally
+            {
+                module?.Dispose();
+                if (lateEventSystemObj) Object.DestroyImmediate(lateEventSystemObj);
+                Object.DestroyImmediate(root);
+            }
+        }
     }
 }

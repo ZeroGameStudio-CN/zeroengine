@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using ZeroEngine.Console.Security;
 using ZeroEngine.Console.Unity;
@@ -28,13 +29,18 @@ namespace ZeroEngine.Console.UI
         private bool compactVertical;
         private bool pinnedBarVisible;
         private bool searchRowYielded;
+        private bool lastTitleBadgeInitialized;
+        private bool lastTitleBadgeVisible;
+        private bool lastTitleBadgeNarrow;
+        private string lastTitleBadgeText = string.Empty;
+        private Color lastTitleBadgeColor;
         internal float? TestKeyboardHeightOverride;
         private RectTransform actionHint, actionHintTarget;
         private Text actionHintLabel;
         private Vector3[] hintCorners;
         private bool followOutput = true;
         private RectTransform searchRow;
-        private UnityEngine.UI.InputField logSearch;
+        private ConsoleInputField logSearch;
         private UnityEngine.UI.Button searchButton, clearSearchButton;
         private ConsoleActionHint copyHint;
         private string outputQuery = string.Empty;
@@ -187,6 +193,8 @@ namespace ZeroEngine.Console.UI
             var prompt = Chrome("Prompt", panel, ">", 18); prompt.color = AccentColor;
             Stretch(prompt.rectTransform, Vector2.zero, Vector2.zero, new Vector2(12, 36), new Vector2(30, 74));
             input = MakeInput(panel, "Input", "ze-help", fontSize, ConsoleLexer.MaximumLineLength);
+            input.ShouldSwallowKeyEvent = ShouldSwallowCommandInputEvent;
+            input.KeepActiveOnSubmit = true;
             Stretch(input.GetComponent<RectTransform>(), Vector2.zero, new Vector2(1, 0), new Vector2(34, 36), new Vector2(-104, 74));
             input.onValueChanged.AddListener(InputChanged);
             input.onSubmit.AddListener(SubmitInput);
@@ -203,11 +211,11 @@ namespace ZeroEngine.Console.UI
             cancelButton = MakeIconButton(panel, "取消", ConsoleGlyph.Stop, "取消当前执行", new Vector2(1, 0), new Vector2(-50, 36), new Vector2(-12, 74), () => host.Session.CancelCurrent());
             cancelIcon = cancelButton.GetComponentInChildren<ConsoleIcon>();
             RefreshActivityState();
-            keyboardHint = Chrome("KeyboardHint", panel, "Tab/↑↓ 切候选  ·  Enter 填入/执行  ·  Ctrl+F 搜索  ·  Ctrl+L 清屏  ·  Esc 收起/关闭", 11);
+            keyboardHint = Chrome("KeyboardHint", panel, "Tab/↑↓ 切并填入  ·  Enter 执行  ·  Ctrl+Backspace 删词  ·  Ctrl+F 搜索  ·  Ctrl+L 清屏  ·  Esc 关闭", 11);
             keyboardHint.color = MutedColor;
             Stretch(keyboardHint.rectTransform, Vector2.zero, new Vector2(1, 0), new Vector2(12, 8), new Vector2(-12, 30));
             keyboardHint.raycastTarget = true;
-            Hint(keyboardHint.gameObject, "Tab/Shift+Tab 或 ↑↓ 切换候选 · 仅 1 项时 Tab 直填 · Enter 填入或执行 · Ctrl+F 搜索 · Ctrl+L 清屏 · Esc 逐层收起");
+            Hint(keyboardHint.gameObject, "Tab/Shift+Tab 或 ↑↓ 循环填入候选 · Enter 直接执行 · Ctrl+Backspace 按词删 · Ctrl+F 搜索 · Ctrl+L 清屏 · Esc 关闭");
 
             commandHint = new ConsoleCommandHintView(panel, viewFont, fontSize);
             Stretch(commandHint.Root, Vector2.zero, new Vector2(1, 0), new Vector2(12, 84), new Vector2(-12, 84 + commandHint.Height));
@@ -285,6 +293,11 @@ namespace ZeroEngine.Console.UI
             compactVertical = false;
             pinnedBarVisible = false;
             searchRowYielded = false;
+            lastTitleBadgeInitialized = false;
+            lastTitleBadgeVisible = false;
+            lastTitleBadgeNarrow = false;
+            lastTitleBadgeText = string.Empty;
+            lastTitleBadgeColor = default;
             viewCanvas = null;
             viewScaler = null;
             commandHint = null;
@@ -385,6 +398,11 @@ namespace ZeroEngine.Console.UI
             if (hideToolbar)
             {
                 if (fontSizeLabel) fontSizeLabel.gameObject.SetActive(false);
+                if (searchVisible)
+                {
+                    searchVisible = false;
+                    if (searchButton && searchButton.targetGraphic) searchButton.targetGraphic.color = SurfaceColor;
+                }
                 if (searchRow && searchRow.gameObject.activeSelf) searchRow.gameObject.SetActive(false);
                 return;
             }
@@ -427,24 +445,39 @@ namespace ZeroEngine.Console.UI
             var gate = host ? host.AccessGate : null;
             var snap = gate != null ? gate.Current : ConsoleAccess.Current?.Current;
             if (!IsOpen || !view || !titleBadge || !panel) return;
-            if (snap == null || snap.Source == ConsoleAccessSource.Editor || snap.Source == ConsoleAccessSource.DevelopmentBuild)
-            {
-                if (titleBadge.gameObject.activeSelf) titleBadge.gameObject.SetActive(false);
-                return;
-            }
             bool narrow = panel && panel.sizeDelta.x < 420f;
             string text = string.Empty;
             Color color = new Color(.62f, .80f, 1f);
-            if (snap.IsTainted)
+            bool allowBadge = snap != null &&
+                snap.Source != ConsoleAccessSource.Editor &&
+                snap.Source != ConsoleAccessSource.DevelopmentBuild;
+            if (allowBadge)
             {
-                text = narrow ? "· 禁榜" : "· 已禁榜/成就";
-                color = new Color(1f, .74f, .38f);
-            }
-            else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && !string.IsNullOrEmpty(snap.ChannelName))
-            {
-                text = narrow ? "· QA" : "· " + snap.ChannelName;
+                bool isTainted = snap.IsTainted || (ExternalTaintProvider != null && ExternalTaintProvider());
+                if (isTainted)
+                {
+                    text = narrow ? "· 禁榜" : "· 已禁榜/成就";
+                    color = new Color(1f, .74f, .38f);
+                }
+                else if (snap.Source == ConsoleAccessSource.TrustedPrivateChannel && !string.IsNullOrEmpty(snap.ChannelName))
+                {
+                    text = narrow ? "· QA" : "· " + snap.ChannelName;
+                }
             }
             bool visible = !string.IsNullOrEmpty(text);
+            if (lastTitleBadgeInitialized &&
+                lastTitleBadgeVisible == visible &&
+                lastTitleBadgeNarrow == narrow &&
+                string.Equals(lastTitleBadgeText, text, StringComparison.Ordinal) &&
+                lastTitleBadgeColor == color)
+            {
+                return;
+            }
+            lastTitleBadgeInitialized = true;
+            lastTitleBadgeVisible = visible;
+            lastTitleBadgeNarrow = narrow;
+            lastTitleBadgeText = text;
+            lastTitleBadgeColor = color;
             if (titleBadge.gameObject.activeSelf != visible) titleBadge.gameObject.SetActive(visible);
             if (visible)
             {
@@ -933,12 +966,17 @@ namespace ZeroEngine.Console.UI
 
         private void ToggleLogSearch()
         {
+            if (!searchVisible && compactVertical)
+            {
+                ShowToast("窗口过矮，拉高后可搜索");
+                return;
+            }
             ApplyLogSearchVisibility(!searchVisible);
             CancelCompletion();
             if (searchVisible && searchRow && searchRow.gameObject.activeSelf) { logSearch.Select(); logSearch.ActivateInputField(); }
             else
             {
-                logSearch.SetTextWithoutNotify(string.Empty);
+                if (logSearch) logSearch.SetTextWithoutNotify(string.Empty);
                 SetOutputQuery(string.Empty);
                 input.Select(); input.ActivateInputField();
             }
@@ -947,6 +985,10 @@ namespace ZeroEngine.Console.UI
 
         private void ApplyLogSearchVisibility(bool visible)
         {
+            if (visible && compactVertical)
+            {
+                visible = false;
+            }
             searchVisible = visible;
             if (visible && !searchRow)
             {
@@ -954,6 +996,7 @@ namespace ZeroEngine.Console.UI
                 searchRow.gameObject.SetActive(false);
                 Stretch(searchRow, new Vector2(0, 1), Vector2.one, new Vector2(12, -118), new Vector2(-12, -86));
                 logSearch = MakeInput(searchRow, "LogSearch", "查找日志…", 13, 256);
+                logSearch.ShouldSwallowKeyEvent = ShouldSwallowSearchInputEvent;
                 Stretch(logSearch.GetComponent<RectTransform>(), Vector2.zero, Vector2.one, Vector2.zero, new Vector2(-38, 0));
                 logSearch.onValueChanged.AddListener(SetOutputQuery);
                 clearSearchButton = MakeIconButton(searchRow, "清除搜索", ConsoleGlyph.Close, "清除搜索条件", Vector2.one,
@@ -984,11 +1027,11 @@ namespace ZeroEngine.Console.UI
             return text;
         }
 
-        private UnityEngine.UI.InputField MakeInput(Transform parent, string name, string placeholder, int size, int limit)
+        private ConsoleInputField MakeInput(Transform parent, string name, string placeholder, int size, int limit)
         {
             var rect = Rect(name, parent);
             var background = Surface(rect, SurfaceColor, 5);
-            var field = rect.gameObject.AddComponent<UnityEngine.UI.InputField>();
+            var field = rect.gameObject.AddComponent<ConsoleInputField>();
             field.targetGraphic = background; field.characterLimit = limit;
             field.customCaretColor = true; field.caretColor = AccentColor;
             field.selectionColor = new Color(.32f, .42f, .60f, .50f);
@@ -1051,5 +1094,66 @@ namespace ZeroEngine.Console.UI
         { var result = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>(); result.SetParent(parent, false); return result; }
         private static void Stretch(RectTransform rect, Vector2 min, Vector2 max, Vector2 offsetMin, Vector2 offsetMax)
         { rect.anchorMin = min; rect.anchorMax = max; rect.offsetMin = offsetMin; rect.offsetMax = offsetMax; }
+    }
+
+    internal sealed class ConsoleInputField : InputField
+    {
+        private readonly Event interceptedEvent = new Event();
+        public Func<Event, bool> ShouldSwallowKeyEvent;
+        public bool KeepActiveOnSubmit;
+
+        public override void OnUpdateSelected(BaseEventData eventData)
+        {
+            if (!isFocused)
+                return;
+
+            bool consumedEvent = false;
+            while (Event.PopEvent(interceptedEvent))
+            {
+                if (ProcessInterceptedEvent(interceptedEvent))
+                    consumedEvent = true;
+            }
+
+            if (consumedEvent)
+                UpdateLabel();
+
+            eventData?.Use();
+        }
+
+        internal bool ProcessInterceptedEvent(Event evt)
+        {
+            if (evt == null) return false;
+
+            if (evt.rawType == EventType.KeyDown)
+            {
+                if (ShouldSwallowKeyEvent != null && ShouldSwallowKeyEvent(evt))
+                    return true;
+
+                var shouldContinue = KeyPressed(evt);
+                if (shouldContinue == EditState.Finish)
+                {
+                    if (evt.keyCode != KeyCode.Escape)
+                        SendOnSubmit();
+
+                    if (!KeepActiveOnSubmit || evt.keyCode == KeyCode.Escape)
+                        DeactivateInputField();
+                    return true;
+                }
+
+                UpdateLabel();
+                return true;
+            }
+
+            if (evt.type == EventType.ValidateCommand || evt.type == EventType.ExecuteCommand)
+            {
+                if (evt.commandName == "SelectAll")
+                {
+                    SelectAll();
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }

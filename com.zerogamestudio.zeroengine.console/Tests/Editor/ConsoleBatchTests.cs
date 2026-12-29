@@ -101,5 +101,49 @@ namespace ZeroEngine.Console.Tests
             Assert.That(empty.Length, Is.EqualTo(0));
             Assert.That(empty.Items, Is.Empty);
         }
+
+        [Test]
+        public async Task ExecuteAsync_AllowsLegacyUnconfirmedAndStartedByDefault_AndEnforcesStrictSuccessWhenRequested()
+        {
+            var registry = new ConsoleRegistry();
+            var session = new ConsoleSession(registry);
+            var caller = new ConsoleCaller(ConsoleEnvironment.Editor);
+
+            using var lease = registry.Register("legacy", new[]
+            {
+                new ConsoleBinding(
+                    new ConsoleCommand("legacy.unconfirmed", "legacy-u", "legacy", "Legacy unconfirmed."),
+                    (_, _, _) => Task.FromResult(ConsoleResult.Unconfirmed(data: "u-ok"))),
+                new ConsoleBinding(
+                    new ConsoleCommand("legacy.started", "legacy-s", "legacy", "Legacy started."),
+                    (_, _, _) => Task.FromResult(ConsoleResult.Started("started-ok"))),
+                new ConsoleBinding(
+                    new ConsoleCommand("legacy.ok", "legacy-ok", "legacy", "Confirmed success."),
+                    (_, _, _) => Task.FromResult(ConsoleResult.Success("confirmed", "done")))
+            });
+
+            var defaultBatch = await ConsoleBatch.ExecuteAsync(
+                session,
+                new[] { "legacy-u", "legacy-s", "legacy-ok" },
+                caller,
+                stopOnError: true);
+
+            Assert.That(defaultBatch.Succeeded, Is.True);
+            Assert.That(defaultBatch.ExecutedCount, Is.EqualTo(3));
+            Assert.That(defaultBatch.Steps[0].Result.Status, Is.EqualTo(ConsoleResultStatus.Unconfirmed));
+            Assert.That(defaultBatch.Steps[0].Result.IsFailure, Is.False);
+            Assert.That(defaultBatch.Steps[1].Result.Status, Is.EqualTo(ConsoleResultStatus.Started));
+            Assert.That(defaultBatch.Steps[2].Result.IsSuccess, Is.True);
+
+            var strictBatch = await ConsoleBatch.ExecuteAsync(
+                session,
+                new[] { "legacy-u", "legacy-ok" },
+                caller,
+                stopOnError: true,
+                strictSuccess: true);
+
+            Assert.That(strictBatch.Succeeded, Is.False);
+            Assert.That(strictBatch.ExecutedCount, Is.EqualTo(1));
+        }
     }
 }

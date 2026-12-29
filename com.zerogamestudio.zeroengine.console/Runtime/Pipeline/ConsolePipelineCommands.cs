@@ -162,7 +162,8 @@ namespace ZeroEngine.Console.Pipeline
             [CliArg("line", "Command line to execute (same syntax as NativeConsole input).", Required = true)] string line,
             [CliArg("timeout", "Execution timeout in seconds (0.1 to 300, default 30).")] double timeout = 30d,
             [CliArg("require-play-mode", "Fail closed if Application.isPlaying is false (default false).")] bool requirePlayMode = false,
-            [CliArg("read-only-only", "Enforce at execution time that the resolved command binding is declared ReadOnly (default false).")] bool readOnlyOnly = false)
+            [CliArg("read-only-only", "Enforce at execution time that the resolved command binding is declared ReadOnly (default false).")] bool readOnlyOnly = false,
+            [CliArg("strict-success", "Require Succeeded status instead of accepting completed legacy Unconfirmed/Started outcomes (default false).")] bool strictSuccess = false)
         {
             if (string.IsNullOrWhiteSpace(line))
             {
@@ -199,9 +200,12 @@ namespace ZeroEngine.Console.Pipeline
                 : Array.Empty<ConsoleOutput>();
             var projectedData = ConsoleDataProjection.ToSerializable(result.Data, out bool truncated);
 
+            bool completedOk = strictSuccess ? result.IsSuccess : !result.IsFailure;
             cmd.Result.Write(new
             {
                 succeeded = result.IsSuccess,
+                completed = !result.IsFailure,
+                failed = result.IsFailure,
                 status = result.Status.ToString(),
                 code = result.Code,
                 message = result.Message,
@@ -212,7 +216,7 @@ namespace ZeroEngine.Console.Pipeline
                 outputs = FormatOutputs(emitted)
             });
 
-            return result.IsSuccess ? ExitCode.Success : ExitCode.Failed;
+            return completedOk ? ExitCode.Success : ExitCode.Failed;
         }
 
         [CliGroupCommand(Group, "Execute a multi-line batch of ZE Console commands sequentially on the active ConsoleHost.",
@@ -222,7 +226,8 @@ namespace ZeroEngine.Console.Pipeline
             [CliArg("stop-on-error", "Stop executing remaining steps after the first failure (default true).")] bool stopOnError = true,
             [CliArg("timeout", "Per-step execution timeout in seconds (0.1 to 300, default 30).")] double timeout = 30d,
             [CliArg("require-play-mode", "Fail closed if Application.isPlaying is false (default false).")] bool requirePlayMode = false,
-            [CliArg("read-only-only", "Enforce at execution time that every resolved command binding is declared ReadOnly (default false).")] bool readOnlyOnly = false)
+            [CliArg("read-only-only", "Enforce at execution time that every resolved command binding is declared ReadOnly (default false).")] bool readOnlyOnly = false,
+            [CliArg("strict-success", "Require Succeeded status for every step instead of accepting completed legacy Unconfirmed/Started outcomes (default false).")] bool strictSuccess = false)
         {
             var lines = ConsoleBatch.ParseScript(script);
             if (lines.Length == 0)
@@ -266,8 +271,8 @@ namespace ZeroEngine.Console.Pipeline
             }
 
             var batchResult = readOnlyOnly
-                ? await host.ExecuteBatchReadOnlyAsync(lines, stopOnError, cmd.CancellationToken, TimeSpan.FromSeconds(timeout))
-                : await host.ExecuteBatchAsync(lines, stopOnError, cmd.CancellationToken, TimeSpan.FromSeconds(timeout));
+                ? await host.ExecuteBatchReadOnlyAsync(lines, stopOnError, cmd.CancellationToken, TimeSpan.FromSeconds(timeout), strictSuccess)
+                : await host.ExecuteBatchAsync(lines, stopOnError, cmd.CancellationToken, TimeSpan.FromSeconds(timeout), strictSuccess);
 
             var formatter = host.Session?.ResultFormatter;
             var steps = batchResult.Steps.Select(step =>
@@ -278,6 +283,8 @@ namespace ZeroEngine.Console.Pipeline
                     index = step.Index,
                     line = step.Line,
                     succeeded = step.Result.IsSuccess,
+                    completed = !step.Result.IsFailure,
+                    failed = step.Result.IsFailure,
                     status = step.Result.Status.ToString(),
                     code = step.Result.Code,
                     message = step.Result.Message,

@@ -94,11 +94,36 @@ namespace ZeroEngine.Console.Tests.Runtime
                 Assert.That(batch.ExecutedCount, Is.EqualTo(2));
                 Assert.That(batch.Steps[0].Result.Data, Is.EqualTo("anchor_alpha"));
                 Assert.That(batch.Steps[1].Result.Data, Is.EqualTo("anchor_beta"));
+
+                using var legacyLease = host.Registry.Register("legacy", new[]
+                {
+                    new ConsoleBinding(
+                        new ConsoleCommand("legacy.step", "legacy-step", "legacy", "Legacy unconfirmed step."),
+                        (_, _, _) => Task.FromResult(ConsoleResult.Unconfirmed(data: "legacy-ok")))
+                });
+                var mixedTask = host.ExecuteBatchAsync(new[] { "legacy-step", "demo-goto anchor_alpha" });
+                while (!mixedTask.IsCompleted) yield return null;
+                var mixed = mixedTask.GetAwaiter().GetResult();
+                Assert.That(mixed.Succeeded, Is.True);
+                Assert.That(mixed.ExecutedCount, Is.EqualTo(2));
+                Assert.That(mixed.Steps[0].Result.Status, Is.EqualTo(ConsoleResultStatus.Unconfirmed));
+                Assert.That(mixed.Steps[1].Result.Data, Is.EqualTo("anchor_alpha"));
             }
             finally
             {
                 UnityEngine.Object.Destroy(hostObject);
             }
+        }
+
+        [Test]
+        public void FormatUnityLogMessage_IncludesTopUserFrameForErrorsAndExceptions()
+        {
+            string trace = "UnityEngine.Debug:LogError (object)\nPOB.Combat.WeaponController:Fire () (at Assets/Weapon.cs:42)\nPOB.GameLoop:Tick ()";
+            string formattedError = ConsoleHost.FormatUnityLogMessage("NullRef", trace, LogType.Error);
+            Assert.That(formattedError, Is.EqualTo("NullRef\n  at POB.Combat.WeaponController:Fire () (at Assets/Weapon.cs:42)"));
+
+            string formattedInfo = ConsoleHost.FormatUnityLogMessage("Hello", trace, LogType.Log);
+            Assert.That(formattedInfo, Is.EqualTo("Hello"));
         }
     }
 }

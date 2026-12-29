@@ -311,20 +311,23 @@ namespace ZeroEngine.Console.Unity
             IReadOnlyList<string> lines,
             bool stopOnError = true,
             CancellationToken cancellation = default,
-            TimeSpan? perStepTimeout = null) =>
-            ExecuteBatchInternalAsync(lines, stopOnError, readOnlyOnly: false, cancellation, perStepTimeout);
+            TimeSpan? perStepTimeout = null,
+            bool strictSuccess = false) =>
+            ExecuteBatchInternalAsync(lines, stopOnError, readOnlyOnly: false, strictSuccess, cancellation, perStepTimeout);
 
         public Task<ConsoleBatchResult> ExecuteBatchReadOnlyAsync(
             IReadOnlyList<string> lines,
             bool stopOnError = true,
             CancellationToken cancellation = default,
-            TimeSpan? perStepTimeout = null) =>
-            ExecuteBatchInternalAsync(lines, stopOnError, readOnlyOnly: true, cancellation, perStepTimeout);
+            TimeSpan? perStepTimeout = null,
+            bool strictSuccess = false) =>
+            ExecuteBatchInternalAsync(lines, stopOnError, readOnlyOnly: true, strictSuccess, cancellation, perStepTimeout);
 
         private async Task<ConsoleBatchResult> ExecuteBatchInternalAsync(
             IReadOnlyList<string> lines,
             bool stopOnError,
             bool readOnlyOnly,
+            bool strictSuccess,
             CancellationToken cancellation,
             TimeSpan? perStepTimeout)
         {
@@ -394,7 +397,8 @@ namespace ZeroEngine.Console.Unity
                     : Array.Empty<ConsoleOutput>();
                 steps.Add(new ConsoleBatchStepResult(i, line, result, emitted));
 
-                if (!result.IsSuccess)
+                bool stepFailed = strictSuccess ? !result.IsSuccess : result.IsFailure;
+                if (stepFailed)
                 {
                     allSucceeded = false;
                     if (stopOnError) break;
@@ -453,9 +457,53 @@ namespace ZeroEngine.Console.Unity
         private void ReceiveUnityLog(string message, string stackTrace, LogType type)
         {
             var session = Session;
+            if (session == null) return;
             var level = type == LogType.Warning ? ConsoleOutputLevel.Warning :
                 type == LogType.Error || type == LogType.Assert || type == LogType.Exception ? ConsoleOutputLevel.Error : ConsoleOutputLevel.Info;
-            session?.Write(new ConsoleOutput("unity", level, message));
+            string formatted = FormatUnityLogMessage(message, stackTrace, type);
+            session.Write(new ConsoleOutput("unity", level, formatted));
+        }
+
+        internal static string FormatUnityLogMessage(string message, string stackTrace, LogType type)
+        {
+            string baseMessage = message ?? string.Empty;
+            if ((type != LogType.Exception && type != LogType.Error && type != LogType.Assert) ||
+                string.IsNullOrWhiteSpace(stackTrace))
+            {
+                return baseMessage;
+            }
+
+            string topFrame = ExtractTopStackFrame(stackTrace);
+            if (string.IsNullOrEmpty(topFrame) || baseMessage.IndexOf(topFrame, StringComparison.Ordinal) >= 0)
+            {
+                return baseMessage;
+            }
+
+            return string.IsNullOrEmpty(baseMessage)
+                ? topFrame
+                : baseMessage + "\n  at " + topFrame;
+        }
+
+        private static string ExtractTopStackFrame(string stackTrace)
+        {
+            if (string.IsNullOrWhiteSpace(stackTrace)) return string.Empty;
+            int start = 0;
+            while (start < stackTrace.Length)
+            {
+                int nl = stackTrace.IndexOf('\n', start);
+                int end = nl < 0 ? stackTrace.Length : nl;
+                string line = stackTrace.Substring(start, end - start).Trim();
+                start = nl < 0 ? stackTrace.Length : nl + 1;
+                if (line.Length == 0) continue;
+                if (line.StartsWith("UnityEngine.Debug:", StringComparison.Ordinal) ||
+                    line.StartsWith("UnityEngine.DebugLogHandler:", StringComparison.Ordinal) ||
+                    line.StartsWith("UnityEngine.Logger:", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                return line.Length > 200 ? line.Substring(0, 200) + "…" : line;
+            }
+            return string.Empty;
         }
 
         private void OnDisable()

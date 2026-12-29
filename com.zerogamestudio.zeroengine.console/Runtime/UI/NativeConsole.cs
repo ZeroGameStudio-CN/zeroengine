@@ -8,6 +8,7 @@ using ZeroEngine.Console.Unity;
 
 namespace ZeroEngine.Console.UI
 {
+    [DefaultExecutionOrder(100)]
     [DisallowMultipleComponent]
     [RequireComponent(typeof(ConsoleHost))]
     public sealed partial class NativeConsole : MonoBehaviour, IConsoleFrontend
@@ -21,7 +22,7 @@ namespace ZeroEngine.Console.UI
         private GameObject view;
         private ConsoleFontResolver fonts;
         private Font viewFont;
-        private UnityEngine.UI.InputField input;
+        private ConsoleInputField input;
         private UnityEngine.UI.ScrollRect scroll;
         private List<UnityEngine.UI.Text> outputRows;
         private List<ConsoleOutputRowInteractable> outputRowInteractables;
@@ -75,8 +76,6 @@ namespace ZeroEngine.Console.UI
         private bool completionCycled;
         private bool applyingCompletionCycle;
         private string completionCycleOriginText = string.Empty;
-        private string previousFrameInputText = string.Empty;
-        private int previousFrameCaret;
         private bool browsingHistory;
         private bool applyingHistoryDraft;
         private string preClickDraft = string.Empty;
@@ -93,6 +92,9 @@ namespace ZeroEngine.Console.UI
         public bool IsOpen { get; private set; }
         public string BackendId => "native";
         public bool KeyboardShortcutEnabled { get; set; } = true;
+        public bool SwallowBackQuoteToggle { get; set; } = true;
+        public bool CloseOnFocusLost { get; set; }
+        public Func<bool> ExternalTaintProvider { get; set; }
         public KeyCode AlternateToggleKey { get => alternateToggleKey; set => alternateToggleKey = value; }
         public bool ThreeFingerTapEnabled { get => threeFingerTapEnabled; set => threeFingerTapEnabled = value; }
         public ConsoleHost Host => host;
@@ -370,11 +372,12 @@ namespace ZeroEngine.Console.UI
         public bool DismissOrClose()
         {
             if (!IsOpen) return false;
-            if (searchVisible)
+            if (searchVisible && searchRow && searchRow.gameObject.activeSelf)
             {
                 ToggleLogSearch();
                 return false;
             }
+            if (searchVisible) ApplyLogSearchVisibility(false);
             Close();
             return true;
         }
@@ -664,8 +667,6 @@ namespace ZeroEngine.Console.UI
             input.Select();
             input.caretPosition = restoredEnd;
             observedCaret = restoredEnd;
-            previousFrameInputText = input.text ?? string.Empty;
-            previousFrameCaret = restoredEnd;
             OpenChanged?.Invoke(true);
         }
 
@@ -677,8 +678,6 @@ namespace ZeroEngine.Console.UI
             completionCycled = false;
             applyingCompletionCycle = false;
             completionCycleOriginText = string.Empty;
-            previousFrameInputText = string.Empty;
-            previousFrameCaret = 0;
             browsingHistory = false;
             preClickSequence = -1L;
             preClickTime = -10f;
@@ -872,11 +871,44 @@ namespace ZeroEngine.Console.UI
                 wasRunning = host.Session.IsRunning;
                 RefreshActivityState();
             }
-            if (input)
-            {
-                previousFrameInputText = input.text ?? string.Empty;
-                previousFrameCaret = input.caretPosition;
-            }
+        }
+
+        private bool ShouldSwallowCommandInputEvent(Event evt)
+        {
+            if (evt == null || IsComposing) return false;
+            bool mod = (evt.modifiers & (EventModifiers.Control | EventModifiers.Command)) != 0 || ConsoleKeyboard.CtrlOrCommandHeld;
+            KeyCode code = evt.keyCode;
+            char ch = evt.character;
+
+            if (code == KeyCode.Tab || ch == '\t') return true;
+            if (code == KeyCode.UpArrow || code == KeyCode.DownArrow) return true;
+            if (code == KeyCode.Escape) return true;
+            if (mod && (code == KeyCode.Backspace || ch == '\b' || ch == '\x7f')) return true;
+            if (mod && (code == KeyCode.F || code == KeyCode.L || ch == 'f' || ch == 'F' || ch == 'l' || ch == 'L' || ch == (char)6 || ch == (char)12)) return true;
+            if (ShouldSwallowToggleEvent(code, ch)) return true;
+            return false;
+        }
+
+        private bool ShouldSwallowSearchInputEvent(Event evt)
+        {
+            if (evt == null || IsComposing) return false;
+            bool mod = (evt.modifiers & (EventModifiers.Control | EventModifiers.Command)) != 0 || ConsoleKeyboard.CtrlOrCommandHeld;
+            KeyCode code = evt.keyCode;
+            char ch = evt.character;
+
+            if (code == KeyCode.Escape) return true;
+            if (mod && (code == KeyCode.F || code == KeyCode.L || ch == 'f' || ch == 'F' || ch == 'l' || ch == 'L' || ch == (char)6 || ch == (char)12)) return true;
+            if (ShouldSwallowToggleEvent(code, ch)) return true;
+            return false;
+        }
+
+        private bool ShouldSwallowToggleEvent(KeyCode code, char ch)
+        {
+            if ((KeyboardShortcutEnabled || SwallowBackQuoteToggle) && (code == KeyCode.BackQuote || ch == '`'))
+                return true;
+            if (alternateToggleKey != KeyCode.None && code == alternateToggleKey)
+                return true;
+            return false;
         }
 
         public Task<ConsoleResult> SubmitAsync(string line) => SubmitCoreAsync(line, clearDraft: true);
@@ -925,8 +957,14 @@ namespace ZeroEngine.Console.UI
                     _ = TryInteractiveSubmit(line, clearDraft: true);
                 return;
             }
-            if (ReferenceEquals(request, shownPrompt) && request.TryGetNumberedChoice(line, out string choice))
-                RespondToPrompt(choice, true);
+            if (ReferenceEquals(request, shownPrompt))
+            {
+                if (request.TryGetNumberedChoice(line, out string choice))
+                    RespondToPrompt(choice, true);
+                else if (string.IsNullOrWhiteSpace(line) && request.Options.Count > 0 &&
+                    selectedCompletion >= 0 && selectedCompletion < request.Options.Count)
+                    RespondToPrompt(request.Options[selectedCompletion].Id, true);
+            }
         }
         private void InputChanged(string value)
         {
@@ -946,26 +984,29 @@ namespace ZeroEngine.Console.UI
             RequestCompletionRefresh(value);
         }
 
+        internal void HandleDeleteWordBeforeCursorForTests() => HandleDeleteWordBeforeCursor();
+
         private void HandleDeleteWordBeforeCursor()
         {
             if (!input) return;
-            if (input.selectionAnchorPosition != input.selectionFocusPosition) return;
-
             string currentText = input.text ?? string.Empty;
-            int currentCaret = input.caretPosition;
-            // Unity's InputField may already have deleted 1 character for Backspace before Update runs.
-            bool singleCharAlreadyDeleted = !string.IsNullOrEmpty(previousFrameInputText) &&
-                currentText.Length == previousFrameInputText.Length - 1 &&
-                previousFrameCaret > 0 &&
-                currentCaret == previousFrameCaret - 1 &&
-                string.Equals(previousFrameInputText.Remove(previousFrameCaret - 1, 1), currentText, StringComparison.Ordinal);
+            if (input.selectionAnchorPosition != input.selectionFocusPosition)
+            {
+                int selStart = Mathf.Clamp(Mathf.Min(input.selectionAnchorPosition, input.selectionFocusPosition), 0, currentText.Length);
+                int selEnd = Mathf.Clamp(Mathf.Max(input.selectionAnchorPosition, input.selectionFocusPosition), selStart, currentText.Length);
+                if (selEnd > selStart)
+                    ApplyProgrammaticInputEdit(currentText.Remove(selStart, selEnd - selStart), selStart);
+                return;
+            }
 
-            string sourceText = singleCharAlreadyDeleted ? previousFrameInputText : currentText;
-            int sourceCaret = singleCharAlreadyDeleted ? previousFrameCaret : currentCaret;
-
-            if (!TryComputeDeleteWordBeforeCursor(sourceText, sourceCaret, out string updated, out int newCaret))
+            if (!TryComputeDeleteWordBeforeCursor(currentText, input.caretPosition, out string updated, out int newCaret))
                 return;
 
+            ApplyProgrammaticInputEdit(updated, newCaret);
+        }
+
+        private void ApplyProgrammaticInputEdit(string updated, int newCaret)
+        {
             browsingHistory = false;
             historyIndex = -1;
             draftInput = string.Empty;
@@ -975,8 +1016,6 @@ namespace ZeroEngine.Console.UI
             input.selectionAnchorPosition = newCaret;
             input.selectionFocusPosition = newCaret;
             observedCaret = newCaret;
-            previousFrameInputText = updated;
-            previousFrameCaret = newCaret;
             input.ActivateInputField();
             RequestCompletionRefresh(updated);
         }
@@ -1019,17 +1058,27 @@ namespace ZeroEngine.Console.UI
             completionAt = Time.unscaledTime + ConsoleInputBackend.CompletionDelay(value);
         }
 
+        internal void NavigateHistoryForTests(int direction) => NavigateHistory(direction);
+
         private void NavigateHistory(int direction)
         {
-            string[] values = host.Session.GetHistory();
-            if (values.Length == 0) return;
+            string[] raw = host.Session.GetHistory();
+            if (raw.Length == 0) return;
+            var values = new List<string>(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                string item = raw[i];
+                if (values.Count == 0 || !string.Equals(values[values.Count - 1], item, StringComparison.Ordinal))
+                    values.Add(item);
+            }
+            if (values.Count == 0) return;
             if (historyIndex == -1) draftInput = input.text;
-            historyIndex = Mathf.Clamp(historyIndex - direction, -1, values.Length - 1);
+            historyIndex = Mathf.Clamp(historyIndex - direction, -1, values.Count - 1);
             browsingHistory = historyIndex >= 0;
             applyingHistoryDraft = true;
             try
             {
-                input.text = historyIndex < 0 ? draftInput : values[values.Length - 1 - historyIndex];
+                input.text = historyIndex < 0 ? draftInput : values[values.Count - 1 - historyIndex];
                 input.caretPosition = input.text.Length;
                 observedCaret = input.caretPosition;
             }
@@ -1108,8 +1157,6 @@ namespace ZeroEngine.Console.UI
                 input.selectionAnchorPosition = caret;
                 input.selectionFocusPosition = caret;
                 observedCaret = caret;
-                previousFrameInputText = updated;
-                previousFrameCaret = caret;
                 input.ActivateInputField();
             }
             finally
@@ -1131,6 +1178,11 @@ namespace ZeroEngine.Console.UI
         private void NavigateCompletionByUser(int direction)
         {
             browsingHistory = false;
+            if (shownPrompt == null && currentCompletions != null && currentCompletions.Items.Count > 0)
+            {
+                CycleCompletion(direction);
+                return;
+            }
             NavigateCompletion(direction);
         }
 
@@ -1215,8 +1267,6 @@ namespace ZeroEngine.Console.UI
                 input.selectionAnchorPosition = caret;
                 input.selectionFocusPosition = caret;
                 observedCaret = caret;
-                previousFrameInputText = updated;
-                previousFrameCaret = caret;
                 input.ActivateInputField();
                 if (host && host.Session != null)
                 {
@@ -1383,7 +1433,7 @@ namespace ZeroEngine.Console.UI
             renderedRevision = revision;
         }
 
-        private void OnApplicationFocus(bool focus) { if (!focus && !TouchScreenKeyboard.visible) Close(); }
+        private void OnApplicationFocus(bool focus) { if (!focus && CloseOnFocusLost && !TouchScreenKeyboard.visible) Close(); }
         private void OnDisable()
         {
             if (preferencesStore != null && host && host.Session != null &&

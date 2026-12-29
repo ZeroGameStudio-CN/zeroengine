@@ -41,6 +41,10 @@ namespace ZeroEngine.Console
         public object Data { get; }
         public int? Position { get; }
         public bool IsSuccess => Status == ConsoleResultStatus.Succeeded;
+        public bool IsFailure => Status == ConsoleResultStatus.Failed
+            || Status == ConsoleResultStatus.Cancelled
+            || Status == ConsoleResultStatus.TimedOut;
+        public bool CompletedWithoutFailure => !IsFailure;
 
         private ConsoleResult(ConsoleResultStatus status, string code, string message, object data, int? position)
         {

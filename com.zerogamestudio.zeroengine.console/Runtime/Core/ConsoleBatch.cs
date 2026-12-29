@@ -73,7 +73,8 @@ namespace ZeroEngine.Console
             ConsoleCaller caller,
             bool stopOnError = true,
             CancellationToken cancellation = default,
-            TimeSpan? perStepTimeout = null)
+            TimeSpan? perStepTimeout = null,
+            bool strictSuccess = false)
         {
             if (session == null) throw new ArgumentNullException(nameof(session));
             if (caller == null) throw new ArgumentNullException(nameof(caller));
@@ -100,7 +101,8 @@ namespace ZeroEngine.Console
                 var emitted = SliceDeltaOutputs(prior, session.GetOutputSnapshot());
                 steps.Add(new ConsoleBatchStepResult(i, line, result, emitted));
 
-                if (!result.IsSuccess)
+                bool stepFailed = strictSuccess ? !result.IsSuccess : result.IsFailure;
+                if (stepFailed)
                 {
                     allSucceeded = false;
                     if (stopOnError)
