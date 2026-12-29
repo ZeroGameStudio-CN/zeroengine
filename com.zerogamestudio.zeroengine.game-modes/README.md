@@ -1,6 +1,11 @@
 # ZeroEngine Game Modes
 
-Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, DLC entitlements, and CrossLink inter-game protocol.
+Consolidated standalone game-mode kernels: AutoBattle, Dungeon, PvP, DLC entitlements, CrossLink inter-game protocol, Cross-Platform Store Page Launcher, and Daily Challenge UTC Seed Service.
+
+## 1.3.0 Additions
+
+- **Cross-Platform Store & Wishlist Launcher** (`ZeroEngine.Dlc` + `ZeroEngine.Dlc.Steam`): `StorePageLauncher`, `StorePageTarget`, `StorePageUrlValidator` (strict `https://` scheme + credential/injection rejection + optional host allowlist), `IStorePageOverlayProvider` / `SteamStorePageOverlayProvider` (native Steam Overlay preferred with seamless external browser fallback).
+- **Daily Challenge UTC Deterministic Seed & Anti-Replay Service** (`ZeroEngine.DailyChallenge`, `noEngineReferences: true`): `DailyChallengeDateKey`, cross-platform FNV-1a/SplitMix64 `DailyChallengeSeedGenerator` (`ComputeSeed` / `ComputeSeed32` / `ComputeSubSeed`), and `DailyChallengeService` (configurable once-per-UTC-day attempt lock, bounded 30-day rolling history, and AOT-safe line serialization).
 
 ---
 

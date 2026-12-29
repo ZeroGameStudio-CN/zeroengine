@@ -483,6 +483,18 @@ namespace ZeroEngine.Console.Tests
             Assert.That(ci.Advance('P'), Is.False);
             Assert.That(ci.Advance('u'), Is.False);
             Assert.That(ci.Advance('p'), Is.True);
+
+            // Timed sequence matcher resets partial progress after idle gap and rejects stale continuation.
+            var timed = ConsoleSequenceMatcher.ForString("abc");
+            Assert.That(timed.AdvanceWithTimeout('a', nowSeconds: 10.0, timeoutSeconds: 3.0), Is.False);
+            Assert.That(timed.AdvanceWithTimeout('b', nowSeconds: 11.5, timeoutSeconds: 3.0), Is.False);
+            Assert.That(timed.MatchedLength, Is.EqualTo(2));
+            Assert.That(timed.AdvanceWithTimeout('c', nowSeconds: 15.0, timeoutSeconds: 3.0), Is.False, "Idle gap > 3s must reset partial sequence.");
+            Assert.That(timed.MatchedLength, Is.Zero);
+
+            Assert.That(timed.AdvanceWithTimeout('a', nowSeconds: 20.0, timeoutSeconds: 3.0), Is.False);
+            Assert.That(timed.AdvanceWithTimeout('b', nowSeconds: 21.0, timeoutSeconds: 3.0), Is.False);
+            Assert.That(timed.AdvanceWithTimeout('c', nowSeconds: 22.0, timeoutSeconds: 3.0), Is.True);
         }
     }
 }

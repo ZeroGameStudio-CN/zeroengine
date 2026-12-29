@@ -31,8 +31,10 @@ namespace ZeroEngine.Console.UI
         private Action privateChannelOnUnlocked;
         private bool privateChannelTaintOnUnlock = true;
         private bool privateChannelOpenOnUnlock;
+        private float privateChannelInputTimeoutSeconds = 3f;
         private int cornerTaps;
         private float lastInput;
+        private float lastPrivateChannelInput;
         private bool previousShortcut;
         private bool lastKnownAuthorized;
         private bool threeFingerLatch;
@@ -82,7 +84,8 @@ namespace ZeroEngine.Console.UI
             Action onUnlocked = null,
             bool taintOnUnlock = true,
             bool openConsoleOnUnlock = false,
-            bool ignoreCase = false)
+            bool ignoreCase = false,
+            float inputTimeoutSeconds = 3f)
         {
             if ((sequence?.Length ?? 0) > ConsoleSequenceMatcher.DefaultMaxSequenceLength)
                 throw new ArgumentOutOfRangeException(nameof(sequence));
@@ -95,6 +98,7 @@ namespace ZeroEngine.Console.UI
             privateChannelOnUnlocked = onUnlocked;
             privateChannelTaintOnUnlock = taintOnUnlock;
             privateChannelOpenOnUnlock = openConsoleOnUnlock;
+            privateChannelInputTimeoutSeconds = Mathf.Clamp(inputTimeoutSeconds, 0.5f, 30f);
         }
 
         /// <summary>
@@ -107,7 +111,8 @@ namespace ZeroEngine.Console.UI
             Func<bool> canListen = null,
             Action onUnlocked = null,
             bool taintOnUnlock = true,
-            bool openConsoleOnUnlock = false)
+            bool openConsoleOnUnlock = false,
+            float inputTimeoutSeconds = 3f)
         {
             if (keySequence != null && keySequence.Count > ConsoleSequenceMatcher.DefaultMaxSequenceLength)
                 throw new ArgumentOutOfRangeException(nameof(keySequence));
@@ -120,6 +125,7 @@ namespace ZeroEngine.Console.UI
             privateChannelOnUnlocked = onUnlocked;
             privateChannelTaintOnUnlock = taintOnUnlock;
             privateChannelOpenOnUnlock = openConsoleOnUnlock;
+            privateChannelInputTimeoutSeconds = Mathf.Clamp(inputTimeoutSeconds, 0.5f, 30f);
         }
 
         public void ClearPrivateChannelPasscode()
@@ -300,6 +306,11 @@ namespace ZeroEngine.Console.UI
                 editorUnlockMatcher?.Reset();
                 cornerTaps = 0;
             }
+            if (Time.unscaledTime - lastPrivateChannelInput > privateChannelInputTimeoutSeconds)
+            {
+                privateChannelTextMatcher?.Reset();
+                privateChannelKeyMatcher?.Reset();
+            }
 
             // Plaintext Editor/Dev activation sequences are strictly Editor/Development-only.
             if (IsEditorOrDevelopmentEnvironment() && editorUnlockMatcher != null)
@@ -315,12 +326,17 @@ namespace ZeroEngine.Console.UI
             {
                 if (privateChannelKeyMatcher != null && ConsoleInputBackend.TryReadActivationKey(out KeyCode key))
                 {
+                    lastPrivateChannelInput = Time.unscaledTime;
                     if (FeedPrivateChannelKey(key)) return;
                 }
                 else if (privateChannelTextMatcher != null)
                 {
                     string text = ConsoleInputBackend.ReadActivationText();
-                    if (!string.IsNullOrEmpty(text) && FeedHiddenInput(text)) return;
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        lastPrivateChannelInput = Time.unscaledTime;
+                        if (FeedHiddenInput(text)) return;
+                    }
                 }
             }
             ReadHiddenCorner();

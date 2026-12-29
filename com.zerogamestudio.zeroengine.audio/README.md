@@ -76,3 +76,8 @@ No project, TCE/Buff, middleware SDK or new asset schema dependency is introduce
 ## 2.4.0 candidate · Indoor acoustics and loop continuity
 
 InteriorAcoustics can advance directly, or receive samples from the optional World doorway connection. Choose one driving source per instance. It does not change the global mixer. MusicLoopMemory preserves seekable loop positions for its owner and does not retain streaming clips as session state.
+
+## 2.5.0 · BGM Jukebox Controller & Unity Adapter
+
+- **`JukeboxController`** (`Runtime/Audio/Jukebox/`): platform-neutral BGM playlist state machine supporting `LoopPlaylist`, `LoopSingle`, non-repeating Fisher-Yates `Shuffle`, and `PlayOnce` modes, dynamic track unlock gating, seeking (`SeekSeconds` / `SeekNormalized`), volume/mute state, and pause-safe end-of-track protection (pausing never accidentally skips tracks).
+- **`UnityJukeboxPlayer`**: lightweight `MonoBehaviour` adapter driving a dedicated `AudioSource` with seekable `AudioClip`/`AudioMusicSO` bindings and focus-loss/pause end-of-track guards.

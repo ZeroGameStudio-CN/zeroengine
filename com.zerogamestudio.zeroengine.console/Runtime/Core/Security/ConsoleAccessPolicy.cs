@@ -415,6 +415,8 @@ namespace ZeroEngine.Console.Security
         private readonly int[] prefixes;
         private readonly IEqualityComparer<T> comparer;
         private int position;
+        private double lastTokenTimestampSeconds;
+        private bool hasLastTokenTimestamp;
 
         public int Length => sequence.Length;
         public int MatchedLength => position;
@@ -471,10 +473,43 @@ namespace ZeroEngine.Console.Security
                 return false;
 
             position = 0;
+            hasLastTokenTimestamp = false;
             return true;
         }
 
-        public void Reset() => position = 0;
+        public bool AdvanceWithTimeout(T token, double nowSeconds, double timeoutSeconds)
+        {
+            if (sequence.Length == 0)
+                return false;
+            if (double.IsNaN(nowSeconds) || double.IsInfinity(nowSeconds))
+                throw new ArgumentOutOfRangeException(nameof(nowSeconds));
+            if (double.IsNaN(timeoutSeconds) || double.IsInfinity(timeoutSeconds) || timeoutSeconds <= 0d)
+                throw new ArgumentOutOfRangeException(nameof(timeoutSeconds));
+
+            ResetIfTimedOut(nowSeconds, timeoutSeconds);
+            lastTokenTimestampSeconds = nowSeconds;
+            hasLastTokenTimestamp = true;
+            return Advance(token);
+        }
+
+        public bool ResetIfTimedOut(double nowSeconds, double timeoutSeconds)
+        {
+            if (!hasLastTokenTimestamp || position == 0 || timeoutSeconds <= 0d)
+                return false;
+            if (nowSeconds - lastTokenTimestampSeconds > timeoutSeconds || nowSeconds < lastTokenTimestampSeconds)
+            {
+                Reset();
+                return true;
+            }
+            return false;
+        }
+
+        public void Reset()
+        {
+            position = 0;
+            hasLastTokenTimestamp = false;
+            lastTokenTimestampSeconds = 0d;
+        }
     }
 
     public static class ConsoleSequenceMatcher
