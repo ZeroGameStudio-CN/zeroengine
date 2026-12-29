@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-29T17:26:01Z",
+  "updatedAt": "2026-12-29T17:58:21Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -2762,7 +2762,7 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.console": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3defb9d5-a720f9efecb1/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-11e7926b-e2eb452dfce7/",
       "metadataAsset": "com.zerogamestudio.zeroengine.console-registry.json",
       "summary": {
         "displayName": "ZeroEngine Console",
@@ -2770,7 +2770,7 @@ export default {
         "unity": "6000.6"
       },
       "tags": {
-        "latest": "1.4.2",
+        "latest": "1.5.0",
         "preview": "0.1.0-ze-pob.d194ba36.4"
       },
       "versions": {
@@ -2981,10 +2981,35 @@ export default {
         "1.4.2": {
           "asset": "com.zerogamestudio.zeroengine.console-1.4.2.tgz",
           "bytes": 165092,
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
+          "dependencies": {
+            "com.unity.modules.imgui": "1.0.0",
+            "com.unity.modules.jsonserialize": "1.0.0",
+            "com.unity.modules.ui": "1.0.0"
+          },
+          "excludedFileCount": 61,
+          "excludedFilesSha256": "389018969ac4260bb3efc5cae49ef56ecb72d0caacbc771444ed6dfc1127edd5",
+          "fullSourceSha256": "0bfdc41954ed5ac5d4e04e15713212482ecb6b1fadd978615878b27c25a90665",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-3defb9d5-a720f9efecb1/",
+          "matchedSourceFiles": 153,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
           "sha256": "9746a1e3a7500e81939eed24e1ebfcb4cbf4f1d36f6973452af389e1bdc6919e",
           "sha512": "sha512-2LMQXGMiZXfPyk4BE/IXkR8+OjPKoqdiDIZj15AxpmB0ctW/JYWuvX6oDMfb8xIBVxMSkL45zL1SVHzTpEhseQ==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
           "sourceCommit": "3defb9d520c3ceb983ca18e2b29d5e269baad5cf",
-          "sourceTree": "e170dde1a0f0aba06db2389b702b3f95a3931866",
+          "sourceTree": "e170dde1a0f0aba06db2389b702b3f95a3931866"
+        },
+        "1.5.0": {
+          "asset": "com.zerogamestudio.zeroengine.console-1.5.0.tgz",
+          "bytes": 169426,
+          "sha256": "837a42b95f373a060ccfaacc34a321d5480ebdf68c7a45cb41000e1237e00b4c",
+          "sha512": "sha512-WPnqDJELkfKvrnWNfQzzm1Xc6qGiJYl0X+UCUG571FBGXp1YhT+T0lFQHDmRgl8kBZzlwyi3oXF9k9XduHl2ZA==",
+          "sourceCommit": "11e7926b0a36e6b26ea6441d67e29992b93515d3",
+          "sourceTree": "05650a848cd5cbf336421e19570a3ebeb7693602",
           "matchedSourceFiles": 153,
           "sourceBytesUnchanged": true,
           "runtimeBytesUnchanged": true,
@@ -2998,9 +3023,9 @@ export default {
           },
           "deliveryProfile": "consumer-v1",
           "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "0bfdc41954ed5ac5d4e04e15713212482ecb6b1fadd978615878b27c25a90665",
+          "fullSourceSha256": "dff55f2f5d57302420e51473f0147f19498a34440f580ff0ced85bbcc118cd32",
           "excludedFileCount": 61,
-          "excludedFilesSha256": "389018969ac4260bb3efc5cae49ef56ecb72d0caacbc771444ed6dfc1127edd5"
+          "excludedFilesSha256": "5bc0bb2514cea5e56d24040600025138af60e1c18167474c4d42629538f1b715"
         }
       }
     },
