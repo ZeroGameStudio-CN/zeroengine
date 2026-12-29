@@ -24,6 +24,11 @@ namespace ZeroEngine.AssetBudget
         BuildGraphicsApiRedundantDx12 = 8,
         BuildIl2CppNotOptimizeSize = 9,
         TmpDynamicFontDiskBudget = 10,
+        TextureNpotRgba32Fallback = 11,
+        LightmapExrMipmap = 12,
+        AudioMonoNormalizeTrap = 13,
+        AudioMonoPhaseLoss = 14,
+        PbrTextureColorSpaceMismatch = 15,
     }
 
     [CreateAssetMenu(menuName = "ZeroEngine/Asset Budget/Asset Budget Profile", fileName = "AssetBudgetProfile")]
@@ -45,6 +50,12 @@ namespace ZeroEngine.AssetBudget
         [Tooltip("Flag user textures with Read/Write enabled (CPU+GPU 2x memory).")]
         public bool flagReadableTextures = true;
         public List<string> allowedReadableTextureContains = new List<string> { "Atlas", "SDF" };
+        [Tooltip("Flag non-Point textures whose effective post-maxTextureSize dimensions are not divisible by 4 (RGBA32 fallback).")]
+        public bool flagNpotRgba32Fallback = true;
+        [Tooltip("Flag Lightmap EXR textures that enable mipmaps, streaming mipmaps, or omit ignoreMipmapLimit.")]
+        public bool flagLightmapExrMipmaps = true;
+        [Tooltip("Flag 3D PBR NormalMap / linear mask (_ORM/_Mask/_Roughness/_Metallic/_AO) color-space mismatches (opt-in).")]
+        public bool flagPbrColorSpaceMismatch = false;
 
         [Header("Meshes")]
         [Tooltip("Flag .asset meshes larger than this file threshold with m_IsReadable=1 or m_MeshCompression<Medium.")]
@@ -57,6 +68,11 @@ namespace ZeroEngine.AssetBudget
         [Tooltip("Flag DecompressOnLoad clips at or above this duration (seconds).")]
         public float maxDecompressOnLoadSeconds = 0.8f;
         public List<string> allowedDecompressAudioContains = new List<string>();
+        [Tooltip("Flag AudioClips pairing forceToMono=true with normalize=true (causes +3..+9 dB 0 dBFS peak spikes).")]
+        public bool flagAudioMonoNormalizeTrap = true;
+        [Tooltip("Flag stereo 16-bit PCM WAV files with forceToMono=true whose L/R mono downmix exceeds maxAudioMonoPhaseLossDb.")]
+        public bool flagAudioMonoPhaseLoss = true;
+        public float maxAudioMonoPhaseLossDb = 2.5f;
 
         [Header("Fonts")]
         [Tooltip("Flag raw .ttc/.otf/.ttf font binaries larger than this byte threshold for localization subsetting.")]

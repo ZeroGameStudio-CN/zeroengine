@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEngine;
@@ -9,6 +10,28 @@ namespace ZeroEngine.AssetBudget
 {
     public static class AssetBudgetFixer
     {
+        public static bool IsAudioNormalizeEnabled(AudioImporter importer)
+        {
+            if (importer == null)
+                return false;
+            using var so = new SerializedObject(importer);
+            var prop = so.FindProperty("m_Normalize") ?? so.FindProperty("normalize");
+            return prop != null && prop.boolValue;
+        }
+
+        public static bool DisableAudioNormalize(AudioImporter importer)
+        {
+            if (importer == null)
+                return false;
+            using var so = new SerializedObject(importer);
+            var prop = so.FindProperty("m_Normalize") ?? so.FindProperty("normalize");
+            if (prop == null || !prop.boolValue)
+                return false;
+            prop.boolValue = false;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            return true;
+        }
+
         public static int ApplySafeFixes(IEnumerable<AssetBudgetFinding> findings)
         {
             if (findings == null)
@@ -18,7 +41,10 @@ namespace ZeroEngine.AssetBudget
             var meshFixes = new List<string>();
             var texBc7Fixes = new List<string>();
             var texMipFixes = new List<string>();
+            var lightmapExrFixes = new List<string>();
+            var pbrColorFixes = new List<string>();
             var audioFixes = new List<string>();
+            var audioNormalizeFixes = new List<string>();
             var materialFixes = new List<string>();
             var urpPipelineFixes = new List<AssetBudgetFinding>();
             bool fixDx12 = false;
@@ -36,8 +62,17 @@ namespace ZeroEngine.AssetBudget
                     case BudgetCategory.TextureSpriteMipmap:
                         texMipFixes.Add(f.assetPath);
                         break;
+                    case BudgetCategory.LightmapExrMipmap:
+                        lightmapExrFixes.Add(f.assetPath);
+                        break;
+                    case BudgetCategory.PbrTextureColorSpaceMismatch:
+                        pbrColorFixes.Add(f.assetPath);
+                        break;
                     case BudgetCategory.AudioLongDecompressOnLoad:
                         audioFixes.Add(f.assetPath);
+                        break;
+                    case BudgetCategory.AudioMonoNormalizeTrap:
+                        audioNormalizeFixes.Add(f.assetPath);
                         break;
                     case BudgetCategory.MeshReadableOrUncompressed:
                         meshFixes.Add(f.assetPath);
@@ -57,7 +92,8 @@ namespace ZeroEngine.AssetBudget
                 }
             }
 
-            if (texBc7Fixes.Count > 0 || texMipFixes.Count > 0 || audioFixes.Count > 0)
+            if (texBc7Fixes.Count > 0 || texMipFixes.Count > 0 || lightmapExrFixes.Count > 0 ||
+                pbrColorFixes.Count > 0 || audioFixes.Count > 0 || audioNormalizeFixes.Count > 0)
             {
                 AssetDatabase.StartAssetEditing();
                 try
@@ -124,6 +160,58 @@ namespace ZeroEngine.AssetBudget
                         imp.mipmapEnabled = false;
                         imp.SaveAndReimport();
                         applied++;
+                    }
+
+                    foreach (string path in lightmapExrFixes)
+                    {
+                        var imp = AssetImporter.GetAtPath(path) as TextureImporter;
+                        if (imp == null)
+                            continue;
+                        bool changed = false;
+                        if (imp.mipmapEnabled) { imp.mipmapEnabled = false; changed = true; }
+                        if (imp.streamingMipmaps) { imp.streamingMipmaps = false; changed = true; }
+                        if (!imp.ignoreMipmapLimit) { imp.ignoreMipmapLimit = true; changed = true; }
+                        if (changed)
+                        {
+                            imp.SaveAndReimport();
+                            applied++;
+                        }
+                    }
+
+                    foreach (string path in pbrColorFixes)
+                    {
+                        var imp = AssetImporter.GetAtPath(path) as TextureImporter;
+                        if (imp == null)
+                            continue;
+                        string stem = Path.GetFileNameWithoutExtension(path);
+                        bool changed = false;
+                        if (AssetIntakeRules.IsPbrNormalStem(stem) && imp.textureType != TextureImporterType.NormalMap)
+                        {
+                            imp.textureType = TextureImporterType.NormalMap;
+                            changed = true;
+                        }
+                        else if (AssetIntakeRules.IsPbrLinearMaskStem(stem) && imp.sRGBTexture)
+                        {
+                            imp.sRGBTexture = false;
+                            changed = true;
+                        }
+                        if (changed)
+                        {
+                            imp.SaveAndReimport();
+                            applied++;
+                        }
+                    }
+
+                    foreach (string path in audioNormalizeFixes)
+                    {
+                        var imp = AssetImporter.GetAtPath(path) as AudioImporter;
+                        if (imp == null || !imp.forceToMono)
+                            continue;
+                        if (DisableAudioNormalize(imp))
+                        {
+                            imp.SaveAndReimport();
+                            applied++;
+                        }
                     }
 
                     foreach (string path in audioFixes)

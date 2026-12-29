@@ -185,6 +185,79 @@ namespace ZeroEngine.AssetBudget
                         recommendedAction = "关闭 2D Sprite Mipmap（省 33% 显存）",
                     });
                 }
+
+                bool isPointFilter = importer.filterMode == FilterMode.Point;
+                bool isDiv4 = (ew % 4 == 0) && (eh % 4 == 0);
+                if (profile.flagNpotRgba32Fallback &&
+                    !isNormal &&
+                    !isPointFilter &&
+                    !isDiv4 &&
+                    rgbaBytes >= profile.maxUncompressedTextureBytes)
+                {
+                    long savedVram = (rgbaBytes * 3L) / 4L;
+                    report.findings.Add(new AssetBudgetFinding
+                    {
+                        assetPath = path,
+                        category = BudgetCategory.TextureNpotRgba32Fallback,
+                        severity = BudgetSeverity.Warning,
+                        autoFixSafe = false,
+                        estVramSavedBytes = savedVram,
+                        estDiskSavedBytes = savedVram / 4L,
+                        detail = $"非 Point 贴图有效尺寸 {ew}x{eh}（源 {w}x{h}）非 4 倍数，将静默回退 RGBA32",
+                        recommendedAction = importer.spriteImportMode == SpriteImportMode.Multiple
+                            ? "在 PNG 顶部（y=0）补齐 1-3 行透明像素使有效尺寸为 4 倍数（保持左下角 Sprite rect 不变）"
+                            : "将贴图源尺寸调整为 4 倍数以启用 BC7 / ASTC 4x4 压缩",
+                    });
+                }
+
+                bool isLightmapExr = path.EndsWith(".exr", StringComparison.OrdinalIgnoreCase) &&
+                    (importer.textureType == TextureImporterType.Lightmap ||
+                     Path.GetFileNameWithoutExtension(path).IndexOf("lightmap", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (profile.flagLightmapExrMipmaps &&
+                    isLightmapExr &&
+                    (importer.mipmapEnabled || importer.streamingMipmaps || !importer.ignoreMipmapLimit))
+                {
+                    report.findings.Add(new AssetBudgetFinding
+                    {
+                        assetPath = path,
+                        category = BudgetCategory.LightmapExrMipmap,
+                        severity = BudgetSeverity.Warning,
+                        autoFixSafe = true,
+                        estVramSavedBytes = rgbaBytes / 4L,
+                        estDiskSavedBytes = rgbaBytes / 4L,
+                        detail = $"Lightmap EXR 标记异常（mipmap={importer.mipmapEnabled}, streaming={importer.streamingMipmaps}, ignoreMipmapLimit={importer.ignoreMipmapLimit}）",
+                        recommendedAction = "关闭 mipmapEnabled/streamingMipmaps 并启用 ignoreMipmapLimit（防 UV 溢色并省 ~25% 显存）",
+                    });
+                }
+
+                if (profile.flagPbrColorSpaceMismatch && !isLightmapExr)
+                {
+                    string stem = Path.GetFileNameWithoutExtension(path);
+                    if (AssetIntakeRules.IsPbrNormalStem(stem) && importer.textureType != TextureImporterType.NormalMap)
+                    {
+                        report.findings.Add(new AssetBudgetFinding
+                        {
+                            assetPath = path,
+                            category = BudgetCategory.PbrTextureColorSpaceMismatch,
+                            severity = BudgetSeverity.Error,
+                            autoFixSafe = true,
+                            detail = $"法线贴图命名但 textureType={importer.textureType}（应为 NormalMap）",
+                            recommendedAction = "将 textureType 设为 NormalMap",
+                        });
+                    }
+                    else if (AssetIntakeRules.IsPbrLinearMaskStem(stem) && importer.sRGBTexture)
+                    {
+                        report.findings.Add(new AssetBudgetFinding
+                        {
+                            assetPath = path,
+                            category = BudgetCategory.PbrTextureColorSpaceMismatch,
+                            severity = BudgetSeverity.Error,
+                            autoFixSafe = true,
+                            detail = "线性 PBR 通道贴图（ORM/Mask/Roughness/Metallic/AO）误开启 sRGBTexture",
+                            recommendedAction = "关闭 sRGBTexture（改用线性采样）",
+                        });
+                    }
+                }
             }
         }
 
@@ -237,10 +310,11 @@ namespace ZeroEngine.AssetBudget
 
         private static void ScanAudio(AssetBudgetProfile profile, string[] roots, AssetBudgetReport report)
         {
+            string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             foreach (string guid in AssetDatabase.FindAssets("t:AudioClip", roots))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (IsExcluded(profile, path) || MatchesAny(profile.allowedDecompressAudioContains, path))
+                if (IsExcluded(profile, path))
                     continue;
                 var importer = AssetImporter.GetAtPath(path) as AudioImporter;
                 if (importer == null)
@@ -249,6 +323,44 @@ namespace ZeroEngine.AssetBudget
                 if (!clip)
                     continue;
                 report.scannedAudioClips++;
+
+                if (profile.flagAudioMonoNormalizeTrap &&
+                    importer.forceToMono &&
+                    AssetBudgetFixer.IsAudioNormalizeEnabled(importer))
+                {
+                    report.findings.Add(new AssetBudgetFinding
+                    {
+                        assetPath = path,
+                        category = BudgetCategory.AudioMonoNormalizeTrap,
+                        severity = BudgetSeverity.Error,
+                        autoFixSafe = true,
+                        detail = "forceToMono=true 同时启用了 normalize=true（触发 0 dBFS +3..+9 dB 峰值爆音）",
+                        recommendedAction = "关闭 AudioImporter 的 normalize（保留 forceToMono）",
+                    });
+                }
+
+                if (profile.flagAudioMonoPhaseLoss &&
+                    importer.forceToMono &&
+                    path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                {
+                    string fullWav = Path.GetFullPath(Path.Combine(projectRoot, path));
+                    float? lossDb = AudioPhaseAnalyzer.MeasureWavMonoPhaseLossDb(fullWav);
+                    if (lossDb.HasValue && lossDb.Value > profile.maxAudioMonoPhaseLossDb)
+                    {
+                        report.findings.Add(new AssetBudgetFinding
+                        {
+                            assetPath = path,
+                            category = BudgetCategory.AudioMonoPhaseLoss,
+                            severity = BudgetSeverity.Error,
+                            autoFixSafe = false,
+                            detail = $"立体声 WAV 强制单声道相位抵消损失 {lossDb.Value:F2} dB（阈值 {profile.maxAudioMonoPhaseLossDb:F1} dB）",
+                            recommendedAction = "关闭 forceToMono 保留立体声，避免相位抵消发虚",
+                        });
+                    }
+                }
+
+                if (MatchesAny(profile.allowedDecompressAudioContains, path))
+                    continue;
 
                 var effective = importer.ContainsSampleSettingsOverride("Standalone")
                     ? importer.GetOverrideSampleSettings("Standalone")

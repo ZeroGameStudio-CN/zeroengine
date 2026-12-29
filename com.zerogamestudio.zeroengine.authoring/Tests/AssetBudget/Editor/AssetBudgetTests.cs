@@ -139,16 +139,24 @@ namespace ZeroEngine.AssetBudget.Tests
             string deadPath = $"{_tempFolder}/dead_emission.mat";
             string livePath = $"{_tempFolder}/live_emission.mat";
             var deadMat = new Material(urpLit);
-            deadMat.EnableKeyword("_EMISSION");
-            deadMat.SetColor("_EmissionColor", Color.black);
-            deadMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
             AssetDatabase.CreateAsset(deadMat, deadPath);
 
             var liveMat = new Material(urpLit);
-            liveMat.EnableKeyword("_EMISSION");
-            liveMat.SetColor("_EmissionColor", Color.white);
             AssetDatabase.CreateAsset(liveMat, livePath);
             AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+
+            // Set dead/live _EMISSION states after initial import/SaveAssets settles so Unity 6000.7+
+            // URP MaterialPostprocessor does not auto-strip the synthetic fixture mid-test.
+            deadMat = AssetDatabase.LoadAssetAtPath<Material>(deadPath);
+            deadMat.EnableKeyword("_EMISSION");
+            deadMat.SetColor("_EmissionColor", Color.black);
+            deadMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+
+            liveMat = AssetDatabase.LoadAssetAtPath<Material>(livePath);
+            liveMat.EnableKeyword("_EMISSION");
+            liveMat.SetColor("_EmissionColor", Color.white);
+            liveMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
 
             var profile = ScriptableObject.CreateInstance<AssetBudgetProfile>();
             try
@@ -214,6 +222,175 @@ namespace ZeroEngine.AssetBudget.Tests
             imp.maxTextureSize = maxSize;
             imp.isReadable = false;
             imp.SaveAndReimport();
+        }
+
+        [Test]
+        public void ScannerAndFixer_DetectNpotPbrAndAudioMonoPhaseTraps()
+        {
+            string npotPath = WriteTempPng("ui_npot.png", 65, 65);
+            string ormPath = WriteTempPng("crate_ORM.png", 64, 64);
+            string nrmPath = WriteTempPng("crate_Normal.png", 64, 64);
+            string wavPath = WriteTempStereoWav("anti_phase.wav", 8000, 1024, antiPhase: true);
+            AssetDatabase.ImportAsset(npotPath, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(ormPath, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(nrmPath, ImportAssetOptions.ForceSynchronousImport);
+            AssetDatabase.ImportAsset(wavPath, ImportAssetOptions.ForceSynchronousImport);
+
+            ConfigureTexture(npotPath, TextureImporterType.Sprite, FilterMode.Bilinear, false, TextureImporterCompression.CompressedHQ);
+            ConfigureTexture(ormPath, TextureImporterType.Default, FilterMode.Bilinear, true, TextureImporterCompression.CompressedHQ);
+            ConfigureTexture(nrmPath, TextureImporterType.Default, FilterMode.Bilinear, true, TextureImporterCompression.CompressedHQ);
+
+            var audioImp = (AudioImporter)AssetImporter.GetAtPath(wavPath);
+            audioImp.forceToMono = true;
+            using (var so = new SerializedObject(audioImp))
+            {
+                var normProp = so.FindProperty("m_Normalize") ?? so.FindProperty("normalize");
+                if (normProp != null)
+                {
+                    normProp.boolValue = true;
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                }
+            }
+            audioImp.SaveAndReimport();
+
+            float? phaseLoss = AudioPhaseAnalyzer.MeasureWavMonoPhaseLossDb(Path.GetFullPath(wavPath));
+            Assert.That(phaseLoss.HasValue, Is.True);
+            Assert.That(phaseLoss.Value, Is.GreaterThan(20f));
+
+            var profile = ScriptableObject.CreateInstance<AssetBudgetProfile>();
+            try
+            {
+                profile.name = "ExtendedBudgetTest";
+                profile.includeRoots = new List<string> { _tempFolder };
+                profile.excludePathContains = new List<string>();
+                profile.maxUncompressedTextureBytes = 4L * 1024L;
+                profile.flagNpotRgba32Fallback = true;
+                profile.flagPbrColorSpaceMismatch = true;
+                profile.flagAudioMonoNormalizeTrap = true;
+                profile.flagAudioMonoPhaseLoss = true;
+
+                AssetBudgetReport before = AssetBudgetScanner.Scan(profile);
+                Assert.That(before.findings.Any(f => f.assetPath == npotPath && f.category == BudgetCategory.TextureNpotRgba32Fallback && !f.autoFixSafe), Is.True);
+                Assert.That(before.findings.Any(f => f.assetPath == ormPath && f.category == BudgetCategory.PbrTextureColorSpaceMismatch && f.autoFixSafe), Is.True);
+                Assert.That(before.findings.Any(f => f.assetPath == nrmPath && f.category == BudgetCategory.PbrTextureColorSpaceMismatch && f.autoFixSafe), Is.True);
+                Assert.That(before.findings.Any(f => f.assetPath == wavPath && f.category == BudgetCategory.AudioMonoNormalizeTrap && f.autoFixSafe), Is.True);
+                Assert.That(before.findings.Any(f => f.assetPath == wavPath && f.category == BudgetCategory.AudioMonoPhaseLoss && !f.autoFixSafe), Is.True);
+
+                int applied = AssetBudgetFixer.ApplySafeFixes(before.findings);
+                Assert.That(applied, Is.GreaterThanOrEqualTo(3));
+
+                var ormImp = (TextureImporter)AssetImporter.GetAtPath(ormPath);
+                var nrmImp = (TextureImporter)AssetImporter.GetAtPath(nrmPath);
+                var fixedAudioImp = (AudioImporter)AssetImporter.GetAtPath(wavPath);
+                Assert.That(ormImp.sRGBTexture, Is.False);
+                Assert.That(nrmImp.textureType, Is.EqualTo(TextureImporterType.NormalMap));
+                Assert.That(AssetBudgetFixer.IsAudioNormalizeEnabled(fixedAudioImp), Is.False);
+
+                AssetBudgetReport after = AssetBudgetScanner.Scan(profile);
+                Assert.That(after.findings.Any(f => f.category == BudgetCategory.PbrTextureColorSpaceMismatch), Is.False);
+                Assert.That(after.findings.Any(f => f.category == BudgetCategory.AudioMonoNormalizeTrap), Is.False);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(profile);
+            }
+        }
+
+        [Test]
+        public void AssetIntakePostprocessor_AppliesPresetsOnlyOnFirstImportAndRespectsExistingAssets()
+        {
+            string intakeProfilePath = $"{_tempFolder}/TestAssetIntakeProfile.asset";
+            var intakeProfile = ScriptableObject.CreateInstance<AssetIntakeProfile>();
+            intakeProfile.enabled = true;
+            intakeProfile.includeRoots = new List<string> { _tempFolder };
+            intakeProfile.excludePathContains = new List<string>();
+            AssetDatabase.CreateAsset(intakeProfile, intakeProfilePath);
+            AssetDatabase.SaveAssets();
+            AssetIntakePostprocessor.InvalidateProfileCache();
+
+            try
+            {
+                // Verify pure rule classifier
+                Assert.That(AssetIntakeRules.ClassifyTextureRole($"{_tempFolder}/Pixel/Hero.png", intakeProfile), Is.EqualTo(TextureIntakeRole.PixelSprite));
+                Assert.That(AssetIntakeRules.ClassifyTextureRole($"{_tempFolder}/UI/Banner.png", intakeProfile), Is.EqualTo(TextureIntakeRole.UiSprite));
+                Assert.That(AssetIntakeRules.ClassifyTextureRole($"{_tempFolder}/Models/Rock_ORM.png", intakeProfile), Is.EqualTo(TextureIntakeRole.PbrLinearMask));
+                Assert.That(AssetIntakeRules.ClassifyTextureRole($"{_tempFolder}/Models/Rock_Normal.png", intakeProfile), Is.EqualTo(TextureIntakeRole.PbrNormal));
+                Assert.That(AssetIntakeRules.ClassifyAudioRole($"{_tempFolder}/BGM/Theme.wav", intakeProfile), Is.EqualTo(AudioIntakeRole.Bgm));
+
+                // First import of new assets under matching folders
+                Directory.CreateDirectory($"{_tempFolder}/Pixel");
+                Directory.CreateDirectory($"{_tempFolder}/UI");
+                Directory.CreateDirectory($"{_tempFolder}/Models");
+                Directory.CreateDirectory($"{_tempFolder}/BGM");
+
+                string pixelPath = WriteTempPng("Pixel/NewChar.png", 32, 32);
+                string uiPath = WriteTempPng("UI/NewPanel.png", 64, 64);
+                string ormPath = WriteTempPng("Models/NewWall_ORM.png", 64, 64);
+                string bgmPath = WriteTempStereoWav("BGM/NewTheme.wav", 8000, 1024, antiPhase: false);
+
+                AssetDatabase.ImportAsset(pixelPath, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ImportAsset(uiPath, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ImportAsset(ormPath, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ImportAsset(bgmPath, ImportAssetOptions.ForceSynchronousImport);
+
+                var pxImp = (TextureImporter)AssetImporter.GetAtPath(pixelPath);
+                Assert.That(pxImp.filterMode, Is.EqualTo(FilterMode.Point));
+                Assert.That(pxImp.mipmapEnabled, Is.False);
+                Assert.That(pxImp.textureCompression, Is.EqualTo(TextureImporterCompression.Uncompressed));
+
+                var uiImp = (TextureImporter)AssetImporter.GetAtPath(uiPath);
+                Assert.That(uiImp.textureType, Is.EqualTo(TextureImporterType.Sprite));
+                Assert.That(uiImp.mipmapEnabled, Is.False);
+                Assert.That(uiImp.GetPlatformTextureSettings("Standalone").format, Is.EqualTo(TextureImporterFormat.BC7));
+                Assert.That(uiImp.GetPlatformTextureSettings("Android").format, Is.EqualTo(TextureImporterFormat.ASTC_4x4));
+
+                var ormImp = (TextureImporter)AssetImporter.GetAtPath(ormPath);
+                Assert.That(ormImp.sRGBTexture, Is.False);
+
+                var bgmImp = (AudioImporter)AssetImporter.GetAtPath(bgmPath);
+                Assert.That(bgmImp.forceToMono, Is.False);
+                Assert.That(bgmImp.defaultSampleSettings.loadType, Is.EqualTo(AudioClipLoadType.Streaming));
+
+                // Reimporting an existing asset must NEVER overwrite manual edits
+                pxImp.filterMode = FilterMode.Bilinear;
+                pxImp.SaveAndReimport();
+                var pxAfterReimport = (TextureImporter)AssetImporter.GetAtPath(pixelPath);
+                Assert.That(pxAfterReimport.filterMode, Is.EqualTo(FilterMode.Bilinear), "Existing asset .meta must never be overwritten on reimport.");
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(intakeProfilePath);
+                AssetIntakePostprocessor.InvalidateProfileCache();
+            }
+        }
+
+        private string WriteTempStereoWav(string fileName, int sampleRate, int frameCount, bool antiPhase)
+        {
+            string assetPath = $"{_tempFolder}/{fileName}";
+            int dataBytes = frameCount * 4;
+            using var fs = new FileStream(assetPath, FileMode.Create, FileAccess.Write);
+            using var bw = new BinaryWriter(fs);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+            bw.Write(36 + dataBytes);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVE"));
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("fmt "));
+            bw.Write(16);
+            bw.Write((ushort)1); // PCM
+            bw.Write((ushort)2); // Stereo
+            bw.Write(sampleRate);
+            bw.Write(sampleRate * 4);
+            bw.Write((ushort)4);
+            bw.Write((ushort)16);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+            bw.Write(dataBytes);
+            for (int i = 0; i < frameCount; i++)
+            {
+                short l = (short)(12000 * Math.Sin(2.0 * Math.PI * 440.0 * i / sampleRate));
+                short r = antiPhase ? (short)(-l) : l;
+                bw.Write(l);
+                bw.Write(r);
+            }
+            return assetPath;
         }
 
         private string CreateTempMeshAsset(string fileName)

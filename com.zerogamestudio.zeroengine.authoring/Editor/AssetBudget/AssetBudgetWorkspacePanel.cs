@@ -110,8 +110,8 @@ namespace ZeroEngine.AssetBudget
             }
 
             EditorGUILayout.Space(6);
-            string[] tabs = { "全部", "RGBA32", "Readable贴图", "2D Mip", "网格", "长音效", "大字体", "死自发光", "URP变体", "DX12", "IL2CPP", "动态TMP" };
-            _categoryFilter = GUILayout.Toolbar(_categoryFilter + 1, tabs) - 1;
+            string[] tabs = { "全部", "RGBA32", "Readable贴图", "2D Mip", "网格", "长音效", "大字体", "死自发光", "URP变体", "DX12", "IL2CPP", "动态TMP", "NPOT", "Lightmap", "Mono爆音", "相位损失", "PBR色域" };
+            _categoryFilter = GUILayout.SelectionGrid(_categoryFilter + 1, tabs, 6) - 1;
 
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
             foreach (var f in _report.findings)

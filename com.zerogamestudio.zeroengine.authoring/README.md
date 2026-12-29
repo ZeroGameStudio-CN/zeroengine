@@ -262,10 +262,19 @@ ZeroEngine Asset Budget 是跨项目的纯 **Editor-only** 资源包体与内存
 
 - **贴图显存与导入审计**：
   - 识别超出阈值的未压缩 `RGBA32` 贴图并估算 `BC7 (CompressedHQ)` 显存与包体节省（自动跳过 `NormalMap`、非 4 倍数尺寸及默认跳过 `FilterMode.Point` 像素图）；
+  - 识别非 `Point` 滤镜且缩放后尺寸非 4 倍数的 NPOT 贴图（会静默回退 RGBA32 占用 4× 显存）；
+  - 识别 Lightmap EXR 开启 `mipmapEnabled` / `streamingMipmaps` 或未设 `ignoreMipmapLimit`（安全一键修复）；
+  - 可选识别 3D PBR 法线/线性通道图（`_ORM`/`_Mask`/`_Roughness`/`_Metallic`/`_AO`）色域错配（安全一键修复）；
   - 识别开启 `isReadable` 造成 CPU+GPU 双倍常驻内存的贴图（仅告警，需人工确认无脚本读像素）；
   - 识别开启 `mipmapEnabled` 的 2D `Sprite` 贴图（多占 33% 显存）。
 - **静态网格审计**：扫描超过体积阈值的 `.asset` 网格，报告 `m_IsReadable = true` 与 `m_MeshCompression < Medium (2)`。自动安全修复仅启用压缩，不自动关闭 `m_IsReadable`（避免误伤 `MeshCollider` 或运行期网格读取）。
-- **长音效内存审计**：扫描 `DecompressOnLoad` 且时长超过阈值的 `AudioClip`，估算解码常驻 PCM 内存并支持安全切换为 `CompressedInMemory`。
+- **长音效与单声道陷阱审计**：
+  - 扫描 `DecompressOnLoad` 且时长超过阈值的 `AudioClip`，估算解码常驻 PCM 内存并支持安全切换为 `CompressedInMemory`；
+  - 识别 `forceToMono=true` + `normalize=true` 峰值爆音陷阱（Error，支持安全一键关闭 `normalize`）；
+  - 扫描强制单声道的 16-bit 立体声 WAV 相位抵消损失（默认 `> 2.5 dB` 报 Error，提醒保留立体声）。
+- **可选首次导入自动化（`AssetIntakeProfile` + `AssetIntakePostprocessor`）**：
+  - 默认零侵入（未创建并启用 `AssetIntakeProfile` 时完全空操作，不覆写 `GetVersion()`，不引发全仓重导）；
+  - 启用后严格只在 `assetImporter.importSettingsMissing == true` 的全新资产首次导入时按路径/后缀套用 Pixel Sprite / UI Sprite / 3D PBR / Lightmap EXR / BGM / LongSfx / 3D Model 预设，绝不篡改已有 `.meta` 或已有平台覆盖。
 - **超大字体与动态 TMP 图集预算审计**：
   - 扫描超过体积阈值的 `.ttc/.otf/.ttf` 字体二进制（提示改用静态图集或子集化）；
   - 扫描超过磁盘预算（默认 `4 MiB`）的动态 `TMP_FontAsset`（提示清理动态字形缓存并控制图集页尺寸）。
