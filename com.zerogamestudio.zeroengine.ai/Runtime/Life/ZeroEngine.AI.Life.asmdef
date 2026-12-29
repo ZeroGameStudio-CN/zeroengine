@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.AI.Life",
+  "rootNamespace": "ZeroEngine.AI.Life",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}

@@ -1,0 +1,7 @@
+{
+  "name": "ZeroEngine.World.Navigation",
+  "rootNamespace": "ZeroEngine.World.Navigation",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": true
+}

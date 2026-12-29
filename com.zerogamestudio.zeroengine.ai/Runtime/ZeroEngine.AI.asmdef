@@ -2,7 +2,8 @@
   "name": "ZeroEngine.AI",
   "rootNamespace": "ZeroEngine",
   "references": [
-    "ZeroEngine.Core"
+    "ZeroEngine.Core",
+    "ZeroEngine.AI.Life"
   ],
   "includePlatforms": [],
   "excludePlatforms": [],

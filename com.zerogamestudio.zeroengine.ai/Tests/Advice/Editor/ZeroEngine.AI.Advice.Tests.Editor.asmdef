@@ -1,0 +1,20 @@
+{
+  "name": "ZeroEngine.AI.Advice.Tests.Editor",
+  "rootNamespace": "ZeroEngine.AI.Advice.Tests",
+  "references": [
+    "ZeroEngine.AI.Advice",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ]
+}

@@ -112,3 +112,15 @@ never implicitly resets this independent ground state.
 ## 2.2.0 candidate · Travel, presence and optional connections
 
 Road chunk staging, two-stop travel, boundary tests and visibility bands are reusable independently. `WorldTravelTimeline` publishes the host clock in the same units as authored routes. `WorldDoorwaySample` publishes signed depth, lateral offset, aperture and frame delta. Optional assemblies connect a timeline with AI 2.7+ NpcJourneys, and a doorway with Audio 2.4+ InteriorAcoustics, when Core 2.19+ is available. No new required AI or Audio dependency. Offer the objects to the same ModuleConnections after startup. Release providers before disposing their owners. Normal code can still use each source alone.
+
+## 2.6.0 Ground navigation
+
+The navigation assembly runs independently and preserves World 2.5.0 minimap input, zoom and navigation.
+
+For an explicitly authored narrow passage, `PassageBody` bounds the pace and turn rate between `PassageKnot` poses. Sweep the center and shoulder volumes against the host's actual collision scene in both directions. Rotational sweeps account for arc deviation. A denied access check or occupied hands blocks the maneuver. Keep the normal travel envelope elsewhere and verify the original standing space at each handoff.
+
+Reference `ZeroEngine.World.Navigation` without AI. Supply one immutable set of directed `TravelLink` entries, with a separate node per surface and one link per service. All times and fares are integral. A link has one FIFO departure schedule, clearance and access constraints. Waiting is permitted at nodes.
+
+Reuse a bounded `TravelSearch` per request in flight. Begin with a departure, inclusive arrival deadline and total fare cap, then call Step with a positive work budget until completion. Copy a found quote into a caller buffer. Validate each leg with StillValid before committing separately held capacity, payment or movement. CapacityExceeded is inconclusive, never NoRoute. A graph change interrupts a pending search. Published quotes for unrelated legs can still be validated individually.
+
+`PassageQueue` serializes opposing traffic in bounded batches, accepts a confirmed Leave only after actual exit and retains an incumbent when clearance changes. The host provides actor geometry and owns physical sweeps, ticketing and fallback on missed schedules. No engine physics or scene dependency is introduced into the search.

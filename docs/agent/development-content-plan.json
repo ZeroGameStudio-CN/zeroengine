@@ -954,6 +954,60 @@
       "packageVersions": {
         "world": "2.5.0"
       }
+    },
+    {
+      "id": "ze.ai.town-life",
+      "title": "居民生活、事件反应、关系与区域人口",
+      "nextAction": "使用签名包在正式消费入口复核接收者。人物美术和战斗业务通过公开契约对接。",
+      "entrance": "PopulationDirector.CreateCommunity、PopulationArchive.RestoreChecked、PresentationSession、ClimateDirectory、RegionalMarket、IncidentInbox、SettlementSimulation.EnableIncidents 和可选的 ZeroEngine.AI.Advice。",
+      "resourcePath": "com.zerogamestudio.zeroengine.ai/Runtime/Life/ZeroEngine.AI.Life.asmdef",
+      "revision": "居民生活、通知、可选表达与街道存读。支持家庭、定向聘任、跨代、通行交接和响应恢复。",
+      "candidatePackageVersion": "2.8.0",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.ai/Tests/Advice/Editor/ConversationChannelTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/IdentityLifecycleTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/IncidentRecoveryTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/WeatherTradeTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/ActivityPlannerTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/PopulationDirectorTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/MutualAidTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/SocialHistoryTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/StreetEncounterTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Editor/SettlementActorTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/WorldIncidentTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/ContactReadingTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Life/Editor/WitnessResponseTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Editor/SettlementIncidentTests.cs",
+        "com.zerogamestudio.zeroengine.ai/Tests/Editor/SettlementMemoryTests.cs"
+      ],
+      "verificationScope": "原生 545 项覆盖两包及已安装适配，含街道位置、占位、行程切换、进行中的反应及原生 JSON 读回。",
+      "stage": "Ready",
+      "targetReleaseId": "",
+      "availability": "DevelopmentOnly",
+      "releaseEvidence": "",
+      "responsibleChat": "01a2bb85-eb4c-7560-ad19-2653edbb6826",
+      "chatUrl": ""
+    },
+    {
+      "id": "ze.world.street-navigation",
+      "title": "城镇地面路线、渡班与窄道交替通行",
+      "nextAction": "消费项目核对时钟、负重、实体通行与票款交割。",
+      "entrance": "ZeroEngine.World.Navigation 的 TravelNetwork、TravelSearch、PassageQueue 和 PassageBody。",
+      "resourcePath": "com.zerogamestudio.zeroengine.world/Runtime/Navigation/ZeroEngine.World.Navigation.asmdef",
+      "revision": "在 World 2.5.0 的小地图输入与导航功能上增量添加独立地面寻路程序集，保留原有时间桥与世界图。",
+      "candidatePackageVersion": "2.6.0",
+      "verificationEvidence": [
+        "com.zerogamestudio.zeroengine.world/Tests/Navigation/Editor/PassageBodyTests.cs",
+        "com.zerogamestudio.zeroengine.world/Tests/Navigation/Editor/PassageQueueTests.cs",
+        "com.zerogamestudio.zeroengine.world/Tests/Navigation/Editor/TravelSearchTests.cs"
+      ],
+      "verificationScope": "共享及独立 Unity 均通过导航 12 项。P5 试景另验 79 个工位和 6 处柜台。",
+      "stage": "Ready",
+      "targetReleaseId": "",
+      "availability": "DevelopmentOnly",
+      "releaseEvidence": "",
+      "responsibleChat": "01a2bb85-eb4c-7560-ad19-2653edbb6826",
+      "chatUrl": ""
     }
   ]
 }
