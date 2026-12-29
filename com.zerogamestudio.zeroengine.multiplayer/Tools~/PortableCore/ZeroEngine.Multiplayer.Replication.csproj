@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../Runtime/Replication/ActorReplicationContracts.cs" />
     <Compile Include="../../Runtime/Replication/EpochVersionedMirror.cs" />
+    <Compile Include="../../Runtime/Replication/MultiplayerPresentationBudgetPolicy.cs" />
     <Compile Include="../../Runtime/Replication/NetworkEntityLifetime.cs" />
     <Compile Include="../../Runtime/Replication/ReplicatedAudioSessionLedger.cs" />
     <Compile Include="../../Runtime/Replication/ReplicatedLeaseLedger.cs" />

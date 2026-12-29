@@ -31,6 +31,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../Tests/Editor/Achievement/MultiplayerAchievementBridgeTests.cs" />
+    <Compile Include="../../Tests/Editor/CombatBridge/ArenaMatchRulesetTests.cs" />
     <Compile Include="../../Tests/Editor/CombatBridge/CombatBridgeTests.cs" />
     <Compile Include="../../Tests/Editor/CompatibilityValidatorTests.cs" />
     <Compile Include="../../Tests/Editor/Dlc/MultiplayerDlcBridgeTests.cs" />
@@ -62,6 +63,7 @@
     <Compile Include="../../Tests/Editor/Recovery/TwoPhaseTransitionGateTests.cs" />
     <Compile Include="../../Tests/Editor/Recovery/UnanimousChoiceGateTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ActorReplicationAndAnimationTests.cs" />
+    <Compile Include="../../Tests/Editor/Replication/MultiplayerPresentationBudgetPolicyTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicatedVisualAndAudioLedgerTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicationKernelTests.cs" />
     <Compile Include="../../Tests/Editor/Replication/ReplicationWindowTests.cs" />

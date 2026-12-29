@@ -6,7 +6,7 @@ Configurable room and multiplayer-session orchestration for ZeroEngine projects.
 
 ## Status
 
-Version `0.15.1` provides engine-free session orchestration, concurrent multi-peer reconnect restoration (`RestorePeerAsync` per-peer concurrency without serial `_operationLock` cascade), resolved motion continuation, and optional inter-package bridges (UI, Localization, TCE Presentation, GameFeel, Preview, Persistence, ModSystem, DLC, Audio, FogOfWar, Achievement, Combat, and Festival). The existing SDK-neutral replication primitives, FishNet prediction
+Version `0.17.0` provides engine-free session orchestration, concurrent multi-peer reconnect restoration (up to 8 concurrent `RestorePeerAsync` recoveries without serial `_operationLock` cascade), multi-seat arena match orchestration (`ArenaMatchRuleset` supporting 2–8 seats across 1v1 / TeamDeathmatch / FreeForAll with `Preparation` weapon/class loadout locking), adaptive 1–8+ player visual/bandwidth budgeting (`MultiplayerPresentationBudgetPolicy`), resolved motion continuation, and optional inter-package bridges (UI, Localization, TCE Presentation, GameFeel, Preview, Persistence, ModSystem, DLC, Audio, FogOfWar, Achievement, Combat, Render, RenderUrp, and Festival). The existing SDK-neutral replication primitives, FishNet prediction
 configuration lease, and reusable Steam invitation contract are retained. The shared
 room/session foundation provides:
 

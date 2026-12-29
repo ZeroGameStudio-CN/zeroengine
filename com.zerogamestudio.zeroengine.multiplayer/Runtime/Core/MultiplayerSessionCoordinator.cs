@@ -23,7 +23,7 @@ namespace ZeroEngine.Multiplayer
             new HashSet<PlatformUserId>();
         private readonly HashSet<PlatformUserId> _activePeerRestores =
             new HashSet<PlatformUserId>();
-        private const int MaxConcurrentPeerRestores = 4;
+        private const int MaxConcurrentPeerRestores = 8;
 
         private RoomSnapshot _room;
         private OperationResult _lastResult = OperationResult.Success();

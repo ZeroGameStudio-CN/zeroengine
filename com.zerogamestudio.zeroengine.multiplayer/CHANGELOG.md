@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.17.0] - 2026-12-29
+### Added
+- **ZeroEngine.Multiplayer.Combat** (engine-free):
+  - `ArenaMatchRuleset`, `ArenaMatchMode`, `ArenaMatchPhase`, `ArenaSeatLoadoutSelection`, `ArenaSeatSnapshot`: transport-neutral, zero-allocation-per-tick multi-seat arena match state machine supporting 2–8 seats (`Duel1v1`, `TeamDeathmatch` 2v2/3v3/4v4, `FreeForAll` 3–8P), an authoritative `Preparation` weapon/class loadout locking phase (early start on all locked or auto-lock on timeout), BO1/BO3/BO5 rounds, simultaneous multi-KO draw resolution, non-blocking disconnect elimination for 3–8P arenas, and mutual rematch returning cleanly to `Preparation`.
+- **ZeroEngine.Multiplayer.Replication** (engine-free):
+  - `MultiplayerPresentationBudgetPolicy`, `MultiplayerPresentationBudgetTier`, `MultiplayerPresentationCueImportance`, `MultiplayerPresentationBudgetSnapshot`: deterministic 1–8+ player adaptive visual/bandwidth scaler (`Standard` 1–4P, `Crowd` 5–6P, `LargeCrowd` 7–8P) that throttles and spatially culls remote secondary/cosmetic cues while unconditionally preserving local player feedback and gameplay/critical cues.
+### Changed
+- **ZeroEngine.Multiplayer.Core**: Raise `MultiplayerSessionCoordinator.MaxConcurrentPeerRestores` from 4 to 8 so up to 8 simultaneous peer recoveries complete concurrently without cascading timeouts.
+
 ## [0.16.3] - 2026-12-28
 ### Fixed
 - **ZeroEngine.Multiplayer.Steam**: Publish host-authoritative seat assignments (`<prefix>seats`) in Steam lobby metadata so 3–4 player Steam lobbies converge on identical `SeatIndex` across Host, existing guests, and late-joining guests (fixing split-brain `InvalidSessionIdentity` handshake rejection when smaller SteamIDs join or earlier seats depart); allow cold/uncached lobbies to complete `JoinLobby` before metadata validation (`OnLobbyEntered` -> `BuildSnapshot` still rejects and leaves invalid lobbies); surface `RoomEventType.HostLeft` on silent lobby owner migration; detect `ConnectionPhase` changes in `SyncCurrentRoomMembers`.

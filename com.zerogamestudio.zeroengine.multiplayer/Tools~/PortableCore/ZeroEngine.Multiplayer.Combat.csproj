@@ -6,6 +6,7 @@
     <LangVersion>9.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Runtime/Combat/ArenaMatchRuleset.cs" />
     <Compile Include="../../Runtime/Combat/CombatContinuousDescriptorBridge.cs" />
     <Compile Include="../../Runtime/Combat/CombatProjectileMotionBridge.cs" />
     <Compile Include="../../Runtime/Combat/DuelMatchRuleset.cs" />
