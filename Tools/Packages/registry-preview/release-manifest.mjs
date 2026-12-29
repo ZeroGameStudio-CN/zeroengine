@@ -1,6 +1,6 @@
 export default {
   "publicBase": "https://packages-preview.zerogamestudio.com",
-  "updatedAt": "2026-12-29T13:46:55Z",
+  "updatedAt": "2026-12-29T14:13:50Z",
   "packages": {
     "com.zerogamestudio.analytics": {
       "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-b7bc8e98-84fcb18f9321/",
@@ -744,16 +744,16 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.ai": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-35d9ca97-75b4cb67faaf/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-c45a4488-c3ef77f7cd1e/",
       "metadataAsset": "com.zerogamestudio.zeroengine.ai-registry.json",
       "summary": {
-        "description": "AI decision systems for ZeroEngine. Includes FSM (Finite State Machine), Behavior Tree, UtilityAI (self-developed), GOAP bridge (crashkonijn/GOAP adapter), and NPC Schedule system.",
         "displayName": "ZeroEngine AI",
+        "description": "AI decision systems for ZeroEngine. Includes FSM (Finite State Machine), Behavior Tree, UtilityAI (self-developed), GOAP bridge (crashkonijn/GOAP adapter), and NPC Schedule system.",
         "unity": "6000.6",
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "2.7.0",
+        "latest": "2.8.0",
         "preview": "2.3.2-ze-core.240.1"
       },
       "versions": {
@@ -1021,6 +1021,32 @@ export default {
           "sourceBytesUnchanged": true,
           "sourceCommit": "35d9ca97da024c3cc01ccfcc731c2b2812ad0f87",
           "sourceTree": "5123a8e722b43df0ad75c08dc920892a5551d8a5"
+        },
+        "2.8.0": {
+          "asset": "com.zerogamestudio.zeroengine.ai-2.8.0.tgz",
+          "bytes": 223287,
+          "sha256": "8e453f10499ee7db0fbb1e47d4d984e8c8101b57712e1b9e5f75054ba6a9fb2b",
+          "sha512": "sha512-a0BcH1UJQBVBie8Zy8NjWdHZAnzVEAL+YS6WVw9+qRc2kiAQt1mWsO7Fe5o2Hu28JGZk6Dd8RgnVJPVchgTiTA==",
+          "sourceCommit": "c45a44887326dcb0707a59c0dba2292ac7ef01ca",
+          "sourceTree": "fc847976f0ef0a1e141f17fd20695f970de1c2d0",
+          "matchedSourceFiles": 285,
+          "sourceBytesUnchanged": true,
+          "runtimeBytesUnchanged": true,
+          "packageJsonReformatted": false,
+          "omittedGitIgnore": [],
+          "signingOrganizationId": "16767998560366",
+          "dependencies": {
+            "com.zerogamestudio.zeroengine.core": "2.22.2",
+            "com.zerogamestudio.zeroengine.editor-ui": "2.0.0-preview.9",
+            "com.unity.modules.physics": "1.0.0",
+            "com.unity.modules.ai": "1.0.0",
+            "com.unity.modules.animation": "1.0.0"
+          },
+          "deliveryProfile": "consumer-v1",
+          "deliveryPolicyVersion": 1,
+          "fullSourceSha256": "70cb2dc88d23b5cda9cfa4d715740f8aadbd12877d080a4dd844f6b2d6a52b6a",
+          "excludedFileCount": 94,
+          "excludedFilesSha256": "a189b10966191354e3af72ac48980bd3a32f257ac2bb13c09dab8faa5ce493a3"
         }
       }
     },
@@ -12503,7 +12529,7 @@ export default {
       }
     },
     "com.zerogamestudio.zeroengine.world": {
-      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-159c42e0-95d816254f91/",
+      "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-c45a4488-c3ef77f7cd1e/",
       "metadataAsset": "com.zerogamestudio.zeroengine.world-registry.json",
       "summary": {
         "displayName": "ZeroEngine World",
@@ -12512,7 +12538,7 @@ export default {
         "unityRelease": "0f1"
       },
       "tags": {
-        "latest": "2.5.0"
+        "latest": "2.6.0"
       },
       "versions": {
         "2.1.0": {
@@ -12648,11 +12674,36 @@ export default {
         "2.5.0": {
           "asset": "com.zerogamestudio.zeroengine.world-2.5.0.tgz",
           "bytes": 117968,
+          "deliveryPolicyVersion": 1,
+          "deliveryProfile": "consumer-v1",
+          "dependencies": {
+            "com.unity.modules.audio": "1.0.0",
+            "com.zerogamestudio.zeroengine.core": "2.22.2",
+            "com.zerogamestudio.zeroengine.persistence": "2.5.4"
+          },
+          "excludedFileCount": 55,
+          "excludedFilesSha256": "9fa7dcd6c983e291f394fd7afb08851858c6c69e5f9698def06712017cd05c20",
+          "fullSourceSha256": "5c49df6745cd29aec2322e6e10cb4128e5c703b2191146210b006320a27937f4",
+          "githubBase": "https://github.com/ZeroGameStudio-CN/zeroengine/releases/download/ze-upm-159c42e0-95d816254f91/",
+          "matchedSourceFiles": 279,
+          "omittedGitIgnore": [],
+          "packageJsonReformatted": false,
+          "runtimeBytesUnchanged": true,
           "sha256": "cfc09438d7dd585c3abe62afa32ec168dbad5b2051a54bc28812169f1fcfa445",
           "sha512": "sha512-9sClN6LILqyVnMqCOKI3GL9pYYkQCnAVsNQTbpeAPA4QdrRpGC+/DWmtUN6eyCveOZNt9U2ugXBR9u1DSdvSIw==",
+          "signingOrganizationId": "16767998560366",
+          "sourceBytesUnchanged": true,
           "sourceCommit": "159c42e0e404e52f26addead7a4791df19197e73",
-          "sourceTree": "18dd96d56907ae6c923e2d8a2b0e5cc5fc0ca6e1",
-          "matchedSourceFiles": 279,
+          "sourceTree": "18dd96d56907ae6c923e2d8a2b0e5cc5fc0ca6e1"
+        },
+        "2.6.0": {
+          "asset": "com.zerogamestudio.zeroengine.world-2.6.0.tgz",
+          "bytes": 125337,
+          "sha256": "d03d04a5f60d5540da227743156ca05fac46b15adf5f0e6cecfaeca56e30bbad",
+          "sha512": "sha512-ViJ9FNA/mDFrNcomgiJPifrgHKnfH/bIdtrdWBcqi7a2Cst5A47jBdqcz9W87kTcNsG+0ZRrC2gGo6MZH18YwA==",
+          "sourceCommit": "c45a44887326dcb0707a59c0dba2292ac7ef01ca",
+          "sourceTree": "bad77ce4acc56bb05f3dc0d4f93f0e1dde3ad4f7",
+          "matchedSourceFiles": 290,
           "sourceBytesUnchanged": true,
           "runtimeBytesUnchanged": true,
           "packageJsonReformatted": false,
@@ -12665,9 +12716,9 @@ export default {
           },
           "deliveryProfile": "consumer-v1",
           "deliveryPolicyVersion": 1,
-          "fullSourceSha256": "5c49df6745cd29aec2322e6e10cb4128e5c703b2191146210b006320a27937f4",
-          "excludedFileCount": 55,
-          "excludedFilesSha256": "9fa7dcd6c983e291f394fd7afb08851858c6c69e5f9698def06712017cd05c20"
+          "fullSourceSha256": "7d993c60080dd8a644fd104fcfbed43b1be9153b1b6c38228579329e1fb4dc17",
+          "excludedFileCount": 65,
+          "excludedFilesSha256": "894f93c8e618f58ac7bc5aab00127818d3d5fa1b8e821b71c9c8508c6d757481"
         }
       }
     },

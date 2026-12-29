@@ -980,11 +980,11 @@
         "com.zerogamestudio.zeroengine.ai/Tests/Editor/SettlementIncidentTests.cs",
         "com.zerogamestudio.zeroengine.ai/Tests/Editor/SettlementMemoryTests.cs"
       ],
-      "verificationScope": "原生 545 项覆盖两包及已安装适配，含街道位置、占位、行程切换、进行中的反应及原生 JSON 读回。",
+      "verificationScope": "与现有小地图一起运行 AI 和 World 原生测试 545 项全过。签名包经冷安装及 Registry 下载核验。消费端体验单独验收。",
       "stage": "Ready",
       "targetReleaseId": "",
-      "availability": "DevelopmentOnly",
-      "releaseEvidence": "",
+      "availability": "Released",
+      "releaseEvidence": "ZE Registry ze-upm-c45a4488-c3ef77f7cd1e，源提交 c45a44887326dcb0707a59c0dba2292ac7ef01ca。ai 2.8.0 经 Unity 6000.7.0f1 冷安装签名核验 Valid。归档 SHA-256 8e453f10499ee7db0fbb1e47d4d984e8c8101b57712e1b9e5f75054ba6a9fb2b。",
       "responsibleChat": "01a2bb85-eb4c-7560-ad19-2653edbb6826",
       "chatUrl": ""
     },
@@ -1001,11 +1001,11 @@
         "com.zerogamestudio.zeroengine.world/Tests/Navigation/Editor/PassageQueueTests.cs",
         "com.zerogamestudio.zeroengine.world/Tests/Navigation/Editor/TravelSearchTests.cs"
       ],
-      "verificationScope": "共享及独立 Unity 均通过导航 12 项。P5 试景另验 79 个工位和 6 处柜台。",
+      "verificationScope": "与现有小地图一起运行 AI 和 World 原生测试 545 项全过。签名包经冷安装及 Registry 下载核验。消费端体验单独验收。",
       "stage": "Ready",
       "targetReleaseId": "",
-      "availability": "DevelopmentOnly",
-      "releaseEvidence": "",
+      "availability": "Released",
+      "releaseEvidence": "ZE Registry ze-upm-c45a4488-c3ef77f7cd1e，源提交 c45a44887326dcb0707a59c0dba2292ac7ef01ca。world 2.6.0 经 Unity 6000.7.0f1 冷安装签名核验 Valid。归档 SHA-256 d03d04a5f60d5540da227743156ca05fac46b15adf5f0e6cecfaeca56e30bbad。",
       "responsibleChat": "01a2bb85-eb4c-7560-ad19-2653edbb6826",
       "chatUrl": ""
     }
