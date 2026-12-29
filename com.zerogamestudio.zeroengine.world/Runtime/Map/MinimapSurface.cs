@@ -9,6 +9,7 @@ namespace ZeroEngine.World.Map
         [SerializeField] private Material _skin;
         [SerializeField] private bool _enableScrollZoom = true;
         [SerializeField, Range(.1f, 2f)] private float _zoomSpeed = .5f;
+        [SerializeField, Min(0f)] private float _zoomSeconds;
         [SerializeField] private MinimapCameraSource _controller;
         [SerializeField] private WorldMapMarkerCategory[] _markerFilterCategories;
         [SerializeField] private string _selectedMarkerId;
@@ -16,8 +17,31 @@ namespace ZeroEngine.World.Map
         private bool _chart;
         private string _lastSnapshotError;
         private WorldMapMarkerFilter _markerFilter;
+        private MinimapZoom _zoom;
+        internal WorldMapMarkerFilter Filter => _markerFilter;
 
-        public string SelectedMarkerId => _bound?.Viewport.SelectedMarkerId ?? _selectedMarkerId ?? string.Empty;
+        public float ZoomSeconds
+        {
+            get => _zoomSeconds;
+            set => _zoomSeconds = value > 0f && value < float.PositiveInfinity ? value : 0f;
+        }
+
+        public bool TryWorldPoint(Vector2 dialPoint, out Vector3 position)
+        {
+            position = default;
+            return isActiveAndEnabled && IsDrawing && _bound != null && _bound.IsVisible &&
+                MinimapDial.TryWorldPoint(_bound.Viewport, dialPoint, out position);
+        }
+
+        internal MinimapPresentation ReadPresentation()
+        {
+            if (_chart) return _bound;
+            if (!_controller || !_controller.isActiveAndEnabled) _controller = ResolveSource();
+            return _controller && _controller.isActiveAndEnabled ? _controller.ReadPresentation(this) : null;
+        }
+
+        public string SelectedMarkerId => _bound != null && _bound.Material
+            ? _bound.Viewport.SelectedMarkerId : _selectedMarkerId ?? string.Empty;
         public string LastSnapshotError => _lastSnapshotError ?? string.Empty;
         public bool IsDrawing { get; private set; }
         public Transform FollowTarget => !_chart && _controller ? _controller.TargetTransform : null;
@@ -43,6 +67,8 @@ namespace ZeroEngine.World.Map
 
         protected virtual void OnDisable()
         {
+            if (_zoom.Moving && _bound != null && _bound.Material) ApplyZoom(0f, 0f);
+            _zoom = default;
             Show(false);
             if (!_chart && _controller) _controller.Detach(this);
         }
@@ -76,6 +102,7 @@ namespace ZeroEngine.World.Map
 
         private void BindImage(MinimapPresentation map, Texture background)
         {
+            _zoom = default;
             _bound = map;
             SetOutput(background, map.Material);
         }
@@ -108,16 +135,36 @@ namespace ZeroEngine.World.Map
                 return;
             }
             if (_enableScrollZoom && _bound.IsVisible)
-            {
-                float scroll = ReadScroll();
-                if (Mathf.Abs(scroll) > .01f)
-                {
-                    _bound.Scroll(scroll, _zoomSpeed * 10f);
-                    if (!_chart) _controller.SetZoom(_bound.Viewport.Zoom);
-                }
-            }
+                ApplyZoom(ReadScroll(), _zoomSeconds);
+            else
+                _zoom = default;
             Show(_bound.Draw(_markerFilter));
             _lastSnapshotError = _bound.LastError;
+        }
+
+        private void ApplyZoom(float scroll, float duration)
+        {
+            if (_zoom.Tick(_bound.Viewport, scroll, _zoomSpeed * 10f, duration, Time.unscaledDeltaTime) &&
+                !_chart && _controller && _controller.isActiveAndEnabled)
+                _controller.SetZoom(_bound.Viewport.Zoom);
+        }
+
+        internal string ReadSelection(MinimapPresentation map)
+        {
+            return _bound == map || !string.IsNullOrEmpty(map.Viewport.SelectedMarkerId)
+                ? map.Viewport.SelectedMarkerId : _selectedMarkerId ?? string.Empty;
+        }
+
+        internal void WriteSelection(MinimapPresentation map, string markerId)
+        {
+            _selectedMarkerId = markerId ?? string.Empty;
+            map.Viewport.SelectMarker(_selectedMarkerId);
+        }
+
+        internal void ReleaseSelection(MinimapPresentation map, string markerId)
+        {
+            if (_selectedMarkerId == markerId) _selectedMarkerId = string.Empty;
+            if (map.Viewport.SelectedMarkerId == markerId) map.Viewport.SelectMarker(null);
         }
 
         public void SelectMarker(string markerId)

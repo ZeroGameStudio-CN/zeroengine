@@ -9,6 +9,37 @@ World and environment systems.
 - **Minimap** - Minimap rendering and markers
 - **Presentation** - Engine-agnostic camera, occupancy, visibility, and cell stability contracts
 
+## Circular input and navigation (2.5)
+
+Use `MinimapDial.TryScreenPoint` with the map rectangle and its event camera for
+wheel input and pin gestures. Pass null for a screen-space overlay. The optional
+radius fraction is relative to the shorter side of the rectangle and must match
+the artwork. `MinimapSurface.TryWorldPoint` converts the signed result to the
+rendered XZ plane, including yaw. It rejects hidden maps and off-disc points.
+The host still owns control bindings and UI focus.
+
+Set the surface's serialized zoom speed to 0.2 for a two-unit wheel step.
+`ZoomSeconds` is zero by default for compatibility. Positive values ease the
+camera and pins together using unscaled time. Further notches accumulate toward
+a clamped goal. Direct zoom changes interrupt the transition.
+
+Create one optional `MinimapNavigation(surface, waypointId)` per host and reserve
+a unique stable marker ID. Call `Refresh(viewer, arrivalRadius, rank)` on session
+or marker changes and at a suitable cadence for moving targets, including when
+the map is folded. Rank only supplies game priorities (positive values opt in).
+The selected marker has priority over a local pin and ranked markers. Registry
+filters, discovery and current graph/cell always apply. A temporary pin is
+removed on a second `TogglePin`, arrival, a context change, reset or disposal.
+It never changes discovery or save data.
+
+Call `ToggleMap` on input and `Evaluate` with the target's camera viewport point
+and safe rectangle each frame. Enable the surface for `MinimapCue.Map`, show
+only the world label for `World`, and hide both for `Hidden`. A missing camera
+can supply a zero viewport point. Use `Suspend` when another UI takes focus,
+`Reset` on load and `Dispose` when the owner goes away. The caller supplies
+the skin and localizes the chosen marker. Existing chart and camera consumers
+do not need to construct navigation or change their shaders.
+
 ## Minimap adapters (2.4)
 
 Subclass `MinimapCameraSource` to bind the current session's projected state, marker

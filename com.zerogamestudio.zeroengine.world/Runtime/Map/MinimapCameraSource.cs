@@ -108,16 +108,29 @@ namespace ZeroEngine.World.Map
             return map;
         }
 
+        // Navigation may need live markers while the map is folded. Never acquire a render owner here.
+        internal MinimapPresentation ReadPresentation(MinimapSurface reader)
+        {
+            if (_owner && _owner != reader && _owner.isActiveAndEnabled) return null;
+            RefreshPoseOwner(true);
+            return Presentation;
+        }
+
+        private void RefreshPoseOwner(bool checkSession = false)
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextRefresh && !checkSession) return;
+            if (_presentation != null && ResolveState() != _session) ResetSession();
+            if (now < _nextRefresh) return;
+            RefreshTarget();
+            _nextRefresh = now + .25f;
+        }
+
         internal bool TryPresent(MinimapSurface owner, out MinimapPresentation map)
         {
             map = null;
             if (!isActiveAndEnabled || (_owner && _owner != owner && _owner.isActiveAndEnabled)) return false;
-            if (Time.unscaledTime >= _nextRefresh)
-            {
-                if (_presentation != null && ResolveState() != _session) ResetSession();
-                RefreshTarget();
-                _nextRefresh = Time.unscaledTime + .25f;
-            }
+            RefreshPoseOwner();
             _owner = owner;
             if (!_minimapCamera || !_renderTexture ||
                 (_followPlayer && (!TargetTransform || !TargetTransform.gameObject.activeInHierarchy)))
