@@ -21,7 +21,15 @@ namespace ZeroEngine.Animation
         public string Key => _key;
         public bool IsValid => !_disposed && _owner != null;
         public bool IsReady => IsValid && _owner.TryGetTexture(_key, _entryGen, out Texture2D t, out _) && t != null;
-        public bool HasFailed => IsValid && _owner.TryGetTexture(_key, _entryGen, out _, out bool failed) && failed;
+        public bool HasFailed
+        {
+            get
+            {
+                if (!IsValid) return false;
+                _owner.TryGetTexture(_key, _entryGen, out _, out bool failed);
+                return failed;
+            }
+        }
         public Texture2D Texture => IsValid && _owner.TryGetTexture(_key, _entryGen, out Texture2D t, out _) ? t : null;
 
         public void Dispose()

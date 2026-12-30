@@ -29,6 +29,7 @@ namespace ZeroEngine.Animation
         private Material _runtimeDefaultMaterial;
         private MaterialPropertyBlock _mpb;
         private IPixelFramePoseSource _poseSource;
+        private Vector2 _appliedJuiceOffset;
 
         public void SetPoseSource(IPixelFramePoseSource source)
         {
@@ -82,10 +83,17 @@ namespace ZeroEngine.Animation
             float h = (pose.NativePixelSize.y / ppu) * sy;
             transform.localScale = new Vector3(w, h, 1f);
 
-            if (pose.Juice.PixelOffset.sqrMagnitude > 1e-6f)
+            Vector2 nextOffset = pose.Juice.PixelOffset.sqrMagnitude > 1e-6f
+                ? new Vector2(pose.Juice.PixelOffset.x / ppu, pose.Juice.PixelOffset.y / ppu)
+                : Vector2.zero;
+            if ((nextOffset - _appliedJuiceOffset).sqrMagnitude > 1e-8f)
             {
                 Vector3 lp = transform.localPosition;
-                transform.localPosition = new Vector3(pose.Juice.PixelOffset.x / ppu, pose.Juice.PixelOffset.y / ppu, lp.z);
+                transform.localPosition = new Vector3(
+                    lp.x - _appliedJuiceOffset.x + nextOffset.x,
+                    lp.y - _appliedJuiceOffset.y + nextOffset.y,
+                    lp.z);
+                _appliedJuiceOffset = nextOffset;
             }
 
             if (_billboardToMainCamera && billboardCamera != null)
