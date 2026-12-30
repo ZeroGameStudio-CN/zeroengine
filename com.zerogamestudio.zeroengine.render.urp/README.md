@@ -2,6 +2,11 @@
 
 Consolidated URP rendering suite: Render URP (`ZeroEngine.Render.Urp`) and World Shift (`ZeroEngine.WorldShift` / `ZeroEngine.WorldShift.URP`).
 
+## 1.4.0 · Global additive Volume preset host
+
+- **`GlobalVolumePresetHost` (`ZeroEngine.Render.Urp`)**: self-managed persistent additive global URP `Volume` host for player-selectable visual style / color-grading presets. Uses `Volume.sharedProfile` and `HideFlags.DontSave` so serialized assets are never mutated, defers `GameObject` creation while inactive, self-heals on external host destruction, and disposes cleanly across Domain Reloads.
+- Focused verification: `ZeroEngine.Render.Tests.GlobalVolumePresetHostTests`.
+
 ## 1.3.0 · Environment scene blending & cutaway renderer pipeline
 
 - **URP environment transition blenders (`ZeroEngine.Render.Urp`)**:
