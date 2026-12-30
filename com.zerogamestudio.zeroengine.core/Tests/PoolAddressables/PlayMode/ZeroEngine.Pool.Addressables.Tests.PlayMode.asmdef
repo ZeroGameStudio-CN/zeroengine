@@ -1,0 +1,33 @@
+{
+    "name": "ZeroEngine.Pool.Addressables.Tests.PlayMode",
+    "rootNamespace": "ZeroEngine.Pool.Addressables.Tests",
+    "references": [
+        "ZeroEngine.Pool.Core",
+        "ZeroEngine.Core",
+        "ZeroEngine.Pool.Addressables",
+        "Unity.Addressables",
+        "Unity.ResourceManager",
+        "UnityEngine.TestRunner"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS",
+        "UNITY_EDITOR",
+        "ZE_POOL_ADDRESSABLES"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.addressables",
+            "expression": "",
+            "define": "ZE_POOL_ADDRESSABLES"
+        }
+    ],
+    "noEngineReferences": false
+}

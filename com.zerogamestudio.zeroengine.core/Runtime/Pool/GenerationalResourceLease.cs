@@ -112,10 +112,14 @@ namespace ZeroEngine.Pool
 
         public void Enqueue(TResource resource, int currentFrame) { lock (gate) pending.Add((resource, currentFrame)); }
 
-        public long ClearAndAdvanceGeneration()
+        public long ClearAndAdvanceGeneration() => ClearAndAdvanceGeneration(drained: null);
+
+        public long ClearAndAdvanceGeneration(List<TResource> drained)
         {
             lock (gate)
             {
+                if (drained != null)
+                    for (int i = 0; i < pending.Count; i++) drained.Add(pending[i].Resource);
                 pending.Clear();
                 unchecked { _currentGeneration++; }
                 if (_currentGeneration <= 0L) _currentGeneration = 1L;

@@ -702,7 +702,7 @@ namespace ZeroEngine.Pool
             return destroyed;
         }
 
-        public int RetireOwner(int ownerId, bool destroyIdleClones = true, Transform ownerRoot = null)
+        public int RetireOwner(int ownerId, bool destroyIdleClones = true, Transform ownerRoot = null, List<GameObject> destroyedOut = null)
         {
             if (_disposed) return 0;
             var owned = _buckets.GetOwnerBuckets(ownerId);
@@ -725,7 +725,15 @@ namespace ZeroEngine.Pool
             for (int i = 0; i < detachedEntries.Count; i++)
             {
                 var (slotIndex, container) = detachedEntries[i];
-                if (destroyIdleClones) { if (DestroyDetachedSlot(slotIndex, root, container)) destroyed++; }
+                if (destroyIdleClones)
+                {
+                    var go = _slots.IsAllocated(slotIndex) ? _slots[slotIndex].Instance : null;
+                    if (DestroyDetachedSlot(slotIndex, root, container))
+                    {
+                        destroyed++;
+                        if (destroyedOut != null && !ReferenceEquals(go, null)) destroyedOut.Add(go);
+                    }
+                }
                 else if (_slots.IsAllocated(slotIndex)) { _slots[slotIndex].Flags &= ~PoolSlotFlags.Idle; ReleaseSlotMapping(slotIndex, _slots[slotIndex].Instance); }
             }
             return destroyed;
@@ -737,6 +745,18 @@ namespace ZeroEngine.Pool
             int sum = 0;
             for (int i = 0; i < list.Count; i++) sum += _buckets.GetIdleCount(list[i]);
             return sum;
+        }
+
+        public int RetireBucket(int bucketId, Transform ownerRoot = null)
+        {
+            if (_disposed || !_buckets.IsLive(bucketId)) return 0;
+            Transform root = ownerRoot ?? _rootTransform;
+            Transform container = GetCategoryContainer(_buckets.GetCategory(bucketId));
+            var filter = new OwnershipFilter { Pool = this, OwnerRoot = root };
+            bool partialOnly = _buckets.IsProtected(bucketId) || !AreAllIdleSlotsEvictable(bucketId, root, container, null);
+            return partialOnly
+                ? DetachIdleFrontAndDestroy(bucketId, _buckets.GetIdleCount(bucketId), ref filter, root, container)
+                : DetachAndDestroyBucket(bucketId, root, container);
         }
 
         public int DestroyBucketsByName(string name, Transform ownerRoot = null)
